@@ -93,9 +93,11 @@ pub(super) fn validate(plan: &Plan) -> Result<(), Error> {
     let unique: BTreeSet<_> = targets.iter().collect();
     if targets.is_empty()
         || unique.len() != targets.len()
-        || targets
-            .iter()
-            .any(|id| host_definition::find_receipt(id).is_none() && agents::find(id).is_none())
+        || targets.iter().any(|id| {
+            host_definition::find_receipt(id).is_none()
+                && agents::find(id).is_none()
+                && super::mcp_surfaces::surface_paths(id).is_empty()
+        })
     {
         return Err(Error::Invalid("invalid integration maintenance targets"));
     }
@@ -155,6 +157,7 @@ pub(super) fn validate(plan: &Plan) -> Result<(), Error> {
             ));
         }
     }
+    validate_omitted_mcp_surfaces(plan)?;
     if !plan.affects_definition() {
         let old = plan.previous.as_ref().and_then(|r| r.definition.as_ref());
         let new = plan.desired.as_ref().and_then(|r| r.definition.as_ref());
@@ -179,6 +182,28 @@ pub(super) fn validate(plan: &Plan) -> Result<(), Error> {
         return Err(Error::Invalid(
             "maintenance captured an omitted integration file",
         ));
+    }
+    Ok(())
+}
+
+fn validate_omitted_mcp_surfaces(plan: &Plan) -> Result<(), Error> {
+    for surface in canonic_agent_kit::SURFACES {
+        let id = surface.id;
+        if !super::mcp_surfaces::is_mcp_only(id) || plan.affects(id) {
+            continue;
+        }
+        let old = plan.previous.as_ref().and_then(|r| r.mcp_surfaces.get(id));
+        let new = plan.desired.as_ref().and_then(|r| r.mcp_surfaces.get(id));
+        if old != new {
+            return Err(Error::Invalid(
+                "maintenance changed an omitted agent's ownership",
+            ));
+        }
+        if old.is_some() && shared_changed(plan.previous.as_ref(), plan.desired.as_ref()) {
+            return Err(Error::Invalid(
+                "shared integration settings require broader review",
+            ));
+        }
     }
     Ok(())
 }
@@ -217,6 +242,10 @@ fn allowed_path(plan: &Plan, path: &str) -> bool {
                 || spec.mcp_path == Some(path)
                 || spec.prefix_rules_path == Some(path)
                 || spec.settings_paths.contains(&path))
+    }) || canonic_agent_kit::SURFACES.iter().any(|surface| {
+        super::mcp_surfaces::is_mcp_only(surface.id)
+            && plan.affects(surface.id)
+            && super::mcp_surfaces::surface_paths(surface.id).contains(&path)
     })
 }
 

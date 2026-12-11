@@ -10,7 +10,7 @@ Options:
       --agent <AGENTS>
           Agent to set up with project hooks and MCP, or hub for a Hub definition; repeat for several. Omission asks
 
-          [possible values: hub, claude, codex, gemini, agy, copilot-cli, opencode]
+          [possible values: hub, claude, codex, copilot-vscode, copilot-cli, cursor, gemini, agy, kilo, kiro, kimi, opencode, qwen, amp, droid, windsurf, cline, cline-cli, augment, augment-cli, goose]
 
       --project <PROJECT>
           Select a project; otherwise discover the nearest enrolled ancestor

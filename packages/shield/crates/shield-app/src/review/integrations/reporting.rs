@@ -119,6 +119,11 @@ pub(in crate::review) fn integration_state(coverage: &Value) -> &'static str {
         "defined-for-hub"
     } else if !coverage["host_integration"].is_null() {
         "retired-publisher"
+    } else if coverage["mcp_only_integrations"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["owned"] == true))
+    {
+        "mcp-only"
     } else {
         "not-installed"
     }

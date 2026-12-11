@@ -239,13 +239,24 @@ fn connected(value: &Value) -> String {
         .filter(|row| selected(row["agent"].as_str().unwrap_or_default()))
         .map(|row| crate::agents::label(row["agent"].as_str().unwrap_or("an agent")))
         .collect();
+    let mcp_only: Vec<_> = coverage["mcp_only_integrations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["owned"] == true && selected(row["agent"].as_str().unwrap_or_default()))
+        .map(|row| crate::agents::label(row["agent"].as_str().unwrap_or("an agent")))
+        .collect();
     let host = coverage["host_integration"]["agent"]
         .as_str()
         .and_then(crate::review::integrations::host_definition::find_receipt)
         .filter(|host| selected(host.id));
-    let mut output = if agents.is_empty() && host.is_none() && targets.is_some() {
+    let mut output = if agents.is_empty()
+        && mcp_only.is_empty()
+        && host.is_none()
+        && targets.is_some()
+    {
         "Selected agent integrations removed.\n".to_owned()
-    } else if agents.is_empty() && host.is_none() {
+    } else if agents.is_empty() && mcp_only.is_empty() && host.is_none() {
         "No agent is connected. Connect one with shield mcp setup.\n".to_owned()
     } else if agents.is_empty() {
         String::new()
@@ -255,6 +266,13 @@ fn connected(value: &Value) -> String {
             agents.join(" and ")
         )
     };
+    if !mcp_only.is_empty() {
+        let _ = writeln!(
+            output,
+            "Connected {} (MCP server only; no native hook enforcement). Restart it and approve Shield's MCP server.",
+            mcp_only.join(" and ")
+        );
+    }
     if let Some(host) = host {
         output.push_str(host.next_step);
         output.push('\n');
@@ -284,38 +302,7 @@ fn integrations(output: &mut String, value: &Value) {
         let _ = writeln!(output, "  Broader review: {reason}");
     }
     for agent in value["agents"].as_array().into_iter().flatten() {
-        if let Some(host) = agent["agent"]
-            .as_str()
-            .and_then(crate::review::integrations::host_definition::find_receipt)
-        {
-            host_row(output, host, agent, &value["default_modes"]);
-            continue;
-        }
-        let hooks: Vec<_> = agent["hooks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(label)
-            .collect();
-        let _ = write!(
-            output,
-            "  {:<12}{} · hooks {} · MCP server {}",
-            crate::agents::label(agent["agent"].as_str().unwrap_or("Agent")),
-            label(&agent["change"]),
-            hooks.join(", "),
-            label(&agent["mcp_server"])
-        );
-        if let Some(setting) = agent["agent"]
-            .as_str()
-            .and_then(|id| value["default_modes"].get(id))
-            .filter(|setting| !setting["after"].is_null())
-        {
-            output.push_str(&mode_change(setting));
-        }
-        output.push('\n');
-        if agent["mcp_ownership"] == "external" {
-            output.push_str("    Preserve the external MCP entry unchanged; Shield checks it but never rewrites or removes it.\n");
-        }
+        agent_row(output, agent, &value["default_modes"]);
     }
     tool_permissions(output, value);
     output.push_str(&super::policy::codex_prefixes(
@@ -357,12 +344,62 @@ fn integrations(output: &mut String, value: &Value) {
     }
     let _ = writeln!(output, "  Other settings in these files are preserved.\n");
     if value["operation"] == "set up agent integrations" {
-        let _ = writeln!(
-            output,
+        let has_hooks = value["agents"]
+            .as_array()
+            .is_none_or(|rows| rows.is_empty() || rows.iter().any(|row| row["mcp_only"] != true));
+        let next = if has_hooks {
             "After confirming, restart each agent, trust this project, review its hooks and approve the MCP server.\n"
-        );
+        } else {
+            "After confirming, restart each agent, trust this project and approve the MCP server.\n"
+        };
+        let _ = writeln!(output, "{next}");
     }
     host_steps(output, &value["host"]);
+}
+
+fn agent_row(output: &mut String, agent: &Value, default_modes: &Value) {
+    if let Some(host) = agent["agent"]
+        .as_str()
+        .and_then(crate::review::integrations::host_definition::find_receipt)
+    {
+        host_row(output, host, agent, default_modes);
+        return;
+    }
+    let hooks: Vec<_> = agent["hooks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(label)
+        .collect();
+    if agent["mcp_only"] == true {
+        let _ = write!(
+            output,
+            "  {:<12}{} · MCP server {} (MCP only; no native hook enforcement)",
+            crate::agents::label(agent["agent"].as_str().unwrap_or("Agent")),
+            label(&agent["change"]),
+            label(&agent["mcp_server"])
+        );
+    } else {
+        let _ = write!(
+            output,
+            "  {:<12}{} · hooks {} · MCP server {}",
+            crate::agents::label(agent["agent"].as_str().unwrap_or("Agent")),
+            label(&agent["change"]),
+            hooks.join(", "),
+            label(&agent["mcp_server"])
+        );
+    }
+    if let Some(setting) = agent["agent"]
+        .as_str()
+        .and_then(|id| default_modes.get(id))
+        .filter(|setting| !setting["after"].is_null())
+    {
+        output.push_str(&mode_change(setting));
+    }
+    output.push('\n');
+    if agent["mcp_ownership"] == "external" {
+        output.push_str("    Preserve the external MCP entry unchanged; Shield checks it but never rewrites or removes it.\n");
+    }
 }
 
 /// The publisher line: its change and the default modes it carries for its agents.
@@ -545,6 +582,7 @@ fn file_change(output: &mut String, file: &Value, width: usize) {
                 }
             })
         })
+        .or_else(|| crate::review::integrations::mcp_surfaces::describe_path(path))
         .unwrap_or_default();
     let _ = writeln!(
         output,

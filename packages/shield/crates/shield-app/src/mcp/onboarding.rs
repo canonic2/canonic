@@ -47,20 +47,12 @@ fn first_run_target_allowed(project: &std::path::Path, home: Option<&std::path::
 }
 
 fn tool() -> Tool {
-    let integrations = review::integrations::host_definition::HOSTS
-        .into_iter()
-        .map(|host| host.id)
-        .chain(
-            crate::agents::ADAPTERS
-                .iter()
-                .map(|adapter| adapter.spec().id),
-        )
-        .collect::<Vec<_>>();
+    let integrations = review::integrations::integration_ids().collect::<Vec<_>>();
     Tool::new(
         "init",
         "Initialize Shield and its agent integration in this connection's project after human confirmation. The optional profile selects the verified Baseline pack. Existing policy is preserved. Use agents: [\"hub\"] for Hub publication, or native agent IDs without hub.",
         json!({"type":"object","additionalProperties":false,"properties":{
-            "agents":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","enum":integrations}},
+            "agents":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string","enum":integrations}},
             "profile":{"type":"string","enum":["loose","recommended","strict"]}},"required":["agents"]}),
     ).with_annotations(Annotations { read_only_hint: Some(false), destructive_hint: Some(false), idempotent_hint: Some(true), open_world_hint: Some(true), ..Annotations::default() })
 }

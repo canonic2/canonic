@@ -38,7 +38,25 @@ fn integrations(coverage: &Value) -> Vec<String> {
             }
             name
         });
-    publisher.into_iter().chain(agents).collect()
+    let mcp_only = coverage["mcp_only_integrations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["owned"] == true)
+        .map(|row| {
+            let mut name = agent_name(&row["agent"]);
+            if row["status"] == "degraded" {
+                name.push_str(" (MCP only, needs repair)");
+            } else {
+                name.push_str(" (MCP only)");
+            }
+            name
+        });
+    publisher
+        .into_iter()
+        .chain(agents)
+        .chain(mcp_only)
+        .collect()
 }
 
 /// The selected configuration file, the defaults it hides and its contract.
@@ -160,7 +178,7 @@ pub(super) fn status(value: &Value, doctor: bool) -> String {
         if !agents.is_empty() {
             let _ = writeln!(output, "Integrations: {}", agents.join(", "));
         }
-        output.push_str(&diagnostics(value, !agents.is_empty()));
+        output.push_str(&diagnostics(value, hooks_connected(&value["coverage"])));
     }
     if let Some(guidance) = value["next_action"]
         .as_str()
@@ -171,6 +189,13 @@ pub(super) fn status(value: &Value, doctor: bool) -> String {
         output.push_str("Host loading and interception are unverified.\n");
     }
     output
+}
+
+fn hooks_connected(coverage: &Value) -> bool {
+    !coverage["host_integration"].is_null()
+        || coverage["installed_integrations"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
 }
 
 fn history_status(history: &Value) -> String {

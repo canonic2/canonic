@@ -82,7 +82,11 @@ pub(crate) fn native_hook_names() -> clap::builder::PossibleValuesParser {
 }
 
 pub(crate) fn label(name: &str) -> &str {
-    find(canonical_id(name)).map_or(name, |a| a.spec().label)
+    let canonical = canonical_id(name);
+    find(canonical)
+        .map(|a| a.spec().label)
+        .or_else(|| canonic_agent_kit::surface(canonical).map(|s| s.name))
+        .unwrap_or(name)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

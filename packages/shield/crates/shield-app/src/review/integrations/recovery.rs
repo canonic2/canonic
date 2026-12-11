@@ -139,8 +139,21 @@ impl Prepared {
         if self.plan.is_none() {
             let previous = registration(&self.metadata).ok().flatten();
             let after = self.registration.as_ref();
+            let dropped_agents: Vec<_> = previous
+                .as_ref()
+                .into_iter()
+                .flat_map(|registered| {
+                    registered
+                        .agents
+                        .keys()
+                        .filter(|agent| after.is_none_or(|r| !r.agents.contains_key(*agent)))
+                        .chain(registered.mcp_surfaces.keys().filter(|agent| {
+                            after.is_none_or(|r| !r.mcp_surfaces.contains_key(*agent))
+                        }))
+                })
+                .collect();
             review["dropped_ownership"] = json!({
-                "agents":previous.as_ref().into_iter().flat_map(|registered|registered.agents.keys()).filter(|agent|after.is_none_or(|registered|!registered.agents.contains_key(*agent))).collect::<Vec<_>>(),
+                "agents": dropped_agents,
                 "private_launch_agents":previous.as_ref().into_iter().flat_map(|registered|registered.connections.keys()).filter(|agent|after.is_none_or(|registered|!registered.connections.contains_key(*agent))).collect::<Vec<_>>(),
                 "legacy_interceptor":previous.as_ref().is_some_and(|registered|registered.interceptor.is_some()) && after.is_none_or(|registered|registered.interceptor.is_none()),
                 "host":previous.as_ref().and_then(|registered|registered.definition.as_ref()).filter(|_|after.is_none_or(|registered|registered.definition.is_none())).map(|definition|definition.host().id)
@@ -460,6 +473,12 @@ fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
             }
         }
     }
+    registered.mcp_surfaces.retain(|id, installation| {
+        !paths.iter().any(|path| {
+            path == &installation.path
+                || super::mcp_surfaces::surface_paths(id).contains(&path.as_str())
+        })
+    });
     if paths.iter().any(|path| legacy::asset_path(path)) {
         registered.interceptor = None;
     }
@@ -491,6 +510,7 @@ fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
         }
     }
     if registered.agents.is_empty()
+        && registered.mcp_surfaces.is_empty()
         && registered.interceptor.is_none()
         && registered.definition.is_none()
     {

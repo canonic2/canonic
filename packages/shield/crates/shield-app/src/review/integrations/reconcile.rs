@@ -48,11 +48,16 @@ pub(super) fn resolve(
         (current.map(str::to_owned), false)
     } else if current == before {
         (after.map(str::to_owned), false)
-    } else if shared_json(path) || path == ".codex/config.toml" {
+    } else if shared_json(path)
+        || path == ".codex/config.toml"
+        || super::mcp_surfaces::is_allowed_path(path)
+    {
         let merged = if shared_json(path) {
             json(before, after, current, conflict)
-        } else {
+        } else if path == ".codex/config.toml" {
             toml::resolve(before, after, current, conflict)
+        } else {
+            super::mcp_surfaces::reconcile_entry(path, before, after, current, conflict)
         };
         match merged {
             Ok(output) => output,

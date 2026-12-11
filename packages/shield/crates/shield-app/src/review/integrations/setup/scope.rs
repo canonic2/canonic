@@ -22,7 +22,12 @@ pub(super) fn selection(
     if !launcher_changed && !tools_changed {
         return Ok((choice, None));
     }
-    let mut retained: BTreeSet<&str> = previous.agents.keys().map(String::as_str).collect();
+    let mut retained: BTreeSet<&str> = previous
+        .agents
+        .keys()
+        .chain(previous.mcp_surfaces.keys())
+        .map(String::as_str)
+        .collect();
     // A connection of an agent without a direct installation belongs to the
     // recorded host, which is retained below; it never adds a direct one.
     retained.extend(

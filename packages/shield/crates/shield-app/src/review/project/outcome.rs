@@ -140,6 +140,12 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
             "Use Shield setup to connect an agent.",
             action("setup", &["setup"]),
         )
+    } else if value["integration_state"] == "mcp-only" {
+        (
+            "Shield policy is enabled and MCP-only agent registrations are configured (no native hook enforcement).".into(),
+            "",
+            Value::Null,
+        )
     } else {
         (
             "Shield policy is enabled and agent hooks are configured.".into(),

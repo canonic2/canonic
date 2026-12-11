@@ -18,7 +18,7 @@ Options:
       --agent <AGENTS>
           Agent to set up or remove, or hub for a Hub MCP definition; repeat for several. Omission asks
 
-          [possible values: hub, claude, codex, gemini, agy, copilot-cli, opencode]
+          [possible values: hub, claude, codex, copilot-vscode, copilot-cli, cursor, gemini, agy, kilo, kiro, kimi, opencode, qwen, amp, droid, windsurf, cline, cline-cli, augment, augment-cli, goose]
 
       --json
           Print one JSON result; commands that change policy refuse JSON mode

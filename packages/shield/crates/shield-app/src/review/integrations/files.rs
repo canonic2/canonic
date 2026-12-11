@@ -29,6 +29,7 @@ pub(in crate::review) struct Change {
 
 fn checked_path(root: &Path, name: &str, legacy: bool) -> Result<std::path::PathBuf, Error> {
     let allowed = super::host_definition::owning(name).is_some()
+        || super::mcp_surfaces::is_allowed_path(name)
         || name == super::prefix_rules::CODEX_RULES_IGNORE
         || (legacy && super::legacy::asset_path(name))
         || crate::agents::ADAPTERS.iter().any(|a| {

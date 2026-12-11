@@ -8,18 +8,34 @@ pub(super) use crate::review::integrations::setup::preview;
 pub(super) use crate::review::integrations::setup::with_default_modes;
 use crate::review::integrations::setup::{finish, setup_preview};
 
-/// The agent page rows: Hub, then each native agent adapter.
+/// The agent page rows: Hub, then each `canonic-agent-kit` surface.
+/// When `include_unavailable` is false, user-only and manual surfaces without
+/// a project MCP file are omitted (for plain list pickers without disabled rows).
 pub(super) fn rows(
     host_description: impl Fn(&super::host_definition::Host) -> &'static str,
     agent_description: &'static str,
+    mcp_only_description: &'static str,
+    include_unavailable: bool,
 ) -> Vec<(&'static str, &'static str, &'static str)> {
     super::host_definition::HOSTS
         .into_iter()
         .map(|host| (host.id, host.label, host_description(host)))
         .chain(
-            crate::agents::ADAPTERS
+            canonic_agent_kit::SURFACES
                 .iter()
-                .map(|a| (a.spec().id, a.spec().label, agent_description)),
+                .filter(|surface| {
+                    include_unavailable
+                        || crate::agents::find(surface.id).is_some()
+                        || surface.file(canonic_agent_kit::Scope::Project).is_ok()
+                })
+                .map(|surface| {
+                    let detail = if crate::agents::find(surface.id).is_some() {
+                        agent_description
+                    } else {
+                        mcp_only_description
+                    };
+                    (surface.id, surface.name, detail)
+                }),
         )
         .collect()
 }
@@ -74,13 +90,15 @@ pub(super) fn setup_choices(
     let mut choices: Vec<_> = rows(
         |_| "Hub publishes Shield hooks, MCP and permissions to each developer's agents",
         "Manage project hooks, Shield MCP and permission settings together",
+        "Manage Shield MCP server only (no native hooks)",
+        !remove,
     )
     .into_iter()
     .map(|(id, label, detail)| {
         let host = super::host_definition::find(id);
         let configured = registration.as_ref().is_some_and(|r| match host {
             Some(host) => r.definition.as_ref().is_some_and(|d| d.host() == host),
-            None => r.agents.contains_key(id),
+            None => r.agents.contains_key(id) || r.mcp_surfaces.contains_key(id),
         });
         let mut choice = canonic_tui_kit::picker::Choice::new(id, label);
         choice.detail = format!(
@@ -101,6 +119,13 @@ pub(super) fn setup_choices(
                     host.label
                 ));
             }
+        } else if !remove
+            && !configured
+            && crate::agents::find(id).is_none()
+            && let Some(Err(reason)) =
+                canonic_agent_kit::surface(id).map(|s| s.file(canonic_agent_kit::Scope::Project))
+        {
+            choice.disabled = Some(reason.to_owned());
         }
         choice
     })
@@ -298,6 +323,8 @@ fn onboarding_answers(
     let rows = rows(
         |host| host.write_note,
         "Install project hooks and Shield MCP",
+        "Install Shield MCP server only (no native hooks)",
+        false,
     );
     let mut agents = preselected(root, meta)?;
     let mut stage = Stage::Agents;

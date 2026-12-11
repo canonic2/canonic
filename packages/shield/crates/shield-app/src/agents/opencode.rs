@@ -138,10 +138,7 @@ impl AgentAdapter for OpenCode {
         setup::merge(source, old, new)
     }
     fn mcp_entry(&self, _: &Path, root: &Path, _: &[String]) -> String {
-        let command: Vec<String> = std::iter::once("shield".to_owned())
-            .chain(super::setup::serve_args(root, SPEC.id))
-            .collect();
-        json!({"type":"local","command":command,"enabled":true}).to_string()
+        super::setup::stdio_mcp_entry(root, SPEC.id)
     }
     fn has_mcp_entry(&self, source: &str) -> Result<bool, Error> {
         setup::has_mcp(source)
