@@ -1,6 +1,6 @@
 //! A live workspace route and stdio server both follow the checkout's runtime.
 
-use super::{Harness, Response, WAIT, command_result, free_port, send};
+use super::{Harness, PortLease, Response, WAIT, command_result, reserve_port, send};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::{
@@ -606,6 +606,7 @@ struct Fixture {
     harness: Harness,
     project: PathBuf,
     stdio_args: Vec<String>,
+    _gateway_port_lease: PortLease,
     fallback_port: u16,
     requests: Cell<u64>,
 }
@@ -638,10 +639,13 @@ impl Fixture {
         let stdio_args = publish_stdio(&project, &harness.dir.join("setup-home"));
         harness.workspace_project = Some(project.clone());
         let original = legacy.map(|binary| std::mem::replace(&mut harness.executable, binary));
+        let gateway_port_lease = reserve_port();
+        let gateway_port = gateway_port_lease.port().to_string();
         let mut fixture = Self {
             harness,
             project,
             stdio_args,
+            _gateway_port_lease: gateway_port_lease,
             fallback_port: 0,
             requests: Cell::new(0),
         };
@@ -649,13 +653,7 @@ impl Fixture {
         fixture.attach("second", &second);
         fixture.call(
             &fixture.project,
-            &[
-                "process",
-                "gateway",
-                "enable",
-                "--port",
-                &free_port().to_string(),
-            ],
+            &["process", "gateway", "enable", "--port", &gateway_port],
         );
         fixture.start(&first);
         fixture.start(&second);

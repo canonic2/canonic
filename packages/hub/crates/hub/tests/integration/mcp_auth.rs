@@ -12,12 +12,14 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fmt::Write as _,
-    fs,
+    fs::{self, File, OpenOptions},
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::{LazyLock, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -81,7 +83,94 @@ fn test_dir() -> PathBuf {
     }
 }
 
-/// A loopback port no listener holds right now, for this test's passthrough.
+/// Reserved test-port range kept outside every host's ephemeral range
+/// (Linux 32768..60999, macOS/Windows 49152..65535) and above Hub's default
+/// passthrough port (4850), so kernel `bind(:0)` and outbound sockets never
+/// claim a port between fixture setup and Hub's bind.
+const TEST_PORT_START: u16 = 20_000;
+const TEST_PORT_COUNT: u16 = 12_000;
+
+static HELD_TEST_PORTS: LazyLock<Mutex<HashSet<u16>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Cross-process lease on a loopback port outside the kernel ephemeral range.
+///
+/// The OS file lock coordinates parallel `nextest` processes without holding
+/// the TCP socket itself (so Hub—or a deliberate squatter test—can bind it),
+/// and is released automatically when dropped or if the test process exits.
+struct PortLease {
+    port: u16,
+    lock: Option<File>,
+}
+
+impl PortLease {
+    fn port(&self) -> u16 {
+        self.port
+    }
+}
+
+impl Drop for PortLease {
+    fn drop(&mut self) {
+        // Release the OS file lock before allowing another thread in this
+        // process to try acquiring the same port.
+        self.lock.take();
+        if let Ok(mut held) = HELD_TEST_PORTS.lock() {
+            held.remove(&self.port);
+        }
+    }
+}
+
+fn port_lock_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join("canonic-hub-mcp-auth-test-ports");
+    fs::create_dir_all(&dir).expect("create test port lock directory");
+    dir
+}
+
+fn try_reserve_port(lock_dir: &Path, port: u16) -> Option<PortLease> {
+    {
+        let mut held = HELD_TEST_PORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !held.insert(port) {
+            return None;
+        }
+    }
+    let mut lease = PortLease { port, lock: None };
+    let lock_path = lock_dir.join(format!("port-{port}.lock"));
+    let lock = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .ok()?;
+    lock.try_lock().ok()?;
+    lease.lock = Some(lock);
+    // Skip ports currently bound by unrelated processes on the host.
+    TcpListener::bind(("127.0.0.1", port)).ok()?;
+    Some(lease)
+}
+
+/// Reserve a loopback port outside the kernel ephemeral range for the lifetime
+/// of the returned [`PortLease`].
+fn reserve_port() -> PortLease {
+    let lock_dir = port_lock_dir();
+    let mut seed = [0u8; 2];
+    getrandom::fill(&mut seed).expect("random port seed");
+    let start = u16::from_le_bytes(seed) % TEST_PORT_COUNT;
+    for offset in 0..TEST_PORT_COUNT {
+        let port = TEST_PORT_START + (start + offset) % TEST_PORT_COUNT;
+        if let Some(lease) = try_reserve_port(&lock_dir, port) {
+            return lease;
+        }
+    }
+    panic!(
+        "no free test port in {TEST_PORT_START}..{}",
+        TEST_PORT_START + TEST_PORT_COUNT
+    );
+}
+
+/// A loopback port no listener holds right now, for one-off test nonces.
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
@@ -225,6 +314,7 @@ struct Harness {
     empty_grace_ms: Option<u64>,
     dir: PathBuf,
     port: u16,
+    _port_lease: PortLease,
     auth: AuthorizationServer,
     mcp: McpServer,
     /// The query of the remote MCP URL, such as `?tenant=acme`, or empty.
@@ -249,7 +339,8 @@ impl Harness {
     }
 
     fn new_in(dir: PathBuf) -> Self {
-        let port = free_port();
+        let port_lease = reserve_port();
+        let port = port_lease.port();
         // The user directory must be private, as Hub creates it.
         let user = dir.join(".hub");
         #[cfg(unix)]
@@ -275,6 +366,7 @@ impl Harness {
             empty_grace_ms: None,
             dir,
             port,
+            _port_lease: port_lease,
             auth,
             mcp,
             query: String::new(),
@@ -1923,4 +2015,31 @@ fn credential_session_survives_closure(replace: bool) {
     );
     let stopped = harness.hub_command(&["--project", project, "manager", "stop"]);
     assert!(stopped.status.success(), "{stopped:?}");
+}
+
+#[test]
+fn reserved_test_ports_stay_outside_ephemeral_range_and_respect_leases_and_listeners() {
+    let lease = reserve_port();
+    let port = lease.port();
+    assert!(
+        (TEST_PORT_START..TEST_PORT_START + TEST_PORT_COUNT).contains(&port),
+        "reserved port {port} should stay outside kernel ephemeral ranges"
+    );
+    let lock_dir = port_lock_dir();
+    assert!(
+        try_reserve_port(&lock_dir, port).is_none(),
+        "an active lease must block re-reserving port {port}"
+    );
+    drop(lease);
+
+    // Once released, an external listener on that port blocks reservation until dropped.
+    let squatter = TcpListener::bind(("127.0.0.1", port)).expect("bind released test port");
+    assert!(
+        try_reserve_port(&lock_dir, port).is_none(),
+        "an active listener must block reserving port {port}"
+    );
+    drop(squatter);
+
+    let reacquired = try_reserve_port(&lock_dir, port).expect("reacquire released test port");
+    assert_eq!(reacquired.port(), port);
 }
