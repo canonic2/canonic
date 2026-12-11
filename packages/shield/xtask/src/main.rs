@@ -63,10 +63,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or_default();
     let result = match args.first().map(String::as_str) {
-        Some("release") => {
-            Options::parse_with(rest, &["only", "run-id", "artifacts", "commit"], &[])
-                .and_then(|options| publish::main(&options))
-        }
+        Some("release") => Options::parse_with(rest, &["only", "artifacts", "commit"], &[])
+            .and_then(|options| publish::main(&options)),
         Some("release-build") => release_build(rest),
         Some("linux-release") => Options::parse_with(rest, &["output", "cache"], &["sign"])
             .and_then(|options| linux::main(&options.positional, &options, options.flag("sign"))),

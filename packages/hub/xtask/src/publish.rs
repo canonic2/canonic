@@ -1,9 +1,7 @@
-//! `cargo xtask release VERSION`: build Hub's release candidates in the
-//! Hub Release workflow, check them and sign the Linux archives here, and
-//! publish the GitHub release. The signing key never leaves this machine.
-//!
-//! Progress is kept in `dist/release/VERSION/run.json`, so rerunning the
-//! same command resumes the saved Actions run and an existing draft.
+//! `cargo xtask release VERSION`: check the prepared version, and, in the
+//! Hub Release workflow's publish job, verify the admitted candidate's
+//! artifacts and publish the GitHub release. Candidates are built, installed
+//! and published with `node tools/release/cli.mjs`.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +16,6 @@ use crate::process::{describe, output, run, run_with_input};
 use crate::{Options, Result, package_root, signing};
 
 const REPO: &str = "canonic2/canonic";
-const WORKFLOWS: &[&str] = &["cd-hub.yml"];
 const MCP_CHECK: &str = "hub MCP catalog";
 /// The `canonic-hub` crate manifest, which declares the product version.
 const HUB_MANIFEST: &str = "crates/hub/Cargo.toml";
@@ -87,13 +84,12 @@ fn prepared_release(package: &Path, version: &str) -> Result<String> {
 const API_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub const USAGE: &str = "\
-  release VERSION [--only check|build] [--run-id ID]
+  release VERSION --only check
   release VERSION --artifacts DIR --commit SHA
-      Check the prepared VERSION, build its candidates in the Hub Release
-      workflow on public main, sign the Linux archives with Cosign and
-      publish the GitHub release. Rerun to resume. --only check checks the
-      manifests and changelog; --only build stops after checking the
-      candidates; --run-id resumes an Actions run that was not saved.";
+      Check the prepared VERSION's manifests and changelog, or, in the
+      release workflow, verify the candidate artifacts in DIR against SHA
+      and publish the GitHub release. Build, install and publish candidates
+      with node tools/release/cli.mjs.";
 
 fn gh() -> Command {
     let mut command = Command::new("gh");
@@ -207,137 +203,6 @@ fn committed_notes(commit: &str, version: &str) -> Result<String> {
             .map_err(|error| format!("cannot save the committed {name}: {error}"))?;
     }
     prepared_release(folder.path(), version)
-}
-
-fn dispatch(version: &str, commit: &str, publish: bool) -> Result<u64> {
-    let body = json!({"ref": "main", "inputs": {"version": version, "commit": commit, "publish": publish}});
-    let reply = api_post(
-        &format!("actions/workflows/{}/dispatches", WORKFLOWS[0]),
-        &body,
-        &["X-GitHub-Api-Version: 2026-03-10"],
-    )?;
-    reply["workflow_run_id"]
-        .as_u64()
-        .ok_or_else(|| "GitHub did not return the dispatched run".into())
-}
-
-fn matches_run(run: &Value, commit: &str) -> bool {
-    let path = run["path"].as_str().unwrap_or_default();
-    let path = path.split('@').next().unwrap_or_default();
-    run["head_sha"] == commit
-        && run["head_branch"] == "main"
-        && run["event"] == "workflow_dispatch"
-        && run["head_repository"]["full_name"] == REPO
-        && WORKFLOWS
-            .iter()
-            .any(|name| path == format!(".github/workflows/{name}"))
-}
-
-fn wait_for_run(id: u64, run_value: Value) -> Result<()> {
-    println!(
-        "Actions build {}",
-        run_value["html_url"].as_str().unwrap_or_default()
-    );
-    let mut current = run_value;
-    if current["status"] != "completed" {
-        run(gh().args([
-            "run",
-            "watch",
-            &id.to_string(),
-            "--exit-status",
-            "--repo",
-            REPO,
-        ]))?;
-        current = api(&format!("actions/runs/{id}"))?;
-    }
-    if current["conclusion"] == "success" {
-        Ok(())
-    } else {
-        Err(format!(
-            "Actions build {id} failed. Inspect and rerun failed jobs before resuming"
-        ))
-    }
-}
-
-/// Dispatches or resumes the build for `commit` and returns its downloaded
-/// artifacts folder.
-fn build(
-    version: &str,
-    commit: &str,
-    work: &Path,
-    run_id: Option<u64>,
-    publish: bool,
-) -> Result<PathBuf> {
-    let state = work.join("run.json");
-    let saved = read_state(&state)?;
-    let id = match (&saved, run_id) {
-        (Some((saved_commit, saved_run)), requested)
-            if saved_commit == commit && requested.is_none_or(|id| id == *saved_run) =>
-        {
-            *saved_run
-        }
-        (Some(_), _) => {
-            return Err(format!(
-                "{} records another build; inspect it before starting over",
-                state.display()
-            ));
-        }
-        (None, Some(id)) => id,
-        (None, None) => dispatch(version, commit, publish)?,
-    };
-    let run_value = api(&format!("actions/runs/{id}"))?;
-    if !matches_run(&run_value, commit) {
-        return Err("The Actions run does not match the prepared public commit".into());
-    }
-    if saved.is_none() {
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&state)
-            .and_then(|mut file| {
-                std::io::Write::write_all(
-                    &mut file,
-                    json!({"commit": commit, "run": id}).to_string().as_bytes(),
-                )
-            })
-            .map_err(|error| format!("cannot save {}: {error}", state.display()))?;
-    }
-    wait_for_run(id, run_value)?;
-    let artifacts = work.join("artifacts");
-    if !artifacts.exists() {
-        let download = tempfile::Builder::new()
-            .prefix("download-")
-            .tempdir_in(work)
-            .map_err(|error| format!("cannot create a download folder: {error}"))?;
-        let downloaded = download.path().join("artifacts");
-        run(gh()
-            .args([
-                "run",
-                "download",
-                &id.to_string(),
-                "--pattern",
-                "hub-*",
-                "--dir",
-            ])
-            .arg(&downloaded)
-            .args(["--repo", REPO]))?;
-        fs::rename(&downloaded, &artifacts)
-            .map_err(|error| format!("cannot keep the downloaded artifacts: {error}"))?;
-    }
-    Ok(artifacts)
-}
-
-fn read_state(state: &Path) -> Result<Option<(String, u64)>> {
-    if !state.exists() {
-        return Ok(None);
-    }
-    let text = fs::read_to_string(state)
-        .map_err(|error| format!("cannot read {}: {error}", state.display()))?;
-    let value = parse(&text, "run.json")?;
-    match (value["commit"].as_str(), value["run"].as_u64()) {
-        (Some(commit), Some(id)) => Ok(Some((commit.to_owned(), id))),
-        _ => Err(format!("{} is not a saved release run", state.display())),
-    }
 }
 
 /// A Linux archive to sign and its verified SHA-256.
@@ -681,100 +546,35 @@ fn publish_candidates(tag: &str, version: &str, commit: &str, directory: &Path) 
     Ok(())
 }
 
-/// `cargo xtask release VERSION [--only check|build] [--run-id ID]`.
+/// `cargo xtask release VERSION --only check`, or
+/// `cargo xtask release VERSION --artifacts DIR --commit SHA` in the
+/// release workflow's publish job.
 pub fn main(options: &Options) -> Result<()> {
     let [version] = &options.positional[..] else {
         return Err(format!("release needs VERSION\n\n{USAGE}"));
     };
-    let only = options.get("only");
-    if !matches!(only, None | Some("check" | "build")) {
-        return Err(format!("--only must be check or build\n\n{USAGE}"));
-    }
-    let run_id = options
-        .get("run-id")
-        .map(|id| {
-            id.parse::<u64>()
-                .map_err(|_| format!("--run-id needs a run number, not {id}"))
-        })
-        .transpose()?;
     check_version(version)?;
-    let package = package_root();
-    if only == Some("check") {
-        prepared_release(&package, version)?;
-        println!("Hub {version} manifests and changelog agree");
-        return Ok(());
-    }
-    let tag = format!("hub/v{version}");
-    if let Some(directory) = options.get("artifacts") {
-        if only.is_some() || run_id.is_some() {
-            return Err("--artifacts cannot be combined with --only or --run-id".into());
+    match (
+        options.get("only"),
+        options.get("artifacts"),
+        options.get("commit"),
+    ) {
+        (Some("check"), None, None) => {
+            prepared_release(&package_root(), version)?;
+            println!("Hub {version} manifests and changelog agree");
+            Ok(())
         }
-        let commit = options
-            .get("commit")
-            .ok_or("--artifacts requires --commit")?;
-        return publish_candidates(&tag, version, commit, Path::new(directory));
+        (None, Some(directory), Some(commit)) => publish_candidates(
+            &format!("hub/v{version}"),
+            version,
+            commit,
+            Path::new(directory),
+        ),
+        _ => Err(format!(
+            "Build, install and publish Hub candidates with \
+             node tools/release/cli.mjs candidate|install|publish hub\n\n{USAGE}"
+        )),
     }
-    if options.get("commit").is_some() {
-        return Err("--commit requires --artifacts".into());
-    }
-    if let Some(current) = release_by_tag(&tag)?.filter(|release| release["draft"] == false) {
-        verify_published(&current, version, None)?;
-        verify_tag(
-            &tag,
-            current["target_commitish"].as_str().unwrap_or_default(),
-        )?;
-        println!(
-            "Verified existing release {}",
-            current["html_url"].as_str().unwrap_or_default()
-        );
-        return Ok(());
-    }
-    let work = package.join("dist/release").join(version);
-    let work = if only == Some("build") {
-        work.join("build-only")
-    } else {
-        work
-    };
-    fs::create_dir_all(&work)
-        .map_err(|error| format!("cannot create {}: {error}", work.display()))?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(work.join("lock"))
-        .map_err(|error| format!("cannot open the release lock: {error}"))?;
-    lock.try_lock()
-        .map_err(|_| format!("Another Hub {version} release is running"))?;
-    let commit = match (read_state(&work.join("run.json"))?, run_id) {
-        (Some((commit, _)), _) => commit,
-        (None, Some(id)) => api(&format!("actions/runs/{id}"))?["head_sha"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-        (None, None) => api("git/ref/heads/main")?["object"]["sha"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-    };
-    check_available_tag(&tag, &commit)?;
-    committed_notes(&commit, version)?;
-    let artifacts = build(version, &commit, &work, run_id, only.is_none())?;
-    candidate_files(&artifacts, version, &commit)?;
-    println!(
-        "Verified all {} build candidates in {}",
-        TARGETS.len(),
-        artifacts.display()
-    );
-    if only == Some("build") {
-        return Ok(());
-    }
-    let release = release_by_tag(&tag)?.ok_or("The Actions run did not publish the release")?;
-    verify_published(&release, version, None)?;
-    verify_tag(&tag, &commit)?;
-    println!(
-        "Published {}",
-        release["html_url"].as_str().unwrap_or_default()
-    );
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1031,18 +831,5 @@ mod tests {
                 .unwrap_err()
                 .contains("differ")
         );
-    }
-
-    #[test]
-    fn resumes_only_runs_of_the_release_workflow_for_the_commit() {
-        let run = |workflow: &str| {
-            json!({"head_sha": commit(), "head_branch": "main", "event": "workflow_dispatch",
-                "head_repository": {"full_name": REPO},
-                "path": format!(".github/workflows/{workflow}@refs/heads/main")})
-        };
-        assert!(matches_run(&run("cd-hub.yml"), &commit()));
-        assert!(!matches_run(&run("cd-shield.yml"), &commit()));
-        assert!(!matches_run(&run("cd-testrun.yml"), &commit()));
-        assert!(!matches_run(&run("cd-hub.yml"), &"c".repeat(40)));
     }
 }

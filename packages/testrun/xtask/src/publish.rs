@@ -1,5 +1,7 @@
-//! Dispatch or resume the Testrun Release workflow. Its hosted publish job
-//! verifies the candidates, signs the Linux archives and publishes the draft.
+//! `cargo xtask release VERSION`: check the prepared version, and, in the
+//! Testrun Release workflow's publish job, verify the admitted candidate's
+//! artifacts and publish the GitHub release. Candidates are built, installed
+//! and published with `node tools/release/cli.mjs`.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,8 +16,6 @@ use crate::process::{describe, output, run, run_with_input};
 use crate::{Options, Result, package_root, signing};
 
 const REPO: &str = "canonic2/canonic";
-/// The release workflow, then its earlier name, so older runs still resume.
-const WORKFLOWS: &[&str] = &["cd-testrun.yml", "testrun-release.yml"];
 const MCP_CHECK: &str = "testrun MCP initialize";
 
 /// Refuses anything but a stable MAJOR.MINOR.PATCH version.
@@ -82,13 +82,12 @@ pub fn prepared_release(package: &Path, version: &str) -> Result<String> {
 const API_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub const USAGE: &str = "\
-  release VERSION [--only check|build] [--run-id ID]
+  release VERSION --only check
   release VERSION --artifacts DIR --commit SHA
-      Dispatch or resume the Testrun Release workflow on public main.
-      --only check validates the local manifests and changelog.
-      --only build runs without publication and checks the candidates.
-      --run-id adopts a matching workflow run.
-      --artifacts and --commit are for the hosted signing and publish job.";
+      Check the prepared VERSION's manifests and changelog, or, in the
+      release workflow, verify the candidate artifacts in DIR against SHA
+      and publish the GitHub release. Build, install and publish candidates
+      with node tools/release/cli.mjs.";
 
 fn gh() -> Command {
     let mut command = Command::new("gh");
@@ -175,196 +174,6 @@ fn check_available_tag(tag: &str, commit: &str) -> Result<()> {
     match api_optional(&format!("git/ref/tags/{tag}"))? {
         Some(_) => verify_tag(tag, commit),
         None => Ok(()),
-    }
-}
-
-/// The release notes for `version` as committed at `commit` on GitHub.
-fn committed_notes(commit: &str, version: &str) -> Result<String> {
-    if !lower_hex(commit, 40) {
-        return Err("Expected a full public commit SHA".into());
-    }
-    let folder = tempfile::Builder::new()
-        .prefix("testrun-notes-")
-        .tempdir()
-        .map_err(|error| format!("cannot create a work folder: {error}"))?;
-    for name in ["Cargo.toml", "Cargo.lock", "CHANGELOG.md"] {
-        let text = output(gh().args([
-            "api",
-            "-H",
-            "Accept: application/vnd.github.raw",
-            &format!("repos/{REPO}/contents/packages/testrun/{name}?ref={commit}"),
-        ]))?;
-        fs::write(folder.path().join(name), format!("{text}\n"))
-            .map_err(|error| format!("cannot save the committed {name}: {error}"))?;
-    }
-    prepared_release(folder.path(), version)
-}
-
-fn dispatch(version: &str, commit: &str, publish: bool) -> Result<u64> {
-    let body = json!({"ref": "main", "inputs": {"version": version, "commit": commit, "publish": publish}});
-    let reply = api_write(
-        "POST",
-        &format!("actions/workflows/{}/dispatches", WORKFLOWS[0]),
-        &body,
-        &["X-GitHub-Api-Version: 2026-03-10"],
-    )?;
-    reply["workflow_run_id"]
-        .as_u64()
-        .ok_or_else(|| "GitHub did not return the dispatched run".into())
-}
-
-fn matches_run(run: &Value, commit: &str) -> bool {
-    let path = run["path"].as_str().unwrap_or_default();
-    let path = path.split('@').next().unwrap_or_default();
-    run["head_sha"] == commit
-        && run["head_branch"] == "main"
-        && run["event"] == "workflow_dispatch"
-        && run["head_repository"]["full_name"] == REPO
-        && WORKFLOWS
-            .iter()
-            .any(|name| path == format!(".github/workflows/{name}"))
-}
-
-fn wait_for_run(id: u64, run_value: Value) -> Result<()> {
-    println!(
-        "Testrun Release run {}",
-        run_value["html_url"].as_str().unwrap_or_default()
-    );
-    let mut current = run_value;
-    if current["status"] != "completed" {
-        run(gh().args([
-            "run",
-            "watch",
-            &id.to_string(),
-            "--exit-status",
-            "--repo",
-            REPO,
-        ]))?;
-        current = api(&format!("actions/runs/{id}"))?;
-    }
-    if current["conclusion"] == "success" {
-        Ok(())
-    } else {
-        Err(format!(
-            "Testrun Release run {id} failed. Inspect and rerun failed jobs before resuming"
-        ))
-    }
-}
-
-fn release_run(
-    version: &str,
-    commit: &str,
-    state: &Path,
-    run_id: Option<u64>,
-    publish: bool,
-) -> Result<u64> {
-    let saved = read_state(state)?;
-    let id = match (&saved, run_id) {
-        (Some((saved_commit, saved_run)), requested)
-            if saved_commit == commit && requested.is_none_or(|id| id == *saved_run) =>
-        {
-            *saved_run
-        }
-        (Some(_), _) => {
-            return Err(format!(
-                "{} records another run. For a corrected source commit, inspect the existing tag and draft, then move the local release state directory aside before starting a fresh run.",
-                state.display()
-            ));
-        }
-        (None, Some(id)) => id,
-        (None, None) => dispatch(version, commit, publish)?,
-    };
-    let run_value = api(&format!("actions/runs/{id}"))?;
-    validate_run(&run_value, version, commit, publish)?;
-    if saved.is_none() {
-        save_run(state, commit, id)?;
-    }
-    wait_for_run(id, run_value)?;
-    Ok(id)
-}
-
-fn validate_run(run: &Value, version: &str, commit: &str, publish: bool) -> Result<()> {
-    if !matches_run(run, commit) {
-        return Err("The Actions run does not match the prepared public commit".into());
-    }
-    // The workflow declares its dispatch intent in the run name, including
-    // before any jobs start. Only current publish runs can enter publish state.
-    if publish && run["display_title"] != format!("Testrun {version} • publish") {
-        return Err("Choose a Testrun publish run for this version. Use --only build to verify a build-only or legacy run.".into());
-    }
-    Ok(())
-}
-
-fn save_run(state: &Path, commit: &str, id: u64) -> Result<()> {
-    use std::io::Write as _;
-    let parent = state
-        .parent()
-        .ok_or("Release state needs a parent folder")?;
-    let mut pending = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|error| format!("cannot stage {}: {error}", state.display()))?;
-    write!(pending, "{}", json!({"commit": commit, "run": id}))
-        .and_then(|()| pending.as_file().sync_all())
-        .map_err(|error| format!("cannot write {}: {error}", state.display()))?;
-    pending
-        .persist_noclobber(state)
-        .map_err(|error| format!("cannot save {}: {error}", state.display()))?;
-    Ok(())
-}
-
-fn verify_publish_job(id: u64) -> Result<()> {
-    let jobs = api(&format!("actions/runs/{id}/jobs?per_page=100"))?;
-    if !publish_succeeded(&jobs) {
-        return Err(format!(
-            "Run {id} did not publish a release. Use --only build to verify its candidates, or dispatch a publish run."
-        ));
-    }
-    Ok(())
-}
-
-fn publish_succeeded(jobs: &Value) -> bool {
-    jobs["jobs"].as_array().is_some_and(|jobs| {
-        jobs.iter().any(|job| {
-            let name = job["name"].as_str().unwrap_or_default();
-            (name == "publish" || name.ends_with(" / publish")) && job["conclusion"] == "success"
-        })
-    })
-}
-
-fn download_candidates(id: u64, work: &Path) -> Result<PathBuf> {
-    let artifacts = work.join("artifacts");
-    if !artifacts.exists() {
-        let download = tempfile::Builder::new()
-            .prefix("download-")
-            .tempdir_in(work)
-            .map_err(|error| format!("cannot create a download folder: {error}"))?;
-        let downloaded = download.path().join("artifacts");
-        run(gh()
-            .args([
-                "run",
-                "download",
-                &id.to_string(),
-                "--pattern",
-                "testrun-*",
-                "--dir",
-            ])
-            .arg(&downloaded)
-            .args(["--repo", REPO]))?;
-        fs::rename(&downloaded, &artifacts)
-            .map_err(|error| format!("cannot keep the downloaded artifacts: {error}"))?;
-    }
-    Ok(artifacts)
-}
-
-fn read_state(state: &Path) -> Result<Option<(String, u64)>> {
-    if !state.exists() {
-        return Ok(None);
-    }
-    let text = fs::read_to_string(state)
-        .map_err(|error| format!("cannot read {}: {error}", state.display()))?;
-    let value = parse(&text, "run.json")?;
-    match (value["commit"].as_str(), value["run"].as_u64()) {
-        (Some(commit), Some(id)) => Ok(Some((commit.to_owned(), id))),
-        _ => Err(format!("{} is not a saved release run", state.display())),
     }
 }
 
@@ -744,12 +553,13 @@ fn hosted_publish(version: &str, commit: &str, artifacts: &Path) -> Result<()> {
             ("GITHUB_REPOSITORY", REPO),
             ("GITHUB_EVENT_NAME", "workflow_dispatch"),
             ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_SHA", commit),
         ]
         .iter()
         .all(|(name, expected)| std::env::var(name).as_deref() == Ok(*expected))
     {
-        return Err("Publish in the Testrun Release workflow at its public main commit".into());
+        // The workflow's admission job has confirmed `commit` is on main;
+        // the publish job checks it out, so its notes and manifests apply.
+        return Err("Publish in the Testrun Release workflow dispatched from public main".into());
     }
     let checked_out = output(
         Command::new("git")
@@ -799,107 +609,32 @@ fn hosted_publish(version: &str, commit: &str, artifacts: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `cargo xtask release VERSION --only check`, or
+/// `cargo xtask release VERSION --artifacts DIR --commit SHA` in the
+/// release workflow's publish job.
 pub fn main(options: &Options) -> Result<()> {
     let [version] = &options.positional[..] else {
         return Err(format!("release needs VERSION\n\n{USAGE}"));
     };
     check_version(version)?;
-    let only = options.get("only");
-    let run_option = options.get("run-id");
-    match (options.get("artifacts"), options.get("commit")) {
-        (Some(artifacts), Some(commit)) if only.is_none() && run_option.is_none() => {
-            return hosted_publish(version, commit, Path::new(artifacts));
+    match (
+        options.get("only"),
+        options.get("artifacts"),
+        options.get("commit"),
+    ) {
+        (Some("check"), None, None) => {
+            prepared_release(&package_root(), version)?;
+            println!("Testrun {version} manifests and changelog agree");
+            Ok(())
         }
-        (None, None) => {}
-        _ => return Err("Use --artifacts and --commit together for the hosted publish job".into()),
-    }
-    if !matches!(only, None | Some("check" | "build")) {
-        return Err(format!("--only must be check or build\n\n{USAGE}"));
-    }
-    let run_id = run_option
-        .map(|id| {
-            id.parse::<u64>()
-                .map_err(|_| format!("--run-id needs a run number, not {id}"))
-        })
-        .transpose()?;
-    let package = package_root();
-    if only == Some("check") {
-        if run_id.is_some() {
-            return Err("--only check does not use --run-id".into());
+        (None, Some(artifacts), Some(commit)) => {
+            hosted_publish(version, commit, Path::new(artifacts))
         }
-        prepared_release(&package, version)?;
-        println!("Testrun {version} manifests and changelog agree");
-        return Ok(());
+        _ => Err(format!(
+            "Build, install and publish Testrun candidates with \
+             node tools/release/cli.mjs candidate|install|publish testrun\n\n{USAGE}"
+        )),
     }
-    let build_only = only == Some("build");
-    let tag = format!("testrun/v{version}");
-    let work = package.join("dist/release").join(version);
-    fs::create_dir_all(&work)
-        .map_err(|error| format!("cannot create {}: {error}", work.display()))?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(work.join("lock"))
-        .map_err(|error| format!("cannot open the release lock: {error}"))?;
-    lock.try_lock()
-        .map_err(|_| format!("Another Testrun {version} release is running"))?;
-    let state = work.join(if build_only {
-        "run.json"
-    } else {
-        "publish-run.json"
-    });
-    let saved = read_state(&state)?;
-    if !build_only
-        && run_id.is_none()
-        && saved.is_none()
-        && let Some(release) = release_by_tag(&tag)?.filter(|release| release["draft"] == false)
-    {
-        return report_release(
-            &release,
-            &tag,
-            version,
-            release["target_commitish"].as_str().unwrap_or_default(),
-        );
-    }
-    let commit = match (saved, run_id) {
-        (Some((commit, _)), _) => commit,
-        (None, Some(id)) => api(&format!("actions/runs/{id}"))?["head_sha"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-        (None, None) => api("git/ref/heads/main")?["object"]["sha"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-    };
-    committed_notes(&commit, version)?;
-    check_available_tag(&tag, &commit)?;
-    let id = release_run(version, &commit, &state, run_id, !build_only)?;
-    if build_only {
-        let artifacts = download_candidates(id, &work)?;
-        candidate_files(&artifacts, version, &commit)?;
-        println!(
-            "Verified all {} build candidates in {}",
-            TARGETS.len(),
-            artifacts.display()
-        );
-        return Ok(());
-    }
-    verify_publish_job(id)?;
-    let release = release_by_tag(&tag)?
-        .ok_or("The publish job succeeded but GitHub did not list the release")?;
-    report_release(&release, &tag, version, &commit)
-}
-
-fn report_release(release: &Value, tag: &str, version: &str, commit: &str) -> Result<()> {
-    verify_tag(tag, commit)?;
-    verify_published(release, version, None)?;
-    println!(
-        "Verified published release {}",
-        release["html_url"].as_str().unwrap_or_default()
-    );
-    println!("The scheduled website refresh checks {tag}.");
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1113,52 +848,16 @@ mod tests {
     }
 
     #[test]
-    fn refuses_build_only_and_legacy_runs_for_publication() {
-        let mut run = json!({"head_sha": commit(), "head_branch": "main", "event": "workflow_dispatch",
-            "head_repository": {"full_name": REPO}, "path": ".github/workflows/cd-testrun.yml",
-            "display_title": "Testrun 1.2.3 • build-only"});
-        assert!(validate_run(&run, VERSION, &commit(), true).is_err());
-        validate_run(&run, VERSION, &commit(), false).unwrap();
-        run["display_title"] = json!("Testrun Release");
-        assert!(validate_run(&run, VERSION, &commit(), true).is_err());
-        run["display_title"] = json!("Testrun 1.2.3 • publish");
-        assert!(validate_run(&run, "1.2.4", &commit(), true).is_err());
-        validate_run(&run, VERSION, &commit(), true).unwrap();
-        let folder = tempfile::tempdir().unwrap();
-        let state = folder.path().join("publish-run.json");
-        save_run(&state, &commit(), 123).unwrap();
-        assert_eq!(read_state(&state).unwrap(), Some((commit(), 123)));
-        assert!(save_run(&state, &commit(), 456).is_err());
-        assert_eq!(read_state(&state).unwrap(), Some((commit(), 123)));
-    }
-
-    #[test]
-    fn requires_the_publish_job_to_succeed() {
-        let jobs = |conclusion: &str| {
-            json!({"jobs": [
-                {"name": "x86_64-unknown-linux-gnu", "conclusion": "success"},
-                {"name": "publish", "conclusion": conclusion},
-            ]})
-        };
-        assert!(!publish_succeeded(&json!({"jobs": []})));
-        assert!(!publish_succeeded(&jobs("skipped")));
-        assert!(!publish_succeeded(&jobs("failure")));
-        assert!(publish_succeeded(&jobs("success")));
-        assert!(publish_succeeded(&json!({"jobs": [
-            {"name": "release / publish", "conclusion": "success"},
-        ]})));
-    }
-
-    #[test]
-    fn rejects_conflicting_release_options_before_remote_access() {
+    fn local_release_modes_point_to_the_candidate_tooling_before_remote_access() {
         for (args, error) in [
+            (&["1.2.3"][..], "node tools/release/cli.mjs"),
             (
-                &["1.2.3", "--artifacts", "acme"][..],
-                "Use --artifacts and --commit",
+                &["1.2.3", "--only", "build"][..],
+                "node tools/release/cli.mjs",
             ),
             (
-                &["1.2.3", "--only", "check", "--run-id", "12"][..],
-                "--only check does not use",
+                &["1.2.3", "--artifacts", "acme"][..],
+                "node tools/release/cli.mjs",
             ),
             (
                 &[
@@ -1168,9 +867,9 @@ mod tests {
                     "--commit",
                     "abc",
                     "--only",
-                    "build",
+                    "check",
                 ][..],
-                "Use --artifacts and --commit",
+                "node tools/release/cli.mjs",
             ),
             (
                 &["1.2.3\n", "--only", "check"][..],
@@ -1178,8 +877,7 @@ mod tests {
             ),
         ] {
             let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-            let options =
-                Options::parse(&args, &["only", "run-id", "artifacts", "commit"]).unwrap();
+            let options = Options::parse(&args, &["only", "artifacts", "commit"]).unwrap();
             assert!(main(&options).unwrap_err().contains(error));
         }
     }
@@ -1205,18 +903,5 @@ mod tests {
                 .unwrap_err()
                 .contains("differ")
         );
-    }
-
-    #[test]
-    fn resumes_only_runs_of_the_release_workflow_for_the_commit() {
-        let run = |workflow: &str| {
-            json!({"head_sha": commit(), "head_branch": "main", "event": "workflow_dispatch",
-                "head_repository": {"full_name": REPO},
-                "path": format!(".github/workflows/{workflow}@refs/heads/main")})
-        };
-        assert!(matches_run(&run("cd-testrun.yml"), &commit()));
-        assert!(matches_run(&run("testrun-release.yml"), &commit()));
-        assert!(!matches_run(&run("cd-hub.yml"), &commit()));
-        assert!(!matches_run(&run("cd-testrun.yml"), &"c".repeat(40)));
     }
 }

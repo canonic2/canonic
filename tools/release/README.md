@@ -1,0 +1,125 @@
+# Release tooling
+
+Every CLI product is released the same way: build a signed candidate once,
+install that build on your own machine and test it, then publish exactly
+those bytes. Nothing is rebuilt between testing and publication. The tooling
+names no product: each package describes itself in a `release.json`, and
+command-line options can supply or override any of it.
+
+```sh
+node tools/release/cli.mjs candidate hub 1.2.3
+node tools/release/cli.mjs install hub --candidate 1.2.3
+# test the installed hub
+node tools/release/cli.mjs publish hub 1.2.3
+```
+
+The first argument after the command is the package: a folder such as
+`packages/hub`, or a bare name for a folder under `packages/`. Run the CLI
+with Node 24 and an authenticated GitHub CLI (`gh`) that can dispatch
+workflows in the product's repository. `node tools/release/cli.mjs --help`
+lists the commands and options.
+
+## Describe a product
+
+`PACKAGE/release.json` holds what differs between products. Every field has
+a command-line option of the same name that overrides it:
+
+| Field | Option | Default | Meaning |
+| --- | --- | --- | --- |
+| `name` | `--name` | the folder name | Artifact prefix (`NAME-TARGET`) and tag prefix (`NAME/vVERSION`) |
+| `title` | `--title` | `Name` | Name in run titles: `TITLE VERSION • candidate` |
+| `repository` | `--repository` | required | `OWNER/NAME` that builds and publishes it |
+| `workflow` | `--workflow` | `cd-NAME.yml` | Release workflow taking `version`, `commit` and `candidate_run` |
+| `binary` | `--binary` | `NAME` | Executable inside the archive's top folder |
+| `share` | `--share` | none | Resource folder installed under `PREFIX/share` |
+| `targets` | `--targets A,B` | the six Rust targets | Targets the candidate holds |
+| `afterInstall` | `--after-install` | none | Commands the installed executable runs to register itself |
+
+Each `afterInstall` step is `{ "run": [PROGRAM, ARGS...], "platforms": [...] }`,
+where `{binary}` stands for the installed executable and `platforms`, when
+present, limits the step to those hosts (`darwin`, `linux`). On the command
+line the same step is `--after-install 'darwin: {binary} managed-publish'`.
+
+The release workflow names its runs `TITLE VERSION • candidate` and
+`TITLE VERSION • publish`, uploads one artifact per target named
+`NAME-TARGET`, and holds `NAME-VERSION-TARGET.tar.gz` (`.zip` for Windows)
+with its `.sha256` and `candidate.json` in each.
+
+## The flow
+
+1. **Prepare.** Set the package's version and write one `## VERSION` entry
+   in its `CHANGELOG.md`, which becomes the release notes. Push the release
+   commit to `main` and wait for the product's CI.
+2. **Candidate.** `candidate PACKAGE VERSION` dispatches the product's release
+   workflow for the current `main` tip with no `candidate_run`. That run
+   checks CI, builds every target natively, signs and notarizes the macOS
+   executables, signs the Linux archives with Cosign and attests every
+   artifact. The command waits for the run, then downloads and checks every
+   target's artifact. Pass `--run ID` to adopt a candidate run that was
+   dispatched another way.
+3. **Install.** `install PACKAGE --candidate VERSION` installs this host's
+   archive from the downloaded candidate into `~/.local/bin`, or into
+   `--prefix DIR`'s `bin`. It verifies the checksum and the candidate record,
+   then the signature against your trusted keys: `codesign` against the
+   Developer ID fingerprint on macOS, `cosign verify-blob` against the public
+   key on Linux. It checks that the binary reports the version, installs the
+   `share` folder when there is one, then runs the `afterInstall` steps. A
+   failed check leaves the installed binary untouched.
+4. **Publish.** `publish PACKAGE VERSION` dispatches the same workflow with
+   the saved candidate run as `candidate_run`. The workflow builds nothing:
+   `admit` confirms the run is a successful candidate of this version, built
+   from a commit on `main`, with every artifact still retained. The publish
+   job then downloads those artifacts, verifies them again, creates the
+   `NAME/vVERSION` draft at the candidate's commit with the changelog entry,
+   uploads the assets, compares their digests and publishes. The command
+   waits and checks the published release.
+5. **Verify.** Check the published release with
+   `gh release view NAME/vVERSION -R REPOSITORY`.
+
+If a candidate run fails, inspect it with
+`gh run view RUN_ID -R REPOSITORY --log-failed`, fix the cause, and rerun the
+failed jobs with `gh run rerun RUN_ID -R REPOSITORY --failed`. Then rerun
+`candidate`, which resumes the saved run. A source fix needs a new commit and
+a new candidate. Move `PACKAGE/dist/release/VERSION/` aside first, since it
+records the old run.
+
+Candidate artifacts stay available for the repository's Actions retention
+period. A candidate whose artifacts have expired cannot be published; build
+a new one.
+
+## Local state
+
+Each candidate lives in the package's ignored `PACKAGE/dist/release/VERSION/`
+folder:
+
+- `run.json`: the candidate's commit and run ID. Once written, it pins the
+  folder to that run.
+- `artifacts/NAME-TARGET/`: one folder per target, as the workflow uploads
+  it. Each holds the archive, its `.sha256` file and `candidate.json`
+  (`version`, `target`, `commit`, `archive`, `sha256`). macOS folders also hold
+  `macos-signing.json`, and Linux folders hold the `.sigstore.json` signature
+  bundle.
+
+## Trusted keys
+
+`install` reads two settings from the environment or the repository's `.env`
+file:
+
+- `CANONIC_MACOS_SIGNING_FINGERPRINT`: the SHA-1 fingerprint (40 hex digits)
+  of the Developer ID Application certificate.
+- `CANONIC_LINUX_SIGNING_PUBLIC_KEY`: the absolute path of the Linux release
+  public key PEM. Linux installs need `cosign` on `PATH`.
+
+Install supports macOS and Linux on x64 and ARM64.
+
+## Files
+
+Both repositories keep identical copies of this folder.
+
+- `cli.mjs`: the command-line entry point.
+- `product.mjs`: reading `release.json` and the options, target names.
+- `candidate.mjs`: candidate runs, local state, artifact checks and admission.
+- `install.mjs`: signature verification and installation.
+- `github.mjs`: the `gh` calls.
+
+The tests run with `node --test tools/release/*.test.mjs`.

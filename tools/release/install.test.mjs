@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+
+import { workDirectory } from './candidate.mjs';
+import { COMMIT, RUN, VERSION, fixtureProduct, temporary, writeTarget } from './fixtures.test-helper.mjs';
+import { checkEntries, installCandidate } from './install.mjs';
+
+const LINUX = 'x86_64-unknown-linux-gnu';
+const quiet = () => {};
+
+/**
+ * A downloaded candidate for this product's Linux x64 target, a fake Cosign
+ * that accepts or refuses every signature, and the paths a test checks.
+ */
+function setup(t, name, { cosign = 0, extra } = {}) {
+  const root = temporary(t);
+  const subject = fixtureProduct(root, name);
+  const work = workDirectory(subject, VERSION);
+  fs.mkdirSync(path.join(work, 'artifacts'), { recursive: true });
+  fs.writeFileSync(path.join(work, 'run.json'), JSON.stringify({ commit: COMMIT, run: RUN }));
+  const calls = path.join(root, 'calls.log');
+  const target = writeTarget(path.join(work, 'artifacts'), subject, LINUX, { calls, extra });
+  const tools = path.join(root, 'tools');
+  fs.mkdirSync(tools);
+  fs.writeFileSync(path.join(tools, 'cosign'), `#!/bin/sh\necho "$@" >> '${path.join(root, 'cosign.log')}'\nexit ${cosign}\n`, { mode: 0o755 });
+  const key = path.join(root, 'release.pub');
+  fs.writeFileSync(key, 'public key');
+  const env = { CANONIC_LINUX_SIGNING_PUBLIC_KEY: key };
+  const previous = process.env.PATH;
+  process.env.PATH = `${tools}${path.delimiter}${previous}`;
+  t.after(() => { process.env.PATH = previous; });
+  const prefix = path.join(root, 'prefix');
+  const install = (overrides = {}) => installCandidate({
+    product: subject, version: VERSION, root, prefix, env, platform: 'linux', arch: 'x64', log: quiet, ...overrides,
+  });
+  return { root, prefix, calls, target, install };
+}
+
+test('archive entries must stay inside the archive folder', () => {
+  assert.deepEqual(checkEntries('acme-1/\nacme-1/acme\n', 'acme-1'), ['acme-1/', 'acme-1/acme']);
+  for (const listing of ['acme-1/../evil\n', '/etc/passwd\n', 'other/acme\n', 'acme-1//acme\n', '']) {
+    assert.throws(() => checkEntries(listing, 'acme-1'));
+  }
+});
+
+test('installs the signed candidate bytes and runs the configured registration', async t => {
+  const { prefix, calls, root, target, install } = setup(t, 'acme');
+  const result = await install();
+
+  const installed = path.join(prefix, 'bin', 'acme');
+  assert.equal(result.installed, installed);
+  assert.deepEqual([result.run, result.commit], [RUN, COMMIT]);
+  assert.equal(fs.readdirSync(path.join(prefix, 'bin')).join(), 'acme', 'no staging left behind');
+  assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['--version', `register ${installed}`]);
+  const verified = fs.readFileSync(path.join(root, 'cosign.log'), 'utf8');
+  assert.match(verified, /verify-blob --key \S+release\.pub --bundle \S+\.sigstore\.json/);
+  assert.ok(verified.trim().endsWith(target.archive));
+});
+
+test('a refused signature or changed archive leaves the installed executable alone', async t => {
+  const refused = setup(t, 'acme', { cosign: 1 });
+  fs.mkdirSync(path.join(refused.prefix, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(refused.prefix, 'bin', 'acme'), 'previous');
+  await assert.rejects(refused.install(), /Cosign signature verification failed/);
+  assert.equal(fs.readFileSync(path.join(refused.prefix, 'bin', 'acme'), 'utf8'), 'previous');
+  assert.equal(fs.readdirSync(path.join(refused.prefix, 'bin')).join(), 'acme');
+
+  const changed = setup(t, 'acme');
+  fs.appendFileSync(changed.target.archive, 'tampered');
+  await assert.rejects(changed.install(), /does not match its candidate record/);
+  assert.equal(fs.existsSync(path.join(changed.prefix, 'bin', 'acme')), false);
+});
+
+test('installation needs the trusted public key and a downloaded candidate', async t => {
+  const { install, root } = setup(t, 'acme');
+  await assert.rejects(install({ env: {} }), /CANONIC_LINUX_SIGNING_PUBLIC_KEY/);
+  await assert.rejects(install({ version: '9.9.9' }), /No Acme 9\.9\.9 candidate.*cli\.mjs candidate packages\/acme 9\.9\.9/);
+  await assert.rejects(install({ platform: 'win32' }), /supports macOS and Linux/);
+  assert.equal(fs.existsSync(path.join(root, 'cosign.log')), false);
+});
+
+test('a product with resources replaces them, and platform-only steps skip other hosts', async t => {
+  const { prefix, calls, install } = setup(t, 'widget', { extra: { 'share/widget/runner/new.txt': 'new' } });
+  fs.mkdirSync(path.join(prefix, 'share/widget/runner'), { recursive: true });
+  fs.writeFileSync(path.join(prefix, 'share/widget/runner/old.txt'), 'old');
+  await install();
+  assert.deepEqual(fs.readdirSync(path.join(prefix, 'share/widget/runner')), ['new.txt']);
+  assert.ok(fs.statSync(path.join(prefix, 'bin', 'widget')).isFile());
+  // The darwin-only registration does not run on this Linux install.
+  assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['--version']);
+});

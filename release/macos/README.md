@@ -46,12 +46,14 @@ tarballs do not support stapling. Apple publishes their tickets for online
 assessment. Stapleable app bundles carry the ticket in the shipped artifact.
 [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
-Use a build-only dispatch for a planned release to qualify the protected jobs
-without publishing. Inspect both macOS signing receipts for the expected
+Every release starts as a candidate run, built with
+`node tools/release/cli.mjs candidate PRODUCT VERSION` (see the
+[release tooling](../../tools/release/README.md)), which runs the protected
+jobs without publishing. Inspect both macOS signing receipts for the expected
 fingerprint, submission ID and final artifact digest. If Apple rejects a
 submission, inspect the submission ID in the separately authorized Apple
 operator session. Build a new signed candidate if the retained candidate
 predates signing or its certificate fingerprint differs from the release pin.
-If publication fails after the asset digests have been recorded, retry the
-publish job with its original candidate artifacts. A fresh signature carries
-a new timestamp and can change the archive digest.
+Publication promotes the candidate's own artifacts, so a failed publish job
+can be retried without signing again. A fresh signature carries a new
+timestamp and can change the archive digest.

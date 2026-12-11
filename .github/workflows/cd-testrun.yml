@@ -1,21 +1,21 @@
 name: Testrun Release
-run-name: Testrun ${{ inputs.version }} • ${{ inputs.publish && 'publish' || 'build-only' }}
+run-name: Testrun ${{ inputs.version }} • ${{ inputs.candidate_run && 'publish' || 'candidate' }}
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Testrun version in Cargo.toml and CHANGELOG.md
+        description: Prepared version in Cargo.toml and CHANGELOG.md
         required: true
         type: string
       commit:
         description: Full SHA of the prepared public main commit
         required: true
         type: string
-      publish:
-        description: Create and publish the GitHub release (signing runs on main regardless)
-        default: true
-        type: boolean
+      candidate_run:
+        description: Candidate run to publish; leave empty to build a new candidate
+        default: ''
+        type: string
 
 permissions: {}
 
@@ -33,4 +33,4 @@ jobs:
       product: testrun
       version: ${{ inputs.version }}
       commit: ${{ inputs.commit }}
-      publish: ${{ inputs.publish }}
+      candidate_run: ${{ inputs.candidate_run }}
