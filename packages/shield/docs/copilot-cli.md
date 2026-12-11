@@ -43,11 +43,14 @@ are unsupported; the Shield MCP tools remain available for inspection and
 proposal preparation. Policy changes use a fresh terminal review.
 
 Native Ask asks Copilot to confirm the request. In prompt mode, Copilot refuses
-Ask because it cannot show a prompt, even with `--allow-all-tools`. Interactive
-acceptance and cancellation have not been verified. Copilot blocks a crashed
-command hook, but a timed-out hook continues under native permissions. Shield
-uses a ten-second limit, so a timeout leaves that call without Shield
-enforcement.
+Ask because it cannot show a prompt, even with `--allow-all-tools`. On macOS
+with Copilot CLI 1.0.124 and a local provider, interactive Ask displayed
+`Yes` / `No (Esc to stop)` (including under `--allow-all-tools`), withheld the
+file until Enter confirmed Yes, linked the resulting `postToolUse` completion
+via `toolCallId`, and aborted without returning file content on Esc. Copilot
+blocks a crashed command hook, but a timed-out hook continues under native
+permissions. Shield uses a ten-second limit, so a timeout leaves that call
+without Shield enforcement.
 
 macOS checks with Copilot CLI 1.0.124 and a local provider verified that
 `preToolUse`, `postToolUse` and `postToolUseFailure` carry the same
@@ -59,7 +62,9 @@ completions remain unlinked.
 
 macOS checks with Copilot CLI 1.0.124 and a local provider verified headless
 hook loading and Allow/Deny interception for both direct Shield installations
-and Hub-published `.github/hooks/shield.json` (with `--disable-mcp-server
-shield`). Live loading of the Hub-published MCP entry inside a Copilot session
-remains unverified. Ordinary working-file access covers temporary folders and
-selected skill libraries, excluding session outputs and other runtime assets.
+and Hub-published `.github/hooks/shield.json`, as well as live session loading
+of the Hub-published `.mcp.json` entry (`shield-status` executed alongside
+native `view` Allow/Deny interception in the same session, with sufficient
+model context budget for all loaded MCP tools). Ordinary working-file access
+covers temporary folders and selected skill libraries, excluding session
+outputs and other runtime assets.
