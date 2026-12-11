@@ -19,6 +19,7 @@ export const PRODUCT_OPTIONS = {
   title: { type: 'string' },
   repository: { type: 'string' },
   workflow: { type: 'string' },
+  ci: { type: 'string' },
   binary: { type: 'string' },
   share: { type: 'string' },
   targets: { type: 'string' },
@@ -56,6 +57,7 @@ export function loadProduct(root, spec, options = {}) {
     title: pick('title') ?? name[0].toUpperCase() + name.slice(1),
     repository: pick('repository'),
     workflow: pick('workflow') ?? `cd-${name}.yml`,
+    ci: pick('ci') ?? `ci-${name}.yml`,
     binary: pick('binary') ?? name,
     share: pick('share'),
     targets: options.targets ? options.targets.split(',') : config.targets ?? DEFAULT_TARGETS,
@@ -64,7 +66,7 @@ export function loadProduct(root, spec, options = {}) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(product.repository ?? '')) {
     throw new Error(`Set "repository" (OWNER/NAME) in ${file} or pass --repository.`);
   }
-  for (const key of ['name', 'workflow']) {
+  for (const key of ['name', 'workflow', 'ci']) {
     if (!/^[\w.-]+$/.test(product[key])) throw new Error(`Invalid ${key} ${product[key]}.`);
   }
   for (const step of product.afterInstall) {

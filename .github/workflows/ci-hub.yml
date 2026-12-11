@@ -3,7 +3,7 @@ name: Hub CI
 on:
   pull_request:
     branches: [main]
-    paths: &paths
+    paths:
       - '.github/workflows/cd-cli-release.yml'
       - '.github/workflows/cd-preflight.yml'
       - '.github/workflows/cd-hub.yml'
@@ -18,9 +18,6 @@ on:
       - 'packages/process-kit/**'
       - 'packages/tui-kit/**'
       - 'tools/docker/linux-release/**'
-  push:
-    branches: [main]
-    paths: *paths
   workflow_dispatch:
 
 permissions:
@@ -154,7 +151,7 @@ jobs:
     name: Hub runtime on macOS
     # Route trusted canonic2/canonic runs to NoMac CI to avoid GitHub's
     # macos-15 arm64 queue; fork PR protection relies on repo approval policy.
-    runs-on: ${{ github.repository == 'canonic2/canonic' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'canonic2/canonic')) && 'nomac' || 'macos-15' }}
+    runs-on: ${{ github.repository == 'canonic2/canonic' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'canonic2/canonic')) && 'nomac' || 'macos-15' }}
     timeout-minutes: 30
     defaults:
       run:

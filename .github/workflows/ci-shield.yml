@@ -3,7 +3,7 @@ name: Shield CI
 on:
   pull_request:
     branches: [main]
-    paths: &paths
+    paths:
       - '.github/workflows/cd-cli-release.yml'
       - '.github/workflows/cd-preflight.yml'
       - '.github/workflows/cd-shield.yml'
@@ -17,9 +17,6 @@ on:
       - 'packages/registry-kit/**'
       - 'packages/tui-kit/**'
       - 'tools/docker/linux-release/**'
-  push:
-    branches: [main]
-    paths: *paths
   workflow_dispatch:
 
 permissions:
