@@ -73,6 +73,14 @@ const QWEN: &str = "https://qwenlm.github.io/qwen-code-docs/en/users/features/mc
 const KIRO: &str = "https://kiro.dev/docs/mcp/configuration/";
 const KIMI: &str = "https://moonshotai.github.io/kimi-code/en/customization/mcp.html";
 const OPENCODE: &str = "https://github.com/anomalyco/opencode/blob/dev/services/site/src/docs/v1/content/mcp-servers.mdx";
+const OPENCODE_HOOKS: Support = Support::Supported {
+    evidence: &[
+        Evidence::AdapterImplemented,
+        Evidence::FixtureCovered {
+            test: "agent_config::publication::tests::opencode_v1_plugin_hooks_publish_adopt_and_withdraw",
+        },
+    ],
+};
 const KILO: &str = "https://kilo.ai/docs/automate/mcp/using-in-cli";
 const KILO_SCHEMA: &str = "https://app.kilo.ai/config.json";
 const AMP: &str = "https://ampcode.com/docs/customize/mcp";
@@ -345,6 +353,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                     reason: "OpenCode 1.x oauth config has no callback URL or port; those require OpenCode 2.x",
                 },
             ),
+            (Feature::Hooks, OPENCODE_HOOKS),
         ],
     },
     Surface {

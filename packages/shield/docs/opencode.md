@@ -15,11 +15,18 @@ Setup writes `.opencode/plugins/shield.js` and adds Shield to V1
 `opencode.json`. It preserves unrelated plugins/settings and refuses edited
 Shield files. Remove it with `shield mcp setup --remove --agent opencode`.
 
+For a Hub-managed project, run `shield mcp setup --agent hub` to prepare
+Shield's shared definition (handing over any existing direct OpenCode plugin
+installation without modifying its files), then run `hub setup --agent opencode`.
+Hub publishes both the MCP entry in `opencode.json` and the portable plugin in
+`.opencode/plugins/shield.js`. Use Hub to update, adopt or remove those entries,
+then restart OpenCode and check coverage with `shield doctor`.
+
 The plugin checks file reads/writes, directory searches and
 fetch/search requests through the shared policy. It leaves tool execution with
 OpenCode. Unmapped tools, including `apply_patch` and `multiedit`, are withheld;
-only todo bookkeeping bypasses inspection. External MCP
-policy bindings and Hub-managed publication are unsupported.
+only todo bookkeeping bypasses inspection. External MCP policy bindings are
+unsupported.
 
 After Allow, Shield installs a frozen copy of the exact evaluated arguments
 and locks the host's argument property. A later plugin that changes those

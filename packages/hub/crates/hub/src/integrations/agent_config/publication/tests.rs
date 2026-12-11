@@ -3730,7 +3730,7 @@ fn copilot_hook_journal_refuses_older_readers() {
         .plan(&Selection::default(), false)
         .unwrap()
         .accepted();
-    assert_eq!(operation.catalog, "2026-12-10.1");
+    assert_eq!(operation.catalog, "2026-12-11.1");
     let serialized = serde_json::to_value(&operation).unwrap();
     assert_eq!(serialized["copilot_hooks"], true);
     let Err(error) = serde_json::from_value::<OlderOperation>(serialized.clone()) else {
@@ -7042,4 +7042,287 @@ fn the_personal_baseline_publishes_attribution_to_claude_user_settings() {
         home.json(".claude/settings.json")["attribution"],
         json!({"commit": "", "pr": ""})
     );
+}
+
+fn opencode_shield_source(events: &str, plugin: &str) -> String {
+    format!(
+        "schema_version: 1\nconnection:\n  transport: stdio\n  command: shield\n  args: [mcp, serve, --project, '.', --agent, '{{agent}}']\nhooks:\n  - agents: [opencode]\n    events: [{events}]\n    plugin: {plugin:?}\n"
+    )
+}
+
+#[test]
+fn opencode_v1_plugin_hooks_publish_adopt_and_withdraw() {
+    let plugin = "// Acme OpenCode V1 plugin.\nexport default async function acmePlugin() {\n  return {};\n}\n";
+    let shield_yml = opencode_shield_source("pre_tool_use, post_tool_use", plugin);
+    let user_plugin = "export default async function userPlugin() { return {}; }\n";
+    let project = Project::new(&[
+        (
+            ".hub/config.yml",
+            "schema_version: 1\npermissions:\n  authority: shield\n",
+        ),
+        (".hub/mcp/shield.yml", &shield_yml),
+        (
+            "opencode.json",
+            "{\"mcp\":{\"acme\":{\"type\":\"remote\",\"url\":\"https://example.com/mcp\"}}}",
+        ),
+        (".opencode/plugins/user.js", user_plugin),
+    ])
+    .choosing(&["opencode"]);
+
+    // Adding an OpenCode plugin requires confirmation and suppresses the MCP-only warning.
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let review = plan.review();
+    assert_eq!(review["hooks_changed"], true, "{review}");
+    assert!(plan.requires_confirmation(), "{review}");
+    assert!(
+        !review["enforcement_notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|notice| notice
+                .as_str()
+                .is_some_and(|text| text.contains("MCP access alone"))),
+        "{review}"
+    );
+    plan.apply(&project.environment()).unwrap();
+    assert_eq!(project.read(".opencode/plugins/shield.js"), plugin);
+    assert_eq!(project.read(".opencode/plugins/user.js"), user_plugin);
+    assert_eq!(
+        project.json("opencode.json")["mcp"]["shield"]["command"][6],
+        "opencode"
+    );
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
+
+    // External edit is an ownership conflict; external deletion is OwnedHooksRemoved.
+    project.edit(".opencode/plugins/shield.js", "// edited\n");
+    assert!(matches!(
+        project.plan(&Selection::default(), false),
+        Err(Error::OwnershipConflict(_))
+    ));
+    fs::remove_file(project.temp.path().join(".opencode/plugins/shield.js")).unwrap();
+    assert!(matches!(
+        project.plan(&Selection::default(), false),
+        Err(Error::OwnedHooksRemoved { .. })
+    ));
+    project
+        .plan(&Selection::default(), true)
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert_eq!(project.read(".opencode/plugins/shield.js"), plugin);
+
+    // Withdrawal deletes only Hub's plugin and leaves unrelated plugins intact.
+    let effective = resolve::resolve(Snapshot::capture(&project.root()).unwrap()).unwrap();
+    let remove = removal(&effective, &project.environment()).unwrap();
+    assert_eq!(remove.review()["hooks_changed"], true);
+    remove.apply(&project.environment()).unwrap();
+    assert!(
+        !project
+            .temp
+            .path()
+            .join(".opencode/plugins/shield.js")
+            .exists()
+    );
+    assert_eq!(project.read(".opencode/plugins/user.js"), user_plugin);
+    assert!(project.json("opencode.json")["mcp"]["acme"].is_object());
+    assert!(project.json("opencode.json")["mcp"].get("shield").is_none());
+
+    // Adopting an existing exact-match plugin succeeds with --adopt.
+    project.edit(".opencode/plugins/shield.js", plugin);
+    let exact = project.plan(&Selection::default(), false).unwrap();
+    assert!(
+        exact.review()["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| {
+                e["destination"] == ".opencode/plugins/shield.js"
+                    && e["action"] == "exact_match_unowned"
+            })
+    );
+    project
+        .plan(&Selection::default(), true)
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert_eq!(project.read(".opencode/plugins/shield.js"), plugin);
+}
+
+#[test]
+fn opencode_v1_plugin_hooks_update_recover_and_gate_shield_publication() {
+    let v1 = "export default async function acmePlugin() { return { v: 1 }; }\n";
+    let v2 = "export default async function acmePlugin() { return { v: 2 }; }\n";
+    let project = Project::new(&[
+        (
+            ".hub/config.yml",
+            "schema_version: 1\npermissions:\n  authority: shield\n",
+        ),
+        (
+            ".hub/mcp/shield.yml",
+            &opencode_shield_source("post_tool_use", v1),
+        ),
+    ])
+    .choosing(&["opencode"]);
+
+    // A post_tool_use-only plugin still keeps the MCP-only enforcement warning.
+    let post_only = project.plan(&Selection::default(), false).unwrap();
+    assert!(
+        post_only.review()["enforcement_notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|notice| notice
+                .as_str()
+                .is_some_and(|text| text.contains("MCP access alone")))
+    );
+    post_only.apply(&project.environment()).unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        use super::checkout::{ShieldPublication, shield_publication};
+        assert_eq!(
+            shield_publication(&project.root().path, "opencode").unwrap(),
+            ShieldPublication::HooksMissing
+        );
+    }
+
+    // Editing shield.yml to add pre_tool_use without applying keeps ShieldPublication::HooksMissing.
+    project.edit(
+        ".hub/mcp/shield.yml",
+        &opencode_shield_source("pre_tool_use, post_tool_use", v2),
+    );
+    #[cfg(target_os = "macos")]
+    {
+        use super::checkout::{ShieldPublication, shield_publication};
+        assert_eq!(
+            shield_publication(&project.root().path, "opencode").unwrap(),
+            ShieldPublication::HooksMissing
+        );
+    }
+
+    // Updating the plugin requires confirmation and updates bytes on disk.
+    let update = project.plan(&Selection::default(), false).unwrap();
+    assert_eq!(update.review()["hooks_changed"], true);
+    assert!(update.requires_confirmation());
+    update.apply(&project.environment()).unwrap();
+    assert_eq!(project.read(".opencode/plugins/shield.js"), v2);
+    #[cfg(target_os = "macos")]
+    {
+        use super::checkout::{ShieldPublication, shield_publication};
+        assert_eq!(
+            shield_publication(&project.root().path, "opencode").unwrap(),
+            ShieldPublication::Published
+        );
+    }
+
+    // Interrupted withdrawal journal reloads and finishes cleanly via unfinished recovery.
+    let effective = resolve::resolve(Snapshot::capture(&project.root()).unwrap()).unwrap();
+    let remove = removal(&effective, &project.environment()).unwrap();
+    let op = remove.accepted();
+    assert!(
+        op.effects
+            .iter()
+            .any(|e| e.plugin_hook && e.bundle_root.is_none())
+    );
+    state::save(&project.root(), &op).unwrap();
+    let pending = unfinished::assess(&project.root(), Some(&project.environment()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.review()["action"], "finish");
+    pending.finish(&project.environment()).unwrap();
+    assert!(
+        !project
+            .temp
+            .path()
+            .join(".opencode/plugins/shield.js")
+            .exists()
+    );
+
+    // OpenCode V2 opencode.json still refuses even when a plugin hook is declared.
+    let v2_project = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/shield.yml",
+            &opencode_shield_source("pre_tool_use", v1),
+        ),
+        ("opencode.json", "{\"mcp\":{\"servers\":{}}}"),
+    ])
+    .choosing(&["opencode"]);
+    assert!(matches!(
+        v2_project.plan(&Selection::default(), false),
+        Err(Error::CapabilityUnavailable(_))
+    ));
+}
+
+#[test]
+fn opencode_v1_plugin_hooks_support_user_scope_and_refuse_invalid_combinations() {
+    let plugin = "export default async function acmePlugin() { return {}; }\n";
+    let server = format!(
+        "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme\nhooks:\n  - agents: [opencode]\n    events: [pre_tool_use, post_tool_use]\n    plugin: {plugin:?}\n"
+    );
+    let mut home = Project::new(&[CONFIG, (".hub/mcp/acme.yml", &server)]).choosing(&["opencode"]);
+    home.scope = Scope::User;
+    home.sync().unwrap();
+    assert_eq!(home.read(".config/opencode/plugins/acme.js"), plugin);
+
+    // XDG_CONFIG_HOME ending in `skills` still publishes and withdraws cleanly as a plugin.
+    let xdg = tempfile::TempDir::new().unwrap();
+    let xdg_skills = xdg.path().canonicalize().unwrap().join("skills");
+    fs::create_dir_all(&xdg_skills).unwrap();
+    let mut xdg_home =
+        Project::new(&[CONFIG, (".hub/mcp/acme.yml", &server)]).choosing(&["opencode"]);
+    xdg_home.scope = Scope::User;
+    xdg_home
+        .agent_homes
+        .insert("xdg".into(), xdg_skills.clone());
+    xdg_home.sync().unwrap();
+    assert_eq!(
+        fs::read_to_string(xdg_skills.join("opencode/plugins/acme.js")).unwrap(),
+        plugin
+    );
+    let effective = resolve::resolve(Snapshot::capture(&xdg_home.root()).unwrap()).unwrap();
+    removal(&effective, &xdg_home.environment())
+        .unwrap()
+        .apply(&xdg_home.environment())
+        .unwrap();
+    assert!(!xdg_skills.join("opencode/plugins/acme.js").exists());
+
+    // Command hooks on OpenCode, plugin hooks on non-OpenCode, unsupported events,
+    // and duplicate plugins for one server all refuse.
+    for (agents, hooks_yaml, expected) in [
+        (
+            &["opencode"][..],
+            "  - agents: [opencode]\n    events: [pre_tool_use]\n    command: \"acme check\"\n",
+            "requires a plugin module",
+        ),
+        (
+            &["claude"][..],
+            "  - agents: [claude]\n    events: [pre_tool_use]\n    plugin: \"export default async function() {}\\n\"\n",
+            "only supported for OpenCode",
+        ),
+        (
+            &["opencode"][..],
+            "  - agents: [opencode]\n    events: [permission_request]\n    plugin: \"export default async function() {}\\n\"\n",
+            "has no PermissionRequest hook event",
+        ),
+        (
+            &["opencode"][..],
+            "  - agents: [opencode]\n    events: [pre_tool_use]\n    plugin: \"export default async function() {}\\n\"\n  - agents: [opencode]\n    events: [post_tool_use]\n    plugin: \"export default async function() {}\\n\"\n",
+            "at most one OpenCode V1 plugin hook",
+        ),
+    ] {
+        let bad = format!(
+            "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme\nhooks:\n{hooks_yaml}"
+        );
+        let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", &bad)]).choosing(agents);
+        let Err(Error::CapabilityUnavailable(message)) = project.plan(&Selection::default(), false)
+        else {
+            panic!("expected capability refusal for {hooks_yaml}");
+        };
+        assert!(message.contains(expected), "{message}");
+    }
 }

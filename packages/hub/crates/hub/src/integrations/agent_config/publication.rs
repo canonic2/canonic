@@ -1017,7 +1017,8 @@ fn prepare(
                 "A native destination has both file and entry owners".into(),
             ));
         }
-        if item.is_some_and(|item| item.surfaces.iter().any(|host| host == "opencode"))
+        if !document.whole
+            && item.is_some_and(|item| item.surfaces.iter().any(|host| host == "opencode"))
             && let Some(before) = document.before.as_deref()
             && hosts::opencode_v2_file(before, *format)
                 .map_err(|error| codec(&error, &key.destination))?
@@ -1131,7 +1132,9 @@ fn prepare(
                 None => Action::Add,
                 Some(_) if adopt => Action::Add,
                 Some(_) => {
-                    if key.list && key.key.first().is_some_and(|key| key == "hooks") {
+                    if (key.list && key.key.first().is_some_and(|key| key == "hooks"))
+                        || is_plugin_hook(key, server)
+                    {
                         missing_hook_files.insert(key.destination.as_str());
                         missing_hook_count += 1;
                     } else if connection_approval {
@@ -1232,6 +1235,7 @@ fn prepare(
         if action.changes() {
             let hook = key.key.iter().any(|part| part == "hooks")
                 || item.is_some_and(|item| item.hook_template.is_some())
+                || is_plugin_hook(key, server)
                 || Path::new(&key.destination)
                     .file_name()
                     .is_some_and(|name| name == "hooks.json");
@@ -1268,6 +1272,7 @@ fn prepare(
             };
             effects.push(Effect {
                 owner_only: document.whole && item.is_some_and(|item| item.review.is_some()),
+                plugin_hook: is_plugin_hook(key, server),
                 bundle_root: item
                     .and_then(|item| item.bundle_root.clone())
                     .or_else(|| receipt.and_then(|receipt| receipt.bundle_root.clone())),
@@ -1440,11 +1445,28 @@ fn prepare(
             [projection::ATTRIBUTION.to_owned()],
         ));
     }
-    let opencode_shield = desired.values().any(|item| {
+    let opencode_shield_mcp = desired.values().any(|item| {
         item.server == "shield"
             && item.surfaces.iter().any(|host| host == "opencode")
             && item.entry.key == ["mcp"]
     });
+    let opencode_shield_declares_pre_tool = effective.servers.get("shield").is_some_and(|server| {
+        server.hooks.iter().any(|hook| {
+            hook.plugin.is_some()
+                && hook
+                    .agents
+                    .as_ref()
+                    .is_none_or(|agents| agents.iter().any(|agent| agent == "opencode"))
+                && hook.events.contains(&super::model::HookEvent::PreToolUse)
+        })
+    });
+    let opencode_shield_plugin = opencode_shield_declares_pre_tool
+        && desired.values().any(|item| {
+            item.server == "shield"
+                && item.surfaces.iter().any(|host| host == "opencode")
+                && is_plugin_hook(&item.entry, &item.server)
+        });
+    let opencode_shield = opencode_shield_mcp && !opencode_shield_plugin;
     let mut enforcement_notices = Vec::new();
     if !remove && effective.authority.requested == super::model::Authority::Shield {
         let message = "Shield is the requested permission authority. Hub leaves tool approvals to Shield and reports enforcement as unverified. Check the target project with `shield status` and `shield doctor`.";
@@ -2422,6 +2444,10 @@ pub(crate) fn incomplete(root: &Root, receipts: &state::Receipts, surface: &str)
         .owned()
         .filter(|receipt| receipt.surfaces.iter().any(|s| s == surface))
         .any(|receipt| matches!(drift(root, receipt, &mut texts), "missing" | "unreadable")))
+}
+
+fn is_plugin_hook(key: &EntryKey, server: &str) -> bool {
+    key.key.is_empty() && !server.starts_with("skill:")
 }
 
 /// Receipts, their drift from native files, and unfinished operations.

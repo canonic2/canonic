@@ -278,6 +278,12 @@ fn hooks_name_known_agents_and_events_with_bounded_settings() {
         ))
         .is_ok()
     );
+    assert!(
+        source(&format!(
+            "{server}  - agents: [opencode]\n    events: [pre_tool_use, post_tool_use]\n    plugin: |\n      export default async function() {{ return {{}}; }}\n"
+        ))
+        .is_ok()
+    );
     for bad in [
         "  - events: []\n    command: acme\n",
         "  - events: [pre_tool_use, pre_tool_use]\n    command: acme\n",
@@ -288,9 +294,21 @@ fn hooks_name_known_agents_and_events_with_bounded_settings() {
         "  - events: [stop]\n    command: acme\n    timeout: 0\n",
         "  - events: [stop]\n    command: acme\n    timeout: 601\n",
         "  - events: [stop]\n    command: acme\n    shell: bash\n",
+        "  - events: [pre_tool_use]\n",
+        "  - events: [pre_tool_use]\n    command: acme\n    plugin: \"export default async function() {}\\n\"\n",
+        "  - events: [pre_tool_use]\n    plugin: \"\"\n",
+        "  - events: [pre_tool_use]\n    plugin: \"export default\\0\"\n",
+        "  - events: [pre_tool_use]\n    plugin: \"export default async function() {}\\n\"\n    matcher: \".*\"\n",
+        "  - events: [pre_tool_use]\n    plugin: \"export default async function() {}\\n\"\n    timeout: 10\n",
+        "  - events: [pre_tool_use]\n    plugin: \"export default async function() {}\\n\"\n    status_message: Checking\n",
+        "  - events: [pre_tool_use]\n    plugin: \"export default async function() {}\\n\"\n    name: acme\n",
     ] {
         code(source(&format!("{server}{bad}")));
     }
+    let oversized = "x".repeat(MAX_PLUGIN_BYTES + 1);
+    code(source(&format!(
+        "{server}  - agents: [opencode]\n    events: [pre_tool_use]\n    plugin: \"{oversized}\"\n"
+    )));
 }
 
 #[test]

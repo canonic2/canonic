@@ -163,7 +163,20 @@ fn hub_opencode_plugin_setup_preserves_host_definition_and_published_mcp() {
     let (root, context) = fixture();
     fs::create_dir_all(root.path().join(".hub")).unwrap();
     fs::write(root.path().join(".hub/config.yml"), "schema_version: 1\n").unwrap();
-    setup(&context, choice(&["hub"])).unwrap();
+    let mut owned = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
+    // Simulate a legacy Hub definition that predates OpenCode plugin coverage.
+    let legacy = owned.definition.as_mut().unwrap();
+    let mut shared: Value = crate::policy::parse(&legacy.shared).unwrap();
+    shared["hooks"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|hook| hook["agents"] != json!(["opencode"]));
+    legacy.shared = shared.to_string();
+    fs::write(root.path().join(HUB.path), &legacy.shared).unwrap();
+    crate::review::update_operator_fixture(&context, |operator| {
+        operator["integration"] = json!(owned);
+    })
+    .unwrap();
     let host_before = fs::read(root.path().join(HUB.path)).unwrap();
     let binary = std::env::current_exe().unwrap().canonicalize().unwrap();
     let published = json!({"mcp":{"shield":{"type":"local","command":[binary,"mcp","serve","--project",".","--agent","opencode"],"enabled":true},"acme":{"type":"remote","url":"https://example.com/mcp"}},"theme":"acme"}).to_string();
@@ -374,7 +387,7 @@ fn copilot_coverage_follows_the_stored_hub_hook_definition() {
     let mut shared: Value = crate::policy::parse(&legacy.shared).unwrap();
     let hooks = shared["hooks"].as_array_mut().unwrap();
     hooks.retain(|hook| hook["agents"] != json!(["copilot-cli"]));
-    assert_eq!(hooks.len(), 4);
+    assert_eq!(hooks.len(), 5);
     legacy.shared = shared.to_string();
     fs::write(root.path().join(HUB.path), &legacy.shared).unwrap();
     crate::review::update_operator_fixture(&context, |operator| {
@@ -566,8 +579,10 @@ fn legacy_copilot_registration_and_hub_definition_remain_compatible() {
     );
     let mut parsed: Value = crate::policy::parse(&def.shared).unwrap();
     for hook in parsed["hooks"].as_array_mut().unwrap() {
-        if hook["agents"] != json!(["copilot-cli"]) {
-            hook["command"] = json!(hook["command"].as_str().unwrap().replace(
+        if hook["agents"] != json!(["copilot-cli"])
+            && let Some(command) = hook["command"].as_str()
+        {
+            hook["command"] = json!(command.replace(
                 "--agent copilot --event {event}",
                 "--agent {agent} --event {event}"
             ));
@@ -784,6 +799,15 @@ fn matches_direct_installation(root: &Path, written: &Value, allowed: &[String])
         assert_eq!(hook["agents"], json!([spec.id]));
         if spec.id == "copilot-cli" {
             // Copilot's direct setup uses exec/args; its publisher uses a command string.
+            continue;
+        }
+        if spec.id == "opencode" {
+            assert_eq!(hook["events"], json!(["pre_tool_use", "post_tool_use"]));
+            assert_eq!(
+                hook["plugin"],
+                direct.agents["opencode"].groups["tool.execute.before"]["source"]
+            );
+            assert!(hook.get("command").is_none());
             continue;
         }
         let events = hook["events"].as_array().unwrap();
@@ -1241,7 +1265,10 @@ fn google_adapters_hand_over_to_hub_with_native_hooks() {
         .collect();
     let before = fs::read(root.path().join(".gemini/settings.json")).unwrap();
     let plan = setup(&context, choice(&["hub"])).unwrap();
-    assert_eq!(plan.handed_over, ["agy", "claude", "codex", "gemini"]);
+    assert_eq!(
+        plan.handed_over,
+        ["agy", "claude", "codex", "gemini", "opencode"]
+    );
     let registered = registration(&meta(&context)).unwrap().unwrap();
     assert_eq!(
         registered
@@ -1256,7 +1283,7 @@ fn google_adapters_hand_over_to_hub_with_native_hooks() {
         before
     );
     let config: Value = crate::policy::parse(&definition(root.path()).unwrap()).unwrap();
-    assert_eq!(config["hooks"].as_array().unwrap().len(), 5);
+    assert_eq!(config["hooks"].as_array().unwrap().len(), 6);
     let (root, context) = fixture();
     hub_project(root.path());
     setup(&context, choice(&["hub"])).unwrap();
@@ -1407,4 +1434,105 @@ fn setup_and_publish_prefix_rules(context: &Context) {
         crate::review::mode::current(root).unwrap(),
     )
     .unwrap();
+}
+
+#[test]
+fn opencode_hub_published_plugin_is_recognized_and_direct_handover_works() {
+    let (root, context) = fixture();
+    hub_project(root.path());
+    let registered = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
+    let definition: Value = crate::policy::parse(&registered.definition.unwrap().shared).unwrap();
+    let hook = definition["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hook| hook["agents"] == json!(["opencode"]))
+        .unwrap();
+    assert_eq!(hook["events"], json!(["pre_tool_use", "post_tool_use"]));
+    let plugin = hook["plugin"].as_str().unwrap();
+    assert!(plugin.starts_with("// Shield owned OpenCode V1 plugin; protocol 1.\n"));
+
+    // Direct OpenCode registration is refused while Hub's definition covers OpenCode.
+    let refused = prepare(root.path(), &meta(&context), choice(&["opencode"]))
+        .err()
+        .expect("refusal")
+        .to_string();
+    assert!(refused.contains("--agent hub"), "{refused}");
+
+    // MCP entry without the Hub-published plugin flags plugin-not-registered
+    // and directs the caller to Hub rather than the refused direct route.
+    let published_mcp = json!({"mcp":{"shield":{"type":"local","command":["shield","mcp","serve","--project",".","--agent","opencode"],"enabled":true}}}).to_string();
+    fs::write(root.path().join("opencode.json"), &published_mcp).unwrap();
+    let missing_report = coverage(&context);
+    assert_eq!(
+        missing_report["mcp_only_integrations"][0]["agent"],
+        "opencode"
+    );
+    assert_eq!(
+        missing_report["mcp_only_integrations"][0]["managed_by"],
+        "hub"
+    );
+    assert_eq!(
+        missing_report["mcp_only_integrations"][0]["next_action"],
+        "hub setup"
+    );
+    assert!(
+        missing_report["mcp_only_integrations"][0]
+            .get("setup")
+            .is_none()
+    );
+
+    // Once Hub writes the exact plugin file, status reports Hub-managed installed and clears mcp_only.
+    let plugin_path = root.path().join(".opencode/plugins/shield.js");
+    fs::create_dir_all(plugin_path.parent().unwrap()).unwrap();
+    fs::write(&plugin_path, plugin).unwrap();
+    let report = coverage(&context);
+    assert_eq!(
+        report["mcp_only_integrations"].as_array().unwrap().len(),
+        0,
+        "{report}"
+    );
+    let opencode_row = report["installed_integrations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agent"] == "opencode" && row["managed_by"] == "hub")
+        .unwrap();
+    assert_eq!(opencode_row["status"], "installed", "{report}");
+    assert_eq!(report["repair_needed"], false, "{report}");
+
+    // Tampering with the plugin degrades Hub-published coverage without modifying the file.
+    let tampered = "// tampered\n";
+    fs::write(&plugin_path, tampered).unwrap();
+    let report = coverage(&context);
+    let opencode_row = report["installed_integrations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agent"] == "opencode" && row["managed_by"] == "hub")
+        .unwrap();
+    assert_eq!(opencode_row["status"], "degraded", "{report}");
+    assert_eq!(report["repair_needed"], true, "{report}");
+    assert_eq!(fs::read_to_string(&plugin_path).unwrap(), tampered);
+
+    // Direct-to-Hub handover drops direct registration and keeps the portable plugin in place.
+    let (root, context) = fixture();
+    hub_project(root.path());
+    setup(&context, choice(&["opencode"])).unwrap();
+    let direct_plugin =
+        fs::read_to_string(root.path().join(".opencode/plugins/shield.js")).unwrap();
+    assert_eq!(direct_plugin, plugin);
+    let handover = setup(&context, choice(&["hub"])).unwrap();
+    assert_eq!(handover.handed_over, ["opencode"]);
+    assert!(
+        !registration(&meta(&context))
+            .unwrap()
+            .unwrap()
+            .agents
+            .contains_key("opencode")
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join(".opencode/plugins/shield.js")).unwrap(),
+        plugin
+    );
 }

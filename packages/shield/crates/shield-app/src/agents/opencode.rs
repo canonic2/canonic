@@ -113,6 +113,12 @@ impl AgentAdapter for OpenCode {
     fn hook_group(&self, _: &str) -> Value {
         json!({"protocol_version":1,"source":setup::plugin()})
     }
+    fn supports_published_hooks(&self) -> bool {
+        true
+    }
+    fn published_hook(&self, _: &str) -> Option<Value> {
+        Some(json!({"plugin":setup::plugin()}))
+    }
     fn direct_hook_group(&self, _: &Path, _: &Path, _: &str) -> Option<Value> {
         Some(self.hook_group(""))
     }

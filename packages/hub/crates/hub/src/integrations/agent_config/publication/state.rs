@@ -435,9 +435,15 @@ impl OperationState {
 /// One entry change of an accepted operation.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "journal effect flags serialize directly to the private operation format"
+)]
 pub(crate) struct Effect {
     #[serde(default)]
     pub(crate) owner_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) plugin_hook: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) bundle_root: Option<String>,
     pub(crate) destination: String,
@@ -696,12 +702,16 @@ pub(crate) fn load(root: &Root, id: &str) -> Result<Operation> {
         Error::RecoveryRequired(format!("Configuration operation {id} is unreadable"))
     })?;
     validate_receipts(&operation.receipts)?;
-    for effect in operation
-        .effects
-        .iter()
-        .filter(|effect| effect.key.is_empty())
-    {
-        require_boundary(effect.bundle_root.as_deref())?;
+    for effect in &operation.effects {
+        if effect.plugin_hook && !effect.key.is_empty() {
+            return Err(Error::RecoveryRequired(
+                "Invalid plugin hook effect key".into(),
+            ));
+        }
+        if !effect.key.is_empty() {
+            continue;
+        }
+        validate_whole_file_boundary(!effect.plugin_hook, effect.bundle_root.as_deref())?;
         if let Some(value) = &effect.before {
             super::files::validate_identity(value)?;
         }
@@ -712,10 +722,16 @@ pub(crate) fn load(root: &Root, id: &str) -> Result<Operation> {
     Ok(operation)
 }
 
-fn require_boundary(boundary: Option<&str>) -> Result<()> {
-    if boundary.is_none_or(str::is_empty) {
+fn validate_whole_file_boundary(is_skill: bool, boundary: Option<&str>) -> Result<()> {
+    if is_skill {
+        if boundary.is_none_or(str::is_empty) {
+            return Err(Error::RecoveryRequired(
+                "Missing native skill bundle boundary".into(),
+            ));
+        }
+    } else if boundary.is_some() {
         return Err(Error::RecoveryRequired(
-            "Missing native skill bundle boundary".into(),
+            "Unexpected bundle boundary on non-skill file".into(),
         ));
     }
     Ok(())
@@ -727,7 +743,10 @@ fn validate_receipts(receipts: &Receipts) -> Result<()> {
         .values()
         .filter(|receipt| receipt.key.is_empty())
     {
-        require_boundary(receipt.bundle_root.as_deref())?;
+        validate_whole_file_boundary(
+            receipt.server.starts_with("skill:"),
+            receipt.bundle_root.as_deref(),
+        )?;
         super::files::validate_identity(&receipt.value)?;
     }
     Ok(())

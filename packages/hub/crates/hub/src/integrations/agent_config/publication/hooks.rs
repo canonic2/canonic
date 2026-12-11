@@ -590,6 +590,7 @@ fn record_repairs(
         });
         effects.push(Effect {
             owner_only: false,
+            plugin_hook: false,
             bundle_root: None,
             destination: destination.clone(),
             key: key.clone(),

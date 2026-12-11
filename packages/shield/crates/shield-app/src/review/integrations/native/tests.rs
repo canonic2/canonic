@@ -11,7 +11,7 @@ fn unsupported_unregistered_opencode_settings_do_not_degrade_coverage() {
     .unwrap();
     let mut diagnostics = Vec::new();
     assert_eq!(
-        super::super::reporting::mcp_only(root.path(), None, &mut diagnostics),
+        super::super::reporting::mcp_only(root.path(), None, &[], &mut diagnostics),
         [] as [serde_json::Value; 0]
     );
     assert_eq!(diagnostics, [] as [&str; 0]);
@@ -75,7 +75,7 @@ fn opencode_borrows_exact_published_mcp_without_rewriting_or_removing_it() {
     );
     assert!(!root.path().join(".opencode/plugins/shield.js").exists());
     let mut diagnostics = Vec::new();
-    let rows = super::super::reporting::mcp_only(root.path(), None, &mut diagnostics);
+    let rows = super::super::reporting::mcp_only(root.path(), None, &[], &mut diagnostics);
     assert_eq!(rows[0]["status"], "plugin-not-registered");
     assert!(diagnostics[0].contains("MCP access alone"));
     files::publish(root.path(), &changes).unwrap();

@@ -580,6 +580,13 @@ fn hook_command(
 
 /// The host's name for a portable hook event, if it has one.
 pub(super) fn native_event(host: &str, event: HookEvent) -> Option<&'static str> {
+    if host == "opencode" {
+        return match event {
+            HookEvent::PreToolUse => Some("tool.execute.before"),
+            HookEvent::PostToolUse => Some("tool.execute.after"),
+            _ => None,
+        };
+    }
     if host == "copilot-cli" {
         return match event {
             HookEvent::PreToolUse => Some("preToolUse"),
@@ -626,6 +633,26 @@ fn hooks_file(
 ) -> Result<String> {
     if host == "claude" {
         return Ok(claude_settings(root, agent_homes));
+    }
+    if host == "opencode" {
+        let file = format!("plugins/{server}.js");
+        return Ok(match root.scope {
+            Scope::Project => format!(".opencode/{file}"),
+            Scope::User => {
+                let path = agent_homes
+                    .get("xdg")
+                    .filter(|p| p.is_absolute())
+                    .map_or_else(
+                        || root.path.join(".config/opencode"),
+                        |dir| dir.join("opencode"),
+                    )
+                    .join(file);
+                path.strip_prefix(&root.path)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        });
     }
     if host == "copilot-cli" {
         let file = format!("hooks/{server}.json");
@@ -712,8 +739,16 @@ pub(super) fn hook_entries(
         return Err(refuse(format!("cannot install hooks: {reason}")));
     }
     let destination = hooks_file(root, host, &server.id, agent_homes)?;
+    if host == "opencode" {
+        return opencode_plugin_entries(server, destination, hooks, identity);
+    }
     let mut items = Vec::new();
     for hook in hooks {
+        let Some(command) = hook.command.as_deref() else {
+            return Err(refuse(
+                "plugin hooks are only supported for OpenCode".into(),
+            ));
+        };
         if !matches!(host, "gemini" | "agy") && (hook.name.is_some() || hook.description.is_some())
         {
             return Err(refuse(
@@ -737,7 +772,7 @@ pub(super) fn hook_entries(
                 hook,
                 host,
                 &name,
-                hook_command(root, server, host, native, &hook.command)?,
+                hook_command(root, server, host, native, command)?,
             )
             .map_err(refuse)?;
             if host == "agy" {
@@ -747,11 +782,7 @@ pub(super) fn hook_entries(
             items.push(Desired {
                 catalog_agent: None,
                 bundle_root: None,
-                hook_template: Some(
-                    hook.command
-                        .replace("{agent}", host)
-                        .replace("{event}", native),
-                ),
+                hook_template: Some(command.replace("{agent}", host).replace("{event}", native)),
                 entry: EntryKey {
                     destination: destination.clone(),
                     key: vec!["hooks".into(), native.into()],
@@ -768,29 +799,93 @@ pub(super) fn hook_entries(
             });
         }
         if host == "agy" {
-            for (field, value) in definition.as_object().expect("native hook definition") {
-                items.push(Desired {
-                    catalog_agent: None,
-                    bundle_root: None,
-                    hook_template: None,
-                    entry: EntryKey {
-                        destination: destination.clone(),
-                        key: vec![name.clone()],
-                        alias: field.clone(),
-                        list: false,
-                    },
-                    format: Format::Json,
-                    server: server.id.clone(),
-                    surfaces: vec![host.into()],
-                    value: value.clone(),
-                    review: None,
-                    identity: identity.into(),
-                    notes: vec![],
-                });
-            }
+            items.extend(agy_hook_entries(
+                &destination,
+                &name,
+                &server.id,
+                identity,
+                &definition,
+            ));
         }
     }
     Ok(items)
+}
+
+fn agy_hook_entries(
+    destination: &str,
+    name: &str,
+    server: &str,
+    identity: &str,
+    definition: &Value,
+) -> Vec<Desired> {
+    definition
+        .as_object()
+        .expect("native hook definition")
+        .iter()
+        .map(|(field, value)| Desired {
+            catalog_agent: None,
+            bundle_root: None,
+            hook_template: None,
+            entry: EntryKey {
+                destination: destination.to_owned(),
+                key: vec![name.to_owned()],
+                alias: field.clone(),
+                list: false,
+            },
+            format: Format::Json,
+            server: server.to_owned(),
+            surfaces: vec!["agy".into()],
+            value: value.clone(),
+            review: None,
+            identity: identity.into(),
+            notes: vec![],
+        })
+        .collect()
+}
+
+fn opencode_plugin_entries<'a>(
+    server: &Server,
+    destination: String,
+    hooks: impl Iterator<Item = &'a Hook>,
+    identity: &str,
+) -> Result<Vec<Desired>> {
+    let refuse = |reason: String| {
+        Error::CapabilityUnavailable(format!("{} on opencode: {reason}", server.id))
+    };
+    let hooks: Vec<_> = hooks.collect();
+    if hooks.len() > 1 {
+        return Err(refuse(
+            "at most one OpenCode V1 plugin hook per server".into(),
+        ));
+    }
+    let hook = hooks[0];
+    let Some(plugin) = hook.plugin.as_deref() else {
+        return Err(refuse(
+            "OpenCode V1 requires a plugin module rather than a shell command hook".into(),
+        ));
+    };
+    for event in &hook.events {
+        native_event("opencode", *event)
+            .ok_or_else(|| refuse(format!("has no {event:?} hook event")))?;
+    }
+    Ok(vec![Desired {
+        catalog_agent: None,
+        bundle_root: None,
+        hook_template: None,
+        entry: EntryKey {
+            destination,
+            key: Vec::new(),
+            alias: format!("{}.js", server.id),
+            list: false,
+        },
+        format: Format::Json,
+        server: server.id.clone(),
+        surfaces: vec!["opencode".to_owned()],
+        value: super::files::value(plugin.as_bytes(), 0),
+        review: None,
+        identity: identity.to_owned(),
+        notes: Vec::new(),
+    }])
 }
 
 fn hook_group(

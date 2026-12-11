@@ -1100,7 +1100,7 @@ pub(in crate::review) fn status(context: &Context, state: &State) -> Value {
             );
         }
         let published = reporting::host_hooks(root, registered.as_ref(), state, &mut diagnostics);
-        let mcp_only = reporting::mcp_only(root, registered.as_ref(), &mut diagnostics);
+        let mcp_only = reporting::mcp_only(root, registered.as_ref(), &published, &mut diagnostics);
         let healthy = diagnostics.is_empty();
         let mut report = json!({
             "binary_inspection":registered.as_ref().map(|registration| json!({
