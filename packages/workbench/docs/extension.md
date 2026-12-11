@@ -13,7 +13,7 @@ the extension.
 
 For a signed Linux release, download the VSIX and its matching
 `.vsix.sigstore.json` bundle from [GitHub Releases](https://github.com/canonic2/canonic/releases).
-Download the [Canonic Linux release public key](https://canonic.sh/testrun/linux-release.pub)
+Download the [Canonic Linux release public key](https://canonic.sh/linux-release.pub)
 from the Canonic website and use Cosign 3.1.3 or newer to verify the package
 before installing it. For example, on x64:
 

@@ -31,7 +31,7 @@ and run `shield --version`.
 Check the [Shield download page](https://canonic.sh/shield/#install) for
 published archives and release notes. Compare the archive's SHA-256 digest
 with the checksum for your OS and architecture. For Linux, verify the signature
-bundle with Cosign and the [Canonic Linux release public key](https://canonic.sh/testrun/linux-release.pub):
+bundle with Cosign and the [Canonic Linux release public key](https://canonic.sh/linux-release.pub):
 
 ```sh
 cosign verify-blob --key linux-release.pub --bundle ARCHIVE.sigstore.json --insecure-ignore-tlog=true ARCHIVE
