@@ -3832,7 +3832,6 @@ fn copilot_project(source: &str) -> Project {
 fn copilot_hooks_refuse_unsupported_events_and_metadata() {
     for event in [
         "permission_request",
-        "user_prompt_submit",
         "session_start",
         "stop",
         "session_end",
@@ -3852,6 +3851,64 @@ fn copilot_hooks_refuse_unsupported_events_and_metadata() {
         assert_eq!(error.code(), "capability_unavailable", "{field}: {error}");
         assert_eq!(p.read(COPILOT_HOOKS), "");
     }
+}
+
+#[test]
+fn user_prompt_submit_hooks_publish_and_withdraw_on_gemini_and_copilot_cli() {
+    let source = "\
+schema_version: 1
+connection:
+  transport: stdio
+  command: acme
+  args: [mcp, serve]
+hooks:
+  - agents: [gemini]
+    events: [user_prompt_submit]
+    name: acme-user-prompt
+    description: Load Acme context
+    command: acme hook user-prompt
+    timeout: 5
+  - agents: [copilot-cli]
+    events: [user_prompt_submit]
+    command: acme hook user-prompt
+    timeout: 5
+";
+    let p =
+        Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]).choosing(&["gemini", "copilot-cli"]);
+    p.sync().unwrap();
+    let gemini = p.json(".gemini/settings.json");
+    assert_eq!(
+        gemini["hooks"]["BeforeAgent"],
+        json!([{
+            "hooks": [{
+                "type": "command",
+                "command": "acme hook user-prompt",
+                "timeout": 5000,
+                "name": "acme-user-prompt",
+                "description": "Load Acme context"
+            }]
+        }])
+    );
+    let copilot = p.json(".github/hooks/acme.json");
+    assert_eq!(copilot["version"], 1);
+    assert_eq!(
+        copilot["hooks"]["userPromptSubmitted"],
+        json!([{
+            "type": "command",
+            "command": "acme hook user-prompt",
+            "timeoutSec": 5
+        }])
+    );
+    fs::remove_file(p.temp.path().join(".hub/mcp/acme.yml")).unwrap();
+    p.sync().unwrap();
+    assert_eq!(
+        p.json(".gemini/settings.json")["hooks"]["BeforeAgent"],
+        json!([])
+    );
+    assert_eq!(
+        p.json(".github/hooks/acme.json")["hooks"]["userPromptSubmitted"],
+        json!([])
+    );
 }
 
 #[test]

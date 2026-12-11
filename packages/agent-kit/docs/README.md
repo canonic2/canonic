@@ -61,13 +61,20 @@ both scopes; otherwise project configuration uses the product name and user
 configuration uses the installed executable path. `check_arguments` defaults
 to `--check` and is appended to the trusted executable's launch arguments.
 
-Set `Context.prompt_hook` to a native `UserPromptSubmit` group when your product
+Set `Context.prompt_hook` to a prompt-submission hook group when your product
 supplies prompt context, for example
 `serde_json::json!({"hooks":[{"type":"command","command":"acme hook user-prompt","timeout":5}]})`.
-Setup reviews and publishes it alongside the selected Claude Code and Codex
-registrations. Claude hooks share its permission settings file; Codex hooks use
-`hooks.json` beside its MCP configuration. Hub definitions carry the equivalent
-portable hook restricted to those two agents. Other hosts receive MCP only.
+Setup reviews and publishes it alongside the selected Claude Code
+(`UserPromptSubmit`), Codex (`UserPromptSubmit`), Gemini CLI (`BeforeAgent`),
+and GitHub Copilot CLI (`userPromptSubmitted`) registrations. Claude hooks share
+its permission settings file; Codex hooks use `hooks.json` beside its MCP
+configuration; Gemini CLI shares `.gemini/settings.json` with its MCP server
+entry (converting timeout seconds to milliseconds and mapping `statusMessage` to
+`description`); Copilot CLI writes `.github/hooks/<product>.json` in project
+scope (`$COPILOT_HOME/hooks/<product>.json` in user scope) with `"version": 1`
+and `timeoutSec`, refusing project-scope coexistence with Claude Code hooks. Hub
+definitions carry the equivalent portable hooks for those four agents. Other
+hosts receive MCP only.
 The consumer owns hook behavior, launch quoting, timeout and host compatibility.
 Groups support `hooks` and an optional string `matcher`; handlers support
 `type: "command"`, a nonempty `command`, an optional positive integer `timeout`

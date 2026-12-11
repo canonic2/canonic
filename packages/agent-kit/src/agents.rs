@@ -786,20 +786,7 @@ pub(crate) fn definition(
         text.push('\n');
     }
     if let Some(group) = &context.prompt_hook {
-        let hooks = prompt_handlers(group)?;
-        let mut portable = Vec::new();
-        for hook in hooks {
-            let mut entry = json!({"agents":["claude","codex"],"events":["user_prompt_submit"],"command":hook["command"]});
-            for (native, key) in [("timeout", "timeout"), ("statusMessage", "status_message")] {
-                if let Some(value) = hook.get(native) {
-                    entry[key] = value.clone();
-                }
-            }
-            if let Some(matcher) = group.get("matcher") {
-                entry["matcher"] = matcher.clone();
-            }
-            portable.push(entry);
-        }
+        let portable = portable_prompt_hooks(context, group)?;
         text.push_str("hooks: ");
         text.push_str(
             &serde_json::to_string(&portable).map_err(|e| Error::invalid(e.to_string()))?,
@@ -807,6 +794,62 @@ pub(crate) fn definition(
         text.push('\n');
     }
     Ok(text)
+}
+
+fn portable_prompt_hooks(context: &Context, group: &Value) -> Result<Vec<Value>> {
+    let hooks = prompt_handlers(group)?;
+    let mut portable = Vec::new();
+    for (index, hook) in hooks.iter().enumerate() {
+        let mut claude_codex = json!({
+            "agents": ["claude", "codex"],
+            "events": ["user_prompt_submit"],
+            "command": hook["command"],
+        });
+        for (native, key) in [("timeout", "timeout"), ("statusMessage", "status_message")] {
+            if let Some(value) = hook.get(native) {
+                claude_codex[key] = value.clone();
+            }
+        }
+        if let Some(matcher) = group.get("matcher") {
+            claude_codex["matcher"] = matcher.clone();
+        }
+        portable.push(claude_codex);
+
+        let gemini_name = if hooks.len() == 1 {
+            format!("{}-user-prompt", context.product)
+        } else {
+            format!("{}-user-prompt-{}", context.product, index + 1)
+        };
+        let mut gemini = json!({
+            "agents": ["gemini"],
+            "events": ["user_prompt_submit"],
+            "name": gemini_name,
+            "command": hook["command"],
+        });
+        if let Some(timeout) = hook.get("timeout") {
+            gemini["timeout"] = timeout.clone();
+        }
+        if let Some(message) = hook.get("statusMessage") {
+            gemini["description"] = message.clone();
+        }
+        if let Some(matcher) = group.get("matcher") {
+            gemini["matcher"] = matcher.clone();
+        }
+        portable.push(gemini);
+
+        if group.get("matcher").is_none() {
+            let mut copilot = json!({
+                "agents": ["copilot-cli"],
+                "events": ["user_prompt_submit"],
+                "command": hook["command"],
+            });
+            if let Some(timeout) = hook.get("timeout") {
+                copilot["timeout"] = timeout.clone();
+            }
+            portable.push(copilot);
+        }
+    }
+    Ok(portable)
 }
 
 /// The comment that lists the offered tools a definition leaves unapproved.

@@ -861,6 +861,15 @@ fn prompt_hook_host_definition(agent: &str) {
     assert_eq!(value["hooks"][0]["events"], json!(["user_prompt_submit"]));
     assert_eq!(value["hooks"][0]["command"], "acme hook user-prompt");
     assert_eq!(value["hooks"][0]["timeout"], 5);
+    assert_eq!(value["hooks"][1]["agents"], json!(["gemini"]));
+    assert_eq!(value["hooks"][1]["events"], json!(["user_prompt_submit"]));
+    assert_eq!(value["hooks"][1]["name"], "acme-user-prompt");
+    assert_eq!(value["hooks"][1]["command"], "acme hook user-prompt");
+    assert_eq!(value["hooks"][1]["timeout"], 5);
+    assert_eq!(value["hooks"][2]["agents"], json!(["copilot-cli"]));
+    assert_eq!(value["hooks"][2]["events"], json!(["user_prompt_submit"]));
+    assert_eq!(value["hooks"][2]["command"], "acme hook user-prompt");
+    assert_eq!(value["hooks"][2]["timeout"], 5);
     prepare(&context, &options).unwrap().apply().unwrap();
     options.remove = true;
     prepare(&context, &options).unwrap().apply().unwrap();
@@ -1089,6 +1098,220 @@ fn prompt_hook_repeat_keeps_the_order_after_another_product_adds_a_hook() {
             json!([prompt_hook("other audit")])
         );
     }
+}
+
+#[test]
+fn gemini_prompt_hook_shares_settings_file_preserves_siblings_conflicts_and_removes() {
+    for scope in [Scope::Project, Scope::User] {
+        let (_temp, mut context) = fixture();
+        context.prompt_hook = Some(json!({"hooks":[{
+            "type": "command",
+            "command": "acme hook user-prompt",
+            "timeout": 5,
+            "statusMessage": "Loading Acme context"
+        }]}));
+        let mut options = options(&["gemini"]);
+        options.scope = scope;
+        let gemini_home = context.home.join("custom-gemini");
+        if scope == Scope::User {
+            context
+                .agent_homes
+                .insert("gemini".into(), gemini_home.clone());
+        }
+        let path = if scope == Scope::Project {
+            context.root.join(".gemini/settings.json")
+        } else {
+            gemini_home.join(".gemini/settings.json")
+        };
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            json!({
+                "theme": "dark",
+                "mcpServers": {"other": {"command": "other"}},
+                "hooks": {
+                    "BeforeTool": [{"hooks": [{"type": "command", "command": "other tool"}]}]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let plan = prepare(&context, &options).unwrap();
+        assert!(human(&plan.review()).contains("BeforeAgent: \"acme hook user-prompt\""));
+        plan.apply().unwrap();
+
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(doc["theme"], "dark");
+        assert_eq!(doc["mcpServers"]["other"]["command"], "other");
+        assert!(doc["mcpServers"]["acme"].is_object());
+        assert_eq!(
+            doc["hooks"]["BeforeAgent"],
+            json!([{
+                "hooks": [{
+                    "type": "command",
+                    "command": "acme hook user-prompt",
+                    "timeout": 5000,
+                    "name": "acme-user-prompt",
+                    "description": "Loading Acme context"
+                }]
+            }])
+        );
+
+        let before = fs::read_to_string(&path).unwrap();
+        prepare(&context, &options).unwrap().apply().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        let mut edited = doc.clone();
+        edited["hooks"]["BeforeAgent"][0]["hooks"][0]["timeout"] = json!(9999);
+        fs::write(&path, edited.to_string()).unwrap();
+        assert!(matches!(
+            prepare(&context, &options),
+            Err(Error::Conflict(_))
+        ));
+        fs::write(&path, &before).unwrap();
+
+        options.remove = true;
+        prepare(&context, &options).unwrap().apply().unwrap();
+        let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["theme"], "dark");
+        assert!(after["mcpServers"].get("acme").is_none());
+        assert_eq!(after["mcpServers"]["other"]["command"], "other");
+        assert_eq!(after["hooks"]["BeforeAgent"], json!([]));
+        assert_eq!(
+            after["hooks"]["BeforeTool"][0]["hooks"][0]["command"],
+            "other tool"
+        );
+    }
+}
+
+#[test]
+fn copilot_cli_prompt_hook_publishes_repairs_version_conflicts_and_removes() {
+    for scope in [Scope::Project, Scope::User] {
+        let (_temp, mut context) = fixture();
+        context.prompt_hook = Some(json!({"hooks":[{
+            "type": "command",
+            "command": "acme hook user-prompt",
+            "timeout": 5,
+            "statusMessage": "Loading Acme context"
+        }]}));
+        let mut options = if scope == Scope::Project {
+            options(&["copilot-cli"])
+        } else {
+            options(&["claude", "copilot-cli"])
+        };
+        options.scope = scope;
+        let copilot_home = context.home.join("custom-copilot");
+        if scope == Scope::User {
+            context
+                .agent_homes
+                .insert("copilot-cli".into(), copilot_home.clone());
+        }
+        let path = if scope == Scope::Project {
+            context.root.join(".github/hooks/acme.json")
+        } else {
+            copilot_home.join("hooks/acme.json")
+        };
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            json!({
+                "version": 1,
+                "hooks": {"preToolUse": [{"type": "command", "command": "other pre"}]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let plan = prepare(&context, &options).unwrap();
+        assert!(human(&plan.review()).contains("userPromptSubmitted: \"acme hook user-prompt\""));
+        plan.apply().unwrap();
+
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(doc["version"], 1);
+        assert_eq!(
+            doc["hooks"]["userPromptSubmitted"],
+            json!([{"type": "command", "command": "acme hook user-prompt", "timeoutSec": 5}])
+        );
+        assert_eq!(doc["hooks"]["preToolUse"][0]["command"], "other pre");
+
+        // Stripped version is repaired even when handlers are unchanged.
+        let mut no_version = doc.clone();
+        no_version.as_object_mut().unwrap().remove("version");
+        fs::write(&path, no_version.to_string()).unwrap();
+        prepare(&context, &options).unwrap().apply().unwrap();
+        let repaired: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(repaired["version"], 1);
+
+        let before = fs::read_to_string(&path).unwrap();
+        prepare(&context, &options).unwrap().apply().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        let mut edited = doc.clone();
+        edited["hooks"]["userPromptSubmitted"][0]["timeoutSec"] = json!(99);
+        fs::write(&path, edited.to_string()).unwrap();
+        assert!(matches!(
+            prepare(&context, &options),
+            Err(Error::Conflict(_))
+        ));
+        fs::write(&path, &before).unwrap();
+
+        // Removal on a versionless file withdraws the handler without injecting version.
+        fs::write(&path, no_version.to_string()).unwrap();
+        options.remove = true;
+        prepare(&context, &options).unwrap().apply().unwrap();
+        let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(after.get("version").is_none());
+        assert_eq!(after["hooks"]["userPromptSubmitted"], json!([]));
+        assert_eq!(after["hooks"]["preToolUse"][0]["command"], "other pre");
+    }
+}
+
+#[test]
+fn copilot_cli_prompt_hook_refuses_project_claude_coexistence_and_handles_missing_file_and_matcher()
+{
+    let (_temp, mut context) = fixture();
+    context.prompt_hook = Some(prompt_hook("acme hook user-prompt"));
+    let conflict = prepare(&context, &options(&["claude", "copilot-cli"]));
+    assert!(matches!(conflict, Err(Error::Conflict(_))));
+
+    // Install copilot-cli alone, delete the hook file, then remove -> clears ledger without recreating.
+    let mut copilot_opts = options(&["copilot-cli"]);
+    prepare(&context, &copilot_opts).unwrap().apply().unwrap();
+    let path = context.root.join(".github/hooks/acme.json");
+    let ledger_path = context
+        .state
+        .join("acme")
+        .join(format!("{}.json", storage::identity(&path)));
+    assert!(path.is_file() && ledger_path.is_file());
+    fs::remove_file(&path).unwrap();
+    copilot_opts.remove = true;
+    prepare(&context, &copilot_opts).unwrap().apply().unwrap();
+    assert!(!path.exists(), "missing hook file must not be recreated");
+    assert!(!ledger_path.exists(), "ledger must be cleared on removal");
+
+    // Matcher-bearing prompt hook skips Copilot CLI while still publishing Gemini.
+    context.prompt_hook = Some(json!({
+        "matcher": ".*",
+        "hooks": [{"type": "command", "command": "acme hook user-prompt", "timeout": 5}]
+    }));
+    copilot_opts.remove = false;
+    prepare(&context, &copilot_opts).unwrap().apply().unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn copilot_cli_prompt_hook_refuses_foreign_version() {
+    let (_temp, mut context) = fixture();
+    context.prompt_hook = Some(prompt_hook("acme hook user-prompt"));
+    let options = options(&["copilot-cli"]);
+    let path = context.root.join(".github/hooks/acme.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, r#"{"version":2,"hooks":{}}"#).unwrap();
+    assert!(matches!(
+        prepare(&context, &options),
+        Err(Error::Invalid(_))
+    ));
 }
 
 #[test]
