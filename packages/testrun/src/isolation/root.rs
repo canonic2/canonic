@@ -254,7 +254,16 @@ mod tests {
         assert_eq!(sweep(base.path(), Duration::from_secs(3600)), 0);
         let active = RunRoot::create(base.path(), "active").unwrap();
         fs::write(active.path().join(KEPT_MARKER), b"").unwrap();
-        assert_eq!(sweep(base.path(), Duration::ZERO), 1);
+        // A process another test is starting can briefly inherit the kept
+        // root's released lock, which leaves that root for a later sweep.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while sweep(base.path(), Duration::ZERO) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the kept root was not swept"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(active.path().exists());
         assert!(!kept.exists());
     }
