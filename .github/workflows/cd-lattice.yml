@@ -1,5 +1,5 @@
 name: Lattice Release
-run-name: ${{ inputs.publish && 'Publish' || 'Check' }} Lattice ${{ inputs.version }}
+run-name: Lattice ${{ inputs.version }} • ${{ inputs.publish && 'publish' || 'check' }}
 
 on:
   workflow_dispatch:
@@ -21,6 +21,7 @@ permissions: {}
 
 jobs:
   release:
+    name: Release
     uses: ./.github/workflows/package-release.yml
     permissions:
       actions: read

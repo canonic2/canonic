@@ -31,10 +31,12 @@ concurrency:
 
 jobs:
   changes:
+    name: Changes
     uses: ./.github/workflows/ci-agent-kit-consumers.yml
   check:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
+    name: Test
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: testrun
@@ -42,6 +44,7 @@ jobs:
   windows:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
+    name: Test
     uses: ./.github/workflows/ci-windows.yml
     with:
       package: testrun

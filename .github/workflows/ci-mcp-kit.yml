@@ -25,12 +25,13 @@ concurrency:
 
 jobs:
   check:
+    name: Test
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: mcp-kit
-      macos: true
 
   windows:
+    name: Test
     uses: ./.github/workflows/ci-windows.yml
     with:
       package: mcp-kit

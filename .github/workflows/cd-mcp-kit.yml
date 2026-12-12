@@ -1,5 +1,5 @@
 name: MCP Kit Release
-run-name: ${{ inputs.publish && 'Publish' || 'Check' }} MCP Kit ${{ inputs.version }}
+run-name: MCP Kit ${{ inputs.version }} • ${{ inputs.publish && 'publish' || 'check' }}
 
 on:
   workflow_dispatch:
@@ -21,6 +21,7 @@ permissions: {}
 
 jobs:
   release:
+    name: Release
     uses: ./.github/workflows/package-release.yml
     permissions:
       actions: read

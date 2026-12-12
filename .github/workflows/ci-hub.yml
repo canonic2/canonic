@@ -34,21 +34,27 @@ concurrency:
   group: ci-hub-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# These job names match the ones ci-rust.yml gives the other products, and
+# cd-preflight.yml requires them.
 jobs:
   changes:
+    name: Changes
     uses: ./.github/workflows/ci-agent-kit-consumers.yml
 
   check:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
+    name: Test
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: hub
+      # Hub keeps its own macOS scope classifier and full-suite job below.
       macos: false
 
   windows:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
+    name: Test
     uses: ./.github/workflows/ci-windows.yml
     with:
       package: hub
@@ -62,7 +68,7 @@ jobs:
   macos-scope:
     needs: changes
     if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
-    name: Select the macOS runtime job
+    name: Test / Changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -97,14 +103,14 @@ jobs:
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
-  recovery-macos:
+  macos:
     needs: [changes, macos-scope]
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' && needs.macos-scope.result != 'failure' && (github.event_name != 'pull_request' || needs.macos-scope.outputs.run == 'true') }}
-    name: Hub runtime on macOS
+    name: Test / macOS
     # Route trusted canonic2/canonic runs to NoMac CI to avoid GitHub's
     # macos-15 arm64 queue; fork PR protection relies on repo approval policy.
     runs-on: ${{ github.repository == 'canonic2/canonic' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'canonic2/canonic')) && 'nomac' || 'macos-15' }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -129,32 +135,16 @@ jobs:
           tool: cargo-nextest
       - name: Configure test reporting
         run: printf '[profile.default.junit]\npath = "ci-macos.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
-      # One invocation builds the library tests and the integration binary
-      # together. These tests mostly wait on processes and sockets, so they run
-      # more at once than the runner has cores.
-      - name: Test runtime, scaling, retained cleanup and confirmed release
+      - name: Run tests
         env:
           NEXTEST_STATUS_LEVEL: fail
-        run: >-
-          cargo nextest run --locked --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
-          --lib --test integration --no-tests=fail --test-threads 8
-          -E '(kind(lib) & test(/^execution::coordination::tests::(retained_compose_cleanup_|confirmed_forget_|corrupt_frozen_plan_recovery_)/))
-          | (binary(integration) & (test(workspaces::runtime::) | test(workspaces::scaling::)))'
-      # --no-tests=fail covers only the combined selection; each half must
-      # still find tests after a rename.
-      - name: Check both selections ran tests
         run: |
-          report=target/nextest/default/ci-macos.xml
-          for suite in canonic-hub canonic-hub::integration; do
-            if ! grep -q "classname=\"$suite\"" "$report"; then
-              echo "::error::The $suite selection ran no tests"
-              exit 1
-            fi
-          done
+          cargo nextest run --locked --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
+          cargo test --locked -p xtask
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: hub-macos-runtime-tests-${{ github.run_attempt }}
+          name: hub-macos-arm64-tests-${{ github.run_attempt }}
           path: |
             packages/hub/target/nextest/default/ci-*.xml
           if-no-files-found: ignore
