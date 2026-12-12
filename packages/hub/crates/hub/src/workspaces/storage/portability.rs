@@ -637,6 +637,7 @@ fn convert_plan(plan: &mut Arc<Plan>, project: &Path, store: bool) -> Result<()>
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::workspaces::model::{Identity, Project};

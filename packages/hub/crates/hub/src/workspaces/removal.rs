@@ -24,6 +24,7 @@ mod preparation;
 pub(crate) mod retention;
 mod selected;
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
 
 /// Top-level entries per reset; a larger inventory refuses instead of growing unbounded.
@@ -1731,6 +1732,7 @@ pub(crate) fn validate_reviewed_stops(
 /// Whether a plain `remove` of workspace `id` would be admitted in `state`, apart
 /// from direct commands running in it. Every runtime must already be stopped.
 #[cfg(test)]
+#[cfg(unix)]
 pub(crate) fn removable(state: &Registry, id: &str) -> Result<()> {
     admissible(state, "", id, None, "remove", false)
 }

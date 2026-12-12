@@ -430,6 +430,7 @@ fn file_identity(file: &std::fs::File) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 

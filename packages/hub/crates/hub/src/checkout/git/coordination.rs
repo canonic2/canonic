@@ -7,10 +7,12 @@ use crate::workspaces::model::{Attach, Binding, Error, Operation, Phase, Result,
 use crate::workspaces::storage;
 use std::path::Path;
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
 
 impl Engine {
     #[cfg(test)]
+    #[cfg(unix)]
     #[expect(
         clippy::too_many_arguments,
         reason = "Explicit creation request matches the CLI/protocol contract"
@@ -39,6 +41,7 @@ impl Engine {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     #[expect(
         clippy::too_many_arguments,
         reason = "Creation preserves the provider's frozen intent and optional workspace context"

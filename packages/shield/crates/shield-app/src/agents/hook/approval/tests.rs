@@ -37,8 +37,8 @@ fn policy_fixture() -> (assert_fs::TempDir, review::Context) {
     let rules = json!({"schema_version":1,"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"],
         "rules":[
             {"id":"acme-status","decision":"allow","conditions":{"domain":"argv","executable":"acme-status","arguments":any}},
-            {"id":"acme-config","decision":"deny","conditions":{"domain":"argv","executable":"acme","arguments":any}},
-            {"id":"acme-push","decision":"ask","conditions":{"domain":"argv","executable":"acme-push","arguments":any}},
+            {"id":"acme-config","decision":"deny","conditions":{"domain":"argv","executable":"just","arguments":{"kind":"prefix","values":["config"]}}},
+            {"id":"acme-push","decision":"ask","conditions":{"domain":"argv","executable":"just","arguments":{"kind":"prefix","values":["push"]}}},
             {"id":"acme-publish","decision":"ask","guidance":{"message":"Publishes the Acme sample guide."},"conditions":{"domain":"argv","executable":"acme-publish","arguments":any}}
         ]}).to_string();
     let bundle = Bundle::capture(
@@ -56,7 +56,7 @@ fn policy_fixture() -> (assert_fs::TempDir, review::Context) {
 fn an_unenrolled_agent_is_routed_to_setup_instead_of_request_approve() {
     let root = assert_fs::TempDir::new().unwrap();
     let rules = json!({"schema_version":1,"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"],
-        "rules":[{"id":"acme-config","decision":"deny","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}}]})
+        "rules":[{"id":"acme-config","decision":"deny","conditions":{"domain":"argv","executable":"just","arguments":{"kind":"prefix","values":["config"]}}}]})
     .to_string();
     let bundle = Bundle::capture(
         "schema_version: 1\npacks: []\nrules: rules.yml\n",
@@ -73,7 +73,7 @@ fn an_unenrolled_agent_is_routed_to_setup_instead_of_request_approve() {
     );
 
     // Claude Code has no recorded integration here; Codex does.
-    let refused = shell(root, "claude", "acme config set claude");
+    let refused = shell(root, "claude", "just config set claude");
     assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(offered_id(&refused).is_none(), "{refused}");
     assert!(
@@ -100,7 +100,7 @@ fn an_unenrolled_agent_is_routed_to_setup_instead_of_request_approve() {
     );
     assert_eq!(listed["data"]["requests"], json!([]), "{listed}");
 
-    let offered = shell(root, "codex", "acme config set codex");
+    let offered = shell(root, "codex", "just config set codex");
     assert!(offered_id(&offered).is_some(), "{offered}");
 }
 
@@ -112,7 +112,7 @@ fn invalid_policy_without_registration_names_policy_repair_before_setup() {
         review::mcp::initialize_fixture(root.path(), &bundle);
         let path = root.path().join(".shield/config.yml");
         fs::write(&path, "packs: [\n").unwrap();
-        let refused = shell(root.path(), agent, "pwd");
+        let refused = shell(root.path(), agent, "node --version");
         assert_eq!(
             refused["hookSpecificOutput"]["permissionDecision"], "deny",
             "{refused}"
@@ -134,6 +134,7 @@ fn invalid_policy_without_registration_names_policy_repair_before_setup() {
     }
 }
 
+#[cfg(not(windows))]
 #[test]
 fn an_older_hub_definition_restores_approval_in_a_fresh_checkout() {
     let (_folder, context) = policy_fixture();
@@ -162,7 +163,7 @@ fn an_older_hub_definition_restores_approval_in_a_fresh_checkout() {
     })
     .unwrap();
 
-    let command = "acme config set codex";
+    let command = "just config set codex";
     let refused = shell(root, "codex", command);
     let id = offered_id(&refused).expect("a fresh checkout keeps Shield's approval route");
     assert!(review::cli::registered(&review::open(root).unwrap(), "codex").unwrap());
@@ -188,7 +189,7 @@ fn concurrent_native_hooks_capture_fresh_sessions_without_spurious_refusals() {
     let root = Path::new(&context.project_root);
     let rules = crate::policy::rules::document(&[
         json!({"id":"acme-read","decision":"allow","conditions":{
-            "domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["read"]}}}),
+            "domain":"argv","executable":"just","arguments":{"kind":"exact","values":["read"]}}}),
     ])
     .unwrap()
     .to_string();
@@ -215,7 +216,7 @@ fn concurrent_native_hooks_capture_fresh_sessions_without_spurious_refusals() {
                         "hook_event_name":"PreToolUse","tool_name":"Bash",
                         "tool_use_id":format!("acme-{batch}-{call}"),
                         "session_id":format!("acme-fresh-{batch}"),"cwd":root,
-                        "tool_input":{"command":"acme read"}}),
+                        "tool_input":{"command":"just read"}}),
                         )
                     })
                 })
@@ -467,7 +468,7 @@ fn claude_auto_asks_reach_auto_mode_unless_the_project_opts_into_shield_review()
             assert!(offered_id(&reply).is_none(), "{reply}");
             assert!(!reason(&reply).contains("auto mode"), "{reply}");
         }
-        host["tool_input"] = json!({"command":"acme"});
+        host["tool_input"] = json!({"command":"just config"});
         host["tool_name"] = json!("Bash");
         let denied = hook(root, "claude", Event::Before, &host);
         assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
@@ -542,7 +543,7 @@ fn claude_auto_asks_offer_shield_review_when_enabled_and_keep_other_decisions() 
     for (command, decision) in [
         ("acme-status", "allow"),
         ("acme-publish", "deny"),
-        ("acme", "deny"),
+        ("just config", "deny"),
     ] {
         host["tool_input"] = json!({"command":command});
         let reply = hook(root, "claude", Event::Before, &host);
@@ -589,7 +590,14 @@ fn claude_auto_asks_offer_shield_review_when_enabled_and_keep_other_decisions() 
     reason = "one native session from domain review through one-time approval"
 )]
 fn web_domain_review_precedes_execution_and_keeps_one_time_permission_separate() {
-    for agent in ["claude", "codex"] {
+    // Bare Codex `Bash` maps to PowerShell on Windows, where `curl` is outside
+    // the literal native allowlist; Claude exercises the same POSIX web flow.
+    let agents: &[&str] = if cfg!(windows) {
+        &["claude"]
+    } else {
+        &["claude", "codex"]
+    };
+    for &agent in agents {
         let (_folder, context) = fixture();
         let root = Path::new(&context.project_root);
         let source = "curl -q -s 'http://grafana.workspace.localhost:51075/api?q=one'";
@@ -730,7 +738,7 @@ fn approved_native_retry_history_keeps_policy_and_records_the_actual_allowance()
                 review::history_settings(&context, Some(false), None, true, &|| Ok(())).unwrap();
             assert_eq!(settings["enabled"], false, "{settings}");
         }
-        let command = "acme config set example";
+        let command = "just config set example";
         let id = offered_id(&shell(root, agent, command)).unwrap();
         assert_eq!(
             request_approve(root, agent, &id, true)["data"]["status"],
@@ -805,7 +813,7 @@ fn stale_native_handoff_preserves_an_approved_grant() {
 
     let (_folder, context) = policy_fixture();
     let root = Path::new(&context.project_root);
-    let command = "acme config set value";
+    let command = "just config set value";
     let request = offered_id(&shell(root, "codex", command)).unwrap();
     assert_eq!(
         request_approve(root, "codex", &request, true)["data"]["status"],
@@ -906,6 +914,7 @@ fn codex_settings_change_recovers_in_the_session_once() {
 
 /// Gate keeps Git metadata in an entry folder and sets core.worktree. The
 /// command is evaluated by the hook here; no approved merge is executed.
+#[cfg(not(windows))]
 #[test]
 fn a_gate_fast_forward_that_changes_policy_can_be_approved_once() {
     let (_folder, context) = fixture();
@@ -1092,6 +1101,7 @@ fn git_restoration_reviews_gate_unstaging_and_preserves_worktree_bytes() {
     }
 }
 
+#[cfg(not(windows))]
 #[test]
 fn git_restoration_reviews_both_effects_and_allows_only_the_identical_retry() {
     let (_folder, context) = fixture();
@@ -1141,6 +1151,7 @@ fn git_restoration_reviews_both_effects_and_allows_only_the_identical_retry() {
     }
 }
 
+#[cfg(not(windows))]
 #[test]
 fn invalid_policy_recovery_records_reviews_and_consumes_without_policy_writes() {
     for agent in ["claude", "codex"] {
@@ -1229,7 +1240,7 @@ fn invalid_policy_recovery_trace_explains_work() {
     let started = std::time::Instant::now();
     {
         let _scope = trace.enter();
-        let refused = shell(root, "codex", "pwd");
+        let refused = shell(root, "codex", "node --version");
         assert!(offered_id(&refused).is_some(), "{refused}");
     }
     trace.finish("blocked");
@@ -1239,13 +1250,19 @@ fn invalid_policy_recovery_trace_explains_work() {
         0,
         "invalid policy must stop source-dependent maintenance before executable hashing"
     );
+    let rebinds = trace.recorded_count("integration.rebind_attempts");
+    let binary_hashes = trace.recorded_count("integration.binary_hashes");
+    let captures = trace.recorded_count("policy.captures");
+    let log_path = log.path().unwrap().to_path_buf();
+    drop(trace);
+    drop(log);
     println!(
         "invalid policy hook: {:?}, rebinds {}, binary hashes {}, policy captures {}\n{}",
         started.elapsed(),
-        trace.recorded_count("integration.rebind_attempts"),
-        trace.recorded_count("integration.binary_hashes"),
-        trace.recorded_count("policy.captures"),
-        fs::read_to_string(log.path().unwrap()).unwrap()
+        rebinds,
+        binary_hashes,
+        captures,
+        fs::read_to_string(&log_path).unwrap()
     );
 }
 
@@ -1283,6 +1300,7 @@ fn invalid_policy_recovery_rechecks_fixed_targets_before_spending_an_approval() 
     assert!(agent_context(&retry).contains("allowed once"), "{retry}");
 }
 
+#[cfg(not(windows))]
 #[test]
 fn invalid_policy_recovery_keeps_pending_and_approved_requests_actionable() {
     for before_approval in [false, true] {
@@ -1351,7 +1369,7 @@ fn invalid_policy_recovery_preserves_fixed_guards_and_never_uses_old_allow() {
             );
             assert!(offered_id(&refused).is_none(), "{command}: {refused}");
         }
-        let refused = shell(root, agent, "pwd");
+        let refused = shell(root, agent, "node --version");
         let id = offered_id(&refused).unwrap_or_else(|| panic!("{refused}"));
         assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
         let other = mcp(root, if agent == "claude" { "codex" } else { "claude" });
@@ -1365,17 +1383,18 @@ fn invalid_policy_recovery_preserves_fixed_guards_and_never_uses_old_allow() {
             agent,
             Event::Before,
             &json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"other-call",
-                "session_id":"other-session","cwd":root,"tool_input":{"command":"pwd"}}),
+                "session_id":"other-session","cwd":root,"tool_input":{"command":"node --version"}}),
         );
         assert_eq!(
             other_session["hookSpecificOutput"]["permissionDecision"], "deny",
             "{other_session}"
         );
-        let retry = shell(root, agent, "pwd");
+        let retry = shell(root, agent, "node --version");
         assert!(agent_context(&retry).contains("allowed once"), "{retry}");
     }
 }
 
+#[cfg(not(windows))]
 #[test]
 fn invalid_policy_recovery_repairs_and_aborts_a_real_active_worktree_rebase() {
     let (_folder, context) = fixture();
@@ -1558,6 +1577,7 @@ fn git_restoration_keeps_direct_writes_unknown_forms_and_fixed_neighbors_closed(
     }
 }
 
+#[cfg(not(windows))]
 #[test]
 fn git_restoration_supports_revision_index_forms_decline_and_open_settings() {
     let (_folder, context) = fixture();
@@ -1712,6 +1732,7 @@ fn git_restoration_binds_each_call_when_a_compound_commands_target_set_stays_the
 }
 
 /// Review through the hook/MCP consumer, then execute only the accepted fixture command.
+#[cfg(not(windows))]
 fn reviewed_restoration_git(root: &Path, arguments: &[&str]) -> std::process::Output {
     let command = format!("git -C target {}", arguments.join(" "));
     let refused = shell(root, "codex", &command);
@@ -1728,6 +1749,7 @@ fn reviewed_restoration_git(root: &Path, arguments: &[&str]) -> std::process::Ou
     restoration_git(&root.join("target"), arguments)
 }
 
+#[cfg(not(windows))]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -1852,11 +1874,11 @@ fn a_git_policy_change_beside_a_settings_write_keeps_both_warnings() {
     let (_folder, context) = fixture();
     let root = Path::new(&context.project_root);
     let command = "git stash pop; cat acme.txt > .claude/settings.json";
-    let refused = shell(root, "codex", command);
+    let agent = if cfg!(windows) { "claude" } else { "codex" };
+    let refused = shell(root, agent, command);
     let id = offered_id(&refused).expect("both effects can be opened once");
     let question =
-        review::hook_approval::confirmation(&mcp(root, "codex"), &json!({"request_id":id}))
-            .unwrap();
+        review::hook_approval::confirmation(&mcp(root, agent), &json!({"request_id":id})).unwrap();
     assert!(question.contains("Changing agent settings"), "{question}");
     assert!(question.contains("not a frozen Git revision"), "{question}");
 }
@@ -2059,7 +2081,8 @@ fn docker_exec_with_unavailable_filesystem_evidence_offers_exact_approval() {
     let command =
         "docker --context acme exec app grep -E 'CapEff|CapBnd|NoNewPrivs' /proc/1/status";
     let with_exec_option = command.replace("exec app", "exec -u root app");
-    let unregistered = shell(root, "codex", &with_exec_option);
+    let agent = if cfg!(windows) { "claude" } else { "codex" };
+    let unregistered = shell(root, agent, &with_exec_option);
     assert_eq!(
         unregistered["hookSpecificOutput"]["permissionDecision"],
         "deny"
@@ -2071,32 +2094,32 @@ fn docker_exec_with_unavailable_filesystem_evidence_offers_exact_approval() {
     );
 
     enroll(root);
-    let refused = shell(root, "codex", command);
+    let refused = shell(root, agent, command);
     assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(
         reason(&refused).contains("Docker container's filesystem targets"),
         "{refused}"
     );
-    let agent = agent_context(&refused);
+    let advice = agent_context(&refused);
     assert!(
-        agent.starts_with("Shield: refused.")
-            && agent.contains("Docker container's filesystem targets")
-            && agent.contains("one reviewed `--context`, no exec options")
-            && agent.contains("explicit absolute file paths"),
+        advice.starts_with("Shield: refused.")
+            && advice.contains("Docker container's filesystem targets")
+            && advice.contains("one reviewed `--context`, no exec options")
+            && advice.contains("explicit absolute file paths"),
         "{refused}"
     );
     assert!(
-        !agent.contains("Search approved paths") && !agent.contains("history_show"),
+        !advice.contains("Search approved paths") && !advice.contains("history_show"),
         "{refused}"
     );
     let id = offered_id(&refused).expect("the refusal offers exact approval");
     assert_eq!(
-        request_approve(root, "codex", &id, true)["data"]["status"],
+        request_approve(root, agent, &id, true)["data"]["status"],
         "approved"
     );
-    let changed = shell(root, "codex", &command.replace("exec app", "exec other"));
+    let changed = shell(root, agent, &command.replace("exec app", "exec other"));
     assert_eq!(changed["hookSpecificOutput"]["permissionDecision"], "deny");
-    let retried = shell(root, "codex", command);
+    let retried = shell(root, agent, command);
     assert!(
         agent_context(&retried).contains("allowed once"),
         "{retried}"
@@ -2108,7 +2131,7 @@ fn a_policy_deny_names_its_rule_and_recovers_once() {
     let (_root, context) = policy_fixture();
     let root = Path::new(&context.project_root);
     for agent in ["codex", "claude"] {
-        let command = format!("acme config set {agent}");
+        let command = format!("just config set {agent}");
         let refused = shell(root, agent, &command);
         assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
         assert!(reason(&refused).ends_with(super::OFFER), "{refused}");
@@ -2137,7 +2160,7 @@ fn a_policy_deny_names_its_rule_and_recovers_once() {
 fn codex_offers_its_unpromptable_ask_only_when_the_form_shows_it_whole() {
     let (_root, context) = policy_fixture();
     let root = Path::new(&context.project_root);
-    let asked = shell(root, "codex", "acme-push origin");
+    let asked = shell(root, "codex", "just push origin");
     assert!(offered_id(&asked).is_some(), "{asked}");
     assert_eq!(
         reason(&asked),
@@ -2149,7 +2172,7 @@ fn codex_offers_its_unpromptable_ask_only_when_the_form_shows_it_whole() {
 
     // A request the form cannot show whole is never offered.
     let long = vec!["a".repeat(400); 33].join(" ");
-    for command in [format!("acme-push {long}"), format!("acme {long}")] {
+    for command in [format!("just push {long}"), format!("just config {long}")] {
         let refused = shell(root, "codex", &command);
         assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
         assert!(offered_id(&refused).is_none(), "{refused}");

@@ -18,7 +18,7 @@ pub(crate) const STDERR: u8 = 3;
 #[cfg(unix)]
 pub(crate) const INPUT_END: u8 = 4;
 /// Largest frame payload in either direction.
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 pub(crate) const MAX_FRAME: usize = 64 * 1024;
 
 #[cfg(unix)]
@@ -145,6 +145,7 @@ fn await_receipt(path: &std::path::Path) -> Result<()> {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::{DATA, MAX_FRAME, read_frame, write_frame};
 

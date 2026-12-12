@@ -9,6 +9,7 @@ pub(crate) mod caller;
 #[cfg(unix)]
 mod owner;
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

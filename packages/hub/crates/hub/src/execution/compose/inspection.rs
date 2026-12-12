@@ -646,4 +646,5 @@ fn log_page(
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;

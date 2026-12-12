@@ -169,6 +169,7 @@ thread_local! {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 pub(crate) fn index_reads() -> usize {
     INDEX_READS.get()
 }
@@ -445,7 +446,7 @@ impl<V: Clone + Indexed> Records<V> {
 
     /// Keeps the records `keep` accepts; only removed records count as
     /// touched. A scan: commit paths remove records by key instead.
-    #[cfg(unix)]
+    #[cfg(any(unix, test))]
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&String, &V) -> bool) {
         self.settle();
         let removed: Vec<String> = self
@@ -490,6 +491,7 @@ impl<V: Clone + Indexed> Records<V> {
 
     /// The record with the smallest key.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn first_mut(&mut self) -> Option<&mut V> {
         let key = self.map.get_min()?.0.clone();
         self.get_mut(&key)
@@ -517,6 +519,7 @@ impl<V: Clone + Indexed> Records<V> {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn clear(&mut self) {
         self.touch_all();
         self.map = OrdMap::new();

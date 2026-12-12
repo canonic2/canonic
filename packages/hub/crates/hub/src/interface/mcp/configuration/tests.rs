@@ -1350,6 +1350,7 @@ fn interactive_picker_confirming_installed_agents_preserves_agents_skipped_and_c
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_workspace_checkout_takes_its_projects_agents() {
     use crate::workspaces::project;
@@ -1438,17 +1439,19 @@ fn a_workspace_checkout_whose_project_is_missing_says_so() {
     fs::create_dir_all(checkout.join(".hub/mcp")).unwrap();
     fs::write(checkout.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
     let location = project::locate(&project_root, true).unwrap();
-    let store = storage::Store::open(&location.state).unwrap();
-    project::link(&checkout, &location, &store.root_id, &"1".repeat(32)).unwrap();
-    drop(store);
+    let root_id = storage::test_root_id(&location.state).unwrap();
+    project::link(&checkout, &location, &root_id, &"1".repeat(32)).unwrap();
     fs::rename(&project_root, base_path.join("moved")).unwrap();
     let root = Root::new(checkout, Scope::Project);
     let error = commands::choose(&root, None, None, codex_only)
         .err()
         .unwrap();
     assert_eq!(error.code(), "project_missing");
+    let expected = Path::new("..").join("acme");
     assert!(
-        error.to_string().contains("not found at ../acme")
+        error
+            .to_string()
+            .contains(&format!("not found at {}", expected.display()))
             && error.to_string().contains("move the checkout back"),
         "{error}"
     );
@@ -1736,7 +1739,6 @@ read line
     );
 }
 
-#[cfg(unix)]
 fn write_agent_catalog_fixture(p: &Project) -> std::path::PathBuf {
     let fixture = p.cli.root.join("catalog-server.sh");
     fs::write(

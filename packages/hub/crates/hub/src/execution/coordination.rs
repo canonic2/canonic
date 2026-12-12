@@ -385,6 +385,7 @@ impl Engine {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn pause_runtime_admission(&self) -> Result<()> {
         let pause = lock(&self.runtime_admission_pause)?.clone();
         if let Some(pause) = pause {

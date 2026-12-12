@@ -169,6 +169,7 @@ impl Engine {
 
     /// Applies an edit made by this process, recorded with its own origin.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn planning(&self, name: &str, input: &task::model::Input) -> Result<Value> {
         self.planning_from(name, input, crate::workspaces::model::Origin::current())
     }
@@ -625,6 +626,7 @@ pub(crate) fn action(name: String, input: task::model::Input) -> Action {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::features::task::initial::Initial;

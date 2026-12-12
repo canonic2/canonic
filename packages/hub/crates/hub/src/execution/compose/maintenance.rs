@@ -1,7 +1,9 @@
 //! Finite commands on exact owned containers, serialized with group cleanup.
 
 #[cfg(unix)]
-use super::{Command, Error, Object, Plan, Receipt, Report, Result, process, resources, storage};
+use super::{Command, Object, Plan, Receipt, Report, process, resources, storage};
+#[cfg(any(unix, test))]
+use super::{Error, Result};
 use crate::features::configuration::model::ComposeStep as ConfiguredStep;
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
@@ -56,7 +58,7 @@ impl From<&ConfiguredStep> for Step {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 impl Request {
     pub(crate) fn validate(&self) -> Result<()> {
         if self.target.is_empty() || self.steps.is_empty() || self.steps.len() > 32 {

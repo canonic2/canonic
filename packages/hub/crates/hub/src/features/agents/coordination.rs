@@ -1075,4 +1075,5 @@ fn recover_workspace(store: &mut Store, workspace: &Workspace) -> Result<()> {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;

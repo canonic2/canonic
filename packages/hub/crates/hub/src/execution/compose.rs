@@ -23,6 +23,7 @@ mod provision;
 mod resolve;
 mod resources;
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
 #[cfg(unix)]
 pub(super) mod tmpfs;

@@ -217,6 +217,7 @@ pub(crate) fn link(
         }
         Err(error) => return Err(error.into()),
     }
+    #[cfg(unix)]
     storage::sync(&std::fs::File::open(checkout.join(".hub/local"))?)?;
     Ok(())
 }
@@ -246,7 +247,7 @@ pub(crate) fn link_owner(checkout: &Path) -> Result<Option<(String, String)>> {
 }
 
 /// Refuses a checkout whose link names a project other than `project_root`.
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 pub(crate) fn ensure_unlinked_elsewhere(checkout: &Path, project_root: &Path) -> Result<()> {
     let Ok(bytes) = storage::read(&checkout.join(LINK)) else {
         return Ok(());
@@ -398,18 +399,23 @@ mod tests {
 
     #[test]
     fn nested_checkouts_record_the_project_relative_to_themselves() {
+        let root = if cfg!(windows) {
+            Path::new(r"C:\")
+        } else {
+            Path::new("/")
+        };
         assert_eq!(
-            relative(Path::new("/acme/.gate/worktrees/a"), Path::new("/acme")),
+            relative(&root.join("acme/.gate/worktrees/a"), &root.join("acme")),
             Some(PathBuf::from("../../.."))
         );
         assert_eq!(
-            relative(Path::new("/acme-a"), Path::new("/acme")),
+            relative(&root.join("acme-a"), &root.join("acme")),
             Some(PathBuf::from("../acme"))
         );
         assert_eq!(
             relative(
-                Path::new("/Volumes/work/feature"),
-                Path::new("/Users/acme/project")
+                &root.join("Volumes/work/feature"),
+                &root.join("Users/acme/project")
             ),
             Some(PathBuf::from("../../../Users/acme/project"))
         );
@@ -423,15 +429,14 @@ mod tests {
         let checkout = base.join("acme-feature");
         std::fs::create_dir(&project).unwrap();
         std::fs::create_dir(&checkout).unwrap();
-        let store = storage::Store::open(&project.join(STATE)).unwrap();
+        let root_id = storage::test_root_id(&project.join(STATE)).unwrap();
         link(
             &checkout,
             &Location::at(project.clone()),
-            &store.root_id,
+            &root_id,
             &"1".repeat(32),
         )
         .unwrap();
-        drop(store);
         let recorded: Link =
             storage::decode(&storage::read(&checkout.join(LINK)).unwrap()).unwrap();
         assert_eq!(recorded.project, Path::new("../acme"));
@@ -439,9 +444,14 @@ mod tests {
         std::fs::create_dir(moved.parent().unwrap()).unwrap();
         std::fs::rename(&checkout, &moved).unwrap();
         let error = locate(&moved, false).unwrap_err();
+        let expected = Path::new("..").join("acme");
         assert_eq!(error.code, "project_missing");
-        assert_eq!(error.context["link"], "../acme");
-        assert!(error.message.contains("not found at ../acme"));
+        assert_eq!(error.context["link"], expected.to_string_lossy().as_ref());
+        assert!(
+            error
+                .message
+                .contains(&format!("not found at {}", expected.display()))
+        );
     }
 
     #[test]
@@ -456,11 +466,10 @@ mod tests {
             std::fs::create_dir_all(directory).unwrap();
         }
         let location = Location::at(project.clone());
-        let store = storage::Store::open(&location.state).unwrap();
+        let root_id = storage::test_root_id(&location.state).unwrap();
         for checkout in [&sibling, &nested] {
-            link(checkout, &location, &store.root_id, &"1".repeat(32)).unwrap();
+            link(checkout, &location, &root_id, &"1".repeat(32)).unwrap();
         }
-        drop(store);
         let bytes = [&sibling, &nested].map(|checkout| std::fs::read(checkout.join(LINK)).unwrap());
         let moved = base.join("moved");
         std::fs::rename(&group, &moved).unwrap();
@@ -485,15 +494,14 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&checkout).unwrap();
         assert!(storage::portable(&project, &checkout).is_absolute());
-        let store = storage::Store::open(&project.join(STATE)).unwrap();
+        let root_id = storage::test_root_id(&project.join(STATE)).unwrap();
         link(
             &checkout,
             &Location::at(project.clone()),
-            &store.root_id,
+            &root_id,
             &"1".repeat(32),
         )
         .unwrap();
-        drop(store);
         let recorded: Link =
             storage::decode(&storage::read(&checkout.join(LINK)).unwrap()).unwrap();
         assert_eq!(recorded.project, project);
@@ -587,6 +595,7 @@ mod tests {
         assert_eq!(leftovers, 0, "no pending claim files remain");
     }
 
+    #[cfg(unix)]
     #[test]
     fn concurrent_attachments_from_two_projects_register_the_checkout_once() {
         let temp = tempfile::tempdir().unwrap();

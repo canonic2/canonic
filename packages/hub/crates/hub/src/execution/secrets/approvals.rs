@@ -100,7 +100,7 @@ impl Record {
 
     #[cfg(test)]
     fn publish(&self, previous: Option<&Grant>, grant: &Grant) -> Result<()> {
-        use super::storage;
+        use crate::workspaces::storage;
         use std::io::Write as _;
         self.home
             .private_dir(self.directory())
@@ -121,7 +121,9 @@ impl Record {
             .open(self.path.with_extension("lock"))
             .map_err(invalid_record)?;
         fs2::FileExt::try_lock_exclusive(&lock).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::WouldBlock {
+            let contended = error.kind() == std::io::ErrorKind::WouldBlock
+                || error.raw_os_error() == fs2::lock_contended_error().raw_os_error();
+            if contended {
                 Error::new(
                     "secret_grant_review_changed",
                     "another approval is being saved. Review the grant again",

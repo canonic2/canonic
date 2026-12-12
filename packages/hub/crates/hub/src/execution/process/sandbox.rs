@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 mod seatbelt;
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
 
 /// Setuid tools that macOS refuses to start inside a profile. They run

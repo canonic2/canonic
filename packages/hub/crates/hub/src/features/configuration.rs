@@ -105,7 +105,7 @@ impl ValidatedRecipe {
         })
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, test))]
     pub(crate) fn into_recipe(self) -> Recipe {
         self.recipe
     }
@@ -430,7 +430,7 @@ fn check_kinds(base: &Value, overlay: &Value) -> Result<(), Error> {
 pub(crate) use validation::docker_label;
 #[cfg(test)]
 pub(crate) use validation::validate_compose_command;
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 pub(crate) use validation::{validate_compose_argv, validate_compose_service};
 
 fn clear_provenance(provenance: &mut BTreeMap<String, String>, path: &str) {

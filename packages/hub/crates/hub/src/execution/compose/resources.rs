@@ -1123,6 +1123,7 @@ fn subset(saved: &BTreeMap<String, Object>, live: &BTreeMap<String, Object>) -> 
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
 
 #[cfg(unix)]

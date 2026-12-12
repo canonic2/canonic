@@ -281,6 +281,7 @@ impl<F: Fn() + Send + Sync> ExitPolicy for Grace<F> {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 

@@ -27,6 +27,7 @@ pub(crate) struct Target {
 impl Target {
     /// A branch the user had before the workspace stays theirs; removal never deletes it.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn preexisting(&self) -> bool {
         self.preexisting
     }

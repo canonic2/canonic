@@ -8,6 +8,7 @@ use super::{
     Deserialize, Entry, Error, Registry, Result, Serialize, VERSION, decode, encode, validate_after,
 };
 #[cfg(test)]
+#[cfg(unix)]
 use crate::workspaces::model::Records;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -42,6 +43,7 @@ fn value<T: Serialize>(state: &T) -> Result<Value> {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 fn encode_delta(entry: &Entry, changes: Vec<Change>) -> Result<Vec<u8>> {
     encode(&Delta {
         version: entry.version,
@@ -259,6 +261,7 @@ fn changed_record<T: Serialize + PartialEq, const JSON: bool>(
 /// A delta in `entry`'s own format carrying its digest, as formats before 16
 /// were written; tests build historical journals with it.
 #[cfg(test)]
+#[cfg(unix)]
 pub(super) fn delta(previous: &Registry, entry: &Entry) -> Result<Vec<u8>> {
     encode_delta(entry, changes(previous, &entry.state)?)
 }
@@ -266,6 +269,7 @@ pub(super) fn delta(previous: &Registry, entry: &Entry) -> Result<Vec<u8>> {
 /// Every change between two complete registries, for tests that build
 /// journals; commits build theirs from the records they touched.
 #[cfg(test)]
+#[cfg(unix)]
 fn changes(previous: &Registry, state: &Registry) -> Result<Vec<Change>> {
     let mut changes = Vec::new();
     // Exhaustive destructuring keeps new registry fields in the delta contract.
@@ -350,6 +354,7 @@ fn changes(previous: &Registry, state: &Registry) -> Result<Vec<Change>> {
 /// typed equality; JSON-bearing families also compare their encoded bytes.
 /// Preserve field omission semantics and emit only changed records.
 #[cfg(test)]
+#[cfg(unix)]
 fn changed_map<T: Serialize + PartialEq, const JSON: bool>(
     parent: &[&str],
     before: &Records<T>,
@@ -379,6 +384,7 @@ fn changed_map<T: Serialize + PartialEq, const JSON: bool>(
 /// never encoded unless they changed. A book that appears or disappears keeps
 /// the whole-field encoding, since the registry omits an empty book.
 #[cfg(test)]
+#[cfg(unix)]
 fn changed_book(
     before: &crate::execution::graph::Book,
     after: &crate::execution::graph::Book,
@@ -571,6 +577,7 @@ fn apply(state: &mut Value, change: Change) -> Result<()> {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 pub(super) fn replay(root: &str, snapshot: &Entry, bytes: &[u8]) -> Result<Entry> {
     replay_version(root, &encode(snapshot)?, bytes, snapshot.version)
 }
@@ -958,6 +965,7 @@ fn restore_order(state: &mut Value, witness: &Value) {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::super::digest_version;
     use super::*;

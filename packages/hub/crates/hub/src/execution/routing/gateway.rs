@@ -16,6 +16,7 @@ pub(crate) use worker::Gateway;
 #[cfg(not(unix))]
 pub(crate) type Gateway = Relay;
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
 
 use crate::execution::process::model::Native;
