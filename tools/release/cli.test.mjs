@@ -34,7 +34,7 @@ test('a package folder supplies the product and options override it', t => {
     { ...product, dir: undefined },
     {
       dir: undefined, name: 'widget', title: 'Widget', repository: 'example/acme', workflow: 'cd-widget.yml',
-      ci: 'ci-widget.yml', binary: 'bin/widget', share: 'share/widget', targets: product.targets,
+      ci: 'ci-widget.yml', binary: 'bin/widget', optional: [], share: 'share/widget', targets: product.targets,
       afterInstall: [{ run: ['{binary}', 'publish-runner'], platforms: ['darwin'] }],
     });
   assert.equal(product.targets.length, 6);
@@ -44,11 +44,11 @@ test('a package folder supplies the product and options override it', t => {
   // A package needs no release.json when the options say everything.
   fs.mkdirSync(path.join(root, 'packages', 'bare'));
   const bare = loadProduct(root, 'bare', {
-    repository: 'example/private', workflow: 'release.yml', ci: 'checks.yml', targets: 'x86_64-apple-darwin',
+    repository: 'example/private', workflow: 'release.yml', ci: 'checks.yml', targets: 'x86_64-apple-darwin', optional: 'bare-helper',
     'after-install': ['darwin,linux: {binary} setup --quiet'],
   });
-  assert.deepEqual([bare.title, bare.binary, bare.workflow, bare.ci, bare.targets],
-    ['Bare', 'bare', 'release.yml', 'checks.yml', ['x86_64-apple-darwin']]);
+  assert.deepEqual([bare.title, bare.binary, bare.optional, bare.workflow, bare.ci, bare.targets],
+    ['Bare', 'bare', ['bare-helper'], 'release.yml', 'checks.yml', ['x86_64-apple-darwin']]);
   assert.deepEqual(bare.afterInstall, [{ run: ['{binary}', 'setup', '--quiet'], platforms: ['darwin', 'linux'] }]);
   assert.deepEqual(parseAfterInstall('{binary} register'), { run: ['{binary}', 'register'] });
 });
@@ -70,5 +70,7 @@ test('commands validate their package, version and options', async t => {
   await assert.rejects(main(['candidate', 'acme', 'v1'], options), /stable MAJOR\.MINOR\.PATCH/);
   await assert.rejects(main(['install', 'acme', VERSION], options), /--candidate VERSION/);
   await assert.rejects(main(['candidate', 'acme', VERSION, '--run', 'x'], options), /Actions run ID/);
+  await assert.rejects(main(['install', 'acme', '--candidate', VERSION, '--with', 'other'], options), /no optional executable other/);
+  await assert.rejects(main(['install', 'acme', '--candidate', VERSION, '--optional', '../evil'], options), /lists file names/);
   await assert.rejects(main(['release', 'acme'], options), /Unknown command/);
 });

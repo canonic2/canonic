@@ -19,6 +19,7 @@ export const REPOSITORY = 'example/acme';
 export const CONFIGS = {
   acme: {
     repository: REPOSITORY,
+    optional: ['acme-helper'],
     afterInstall: [{ run: ['{binary}', 'register', '{binary}'] }],
   },
   widget: {

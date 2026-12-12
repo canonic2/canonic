@@ -23,6 +23,7 @@ describes the product; these options override it:
   --workflow FILE      release workflow (default: cd-NAME.yml)
   --ci FILE            CI that must pass on main first (default: ci-NAME.yml)
   --binary PATH        executable inside the archive folder (default: NAME)
+  --optional A,B       executables beside it that install adds on request
   --share PATH         resource folder installed under PREFIX/share
   --targets A,B        release targets (default: the six Rust targets)
   --after-install CMD  '[PLATFORMS:] PROGRAM ARGS', {binary} for the
@@ -36,10 +37,11 @@ Commands:
       release run, or adopt run ID (built from SHA, default its own main
       tip); wait for it and download and verify it into
       PACKAGE/dist/release/VERSION/.
-  install PACKAGE --candidate VERSION [--prefix DIR]
+  install PACKAGE --candidate VERSION [--prefix DIR] [--with NAME]
       Install this host's target from that candidate into DIR/bin, default
       ~/.local/bin, after checking its signature against the trusted keys in
-      the environment or .env.
+      the environment or .env. --with adds one of the product's optional
+      executables (repeatable); those already installed there are updated.
   publish PACKAGE VERSION
       Publish that same candidate: dispatch the release workflow with its
       run as candidate_run and wait for the GitHub release.
@@ -56,6 +58,7 @@ export async function main(argv, { root = ROOT, github = defaultGithub, env = pr
       run: { type: 'string' },
       candidate: { type: 'string' },
       prefix: { type: 'string' },
+      with: { type: 'string', multiple: true },
       commit: { type: 'string' },
       head: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
@@ -81,7 +84,10 @@ export async function main(argv, { root = ROOT, github = defaultGithub, env = pr
     case 'install':
       if (!values.candidate || version) throw new Error(`install takes --candidate VERSION.\n\n${USAGE}`);
       checkVersion(values.candidate);
-      await installCandidate({ product, version: values.candidate, root, env, log, prefix: values.prefix && path.resolve(values.prefix) });
+      await installCandidate({
+        product, version: values.candidate, root, env, log, extras: values.with,
+        prefix: values.prefix && path.resolve(values.prefix),
+      });
       return;
     case 'publish':
       publish({ product, version, github, log });

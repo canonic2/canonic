@@ -35,9 +35,11 @@ build jobs. These transfers expire after one day. The signer removes secrets
 from its child process environment, imports the identity into a disposable
 Keychain, and signs both architectures with hardened runtime and Apple's secure
 timestamp. It removes the temporary input files after import and notarization
-submission. Apple receives a ZIP of the signed code without blocking the macOS
-runner, and a separate step runs both architectures' startup checks (including
-`x86_64` under Rosetta 2) after the signing step has exited. A protected
+submission. It signs every executable the archive's `BUILD.json` records: the
+product's own in `binary_sha256`, and any shipped beside it, by file name, in
+`additional_binaries`. Apple receives a ZIP of the signed code without blocking
+the macOS runner, and a separate step runs both architectures' startup checks
+(including `x86_64` under Rosetta 2) after the signing step has exited. A protected
 `ubuntu-24.04` job then polls Apple's Notary API v2 until Apple accepts both
 submissions, verifies the signed archive digests, and writes the final
 notarization receipts (`macos-signing.json`) with the accepted submission ID,

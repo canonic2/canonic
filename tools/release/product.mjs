@@ -21,6 +21,7 @@ export const PRODUCT_OPTIONS = {
   workflow: { type: 'string' },
   ci: { type: 'string' },
   binary: { type: 'string' },
+  optional: { type: 'string' },
   share: { type: 'string' },
   targets: { type: 'string' },
   'after-install': { type: 'string', multiple: true },
@@ -59,6 +60,7 @@ export function loadProduct(root, spec, options = {}) {
     workflow: pick('workflow') ?? `cd-${name}.yml`,
     ci: pick('ci') ?? `ci-${name}.yml`,
     binary: pick('binary') ?? name,
+    optional: options.optional?.split(',') ?? config.optional ?? [],
     share: pick('share'),
     targets: options.targets ? options.targets.split(',') : config.targets ?? DEFAULT_TARGETS,
     afterInstall: options['after-install']?.map(parseAfterInstall) ?? config.afterInstall ?? [],
@@ -68,6 +70,9 @@ export function loadProduct(root, spec, options = {}) {
   }
   for (const key of ['name', 'workflow', 'ci']) {
     if (!/^[\w.-]+$/.test(product[key])) throw new Error(`Invalid ${key} ${product[key]}.`);
+  }
+  if (!Array.isArray(product.optional) || !product.optional.every(file => /^\w[\w.-]*$/.test(file) && file !== path.basename(product.binary))) {
+    throw new Error(`"optional" in ${file} lists file names of executables beside ${product.binary}.`);
   }
   for (const step of product.afterInstall) {
     if (!Array.isArray(step.run) || !step.run.length || !step.run.every(arg => typeof arg === 'string')) {

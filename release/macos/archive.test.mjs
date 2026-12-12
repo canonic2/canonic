@@ -13,7 +13,7 @@ const commit = 'a'.repeat(40);
 const fingerprint = 'B'.repeat(40);
 const notarizationId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 
-async function fixture(t, product, binaryPath) {
+async function fixture(t, product, binaryPath, additional = []) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'release-archive-fixture-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const input = path.join(temp, 'macos-input');
@@ -25,6 +25,10 @@ async function fixture(t, product, binaryPath) {
   fs.mkdirSync(path.dirname(binary), { recursive: true });
   fs.writeFileSync(binary, 'unsigned fixture', { mode: 0o755 });
   const manifest = { binary_sha256: await digest(binary), source_revision: commit };
+  for (const file of additional) {
+    fs.writeFileSync(path.join(packagePath, file), 'unsigned fixture', { mode: 0o755 });
+    manifest.additional_binaries = { ...manifest.additional_binaries, [file]: await digest(path.join(packagePath, file)) };
+  }
   fs.writeFileSync(path.join(packagePath, 'BUILD.json'), JSON.stringify(manifest));
   const archive = name + '.tar.gz';
   const original = path.join(input, archive);
@@ -95,7 +99,7 @@ async function fixture(t, product, binaryPath) {
   });
   const smoke = overrides => smokeArchive(output, product, version, target, commit,
     { platform: 'darwin', arch: 'arm64', fingerprint, run, ...overrides });
-  return { archive, artifact, candidate, original, output, receipt, run, sign, smoke, steps, temp };
+  return { archive, artifact, candidate, input, original, output, packagePath, receipt, run, sign, smoke, steps, temp };
 }
 
 test('archive signing updates binary, archive and candidate digests without changing layout or source', async t => {
@@ -120,6 +124,40 @@ test('archive signing updates binary, archive and candidate digests without chan
     assert.deepEqual(build, { source_revision: commit, binary_sha256: await digest(path.join(packaged, binary)) });
     assert.equal(fs.statSync(path.join(packaged, binary)).mode & 0o777, 0o755);
     assert.equal(fs.statSync(path.join(packaged, binary)).mtimeMs, 0);
+  }
+});
+
+test('signs, verifies and records every executable the build recorded', async t => {
+  const f = await fixture(t, 'acme', 'acme', ['acme-helper']);
+  await f.sign();
+  assert.deepEqual(f.steps, ['sign', 'sign', 'notarize', 'verify final', 'verify final', 'cleanup']);
+  const extracted = path.join(f.temp, 'final');
+  fs.mkdirSync(extracted);
+  execFileSync('/usr/bin/tar', ['-xzf', f.artifact, '-C', extracted]);
+  const packaged = path.join(extracted, f.archive.slice(0, -7));
+  const signed = await digest(path.join(packaged, 'acme-helper'));
+  assert.equal(fs.readFileSync(path.join(packaged, 'acme-helper'), 'utf8'), 'unsigned fixture signed');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(packaged, 'BUILD.json'), 'utf8')), {
+    source_revision: commit, binary_sha256: await digest(path.join(packaged, 'acme')), additional_binaries: { 'acme-helper': signed },
+  });
+});
+
+test('refuses an additional executable that is outside the package or differs from its record', async t => {
+  for (const [recorded, expected] of [
+    [{ '../evil': 'a'.repeat(64) }, /invalid additional executable/],
+    [{ acme: 'a'.repeat(64) }, /invalid additional executable/],
+    [{ 'acme-helper': 'a'.repeat(64) }, /acme-helper does not match its build record/],
+  ]) {
+    const f = await fixture(t, 'acme', 'acme', ['acme-helper']);
+    const manifest = JSON.parse(fs.readFileSync(path.join(f.packagePath, 'BUILD.json'), 'utf8'));
+    fs.writeFileSync(path.join(f.packagePath, 'BUILD.json'), JSON.stringify({ ...manifest, additional_binaries: recorded }));
+    execFileSync('/usr/bin/tar', ['-czf', f.original, '-C', f.temp, path.basename(f.packagePath)]);
+    const sha256 = await digest(f.original);
+    fs.writeFileSync(path.join(f.input, 'candidate.json'), JSON.stringify({ ...f.candidate, sha256 }));
+    fs.writeFileSync(f.original + '.sha256', `${sha256}  ${f.archive}\n`);
+    await assert.rejects(f.sign(), expected);
+    assert.deepEqual(f.steps, []);
+    assert.equal(fs.existsSync(f.output), false);
   }
 });
 

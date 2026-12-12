@@ -48,7 +48,7 @@ export function checkEntries(listing, top) {
   return entries;
 }
 
-function verifySignature({ platform, folder, archive, sha256, executable, trusted }) {
+function verifySignature({ platform, folder, archive, sha256, executables, trusted }) {
   if (platform === 'darwin') {
     if (!/^[A-F0-9]{40}$/.test(trusted.fingerprint)) {
       throw new Error('Set CANONIC_MACOS_SIGNING_FINGERPRINT in .env to the trusted Developer ID certificate fingerprint.');
@@ -61,7 +61,7 @@ function verifySignature({ platform, folder, archive, sha256, executable, truste
     run('/usr/bin/codesign', [
       '--verify', '--strict', '-R',
       `=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf = H"${trusted.fingerprint}"`,
-      executable,
+      ...executables,
     ], 'Developer ID signature verification');
     return;
   }
@@ -90,12 +90,18 @@ function replace(source, destination, trash) {
 /**
  * Installs `version` of `product` from its downloaded candidate into
  * PREFIX/bin, PREFIX/share for its resources, then lets the installed
- * executable register itself.
+ * executable register itself. Of the product's optional executables it
+ * installs those named in `extras` and updates those already in PREFIX/bin,
+ * so executables that work together never differ in version.
  */
 export async function installCandidate({
-  product, version, root, prefix = path.join(os.homedir(), '.local'),
+  product, version, root, extras = [], prefix = path.join(os.homedir(), '.local'),
   platform = process.platform, arch = process.arch, env = process.env, log = console.log,
 }) {
+  const unknown = extras.find(file => !product.optional.includes(file));
+  if (unknown !== undefined) {
+    throw new Error(`${product.title} has no optional executable ${unknown}${product.optional.length ? `; it has ${product.optional.join(', ')}` : ''}.`);
+  }
   const target = hostTarget(platform, arch);
   const work = workDirectory(product, version);
   const state = readState(work);
@@ -113,10 +119,16 @@ export async function installCandidate({
   try {
     run('tar', ['-xzf', archive, '-C', stage, '--no-same-owner'], `Extracting ${path.basename(archive)}`);
     const staged = path.join(stage, top, product.binary);
-    if (!fs.lstatSync(staged, { throwIfNoEntry: false })?.isFile()) {
-      throw new Error(`${path.basename(archive)} has no ${product.binary}.`);
+    const companions = product.optional
+      .filter(file => extras.includes(file) || fs.existsSync(path.join(bin, file)))
+      .map(file => path.join(path.dirname(staged), file));
+    const executables = [staged, ...companions];
+    for (const executable of executables) {
+      if (!fs.lstatSync(executable, { throwIfNoEntry: false })?.isFile()) {
+        throw new Error(`${path.basename(archive)} has no ${path.relative(path.join(stage, top), executable)}.`);
+      }
     }
-    verifySignature({ platform, folder, archive, sha256, executable: staged, trusted: trust(root, env) });
+    verifySignature({ platform, folder, archive, sha256, executables, trusted: trust(root, env) });
     const reported = run(staged, ['--version'], `${product.binary} --version`);
     if (!reported.split(/\s+/).includes(version)) {
       throw new Error(`The candidate reports "${reported.trim()}", not ${version}.`);
@@ -125,11 +137,14 @@ export async function installCandidate({
       replace(path.join(stage, top, product.share), path.join(prefix, product.share), path.join(stage, 'previous-share'));
     }
     const installed = path.join(bin, path.basename(product.binary));
-    fs.renameSync(staged, installed);
+    for (const executable of executables) {
+      fs.renameSync(executable, path.join(bin, path.basename(executable)));
+    }
     for (const [program, ...args] of afterInstallCommands(product, installed, platform)) {
       execFileSync(program, args, { stdio: 'inherit' });
     }
-    log(`Installed ${product.title} ${version} (${target}) from candidate run ${state.run} at ${installed}.`);
+    const beside = companions.length ? ` with ${companions.map(file => path.basename(file)).join(', ')}` : '';
+    log(`Installed ${product.title} ${version} (${target}) from candidate run ${state.run} at ${installed}${beside}.`);
     return { installed, target, run: state.run, commit: state.commit };
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });

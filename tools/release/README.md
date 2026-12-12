@@ -32,6 +32,7 @@ a command-line option of the same name that overrides it:
 | `workflow` | `--workflow` | `cd-NAME.yml` | Release workflow taking `version`, `commit` and `candidate_run` |
 | `ci` | `--ci` | `ci-NAME.yml` | CI workflow that must pass on `main` before a candidate |
 | `binary` | `--binary` | `NAME` | Executable inside the archive's top folder |
+| `optional` | `--optional A,B` | none | Executables beside `binary` that `install` adds on request |
 | `share` | `--share` | none | Resource folder installed under `PREFIX/share` |
 | `targets` | `--targets A,B` | the six Rust targets | Targets the candidate holds |
 | `afterInstall` | `--after-install` | none | Commands the installed executable runs to register itself |
@@ -74,7 +75,9 @@ with its `.sha256` and `candidate.json` in each.
    Developer ID fingerprint on macOS, `cosign verify-blob` against the public
    key on Linux. It checks that the binary reports the version, installs the
    `share` folder when there is one, then runs the `afterInstall` steps. A
-   failed check leaves the installed binary untouched.
+   failed check leaves the installed binary untouched. `--with NAME` also
+   installs one of the product's `optional` executables. One that is already
+   in that `bin` is updated with the product, so the two keep one version.
 4. **Publish.** `publish PACKAGE VERSION` dispatches the same workflow with
    the saved candidate run as `candidate_run`. The workflow builds nothing:
    `admit` confirms the run is a successful candidate of this version, built
