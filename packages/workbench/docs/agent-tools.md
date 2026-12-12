@@ -30,13 +30,21 @@ workbench setup --agent claude --agent codex --dry-run --json
 workbench setup --agent claude --agent codex --yes --json
 ```
 
-For Codex and Claude Code, setup also installs the `UserPromptSubmit` hook
-`workbench hook user-prompt`. It supplies the current canvas reference on each
-prompt while a canvas is open. Codex uses `.codex/hooks.json` beside its MCP
-configuration; Claude Code uses `.claude/settings.local.json` in project scope
-and `~/.claude/settings.json` in user scope. A Hub definition includes
-this hook for the host to publish to Codex and Claude Code. Other agents use
-`view_show`.
+For Claude Code, Codex, Gemini CLI, and GitHub Copilot CLI, setup also installs
+the prompt hook `workbench hook user-prompt` (`UserPromptSubmit` for Claude Code
+and Codex, `BeforeAgent` for Gemini CLI, `userPromptSubmitted` for Copilot CLI).
+It supplies the current canvas reference on each prompt while a canvas is open,
+formatting stdout for the invoking host (plain text for Claude Code and Codex,
+JSON `hookSpecificOutput.additionalContext` for Gemini CLI, JSON
+`additionalContext` for Copilot CLI; `--format` overrides auto-detection).
+Codex uses `.codex/hooks.json` beside its MCP configuration; Claude Code uses
+`.claude/settings.local.json` in project scope and `~/.claude/settings.json` in
+user scope; Gemini CLI uses `.gemini/settings.json` (or
+`$GEMINI_CLI_HOME/.gemini/settings.json` in user scope); Copilot CLI uses
+`.github/hooks/workbench.json` in project scope and
+`~/.copilot/hooks/workbench.json` (or `$COPILOT_HOME/hooks/workbench.json`) in
+user scope. A Hub definition includes this hook for the host to publish to those
+agents. Other agents use `view_show`.
 
 Setup edits only Workbench's server entry, its owned approval rules and prompt
 hook, keeping other servers, settings and hooks. Rerun it to repair an owned

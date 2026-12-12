@@ -69,11 +69,13 @@ pub fn native_event(host: &str, event: Event) -> Option<&'static str> {
             Event::PreToolUse => Some("preToolUse"),
             Event::PostToolUse => Some("postToolUse"),
             Event::PostToolUseFailure => Some("postToolUseFailure"),
+            Event::UserPromptSubmit => Some("userPromptSubmitted"),
             _ => None,
         },
         "gemini" => match event {
             Event::PreToolUse => Some("BeforeTool"),
             Event::PostToolUse => Some("AfterTool"),
+            Event::UserPromptSubmit => Some("BeforeAgent"),
             _ => None,
         },
         "agy" => match event {
@@ -100,7 +102,10 @@ pub fn native_event(host: &str, event: Event) -> Option<&'static str> {
 /// Whether `event` is one of Copilot CLI's flat-list hook event keys.
 #[must_use]
 pub fn is_copilot_event(event: &str) -> bool {
-    matches!(event, "preToolUse" | "postToolUse" | "postToolUseFailure")
+    matches!(
+        event,
+        "preToolUse" | "postToolUse" | "postToolUseFailure" | "userPromptSubmitted"
+    )
 }
 
 /// Resolve the native hook file path for `host` in `scope`, or `Ok(None)` for
@@ -411,6 +416,17 @@ mod tests {
             native_event("opencode", Event::PostToolUse),
             Some("tool.execute.after")
         );
+        assert_eq!(
+            native_event("gemini", Event::UserPromptSubmit),
+            Some("BeforeAgent")
+        );
+        assert_eq!(
+            native_event("copilot-cli", Event::UserPromptSubmit),
+            Some("userPromptSubmitted")
+        );
+        assert!(is_copilot_event("userPromptSubmitted"));
+        assert_eq!(native_event("agy", Event::UserPromptSubmit), None);
+        assert_eq!(native_event("opencode", Event::UserPromptSubmit), None);
         assert_eq!(
             hooks_path("cursor", Scope::Project, &root, &home, &homes, "shield").expect("cursor"),
             None

@@ -224,7 +224,12 @@ impl Plan {
                 "pending_recovery":c.record.pending,
                 "format_note":if c.path.extension().is_some_and(|e| e == "yaml") {Some("YAML is rewritten as equivalent JSON; comments and formatting are not retained")} else {None}});
                 match c.kind {
-                    Kind::Server => row["entry"] = json!(c.record.desired),
+                    Kind::Server => {
+                        row["entry"] = json!(server_entry(c.record.desired.as_ref()));
+                        if let Some(hook) = hooks::settings_hook(c.record.desired.as_ref()) {
+                            row["prompt_hook"] = json!(hook);
+                        }
+                    }
                     Kind::Approvals => {
                         row["permission_rules"] = json!(setting_rules(c.record.desired.as_ref()));
                         row["prompt_hook"] = json!(hooks::settings_hook(c.record.desired.as_ref()));
@@ -538,18 +543,33 @@ pub(crate) fn prepare_inputs(
     // Hooks need the settings change even without tools; other-rule coverage
     // only matters for tools, so a product without them never parses the file
     // unless it owns something there.
+    prepare_native_hooks(context, options, &mut plan, remembered("claude"), inputs)?;
+    Ok(plan)
+}
+
+fn prepare_native_hooks(
+    context: &Context,
+    options: &Options,
+    plan: &mut Plan,
+    remembered_claude: &[String],
+    inputs: &Inputs,
+) -> Result<()> {
     let claude: &[String] = plan.approvals.get("claude").map_or(&[], Vec::as_slice);
     if plan.approvals.contains_key("claude") {
         (plan.kept_by_other_rules, plan.other_rules) =
             claude_other_rules(context, options, claude, inputs)?;
     }
     if options.agents.iter().any(|id| id == "claude")
-        && let Some(change) =
-            claude_approvals(context, options, claude, remembered("claude"), inputs)?
+        && let Some(change) = claude_approvals(context, options, claude, remembered_claude, inputs)?
     {
         plan.changes.push(change);
     }
-    Ok(plan)
+    if options.agents.iter().any(|id| id == "copilot-cli")
+        && let Some(change) = hooks::copilot_cli(context, options, inputs)?
+    {
+        plan.changes.push(change);
+    }
+    Ok(())
 }
 
 fn validate_policy(options: &Options, policy: SetupPolicy) -> Result<()> {
@@ -605,6 +625,30 @@ fn other_scope(context: &Context, id: &str, scope: Scope, inputs: &Inputs) -> Op
     Some(json!({"agent":id,"scope":other_scope,"path":other.path,"status":status}))
 }
 
+pub(super) fn server_entry(value: Option<&Value>) -> Option<&Value> {
+    let value = value?;
+    if value.get("prompt_hook").is_some() || value.get("mcp").is_some() {
+        value.get("mcp").filter(|v| !v.is_null())
+    } else {
+        Some(value)
+    }
+}
+
+pub(super) fn gemini_record(server: Option<Value>, prompt_hook: Option<Value>) -> Option<Value> {
+    match (server, prompt_hook) {
+        (None, None) => None,
+        (Some(server), None) => Some(server),
+        (Some(server), Some(hook)) => Some(json!({"mcp": server, "prompt_hook": hook})),
+        (None, Some(hook)) => Some(json!({"prompt_hook": hook})),
+    }
+}
+
+fn edited_server(record: &storage::Record, current: Option<&Value>) -> bool {
+    current.is_some()
+        && current != server_entry(record.desired.as_ref())
+        && !(record.pending && current == server_entry(record.previous.as_ref()))
+}
+
 /// The server-entry change for one destination file, refusing entries setup
 /// does not own. `None` when removing an entry that is already absent.
 fn server_change(
@@ -616,14 +660,14 @@ fn server_change(
     let before = inputs.read(&destination.path)?;
     let desired = (!options.remove).then_some(destination.entry);
     // One edit yields both the observed entry and the reviewed result.
-    let (current, after) = inputs
+    let (current, mut after) = inputs
         .document(&destination.path, destination.format)?
         .edit(destination.key, &context.product, desired.as_ref())?;
     let ledger = ledger(context, &destination.path);
     let ledger_before = inputs.read(&ledger)?;
     let owned = ownership(context, &destination.path, ledger_before.as_deref())?;
     if let Some(record) = &owned {
-        if edited(record, current.as_ref()) {
+        if edited_server(record, current.as_ref()) {
             return Err(Error::Conflict(format!(
                 "Owned {} entry was edited in {}; resolve it manually",
                 context.product,
@@ -637,6 +681,33 @@ fn server_change(
             destination.path.display()
         )));
     }
+    let gemini_has_hook = destination.surfaces.iter().any(|s| s == "gemini")
+        && (context.prompt_hook.is_some()
+            || owned_sides(owned.as_ref()).any(|side| hooks::settings_hook(Some(side)).is_some()));
+    let (previous_value, desired_value) = if gemini_has_hook {
+        let desired_hook = match context.prompt_hook.as_ref().filter(|_| !options.remove) {
+            Some(group) => Some(hooks::gemini_group(context, group)?),
+            None => None,
+        };
+        let document = if before.as_deref() == Some(&after) {
+            inputs.document(&destination.path, destination.format)?
+        } else {
+            std::rc::Rc::new(crate::document::Prepared::parse(
+                after.clone(),
+                destination.format,
+            )?)
+        };
+        let hook = hooks::gemini(&document, owned.as_ref(), desired_hook.as_ref())?;
+        if let Some(groups) = hook.groups_for_edit() {
+            after = document.edit_settings(None, Some(groups))?;
+        }
+        (
+            gemini_record(current.clone(), hook.observed),
+            gemini_record(desired, hook.owned.filter(|_| !options.remove)),
+        )
+    } else {
+        (current.clone(), desired)
+    };
     // An absent removal is a genuine no-op, including no ownership file.
     if options.remove && current.is_none() && owned.is_none() {
         return Ok(None);
@@ -646,8 +717,13 @@ fn server_change(
     } else {
         Some(after)
     };
-    let (record, ownership) =
-        next_record(context, &destination.path, owned.as_ref(), current, desired);
+    let (record, ownership) = next_record(
+        context,
+        &destination.path,
+        owned.as_ref(),
+        previous_value,
+        desired_value,
+    );
     Ok(Some(Change {
         kind: Kind::Server,
         agents: destination.surfaces,
@@ -1041,28 +1117,45 @@ pub fn setup_defaults(context: &Context, options: &Options) -> Vec<String> {
     let inputs = Inputs::default();
     let owned: Vec<_> = agents::SURFACES
         .iter()
-        .filter_map(|surface| {
+        .flat_map(|surface| {
             let id = surface.id;
-            let destination = agents::destination(context, id, options.scope).ok()?;
-            if destination.surfaces.first()?.as_str() != id {
-                return None;
+            let Ok(destination) = agents::destination(context, id, options.scope) else {
+                return Vec::new();
+            };
+            if destination.surfaces.first().map(String::as_str) != Some(id) {
+                return Vec::new();
             }
-            saved_entry(context, &destination.path, &inputs)?;
-            // The shared entry alone provides no evidence of Claude-specific setup.
-            let id = if id == "claude"
-                && options.scope == Scope::Project
-                && saved_entry(
+            if saved_entry(context, &destination.path, &inputs).is_none() {
+                return Vec::new();
+            }
+            if id == "claude" && options.scope == Scope::Project {
+                let mut found = Vec::new();
+                if saved_entry(
                     context,
                     &agents::claude_settings(context, options.scope),
                     &inputs,
                 )
-                .is_none()
-            {
-                "copilot-cli"
-            } else {
-                id
-            };
-            Some(id.to_owned())
+                .is_some()
+                {
+                    found.push("claude".to_owned());
+                }
+                if let Ok(Some(copilot_hooks)) = crate::hooks::hooks_path(
+                    "copilot-cli",
+                    options.scope,
+                    &context.root,
+                    &context.home,
+                    &context.agent_homes,
+                    &context.product,
+                ) && saved_entry(context, &copilot_hooks, &inputs).is_some()
+                {
+                    found.push("copilot-cli".to_owned());
+                }
+                if found.is_empty() {
+                    found.push("copilot-cli".to_owned());
+                }
+                return found;
+            }
+            vec![id.to_owned()]
         })
         .collect();
     if owned.is_empty() { detected } else { owned }
@@ -1401,8 +1494,9 @@ pub fn summary(value: &Value) -> String {
             if let Some(launch) = launch_line(&row["entry"]) {
                 let _ = writeln!(out, "    {launch}");
             }
+            let event = hooks::event_label(row["agents"].as_array().map_or(&[], Vec::as_slice));
             for command in prompt_hook_commands(row) {
-                let _ = writeln!(out, "    UserPromptSubmit: {command:?}");
+                let _ = writeln!(out, "    {event}: {command:?}");
             }
         }
         if row["format_note"].is_string() && row["change"] == "write" {
@@ -1464,8 +1558,9 @@ fn registration_lines(row: &Value, scope: Scope, lines: &mut Vec<String>) {
         row["change"].as_str().unwrap_or(""),
         row["path"].as_str().unwrap_or("")
     ));
+    let event = hooks::event_label(row["agents"].as_array().map_or(&[], Vec::as_slice));
     for command in prompt_hook_commands(row) {
-        lines.push(format!("    UserPromptSubmit: {command:?}"));
+        lines.push(format!("    {event}: {command:?}"));
     }
     let entry = &row["entry"];
     if let Some(launch) = launch_line(entry) {
@@ -1490,12 +1585,20 @@ fn registration_lines(row: &Value, scope: Scope, lines: &mut Vec<String>) {
     }
 }
 
-fn prompt_hook_commands(row: &Value) -> impl Iterator<Item = &str> {
-    row["prompt_hook"]["hooks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|hook| hook["command"].as_str())
+fn prompt_hook_commands(row: &Value) -> Vec<&str> {
+    if let Some(items) = row["prompt_hook"]["hooks"].as_array() {
+        items
+            .iter()
+            .filter_map(|hook| hook["command"].as_str())
+            .collect()
+    } else if let Some(items) = row["prompt_hook"].as_array() {
+        items
+            .iter()
+            .filter_map(|hook| hook["command"].as_str())
+            .collect()
+    } else {
+        Vec::new()
+    }
 }
 
 fn launch_line(entry: &Value) -> Option<String> {

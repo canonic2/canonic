@@ -322,8 +322,8 @@ the reference from the canvas you changed most recently:
   scenario, lens and size.
 - Its MCP server, `workbench mcp serve`, gives it to MCP clients through the
   `view_show` tool.
-- Its prompt hook, `workbench hook user-prompt`, gives it to Claude Code and
-  Codex with every prompt while a canvas is open.
+- Its prompt hook, `workbench hook user-prompt`, gives it to Claude Code,
+  Codex, Gemini CLI, and GitHub Copilot CLI with every prompt while a canvas is open.
 
 See [The Workbench command](extension.md#the-workbench-command) if your terminal
 or agent cannot find `workbench`.

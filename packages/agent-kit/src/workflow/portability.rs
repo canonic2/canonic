@@ -1,5 +1,8 @@
 //! Opt-in removal of a copied project cwd from exactly owned registrations.
-use super::{Change, Kind, OwnershipChange, Plan, agents, ledger, ownership};
+use super::{
+    Change, Kind, OwnershipChange, Plan, agents, gemini_record, hooks, ledger, ownership,
+    server_entry,
+};
 use crate::{Context, Result, Scope, document, storage};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -117,15 +120,20 @@ fn registration(
     let Some(desired) = without_cwd(observed) else {
         return Ok(None);
     };
+    let previous_server = server_entry(record.previous.as_ref()).cloned();
+    let desired_server = server_entry(record.desired.as_ref()).cloned();
+    let retained_hook = hooks::settings_hook(record.desired.as_ref()).cloned();
+    let hooks_unchanged = hooks::settings_hook(record.previous.as_ref())
+        == hooks::settings_hook(record.desired.as_ref());
     // A pending record whose file still holds its previous entry is accepted
     // only when that interrupted change involved nothing but cwd.
     let recovering = record.pending
-        && current == record.previous
-        && record
-            .desired
+        && hooks_unchanged
+        && current == previous_server
+        && desired_server
             .as_ref()
             .is_some_and(|intent| without_cwd(intent).as_ref() == Some(&desired));
-    if current != record.desired && !recovering {
+    if current != desired_server && !recovering {
         return Ok(None);
     }
     let (_, after) = document.edit(destination.key, &context.product, Some(&desired))?;
@@ -141,8 +149,8 @@ fn registration(
             version: 1,
             path: destination.path,
             product: context.product.clone(),
-            previous: current,
-            desired: Some(desired),
+            previous: gemini_record(current, retained_hook.clone()),
+            desired: gemini_record(Some(desired), retained_hook),
             pending: record.pending,
         },
         ownership: OwnershipChange::Material,
@@ -380,5 +388,55 @@ mod tests {
                 original
             );
         }
+    }
+
+    #[test]
+    fn portable_registration_migrates_gemini_composite_record_and_retains_prompt_hook() {
+        let (_temp, mut context, _, policy) = installed();
+        context.prompt_hook = Some(json!({"hooks":[{
+            "type": "command",
+            "command": "acme hook user-prompt",
+            "timeout": 5
+        }]}));
+        let old = context.root.clone();
+        let options = Options {
+            agents: vec!["gemini".into()],
+            ..Options::default()
+        };
+        prepare_with_policy(&context, &options, policy)
+            .unwrap()
+            .apply()
+            .unwrap();
+        let original = fs::read_to_string(old.join(".gemini/settings.json")).unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&original).unwrap();
+        assert_eq!(settings["mcpServers"]["acme"]["cwd"], json!(old));
+
+        context.root = old.with_file_name("copy");
+        fs::create_dir_all(context.root.join(".gemini")).unwrap();
+        let copied = context.root.join(".gemini/settings.json");
+        fs::write(&copied, &original).unwrap();
+
+        assert_eq!(
+            relocate_project(&context, &old).unwrap(),
+            vec![copied.clone()]
+        );
+        let migrated: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&copied).unwrap()).unwrap();
+        assert!(migrated["mcpServers"]["acme"].get("cwd").is_none());
+        assert_eq!(
+            migrated["hooks"]["BeforeAgent"][0]["hooks"][0]["command"],
+            "acme hook user-prompt"
+        );
+        // Retained prompt-hook ownership allows clean removal after relocation.
+        let remove = Options {
+            agents: vec!["gemini".into()],
+            remove: true,
+            ..Options::default()
+        };
+        crate::prepare(&context, &remove).unwrap().apply().unwrap();
+        let removed: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&copied).unwrap()).unwrap();
+        assert!(removed["mcpServers"].get("acme").is_none());
+        assert_eq!(removed["hooks"]["BeforeAgent"], json!([]));
     }
 }

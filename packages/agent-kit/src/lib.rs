@@ -181,7 +181,8 @@ pub struct Context {
     pub agent_homes: BTreeMap<String, PathBuf>,
     /// The product's MCP tools, for the permissions page and approval settings.
     pub tools: Vec<Tool>,
-    /// Optional native `UserPromptSubmit` group for Claude Code and Codex.
+    /// Optional prompt-submission hook group for hosts that support user-prompt
+    /// hooks (Claude Code, Codex, Gemini CLI, Copilot CLI, and Hub definitions).
     /// The consumer owns its command, timeout and description.
     pub prompt_hook: Option<serde_json::Value>,
 }

@@ -5,20 +5,26 @@ use super::{
 };
 use crate::Format;
 use crate::document::Prepared;
-use serde_json::Value;
+use crate::hooks::{
+    CommandHook, Event, encode_group, hooks_path, native_event, validate_copilot_envelope,
+};
+use serde_json::{Map, Value, json};
 
 const EVENT: &str = "UserPromptSubmit";
+const GEMINI_EVENT: &str = "BeforeAgent";
+const COPILOT_EVENT: &str = "userPromptSubmitted";
 
 #[derive(Default)]
 pub(super) struct HookEdit {
     pub(super) owned: Option<Value>,
     pub(super) observed: Option<Value>,
+    event: Option<&'static str>,
     groups: Option<Vec<Value>>,
 }
 
 impl HookEdit {
     pub(super) fn groups_for_edit(&self) -> Option<(&'static str, &[Value])> {
-        self.groups.as_deref().map(|groups| (EVENT, groups))
+        Some((self.event?, self.groups.as_deref()?))
     }
 }
 
@@ -39,15 +45,70 @@ pub(super) fn claude(
     if desired.is_none() && previous.is_empty() {
         return Ok(HookEdit::default());
     }
-    edit(document, &previous, desired)
-}
-
-/// Own newly inserted groups, leaving an equivalent pre-existing group unowned.
-fn edit(document: &Prepared, previous: &[&Value], desired: Option<&Value>) -> Result<HookEdit> {
     if let Some(desired) = desired {
         crate::agents::prompt_handlers(desired)?;
     }
-    let mut groups = document.hook_groups(EVENT)?;
+    edit(document, EVENT, &previous, desired)
+}
+
+/// Encode `context.prompt_hook` into Gemini CLI's `BeforeAgent` nested group
+/// (timeout in milliseconds, required `name`, `statusMessage` mapped to `description`).
+pub(super) fn gemini_group(context: &Context, group: &Value) -> Result<Value> {
+    let handlers = crate::agents::prompt_handlers(group)?;
+    let matcher = group.get("matcher").and_then(Value::as_str);
+    let mut encoded = Vec::with_capacity(handlers.len());
+    for (index, hook) in handlers.iter().enumerate() {
+        let name = if handlers.len() == 1 {
+            format!("{}-user-prompt", context.product)
+        } else {
+            format!("{}-user-prompt-{}", context.product, index + 1)
+        };
+        let command = hook["command"].as_str().expect("validated command");
+        let timeout = hook.get("timeout").and_then(Value::as_u64);
+        let description = hook.get("statusMessage").and_then(Value::as_str);
+        let single = encode_group(
+            "gemini",
+            &name,
+            &CommandHook {
+                command,
+                matcher,
+                timeout,
+                status_message: None,
+                description,
+            },
+        )?;
+        encoded.push(single["hooks"][0].clone());
+    }
+    let mut out = Map::new();
+    if let Some(matcher) = matcher {
+        out.insert("matcher".into(), json!(matcher));
+    }
+    out.insert("hooks".into(), Value::Array(encoded));
+    Ok(Value::Object(out))
+}
+
+pub(super) fn gemini(
+    document: &Prepared,
+    record: Option<&storage::Record>,
+    desired: Option<&Value>,
+) -> Result<HookEdit> {
+    let previous: Vec<_> = owned_sides(record)
+        .filter_map(|side| settings_hook(Some(side)))
+        .collect();
+    if desired.is_none() && previous.is_empty() {
+        return Ok(HookEdit::default());
+    }
+    edit(document, GEMINI_EVENT, &previous, desired)
+}
+
+/// Own newly inserted groups, leaving an equivalent pre-existing group unowned.
+fn edit(
+    document: &Prepared,
+    event: &'static str,
+    previous: &[&Value],
+    desired: Option<&Value>,
+) -> Result<HookEdit> {
+    let mut groups = document.hook_groups(event)?;
     let observed = groups
         .iter()
         .find(|group| previous.contains(group))
@@ -56,12 +117,12 @@ fn edit(document: &Prepared, previous: &[&Value], desired: Option<&Value>) -> Re
     groups.retain(|group| !previous.contains(&group) || Some(group) == desired);
     let removed = groups.len() != original_count;
     for group in previous {
-        refuse_modified_group(groups.iter().filter(|g| Some(*g) != desired), group)?;
+        refuse_modified_group(event, groups.iter().filter(|g| Some(*g) != desired), group)?;
     }
     let owned = if let Some(desired) = desired {
         let present = groups.contains(desired);
         if !present {
-            refuse_modified_group(&groups, desired)?;
+            refuse_modified_group(event, &groups, desired)?;
             groups.push(desired.clone());
         }
         (!present || previous.contains(&desired)).then(|| desired.clone())
@@ -71,11 +132,13 @@ fn edit(document: &Prepared, previous: &[&Value], desired: Option<&Value>) -> Re
     Ok(HookEdit {
         owned,
         observed,
+        event: Some(event),
         groups: (removed || groups.len() != original_count).then_some(groups),
     })
 }
 
 fn refuse_modified_group<'a>(
+    event: &str,
     groups: impl IntoIterator<Item = &'a Value>,
     group: &Value,
 ) -> Result<()> {
@@ -92,10 +155,9 @@ fn refuse_modified_group<'a>(
             .flatten()
             .any(|h| h["command"].as_str().is_some_and(|c| commands.contains(&c)))
     }) {
-        return Err(Error::Conflict(
-            "UserPromptSubmit hook command exists with different fields; align the existing group with the requested definition or remove it before setup"
-                .into(),
-        ));
+        return Err(Error::Conflict(format!(
+            "{event} hook command exists with different fields; align the existing group with the requested definition or remove it before setup"
+        )));
     }
     Ok(())
 }
@@ -126,7 +188,8 @@ pub(super) fn codex(
     };
     let requested = context.prompt_hook.as_ref().filter(|_| !options.remove);
     if let Some(group) = requested {
-        refuse_modified_group(inline.iter().filter(|g| *g != group), group)?;
+        crate::agents::prompt_handlers(group)?;
+        refuse_modified_group(EVENT, inline.iter().filter(|g| *g != group), group)?;
     }
     let requested = requested.filter(|group| !inline.contains(group));
     if owned.is_none() && requested.is_none() {
@@ -135,7 +198,7 @@ pub(super) fn codex(
     let before = inputs.read(&path)?;
     let previous_groups: Vec<_> = owned_sides(owned.as_ref()).collect();
     let document = inputs.document(&path, Format::Json)?;
-    let update = edit(&document, &previous_groups, requested)?;
+    let update = edit(&document, EVENT, &previous_groups, requested)?;
     let edited = document.edit_settings(None, update.groups_for_edit())?;
     if before.as_deref() == Some(&edited) && owned.is_none() {
         return Ok(None);
@@ -159,6 +222,214 @@ pub(super) fn codex(
         ownership,
         launch: None,
     }))
+}
+
+fn copilot_handlers(group: &Value) -> Result<Option<Vec<Value>>> {
+    let handlers = crate::agents::prompt_handlers(group)?;
+    if group.get("matcher").is_some() {
+        return Ok(None);
+    }
+    let mut encoded = Vec::with_capacity(handlers.len());
+    for hook in handlers {
+        let command = hook["command"].as_str().expect("validated command");
+        let timeout = hook.get("timeout").and_then(Value::as_u64);
+        encoded.push(encode_group(
+            "copilot-cli",
+            "",
+            &CommandHook {
+                command,
+                matcher: None,
+                timeout,
+                status_message: None,
+                description: None,
+            },
+        )?);
+    }
+    Ok(Some(encoded))
+}
+
+fn flat_items(side: &Value) -> Vec<&Value> {
+    if let Some(items) = side.as_array() {
+        items.iter().collect()
+    } else {
+        vec![side]
+    }
+}
+
+fn refuse_modified_flat<'a>(
+    handlers: impl IntoIterator<Item = &'a Value>,
+    target: &[&Value],
+) -> Result<()> {
+    let commands: Vec<_> = target
+        .iter()
+        .filter_map(|h| h["command"].as_str())
+        .collect();
+    if handlers
+        .into_iter()
+        .any(|h| h["command"].as_str().is_some_and(|c| commands.contains(&c)))
+    {
+        return Err(Error::Conflict(format!(
+            "{COPILOT_EVENT} hook command exists with different fields; align the existing handler with the requested definition or remove it before setup"
+        )));
+    }
+    Ok(())
+}
+
+struct FlatEdit {
+    owned: Option<Value>,
+    observed: Option<Value>,
+    handlers: Option<Vec<Value>>,
+}
+
+fn edit_flat(
+    document: &Prepared,
+    previous_items: &[&Value],
+    requested: Option<&[Value]>,
+) -> Result<FlatEdit> {
+    let mut handlers = document.hook_groups(COPILOT_EVENT)?;
+    let observed_list: Vec<Value> = handlers
+        .iter()
+        .filter(|h| previous_items.contains(h))
+        .cloned()
+        .collect();
+    let observed = (!observed_list.is_empty()).then_some(Value::Array(observed_list));
+    let desired_slice = requested.unwrap_or(&[]);
+    let original_count = handlers.len();
+    handlers.retain(|h| !previous_items.contains(&h) || desired_slice.contains(h));
+    let removed = handlers.len() != original_count;
+    refuse_modified_flat(
+        handlers.iter().filter(|h| !desired_slice.contains(h)),
+        previous_items,
+    )?;
+    let mut newly_owned = Vec::new();
+    if let Some(wanted) = requested {
+        for item in wanted {
+            let present = handlers.contains(item);
+            if !present {
+                refuse_modified_flat(&handlers, &[item])?;
+                handlers.push(item.clone());
+            }
+            if !present || previous_items.contains(&item) {
+                newly_owned.push(item.clone());
+            }
+        }
+    }
+    Ok(FlatEdit {
+        owned: (!newly_owned.is_empty()).then_some(Value::Array(newly_owned)),
+        observed,
+        handlers: (removed || handlers.len() != original_count).then_some(handlers),
+    })
+}
+
+fn claude_project_has_active_hooks(context: &Context, inputs: &Inputs) -> Result<bool> {
+    for relative in [".claude/settings.json", ".claude/settings.local.json"] {
+        let path = context.root.join(relative);
+        let Some(text) = inputs.read(&path)? else {
+            continue;
+        };
+        let value = crate::document::parse_json_object(&text)?;
+        if value
+            .get("hooks")
+            .and_then(Value::as_object)
+            .is_some_and(|events| {
+                events
+                    .values()
+                    .any(|list| list.as_array().is_none_or(|groups| !groups.is_empty()))
+            })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn copilot_cli(
+    context: &Context,
+    options: &Options,
+    inputs: &Inputs,
+) -> Result<Option<Change>> {
+    let Some(path) = hooks_path(
+        "copilot-cli",
+        options.scope,
+        &context.root,
+        &context.home,
+        &context.agent_homes,
+        &context.product,
+    )?
+    else {
+        return Ok(None);
+    };
+    let ledger = ledger(context, &path);
+    let ledger_before = inputs.read(&ledger)?;
+    let owned = ownership(context, &path, ledger_before.as_deref())?;
+    let requested = match context.prompt_hook.as_ref().filter(|_| !options.remove) {
+        Some(group) => copilot_handlers(group)?,
+        None => None,
+    };
+    if owned.is_none() && requested.is_none() {
+        return Ok(None);
+    }
+    if options.scope == crate::Scope::Project
+        && requested.is_some()
+        && (options.agents.iter().any(|id| id == "claude")
+            || claude_project_has_active_hooks(context, inputs)?)
+    {
+        return Err(Error::Conflict(
+            "Copilot CLI imports repository Claude Code hooks; configure Claude Code and Copilot CLI prompt hooks separately or remove the competing hooks before setup"
+                .into(),
+        ));
+    }
+    let before = inputs.read(&path)?;
+    let has_version = before
+        .as_deref()
+        .map(|text| validate_copilot_envelope(text, &path.display().to_string()))
+        .transpose()?
+        .is_some_and(|config| config.get("version").is_some());
+    let previous_items: Vec<&Value> = owned_sides(owned.as_ref()).flat_map(flat_items).collect();
+    let document = inputs.document(&path, Format::Json)?;
+    let update = edit_flat(&document, &previous_items, requested.as_deref())?;
+    let desired = update.owned.filter(|_| !options.remove);
+    let needs_version = desired.is_some() && !has_version;
+    let after = if update.handlers.is_some() || needs_version {
+        let mut text = if let Some(handlers) = update.handlers.as_deref() {
+            document.edit_settings(None, Some((COPILOT_EVENT, handlers)))?
+        } else {
+            before.clone().unwrap_or_else(|| "{}\n".into())
+        };
+        if needs_version {
+            (_, text) =
+                crate::document::edit_path(&text, Format::Json, &[], "version", Some(&json!(1)))?;
+        }
+        Some(text)
+    } else {
+        before.clone()
+    };
+    if before == after && owned.is_none() {
+        return Ok(None);
+    }
+    let (record, ownership) = next_record(context, &path, owned.as_ref(), update.observed, desired);
+    Ok(Some(Change {
+        kind: Kind::PromptHook,
+        agents: vec!["copilot-cli".into()],
+        record,
+        path,
+        before,
+        after,
+        ledger,
+        ledger_before,
+        ownership,
+        launch: None,
+    }))
+}
+
+pub(super) fn event_label(agents: &[Value]) -> &'static str {
+    if agents.iter().any(|a| a.as_str() == Some("gemini")) {
+        native_event("gemini", Event::UserPromptSubmit).unwrap_or(GEMINI_EVENT)
+    } else if agents.iter().any(|a| a.as_str() == Some("copilot-cli")) {
+        native_event("copilot-cli", Event::UserPromptSubmit).unwrap_or(COPILOT_EVENT)
+    } else {
+        EVENT
+    }
 }
 
 #[cfg(test)]
@@ -238,12 +509,13 @@ mod tests {
         let new = json!({"hooks":[{"type":"command","command":"acme hook user-prompt"}]});
         let source = json!({"hooks":{"UserPromptSubmit":[old]}}).to_string();
         let document = Prepared::parse(source, Format::Json).unwrap();
-        let update = edit(&document, &[&new, &old], Some(&new)).unwrap();
+        let update = edit(&document, EVENT, &[&new, &old], Some(&new)).unwrap();
         assert_eq!(update.observed, Some(old.clone()));
         // A second pending record must still accept the unchanged on-disk old
         // group if replacement did not happen before another interruption.
         let update = edit(
             &document,
+            EVENT,
             &[
                 update.owned.as_ref().unwrap(),
                 update.observed.as_ref().unwrap(),
