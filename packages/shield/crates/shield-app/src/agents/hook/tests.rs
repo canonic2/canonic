@@ -4668,6 +4668,15 @@ fn windows_powershell_native_commands_keep_policy_and_protected_access() {
         "{asked}"
     );
     assert!(reason(&asked).contains("approval"), "{asked}");
+    let project_reads = [
+        "rg ACME .shield/state/state.json",
+        "rg ACME .shield/review/state.json",
+        "rg ACME .codex/hooks.json",
+    ];
+    // Project reads allow by default, independently of the Ask fallback.
+    for source in project_reads {
+        assert_permitted(&call(root.path(), "codex", source), "codex");
+    }
     crate::review::operator::integrations::configure_fixture(
         root.path(),
         crate::cli::public::IntegrationChoice::agent("codex"),
@@ -4677,9 +4686,6 @@ fn windows_powershell_native_commands_keep_policy_and_protected_access() {
     for source in [
         "git reset --hard",
         "git diff --output=.shield/config.yml",
-        "rg ACME .shield/state/state.json",
-        "rg ACME .shield/review/state.json",
-        "rg ACME .codex/hooks.json",
         "shield mcp serve",
         "node -e 'dangerous()'",
         "git status; Remove-Item .shield",
@@ -4693,6 +4699,18 @@ fn windows_powershell_native_commands_keep_policy_and_protected_access() {
             reply["hookSpecificOutput"]["permissionDecision"], "deny",
             "{source}: {reply}"
         );
+    }
+    deny_fixture_reads(
+        root.path(),
+        &[".shield/state", ".shield/review", ".codex/hooks.json"],
+    );
+    for source in project_reads {
+        let reply = call(root.path(), "codex", source);
+        assert_eq!(
+            reply["hookSpecificOutput"]["permissionDecision"], "deny",
+            "{source}: {reply}"
+        );
+        assert!(reason(&reply).contains("read exclusions"), "{reply}");
     }
 }
 
@@ -5524,6 +5542,94 @@ fn agents_can_read_project_state_and_record_shared_policy_with_write_protection(
 }
 
 #[test]
+fn project_reads_open_runtime_cache_and_settings_only_until_explicitly_denied() {
+    for version in [1, 2] {
+        let fixture = assert_fs::TempDir::new().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let rules = crate::policy::rules::document(&[
+            json!({"id":"deny-head","decision":"deny","conditions":{"domain":"argv","executable":"head","arguments":{"kind":"any"}}}),
+        ]).unwrap().to_string();
+        let bundle = Bundle::capture(
+            &format!("schema_version: {version}\npacks: []\nrules: rules.yml\n"),
+            &[],
+            Some(&rules),
+        )
+        .unwrap();
+        review::mcp::initialize_fixture(&root, &bundle);
+        let permitted = |reply: &Value, agent: &str| {
+            if version == 2 {
+                assert_eq!(reply, &json!({}), "{agent}: {reply}");
+            } else {
+                assert_permitted(reply, agent);
+            }
+        };
+        let paths = [
+            ".shield/config.yml",
+            ".shield/state/example.txt",
+            ".shield/cache/example.txt",
+            ".codex/hooks.json",
+            ".claude/settings.json",
+        ];
+        for path in &paths[1..] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "Acme fixture").unwrap();
+        }
+        for agent in ["claude", "codex"] {
+            for path in paths {
+                permitted(&call(&root, agent, &format!("cat {path}")), agent);
+            }
+            permitted(&call(&root, agent, "rg Acme .shield/state"), agent);
+            for source in [
+                "cat .shield/state/example.txt > .shield/cache/example.txt",
+                "cat .shield/cache/example.txt; printf x > .shield/state/example.txt",
+                "rm -rf .shield/state",
+                "shield disable",
+                "head .shield/state/example.txt",
+            ] {
+                let result = call(&root, agent, source);
+                assert_eq!(
+                    denial_decision(&result),
+                    "deny",
+                    "v{version} {agent} {source}: {result}"
+                );
+            }
+        }
+        for path in paths {
+            let input = json!({"file_path":root.join(path)});
+            permitted(&tool(&root, "claude", "Read", &input), "claude");
+        }
+        fs::write(
+            root.join(".shield/config.local.yml"),
+            format!("schema_version: {version}\naccess_paths:\n  deny_read: [.shield/config.yml, .shield/state, .shield/cache, .codex/hooks.json, .claude/settings.json]\n"),
+        )
+        .unwrap();
+        for path in paths {
+            for agent in ["claude", "codex"] {
+                let result = call(&root, agent, &format!("cat {path}"));
+                assert_eq!(
+                    denial_decision(&result),
+                    "deny",
+                    "v{version} {agent} {path}: {result}"
+                );
+                assert!(reason(&result).contains("read exclusions"), "{result}");
+            }
+            let result = tool(
+                &root,
+                "claude",
+                "Read",
+                &json!({"file_path":root.join(path)}),
+            );
+            assert_eq!(
+                denial_decision(&result),
+                "deny",
+                "v{version} {path}: {result}"
+            );
+        }
+    }
+}
+
+#[test]
 fn git_stages_and_commits_shared_policy_while_protecting_runtime_files() {
     let fixture = argv_fixture("git", "allow");
     let root = fixture.path().canonicalize().unwrap();
@@ -5808,8 +5914,8 @@ fn explicit_policy_keeps_scope_permissions_passive_and_asks_for_selected_effects
     let token = launch_token(review::session_modes::Mode::AllowAll);
     let blocked = claude_session_call(&root, "acme opaque", "explicit-fixture", Some(&token));
     assert_eq!(denial_decision(&blocked), "deny", "{blocked}");
-    let sensitive = call(&root, "claude", "cat .shield/state/state.json");
-    assert_eq!(denial_decision(&sensitive), "deny", "{sensitive}");
+    let read = call(&root, "claude", "cat .shield/state/state.json");
+    assert_eq!(read, json!({}), "{read}");
 
     let source = "gate discard -r private --all";
     let diagnostic = review::mcp::call(

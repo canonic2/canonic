@@ -381,6 +381,83 @@ fn shell_diff_checks_excluded_descendants_of_directory_operands() {
 }
 
 #[test]
+fn project_reads_keep_the_disabled_and_source_less_native_write_floor() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let bundle =
+        crate::configuration::Bundle::capture("schema_version: 1\npacks: []\n", &[], None).unwrap();
+    let context = crate::review::mcp::initialize_fixture(fixture.path(), &bundle);
+    let root = Path::new(&context.project_root);
+    let cache = root.join(".shield/cache");
+    let disabled_state = crate::review::mode::Disabled {
+        root: root.to_owned(),
+        cache: Some(cache),
+        access: path_access::PathAccess::default(),
+    };
+    for (path, action, blocked) in [
+        (".shield/state/example.txt", "read", false),
+        (".shield/cache/example.txt", "read", false),
+        (".mcp.json", "read", false),
+        (".shield/state/example.txt", "write", true),
+        (".shield/cache/example.txt", "remove", true),
+        (".shield/config.yml", "write", true),
+        (".mcp.json", "write", true),
+    ] {
+        let operation = json!({"kind":"file","action":action,"path":path});
+        assert_eq!(
+            disabled(root, &operation, &disabled_state, None).is_err(),
+            blocked,
+            "{operation}"
+        );
+        let mut value = json!({
+            "identity":{"project_root":root,"project_id":context.project_id},
+            "_observation":{"request":{"cwd":root}},
+            "decision":"allow","code":"policy-allow",
+            "_file_targets":[path],"_file_access":action,
+        });
+        resolve(
+            root,
+            NativeContext {
+                integration: "claude",
+                event: crate::agents::Event::Before,
+                approval: NativeApproval::Prompt,
+                session_mode: Mode::AllowAll,
+                context_complete: true,
+                working_files: None,
+            },
+            None,
+            None,
+            &mut value,
+        )
+        .unwrap();
+        assert_eq!(
+            value["disposition"],
+            if blocked { "blocked" } else { "allowed" },
+            "{path} {action}: {value}"
+        );
+    }
+    for (source, blocked) in [
+        ("cat .shield/state/example.txt", false),
+        (
+            "cat .shield/state/example.txt > .shield/cache/example.txt",
+            true,
+        ),
+        ("shield disable", true),
+    ] {
+        assert_eq!(
+            disabled(
+                root,
+                &json!({"kind":"shell","source":source,"dialect":"posix"}),
+                &disabled_state,
+                None
+            )
+            .is_err(),
+            blocked,
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn a_busy_protection_check_reports_contention_instead_of_invalid_authorization() {
     let root = assert_fs::TempDir::new().unwrap();
     let bundle =

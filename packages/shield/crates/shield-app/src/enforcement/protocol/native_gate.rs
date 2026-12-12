@@ -35,13 +35,13 @@ pub(crate) fn disabled(
     if !cwd.is_dir() || !super::owns_context(root, &cwd) {
         return Err("invalid-context");
     }
-    let project_reads = crate::review::uses_explicit_policy(root)
-        .then(|| paths::ProjectReads::new(root, &[]).with_explicit_access(true));
+    let project_reads = paths::ProjectReads::new(root, &[])
+        .with_explicit_access(crate::review::uses_explicit_policy(root));
     let guard = paths::Guard {
         cache: disabled.cache.as_deref(),
         allow: disabled.access,
         working_files,
-        project_reads: project_reads.as_ref(),
+        project_reads: Some(&project_reads),
     };
     let mut value = json!({});
     match operation["kind"].as_str() {
@@ -177,14 +177,16 @@ pub(super) fn resolve(
     let allow = settings
         .path_access()
         .map_err(|error| review_failure(Stage::PathAccess, &error))?;
-    let project_reads = access_paths.map(|paths| {
-        paths::ProjectReads::new(owner, &paths.deny_read).with_explicit_access(explicit_access)
-    });
+    let project_reads = paths::ProjectReads::new(
+        owner,
+        access_paths.map_or(&[], |paths| paths.deny_read.as_slice()),
+    )
+    .with_explicit_access(explicit_access);
     let guard = paths::Guard {
         cache: cache.as_deref(),
         allow,
         working_files: native.working_files,
-        project_reads: project_reads.as_ref(),
+        project_reads: Some(&project_reads),
     };
     // Recovery always uses the exact Shield form, including on hosts with a
     // native Ask. No host fallback stands in for a review of unavailable policy.

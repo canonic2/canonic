@@ -3,8 +3,23 @@ use super::*;
 use crate::{enforcement::read_text::Binding, review, runtime::Project};
 use assert_fs::prelude::*;
 
+// Keep the fixture's shared policy (including any trusted packs) intact.
+pub(crate) fn require_read_approval(root: &Path) {
+    let rules = policy::rules::document(&[json!({
+        "id":"review-read", "decision":"ask", "conditions":{"domain":"file","action":"read"}
+    })])
+    .unwrap();
+    std::fs::write(root.join(".shield/rules.local.yml"), rules.to_string()).unwrap();
+    std::fs::write(
+        root.join(".shield/config.local.yml"),
+        "schema_version: 1\nrules: rules.local.yml\n",
+    )
+    .unwrap();
+}
+
 pub(crate) fn fixture() -> (assert_fs::TempDir, Context, EvaluatedRequest, String) {
     let (root, context) = review::tests::enrolled();
+    require_read_approval(root.path());
     root.child("acme.txt")
         .write_str("Acme private text")
         .unwrap();

@@ -30,7 +30,7 @@ enum ArgvOrigin<'a> {
 fn project_paths(observer: &crate::location::Observer, evaluation: &mut policy::Evaluation) {
     if let Some(excluded) = observer.excluded_access() {
         evaluation.deny_project_path(&excluded);
-    } else if let Some(scope) = observer.explicit_scope() {
+    } else if let Some(scope) = observer.project_scope() {
         evaluation.observe_project_scope(&scope);
     }
 }
