@@ -126,6 +126,13 @@ impl VerifiedMain {
     }
 }
 
+/// `path` as evidence names it: relative to `cwd` when inside it, with the
+/// same separators on every platform.
+fn reported(path: &Path, cwd: &Path) -> Option<String> {
+    let whole = path.to_str()?;
+    Some(crate::layout::inside(cwd, path).unwrap_or_else(|| whole.to_owned()))
+}
+
 /// Whether a predicate's `match` selector accepts `path` relative to one of
 /// `roots` or, when given, relative to the verified main checkout `main`.
 fn path_matches(
@@ -1474,7 +1481,7 @@ impl crate::policy::rules::resources::Resources for Observer {
             };
             Some((path, code))
         })?;
-        let path = path.strip_prefix(&self.cwd).unwrap_or(path).to_str()?;
+        let path = reported(path, &self.cwd)?;
         let evidence = serde_json::json!({"resource":{"path":path,"code":code}});
         crate::json::fits(&evidence, 1024).then_some(evidence)
     }
@@ -1513,11 +1520,7 @@ impl crate::policy::rules::resources::Resources for Observer {
             }
             _ => None,
         }?;
-        let path = target
-            .path
-            .strip_prefix(&self.cwd)
-            .unwrap_or(&target.path)
-            .to_str()?;
+        let path = reported(&target.path, &self.cwd)?;
         let evidence = serde_json::json!({"resource":{"kind":"file","path":path,"code":code}});
         crate::json::fits(&evidence, 1024).then_some(evidence)
     }

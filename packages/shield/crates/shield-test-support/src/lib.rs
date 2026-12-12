@@ -19,6 +19,12 @@ pub fn absolute(path: &str) -> Cow<'_, str> {
 /// # Panics
 /// Panics when a fixture entry cannot be copied with its required type and permissions.
 pub fn copy_fixture_directory(from: &Path, to: &Path) {
+    // Windows keeps privacy in an access list, which new files inherit.
+    #[cfg(windows)]
+    if shield_native::windows_security::check_private(from).is_ok() {
+        shield_native::windows_security::make_private(to)
+            .expect("preserve fixture directory privacy");
+    }
     for entry in std::fs::read_dir(from).expect("read owned fixture directory") {
         let entry = entry.expect("owned fixture entry");
         let target = to.join(entry.file_name());
@@ -135,9 +141,10 @@ pub fn junction(path: &Path, target: &Path) -> std::io::Result<()> {
         process::{Command, Stdio},
         time::{Duration, Instant},
     };
+    // PowerShell records a verbatim target as a link to nowhere.
     let quote = |path: &Path| {
         path.to_str()
-            .map(|text| text.replace('\'', "''"))
+            .map(|text| text.trim_start_matches(r"\\?\").replace('\'', "''"))
             .ok_or_else(|| io::Error::other("fixture path is not Unicode"))
     };
     let source = format!(
@@ -161,7 +168,8 @@ pub fn junction(path: &Path, target: &Path) -> std::io::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Starting PowerShell can take longer than 10 seconds under a full test run.
+    let deadline = Instant::now() + Duration::from_secs(60);
     let result = loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break Ok(()),

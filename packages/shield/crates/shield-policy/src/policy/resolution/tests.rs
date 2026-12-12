@@ -1545,7 +1545,12 @@ fn home_gate_pack(gate: &Value, requirement: &Value, on_unmet: &str) -> Pack {
         json!([
             rule("push", json!("~/.local/bin/gate"), push.clone(), "allow"),
             rule("push-bare", json!("gate"), push.clone(), "allow"),
-            rule("push-other", json!("/opt/acme/gate"), push.clone(), "allow")
+            rule(
+                "push-other",
+                json!(crate::test_support::absolute("/opt/acme/gate")),
+                push.clone(),
+                "allow"
+            )
         ]),
         json!([{"id":"guard","conditions":{"domain":"argv","executable":gate,"arguments":push},
             "requires_any":[requirement],"on_unmet":{"decision":on_unmet}}]),

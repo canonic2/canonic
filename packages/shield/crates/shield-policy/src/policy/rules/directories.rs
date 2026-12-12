@@ -643,8 +643,14 @@ mod tests {
                 .chain(result.arguments)
                 .collect::<Vec<_>>()
                 .join(" "),
-            result.cwd,
+            native(&result.cwd),
         ))
+    }
+
+    /// A kept cwd has the fixture's separators and a resolved one the host's.
+    fn native(cwd: &str) -> String {
+        let cwd: PathBuf = Path::new(cwd).components().collect();
+        cwd.to_str().unwrap().into()
     }
 
     #[expect(
@@ -652,10 +658,7 @@ mod tests {
         reason = "the expected value of the optional normalization"
     )]
     fn pair(command: &str, cwd: &str) -> Option<(String, String)> {
-        let cwd: PathBuf = Path::new(crate::test_support::absolute(cwd).as_ref())
-            .components()
-            .collect();
-        Some((command.into(), cwd.to_str().unwrap().into()))
+        Some((command.into(), native(&crate::test_support::absolute(cwd))))
     }
 
     #[test]

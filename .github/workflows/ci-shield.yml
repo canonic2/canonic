@@ -38,4 +38,5 @@ jobs:
     uses: ./.github/workflows/ci-windows.yml
     with:
       package: shield
-      tests: test(windows_process::tests::windows_owned_job_)
+      workspace: true
+      tests: all()

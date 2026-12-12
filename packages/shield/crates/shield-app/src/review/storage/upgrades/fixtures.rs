@@ -27,6 +27,13 @@ fn install(version: &str) -> assert_fs::TempDir {
         .join(version)
         .join("shield");
     let shield = root.path().join(".shield");
+    // Files copied into a private Windows folder inherit its access list.
+    #[cfg(windows)]
+    {
+        let review = shield.join("review");
+        fs::create_dir_all(&review).unwrap();
+        crate::windows_security::make_private(&review).unwrap();
+    }
     copy(&fixture, &shield);
     fs::write(
         shield.join(".gitignore"),
@@ -144,8 +151,11 @@ fn a_0_29_0_folder_converts_on_its_first_hook_and_keeps_its_records() {
     assert_eq!(local["enforcement"], "disabled");
     assert_eq!(local["protection"]["agent_settings_read"], "allow");
     assert_eq!(local["history"]["limit"], 300);
-    assert!(
+    // The fixture's registry is a folder on the Mac that wrote it, which is
+    // not a location on Windows.
+    assert_eq!(
         local["registries"]["sources"]["fixture"].is_object(),
+        !cfg!(windows),
         "{local}"
     );
     // History, the applied proposal and the recovery copy remain.

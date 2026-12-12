@@ -234,22 +234,7 @@ fn context_close_cannot_race_a_live_admission_and_closes_after_handoff() {
 
 fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir(to).expect("copied SDK directory");
-    for entry in std::fs::read_dir(from).expect("SDK directory entries") {
-        let entry = entry.expect("SDK copy entry");
-        if entry.file_type().expect("SDK entry type").is_dir() {
-            copy_tree(&entry.path(), &to.join(entry.file_name()));
-        } else {
-            assert!(entry.file_type().expect("SDK entry type").is_file());
-            std::fs::copy(entry.path(), to.join(entry.file_name())).expect("SDK copied file");
-        }
-    }
-    std::fs::set_permissions(
-        to,
-        std::fs::metadata(from)
-            .expect("SDK source metadata")
-            .permissions(),
-    )
-    .expect("SDK copied private permissions");
+    crate::test_support::copy_fixture_directory(from, to);
 }
 
 #[test]

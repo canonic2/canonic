@@ -372,21 +372,25 @@ mod windows_tests {
         wrappers,
     };
 
-    fn dacl(path: &Path) -> std::ffi::OsString {
+    /// The access list alone: Windows can also report the owner, and may mark a
+    /// copied list as auto-inherited, which grants nothing.
+    fn dacl(path: &Path) -> String {
         let file = fs::OpenOptions::new()
             .read(true)
             .access_mode(0x0002_0080)
             .custom_flags(0x0020_0000)
             .open(path)
             .expect("open settings security descriptor");
-        wrappers::GetSecurityInfo(
+        let descriptor = wrappers::GetSecurityInfo(
             &file,
             SeObjectType::SE_FILE_OBJECT,
             SecurityInformation::Dacl,
         )
-        .expect("read settings DACL")
-        .as_sddl()
-        .expect("encode settings DACL")
+        .expect("read settings DACL");
+        let sddl = descriptor.as_sddl().expect("encode settings DACL");
+        let sddl = sddl.to_str().expect("text settings DACL");
+        let start = sddl.find("D:").expect("settings DACL");
+        sddl[start..].replacen("AI(", "(", 1)
     }
 
     #[test]

@@ -69,14 +69,17 @@ pub(super) fn libraries(bytes: &[u8], native_flags: u32) -> Result<Libraries, Er
         {
             return Err(Error::Unsupported);
         }
-        let path = PathBuf::from(string(bytes, word(bytes, entry + 8)?, start, end)?);
-        if !path.is_absolute() {
+        let path = string(bytes, word(bytes, entry + 8)?, start, end)?;
+        if !path.starts_with('/') {
             return Err(Error::Unsupported);
         }
         if bytes.get(entry + 16..entry + 24) == Some(&[0; 8]) {
             baseline.insert(name.to_owned());
         }
-        result.entry(name.into()).or_default().insert(path);
+        result
+            .entry(name.into())
+            .or_default()
+            .insert(PathBuf::from(path));
     }
     // A baseline entry avoids relying on CPU-specific availability or emulating
     // glibc's priority selection. Every retained variant is bound by the caller.

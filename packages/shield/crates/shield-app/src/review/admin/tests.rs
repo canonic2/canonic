@@ -657,6 +657,8 @@ fn parity_admin_explicit_project_repair_is_bound_to_caller_and_target() {
     );
 }
 
+// The Hub integration is not available on Windows.
+#[cfg(unix)]
 #[test]
 fn parity_admin_hub_managed_hook_repair_preserves_publication_ownership() {
     let (root, context) = enrolled();

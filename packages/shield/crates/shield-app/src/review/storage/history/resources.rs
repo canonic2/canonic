@@ -88,9 +88,34 @@ pub(super) fn reader_bytes(store: &Store) -> Result<u64, Error> {
     Ok(bytes)
 }
 
+/// Whether a reader holds a lease. Windows file locks also stop other handles
+/// from writing, so a reader there pins every segment through its lease instead
+/// of locking the segments that writers append to.
+#[cfg(windows)]
+fn reading(store: &Path) -> Result<bool, Error> {
+    for index in 0..READERS {
+        let path = store.join("history-readers").join(format!("{index}.lease"));
+        let file = match objects::read_file(&path) {
+            Ok(file) => file,
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(true),
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
+    Ok(false)
+}
+
 /// The history mutex excludes new captures until deletion completes. Existing
 /// readers hold shared file locks, so unlinked files cannot hide pinned storage.
 pub(super) fn remove(path: &Path) -> Result<bool, Error> {
+    #[cfg(windows)]
+    if reading(path.parent().ok_or(Error::Invalid("history parent"))?)? {
+        return Ok(false);
+    }
     let file = objects::read_file(path)?;
     match file.try_lock() {
         Ok(()) => {
@@ -213,6 +238,7 @@ mod tests {
         assert!(matches!(reader(&store), Err(Error::Locked)));
         held.pop();
         assert!(reader(&store).is_ok());
+        drop(held);
         let path = store
             .directory
             .join(format!("history-{}.0000000000.1.jsonl", "a".repeat(64)));

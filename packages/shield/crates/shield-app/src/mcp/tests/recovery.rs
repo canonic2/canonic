@@ -34,7 +34,7 @@ fn installed_hooks(agent: &str, modern: bool, handover: bool) -> (Transport, Pro
         transport.send(&message);
     }
     assert!(transport.receive()["result"].is_object());
-    pwd_rule(&transport, agent, modern, "allow");
+    status_rule(&transport, agent, modern, "allow");
     let args = json!({"agents":[agent]});
     let form = begin(&transport, "mcp_setup", &args, modern);
     let result = answer(&transport, "mcp_setup", &args, &form, "accept", modern);
@@ -92,7 +92,7 @@ fn recovery_stale_hooks_reach_reviewed_reconciliation_and_native_retry() {
                 doc["mcpServers"]["acme"] = json!({"command":"acme-server"});
                 std::fs::write(&mcp_path, doc.to_string()).unwrap();
             }
-            let input = json!({"command":"pwd","workdir":project.review.project_root});
+            let input = json!({"command":"just status","workdir":project.review.project_root});
             // Without a session folder (Claude here has no CLAUDE_PROJECT_DIR)
             // the stale launch cannot open policy; Codex's session folder is
             // the project, so its stale hook follows it the way Git would.
@@ -248,13 +248,13 @@ fn answer(
     }
 }
 
-fn pwd_rule(transport: &Transport, agent: &str, modern: bool, decision: &str) {
+fn status_rule(transport: &Transport, agent: &str, modern: bool, decision: &str) {
     let proposal = transport.call(
         json!(2),
         "rule_add",
         &json!({"rule":{
-        "id":"pwd","decision":decision,"conditions":{"domain":"argv",
-            "executable":"pwd","arguments":{"kind":"exact","values":[]}}}}),
+        "id":"status","decision":decision,"conditions":{"domain":"argv",
+            "executable":"just","arguments":{"kind":"exact","values":["status"]}}}}),
     );
     assert_eq!(proposal["result"]["isError"], false, "{proposal}");
     let args = &proposal["result"]["structuredContent"]["data"]["apply_arguments"];
@@ -286,9 +286,9 @@ fn recovery_policy_denial_reaches_exact_approval_and_consumed_native_retry() {
                 transport.send(&message);
             }
             assert!(transport.receive()["result"].is_object());
-            pwd_rule(&transport, agent, modern, "deny");
+            status_rule(&transport, agent, modern, "deny");
             let before = project.revision();
-            let input = json!({"command":"pwd","workdir":project.review.project_root});
+            let input = json!({"command":"just status","workdir":project.review.project_root});
             let denied = native(&project, agent, "Bash", input.clone());
             assert_eq!(
                 denied["hookSpecificOutput"]["permissionDecision"], "deny",
@@ -581,7 +581,7 @@ fn invalid_policy_recovery_without_forms_keeps_requests_pending() {
             transport.send(&message);
         }
         assert!(transport.receive()["result"].is_object());
-        let input = json!({"command":"pwd","workdir":project.review.project_root});
+        let input = json!({"command":"just status","workdir":project.review.project_root});
         let refused = native(&project, agent, "Bash", input.clone());
         assert_eq!(
             refused["hookSpecificOutput"]["permissionDecision"], "deny",

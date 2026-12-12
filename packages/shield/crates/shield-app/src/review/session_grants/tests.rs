@@ -955,7 +955,14 @@ fn session_grants_do_not_cross_a_nested_review_enrollment_without_config() {
 
 #[test]
 fn native_hooks_reuse_session_grants_for_both_hosts_and_permission_request() {
-    for agent in ["codex", "claude"] {
+    // Codex runs PowerShell on Windows, where `acme` is outside the literal
+    // native allowlist; Claude exercises the same grant there.
+    let agents: &[&str] = if cfg!(windows) {
+        &["claude"]
+    } else {
+        &["codex", "claude"]
+    };
+    for &agent in agents {
         let (_root, mut context, reference) = fixture();
         let reference = if agent == "claude" {
             context.agent = Some(agent.into());

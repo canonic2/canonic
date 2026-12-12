@@ -517,6 +517,8 @@ fn trusted_execution_covers_only_its_own_direct_command_in_lists() {
     check(listed, Dialect::Unsupported, Some(&empty), "ask");
 }
 
+// Shield does not follow `cd` on Windows, so every command after it asks.
+#[cfg(unix)]
 #[test]
 fn trusted_execution_needs_current_environment_after_cd() {
     let project = assert_fs::TempDir::new().unwrap();

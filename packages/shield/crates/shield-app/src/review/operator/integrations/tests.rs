@@ -2273,8 +2273,10 @@ fn mcp_only_coexists_with_native_adapters_refuses_non_project_surfaces_and_hub_m
     .err()
     .expect("switching cursor -> hub should refuse with direct removal guidance")
     .to_string();
-    assert!(
-        hub_err.contains("Remove direct MCP-only registrations"),
-        "{hub_err}"
-    );
+    let expected = if cfg!(windows) {
+        "the Hub integration needs POSIX hook commands"
+    } else {
+        "Remove direct MCP-only registrations"
+    };
+    assert!(hub_err.contains(expected), "{hub_err}");
 }

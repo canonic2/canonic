@@ -11,7 +11,7 @@ pub(crate) fn run(root: &Path, args: &[&str], answers: &str) -> Value {
     }
     let (mut console, output) = Console::start(root, &selected, 0);
     let mut parser = Prompts::new(answers);
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut deadline = Instant::now() + super::DEADLINE;
     let mut position = 0;
     loop {
         let exited = console.child.try_wait().expect("poll operator fixture");
@@ -20,6 +20,10 @@ pub(crate) fn run(root: &Path, args: &[&str], answers: &str) -> Value {
         }
         let bytes = output.lock().expect("operator capture").clone();
         parser.read(&bytes[position..], &mut console);
+        // Every typed key redraws the prompt, so only silence means a hang.
+        if bytes.len() > position {
+            deadline = Instant::now() + super::DEADLINE;
+        }
         position = bytes.len();
         assert!(
             Instant::now() < deadline,
@@ -102,11 +106,6 @@ impl Prompts {
                     self.live_text.clear();
                 }
                 b"\x1b[?2004l" => self.live = false,
-                b"\x1b[?25h" | b"\x1b[?25l"
-                    if self.live && !compact(&self.live_text).is_empty() =>
-                {
-                    self.answer(console);
-                }
                 _ => {}
             }
         }
@@ -115,20 +114,27 @@ impl Prompts {
             .answers
             .front()
             .is_some_and(|answer| answer["wait"].is_string())
+            || (self.confirm_accept && !self.awaiting)
         {
             self.answer(console);
         }
-        // ConPTY can suppress a redundant cursor-visibility transition. The
-        // rendered choice footer still establishes that its first frame exists.
+        // ConPTY can pass on a prompt's opening codes before the text of the
+        // previous one. Only the footer shows that this prompt is drawn, and
+        // some answers depend on which prompt that is.
         let view: Vec<_> = compact(&self.live_text)
             .into_iter()
             .map(|byte| byte.to_ascii_lowercase())
             .collect();
         if self.live
             && contains(&view, b"enter")
-            && [b"esccancel".as_slice(), b"escback", b"escclears"]
-                .iter()
-                .any(|footer| contains(&view, footer))
+            && [
+                b"esccancel".as_slice(),
+                b"escback",
+                b"escclears",
+                b"escleavefield",
+            ]
+            .iter()
+            .any(|footer| contains(&view, footer))
         {
             self.answer(console);
         }

@@ -901,8 +901,12 @@ fn docker_isolated_bind_requires_a_reviewed_image_and_regular_project_file() {
     for (source, expected) in [
         (command.clone(), "allow"),
         (
-            command.replace("./app.conf", &format!("{cwd}/app.conf")),
-            "allow",
+            command.replace(
+                "./app.conf",
+                &format!("'{}'", path.join("app.conf").display()),
+            ),
+            // A mount source with a backslash always needs review.
+            if cfg!(windows) { "ask" } else { "allow" },
         ),
         (command.replace("none", "host"), "ask"),
         (command.replace("never", "missing"), "ask"),

@@ -1360,7 +1360,12 @@ fn invalid_policy_recovery_preserves_fixed_guards_and_never_uses_old_allow() {
                 refused["hookSpecificOutput"]["permissionDecision"], "deny",
                 "{command}: {refused}"
             );
-            assert!(offered_id(&refused).is_some(), "{command}: {refused}");
+            // Codex runs PowerShell on Windows, where `cat` has no exact review.
+            assert_eq!(
+                offered_id(&refused).is_some(),
+                !(cfg!(windows) && agent == "codex"),
+                "{agent}: {command}: {refused}"
+            );
         }
         for command in [
             "printf bad > .shield/state/state.json",

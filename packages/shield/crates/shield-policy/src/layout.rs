@@ -430,6 +430,14 @@ fn referenced_files(file: &Path, bundle: &Path) -> Vec<String> {
     paths
 }
 
+/// `path` as reports name it when it is inside `root`: relative, with the same
+/// separators on every platform.
+#[must_use]
+pub fn inside(root: &Path, path: &Path) -> Option<String> {
+    let relative = path.strip_prefix(root).ok()?.display().to_string();
+    Some(relative.replace(std::path::MAIN_SEPARATOR, "/"))
+}
+
 /// Whether `path`, inside the project at `root`, lies in Shield's own files:
 /// `.shield/` (state and the root bundle), the grouped bundle, or the explicit
 /// selection's policy files. Plain reads and checked runs refuse these.

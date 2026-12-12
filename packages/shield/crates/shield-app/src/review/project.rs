@@ -281,12 +281,9 @@ pub(super) fn inspection_location(context: &Context, value: &mut Value) {
 pub(crate) fn configuration_selection(root: &Path) -> Value {
     let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let shown = |path: &Path| {
-        path.strip_prefix(&canonical)
-            .or_else(|_| path.strip_prefix(root))
-            .map_or_else(
-                |_| path.display().to_string(),
-                |relative| relative.display().to_string(),
-            )
+        crate::layout::inside(&canonical, path)
+            .or_else(|| crate::layout::inside(root, path))
+            .unwrap_or_else(|| path.display().to_string())
     };
     match crate::layout::select(root) {
         Ok(selection) => json!({"file":shown(&selection.file),"source":selection.source.label(),

@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     policy::Request,
-    review::{self, hook_approval, read_approval, run_approval},
+    review::{self, read_approval, run_approval},
     runtime::{EvaluatedRequest, Project},
 };
 use std::path::Path;
@@ -83,13 +83,15 @@ fn fixture_with_session(agent: &str, session: Option<&str>) -> Fixture {
     }
 }
 
+// Checked runs on Windows accept only programs with short, fixed arguments.
+#[cfg(not(windows))]
 #[test]
 fn action_request_kinds_large_mixed_form_splits_without_issuing_unseen_grants() {
     let f = fixture("codex");
     let read_form = confirmation(&f.context, &json!({"request_id":f.ids[0]})).unwrap();
     let run_form = confirmation(&f.context, &json!({"request_id":f.ids[1]})).unwrap();
     let mut request = f.run.request().clone();
-    let padding = hook_approval::MAX_FORM - run_form.len() - read_form.len() / 2;
+    let padding = review::hook_approval::MAX_FORM - run_form.len() - read_form.len() / 2;
     request.arguments.extend(
         (0..padding.div_ceil(1024)).map(|index| "x".repeat((padding - index * 1024).min(1024))),
     );

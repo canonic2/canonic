@@ -569,7 +569,7 @@ mod tests {
     fn reviewed_historical_rows_pass_closed_proposal_schemas() {
         for row in [
             json!({"id":"read","scope":"project","decision":"allow","reason":"Acme read",
-                "matcher":{"executable":"acme","arguments":{"kind":"exact","values":["read"]},"project":"/project"}}),
+                "matcher":{"executable":"acme","arguments":{"kind":"exact","values":["read"]},"project":crate::test_support::absolute("/project")}}),
             json!({"schema_version":1,"id":"Acme read rule","decision":"allow","reason":null,"expires_at":null,
                 "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"prefix","values":[]},"cwd":null}}),
         ] {
@@ -598,7 +598,8 @@ mod tests {
                 "schema_version":1,"id":"old-shell","decision":"deny","reason":null,"expires_at":null,
                 "conditions":{"domain":"exact_request","input":{
                     "kind":"shell","source":"git status","dialect":"powershell","dialect_version":version,"original_input":{}
-                },"context":{"cwd":"/project","environment":{}},"executable":"/bin/powershell"}
+                },"context":{"cwd":crate::test_support::absolute("/project"),"environment":{}},
+                "executable":crate::test_support::absolute("/bin/powershell")}
             }]}).to_string();
             let normalized = crate::policy::normalize_retained_custom(&original).unwrap();
             canonic_mcp_kit::schema::validate(&rule_schema(), &normalized["rules"][0]).unwrap();

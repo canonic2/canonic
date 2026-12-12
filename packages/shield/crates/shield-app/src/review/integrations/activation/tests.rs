@@ -83,15 +83,7 @@ fn launch(registration: &super::super::Registration, agent: &str, id: &str) -> B
 
 fn copy_project(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_project(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
+    crate::test_support::copy_fixture_directory(from, to);
 }
 
 fn commit(context: &Context, local: bool, operation: &str) -> Value {

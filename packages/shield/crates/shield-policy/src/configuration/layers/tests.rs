@@ -8,7 +8,7 @@ fn shared() -> Value {
     json!({"schema_version":1,"packs":[
         {"id":"acme/aws","registry_identity":"acme","version":"1.0.0","profile":"recommended","path":"cache/aws.yml","variables":{"region":"eu"},"overrides":{"list":"ask"}},
         {"id":"acme/git","registry_identity":"acme","version":"1.0.0","profile":"strict","path":"cache/git.yml"}
-    ],"rules":"rules.yml","access_paths":{"read":["/srv/acme"]}})
+    ],"rules":"rules.yml","access_paths":{"read":[crate::test_support::absolute("/srv/acme")]}})
 }
 
 fn local() -> Value {
@@ -16,7 +16,7 @@ fn local() -> Value {
         {"id":"acme/aws","variables":{"profile":"acme-read-only"},"unset":["region"],"clear_overrides":["list"]},
         {"id":"acme/git","disabled":true},
         {"id":"acme/personal","registry_identity":"acme","version":"2.0.0","profile":"loose","path":"cache/personal.yml","variables":{"editor":"vim"}}
-    ],"rules":"rules.local.yml","access_paths":{"write":["/srv/scratch"]}})
+    ],"rules":"rules.local.yml","access_paths":{"write":[crate::test_support::absolute("/srv/scratch")]}})
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn merging_and_splitting_preserve_each_layer() {
     assert_eq!(merged["local_rules"], "rules.local.yml");
     assert_eq!(
         merged["local_access_paths"]["write"],
-        json!(["/srv/scratch"])
+        json!([crate::test_support::absolute("/srv/scratch")])
     );
     let (shared_source, local_source) = (shared().to_string(), local().to_string());
     let (back, again) = split(

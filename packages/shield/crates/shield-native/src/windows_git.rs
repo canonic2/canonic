@@ -8,8 +8,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
     io::Read,
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
+    process::Command,
 };
 
 const MODEL: &str = if cfg!(target_arch = "aarch64") {
@@ -36,6 +40,41 @@ const APPLICATION_DLLS: [&str; 4] = [
     "libpcre2-8-0.dll",
     "zlib1.dll",
 ];
+
+/// Git for Windows as installed for all users, ready for a read-only
+/// inspection: no inherited environment, and started in System32 so a missing
+/// library is never looked up in a project. Callers name their repository with
+/// `-C` or `--git-dir`.
+///
+/// # Errors
+/// Returns an error when Git is not under Program Files on the system drive,
+/// or when an ordinary user could replace it.
+pub fn inspection_command() -> Result<Command, Error> {
+    let system = native::system_directory()?;
+    let root = system.parent().ok_or(Error::Unsupported)?;
+    let installed = root
+        .parent()
+        .ok_or(Error::Unsupported)?
+        .join("Program Files")
+        .join("Git");
+    for runtime in ["mingw64", "ucrt64", "clangarm64"] {
+        let directory = installed.join(runtime).join("bin");
+        let executable = directory.join("git.exe");
+        if !executable.is_file() {
+            continue;
+        }
+        crate::windows_security::open_system(&directory, true)?;
+        crate::windows_security::open_system(&executable, false)?;
+        let mut command = Command::new(executable);
+        command
+            .env_clear()
+            .env("SystemRoot", root)
+            .current_dir(&system)
+            .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        return Ok(command);
+    }
+    Err(Error::Unsupported)
+}
 
 /// This identifies the supported layout, not publisher authenticity. Opening
 /// the binding separately verifies protected owners/ACLs, PE bytes and version.

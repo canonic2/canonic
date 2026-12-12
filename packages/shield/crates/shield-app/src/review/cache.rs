@@ -83,11 +83,14 @@ pub(super) fn prepare_pack_store() -> Result<PathBuf, Error> {
 fn default_location() -> Result<(PathBuf, PathBuf), Error> {
     #[cfg(test)]
     {
+        static CLEARED: std::sync::Once = std::sync::Once::new();
         let base = std::env::temp_dir().canonicalize()?;
-        Ok((
-            base.join(format!("shield-unit-cache-{}", std::process::id())),
-            base,
-        ))
+        let directory = base.join(format!("shield-unit-cache-{}", std::process::id()));
+        // Process IDs are reused: an earlier test process can have left plans here.
+        CLEARED.call_once(|| {
+            let _ = std::fs::remove_dir_all(&directory);
+        });
+        Ok((directory, base))
     }
     #[cfg(not(test))]
     {

@@ -34,7 +34,7 @@ pub use git::EXECUTABLE as GIT_EXECUTABLE;
 /// Fixed settings for Git inspection. Windows callers use `NUL` in place of `/dev/null`.
 pub const GIT_SETTINGS: [&str; 15] = git::SETTINGS;
 #[cfg(windows)]
-pub use windows_git::git_path as windows_git_path;
+pub use windows_git::{git_path as windows_git_path, inspection_command as windows_git_command};
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod launch;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
