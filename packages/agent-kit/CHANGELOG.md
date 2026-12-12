@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.0
+
+- Added shared MCP entry codecs in `entries`, multi-event hook codecs in `hooks`, Codex approval helpers in `codex`, configuration-host metadata, native PATH discovery, and `TerminalOptions` for consumers that require terminal confirmation.
+- Setup now publishes prompt-context hooks for Gemini CLI and GitHub Copilot CLI alongside Claude Code and Codex. Gemini hooks share the MCP settings file; Copilot hooks use versioned hook files and refuse project-scope coexistence with Claude Code hooks.
+- Added `SetupPolicy::omit_default_approvals` and `SetupPolicy::project_ledger_dir` for explicit initial tool selection and project-relative ownership records. Earlier per-user records are migrated when the project record is published. Consumers constructing every `SetupPolicy` field must supply the new fields or use `..SetupPolicy::default()`; constant policies can use `..SetupPolicy::DEFAULT`.
+- Added plan inspection methods, permission-picker defaults, and version requirements in review output so consumers can compose the shared setup workflow.
+- Claude Code setup honors `CLAUDE_CONFIG_DIR`, manages the owned `enabledMcpjsonServers` entry, and refuses conflicting disabled-server settings or a manually withdrawn owned approval.
+- Hub definitions scope tool approvals to the agents that enforce them and upgrade earlier generated definitions, including their portable prompt hooks.
+- Gemini project relocation checks the decoded working directory, and failed catalog checks include up to 8 KiB of stderr while keeping output bounded.
+
 ## 0.10.0
 
 - Added the `claude` module for Claude Code's user state file (`.claude.json`): `Profile::record_trust` records a folder's trust and `Profile::forget_folder` removes a folder's record, both under Claude Code's own lock and with a 32 MiB read bound. Edits preserve unrelated fields and fail without writing when the file cannot be parsed.

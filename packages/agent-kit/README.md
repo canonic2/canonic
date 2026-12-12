@@ -6,13 +6,14 @@ Register your application's MCP server in coding agents' native configuration.
 review configuration changes, and install, repair or remove the entries your
 application owns. It preserves unrelated settings and keeps ownership records
 for later repair and removal.
-Products can include a prompt-context hook for Claude Code and Codex in the
-same reviewed setup, directly or through a Hub server definition.
+Products can include a prompt-context hook for Claude Code, Codex, Gemini CLI
+and GitHub Copilot CLI in the same reviewed setup, directly or through a Hub
+server definition.
 
 ## Add the library
 
 Consumers require Rust 1.102 or newer. Add the crates.io dependency with
-`cargo add canonic-agent-kit@0.10`.
+`cargo add canonic-agent-kit@0.11`.
 
 To use Agent Kit from a sibling checkout, add this to `Cargo.toml`:
 
