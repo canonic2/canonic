@@ -7,6 +7,16 @@ import pathlib
 import subprocess
 import sys
 import time
+import traceback
+
+
+def fixture_error(kind, value, trace):
+    with open(pathlib.Path(sys.argv[0]).parent / "fixture-error.log", "a") as saved:
+        traceback.print_exception(kind, value, trace, file=saved)
+    sys.__excepthook__(kind, value, trace)
+
+
+sys.excepthook = fixture_error
 
 
 def send(frame):
@@ -59,7 +69,7 @@ def codex_history(request, *ids):
     ], "nextCursor": None, "backwardsCursor": None}})
 
 
-def nested_call():
+def nested_call(workspace=None, prompt="Nested child"):
     tools = pathlib.Path(sys.argv[0]).parent
     project = (tools / "project").read_text()
     environment = os.environ.copy()
@@ -76,21 +86,30 @@ def nested_call():
                     "extensions": {"io.modelcontextprotocol/tasks": {}},
                 },
             }
-            process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": request_id,
-                                            "method": method, "params": params}) + "\n")
-            process.stdin.flush()
-            return json.loads(process.stdout.readline())
+            deadline = time.monotonic() + 10
+            while True:
+                process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": request_id,
+                                                "method": method, "params": params}) + "\n")
+                process.stdin.flush()
+                reply = json.loads(process.stdout.readline())
+                assert reply.get("id") == request_id, reply
+                if not reply.get("error", {}).get("data", {}).get("retryable"):
+                    return reply
+                # Task-lock contention is a protocol response, including at
+                # admission. Never retry an accepted or failed agent execution.
+                assert time.monotonic() < deadline, reply
+                time.sleep(0.05)
 
-        created = request(1, "tools/call", {"name": "agent_run", "arguments": {
-            "kind": "codex", "workspace": os.environ["HUB_WORKSPACE_ID"],
-            "prompt": "Nested child", "evidence": {"role": "reviewer"},
-        }})["result"]
+        admitted = request(1, "tools/call", {"name": "agent_run", "arguments": {
+            "kind": "codex", "workspace": workspace or os.environ["HUB_WORKSPACE_ID"],
+            "prompt": prompt, "evidence": {"role": "reviewer"},
+        }})
+        assert "result" in admitted, admitted
+        created = admitted["result"]
         assert created["resultType"] == "task"
         for request_id in range(2, 202):
             reply = request(request_id, "tasks/get", {"taskId": created["taskId"]})
-            if reply.get("error", {}).get("data", {}).get("retryable"):
-                time.sleep(0.05)
-                continue
+            assert "result" in reply, reply
             snapshot = reply["result"]
             if snapshot["status"] == "completed":
                 process.stdin.close()
@@ -221,7 +240,11 @@ elif kind == "codex":
     assert (prompt == "Ask again") == follow_up
     turn_id = "fixture-resumed-turn" if follow_up else "fixture-turn"
     send({"id": turn["id"], "result": {"turn": {"id": turn_id}}})
-    if prompt == "Nested child":
+    if prompt in ("Nested child", "Nested grandchild"):
+        grandchild = pathlib.Path(sys.argv[0]).parent / "trace-grandchild"
+        if prompt == "Nested child" and grandchild.exists():
+            send({"method": "item/completed", "params": {"threadId": "fixture-thread", "turnId": turn_id,
+                 "item": {"type": "agentMessage", "text": nested_call(grandchild.read_text(), "Nested grandchild")}}})
         codex_usage("fixture-thread", "fixture-turn", 12, 4)
         send({"method": "turn/completed", "params": {"threadId": "fixture-thread",
              "turn": {"id": "fixture-turn", "status": "completed"}}})
@@ -309,8 +332,9 @@ else:
     model_usage = {"fixture-claude": {"inputTokens": 3, "outputTokens": 7, "cacheReadInputTokens": 11,
                                      "cacheCreationInputTokens": 13}}
     if prompt == "Nest one":
+        target = pathlib.Path(sys.argv[0]).parent / "trace-child"
         send({"type": "result", "subtype": "success", "is_error": False,
-              "session_id": "fixture-session", "result": nested_call(),
+              "session_id": "fixture-session", "result": nested_call(target.read_text() if target.exists() else None),
               "usage": usage, "modelUsage": model_usage})
         sys.exit(0)
     question = {"type": "control_request", "request_id": "source-question", "request": {

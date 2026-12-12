@@ -448,6 +448,16 @@ pub enum Command {
         #[command(subcommand)]
         command: crate::features::reporting::Command,
     },
+    /// Inspect private agent traces retained across workspaces.
+    Trace {
+        #[command(subcommand)]
+        command: crate::features::tracing::Command,
+    },
+    #[cfg(target_os = "macos")]
+    #[command(hide = true, name = "__trace-hook")]
+    TraceHook {
+        host: crate::features::tracing::Host,
+    },
     /// Start, inspect, message or stop the agents working in a workspace.
     Agent {
         #[command(subcommand)]

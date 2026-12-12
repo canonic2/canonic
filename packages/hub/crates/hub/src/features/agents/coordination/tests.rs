@@ -809,6 +809,31 @@ fn explicit_start_records_exact_receipts_and_retry_never_resends() {
     assert_eq!(peer.requests.len(), count);
     let saved = serde_json::to_string(&fixture.document()).unwrap();
     assert!(!saved.contains(PROMPT));
+    let trace = crate::features::tracing::Command::Show {
+        id: first["operation"]["agent_id"].as_str().unwrap().to_owned(),
+        span: false,
+        page: crate::features::pagination::Arguments::default(),
+        all_projects: false,
+    }
+    .run(Some(&fixture.temp.path().join("profile")))
+    .unwrap();
+    let spans = trace["items"].as_array().unwrap();
+    assert_eq!(spans.len(), 3, "{trace}");
+    assert!(
+        spans
+            .iter()
+            .any(|span| span["kind"] == "request" && span["outcome"] == "completed"),
+        "{trace}"
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|span| span["kind"] == "turn" && span["outcome"] == "incomplete"),
+        "{trace}"
+    );
+    let exported = trace.to_string();
+    assert!(!exported.contains("exact-turn"));
+    assert!(!exported.contains(PROMPT));
 }
 
 #[test]

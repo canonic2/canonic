@@ -137,6 +137,11 @@ pub(crate) fn command_waiting(
     use crate::interface::cli::{
         Command, GatewayCommand, ManagerCommand, OperationCommand, ProcessCommand,
     };
+    if let Command::Trace { command } = &cli.command
+        && command.all_projects()
+    {
+        return command.run(None);
+    }
     let project = project::locate(&cli.root, cli.root_explicit)?;
     let root = project.state.clone();
     if matches!(cli.command, Command::Status) {
@@ -354,6 +359,14 @@ pub(crate) fn command_waiting(
             crate::features::task::coordination::action("agent_report".into(), input)
         }
         Command::Agent { command } => {
+            if let crate::features::agents::api::Command::Start { tags, .. } = command
+                && !tags.is_empty()
+            {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    "Launch tags are supported for Hub-managed terminals and foreground relays",
+                ));
+            }
             let (name, mut input) = command.input()?;
             input.project = Some(project.root.clone());
             if input.workspace.is_empty() {
@@ -376,6 +389,7 @@ pub(crate) fn command_waiting(
             }
         }
         Command::Report { command } => return command.run(&root),
+        Command::Trace { command } => return command.run(Some(&root)),
         Command::Planning(command) => {
             let (name, mut input) = command.input()?;
             input.project = Some(project.root.clone());

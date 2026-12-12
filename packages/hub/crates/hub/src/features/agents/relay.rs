@@ -14,6 +14,7 @@ pub(crate) use adapter::AdapterConfig;
 
 use crate::features::agents::permission_mode::Selection;
 use crate::features::reporting::{Coverage, Measurement, Outcome, Tokens};
+use crate::features::tracing::{Capture, Launch, Tags};
 use crate::workspaces::{self, Error, Result, client::agent_terminal::Start};
 use adapter::{Context, ProtocolStart, RelayProtocol, Source};
 use canonic_mcp_kit::elicitation::{Relay, Requests, Response};
@@ -41,6 +42,10 @@ pub(crate) struct Run {
     text: String,
     measurement: Option<Measurement>,
     report_id: Option<String>,
+    report_has_baseline: bool,
+    trace: Option<Capture>,
+    trace_session: Option<String>,
+    trace_fields: serde_json::Map<String, Value>,
     /// The permission mode Hub selected for a launch whose adapter supports one.
     permission_mode: Option<Selection>,
 }
@@ -56,6 +61,8 @@ pub(crate) struct Resume {
     pub(crate) kind: String,
     pub(crate) session: String,
     pub(super) preceding: Option<PrecedingTurn>,
+    pub(crate) trace_session: Option<String>,
+    pub(super) report_measured: bool,
 }
 
 pub(super) fn error(code: &str, message: &str) -> Error {
@@ -86,6 +93,39 @@ impl Stop {
     }
 }
 
+fn begin_trace(
+    root: &Path,
+    input: &Start,
+    resume: Option<&Resume>,
+    tags: Tags,
+    trace_fields: &mut serde_json::Map<String, Value>,
+) -> Option<Capture> {
+    let trace = Capture::begin(
+        root,
+        Launch {
+            workspace: &input.workspace,
+            execution: input.request_id.as_deref().expect("relay execution ID"),
+            agent: &input.kind,
+            requested_model: input.model.as_deref(),
+            tags,
+            parent: None,
+            relay: true,
+            resumed_session: resume.and_then(|resume| resume.trace_session.as_deref()),
+        },
+    );
+    let trace = match trace {
+        Ok(trace) => trace,
+        Err(error) => {
+            trace_error(trace_fields, &error, "unavailable");
+            None
+        }
+    };
+    if let Some(trace) = &trace {
+        trace.identify(trace_fields);
+    }
+    trace
+}
+
 impl Run {
     pub(crate) fn start(
         root: &Path,
@@ -93,6 +133,7 @@ impl Run {
         prompt: String,
         resume: Option<Resume>,
         measurement: Option<Measurement>,
+        tags: Tags,
         stop: &StopCheck,
     ) -> Result<Self> {
         let config = super::adapter(&input.kind)
@@ -104,8 +145,13 @@ impl Run {
                     "Input relay is not available for this agent kind",
                 )
             })?;
-        let measure = measurement.is_some();
+        let mut trace_fields = serde_json::Map::new();
+        let trace = begin_trace(root, input, resume.as_ref(), tags, &mut trace_fields);
+        let trace_session = trace.as_ref().map(|trace| trace.session_id().to_owned());
+        let measure = measurement.is_some() || trace.is_some();
         let report_id = measurement.as_ref().map(|capture| capture.id().to_owned());
+        let report_has_baseline =
+            input.kind != "codex" || resume.as_ref().is_none_or(|resume| resume.report_measured);
         let connection = workspaces::client::agent_terminal::open_protocol(
             root,
             input,
@@ -132,6 +178,12 @@ impl Run {
                         measurement.finish(status, Coverage::Unknown, Tokens::default(), None);
                     attach_report_error(&mut cause, report_id.as_deref(), saved);
                 }
+                if let Some(trace) = trace
+                    && let Err(error) = trace.settle(error_outcome(&cause))
+                {
+                    trace_error(&mut trace_fields, &error, "incomplete");
+                }
+                cause.context.extend(trace_fields);
                 return Err(cause);
             }
         };
@@ -159,6 +211,10 @@ impl Run {
             text: String::new(),
             measurement,
             report_id,
+            report_has_baseline,
+            trace,
+            trace_session,
+            trace_fields,
             permission_mode,
         };
         if let Err(cause) = run.io.send(&init) {
@@ -174,6 +230,11 @@ impl Run {
         }
         self.protocol
             .resumable(&self.root, &self.workspace, self.io.observation())
+            .map(|mut resume| {
+                resume.trace_session.clone_from(&self.trace_session);
+                resume.report_measured = self.report_id.is_some();
+                resume
+            })
     }
 
     /// Drain already observable resolutions and replies before publishing or settling input.
@@ -194,6 +255,10 @@ impl Run {
                     result["report_status"] = json!("incomplete");
                     result["report_error"] = json!(error.code);
                 }
+                result
+                    .as_object_mut()
+                    .expect("agent result object")
+                    .extend(self.trace_fields.clone());
                 return Ok(Some(result));
             }
             if let Some(stop) = self.io.stop() {
@@ -338,11 +403,26 @@ impl Run {
     }
 
     fn finish_measurement(&mut self, outcome: Outcome, wait: bool) -> Result<()> {
-        let Some(measurement) = self.measurement.take() else {
+        let measurement = self.measurement.take();
+        let trace = self.trace.take();
+        if measurement.is_none() && trace.is_none() {
             return Ok(());
-        };
+        }
         self.io.shutdown();
         let (tokens, coverage, model) = self.protocol.finish_usage(outcome, self.io.observation());
+        if let Some(trace) = trace
+            && let Err(error) = trace.finish(outcome, coverage, tokens, model.as_deref())
+        {
+            trace_error(&mut self.trace_fields, &error, "incomplete");
+        }
+        let Some(measurement) = measurement else {
+            return Ok(());
+        };
+        let (tokens, coverage) = if self.report_has_baseline {
+            (tokens, coverage)
+        } else {
+            (Tokens::default(), Coverage::Unknown)
+        };
         if wait {
             measurement.finish(outcome, coverage, tokens, model)
         } else {
@@ -354,6 +434,7 @@ impl Run {
         let status = error_outcome(&cause);
         let saved = self.finish_measurement(status, status == Outcome::Failed);
         attach_report_error(&mut cause, self.report_id.as_deref(), saved);
+        cause.context.extend(self.trace_fields.clone());
         cause
     }
 }
@@ -391,4 +472,9 @@ fn attach_report_error(cause: &mut Error, report_id: Option<&str>, saved: Result
                 .insert("report_error".into(), json!(error.code));
         }
     }
+}
+
+fn trace_error(fields: &mut serde_json::Map<String, Value>, error: &Error, status: &str) {
+    fields.insert("trace_status".into(), json!(status));
+    fields.insert("trace_error".into(), json!(error.code));
 }

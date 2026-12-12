@@ -106,9 +106,15 @@ fn json(output: &std::process::Output) -> Value {
 }
 
 fn assert_setup_rows(entries: &[Value], servers: &[&str], registration_destinations: &[&str]) {
+    let mut trace_rows = 0;
+    for (destination, host) in [(".mcp.json", "claude"), (".codex/config.toml", "codex")] {
+        if registration_destinations.contains(&destination) {
+            trace_rows += assert_trace_hook_rows(entries, host, "add");
+        }
+    }
     assert_eq!(
         entries.len(),
-        servers.len() * (registration_destinations.len() + 1),
+        servers.len() * (registration_destinations.len() + 1) + trace_rows,
         "{entries:?}"
     );
     assert!(entries.iter().all(|entry| entry["action"] == "add"));
@@ -134,6 +140,55 @@ fn assert_setup_rows(entries: &[Value], servers: &[&str], registration_destinati
                     && entry["entry"] == true
             ),
             "missing Claude Code connection approval for {server}: {entries:?}"
+        );
+    }
+}
+
+/// Trace callbacks are reviewed hook entries, not connection approvals.
+fn assert_trace_hook_rows(entries: &[Value], host: &str, action: &str) -> usize {
+    let group = json!({"hooks":[{
+        "type":"command", "command":format!("hub __trace-hook {host}"), "timeout":5
+    }]})
+    .to_string();
+    let hooks = entries
+        .iter()
+        .filter(|entry| entry["alias"] == group)
+        .collect::<Vec<_>>();
+    let expected = if cfg!(target_os = "macos") {
+        if host == "claude" { 10 } else { 8 }
+    } else {
+        0
+    };
+    assert_eq!(hooks.len(), expected, "{entries:?}");
+    let destination = if host == "claude" {
+        ".claude/settings.local.json"
+    } else {
+        ".codex/hooks.json"
+    };
+    assert!(
+        hooks.iter().all(|entry| entry["action"] == action
+            && entry["destination"] == destination
+            && entry["server"] == "hub"
+            && entry["surfaces"] == json!([host])
+            && entry["connection_approval"].is_null()
+            && entry["entry"] == true),
+        "{entries:?}"
+    );
+    expected
+}
+
+fn assert_codex_setup_rows(entries: &[Value], action: &str) {
+    let trace_rows = assert_trace_hook_rows(entries, "codex", action);
+    assert_eq!(entries.len(), 2 + trace_rows, "{entries:?}");
+    for server in ["acme", "hub"] {
+        assert!(
+            entries.iter().any(|entry| entry["action"] == action
+                && entry["destination"] == ".codex/config.toml"
+                && entry["server"] == server
+                && entry["alias"] == server
+                && entry["surfaces"] == json!(["codex"])
+                && entry["connection_approval"].is_null()),
+            "{entries:?}"
         );
     }
 }
@@ -868,8 +923,7 @@ fn a_fresh_checkout_sets_up_installed_agents_without_a_choice() {
     let review = json(review.get_output());
     assert_eq!(review["data"]["agent_choice"], "installed");
     let entries = review["data"]["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0]["destination"], ".codex/config.toml");
+    assert_codex_setup_rows(entries, "add");
     assert_eq!(
         review["data"]["agents_skipped"].as_array().unwrap().len(),
         2
@@ -932,8 +986,7 @@ fn setup_reviews_only_the_chosen_agents() {
     let review = json(review.get_output());
     assert_eq!(review["data"]["agent_choice"], "selected");
     let entries = review["data"]["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0]["destination"], ".codex/config.toml");
+    assert_codex_setup_rows(entries, "add");
     assert!(!root.path().join(".hub/local").exists());
     // Unknown agents refuse as invalid arguments.
     let refused = command(
@@ -993,14 +1046,7 @@ fn setup_records_the_choice_after_terminal_confirmation() {
     let review = json(review.get_output());
     assert_eq!(review["data"]["agent_choice"], "recorded");
     assert_eq!(review["data"]["agents"], json!(["codex"]));
-    assert!(
-        review["data"]["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|entry| entry["destination"] == ".codex/config.toml"
-                && entry["action"] == "unchanged")
-    );
+    assert_codex_setup_rows(review["data"]["entries"].as_array().unwrap(), "unchanged");
 }
 
 #[test]

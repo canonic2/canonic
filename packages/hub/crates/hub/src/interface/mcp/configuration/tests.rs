@@ -16,6 +16,31 @@ fn no_agents() -> Vec<String> {
     Vec::new()
 }
 
+fn trace_hooks(host: &str) -> Value {
+    let events = [
+        "Interrupt",
+        "PostToolUse",
+        "SessionEnd",
+        "SessionStart",
+        "Stop",
+        "SubagentStart",
+        "SubagentStop",
+        "UserPromptSubmit",
+    ];
+    let group = json!([{"hooks":[{
+        "type":"command", "command":format!("hub __trace-hook {host}"), "timeout":5
+    }]}]);
+    events
+        .into_iter()
+        .chain(
+            ["PostToolUseFailure", "PostModelSwitch"]
+                .into_iter()
+                .filter(|_| host == "claude"),
+        )
+        .map(|event| (event.to_owned(), group.clone()))
+        .collect()
+}
+
 /// A project set up for Claude Code and Codex whose owned entries a generator
 /// then removed.
 struct Project {
@@ -185,7 +210,11 @@ fn setup_reviews_claude_connection_approvals_before_writing_them() {
     let result = setup.decide(Decision::Accepted);
     assert_eq!(result["ok"], true, "{result}");
     let settings: Value = serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
-    assert_eq!(settings, json!({"enabledMcpjsonServers":["acme","hub"]}));
+    let mut expected = json!({"enabledMcpjsonServers":["acme","hub"]});
+    if cfg!(target_os = "macos") {
+        expected["hooks"] = trace_hooks("claude");
+    }
+    assert_eq!(settings, expected);
     let Step::Done(repeat) = prepare() else {
         panic!("unchanged setup must not ask again");
     };
@@ -814,17 +843,29 @@ fn row(action: &str, destination: &str, alias: &str) -> (String, String, String)
     (action.into(), destination.into(), alias.into())
 }
 
+fn codex_trace_rows(action: &str) -> Vec<(String, String, String)> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let hooks = trace_hooks("codex");
+    hooks
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|groups| row(action, ".codex/hooks.json", &groups[0].to_string()))
+        .collect()
+}
+
 #[test]
 fn a_checkout_without_records_sets_up_installed_agents_and_records_them() {
     let c = Fresh::new();
     // A review takes the installed agents and records nothing.
-    assert_eq!(
-        c.rows(codex_only),
-        [
-            row("add", ".codex/config.toml", "acme"),
-            row("add", ".codex/config.toml", "hub")
-        ]
-    );
+    let mut expected = vec![
+        row("add", ".codex/config.toml", "acme"),
+        row("add", ".codex/config.toml", "hub"),
+    ];
+    expected.extend(codex_trace_rows("add"));
+    assert_eq!(c.rows(codex_only), expected);
     assert!(!c.temp.path().join(".hub/local").exists());
     assert_eq!(
         commands::choose(&c.root, None, None, codex_only)
@@ -836,6 +877,12 @@ fn a_checkout_without_records_sets_up_installed_agents_and_records_them() {
     // Applying records the choice, and later setups reuse it even when no
     // agent is found.
     c.setup(codex_only).unwrap().apply(&c.environment).unwrap();
+    if cfg!(target_os = "macos") {
+        let hooks: Value =
+            serde_json::from_slice(&fs::read(c.root.path.join(".codex/hooks.json")).unwrap())
+                .unwrap();
+        assert_eq!(hooks, json!({"hooks":trace_hooks("codex")}));
+    }
     assert_eq!(
         publication::state::receipts(&c.root).unwrap().1.agents,
         ["codex"]
@@ -850,14 +897,13 @@ fn a_checkout_without_records_sets_up_installed_agents_and_records_them() {
     } = commands::choose(&c.root, None, None, no_agents).unwrap();
     assert_eq!(choice, commands::Choice::Recorded);
     assert_eq!(effective.agents.chosen, ["codex"]);
-    assert_eq!(
-        c.rows(no_agents),
-        [
-            row("unchanged", ".codex/config.toml", "acme"),
-            row("add", ".codex/config.toml", "acme-docs"),
-            row("unchanged", ".codex/config.toml", "hub"),
-        ]
-    );
+    let mut expected = vec![
+        row("unchanged", ".codex/config.toml", "acme"),
+        row("add", ".codex/config.toml", "acme-docs"),
+        row("unchanged", ".codex/config.toml", "hub"),
+    ];
+    expected.extend(codex_trace_rows("unchanged"));
+    assert_eq!(c.rows(no_agents), expected);
 
     // `hub setup --remove` forgets the choice for good: setup does not take
     // the installed agents again.
