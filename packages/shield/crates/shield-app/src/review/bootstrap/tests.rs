@@ -19,19 +19,6 @@ fn fixture() -> (assert_fs::TempDir, Context) {
     (root, context)
 }
 
-fn copy(from: &Path, to: &Path) {
-    for entry in fs::read_dir(from).expect("fixture directory") {
-        let entry = entry.expect("fixture entry");
-        let target = to.join(entry.file_name());
-        if entry.file_type().expect("fixture file kind").is_dir() {
-            fs::create_dir(&target).expect("fixture child directory");
-            copy(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), target).expect("copy fixture file");
-        }
-    }
-}
-
 fn add_approval(root: &Path, context: &Context) {
     review::read_approval::tests::require_read_approval(root);
     let path = Path::new(&context.project_root).join("acme.txt");
@@ -123,7 +110,7 @@ fn integration_review_forms_require_exact_human_proof_and_current_project() {
         fs::write(&path, baseline).unwrap();
         assert!(forms_reviewed_at(root.path()));
         let copied = assert_fs::TempDir::new().unwrap();
-        copy(root.path(), copied.path());
+        crate::test_support::copy_fixture_directory(root.path(), copied.path());
         assert!(
             forms_reviewed_at(copied.path()),
             "reviewed form capability metadata is portable"

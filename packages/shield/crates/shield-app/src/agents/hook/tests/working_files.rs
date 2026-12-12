@@ -1034,8 +1034,12 @@ fn temporary_release_preview_matches_the_hook() {
 
     // The hook classifies the invocation without launching the interpreter.
     let native = shell_tool(&root, "codex", &valid);
-    assert_ne!(denial_decision(&native), "deny", "{native}");
-    assert_ne!(denial_decision(&native), "ask", "{native}");
+    if cfg!(windows) {
+        assert_unsupported_shell(&native);
+    } else {
+        assert_ne!(denial_decision(&native), "deny", "{native}");
+        assert_ne!(denial_decision(&native), "ask", "{native}");
+    }
     let forged = preview(&context, &source(&untrusted.join("acme-release-output")));
     assert_eq!(forged["data"]["decision"], "ask", "{forged}");
 
@@ -1423,7 +1427,8 @@ fn check_agent_skills(
             format!("rg -n Acme '{}'", folder.display()),
         ] {
             let value = call(project, agent, &source);
-            if cfg!(windows) && agent == "codex" {
+            // PowerShell aliases `cat`; `rg` is the same native command there.
+            if cfg!(windows) && agent == "codex" && source.starts_with("cat ") {
                 assert_unsupported_shell(&value);
             } else {
                 assert_permitted(&value, agent);
@@ -1450,7 +1455,7 @@ fn check_agent_skills(
         format!("rg --files '{}'", shared.display()),
     ] {
         let value = call(project, agent, &source);
-        if cfg!(windows) && agent == "codex" {
+        if cfg!(windows) && agent == "codex" && source.starts_with("cat ") {
             assert_unsupported_shell(&value);
         } else if agent == "codex" {
             assert_permitted(&value, agent);

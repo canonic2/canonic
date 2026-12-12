@@ -972,6 +972,10 @@ fn allowed_native_shell_survives_session_capture_failures() {
     }
 }
 
+/// An agent whose shell commands are POSIX on this host. Codex runs PowerShell
+/// on Windows, where Shield admits only a few literal native commands.
+const POSIX_AGENT: &str = if cfg!(windows) { "claude" } else { "codex" };
+
 fn call(root: &Path, agent: &str, source: &str) -> Value {
     translate(root,agent,&serde_json::to_vec(&json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"acme-call","session_id":"acme-session","cwd":root,"tool_input":{"command":source}})).unwrap())
 }
@@ -982,7 +986,7 @@ fn explicit_codex_prefix_hook_keeps_its_project_when_tool_cwd_names_another_proj
     let destination = assert_fs::TempDir::new().unwrap();
     for (project, decision) in [(owner.path(), "deny"), (destination.path(), "allow")] {
         let rules = crate::policy::rules::document(&[json!({"id":"list-prs","decision":decision,
-            "conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"exact","values":["pr","list","-R","acme/repo"]}}})]).unwrap().to_string();
+            "conditions":{"domain":"argv","executable":"just","arguments":{"kind":"exact","values":["pr","list","-R","acme/repo"]}}})]).unwrap().to_string();
         let bundle = Bundle::capture(
             "schema_version: 2\npacks: []\nrules: rules.yml\n",
             &[],
@@ -991,7 +995,7 @@ fn explicit_codex_prefix_hook_keeps_its_project_when_tool_cwd_names_another_proj
         .unwrap();
         review::mcp::initialize_fixture(project, &bundle);
     }
-    let source = "gh pr list -R acme/repo";
+    let source = "just pr list -R acme/repo";
     assert_eq!(call(destination.path(), "codex", source), json!({}));
     let input = json!({"hook_event_name":"PreToolUse","tool_name":"Bash","session_id":"acme-session",
         "tool_use_id":"acme-call","cwd":destination.path(),"tool_target_is_remote":false,"tool_input":{"command":source}});
@@ -1330,7 +1334,7 @@ fn native_read_waits_for_project_writer_and_reaches_its_policy_decision() {
         let (answer, result) = mpsc::channel();
         scope.spawn(move || {
             answer
-                .send(call(root, "codex", "cat package.json"))
+                .send(call(root, POSIX_AGENT, "cat package.json"))
                 .unwrap();
         });
         let ticket = root.join(".shield/state/writer-queue/0");
@@ -1345,11 +1349,11 @@ fn native_read_waits_for_project_writer_and_reaches_its_policy_decision() {
         ));
         writer.unlock().unwrap();
         let reply = result.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_permitted(&reply, "codex");
+        assert_permitted(&reply, POSIX_AGENT);
         let state_read = "cat .shield/state/state.json";
-        assert_permitted(&call(root, "codex", state_read), "codex");
+        assert_permitted(&call(root, POSIX_AGENT, state_read), POSIX_AGENT);
         deny_fixture_reads(root, &[".shield/state"]);
-        let reply = call(root, "codex", state_read);
+        let reply = call(root, POSIX_AGENT, state_read);
         assert_eq!(denial_decision(&reply), "deny", "{reply}");
         assert!(reason(&reply).contains("read exclusions"), "{reply}");
     });
@@ -1585,10 +1589,11 @@ fn ripgrep_missing_operands_allow_within_bounds_and_preserve_other_guards() {
             &call(root.path(), agent, "rg --files --hidden .codex workflows"),
             agent,
         );
-        let value = call(root.path(), agent, "rg --files file.txt/child");
-        assert!(reason(&value).contains("not a directory"), "{value}");
         #[cfg(unix)]
         {
+            // Windows reports a child of a file as missing, which is allowed.
+            let value = call(root.path(), agent, "rg --files file.txt/child");
+            assert!(reason(&value).contains("not a directory"), "{value}");
             assert_permitted(
                 &call(root.path(), agent, "rg Acme inside-link/missing.ts"),
                 agent,
@@ -2281,10 +2286,10 @@ fn a_configured_cache_holding_the_compiled_plans_is_protected() {
     let plans = custom.join("plans");
     assert!(plans.is_dir());
     for source in [
-        format!("printf changed > {}/acme.bin", plans.display()),
-        format!("rm -rf {}", plans.display()),
+        format!("printf changed > '{}/acme.bin'", plans.display()),
+        format!("rm -rf '{}'", plans.display()),
     ] {
-        let value = call(root.path(), "codex", &source);
+        let value = call(root.path(), POSIX_AGENT, &source);
         assert_eq!(
             value["hookSpecificOutput"]["permissionDecision"], "deny",
             "{source}: {value}"
@@ -2499,7 +2504,10 @@ fn permission_with_missing_execution_context_follows_policy() {
         ("git status", "allow"),
         ("git push", ""),
         ("git reset --hard", "deny"),
-        ("cat .codex/hooks.json", "allow"),
+        (
+            "cat .codex/hooks.json",
+            if cfg!(windows) { "deny" } else { "allow" },
+        ),
         ("cat .shield/state/state.json", "deny"),
     ] {
         let request = json!({"hook_event_name":"PermissionRequest","session_id":"Acme","cwd":root.path(),"tool_name":"Bash","tool_input":{"command":command}});
@@ -3883,7 +3891,12 @@ fn operator_cli_version_checks_follow_policy_without_opening_actions() {
             (named.path(), "shield -V"),
             (absolute.path(), "'/opt/acme/bin/shield' --version"),
         ] {
-            assert_permitted(&call(root, agent, source), agent);
+            let value = call(root, agent, source);
+            if cfg!(windows) && agent == "codex" && source.starts_with('\'') {
+                assert_unsupported_shell(&value);
+            } else {
+                assert_permitted(&value, agent);
+            }
         }
         for (root, source) in [
             (denied.path(), "shield --version"),
@@ -4127,7 +4140,7 @@ fn native_policy_allow_ask_and_deny_reach_the_host_without_executing_source() {
             ("git status", "allow", "permits this request", true),
             ("git reset --hard", "deny", "policy-deny", true),
             ("git add acme.txt", "deny", "approval-required", true),
-            ("git status; git reset --hard", "deny", "policy-deny", false),
+            ("git status; git reset --hard", "deny", "policy-deny", true),
             (
                 "git status; touch side-effect",
                 "deny",
@@ -4138,7 +4151,7 @@ fn native_policy_allow_ask_and_deny_reach_the_host_without_executing_source() {
                 "git -c color.ui=never status",
                 "deny",
                 "approval-required",
-                false,
+                true,
             ),
         ] {
             let value = call(Path::new(&context.project_root), agent, source);
@@ -4308,8 +4321,13 @@ fn canonical_mcp_recovery_defers_to_host_when_hook_project_state_cannot_open() {
     let root = fixture.path();
     for corrupt in [false, true] {
         if corrupt {
-            fs::create_dir_all(root.join(".shield/state")).unwrap();
-            fs::write(root.join(".shield/state/state.json"), "invalid state").unwrap();
+            let state = root.join(".shield/state");
+            fs::create_dir_all(&state).unwrap();
+            // Shield refuses a state folder other accounts can open before it
+            // reads the file, so only the file may be at fault here.
+            #[cfg(windows)]
+            crate::windows_security::make_private(&state).unwrap();
+            fs::write(state.join("state.json"), "invalid state").unwrap();
         }
         for agent in ["claude", "codex"] {
             let mut host = json!({"hook_event_name":"PreToolUse",
@@ -5385,11 +5403,7 @@ fn native_shell_rules_match_complete_input_like_mcp_diagnostics() {
         );
         host["tool_input"]["description"] = json!("different request");
         let changed = translate(root.path(), "codex", &serde_json::to_vec(&host).unwrap());
-        if cfg!(windows) && source.contains(';') {
-            assert_unsupported_shell(&changed);
-        } else {
-            assert_permitted(&changed, "codex");
-        }
+        assert_permitted(&changed, "codex");
     }
 }
 
@@ -5576,6 +5590,12 @@ fn project_reads_open_runtime_cache_and_settings_only_until_explicitly_denied() 
             fs::write(path, "Acme fixture").unwrap();
         }
         for agent in ["claude", "codex"] {
+            if cfg!(windows) && agent == "codex" {
+                for path in paths {
+                    assert_unsupported_shell(&call(&root, agent, &format!("cat {path}")));
+                }
+                continue;
+            }
             for path in paths {
                 permitted(&call(&root, agent, &format!("cat {path}")), agent);
             }
@@ -5612,7 +5632,11 @@ fn project_reads_open_runtime_cache_and_settings_only_until_explicitly_denied() 
                     "deny",
                     "v{version} {agent} {path}: {result}"
                 );
-                assert!(reason(&result).contains("read exclusions"), "{result}");
+                if cfg!(windows) && agent == "codex" {
+                    assert_unsupported_shell(&result);
+                } else {
+                    assert!(reason(&result).contains("read exclusions"), "{result}");
+                }
             }
             let result = tool(
                 &root,
@@ -5690,7 +5714,7 @@ fn gate_staging_and_status_keep_policy_files_under_ordinary_policy() {
         "gate commit -r private -m 'Record reviewed Shield policy'",
         "gate status .shield; gate add -r private .shield/config.yml",
     ] {
-        for agent in ["claude", "codex"] {
+        for agent in ["claude", POSIX_AGENT] {
             assert_permitted(&call(&root, agent, source), agent);
         }
     }
@@ -5766,7 +5790,7 @@ fn gate_inspection_of_project_policy_uses_read_effects_in_both_hooks() {
             &connection,
             "policy_evaluate",
             &json!({"input":{"kind":"shell","source":source,
-                "dialect":if cfg!(windows) {"powershell"} else {"posix"},
+                "dialect":"posix",
                 "original_input":{"command":source}}, "context":{"cwd":cwd}}),
             &|| Ok(()),
         )["data"]
@@ -5785,7 +5809,7 @@ fn gate_inspection_of_project_policy_uses_read_effects_in_both_hooks() {
                 evaluation["decision"], "allow",
                 "{cwd:?} {source}: {evaluation}"
             );
-            for agent in ["claude", "codex"] {
+            for agent in ["claude", POSIX_AGENT] {
                 let result = call_at(cwd, agent, source);
                 assert_eq!(result, json!({}), "{agent} {cwd:?} {source}: {result}");
             }
@@ -5822,7 +5846,7 @@ fn gate_inspection_of_project_policy_uses_read_effects_in_both_hooks() {
                     }),
                 "{cwd:?} {source}: {evaluation}"
             );
-            for agent in ["claude", "codex"] {
+            for agent in ["claude", POSIX_AGENT] {
                 let result = call_at(cwd, agent, source);
                 assert_eq!(
                     denial_decision(&result),
@@ -6816,6 +6840,11 @@ fn interpreter_review_explains_why_an_allowed_argv_still_asks() {
     let root = argv_fixture("node", "allow");
     let value = call(root.path(), "codex", "node scripts/generate.mjs");
     assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+    if cfg!(windows) {
+        // PowerShell running a script Shield cannot read is refused whole.
+        assert_unsupported_shell(&value);
+        return;
+    }
     let message = reason(&value);
     assert!(message.contains("approval required"), "{value}");
     assert!(message.contains("cannot inspect the code"), "{value}");
@@ -6953,7 +6982,7 @@ fn command_environment_passes_native_hooks_and_keeps_protected_state() {
     fs::create_dir(root.path().join("fixtures")).unwrap();
     // A transparent assignment passes with its command and keeps the
     // protected-path check on its value.
-    for agent in ["claude", "codex"] {
+    for agent in ["claude", POSIX_AGENT] {
         for launcher in ["", "env ", "env -u HOME "] {
             let source = format!("{launcher}ACME_CACHE=fixtures acme list");
             assert_permitted(&call(root.path(), agent, &source), agent);
@@ -6970,7 +6999,7 @@ fn command_environment_passes_native_hooks_and_keeps_protected_state() {
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink(".shield/config.yml", root.path().join("linked")).unwrap();
-    for agent in ["claude", "codex"] {
+    for agent in ["claude", POSIX_AGENT] {
         for launcher in ["", "env "] {
             let source = format!("{launcher}ACME_MODE=fixture ACME_REGISTRY=fixtures acme inspect");
             assert_permitted(&call(root.path(), agent, &source), agent);
@@ -7012,7 +7041,7 @@ fn trusted_execution_passes_the_native_hooks_without_publishing_a_prefix() {
     )
     .unwrap();
     review::mcp::initialize_fixture(root.path(), &bundle);
-    for agent in ["claude", "codex"] {
+    for agent in ["claude", POSIX_AGENT] {
         assert_permitted(&call(root.path(), agent, "python3 -I -m unittest"), agent);
     }
     assert!(!root.path().join(".codex/rules/shield.rules").exists());
@@ -7577,7 +7606,7 @@ fn git_issue_244_metadata_and_scoped_content_with_explicit_repository() {
         "git --git-dir=git-data --work-tree=. log -p -- src",
         "git --git-dir=git-data --work-tree=. diff --name-only HEAD~ HEAD -- .mcp.json",
     ] {
-        assert_permitted(&call(cwd, "codex", shell), "codex");
+        assert_permitted(&call(cwd, POSIX_AGENT, shell), POSIX_AGENT);
     }
     for shell in [
         "git --git-dir=git-data --work-tree=. show HEAD~:.mcp.json",
@@ -7590,7 +7619,7 @@ fn git_issue_244_metadata_and_scoped_content_with_explicit_repository() {
         "git --git-dir=git-data --work-tree=. grep Acme HEAD~ -- .mcp.json",
         "git --git-dir=git-data --work-tree=. show --no-patch HEAD~:.mcp.json",
     ] {
-        let reply = call(cwd, "codex", shell);
+        let reply = call(cwd, POSIX_AGENT, shell);
         assert_eq!(denial_decision(&reply), "deny", "{shell}: {reply}");
         assert!(
             reason(&reply).contains("read exclusions"),
@@ -7837,11 +7866,11 @@ fn assert_shell_content_exclusions(executable: &str, cases: &[(&str, bool)]) {
         &[".mcp.json", ".codex", ".shield/state", ".shield/review"],
     );
     for (source, blocked) in cases {
-        let value = call(root.path(), "codex", source);
+        let value = call(root.path(), POSIX_AGENT, source);
         let denied = value["hookSpecificOutput"]["permissionDecision"] == "deny";
         assert_eq!(denied, *blocked, "{source}: {value}");
         if !blocked {
-            assert_permitted(&value, "codex");
+            assert_permitted(&value, POSIX_AGENT);
         }
     }
 }
@@ -7919,7 +7948,7 @@ fn git_index_metadata_and_verbose_status_have_distinct_read_footprints() {
         "git status --porcelain=2",
         "git status --porcelain=v2 -- .mcp.json",
     ] {
-        assert_permitted(&call(root.path(), "codex", source), "codex");
+        assert_permitted(&call(root.path(), POSIX_AGENT, source), POSIX_AGENT);
     }
 }
 

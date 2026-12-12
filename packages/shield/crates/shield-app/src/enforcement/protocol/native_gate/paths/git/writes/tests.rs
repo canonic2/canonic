@@ -323,6 +323,14 @@ fn a_changed_or_unknown_answer_asks_and_names_the_policy_folder() {
     assert_eq!(finding.0, Protection::Undetermined);
 }
 
+/// `path` as Git takes it: Git for Windows reads no `\\?\` paths.
+fn named(path: &Path) -> String {
+    #[cfg(windows)]
+    return shield_native::windows_git_path(path).unwrap();
+    #[cfg(not(windows))]
+    path.to_str().unwrap().to_owned()
+}
+
 /// Runs the test Git with a neutral identity in `root`.
 fn git(root: &Path, arguments: &[&str]) -> String {
     let output = crate::test_support::git()
@@ -336,7 +344,7 @@ fn git(root: &Path, arguments: &[&str]) -> String {
             "-c",
             "commit.gpgsign=false",
         ])
-        .current_dir(root)
+        .current_dir(named(root))
         .args(arguments)
         .output()
         .unwrap();
@@ -349,13 +357,12 @@ fn git(root: &Path, arguments: &[&str]) -> String {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn root_pathspecs_resolve_from_the_git_worktree_including_gate_entries() {
     let (_folder, root) = project();
     let entry = root.join(".gate/repos/public");
     std::fs::create_dir_all(&entry).unwrap();
     git(&entry, &["init", "-q"]);
-    git(&entry, &["config", "core.worktree", root.to_str().unwrap()]);
+    git(&entry, &["config", "core.worktree", &named(&root)]);
     std::fs::write(root.join("src/app.txt"), "Acme source\n").unwrap();
     git(&entry, &["add", "--", ":/.shield", ":/src"]);
     git(&entry, &["commit", "-q", "-m", "Acme pathspec fixture"]);
@@ -461,13 +468,12 @@ fn root_pathspecs_resolve_from_the_git_worktree_including_gate_entries() {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn scoped_stash_all_saves_only_selected_worktree_paths_from_a_git_entry() {
     let (_folder, root) = project();
     let entry = root.join(".gate/repos/public");
     std::fs::create_dir_all(&entry).unwrap();
     git(&entry, &["init", "-q"]);
-    git(&entry, &["config", "core.worktree", root.to_str().unwrap()]);
+    git(&entry, &["config", "core.worktree", &named(&root)]);
     std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
     let settings = root.join(".agents/hooks.json");
     std::fs::create_dir(settings.parent().unwrap()).unwrap();
@@ -541,7 +547,6 @@ fn scoped_stash_all_saves_only_selected_worktree_paths_from_a_git_entry() {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn scoped_stash_all_protects_relocated_cache_in_paths_and_index() {
     let (_folder, root) = project();
     git(&root, &["init", "-q"]);
@@ -572,7 +577,6 @@ fn scoped_stash_all_protects_relocated_cache_in_paths_and_index() {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn scoped_stash_all_keeps_broad_magic_and_protected_paths_closed() {
     let (_folder, root) = project();
     git(&root, &["init", "-q"]);
@@ -618,7 +622,10 @@ fn scoped_stash_all_keeps_broad_magic_and_protected_paths_closed() {
             "{arguments:?}"
         );
     }
+    #[cfg(unix)]
     std::os::unix::fs::symlink(root.join(".shield"), root.join("source-link")).unwrap();
+    #[cfg(windows)]
+    crate::test_support::junction(&root.join("source-link"), &root.join(".shield")).unwrap();
     assert_eq!(
         level(&["stash", "push", "--all", "--", "source-link/config.yml"]),
         Protection::Blocked
@@ -626,7 +633,6 @@ fn scoped_stash_all_keeps_broad_magic_and_protected_paths_closed() {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn worktree_discovery_is_shared_by_all_queries_in_an_invocation() {
     use clap::Parser as _;
     let (_folder, root) = project();
@@ -681,13 +687,12 @@ fn worktree_discovery_is_shared_by_all_queries_in_an_invocation() {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn target_worktree_paths_protect_reads_and_writes() {
     let (_folder, root) = project();
     let entry = root.join(".repos/private");
     std::fs::create_dir_all(&entry).unwrap();
     git(&entry, &["init", "-q"]);
-    git(&entry, &["config", "core.worktree", root.to_str().unwrap()]);
+    git(&entry, &["config", "core.worktree", &named(&root)]);
     git(&entry, &["config", "extensions.worktreeConfig", "true"]);
     std::fs::write(root.join("src/app.txt"), "Acme source\n").unwrap();
     std::fs::write(root.join(".mcp.json"), "{}\n").unwrap();
@@ -818,7 +823,6 @@ fn target_worktree_paths_resolve_links_before_parent_components() {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn target_worktree_paths_keep_explicit_policy_and_relocated_settings_protected() {
     let (_folder, root) = project();
     git(&root, &["init", "-q"]);
@@ -974,14 +978,81 @@ fn real_git_answers_whether_committed_content_changes_the_policy_files() {
     assert_eq!(level(&["switch", "acme-same"], &root), Protection::None);
 }
 
+/// macOS and Windows open other spellings of a name as the same file, so a
+/// commit holding one can replace the policy files. Each reset below really
+/// runs: any that replaces the policy must have been a question first.
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn real_git_asks_about_other_names_of_the_policy_files() {
+    let ordinary = ["src/other.txt", "src/Kit.txt", "src/caf\u{e9}.txt"];
+    let aliases: &[&str] = if cfg!(windows) {
+        &[
+            ".SHIELD/config.yml",
+            "SHIELD~1/config.yml",
+            "MCP~1.JSO",
+            ".shield./config.yml",
+            ".shield/config.yml.",
+            ".shield/config.yml::$DATA",
+            ".shield\\config.yml",
+        ]
+    } else {
+        &[
+            ".SHIELD/config.yml",
+            ".\u{17f}hield/config.yml",
+            ".shield/con\u{fb01}g.yml",
+        ]
+    };
+    for path in ordinary.iter().chain(aliases) {
+        let (_folder, root) = project();
+        std::fs::write(root.join("src/app.txt"), "acme\n").unwrap();
+        git(&root, &["init", "-q"]);
+        // A project can turn off Git's own refusal of names Windows rewrites.
+        git(&root, &["config", "core.protectNTFS", "false"]);
+        git(&root, &["add", "--", ".shield", "src"]);
+        git(&root, &["commit", "-q", "-m", "Acme base"]);
+        let blob = git(&root, &["rev-parse", "HEAD:src/app.txt"]);
+        let expected = if ordinary.contains(path) {
+            Protection::None
+        } else {
+            Protection::Undetermined
+        };
+        let entry = format!("100644,{blob},{path}");
+        git(&root, &["update-index", "--add", "--cacheinfo", &entry]);
+        let tree = git(&root, &["write-tree"]);
+        git(&root, &["read-tree", "HEAD"]);
+        let commit = git(
+            &root,
+            &["commit-tree", &tree, "-p", "HEAD", "-m", "Acme names"],
+        );
+        for arguments in [
+            ["reset", "--hard", &commit],
+            ["merge", "--ff-only", &commit],
+        ] {
+            assert_eq!(
+                policy_files(&arguments, &root, &root, true, guard()).0,
+                expected,
+                "{path}: {arguments:?}"
+            );
+        }
+        // Git may refuse a name; only what reaches the file system matters.
+        crate::test_support::git()
+            .current_dir(named(&root))
+            .args(["reset", "-q", "--hard", &commit])
+            .output()
+            .unwrap();
+        let policy = std::fs::read_to_string(root.join(".shield/config.yml")).unwrap();
+        let replaced = policy != "schema_version: 1\n";
+        assert!(!replaced || expected != Protection::None, "{path}");
+    }
+}
+
 /// Starts `git rebase <options> <upstream>` on `branch`, which stops on its
 /// first commit's conflict.
-#[cfg(not(windows))]
 fn stopped_rebase(root: &Path, branch: &str, upstream: &str, options: &[&str]) {
     git(root, &["switch", "-q", branch]);
     let output = crate::test_support::git()
         .args(["-c", "user.name=Acme", "-c", "user.email=acme@example.com"])
-        .current_dir(root)
+        .current_dir(named(root))
         .arg("rebase")
         .args(options)
         .arg(upstream)
@@ -999,7 +1070,6 @@ fn stopped_rebase(root: &Path, branch: &str, upstream: &str, options: &[&str]) {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn real_git_continues_skips_and_aborts_rebases_by_their_remaining_commits() {
     let (_folder, root) = project();
     std::fs::write(root.join("src/app.txt"), "acme\n").unwrap();
@@ -1051,13 +1121,17 @@ fn real_git_continues_skips_and_aborts_rebases_by_their_remaining_commits() {
     assert_eq!(level(&["rebase", "--continue"]), Protection::Undetermined);
     // State that is not a regular file is unknown, without waiting on a pipe.
     std::fs::remove_file(&todo).unwrap();
-    nix::unistd::mkfifo(
-        &todo,
-        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
-    )
-    .unwrap();
     assert_eq!(level(&["rebase", "--continue"]), Protection::Undetermined);
-    std::fs::remove_file(&todo).unwrap();
+    #[cfg(unix)]
+    {
+        nix::unistd::mkfifo(
+            &todo,
+            nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+        )
+        .unwrap();
+        assert_eq!(level(&["rebase", "--continue"]), Protection::Undetermined);
+        std::fs::remove_file(&todo).unwrap();
+    }
     std::fs::write(&todo, listed).unwrap();
     // Skipping resets the working tree, discarding a policy edit there.
     std::fs::write(
@@ -1104,7 +1178,6 @@ fn real_git_continues_skips_and_aborts_rebases_by_their_remaining_commits() {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn real_git_rebase_continue_asks_when_upstream_renamed_a_file_into_the_policy_folder() {
     let (_folder, root) = project();
     std::fs::write(root.join("src/app.txt"), "acme\n").unwrap();
@@ -1140,7 +1213,6 @@ fn real_git_rebase_continue_asks_when_upstream_renamed_a_file_into_the_policy_fo
 }
 
 #[test]
-#[cfg(not(windows))]
 fn real_git_stash_apply_asks_when_a_rename_carries_a_stashed_edit_into_the_policy_folder() {
     let (_folder, root) = project();
     std::fs::write(root.join("src/seed.yml"), "acme: 1\n").unwrap();
@@ -1163,7 +1235,6 @@ fn real_git_stash_apply_asks_when_a_rename_carries_a_stashed_edit_into_the_polic
 }
 
 #[test]
-#[cfg(not(windows))]
 fn tree_queries_ignore_global_agent_homes_but_detect_relocated_worktree_settings() {
     let (_folder, root) = project();
     let global = assert_fs::TempDir::new().unwrap();
@@ -1224,13 +1295,12 @@ fn tree_queries_ignore_global_agent_homes_but_detect_relocated_worktree_settings
 }
 
 #[test]
-#[cfg(not(windows))]
 fn real_git_worktree_entry_queries_its_own_policy_and_stashes() {
     let (_folder, root) = project();
     let entry = root.join(".repos/private");
     std::fs::create_dir_all(&entry).unwrap();
     git(&entry, &["init", "-q"]);
-    git(&entry, &["config", "core.worktree", root.to_str().unwrap()]);
+    git(&entry, &["config", "core.worktree", &named(&root)]);
     git(&entry, &["config", "extensions.worktreeConfig", "true"]);
     std::fs::write(root.join("src/app.txt"), "base\n").unwrap();
     git(&entry, &["add", "--", ":/.shield", ":/src"]);
@@ -1315,7 +1385,6 @@ fn real_git_worktree_entry_queries_its_own_policy_and_stashes() {
     );
 }
 
-#[cfg(not(windows))]
 fn linked_worktree(root: &Path, entry: &Path, revision: &str) -> PathBuf {
     let child = root.join(".worktrees/acme");
     let child_entry = child.join(".repos/private");
@@ -1325,18 +1394,13 @@ fn linked_worktree(root: &Path, entry: &Path, revision: &str) -> PathBuf {
             "worktree",
             "add",
             "--detach",
-            child_entry.to_str().unwrap(),
+            &named(&child_entry),
             revision,
         ],
     );
     git(
         &child_entry,
-        &[
-            "config",
-            "--worktree",
-            "core.worktree",
-            child.to_str().unwrap(),
-        ],
+        &["config", "--worktree", "core.worktree", &named(&child)],
     );
     for directory in [".shield", "src"] {
         std::fs::rename(child_entry.join(directory), child.join(directory)).unwrap();

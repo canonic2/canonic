@@ -316,8 +316,8 @@ fn assert_executable_evidence(pack: &Value, executables: &[&str]) {
                 let request = Request {
                     executable: executable.into(),
                     arguments: arguments.iter().map(|arg| (*arg).into()).collect(),
-                    cwd: "/acme".into(),
-                    project: "/acme".into(),
+                    cwd: crate::test_support::absolute("/acme").into_owned(),
+                    project: crate::test_support::absolute("/acme").into_owned(),
                 };
                 let expected = crate::policy::evaluate_selected_context(
                     &[(&reference, Profile::Recommended)],
@@ -367,8 +367,8 @@ fn unrelated_finite_executable_rules_do_not_require_full_rule_decoding() {
     let request = Request {
         executable: "acme".into(),
         arguments: vec![],
-        cwd: "/acme".into(),
-        project: "/acme".into(),
+        cwd: crate::test_support::absolute("/acme").into_owned(),
+        project: crate::test_support::absolute("/acme").into_owned(),
     };
     let result = plan.evaluate(&request, &|| Ok(()), true, true).unwrap();
     assert_eq!(result.decision, Decision::Allow);

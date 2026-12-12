@@ -159,7 +159,8 @@ fn claude_setup_and_request_review_ignore_omitted_codex_damage_on_one_connection
             let damaged = if malformed {
                 "{ acme malformed host configuration".into()
             } else {
-                original.replace("shield", "acme-stale-shield")
+                // Windows hook commands are encoded; only their label names Shield.
+                original.replace("hield", "hield-acme-stale")
             };
             assert_ne!(damaged, original);
             std::fs::write(path, damaged).unwrap();

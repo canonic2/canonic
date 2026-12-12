@@ -1,27 +1,17 @@
 //! Bounded read-only Git inspection with fixed settings and no inherited Git environment.
-use super::tree::Query;
-#[cfg(not(windows))]
-use super::tree::RebaseStep;
-use std::path::Path;
-#[cfg(not(windows))]
-use std::time::{Duration, Instant};
+use super::tree::{Query, RebaseStep};
+use std::{
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
 pub(in crate::enforcement::protocol::native_gate::paths::git) fn worktree_root(
     base: &Path,
 ) -> Option<std::path::PathBuf> {
-    #[cfg(not(windows))]
-    return discover_root(base, Instant::now() + Duration::from_secs(2));
-    #[cfg(windows)]
-    {
-        let _ = base;
-        None
-    }
-}
-
-#[cfg(not(windows))]
-fn discover_root(base: &Path, deadline: Instant) -> Option<std::path::PathBuf> {
+    let deadline = Instant::now() + Duration::from_secs(2);
     crate::diagnostics::trace::count("git.worktree_root_queries", 1);
-    let mut discover = command(base);
+    let mut discover = command(base)?;
     discover.args(["rev-parse", "--path-format=absolute", "--show-toplevel"]);
     let text = stdout(discover, deadline)?;
     let text = text.strip_suffix('\n')?;
@@ -32,47 +22,109 @@ fn discover_root(base: &Path, deadline: Instant) -> Option<std::path::PathBuf> {
     root.is_absolute().then_some(root)
 }
 
-pub(super) fn run(base: &Path, owner: &Path, root: &Path, query: &Query) -> Option<bool> {
-    #[cfg(not(windows))]
-    return answer(base, owner, root, query);
-    #[cfg(windows)]
-    {
-        let _ = (base, owner, root, query);
-        None
-    }
-}
-
+/// The inspection Git, running in `base`; None when the host has none.
 #[cfg(not(windows))]
-fn command(base: &Path) -> std::process::Command {
-    use std::process::{Command, Stdio};
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Windows can lack a usable Git; both share one signature"
+)]
+fn command(base: &Path) -> Option<Command> {
     let mut command = Command::new(crate::execution::GIT_EXECUTABLE);
     command
         .current_dir(base)
         .env_clear()
+        .args(crate::execution::GIT_SETTINGS);
+    configure(&mut command, "/dev/null");
+    Some(command)
+}
+
+#[cfg(windows)]
+fn command(base: &Path) -> Option<Command> {
+    let mut command = shield_native::windows_git_command().ok()?;
+    command
+        .arg("-C")
+        .arg(shield_native::windows_git_path(base).ok()?)
+        .args(shield_native::GIT_SETTINGS.map(|setting| setting.replace("/dev/null", "NUL")));
+    configure(&mut command, "NUL");
+    Some(command)
+}
+
+fn configure(command: &mut Command, null: &str) {
+    command
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", null)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
-        .args(crate::execution::GIT_SETTINGS)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
-    command
+    // These file systems open `.SHIELD` as `.shield`.
+    if cfg!(any(windows, target_os = "macos")) {
+        command.arg("--icase-pathspecs");
+    }
+}
+
+/// Names, beyond ASCII case, that the file system can open as a protected one.
+/// A change to any path with such a component counts. Windows opens short names
+/// (`SHIELD~1`), drops trailing dots and spaces, and splits at `:` and `\`.
+/// macOS folds these letters to `s`, `k`, `ff`, `fi`, `fl`, `ffi`, `ffl` and `st`.
+const ALIASES: &[&str] = if cfg!(windows) {
+    &["*~[0-9]*", "*[. ]", "*[:\\\\]*"]
+} else if cfg!(target_os = "macos") {
+    &[
+        "*\u{17f}*",
+        "*\u{212a}*",
+        "*\u{fb00}*",
+        "*\u{fb01}*",
+        "*\u{fb02}*",
+        "*\u{fb03}*",
+        "*\u{fb04}*",
+        "*\u{fb05}*",
+        "*\u{fb06}*",
+    ]
+} else {
+    &[]
+};
+
+/// Pathspecs for every file with an [`ALIASES`] component.
+fn aliases() -> impl Iterator<Item = String> {
+    ALIASES.iter().flat_map(|name| {
+        [
+            format!(":(top,glob)**/{name}"),
+            format!(":(top,glob)**/{name}/**"),
+        ]
+    })
+}
+
+/// `paths` as Git reads them; None for one Git for Windows cannot name.
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "only Git for Windows refuses some names"
+    )
+)]
+fn pathspecs(paths: &[std::path::PathBuf]) -> Option<Vec<std::ffi::OsString>> {
+    #[cfg(not(windows))]
+    return Some(paths.iter().map(|path| path.clone().into()).collect());
+    #[cfg(windows)]
+    paths
+        .iter()
+        .map(|path| Some(shield_native::windows_git_path(path).ok()?.into()))
+        .collect()
 }
 
 /// Drain output even after the capture bound, without retaining it. Every child
 /// is reaped at the same deadline; no inherited hooks, filters or transports run.
-#[cfg(not(windows))]
 fn execute(
-    command: std::process::Command,
+    command: Command,
     deadline: Instant,
 ) -> Option<(std::process::ExitStatus, Vec<u8>, u64)> {
     execute_with(command, None, deadline)
 }
 
 /// The complete text output of a command that succeeds.
-#[cfg(not(windows))]
-fn stdout(command: std::process::Command, deadline: Instant) -> Option<String> {
+fn stdout(command: Command, deadline: Instant) -> Option<String> {
     let (status, bytes, total) = execute(command, deadline)?;
     if !status.success() || total != bytes.len() as u64 {
         return None;
@@ -81,16 +133,12 @@ fn stdout(command: std::process::Command, deadline: Instant) -> Option<String> {
 }
 
 /// Like [`execute`], writing `input` to the child's standard input.
-#[cfg(not(windows))]
 fn execute_with(
-    mut command: std::process::Command,
+    mut command: Command,
     input: Option<Vec<u8>>,
     deadline: Instant,
 ) -> Option<(std::process::ExitStatus, Vec<u8>, u64)> {
-    use std::{
-        io::{Read, Write},
-        process::Stdio,
-    };
+    use std::io::{Read, Write};
     if Instant::now() >= deadline {
         return None;
     }
@@ -134,8 +182,7 @@ fn execute_with(
     Some((status?, bytes, total))
 }
 
-#[cfg(not(windows))]
-fn answer(base: &Path, owner: &Path, root: &Path, query: &Query) -> Option<bool> {
+pub(super) fn run(base: &Path, owner: &Path, root: &Path, query: &Query) -> Option<bool> {
     let deadline = Instant::now() + Duration::from_secs(2);
     let paths = match query {
         Query::Diff { paths, .. }
@@ -147,17 +194,19 @@ fn answer(base: &Path, owner: &Path, root: &Path, query: &Query) -> Option<bool>
     // Protected configuration belongs to the worktree Git actually writes. Keep the
     // enrolled project's paths too when that repository contains them. An
     // explicit external policy selection stays unknown, never silently omitted.
+    // Resolving reads the disk, so each name is resolved once for all paths.
+    let bundles: Vec<_> = crate::review::integrations::protected_files()
+        .iter()
+        .copied()
+        .chain([crate::layout::SHIELD, crate::layout::GROUPED_BUNDLE])
+        .map(|name| (name, super::resolve_existing(&owner.join(name))))
+        .collect();
     let mut selected = Vec::new();
     for path in paths {
-        let bundle = crate::review::integrations::protected_files()
-            .iter()
-            .copied()
-            .chain([crate::layout::SHIELD, crate::layout::GROUPED_BUNDLE])
-            .find(|name| super::resolve_existing(&owner.join(name)) == *path);
         if path.starts_with(root) {
             selected.push(path.clone());
         }
-        if let Some(bundle) = bundle {
+        if let Some((bundle, _)) = bundles.iter().find(|(_, resolved)| resolved == path) {
             selected.push(root.join(bundle));
         } else if !path.starts_with(root) {
             return None;
@@ -172,10 +221,10 @@ fn answer(base: &Path, owner: &Path, root: &Path, query: &Query) -> Option<bool>
         Query::Diff { revisions, .. } => diff(base, &[], revisions, &selected, deadline),
         Query::Staged { .. } => diff(base, &["--cached"], &["HEAD"], &selected, deadline),
         Query::Untracked { .. } => {
-            let mut listing = command(base);
+            let mut listing = command(base)?;
             listing
                 .args(["ls-files", "--others", "--exclude-standard", "-z", "--"])
-                .args(&selected);
+                .args(pathspecs(&selected)?);
             let (status, _, total) = execute(listing, deadline)?;
             status.success().then_some(total > 0)
         }
@@ -187,14 +236,13 @@ fn answer(base: &Path, owner: &Path, root: &Path, query: &Query) -> Option<bool>
 /// Whether applying a stash changes `paths`: its saved worktree and index
 /// against its base, the working tree it merges into against that base (where
 /// a rename can carry a stashed edit), and any untracked-file parent.
-#[cfg(not(windows))]
 fn stash(
     base: &Path,
     reference: &str,
     paths: &[std::path::PathBuf],
     deadline: Instant,
 ) -> Option<bool> {
-    let mut parents = command(base);
+    let mut parents = command(base)?;
     parents.args([
         "rev-list",
         "--parents",
@@ -218,28 +266,27 @@ fn stash(
             return Some(true);
         }
     }
-    if let Some(untracked) = ids.get(3) {
-        let mut listing = command(base);
-        listing
-            .args(["ls-tree", "-r", "--name-only", "-z", untracked, "--"])
-            .args(paths);
-        let (status, _, total) = execute(listing, deadline)?;
-        if !status.success() {
-            return None;
+    match ids.get(3) {
+        Some(untracked) => {
+            let empty = if untracked.len() == 40 {
+                EMPTY_TREE_SHA1
+            } else {
+                EMPTY_TREE_SHA256
+            };
+            diff(base, &[], &[empty, untracked], paths, deadline)
         }
-        if total > 0 {
-            return Some(true);
-        }
+        None => Some(false),
     }
-    Some(false)
 }
+
+/// Git's built-in empty tree, against which every file of a tree is a change.
+const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 
 /// Largest rebase state file read, and most todo commits checked: `HEAD` and
 /// each commit and its parent, one 65-byte SHA-256 line each, stay within the
 /// output bound.
-#[cfg(not(windows))]
 const REBASE_STATE_BYTES: u64 = 262_144;
-#[cfg(not(windows))]
 const REBASE_COMMITS: usize = 500;
 
 /// Whether the next step of the rebase in progress changes the policy files.
@@ -248,14 +295,13 @@ const REBASE_COMMITS: usize = 500;
 /// Finishing or aborting also applies the autostash. A todo step other than
 /// applying, dropping or stopping (exec, merge, label, reset, update-ref), the
 /// apply backend's patch queue, or unreadable state is unknown.
-#[cfg(not(windows))]
 fn rebase(
     base: &Path,
     step: RebaseStep,
     paths: &[std::path::PathBuf],
     deadline: Instant,
 ) -> Option<bool> {
-    let mut locate = command(base);
+    let mut locate = command(base)?;
     locate.args([
         "rev-parse",
         "--path-format=absolute",
@@ -307,12 +353,20 @@ fn rebase(
 
 /// A bounded regular state file. Opening never blocks on a named pipe or
 /// follows a final link, and the opened descriptor must be a regular file.
-#[cfg(not(windows))]
 fn read_state(path: &Path) -> Option<String> {
-    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    use std::io::Read;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::OpenOptionsExt;
+    #[cfg(unix)]
+    let flags = nix::fcntl::OFlag::O_NOFOLLOW.bits() | nix::fcntl::OFlag::O_NONBLOCK.bits();
+    // FILE_FLAG_OPEN_REPARSE_POINT: a link opens as itself, not a regular file.
+    #[cfg(windows)]
+    let flags = 0x0020_0000;
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits() | nix::fcntl::OFlag::O_NONBLOCK.bits())
+        .custom_flags(flags)
         .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
@@ -327,7 +381,6 @@ fn read_state(path: &Path) -> Option<String> {
 
 /// The commits a rebase todo list still applies; None for a step that does
 /// something else or a line this reader does not know.
-#[cfg(not(windows))]
 fn todo_commits(todo: &str) -> Option<Vec<&str>> {
     let mut ids = Vec::new();
     for line in todo.lines().map(str::trim) {
@@ -358,7 +411,6 @@ fn todo_commits(todo: &str) -> Option<Vec<&str>> {
     known.then_some(ids)
 }
 
-#[cfg(not(windows))]
 fn object_id(word: &str) -> bool {
     [40, 64].contains(&word.len()) && word.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -369,14 +421,13 @@ fn object_id(word: &str) -> bool {
 /// or directory rename can carry the commit's edits. One resolution of `HEAD`,
 /// each commit and its first parent (a root commit is unknown), then one
 /// `git diff-tree --stdin` over every commit and parent-to-`HEAD` pair.
-#[cfg(not(windows))]
 fn touched(
     base: &Path,
     ids: &[&str],
     paths: &[std::path::PathBuf],
     deadline: Instant,
 ) -> Option<bool> {
-    let mut resolve = command(base);
+    let mut resolve = command(base)?;
     resolve.args(["rev-parse", "HEAD^{commit}"]).args(
         ids.iter()
             .flat_map(|id| [format!("{id}^{{commit}}"), format!("{id}^")]),
@@ -393,7 +444,7 @@ fn touched(
             input.push_str(part);
         }
     }
-    let mut changes = command(base);
+    let mut changes = command(base)?;
     changes
         .args([
             "diff-tree",
@@ -407,12 +458,12 @@ fn touched(
             "--ignore-submodules=all",
             "--",
         ])
-        .args(paths);
+        .args(pathspecs(paths)?)
+        .args(aliases());
     let (status, _, total) = execute_with(changes, Some(input.into_bytes()), deadline)?;
     status.success().then_some(total > 0)
 }
 
-#[cfg(not(windows))]
 fn diff(
     base: &Path,
     options: &[&str],
@@ -420,7 +471,7 @@ fn diff(
     paths: &[std::path::PathBuf],
     deadline: Instant,
 ) -> Option<bool> {
-    let mut query = command(base);
+    let mut query = command(base)?;
     query
         .args([
             "diff",
@@ -433,7 +484,8 @@ fn diff(
         .arg("--end-of-options")
         .args(revisions)
         .arg("--")
-        .args(paths);
+        .args(pathspecs(paths)?)
+        .args(aliases());
     match execute(query, deadline)?.0.code() {
         Some(0) => Some(false),
         Some(1) => Some(true),

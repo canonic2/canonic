@@ -201,6 +201,7 @@ mod tests {
     #[test]
     fn stray_writer_queue_files_do_not_block_or_get_reclaimed() {
         let root = assert_fs::TempDir::new().unwrap();
+        super::super::super::private_directory(root.path()).unwrap();
         let queue = Queue::open(root.path()).unwrap();
         let stray = queue.0.join(".DS_Store");
         fs::write(&stray, "unowned data").unwrap();

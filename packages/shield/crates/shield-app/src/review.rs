@@ -101,13 +101,14 @@ pub(crate) enum Error {
         digest: String,
     },
     #[error(
-        "unsupported Shield checkpoint at {path:?}: observed schema {observed}; supported schemas 1 and 2 with retained historical codecs. Original bytes are unchanged. Use a Shield version that supports this format; do not delete or re-enroll the project"
+        "unsupported Shield checkpoint at \"{}\": observed schema {observed}; supported schemas 1 and 2 with retained historical codecs. Original bytes are unchanged. Use a Shield version that supports this format; do not delete or re-enroll the project",
+        path.display()
     )]
     StateFormat {
         path: std::path::PathBuf,
         observed: String,
     },
-    #[error("corrupt review state at {path:?}; preserve it for recovery")]
+    #[error("corrupt review state at \"{}\"; preserve it for recovery", path.display())]
     StateCorrupt { path: std::path::PathBuf },
     /// A reference names several packs; `alternatives` holds at most
     /// [`MAX_ALTERNATIVES`] of the `total` references that name exactly one.

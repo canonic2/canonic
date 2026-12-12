@@ -243,6 +243,18 @@ pub fn make_private(path: &Path) -> io::Result<()> {
     unchanged(path, &file)
 }
 
+/// Verify the owner of a file or directory without requiring it to be private.
+///
+/// # Errors
+///
+/// Returns an error if the path cannot be inspected, refers to a reparse point,
+/// or belongs to anyone but the process user, SYSTEM or the Administrators group.
+pub fn check_owned(path: &Path) -> io::Result<()> {
+    let file = open(path, false)?;
+    check_owned_file(&file)?;
+    unchanged(path, &file)
+}
+
 /// Verify ownership of a caller-held object before changing its permissions.
 ///
 /// # Errors
@@ -328,16 +340,8 @@ pub fn copy_dacl(replacement: &mut File, target: &Path) -> io::Result<()> {
         SecurityInformation::Dacl,
     )?;
     let sddl = original.as_sddl()?;
-    let flags = sddl
-        .to_str()
-        .ok_or_else(refused)?
-        .split('(')
-        .next()
-        .ok_or_else(refused)?;
-    let inheritance = if flags
-        .strip_prefix("D:")
-        .is_some_and(|flags| flags.contains('P'))
-    {
+    let expected = access_list(sddl.to_str().ok_or_else(refused)?).ok_or_else(refused)?;
+    let inheritance = if expected.0.contains('P') {
         SecurityInformation::ProtectedDacl
     } else {
         SecurityInformation::UnprotectedDacl
@@ -356,10 +360,20 @@ pub fn copy_dacl(replacement: &mut File, target: &Path) -> io::Result<()> {
         SeObjectType::SE_FILE_OBJECT,
         SecurityInformation::Dacl,
     )?;
-    if copied.as_sddl()? != sddl {
+    let copied = copied.as_sddl()?;
+    if access_list(copied.to_str().ok_or_else(refused)?) != Some(expected) {
         return Err(refused());
     }
     unchanged(target, &source)
+}
+
+/// The protection flags and entries of a discretionary access list. Windows
+/// also reports the owner and group of a list created without `AI`, and adds
+/// `AI` when it sets one. `AR` only requests that. None changes who has access.
+fn access_list(sddl: &str) -> Option<(String, &str)> {
+    let list = &sddl[sddl.find("D:")? + 2..];
+    let (flags, entries) = list.split_at(list.find('(').unwrap_or(list.len()));
+    Some((flags.replace("AI", "").replace("AR", ""), entries))
 }
 
 #[cfg(test)]
@@ -388,6 +402,27 @@ mod tests {
             std::path::PathBuf::from(winsafe::GetSystemDirectory().unwrap()).join("hostname.exe");
         let held = open_system(&image, false).unwrap();
         assert!(held.metadata().unwrap().is_file());
+    }
+
+    #[test]
+    fn copied_access_lists_ignore_only_inheritance_bookkeeping() {
+        let original = access_list("O:BAG:DDD:(A;ID;FA;;;SY)(A;ID;FA;;;BA)");
+        assert_eq!(
+            original,
+            Some((String::new(), "(A;ID;FA;;;SY)(A;ID;FA;;;BA)"))
+        );
+        assert_eq!(access_list("D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)"), original);
+        assert_eq!(access_list("D:ARAI(A;ID;FA;;;SY)(A;ID;FA;;;BA)"), original);
+        assert_eq!(access_list("O:BAD:PAI(A;;FA;;;SY)").unwrap().0, "P");
+        for changed in [
+            "D:PAI(A;ID;FA;;;SY)(A;ID;FA;;;BA)",
+            "D:AI(A;ID;FA;;;SY)",
+            "D:AI(A;ID;FA;;;SY)(A;ID;FA;;;WD)",
+            "D:AI(A;ID;FA;;;SY)(A;;FA;;;BA)",
+        ] {
+            assert_ne!(access_list(changed), original, "{changed}");
+        }
+        assert_ne!(access_list("D:NO_ACCESS_CONTROL"), access_list("D:"));
     }
 
     #[test]

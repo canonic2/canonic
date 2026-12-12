@@ -11,7 +11,7 @@ fn annotated(kind: &str) -> Value {
     let row = if kind == "historical_matcher" {
         json!({"id":"remove","scope":"project","decision":"deny","reason":"Prevent deletion",
             "matcher":{"executable":"rm","arguments":{"kind":"prefix","values":["-rf"]},
-                "project":"/nonexistent"}})
+                "project":crate::test_support::absolute("/nonexistent")}})
     } else {
         let mut row = modern();
         row["schema_version"] = json!(1);
@@ -130,7 +130,8 @@ fn historical_annotations_require_the_entire_same_rule_and_same_layer() {
                 fixture_with(&bundle(std::slice::from_ref(&original), local));
             let mut changed = original.clone();
             if kind == "historical_matcher" {
-                changed[kind]["matcher"]["project"] = json!("/another-project");
+                changed[kind]["matcher"]["project"] =
+                    json!(crate::test_support::absolute("/another-project"));
             } else {
                 changed["decision"] = json!("allow");
                 changed[kind]["decision"] = json!("allow");

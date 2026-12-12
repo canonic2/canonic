@@ -272,6 +272,8 @@ pub(in crate::review) fn capture(store: &Store, state: &State) -> Result<View, E
     let mut bytes = 0_u64;
     for segment in &list {
         let file = super::objects::read_file(&segment.path)?;
+        // On Windows this would stop appends; the reader lease pins the file.
+        #[cfg(not(windows))]
         file.try_lock_shared().map_err(|_| Error::Locked)?;
         let length = file.metadata()?.len();
         bytes += length;

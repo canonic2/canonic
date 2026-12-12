@@ -1,0 +1,3 @@
+# Shield embeds scripts, skills and fixtures and compares their exact bytes, so
+# Windows checkouts keep the committed line endings.
+* text=auto eol=lf

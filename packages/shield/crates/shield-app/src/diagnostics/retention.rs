@@ -11,6 +11,9 @@ use std::{
 const FILES: usize = 32;
 const BYTES: u64 = FILES as u64 * LIMIT;
 const DIRECTORY_ENTRIES: usize = 4096;
+/// Opening a live Windows log for writing fails with `ERROR_SHARING_VIOLATION`.
+#[cfg(windows)]
+const SHARING_VIOLATION: i32 = 32;
 
 fn unavailable() -> io::Error {
     io::Error::other("diagnostic retention capacity unavailable")
@@ -42,6 +45,24 @@ fn create_private(path: &Path) -> io::Result<File> {
     #[cfg(not(windows))]
     {
         options().create_new(true).open(path)
+    }
+}
+
+/// Create a log held as live until its writer exits. Windows file locks would
+/// also stop people from reading it, so there it refuses other writers instead.
+fn create_live(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut options = options();
+        options.share_mode(5); // read and delete
+        crate::windows_security::create_private_file(&mut options, path, true)
+    }
+    #[cfg(not(windows))]
+    {
+        let file = create_private(path)?;
+        file.try_lock().map_err(|_| unavailable())?;
+        Ok(file)
     }
 }
 
@@ -122,7 +143,17 @@ fn create_with_limits(
         };
         let path = entry.path();
         // Unrecognized or unsafe files are never cleanup candidates.
-        let file = options().open(&path)?;
+        let file = match options().open(&path) {
+            #[cfg(windows)]
+            Err(error) if error.raw_os_error() == Some(SHARING_VIOLATION) => {
+                let file = crate::windows_security::inspect_regular(&path)?;
+                checked(&path, &file)?;
+                files += 1;
+                bytes = bytes.saturating_add(LIMIT.max(file.metadata()?.len()));
+                continue;
+            }
+            file => file?,
+        };
         checked(&path, &file)?;
         files += 1;
         match file.try_lock() {
@@ -161,8 +192,7 @@ fn create_with_limits(
         .map_err(io::Error::other)?
         .as_nanos();
     let path = directory.join(format!("shield-{timestamp}-{}.jsonl", std::process::id()));
-    let file = create_private(&path)?;
-    file.try_lock().map_err(|_| unavailable())?;
+    let file = create_live(&path)?;
     checked(&path, &file)?;
     Ok((path, file))
 }

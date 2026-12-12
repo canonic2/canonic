@@ -13,6 +13,7 @@ tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 base64.workspace = true
+shield-native.workspace = true
 winsafe.workspace = true
 
 [lints]

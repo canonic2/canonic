@@ -414,12 +414,9 @@ fn diagnose(root: &Path, error: Error) -> Error {
         .iter()
         .map(|(file, line)| {
             // An explicit or linked bundle may live outside the checkout.
-            let path = file
-                .strip_prefix(root)
-                .ok()
-                .or_else(|| file.file_name().map(Path::new))
-                .unwrap_or(Path::new("policy file"))
-                .display();
+            let path = crate::layout::inside(root, file)
+                .or_else(|| Some(file.file_name()?.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "policy file".into());
             format!("{path} (line {line})")
         })
         .collect::<Vec<_>>()
@@ -439,9 +436,7 @@ fn locate(root: &Path, config: &Path, error: Error) -> Error {
     };
     // A path inside the project, never a local absolute one.
     let path = config.parent().unwrap_or(root).join(&name);
-    let file = path
-        .strip_prefix(root)
-        .map_or(name, |inside| inside.display().to_string());
+    let file = crate::layout::inside(root, &path).unwrap_or(name);
     Error::PolicyRule {
         file,
         rule,

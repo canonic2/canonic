@@ -270,7 +270,8 @@ impl Transport {
     }
 
     pub(crate) fn receive(&self) -> Value {
-        let bytes = self.output.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Only a hang should reach this; a busy machine can take many seconds.
+        let bytes = self.output.recv_timeout(Duration::from_secs(60)).unwrap();
         serde_json::from_slice(bytes.strip_suffix(b"\n").unwrap_or(&bytes)).unwrap()
     }
 

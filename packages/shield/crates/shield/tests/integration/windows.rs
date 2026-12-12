@@ -14,6 +14,8 @@ use std::{
 
 const FIXTURE: &str = "windows::console_fixture";
 const CONTROL_BREAK: &[u8] = b"SHIELD_FIXTURE_CTRL_BREAK";
+/// Only a hang should reach this; a busy machine takes seconds for each prompt.
+const DEADLINE: Duration = Duration::from_secs(60);
 
 fn modes() -> (u32, u32) {
     (
@@ -102,9 +104,11 @@ fn console_fixture() {
             .iter()
             .position(|argument| argument == "--")
             .unwrap_or(cli_args.len());
+        command.args(&cli_args[..separator]);
+        if !cli_args.iter().any(|argument| argument == "--no-debug-log") {
+            command.arg("--no-debug-log");
+        }
         command
-            .args(&cli_args[..separator])
-            .arg("--no-debug-log")
             .arg("--project")
             .arg(root)
             .args(&cli_args[separator..]);
@@ -119,7 +123,7 @@ fn console_fixture() {
     let status = if control_break {
         command.creation_flags(0x0000_0200); // New process group within this owned console.
         let mut child = command.spawn().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + DEADLINE;
         let mut sent = false;
         loop {
             if let Some(status) = child.try_wait().unwrap() {
@@ -232,6 +236,8 @@ impl Console {
         command.env("HOME", super::fixture_home(root));
         command.env("LOCALAPPDATA", super::fixture_home(root));
         command.env("NO_COLOR", "1");
+        // The builder starts from the registry's PATH, not this process's.
+        command.env("PATH", std::env::var_os("PATH").unwrap_or_default());
         command.env_remove("TERM");
         let mut reader = pair.master.try_clone_reader().expect("console reader");
         let writer = pair.master.take_writer().expect("console writer");
@@ -289,22 +295,23 @@ impl Drop for Console {
 }
 
 pub(super) fn enroll(root: &Path, cancel: bool) {
+    // Existing policy files are already the policy, so init asks nothing.
+    let review: &[(&str, &[u8])] = &[("Review and confirm", if cancel { b"\x03" } else { b"2\r" })];
     run(
         root,
         &["init", "--no-setup", "--no-baseline"],
-        &[("Review and confirm", if cancel { b"\x03" } else { b"2\r" })],
+        if root.join(".shield/config.yml").exists() {
+            &[]
+        } else {
+            review
+        },
         if cancel { 130 } else { 0 },
     );
 }
 
 pub(super) fn run(root: &Path, args: &[&str], steps: &[(&str, &[u8])], expected: i32) {
     let (mut console, output) = Console::start(root, args, expected);
-    let deadline = Instant::now()
-        + Duration::from_secs(if args.first() == Some(&"__agent-probe") {
-            60
-        } else {
-            20
-        });
+    let deadline = Instant::now() + DEADLINE;
     let mut answered_queries = 0;
     let mut step = 0;
     let mut frame_start = 0;
@@ -451,8 +458,10 @@ fn windows_rule_editor_preserves_json_altgr_and_unicode_text() {
     let root = assert_fs::TempDir::new().unwrap();
     let initialized = super::operator::interactive(&root, &["init"], "yes\n");
     assert_eq!(initialized["code"], 0, "{initialized}");
-    let arguments = serde_json::json!(["[Acme]", "{scope}", "@acme", "€", "Ω"]);
-    let reason = "Inspect Acme € Ω";
+    // Letters only: Windows sends a symbol the keyboard lacks, such as `€`, as
+    // an Alt code, which text fields drop.
+    let arguments = serde_json::json!(["[Acme]", "{scope}", "@acme", "Ж", "Ω"]);
+    let reason = "Inspect Acme Ж Ω";
     let answers = format!("native-json\nargv\nacme\n{arguments}\nallow\n{reason}\n\nyes\n");
     let changed = super::operator::interactive(&root, &["rule", "add"], &answers);
     assert_eq!(changed["code"], 0, "{changed}");
@@ -492,7 +501,8 @@ fn windows_agent_setup_repair_and_removal_preserve_policy_and_other_settings() {
             run(
                 root.path(),
                 &["mcp", "setup", "--agent", agent],
-                &[("Tool permissions", b"\r"), ("Apply MCP setup?", b"2\r")],
+                // The console can skip over blanks, so match titles only.
+                &[("Tool permissions", b"\r"), ("Review and confirm", b"2\r")],
                 0,
             );
         }
@@ -513,7 +523,7 @@ fn windows_agent_setup_repair_and_removal_preserve_policy_and_other_settings() {
         run(
             root.path(),
             &["mcp", "setup", "--remove", "--agent", agent],
-            &[("Apply MCP setup?", b"2\r")],
+            &[("Review and confirm", b"2\r")],
             0,
         );
     }
@@ -619,7 +629,7 @@ fn native_agent(agent: &str) {
     run(
         root.path(),
         &["mcp", "setup", "--agent", agent],
-        &[("Tool permissions", b"\r"), ("Apply MCP setup?", b"2\r")],
+        &[("Tool permissions", b"\r"), ("Review and confirm", b"2\r")],
         0,
     );
     run(root.path(), &["__agent-probe", agent], &[], 0);

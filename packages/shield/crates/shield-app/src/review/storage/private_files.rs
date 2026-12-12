@@ -9,8 +9,9 @@ use std::{
 
 pub(in crate::review) fn directory(path: &Path, create: bool) -> Result<(), Error> {
     if create && !path.exists() {
+        // Project and profile folders are owned by the user, not private to them.
         #[cfg(windows)]
-        crate::windows_security::check_private(
+        crate::windows_security::check_owned(
             path.parent().ok_or(Error::Invalid("private parent"))?,
         )?;
         #[cfg_attr(windows, expect(unused_mut, reason = "only Unix sets a mode"))]

@@ -27,7 +27,7 @@ fn hook(fixture: &Fixture) -> Value {
 }
 fn hook_event(fixture: &Fixture, event: agents::Event) -> Value {
     agents::translate_event(fixture.project.path(),agents::find("codex").unwrap(),
-        &serde_json::to_vec(&json!({"hook_event_name":if event==agents::Event::Permission {"PermissionRequest"} else {"PreToolUse"},"tool_name":"Bash","tool_use_id":"acme-call","session_id":"acme-session","cwd":fixture.project.path(),"tool_input":{"command":"acme push"}})).unwrap(),
+        &serde_json::to_vec(&json!({"hook_event_name":if event==agents::Event::Permission {"PermissionRequest"} else {"PreToolUse"},"tool_name":"Bash","tool_use_id":"acme-call","session_id":"acme-session","cwd":fixture.project.path(),"tool_input":{"command":"just push"}})).unwrap(),
         event,&crate::diagnostics::Log::disabled())
 }
 fn raw(fixture: &Fixture) -> Value {
@@ -481,7 +481,7 @@ fn native_session_override_cannot_use_revoked_source_after_initial_core_evaluati
         .unwrap()["reference"]
         .clone();
     let context = context(&fixture, "codex");
-    let proposed=session_grants::propose(&context,&json!({"session_ref":reference,"idempotency_key":"trusted-native-session","scope":[{"conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["push"]},"cwd":{"within":{"root":"project"}}}}]})).unwrap();
+    let proposed=session_grants::propose(&context,&json!({"session_ref":reference,"idempotency_key":"trusted-native-session","scope":[{"conditions":{"domain":"argv","executable":"just","arguments":{"kind":"exact","values":["push"]},"cwd":{"within":{"root":"project"}}}}]})).unwrap();
     session_grants::apply(&context, &proposed["apply_arguments"], true).unwrap();
     let allowed = hook(&fixture);
     assert_ne!(

@@ -1,5 +1,6 @@
 //! Native Windows fixtures for held-inode DACL controls, never user state.
 use super::*;
+use std::os::windows::fs::OpenOptionsExt as _;
 use windows_permissions::{
     LocalBox, SecurityDescriptor,
     constants::{SeObjectType, SecurityInformation},
@@ -19,9 +20,10 @@ fn restrict(path: &Path, denied: u32) {
         format!("D:P(D;;0x{denied:x};;;{sid})(A;;FA;;;{sid})(A;;FA;;;SY)")
             .parse()
             .unwrap();
+    // READ_CONTROL and WRITE_DAC: data access alone cannot change the list.
     let mut file = OpenOptions::new()
         .read(true)
-        .write(true)
+        .access_mode(0x0006_0080)
         .open(path)
         .unwrap();
     wrappers::SetSecurityInfo(

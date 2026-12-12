@@ -71,7 +71,11 @@ fn events(root: &Path) -> Vec<Value> {
 }
 
 fn request(root: &Path, executable: &Path, arguments: &[&str]) -> String {
-    execute(root, executable, arguments, &[])
+    request_with(root, executable, arguments, &[])
+}
+
+fn request_with(root: &Path, executable: &Path, arguments: &[&str], options: &[&str]) -> String {
+    execute(root, executable, arguments, options)
         .assert()
         .code(3)
         .stdout("");
@@ -183,7 +187,9 @@ fn windows_checked_timeout_and_console_break_keep_grants_consumed_and_restore_co
     let root = fixture("ask");
     let executable = system("timeout.exe");
     for cancel in [false, true] {
-        let id = request(root.path(), &executable, &["/t", "60", "/nobreak"]);
+        // The break helper can take longer to start than the default limit.
+        let limit = ["--timeout-ms", if cancel { "30000" } else { "5000" }];
+        let id = request_with(root.path(), &executable, &["/t", "60", "/nobreak"], &limit);
         approve(root.path(), &id);
         let mut arguments = Vec::new();
         if cancel {
@@ -192,6 +198,8 @@ fn windows_checked_timeout_and_console_break_keep_grants_consumed_and_restore_co
         arguments.extend([
             "__internal",
             "run",
+            limit[0],
+            limit[1],
             "--approval-request",
             &id,
             "--",
@@ -205,7 +213,7 @@ fn windows_checked_timeout_and_console_break_keep_grants_consumed_and_restore_co
             root.path(),
             &executable,
             &["/t", "60", "/nobreak"],
-            &["--approval-request", &id],
+            &[limit[0], limit[1], "--approval-request", &id],
         )
         .assert()
         .code(3)

@@ -32,8 +32,8 @@ fn request(query: &str) -> Request {
             "-f".into(),
             format!("query={query}"),
         ],
-        cwd: "/workspace".into(),
-        project: "/workspace".into(),
+        cwd: crate::test_support::absolute("/workspace").into_owned(),
+        project: crate::test_support::absolute("/workspace").into_owned(),
     }
 }
 

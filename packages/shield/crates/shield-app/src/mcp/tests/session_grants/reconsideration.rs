@@ -42,91 +42,108 @@ fn confirm(transport: &Transport, args: &Value, modern: bool, action: &str) -> V
 }
 
 #[test]
-fn session_reconsideration_shipping_forms_approve_or_decline_without_changing_the_offer() {
-    for agent in ["claude", "codex", "gemini", "agy"] {
-        for modern in [false, true] {
-            for action in ["accept", "decline", "cancel"] {
-                let (transport, _root, context, reference) = prepared(agent, true);
-                let original = crate::review::session_grants::propose(&context,
+fn session_reconsideration_forms_keep_the_offer_for_claude() {
+    forms_approve_or_decline_without_changing_the_offer("claude");
+}
+
+#[test]
+fn session_reconsideration_forms_keep_the_offer_for_codex() {
+    forms_approve_or_decline_without_changing_the_offer("codex");
+}
+
+#[test]
+fn session_reconsideration_forms_keep_the_offer_for_gemini() {
+    forms_approve_or_decline_without_changing_the_offer("gemini");
+}
+
+#[test]
+fn session_reconsideration_forms_keep_the_offer_for_agy() {
+    forms_approve_or_decline_without_changing_the_offer("agy");
+}
+
+/// One test per agent keeps each within the runner's limit on a slow disk.
+fn forms_approve_or_decline_without_changing_the_offer(agent: &str) {
+    for modern in [false, true] {
+        for action in ["accept", "decline", "cancel"] {
+            let (transport, _root, context, reference) = prepared(agent, true);
+            let original = crate::review::session_grants::propose(&context,
                     &json!({"session_ref":reference,"idempotency_key":"original","scope":scope(),"duration_seconds":600})).unwrap();
-                let first = transport.call(
-                    json!(2),
-                    "session_grant_approve",
-                    &original["apply_arguments"],
+            let first = transport.call(
+                json!(2),
+                "session_grant_approve",
+                &original["apply_arguments"],
+            );
+            assert_eq!(first["method"], "elicitation/create");
+            let declined = transport
+                .request(&json!({"jsonrpc":"2.0","id":first["id"],"result":{"action":"decline"}}));
+            assert_eq!(
+                declined["result"]["structuredContent"]["error"]["code"],
+                "approval_declined"
+            );
+            let automatic = transport.call(json!(3), "session_grant_propose",
+                    &json!({"session_ref":reference,"idempotency_key":"new-automatic-key","scope":scope(),"duration_seconds":600}));
+            assert_eq!(
+                automatic["result"]["structuredContent"]["data"]["proposal_status"],
+                "declined"
+            );
+            let args = json!({"proposal_id":original["proposal_id"],"candidate_digest":original["candidate_digest"],"idempotency_key":"explicit-request"});
+            let fresh = transport.call(json!(4), "session_grant_reconsider", &args);
+            let candidate = &fresh["result"]["structuredContent"]["data"];
+            assert!(
+                fresh["result"]["structuredContent"]["error"].is_null(),
+                "{fresh}"
+            );
+            assert_ne!(candidate["proposal_id"], original["proposal_id"]);
+            for field in ["scope", "duration_seconds", "override_denies", "target"] {
+                assert_eq!(candidate[field], original[field]);
+            }
+            assert!(candidate["grant_id"].is_null());
+            let result = confirm(&transport, &candidate["apply_arguments"], modern, action);
+            let shown = transport.call(
+                json!(30),
+                "session_grant_show",
+                &json!({"proposal_id":candidate["proposal_id"]}),
+            );
+            let row = &shown["result"]["structuredContent"]["data"];
+            if action == "accept" {
+                assert!(
+                    result["result"]["structuredContent"]["error"].is_null(),
+                    "{result}"
                 );
-                assert_eq!(first["method"], "elicitation/create");
-                let declined = transport.request(
-                    &json!({"jsonrpc":"2.0","id":first["id"],"result":{"action":"decline"}}),
+                assert_eq!(row["grant_status"], "active");
+                let replay = transport.call(
+                    json!(31),
+                    "session_grant_approve",
+                    &candidate["apply_arguments"],
                 );
                 assert_eq!(
-                    declined["result"]["structuredContent"]["error"]["code"],
+                    replay["result"]["structuredContent"]["data"]["grant_id"],
+                    row["grant_id"]
+                );
+            } else {
+                assert_eq!(
+                    result["result"]["structuredContent"]["error"]["code"],
                     "approval_declined"
                 );
-                let automatic = transport.call(json!(3), "session_grant_propose",
-                    &json!({"session_ref":reference,"idempotency_key":"new-automatic-key","scope":scope(),"duration_seconds":600}));
-                assert_eq!(
-                    automatic["result"]["structuredContent"]["data"]["proposal_status"],
-                    "declined"
-                );
-                let args = json!({"proposal_id":original["proposal_id"],"candidate_digest":original["candidate_digest"],"idempotency_key":"explicit-request"});
-                let fresh = transport.call(json!(4), "session_grant_reconsider", &args);
-                let candidate = &fresh["result"]["structuredContent"]["data"];
-                assert!(
-                    fresh["result"]["structuredContent"]["error"].is_null(),
-                    "{fresh}"
-                );
-                assert_ne!(candidate["proposal_id"], original["proposal_id"]);
-                for field in ["scope", "duration_seconds", "override_denies", "target"] {
-                    assert_eq!(candidate[field], original[field]);
-                }
-                assert!(candidate["grant_id"].is_null());
-                let result = confirm(&transport, &candidate["apply_arguments"], modern, action);
-                let shown = transport.call(
-                    json!(30),
-                    "session_grant_show",
-                    &json!({"proposal_id":candidate["proposal_id"]}),
-                );
-                let row = &shown["result"]["structuredContent"]["data"];
-                if action == "accept" {
-                    assert!(
-                        result["result"]["structuredContent"]["error"].is_null(),
-                        "{result}"
-                    );
-                    assert_eq!(row["grant_status"], "active");
-                    let replay = transport.call(
-                        json!(31),
-                        "session_grant_approve",
-                        &candidate["apply_arguments"],
-                    );
-                    assert_eq!(
-                        replay["result"]["structuredContent"]["data"]["grant_id"],
-                        row["grant_id"]
-                    );
-                } else {
-                    assert_eq!(
-                        result["result"]["structuredContent"]["error"]["code"],
-                        "approval_declined"
-                    );
-                    assert_eq!(row["proposal_status"], "declined");
-                    assert!(row["grant_id"].is_null());
-                }
-                let previous = crate::review::session_grants::show(
-                    &context,
-                    &json!({"proposal_id":original["proposal_id"]}),
-                )
-                .unwrap();
-                assert_eq!(previous["proposal_status"], "declined");
-                assert!(previous["grant_id"].is_null());
-                let replay = transport.call(json!(32), "session_grant_reconsider", &args);
-                assert_eq!(
-                    replay["result"]["structuredContent"]["data"]["proposal_id"],
-                    candidate["proposal_id"]
-                );
-                assert_eq!(
-                    replay["result"]["structuredContent"]["data"]["expires_at_ms"],
-                    row["expires_at_ms"]
-                );
+                assert_eq!(row["proposal_status"], "declined");
+                assert!(row["grant_id"].is_null());
             }
+            let previous = crate::review::session_grants::show(
+                &context,
+                &json!({"proposal_id":original["proposal_id"]}),
+            )
+            .unwrap();
+            assert_eq!(previous["proposal_status"], "declined");
+            assert!(previous["grant_id"].is_null());
+            let replay = transport.call(json!(32), "session_grant_reconsider", &args);
+            assert_eq!(
+                replay["result"]["structuredContent"]["data"]["proposal_id"],
+                candidate["proposal_id"]
+            );
+            assert_eq!(
+                replay["result"]["structuredContent"]["data"]["expires_at_ms"],
+                row["expires_at_ms"]
+            );
         }
     }
 }

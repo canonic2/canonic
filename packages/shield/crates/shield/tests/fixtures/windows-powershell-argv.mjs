@@ -20,7 +20,7 @@ for (const [source, expected] of [
   [`-- -x --flag=value 'café.txt'`, ['--', '-x', '--flag=value', 'café.txt']],
 ]) {
   const script = `& ${literal(process.execPath)} ${literal(recorder)} ${source}; if ($LASTEXITCODE -ne 0) { exit 2 }`;
-  const running = exec(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { cwd: root, timeout: 10_000, maxBuffer: 65_536 });
+  const running = exec(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { cwd: root, timeout: 30_000, maxBuffer: 65_536 });
   running.child.stdin.end();
   const { stdout } = await running;
   assert.deepEqual(JSON.parse(stdout), expected, source);

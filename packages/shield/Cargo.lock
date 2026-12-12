@@ -2428,6 +2428,7 @@ version = "0.0.0"
 dependencies = [
  "assert_fs",
  "base64",
+ "shield-native",
  "shield-trace",
  "tempfile",
  "winsafe",

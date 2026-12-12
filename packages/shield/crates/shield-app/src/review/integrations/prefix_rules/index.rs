@@ -131,7 +131,10 @@ fn git_command() -> io::Result<Command> {
         (git, "/dev/null")
     };
     #[cfg(windows)]
-    let (mut command, null) = (windows_git()?, "NUL");
+    let (mut command, null) = (
+        shield_native::windows_git_command().map_err(|_| io::Error::other(UNVERIFIED))?,
+        "NUL",
+    );
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null)
@@ -204,29 +207,4 @@ fn classify_listing(listing: &[u8], path: &[u8]) -> io::Result<bool> {
         }
     }
     Ok(false)
-}
-
-#[cfg(windows)]
-fn windows_git() -> io::Result<Command> {
-    let system =
-        PathBuf::from(winsafe::GetSystemDirectory().map_err(|_| io::Error::other(UNVERIFIED))?);
-    let system_root = system
-        .parent()
-        .ok_or_else(|| io::Error::other(UNVERIFIED))?;
-    let git = system_root
-        .parent()
-        .ok_or_else(|| io::Error::other(UNVERIFIED))?
-        .join("Program Files/Git");
-    for bin in ["mingw64/bin", "ucrt64/bin", "clangarm64/bin"] {
-        let path = git.join(bin).join("git.exe");
-        if path.is_file() {
-            let mut command = Command::new(path);
-            command
-                .env_clear()
-                .current_dir(&system)
-                .env("SystemRoot", system_root);
-            return Ok(command);
-        }
-    }
-    Err(io::Error::other(UNVERIFIED))
 }
