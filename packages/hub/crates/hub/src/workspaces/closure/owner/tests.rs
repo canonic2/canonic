@@ -86,6 +86,45 @@ fn a_closure_whose_confirmed_inventory_changed_names_its_cancellation() {
 }
 
 #[test]
+fn a_retry_keeps_the_stale_approval_its_settled_removal_recorded() {
+    for (phase, expected) in [
+        (OperationPhase::Failed, "checkout_changed"),
+        (OperationPhase::Cancelled, "recovery_required"),
+    ] {
+        let fixture = Fixture::new();
+        let mut close = fixture.close.clone();
+        close.phase = Phase::Blocked;
+        close.failure = Some(Error::new("recovery_required", "recover the session"));
+        let mut state = fixture.state();
+        let registered = &state.workspaces[&close.workspace_id].operation_id;
+        let mut removal = state.operations[registered].clone();
+        removal.id.clone_from(&close.removal_request);
+        removal.phase = phase;
+        removal.detail = Some("checkout_changed".into());
+        state
+            .requests
+            .insert(removal.id.clone(), removal.id.clone());
+        state.operations.insert(removal.id.clone(), removal);
+        state
+            .closures
+            .insert(close.workspace_id.clone(), close.clone());
+        lock(&fixture.engine.store).unwrap().commit(state).unwrap();
+        // Holding the worker's slot keeps the retry from running.
+        lock(&fixture.engine.closure_workers)
+            .unwrap()
+            .insert(close.workspace_id.clone());
+        fixture
+            .engine
+            .recover_closure(&close.id, &close.id)
+            .unwrap();
+        let retried = &fixture.state().closures[&close.workspace_id];
+        assert_eq!(retried.phase, Phase::AwaitingSessionExit);
+        assert_ne!(retried.removal_request, close.removal_request);
+        assert_eq!(retried.failure.as_ref().unwrap().code, expected);
+    }
+}
+
+#[test]
 fn removing_closure_cannot_be_cancelled_even_before_its_operation_is_visible() {
     let fixture = Fixture::new();
     let mut close = fixture.close.clone();

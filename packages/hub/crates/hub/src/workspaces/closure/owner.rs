@@ -14,6 +14,19 @@ mod tests;
 /// How long cancellation waits for a retry that is only rechecking inventory.
 const CANCEL_WAIT: Duration = Duration::from_secs(30);
 
+/// The closure outcome for a removal that failed with `code` because the
+/// checkout no longer matches the confirmation.
+fn stale_removal(code: &str, removal: &str) -> Option<Error> {
+    matches!(code, "inventory_changed" | "checkout_changed").then(|| {
+        Error::new(
+            code,
+            format!(
+                "the checkout changed after this removal was confirmed; inspect operation {removal}"
+            ),
+        )
+    })
+}
+
 impl Engine {
     pub(crate) fn recover_closure(
         self: &Arc<Self>,
@@ -37,20 +50,29 @@ impl Engine {
             // A settled failure is an outcome, not a resumable intent. Retain
             // its receipts and retry under a fresh internal operation identity;
             // the closure identity and confirmed resources remain unchanged.
-            let retry_removal = store
+            let settled = store
                 .state
                 .operations
                 .get(&close.removal_request)
-                .is_some_and(|operation| {
+                .filter(|operation| {
                     matches!(
                         operation.phase,
                         OperationPhase::Failed | OperationPhase::Cancelled
                     )
                 });
+            let retry_removal = settled.is_some();
+            // Something else can block the closure while its removal settles,
+            // so keep an outcome that only the removal's receipt records.
+            let stale = settled
+                .filter(|operation| operation.phase == OperationPhase::Failed)
+                .and_then(|operation| stale_removal(operation.detail.as_deref()?, &operation.id));
             store.update(|next| {
                 let close = next.closures.get_mut(&workspace).expect("closure");
                 if retry_removal {
                     close.removal_request = id()?;
+                }
+                if stale.is_some() {
+                    close.failure = stale;
                 }
                 close.phase = Phase::AwaitingSessionExit;
                 close.manager_id.clone_from(&self.manager_id);
@@ -401,16 +423,11 @@ impl Engine {
             // the same stale approval as one refused before admission. Every
             // other outcome, including unresolved cleanup, stays incomplete.
             if result["operation"]["phase"] == "failed"
-                && let Some(code @ ("inventory_changed" | "checkout_changed")) =
-                    result["operation"]["detail"].as_str()
+                && let Some(stale) = result["operation"]["detail"]
+                    .as_str()
+                    .and_then(|code| stale_removal(code, &close.removal_request))
             {
-                return Err(Error::new(
-                    code,
-                    format!(
-                        "the checkout changed after this removal was confirmed; inspect operation {}",
-                        close.removal_request
-                    ),
-                ));
+                return Err(stale);
             }
             return Err(Error::new(
                 "cleanup_incomplete",

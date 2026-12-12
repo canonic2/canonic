@@ -837,13 +837,22 @@ fn other_protocols_cannot_lock_out_inspection_or_retirement() {
         Some(&fresh_id()),
     );
     assert_eq!(stale["code"], "stale_manager", "{stale}");
-    let retired = raw_control(
-        &manager.root,
-        "retire_if_empty",
-        Value::Null,
-        Some(&incarnation),
-    );
-    assert_eq!(retired["data"]["retired"], true, "{retired}");
+    // A reply can arrive before the manager settles the request it answers, and
+    // retirement then asks the caller to retry.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let retired = raw_control(
+            &manager.root,
+            "retire_if_empty",
+            Value::Null,
+            Some(&incarnation),
+        );
+        if retired["data"]["retired"] == true {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{retired}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let mut child = manager.child.take().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while child.try_wait().unwrap().is_none() {
