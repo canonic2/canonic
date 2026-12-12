@@ -481,7 +481,108 @@ fn entries(
         }));
     }
     items.extend(hook_entries(root, server, host, agent_homes, &identity)?);
+    items.extend(trace_hook_entries(
+        root,
+        server,
+        host,
+        agent_homes,
+        &identity,
+    )?);
     Ok(HostOutcome::Supported(items))
+}
+
+/// Hub's own capture callbacks use the same reviewed, receipted publication
+/// as declared hooks. They do not depend on a hand-authored Hub definition.
+fn trace_hook_entries(
+    root: &Root,
+    server: &Server,
+    host: &str,
+    agent_homes: &BTreeMap<String, PathBuf>,
+    identity: &str,
+) -> Result<Vec<Desired>> {
+    if !cfg!(target_os = "macos")
+        || root.scope != Scope::Project
+        || server.id != "hub"
+        || !matches!(host, "claude" | "codex")
+    {
+        return Ok(Vec::new());
+    }
+    let destination = hooks_file(root, host, &server.id, agent_homes)?;
+    // The built-in command is Hub, independently of an explicitly replaced
+    // MCP connection. No pathname or shell-expanded project context is stored.
+    let command = format!("hub __trace-hook {host}");
+    let mut events = vec![
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PostToolUse",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+        "Interrupt",
+    ];
+    if host == "claude" {
+        events.extend(["PostToolUseFailure", "PostModelSwitch"]);
+    }
+    let group = canonic_agent_kit::hooks::encode_group(
+        host,
+        "hub-trace",
+        &canonic_agent_kit::hooks::CommandHook {
+            command: &command,
+            matcher: None,
+            timeout: Some(5),
+            status_message: None,
+            description: None,
+        },
+    )
+    .map_err(|error| Error::CapabilityUnavailable(error.to_string()))?;
+    let note =
+        "Capture native agent trace metadata locally; prompts, arguments and results are excluded";
+    Ok(events
+        .into_iter()
+        .map(|event| Desired {
+            notes: vec![note.into()],
+            ..hook_item(
+                &destination,
+                event,
+                &group,
+                command.clone(),
+                &server.id,
+                host,
+                identity,
+            )
+        })
+        .collect())
+}
+
+/// One native hook group as an item of its event's list.
+fn hook_item(
+    destination: &str,
+    event: &str,
+    group: &Value,
+    template: String,
+    server: &str,
+    host: &str,
+    identity: &str,
+) -> Desired {
+    Desired {
+        catalog_agent: None,
+        bundle_root: None,
+        hook_template: Some(template),
+        entry: EntryKey {
+            destination: destination.to_owned(),
+            key: vec!["hooks".into(), event.to_owned()],
+            alias: group.to_string(),
+            list: true,
+        },
+        format: Format::Json,
+        server: server.to_owned(),
+        surfaces: vec![host.to_owned()],
+        value: Value::Bool(true),
+        review: None,
+        identity: identity.to_owned(),
+        notes: Vec::new(),
+    }
 }
 
 /// Claude Code's settings file: the personal, uncommitted
@@ -687,24 +788,15 @@ pub(super) fn hook_entries(
                 definition[native] = json!([group]);
                 continue;
             }
-            items.push(Desired {
-                catalog_agent: None,
-                bundle_root: None,
-                hook_template: Some(command.replace("{agent}", host).replace("{event}", native)),
-                entry: EntryKey {
-                    destination: destination.clone(),
-                    key: vec!["hooks".into(), native.into()],
-                    alias: group.to_string(),
-                    list: true,
-                },
-                format: Format::Json,
-                server: server.id.clone(),
-                surfaces: vec![host.to_owned()],
-                value: Value::Bool(true),
-                review: None,
-                identity: identity.to_owned(),
-                notes: Vec::new(),
-            });
+            items.push(hook_item(
+                &destination,
+                native,
+                &group,
+                command.replace("{agent}", host).replace("{event}", native),
+                &server.id,
+                host,
+                identity,
+            ));
         }
         if host == "agy" {
             items.extend(agy_hook_entries(

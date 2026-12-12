@@ -418,6 +418,8 @@ impl RelayProtocol for AcpRelay {
             kind: self.config.id.to_owned(),
             session: self.session.clone()?,
             preceding: None,
+            trace_session: None,
+            report_measured: false,
         })
     }
 

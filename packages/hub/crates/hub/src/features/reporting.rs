@@ -318,7 +318,7 @@ fn overall_outcome(mut outcomes: impl Iterator<Item = Outcome>, omitted: u64) ->
     }
 }
 
-fn label(value: &str) -> bool {
+pub(crate) fn label(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && value.as_bytes()[0].is_ascii_alphanumeric()
@@ -328,7 +328,7 @@ fn label(value: &str) -> bool {
 }
 
 /// Observed model IDs may include a provider prefix such as `provider/model`.
-fn model_label(value: &str) -> bool {
+pub(crate) fn model_label(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && !value.contains("..")

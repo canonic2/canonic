@@ -290,6 +290,10 @@ fn run_protocol(
         text: String::new(),
         measurement: None,
         report_id: None,
+        report_has_baseline: true,
+        trace: None,
+        trace_session: None,
+        trace_fields: serde_json::Map::new(),
         permission_mode: None,
     };
     (run, peer, parent)

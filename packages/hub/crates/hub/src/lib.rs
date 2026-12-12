@@ -90,6 +90,16 @@ pub(crate) fn serving() -> bool {
 
 fn dispatch(cli: &Cli) -> ExitCode {
     #[cfg(target_os = "macos")]
+    if let Command::TraceHook { host } = cli.command {
+        let result =
+            workspaces::state_root(cli).and_then(|root| features::tracing::observe(&root, host));
+        if let Err(error) = result {
+            eprintln!("hub: native trace event unavailable ({})", error.code);
+        }
+        // Capture never returns a native hook decision.
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(target_os = "macos")]
     if let Command::AgentTerminalOwner { state } = &cli.command {
         let result = workspaces::client::agent_terminal::detached::serve(state);
         return ExitCode::from(u8::from(result.is_err()));
@@ -201,7 +211,10 @@ fn execute_cli(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
     #[cfg(target_os = "macos")]
     if let Command::Agent { command } = &cli.command
         && let features::agents::api::Command::Start {
-            kind, host: None, ..
+            kind,
+            host: None,
+            tags,
+            ..
         } = command
         && workspaces::client::agent_terminal::detached::supported(kind)
     {
@@ -221,6 +234,7 @@ fn execute_cli(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
                 prompt: input.prompt,
                 request_id: input.request_id,
                 config: cli.config.clone(),
+                tags: features::tracing::Tags::from_flags(tags)?,
             },
         )?;
         return Ok((result, None));

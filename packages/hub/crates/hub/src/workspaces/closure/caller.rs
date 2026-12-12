@@ -107,6 +107,10 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn trace_process(&self) -> Option<&Native> {
+        self.process.as_ref()
+    }
     /// This process, as a command that runs without a manager observes itself.
     pub(crate) fn current() -> Self {
         Self {
@@ -147,24 +151,14 @@ impl Caller {
     /// Shared or ambiguous ownership supplies no reporting parent.
     #[cfg(target_os = "macos")]
     pub(crate) fn foreground_relay(&self, state: &Registry) -> Result<Option<String>> {
-        let (hosting, _) = self.observe_direct(state);
-        let mut direct = hosting
-            .iter()
-            .filter_map(|host| host["execution_id"].as_str());
-        let Some(id) = direct.next() else {
+        let Some(id) = self.direct_agent(state) else {
             return Ok(None);
         };
-        if direct.any(|other| other != id) {
-            return Ok(None);
-        }
-        let Some(execution) = state
+        let execution = &state
             .executions
             .executions
-            .get(id)
-            .filter(|execution| execution.agent_kind.is_some())
-        else {
-            return Ok(None);
-        };
+            .get(&id)
+            .expect("verified execution");
         let Some(run) = execution
             .roots
             .get("command")
@@ -178,7 +172,25 @@ impl Caller {
             .get("command")
             .and_then(|service| service.terminal.as_ref())
             .is_some_and(|terminal| terminal.size.pipe)
-            .then(|| id.to_owned()))
+            .then_some(id))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn direct_agent(&self, state: &Registry) -> Option<String> {
+        let (hosting, _) = self.observe_direct(state);
+        let mut direct = hosting
+            .iter()
+            .filter_map(|host| host["execution_id"].as_str());
+        let id = direct.next()?;
+        if direct.any(|other| other != id) {
+            return None;
+        }
+        state
+            .executions
+            .executions
+            .get(id)
+            .filter(|execution| execution.agent_kind.is_some())
+            .map(|_| id.to_owned())
     }
 
     pub(crate) fn peer(stream: &UnixStream, hints: Hints, allow_self_stop: bool) -> Result<Self> {

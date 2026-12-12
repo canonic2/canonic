@@ -39,6 +39,25 @@ pub(crate) struct Recipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Reporting")]
     pub(crate) reporting: Option<Reporting>,
+    /// Local metadata capture for agents launched by Hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Tracing")]
+    pub(crate) tracing: Option<Tracing>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Tracing {
+    /// Opt out of recording new agent traces for this project.
+    #[serde(default)]
+    pub(crate) disabled: bool,
+    /// Tags applied by default at agent launch.
+    #[serde(default, skip_serializing_if = "super::super::tracing::Tags::is_empty")]
+    pub(crate) tags: super::super::tracing::Tags,
+    /// Age in days of inactive trace records eligible for explicit pruning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "std::num::NonZeroU32")]
+    pub(crate) max_age_days: Option<std::num::NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]

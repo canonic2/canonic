@@ -305,11 +305,16 @@ pub(crate) fn endpoints(state: &Path) -> Result<PathBuf> {
         .unwrap_or_else(|_| parent.to_owned())
         .join(state.file_name().unwrap_or_default());
     let digest = crate::interface::hash::digest(canonical.as_os_str().as_encoded_bytes());
+    Ok(endpoint_directory()?.join(&digest[..ENDPOINT_ID]))
+}
+
+#[cfg(unix)]
+pub(crate) fn endpoint_directory() -> Result<PathBuf> {
     let home = crate::integrations::mcp_auth::Home::locate(
         &crate::integrations::mcp_auth::Overrides::from_environment(),
     )
     .map_err(|error| Error::new("endpoint_root", error.to_string()))?;
-    Ok(home.dir().join("projects").join(&digest[..ENDPOINT_ID]))
+    Ok(home.dir().join("projects"))
 }
 
 /// The project root that holds project state `state`.

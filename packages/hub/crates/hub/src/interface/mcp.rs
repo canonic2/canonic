@@ -642,6 +642,12 @@ impl Server {
                             "invalid_arguments",
                             "Report timestamps and limits must be whole numbers within their documented ranges",
                         )
+                    } else if matches!(name, "trace_list" | "trace_show") {
+                        envelopes::failure(
+                            envelopes::version(name),
+                            "invalid_arguments",
+                            "Invalid trace inspection arguments",
+                        )
                     } else {
                         unknown(name)
                     };
@@ -706,6 +712,7 @@ impl Server {
                         prompt: get.text("prompt"),
                         request_id: get.text("request_id"),
                         config: None,
+                        tags: crate::features::tracing::Tags::from_json(arguments)?,
                     },
                     || context.check().is_err(),
                 );

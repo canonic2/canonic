@@ -38,6 +38,7 @@ fn agent_relay_reports_scoped_provider_usage_across_resume_and_disconnect() {
     let unmeasured = answer_fixture(&mut caller, json!({"kind":"codex","prompt":"First turn"}));
     assert!(unmeasured["report_id"].is_null());
     assert!(!runtime.manager.root.join("run-reports").exists());
+    assert!(unmeasured["trace_id"].is_string(), "{unmeasured}");
     let no_baseline = answer_fixture(
         &mut caller,
         json!({
@@ -50,6 +51,13 @@ fn agent_relay_reports_scoped_provider_usage_across_resume_and_disconnect() {
         "{unknown}"
     );
     assert!(unknown["data"]["executions"][0]["tokens"]["input"].is_null());
+    assert_eq!(unmeasured["trace_id"], no_baseline["trace_id"]);
+    let trace = inspection.call(
+        "trace_show",
+        json!({"id":no_baseline["span_id"],"span":true}),
+    );
+    assert_eq!(trace["data"]["tokens"]["input"], 20, "{trace}");
+    assert_eq!(trace["data"]["observed_model"], "fixture-codex", "{trace}");
 
     let (call, interim) = park_fixture(
         &mut caller,
@@ -173,6 +181,11 @@ fn nested_fixture_path(runtime: &Runtime) -> String {
     path
 }
 
+fn relay_diagnostic(runtime: &Runtime, result: &Value) -> Value {
+    let error = fs::read_to_string(runtime.manager.temp().join("relay-bin/fixture-error.log")).ok();
+    json!({"result":result,"fixture_error":error})
+}
+
 #[test]
 fn agent_relay_reports_only_verified_children_and_keeps_reports_after_removal() {
     let runtime = Runtime::new(json!({"version":2}));
@@ -180,23 +193,98 @@ fn agent_relay_reports_only_verified_children_and_keeps_reports_after_removal() 
     let mut caller = connect(&runtime, &path);
     let task_id = caller.agent_task(json!({"kind":"claude","prompt":"Nest one","measure":false}));
     let off = caller.agent_result(&task_id);
-    assert_eq!(off["data"]["outcome"], "completed", "{off}");
+    assert_eq!(
+        off["data"]["outcome"],
+        "completed",
+        "{}",
+        relay_diagnostic(&runtime, &off)
+    );
     let child: Value = serde_json::from_str(off["data"]["text"].as_str().unwrap()).unwrap();
     assert_eq!(child["data"]["outcome"], "completed", "{child}");
     assert!(child["data"]["report_id"].is_null(), "{child}");
     assert!(!runtime.manager.root.join("run-reports").exists());
 
+    let neighbor = runtime.manager.temp().join("neighbor");
+    fs::create_dir(&neighbor).unwrap();
+    fs::write(neighbor.join("hub.yml"), r#"{"version":2}"#).unwrap();
+    runtime.call(&[
+        "workspace",
+        "attach",
+        "neighbor",
+        neighbor.to_str().unwrap(),
+    ]);
+    let bin = runtime.manager.temp().join("relay-bin");
+    fs::write(bin.join("trace-child"), "neighbor").unwrap();
+    fs::write(bin.join("trace-grandchild"), "acme").unwrap();
     let task_id = caller.agent_task(json!({"kind":"claude","prompt":"Nest one",
-        "evidence":{"category":"implementation","role":"author"}}));
+        "evidence":{"category":"implementation","role":"author"},
+        "tags":{"workflow":"review"}}));
     let parent = caller.agent_result(&task_id);
-    assert_eq!(parent["data"]["outcome"], "completed", "{parent}");
+    assert_eq!(
+        parent["data"]["outcome"],
+        "completed",
+        "{}",
+        relay_diagnostic(&runtime, &parent)
+    );
     let child: Value = serde_json::from_str(parent["data"]["text"].as_str().unwrap()).unwrap();
     assert_eq!(
-        child["data"]["report_id"], parent["data"]["report_id"],
-        "{child}"
+        child["data"]["report_id"],
+        parent["data"]["report_id"],
+        "{}",
+        relay_diagnostic(&runtime, &child)
+    );
+    assert_eq!(child["data"]["trace_id"], parent["data"]["trace_id"]);
+    assert_ne!(child["data"]["span_id"], parent["data"]["span_id"]);
+    assert_ne!(
+        child["data"]["workspace_id"],
+        parent["data"]["workspace_id"]
+    );
+    let grandchild: Value = serde_json::from_str(child["data"]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(grandchild["data"]["trace_id"], parent["data"]["trace_id"]);
+    assert_eq!(
+        grandchild["data"]["workspace_id"],
+        parent["data"]["workspace_id"]
     );
     let id = parent["data"]["report_id"].as_str().unwrap();
     let report = runtime.call(&["report", "show", id]);
+    assert_verified_relay_report(&mut caller, &report, &parent);
+    fs::remove_file(bin.join("trace-grandchild")).unwrap();
+    let task_id = caller.agent_task(json!({
+        "kind":"codex","workspace":"neighbor","prompt":"Nested child",
+        "tags":{"workflow":"review"}
+    }));
+    let independent = caller.agent_result(&task_id);
+    assert_eq!(independent["data"]["outcome"], "completed", "{independent}");
+    assert_ne!(independent["data"]["report_id"], id, "{independent}");
+    let task = report["task_id"].as_str().unwrap();
+    let task_result = caller.call("task_show", json!({"workspace":task,"section":"summary"}));
+    assert_eq!(task_result["data"]["reports"]["total"], 1, "{task_result}");
+    runtime.wait(|status| status["state"] == "stopped");
+    runtime.call(&keep_all("acme"));
+    let removed = runtime.call(&["task", "show", "--workspace", task, "--section", "summary"]);
+    assert_eq!(removed["runtime_state"], "removed", "{removed}");
+    assert_eq!(removed["reports"]["total"], 1, "{removed}");
+    assert_retained_relay_traces(
+        &runtime,
+        &neighbor,
+        &path,
+        &parent,
+        &child,
+        &independent,
+        task,
+    );
+    assert_eq!(
+        runtime.call(&["report", "delete", id, "--yes"])["outcome"],
+        "deleted"
+    );
+    assert_eq!(
+        runtime.call(&["report", "list", "--task", task])["items"],
+        json!([])
+    );
+    assert!(caller.close().success());
+}
+
+fn assert_verified_relay_report(caller: &mut Client, report: &Value, parent: &Value) {
     assert_eq!(
         report["executions"][0]["tokens"]["cache_read_input"], 11,
         "{report}"
@@ -214,30 +302,50 @@ fn agent_relay_reports_only_verified_children_and_keeps_reports_after_removal() 
         caller.call("report_list", json!({"agent":"codex","role":"author"}))["data"]["items"],
         json!([])
     );
-    let neighbor = runtime.manager.temp().join("neighbor");
-    fs::create_dir(&neighbor).unwrap();
-    fs::write(neighbor.join("hub.yml"), r#"{"version":2}"#).unwrap();
-    runtime.call(&[
-        "workspace",
-        "attach",
-        "neighbor",
-        neighbor.to_str().unwrap(),
-    ]);
-    let task_id = caller.agent_task(json!({
-        "kind":"codex","workspace":"neighbor","prompt":"Nested child"
-    }));
-    let independent = caller.agent_result(&task_id);
-    assert_eq!(independent["data"]["outcome"], "completed", "{independent}");
-    assert_ne!(independent["data"]["report_id"], id, "{independent}");
-    let task = report["task_id"].as_str().unwrap();
-    let task_result = caller.call("task_show", json!({"workspace":task,"section":"summary"}));
-    assert_eq!(task_result["data"]["reports"]["total"], 1, "{task_result}");
-    runtime.wait(|status| status["state"] == "stopped");
-    runtime.call(&keep_all("acme"));
-    let removed = runtime.call(&["task", "show", "--workspace", task, "--section", "summary"]);
-    assert_eq!(removed["runtime_state"], "removed", "{removed}");
-    assert_eq!(removed["reports"]["total"], 1, "{removed}");
-    let mut other = Client::start_with_env(&runtime.manager.root, &neighbor, &[("PATH", &path)]);
+}
+
+fn assert_retained_relay_traces(
+    runtime: &Runtime,
+    neighbor: &Path,
+    path: &str,
+    parent: &Value,
+    child: &Value,
+    independent: &Value,
+    task: &str,
+) {
+    let id = parent["data"]["report_id"].as_str().unwrap();
+    let mut other = Client::start_with_env(&runtime.manager.root, neighbor, &[("PATH", path)]);
+    let traces = other.call("trace_list", json!({"tags":{"workflow":"review"}}));
+    let items = traces["data"]["items"].as_array().unwrap();
+    assert!(
+        items.iter().any(|span| span["workspace_id"] == task),
+        "{traces}"
+    );
+    assert!(
+        items
+            .iter()
+            .any(|span| span["workspace_id"] == independent["data"]["workspace_id"]),
+        "{traces}"
+    );
+    assert!(
+        items
+            .iter()
+            .any(|span| span["parent_span_id"] == child["data"]["span_id"]),
+        "{traces}"
+    );
+    assert!(
+        items
+            .iter()
+            .any(|span| span["parent_span_id"] == parent["data"]["span_id"]),
+        "{traces}"
+    );
+    assert_eq!(
+        other.call(
+            "trace_show",
+            json!({"id":child["data"]["span_id"],"span":true})
+        )["data"]["trace_id"],
+        parent["data"]["trace_id"]
+    );
     let reports = other.call("report_list", json!({"limit":1}));
     let next = &reports["data"]["next_cursor"];
     assert!(next.is_string(), "{reports}");
@@ -245,15 +353,6 @@ fn agent_relay_reports_only_verified_children_and_keeps_reports_after_removal() 
     assert_eq!(rest["data"]["items"].as_array().unwrap().len(), 1, "{rest}");
     assert!(reports["data"]["items"][0]["id"] == id || rest["data"]["items"][0]["id"] == id);
     assert!(other.close().success());
-    assert_eq!(
-        runtime.call(&["report", "delete", id, "--yes"])["outcome"],
-        "deleted"
-    );
-    assert_eq!(
-        runtime.call(&["report", "list", "--task", task])["items"],
-        json!([])
-    );
-    assert!(caller.close().success());
 }
 
 fn answer_fixture(caller: &mut Client, arguments: Value) -> Value {
