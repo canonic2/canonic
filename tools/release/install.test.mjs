@@ -59,6 +59,29 @@ test('installs the signed candidate bytes and runs the configured registration',
   assert.ok(verified.trim().endsWith(target.archive));
 });
 
+test('optional executables are installed on request and kept at the same version afterwards', async t => {
+  const { prefix, install } = setup(t, 'acme', { extra: { 'acme-helper': 'new helper' } });
+  const bin = path.join(prefix, 'bin');
+  await install();
+  assert.deepEqual(fs.readdirSync(bin), ['acme']);
+
+  await install({ extras: ['acme-helper'] });
+  assert.equal(fs.readFileSync(path.join(bin, 'acme-helper'), 'utf8'), 'new helper');
+
+  fs.writeFileSync(path.join(bin, 'acme-helper'), 'old helper');
+  await install();
+  assert.equal(fs.readFileSync(path.join(bin, 'acme-helper'), 'utf8'), 'new helper');
+  await assert.rejects(install({ extras: ['acme-other'] }), /no optional executable acme-other; it has acme-helper/);
+});
+
+test('an archive without a requested optional executable leaves the installation alone', async t => {
+  const { prefix, install } = setup(t, 'acme');
+  fs.mkdirSync(path.join(prefix, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(prefix, 'bin', 'acme'), 'previous');
+  await assert.rejects(install({ extras: ['acme-helper'] }), /has no acme-helper/);
+  assert.equal(fs.readFileSync(path.join(prefix, 'bin', 'acme'), 'utf8'), 'previous');
+});
+
 test('a refused signature or changed archive leaves the installed executable alone', async t => {
   const refused = setup(t, 'acme', { cosign: 1 });
   fs.mkdirSync(path.join(refused.prefix, 'bin'), { recursive: true });

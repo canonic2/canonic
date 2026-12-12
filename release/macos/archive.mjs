@@ -38,6 +38,19 @@ async function candidateAt(directory, product, version, target, commit, { platfo
   return { name, archive, original, checksum, candidate, binaryPath, architecture };
 }
 
+/**
+ * The executables BUILD.json records, as [path in the package, SHA-256]: the
+ * product's own in `binary_sha256` and any shipped beside it, by file name,
+ * in `additional_binaries`.
+ */
+function recordedBinaries(manifest, binaryPath) {
+  const additional = Object.entries(manifest.additional_binaries ?? {});
+  if (additional.some(([name]) => !/^[A-Za-z0-9][\w.-]*$/.test(name) || name === binaryPath)) {
+    throw new Error('The build record names an invalid additional executable.');
+  }
+  return [[binaryPath, manifest.binary_sha256], ...additional];
+}
+
 export async function signArchive(directory, output, product, version, target, commit, options = {}) {
   const { run = command, verify = verifyReleaseCode, signing = withReleaseSigning, waitForAcceptance = true } = options;
   const { name, archive, original, checksum, candidate, binaryPath, architecture } =
@@ -46,7 +59,6 @@ export async function signArchive(directory, output, product, version, target, c
   try {
     const packaged = path.join(working, archive);
     const extracted = path.join(working, 'verified');
-    const packagedBinary = path.join(extracted, name, binaryPath);
     const { fingerprint, notarizationId, sha256 } = await signing(async signer => {
       const stage = path.join(working, name);
       run('/usr/bin/tar', ['-xzf', original, '-C', working, name]);
@@ -55,16 +67,24 @@ export async function signArchive(directory, output, product, version, target, c
       if (entries.some(entry => !entry.isDirectory() && !entry.isFile())) {
         throw new Error('The staged archive contains unsupported file types.');
       }
-      const binary = path.join(stage, binaryPath);
       const manifestPath = path.join(stage, 'BUILD.json');
       const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      if (!fs.lstatSync(binary).isFile() || manifest.binary_sha256 !== await digest(binary) ||
-          run('/usr/bin/lipo', ['-archs', binary]).trim() !== architecture) {
-        throw new Error('The staged executable does not match its build record or architecture.');
+      const binaries = recordedBinaries(manifest, binaryPath);
+      for (const [file, sha256] of binaries) {
+        const binary = path.join(stage, file);
+        if (!fs.lstatSync(binary).isFile() || sha256 !== await digest(binary) ||
+            run('/usr/bin/lipo', ['-archs', binary]).trim() !== architecture) {
+          throw new Error(`The staged executable ${file} does not match its build record or architecture.`);
+        }
       }
       const { fingerprint } = signer;
-      await signer.withKeychain(sign => sign(binary));
-      manifest.binary_sha256 = await digest(binary);
+      await signer.withKeychain(sign => {
+        for (const [file] of binaries) sign(path.join(stage, file));
+      });
+      manifest.binary_sha256 = await digest(path.join(stage, binaryPath));
+      for (const file of Object.keys(manifest.additional_binaries ?? {})) {
+        manifest.additional_binaries[file] = await digest(path.join(stage, file));
+      }
       fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
       const notarizationId = waitForAcceptance ? await signer.notarize(stage) : await signer.submitNotarization(stage);
       // Match the native builders' portable owner, mode and timestamp metadata.
@@ -77,8 +97,11 @@ export async function signArchive(directory, output, product, version, target, c
         '-czf', packaged, '-C', working, name]);
       fs.mkdirSync(extracted);
       run('/usr/bin/tar', ['-xzf', packaged, '-C', extracted, name]);
-      if (await digest(packagedBinary) !== manifest.binary_sha256) throw new Error('The archive changed the signed executable.');
-      verify(packagedBinary, fingerprint);
+      for (const [file, sha256] of recordedBinaries(manifest, binaryPath)) {
+        const binary = path.join(extracted, name, file);
+        if (await digest(binary) !== sha256) throw new Error(`The archive changed the signed executable ${file}.`);
+        verify(binary, fingerprint);
+      }
       return { fingerprint, notarizationId, sha256: await digest(packaged) };
     });
     fs.writeFileSync(path.join(working, checksum), `${sha256}  ${archive}\n`);
