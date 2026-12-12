@@ -30,7 +30,6 @@ jobs:
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: agent-kit
-      macos: true
 
   windows:
     uses: ./.github/workflows/ci-windows.yml

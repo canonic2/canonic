@@ -27,7 +27,6 @@ jobs:
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: registry-kit
-      macos: true
 
   windows:
     uses: ./.github/workflows/ci-windows.yml

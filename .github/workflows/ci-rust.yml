@@ -6,10 +6,6 @@ on:
       package:
         required: true
         type: string
-      macos:
-        description: Also run the tests on macOS
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -116,7 +112,7 @@ jobs:
   # Skip macOS runs on pull requests that only touch release workflows, scripts,
   # or top-level notes that macOS tests never compile or read.
   macos-scope:
-    if: inputs.macos && github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request'
     name: ${{ inputs.package }} • Select macOS job
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -151,7 +147,7 @@ jobs:
 
   macos:
     needs: macos-scope
-    if: ${{ !cancelled() && inputs.macos && needs.macos-scope.result != 'failure' && (github.event_name != 'pull_request' || needs.macos-scope.outputs.run == 'true') }}
+    if: ${{ !cancelled() && needs.macos-scope.result != 'failure' && (github.event_name != 'pull_request' || needs.macos-scope.outputs.run == 'true') }}
     name: ${{ inputs.package }} • Tests (macOS arm64)
     # Route trusted canonic2/canonic runs to NoMac CI to avoid GitHub's
     # macos-15 arm64 queue; fork PR protection relies on repo approval policy.
@@ -187,14 +183,67 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        if: inputs.package != 'testrun'
         with:
           tool: cargo-nextest
-      - name: Configure Nextest reporting
-        run: printf '[profile.default.junit]\npath = "ci-junit.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
+      - name: Set up Android build prerequisites
+        if: inputs.package == 'testrun'
+        run: |
+          retry() {
+            local delay
+            for delay in 15 30 60 120 240 0; do
+              "$@" && return
+              [[ "$delay" != 0 ]] || return 1
+              echo "$1 failed; retrying in ${delay}s" >&2
+              sleep "$delay"
+            done
+          }
+          if ! javac -version >/dev/null 2>&1; then
+            retry brew install openjdk@17
+            JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
+            export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
+            printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
+            printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+          fi
+          sdk="${ANDROID_HOME:-$RUNNER_TEMP/android-sdk}"
+          if [[ ! -f "$sdk/platforms/android-36/android.jar" || ! -x "$sdk/build-tools/36.0.0/d8" ]]; then
+            # Match the checksum-pinned macOS tools used by Testrun release builds.
+            zip="$RUNNER_TEMP/android-tools.zip"
+            download_tools() {
+              curl --proto '=https' --tlsv1.2 -fsSL -o "$zip" \
+                https://dl.google.com/android/repository/commandlinetools-mac_arm64-15859902_latest.zip &&
+                echo "835b62a26162b229b441d1f6d4680383815a270809eb33522c0d480fa5002c4e  $zip" | shasum -a 256 --check
+            }
+            install_packages() {
+              # sdkmanager resumes partial downloads, so drop a damaged one first.
+              rm -rf "$sdk/.temp" "$sdk/.downloadIntermediates"
+              printf 'y\n%.0s' {1..32} > "$RUNNER_TEMP/android-licenses"
+              "$RUNNER_TEMP/android-tools/cmdline-tools/bin/sdkmanager" --sdk_root="$sdk" \
+                "platforms;android-36" "build-tools;36.0.0" < "$RUNNER_TEMP/android-licenses"
+            }
+            retry download_tools
+            unzip -q "$zip" -d "$RUNNER_TEMP/android-tools"
+            retry install_packages
+          fi
+          printf 'ANDROID_HOME=%s\n' "$sdk" >> "$GITHUB_ENV"
+      # Each package runs the tests its Linux job runs. Testrun's features
+      # select live acceptance suites, so they stay off.
       - name: Run tests
         env:
           NEXTEST_STATUS_LEVEL: fail
-        run: cargo nextest run --locked --all-features --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          printf '[profile.default.junit]\npath = "ci-junit.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
+          case "$PACKAGE" in
+            shield)
+              cargo nextest run --locked --workspace --exclude xtask --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
+              cargo nextest run --locked --package xtask ;;
+            testrun)
+              cargo test --locked --all-targets -- --test-threads=4
+              cargo test --locked --package xtask ;;
+            *)
+              cargo nextest run --locked --all-features --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" ;;
+          esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

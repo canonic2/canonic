@@ -93,14 +93,13 @@ jobs:
       test-target: integration
       tests: test(/^cli::(windows_cli_|explicit_target_usage_and_legacy_launch_refusals_are_discoverable|help_lists_available_commands)/)
 
-  # macOS runners are scarce and billed per minute. The macOS job is CI's only
-  # macOS build of Hub and its path dependencies, so a pull request skips it
-  # only when every changed file is one that job never builds or reads. Pushes
-  # to main, manual runs and any failure to list the files run it.
+  # The macOS job is CI's only macOS build of Hub and its path dependencies, so
+  # a pull request skips it only when every changed file is one that job never
+  # builds or reads. Manual runs and any failure to list the files run it.
   macos-scope:
     needs: changes
     if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
-    name: Select the macOS runtime job
+    name: Hub • Select macOS job
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -135,14 +134,14 @@ jobs:
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
-  recovery-macos:
+  macos:
     needs: [changes, macos-scope]
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' && needs.macos-scope.result != 'failure' && (github.event_name != 'pull_request' || needs.macos-scope.outputs.run == 'true') }}
-    name: Hub runtime on macOS
+    name: Hub • Tests (macOS arm64)
     # Route trusted canonic2/canonic runs to NoMac CI to avoid GitHub's
     # macos-15 arm64 queue; fork PR protection relies on repo approval policy.
     runs-on: ${{ github.repository == 'canonic2/canonic' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'canonic2/canonic')) && 'nomac' || 'macos-15' }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -170,7 +169,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: packages/hub -> target
-          shared-key: hub-recovery-macos
+          shared-key: hub-macos
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
@@ -178,32 +177,16 @@ jobs:
           tool: cargo-nextest
       - name: Configure test reporting
         run: printf '[profile.default.junit]\npath = "ci-macos.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
-      # One invocation builds the library tests and the integration binary
-      # together. These tests mostly wait on processes and sockets, so they run
-      # more at once than the runner has cores.
-      - name: Test runtime, scaling, retained cleanup and confirmed release
+      - name: Run tests
         env:
           NEXTEST_STATUS_LEVEL: fail
-        run: >-
-          cargo nextest run --locked --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
-          --lib --test integration --no-tests=fail --test-threads 8
-          -E '(kind(lib) & test(/^execution::coordination::tests::(retained_compose_cleanup_|confirmed_forget_|corrupt_frozen_plan_recovery_)/))
-          | (binary(integration) & (test(workspaces::runtime::) | test(workspaces::scaling::)))'
-      # --no-tests=fail covers only the combined selection; each half must
-      # still find tests after a rename.
-      - name: Check both selections ran tests
         run: |
-          report=target/nextest/default/ci-macos.xml
-          for suite in canonic-hub canonic-hub::integration; do
-            if ! grep -q "classname=\"$suite\"" "$report"; then
-              echo "::error::The $suite selection ran no tests"
-              exit 1
-            fi
-          done
+          cargo nextest run --locked --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
+          cargo test --locked -p xtask
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: hub-macos-runtime-tests-${{ github.run_attempt }}
+          name: hub-macos-arm64-tests-${{ github.run_attempt }}
           path: |
             packages/hub/target/nextest/default/ci-*.xml
           if-no-files-found: ignore

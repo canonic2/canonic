@@ -70,13 +70,12 @@ jobs:
               else
                 (["x86_64", "aarch64"] | map("windows / \($product) on \(.)-pc-windows-msvc")) as $windows |
                 if $product == "hub" then
-                  [["Hub • Linux x64", "Hub runtime on macOS"] + $windows,
+                  [["Hub • Linux x64", "Hub • Tests (macOS arm64)"] + $windows,
                    ["Hub • Rustfmt", "Hub • Clippy (Linux x64)", "Hub • Tests (Linux x64)",
                     "Hub • Doctests", "Hub • Release packaging", "Hub runtime on macOS"] + $windows]
                 else
-                  (if $product == "shield" or $product == "testrun" then [] else ["Tests (macOS arm64)"] end) as $macos |
-                  [(["Linux x64"] + $macos | map("check / \($product) • \(.)")) + $windows,
-                   (["Rustfmt", "Clippy (Linux x64)", "Tests (Linux x64)", "Doctests", "Packaging"] + $macos | map("check / \($product) • \(.)")) + $windows]
+                  [(["Linux x64", "Tests (macOS arm64)"] | map("check / \($product) • \(.)")) + $windows,
+                   (["Rustfmt", "Clippy (Linux x64)", "Tests (Linux x64)", "Doctests", "Packaging", "Tests (macOS arm64)"] | map("check / \($product) • \(.)")) + $windows]
                 end
               end) as $accepted |
               if $run.status == "completed" and $run.conclusion == "success" and
