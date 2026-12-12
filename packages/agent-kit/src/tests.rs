@@ -482,7 +482,7 @@ fn config_host_definition_round_trip(agent: &str, init: &str) {
             "# Written by `acme mcp setup --agent {agent}`; rerun it to change this file.\n\
              schema_version: 1\n\
              connection:\n  transport: stdio\n  command: \"acme\"\n  args: [\"mcp\", \"serve\"]\n\
-             permissions:\n  tools:\n    \"observe\": allow\n\
+             permissions:\n  agents: [\"claude\", \"codex\"]\n  tools:\n    \"observe\": allow\n\
              # Offered without approval: [\"app_uninstall\"]\n"
         )
     );
@@ -2640,6 +2640,77 @@ fn unowned_definitions_are_adopted_only_in_an_exact_generated_form() {
         matches!(prepare(&context, &selected), Err(Error::Conflict(_))),
         "{agent}"
     );
+}
+
+#[test]
+fn unowned_definitions_from_older_releases_are_upgraded_unless_edited() {
+    let (_temp, mut context) = fixture();
+    context.prompt_hook = Some(json!({"hooks":[
+        {"type":"command","command":"acme hook","timeout":5,"statusMessage":"Loading"}
+    ]}));
+    let folder = context.root.join(".hub");
+    fs::create_dir_all(folder.join("mcp")).unwrap();
+    fs::write(folder.join("config.yml"), "schema_version: 1\n").unwrap();
+    context.tools = vec![
+        Tool::new("observe", "Inspect", true),
+        Tool::new("drop", "Delete", false),
+    ];
+    let host = agents::config_host("hub").unwrap();
+    let approved = ["observe".to_owned()];
+    let path = folder.join("mcp/acme.yml");
+    let selected = options(&["hub"]);
+    for record_offered in [false, true] {
+        let current = agents::definition(
+            host,
+            &context,
+            Scope::Project,
+            &approved,
+            &[],
+            record_offered,
+        )
+        .unwrap();
+        // Older releases approved tools without naming the agents they apply
+        // to, and published the prompt hook only to Claude Code and Codex.
+        let older_hooks = format!(
+            "hooks: {}",
+            json!([{"agents":["claude","codex"],"events":["user_prompt_submit"],
+                "command":"acme hook","timeout":5,"status_message":"Loading"}])
+        );
+        let older: String = current
+            .lines()
+            .filter(|line| *line != "  agents: [\"claude\", \"codex\"]")
+            .map(|line| {
+                if line.starts_with("hooks: ") {
+                    &older_hooks
+                } else {
+                    line
+                }
+            })
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        assert_ne!(older, current);
+
+        fs::write(&path, format!("{older}# mine\n")).unwrap();
+        assert!(matches!(
+            prepare(&context, &selected),
+            Err(Error::Conflict(_))
+        ));
+
+        // A fresh clone has the committed file and no ownership record.
+        fs::write(&path, &older).unwrap();
+        let plan = prepare(&context, &selected).unwrap();
+        assert!(plan.requires_confirmation());
+        plan.apply().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), current);
+        let repeat = prepare(&context, &selected).unwrap();
+        assert_eq!(repeat.apply().unwrap()["status"], "unchanged");
+
+        let removal = Options {
+            remove: true,
+            ..selected.clone()
+        };
+        prepare(&context, &removal).unwrap().apply().unwrap();
+    }
 }
 
 #[test]

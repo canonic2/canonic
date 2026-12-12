@@ -1,7 +1,7 @@
 //! Reviewed native prompt-hook edits, sharing setup's publication and ownership.
 use super::{
-    Change, Context, Error, Inputs, Kind, Options, Result, ledger, next_record, owned_sides,
-    ownership, storage,
+    Change, Context, Error, Inputs, Kind, Options, Result, next_record, owned_sides, read_ledger,
+    storage,
 };
 use crate::Format;
 use crate::document::Prepared;
@@ -166,13 +166,13 @@ pub(super) fn codex(
     context: &Context,
     options: &Options,
     inputs: &Inputs,
+    project_ledger_dir: Option<&str>,
 ) -> Result<Option<Change>> {
     // Native Codex homes follow the same override as its MCP configuration.
     let destination = crate::agents::destination(context, "codex", options.scope)?;
     let path = destination.path.with_file_name("hooks.json");
-    let ledger = ledger(context, &path);
-    let ledger_before = inputs.read(&ledger)?;
-    let owned = ownership(context, &path, ledger_before.as_deref())?;
+    let ledger = read_ledger(context, &path, inputs, project_ledger_dir)?;
+    let owned = ledger.record.as_ref();
     if owned.is_none() && (options.remove || context.prompt_hook.is_none()) {
         return Ok(None);
     }
@@ -196,7 +196,7 @@ pub(super) fn codex(
         return Ok(None);
     }
     let before = inputs.read(&path)?;
-    let previous_groups: Vec<_> = owned_sides(owned.as_ref()).collect();
+    let previous_groups: Vec<_> = owned_sides(owned).collect();
     let document = inputs.document(&path, Format::Json)?;
     let update = edit(&document, EVENT, &previous_groups, requested)?;
     let edited = document.edit_settings(None, update.groups_for_edit())?;
@@ -204,7 +204,15 @@ pub(super) fn codex(
         return Ok(None);
     }
     let desired = update.owned.filter(|_| !options.remove);
-    let (record, ownership) = next_record(context, &path, owned.as_ref(), update.observed, desired);
+    let (record, ownership) = next_record(
+        context,
+        &path,
+        owned,
+        update.observed,
+        desired,
+        ledger.legacy.is_some(),
+        project_ledger_dir,
+    );
     let after = if before.is_none() && options.remove {
         None
     } else {
@@ -217,8 +225,9 @@ pub(super) fn codex(
         path,
         before,
         after,
-        ledger,
-        ledger_before,
+        ledger: ledger.path,
+        ledger_before: ledger.before,
+        legacy_ledger: ledger.legacy,
         ownership,
         launch: None,
     }))
@@ -347,6 +356,7 @@ pub(super) fn copilot_cli(
     context: &Context,
     options: &Options,
     inputs: &Inputs,
+    project_ledger_dir: Option<&str>,
 ) -> Result<Option<Change>> {
     let Some(path) = hooks_path(
         "copilot-cli",
@@ -359,9 +369,8 @@ pub(super) fn copilot_cli(
     else {
         return Ok(None);
     };
-    let ledger = ledger(context, &path);
-    let ledger_before = inputs.read(&ledger)?;
-    let owned = ownership(context, &path, ledger_before.as_deref())?;
+    let ledger = read_ledger(context, &path, inputs, project_ledger_dir)?;
+    let owned = ledger.record.as_ref();
     let requested = match context.prompt_hook.as_ref().filter(|_| !options.remove) {
         Some(group) => copilot_handlers(group)?,
         None => None,
@@ -385,7 +394,7 @@ pub(super) fn copilot_cli(
         .map(|text| validate_copilot_envelope(text, &path.display().to_string()))
         .transpose()?
         .is_some_and(|config| config.get("version").is_some());
-    let previous_items: Vec<&Value> = owned_sides(owned.as_ref()).flat_map(flat_items).collect();
+    let previous_items: Vec<&Value> = owned_sides(owned).flat_map(flat_items).collect();
     let document = inputs.document(&path, Format::Json)?;
     let update = edit_flat(&document, &previous_items, requested.as_deref())?;
     let desired = update.owned.filter(|_| !options.remove);
@@ -407,7 +416,15 @@ pub(super) fn copilot_cli(
     if before == after && owned.is_none() {
         return Ok(None);
     }
-    let (record, ownership) = next_record(context, &path, owned.as_ref(), update.observed, desired);
+    let (record, ownership) = next_record(
+        context,
+        &path,
+        owned,
+        update.observed,
+        desired,
+        ledger.legacy.is_some(),
+        project_ledger_dir,
+    );
     Ok(Some(Change {
         kind: Kind::PromptHook,
         agents: vec!["copilot-cli".into()],
@@ -415,8 +432,9 @@ pub(super) fn copilot_cli(
         path,
         before,
         after,
-        ledger,
-        ledger_before,
+        ledger: ledger.path,
+        ledger_before: ledger.before,
+        legacy_ledger: ledger.legacy,
         ownership,
         launch: None,
     }))

@@ -11,7 +11,6 @@ use super::super::{
     permissions, privacy,
     resolve::{Activation, Effective, Server},
 };
-use crate::integrations::agent_setup::agents;
 use crate::integrations::hosts;
 use crate::integrations::hosts::{Feature, Format, NativeConnection, NativeEnv};
 use crate::integrations::workspace_mcp;
@@ -381,9 +380,14 @@ fn destination(
             Ok((file.path.into(), file.key.into(), file.format))
         }
         Scope::User => {
-            let (path, key, format) =
-                agents::file(&root.path, &root.path, agent_homes, host, false)
-                    .map_err(|error| refuse(error.to_string()))?;
+            let (path, key, format) = canonic_agent_kit::destination_file(
+                &root.path,
+                &root.path,
+                agent_homes,
+                host,
+                canonic_agent_kit::Scope::User,
+            )
+            .map_err(|error| refuse(error.to_string()))?;
             let name = path
                 .strip_prefix(&root.path)
                 .map_or_else(|_| path.clone(), Path::to_path_buf);

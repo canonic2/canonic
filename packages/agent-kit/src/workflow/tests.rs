@@ -111,3 +111,212 @@ fn unchanged_rerun_inspects_without_edits_and_bounds_preparation_edits() {
         assert!(matches!(plan.apply(), Err(Error::Conflict(_))));
     }
 }
+
+fn minimal_context() -> (tempfile::TempDir, Context) {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let context = Context {
+        product: "acme".into(),
+        program: base.join("acme"),
+        arguments: vec!["mcp".into(), "serve".into()],
+        launch_command: None,
+        check_arguments: vec!["--check".into()],
+        root: base.join("project"),
+        home: base.join("home"),
+        state: base.join("state"),
+        agent_homes: BTreeMap::new(),
+        tools: vec![
+            Tool::new("observe", "Observe.", true),
+            Tool::new("remove", "Remove.", false),
+        ],
+        prompt_hook: None,
+    };
+    fs::create_dir_all(&context.root).unwrap();
+    fs::create_dir_all(&context.home).unwrap();
+    (temp, context)
+}
+
+#[test]
+fn opencode_v2_file_refusal_blocks_setup_and_allows_v1_server_named_servers() {
+    let (_temp, context) = minimal_context();
+    let path = context.root.join("opencode.jsonc");
+    let v2 =
+        "{\n  // OpenCode 2.x\n  \"mcp\": {\"servers\": {\"example\": {\"type\": \"local\"}}}\n}\n";
+    fs::write(&path, v2).unwrap();
+    let options = Options {
+        agents: vec!["opencode".into()],
+        ..Options::default()
+    };
+    let error = prepare(&context, &options).err().expect("V2 file refused");
+    assert!(matches!(error, Error::InvalidSelection(_)));
+    assert!(error.to_string().contains("mcp.servers"), "{error}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), v2);
+
+    let v1 = r#"{"mcp":{"servers":{"type":"local","command":["other"]}}}"#;
+    fs::write(&path, v1).unwrap();
+    let plan = prepare(&context, &options).unwrap();
+    let review = plan.review();
+    assert!(
+        review["version_requirements"][0]
+            .as_str()
+            .unwrap()
+            .contains("OpenCode 1.x")
+    );
+    assert!(human(&review).contains("OpenCode 1.x"));
+    plan.apply().unwrap();
+    let file: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(file["mcp"]["servers"]["command"], json!(["other"]));
+    assert_eq!(file["mcp"]["acme"]["type"], "local");
+}
+
+#[test]
+fn unknown_approve_tool_is_rejected_without_writing() {
+    let (_temp, context) = minimal_context();
+    let options = Options {
+        agents: vec!["codex".into()],
+        approved: Some(vec!["nonexistent".into()]),
+        ..Options::default()
+    };
+    let error = prepare(&context, &options)
+        .err()
+        .expect("unknown tool refused");
+    assert!(matches!(error, Error::InvalidSelection(_)));
+    assert!(
+        error.to_string().contains("Unknown --approve-tool"),
+        "{error}"
+    );
+    assert!(!context.root.join(".codex/config.toml").exists());
+}
+
+#[test]
+fn omit_default_approvals_skips_fresh_approvals_and_keeps_new_tools_unapproved() {
+    let (_temp, mut context) = minimal_context();
+    let policy = SetupPolicy {
+        omit_default_approvals: true,
+        ..SetupPolicy::DEFAULT
+    };
+    let options = Options {
+        agents: vec!["claude".into(), "codex".into()],
+        ..Options::default()
+    };
+    let session = PreparationSession::new(&context, Scope::Project, policy);
+    assert_eq!(
+        session.picker_defaults(&options),
+        (vec!["observe".into()], false)
+    );
+    let fresh = session.prepare(&options).unwrap();
+    assert!(fresh.approvals().is_empty());
+    assert!(fresh.review()["tool_approvals"].is_null());
+    fresh.apply().unwrap();
+    assert!(!context.root.join(".claude/settings.local.json").exists());
+    let codex_text = fs::read_to_string(context.root.join(".codex/config.toml")).unwrap();
+    assert!(!codex_text.contains("approval_mode"));
+
+    // Explicit reset writes catalog defaults; newly added tools stay unapproved.
+    let reset = Options {
+        reset_tool_permissions: true,
+        ..options.clone()
+    };
+    prepare_with_policy(&context, &reset, policy)
+        .unwrap()
+        .apply()
+        .unwrap();
+    context
+        .tools
+        .push(Tool::new("new_default", "Added later.", true));
+    let repeat = prepare_with_policy(&context, &options, policy)
+        .unwrap()
+        .review();
+    assert_eq!(repeat["tool_approvals"]["approved"], json!(["observe"]));
+    assert_eq!(
+        repeat["tool_approvals"]["ask"],
+        json!(["remove", "new_default"])
+    );
+
+    // Removal writes no approvals, whatever was saved.
+    let removal = Options {
+        remove: true,
+        ..options
+    };
+    let plan = prepare_with_policy(&context, &removal, policy).unwrap();
+    assert!(plan.approvals().is_empty());
+    assert!(plan.review()["tool_approvals"].is_null());
+}
+
+#[test]
+fn project_ledger_dir_stores_relative_records_and_migrates_legacy_ledgers() {
+    let (temp, mut context) = minimal_context();
+    let policy = SetupPolicy {
+        project_ledger_dir: Some(".acme/local/agent-setup"),
+        ..SetupPolicy::DEFAULT
+    };
+    let options = Options {
+        agents: vec!["codex".into()],
+        ..Options::default()
+    };
+    // Seed a pending legacy per-user ledger and confirm setup migrates and retires it.
+    let path = context.root.join(".codex/config.toml");
+    let legacy = ledger(&context, &path);
+    let initial_review = prepare_with_policy(&context, &options, policy)
+        .unwrap()
+        .review();
+    let record = storage::Record {
+        version: 1,
+        path: path.clone(),
+        product: "acme".into(),
+        previous: None,
+        desired: Some(initial_review["registrations"][0]["entry"].clone()),
+        pending: true,
+    };
+    storage::write(
+        &legacy,
+        &serde_json::to_string(&record).unwrap(),
+        true,
+        None,
+    )
+    .unwrap();
+
+    let plan = prepare_with_policy(&context, &options, policy).unwrap();
+    assert!(plan.uses_project_ledgers());
+    assert!(plan.has_changes());
+    plan.apply().unwrap();
+    assert!(!legacy.exists());
+    // Joining to a canonical Windows root rewrites separators, and the record's
+    // name hashes that spelling, so take the relative path from the joined one.
+    let relative = path.strip_prefix(&context.root).unwrap();
+    let project_ledger = context
+        .root
+        .join(".acme/local/agent-setup/acme")
+        .join(format!("{}.json", storage::identity(relative)));
+    let migrated: storage::Record =
+        serde_json::from_str(&fs::read_to_string(&project_ledger).unwrap()).unwrap();
+    assert!(!migrated.pending);
+    assert_eq!(migrated.path, std::path::Path::new(".codex/config.toml"));
+
+    // A migration interrupted after the project record was written leaves the
+    // per-user record behind; the next setup still retires it, so a later
+    // removal cannot resurrect stale ownership from it.
+    storage::write(
+        &legacy,
+        &serde_json::to_string(&record).unwrap(),
+        true,
+        None,
+    )
+    .unwrap();
+    let recovery = prepare_with_policy(&context, &options, policy).unwrap();
+    assert!(recovery.has_changes());
+    recovery.apply().unwrap();
+    assert!(!legacy.exists());
+    assert!(
+        !prepare_with_policy(&context, &options, policy)
+            .unwrap()
+            .has_changes()
+    );
+
+    // Moving the project folder preserves ownership under project_ledger_dir.
+    let moved = temp.path().canonicalize().unwrap().join("moved");
+    fs::rename(&context.root, &moved).unwrap();
+    context.root = moved;
+    let repeat = prepare_with_policy(&context, &options, policy).unwrap();
+    assert!(!repeat.has_changes());
+}

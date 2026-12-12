@@ -29,8 +29,9 @@ release is not cached. `rustfmt --edition 2024 crates/hub/src/interface/cli.rs` 
 the named files and every module they declare in a separate file, so naming
 `crates/hub/src/lib.rs` formats the whole crate.
 
-`mcp setup` uses `src/integrations/agent_setup.rs` and `src/integrations/agent_setup/` for host codecs,
-ownership, review and recovery, independently of runtime/workspace startup.
+`mcp setup` uses `canonic-agent-kit` for host codecs, ownership, review and recovery,
+independently of runtime/workspace startup. `src/integrations/agent_setup.rs` and
+`src/integrations/agent_setup/` hold Hub's options, policy and confirmation.
 
 `crates/hub/build.rs` calls `canonic_mcp_kit::docs::build::embed_into` to validate and bundle the
 Markdown guides under the package's `docs/`.

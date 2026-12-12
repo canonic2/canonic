@@ -42,6 +42,9 @@ struct Change {
     after: Option<String>,
     ledger: PathBuf,
     ledger_before: Option<String>,
+    /// An earlier per-user record for a project file, removed once the
+    /// project's own record is published.
+    legacy_ledger: Option<(PathBuf, String)>,
     record: storage::Record,
     ownership: OwnershipChange,
     launch: Option<Value>,
@@ -52,8 +55,10 @@ pub struct Plan {
     context: Context,
     scope: Scope,
     remove: bool,
+    project_ledger_dir: Option<&'static str>,
     changes: Vec<Change>,
     other_scopes: Vec<Value>,
+    version_requirements: Vec<&'static str>,
     /// Explicit edits can align agents, while ordinary setup preserves each saved list.
     approvals: BTreeMap<String, Vec<String>>,
     /// Unmarked tools that Claude Code still approves through permission rules
@@ -107,6 +112,20 @@ impl<'a> PreparationSession<'a> {
         prepare_inputs(self.context, options, &self.inputs, self.policy)
     }
 
+    /// Return the initial tool-permission picker marks and whether they came from a saved choice.
+    #[must_use]
+    pub fn picker_defaults(&self, options: &Options) -> (Vec<String>, bool) {
+        let selection = approved(
+            self.context,
+            options,
+            &options.agents,
+            &self.inputs,
+            self.policy,
+            true,
+        );
+        (selection.approved, selection.saved)
+    }
+
     /// Resolve the selected agents and any requested permission edits.
     /// Returns `None` when the person cancels a picker.
     ///
@@ -151,7 +170,8 @@ impl<'a> PreparationSession<'a> {
                     .iter()
                     .any(|id| agents::APPROVALS.contains(&id.as_str()))
             {
-                let Some(selected) = permissions(context, &options, &self.inputs)? else {
+                let Some(selected) = permissions(context, &options, &self.inputs, self.policy)?
+                else {
                     return Ok(None);
                 };
                 options.approved = Some(selected);
@@ -171,6 +191,44 @@ impl Plan {
                 .any(|change| change.ownership == OwnershipChange::Material)
     }
 
+    /// Whether applying this plan would modify any configuration file or ownership ledger.
+    #[must_use]
+    pub fn has_changes(&self) -> bool {
+        !self.unchanged()
+    }
+
+    /// All agent identifiers referenced by the plan's changes.
+    #[must_use]
+    pub fn agents(&self) -> BTreeSet<String> {
+        self.changes
+            .iter()
+            .flat_map(|change| change.agents.iter().cloned())
+            .collect()
+    }
+
+    /// Tool approvals the plan writes per approval-capable agent.
+    #[must_use]
+    pub fn approvals(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.approvals
+    }
+
+    /// Version requirements active for the selected agents and scope.
+    #[must_use]
+    pub fn version_requirements(&self) -> &[&'static str] {
+        &self.version_requirements
+    }
+
+    /// Whether any pending change writes an ownership ledger under the project root.
+    #[must_use]
+    pub fn uses_project_ledgers(&self) -> bool {
+        self.project_ledger_dir.is_some_and(|dir| {
+            let base = self.context.root.join(dir);
+            self.changes
+                .iter()
+                .any(|change| !self.settled(change) && change.ledger.starts_with(&base))
+        })
+    }
+
     /// Binds a remote confirmation to the exact current and proposed file bytes.
     ///
     /// # Errors
@@ -185,6 +243,14 @@ impl Plan {
                 change.before.as_deref(),
                 change.after.as_deref(),
                 change.ledger_before.as_deref(),
+                change
+                    .legacy_ledger
+                    .as_ref()
+                    .and_then(|(path, _)| path.to_str()),
+                change
+                    .legacy_ledger
+                    .as_ref()
+                    .map(|(_, bytes)| bytes.as_str()),
                 Some(record.as_str()),
             ] {
                 if let Some(part) = part {
@@ -217,6 +283,7 @@ impl Plan {
             "operation":if self.remove {"remove"} else {"install or repair"},
             "confirmation_required":self.requires_confirmation(),
             "other_scopes":self.other_scopes,
+            "version_requirements":self.version_requirements,
             "tool_approvals":tool_approvals,
             "registrations":self.changes.iter().map(|c| {
                 let mut row = json!({"agents":c.agents,"path":c.path,
@@ -360,8 +427,15 @@ impl Plan {
         Ok(())
     }
     fn validate(change: &Change) -> Result<()> {
+        let legacy_changed = match &change.legacy_ledger {
+            Some((legacy_path, legacy_before)) => {
+                storage::read(legacy_path)?.as_deref() != Some(legacy_before.as_str())
+            }
+            None => false,
+        };
         if storage::read(&change.path)? != change.before
             || storage::read(&change.ledger)? != change.ledger_before
+            || legacy_changed
         {
             return Err(Error::Conflict(format!(
                 "Configuration changed after review: {}; run setup again",
@@ -415,7 +489,7 @@ impl Plan {
         }
         if self.remove {
             storage::remove(&change.ledger)?;
-            return Ok(());
+            return Self::retire_legacy(change);
         }
         record.previous = record.desired.clone();
         record.pending = false;
@@ -424,7 +498,19 @@ impl Plan {
             &serde_json::to_string_pretty(&record).map_err(|e| Error::invalid(e.to_string()))?,
             true,
             Some(&pending),
-        )
+        )?;
+        Self::retire_legacy(change)
+    }
+
+    /// Remove an earlier per-user record once the project holds its own.
+    fn retire_legacy(change: &Change) -> Result<()> {
+        if let Some((legacy, _)) = &change.legacy_ledger {
+            match storage::remove(legacy) {
+                Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
+                other => other?,
+            }
+        }
+        Ok(())
     }
 }
 
@@ -455,6 +541,88 @@ pub(crate) fn prepare_inputs(
     inputs: &Inputs,
     policy: SetupPolicy,
 ) -> Result<Plan> {
+    validate_request(context, options)?;
+    validate_policy(options, policy)?;
+    let (approvals, remembered) = select_approvals(context, options, inputs, policy);
+    let remembered = |id: &str| remembered.get(id).map_or(&[][..], Vec::as_slice);
+    let mut plan = Plan {
+        context: context.clone(),
+        scope: options.scope,
+        remove: options.remove,
+        project_ledger_dir: policy.project_ledger_dir,
+        changes: Vec::new(),
+        other_scopes: Vec::new(),
+        version_requirements: Vec::new(),
+        approvals,
+        kept_by_other_rules: Vec::new(),
+        other_rules: Vec::new(),
+    };
+    let mut selected = BTreeSet::new();
+    for id in &options.agents {
+        if !selected.insert(id.as_str()) {
+            continue;
+        }
+        if !options.remove
+            && let Some(requirement) = agents::surface(id)
+                .and_then(|surface| surface.version_requirement_for(options.scope))
+        {
+            plan.version_requirements.push(requirement);
+        }
+        if let Some(host) = agents::config_host(id) {
+            plan.changes.extend(definition_change(
+                host,
+                context,
+                options,
+                plan.approvals.get(id).map_or(&[], Vec::as_slice),
+                remembered(id),
+                plan.approvals.contains_key(id) || !remembered(id).is_empty(),
+                inputs,
+                policy.project_ledger_dir,
+            )?);
+            continue;
+        }
+        let mut destination = agents::destination(context, id, options.scope)?;
+        if policy.project_directory && options.scope == Scope::Project {
+            agents::project_directory(&mut destination.entry, id, context);
+        }
+        if id == "codex" && (plan.approvals.contains_key(id) || !remembered(id).is_empty()) {
+            agents::codex_approvals(
+                &mut destination.entry,
+                &context.tools,
+                plan.approvals.get(id).map_or(&[], Vec::as_slice),
+                remembered(id),
+            );
+        }
+        plan.other_scopes
+            .extend(other_scope(context, id, options.scope, inputs));
+        if let Some(existing) = plan.changes.iter_mut().find(|c| c.path == destination.path) {
+            if !existing.agents.contains(id) {
+                existing.agents.push(id.clone());
+            }
+            continue;
+        }
+        plan.changes.extend(server_change(
+            context,
+            options,
+            destination,
+            inputs,
+            policy.project_ledger_dir,
+        )?);
+        if id == "codex"
+            && let Some(change) = hooks::codex(context, options, inputs, policy.project_ledger_dir)?
+        {
+            plan.changes.push(change);
+        }
+    }
+    // Hooks need the settings change even without tools; other-rule coverage
+    // only matters for tools, so a product without them never parses the file
+    // unless it owns something there.
+    prepare_native_hooks(context, options, &mut plan, remembered("claude"), inputs)?;
+    Ok(plan)
+}
+
+/// Refuse an invalid product name, an empty selection or an unknown tool.
+fn validate_request(context: &Context, options: &Options) -> Result<()> {
     if context.product.is_empty()
         || context.product.len() > 64
         || !context
@@ -471,80 +639,47 @@ pub(crate) fn prepare_inputs(
             "Select agents with --agent, or run mcp setup in a terminal",
         ));
     }
-    validate_policy(options, policy)?;
+    if options.approved.as_ref().is_some_and(|tools| {
+        tools
+            .iter()
+            .any(|name| !context.tools.iter().any(|tool| tool.name == *name))
+    }) {
+        return Err(Error::selection(
+            "Unknown --approve-tool; use names from the setup review",
+        ));
+    }
+    Ok(())
+}
+
+/// The approvals each selected approval agent writes, and the absent tools it
+/// keeps unapproved. Removal writes no approvals; remembered tools are read
+/// even for an empty catalog, which still records them.
+fn select_approvals(
+    context: &Context,
+    options: &Options,
+    inputs: &Inputs,
+    policy: SetupPolicy,
+) -> (BTreeMap<String, Vec<String>>, BTreeMap<String, Vec<String>>) {
     let mut approvals = BTreeMap::new();
-    // Read even for an empty catalog, which still records them.
     let mut remembered = BTreeMap::new();
     for agent in agents::APPROVALS
         .iter()
         .filter_map(|id| options.agents.iter().find(|agent| agent.as_str() == *id))
     {
-        let selection = approved(context, options, std::slice::from_ref(agent), inputs);
-        if !context.tools.is_empty() {
+        let selection = approved(
+            context,
+            options,
+            std::slice::from_ref(agent),
+            inputs,
+            policy,
+            false,
+        );
+        if !context.tools.is_empty() && selection.active && !options.remove {
             approvals.insert(agent.clone(), selection.approved);
         }
         remembered.insert(agent.clone(), selection.remembered);
     }
-    let remembered = |id: &str| remembered.get(id).map_or(&[][..], Vec::as_slice);
-    let mut plan = Plan {
-        context: context.clone(),
-        scope: options.scope,
-        remove: options.remove,
-        changes: Vec::new(),
-        other_scopes: Vec::new(),
-        approvals,
-        kept_by_other_rules: Vec::new(),
-        other_rules: Vec::new(),
-    };
-    let mut selected = BTreeSet::new();
-    for id in &options.agents {
-        if !selected.insert(id.as_str()) {
-            continue;
-        }
-        if let Some(host) = agents::config_host(id) {
-            plan.changes.extend(definition_change(
-                host,
-                context,
-                options,
-                plan.approvals.get(id).map_or(&[], Vec::as_slice),
-                remembered(id),
-                inputs,
-            )?);
-            continue;
-        }
-        let mut destination = agents::destination(context, id, options.scope)?;
-        if policy.project_directory && options.scope == Scope::Project {
-            agents::project_directory(&mut destination.entry, id, context);
-        }
-        if id == "codex" && !(context.tools.is_empty() && remembered(id).is_empty()) {
-            agents::codex_approvals(
-                &mut destination.entry,
-                &context.tools,
-                plan.approvals.get(id).map_or(&[], Vec::as_slice),
-                remembered(id),
-            );
-        }
-        plan.other_scopes
-            .extend(other_scope(context, id, options.scope, inputs));
-        if let Some(existing) = plan.changes.iter_mut().find(|c| c.path == destination.path) {
-            if !existing.agents.contains(id) {
-                existing.agents.push(id.clone());
-            }
-            continue;
-        }
-        plan.changes
-            .extend(server_change(context, options, destination, inputs)?);
-        if id == "codex"
-            && let Some(change) = hooks::codex(context, options, inputs)?
-        {
-            plan.changes.push(change);
-        }
-    }
-    // Hooks need the settings change even without tools; other-rule coverage
-    // only matters for tools, so a product without them never parses the file
-    // unless it owns something there.
-    prepare_native_hooks(context, options, &mut plan, remembered("claude"), inputs)?;
-    Ok(plan)
+    (approvals, remembered)
 }
 
 fn prepare_native_hooks(
@@ -554,18 +689,28 @@ fn prepare_native_hooks(
     remembered_claude: &[String],
     inputs: &Inputs,
 ) -> Result<()> {
+    let project_ledger_dir = plan.project_ledger_dir;
     let claude: &[String] = plan.approvals.get("claude").map_or(&[], Vec::as_slice);
-    if plan.approvals.contains_key("claude") {
+    let write_approvals = plan.approvals.contains_key("claude");
+    if write_approvals {
         (plan.kept_by_other_rules, plan.other_rules) =
-            claude_other_rules(context, options, claude, inputs)?;
+            claude_other_rules(context, options, claude, inputs, project_ledger_dir)?;
     }
     if options.agents.iter().any(|id| id == "claude")
-        && let Some(change) = claude_approvals(context, options, claude, remembered_claude, inputs)?
+        && let Some(change) = claude_approvals(
+            context,
+            options,
+            claude,
+            remembered_claude,
+            write_approvals,
+            inputs,
+            project_ledger_dir,
+        )?
     {
         plan.changes.push(change);
     }
     if options.agents.iter().any(|id| id == "copilot-cli")
-        && let Some(change) = hooks::copilot_cli(context, options, inputs)?
+        && let Some(change) = hooks::copilot_cli(context, options, inputs, project_ledger_dir)?
     {
         plan.changes.push(change);
     }
@@ -656,17 +801,26 @@ fn server_change(
     options: &Options,
     destination: agents::Destination,
     inputs: &Inputs,
+    project_ledger_dir: Option<&str>,
 ) -> Result<Option<Change>> {
     let before = inputs.read(&destination.path)?;
+    if !options.remove
+        && destination.surfaces.iter().any(|host| host == "opencode")
+        && let Some(source) = before.as_deref()
+        && crate::entries::opencode_v2_file(source, destination.format)?
+    {
+        return Err(Error::selection(
+            "OpenCode 2.x configuration uses mcp.servers; configure it manually instead of using OpenCode 1.x setup",
+        ));
+    }
     let desired = (!options.remove).then_some(destination.entry);
     // One edit yields both the observed entry and the reviewed result.
     let (current, mut after) = inputs
         .document(&destination.path, destination.format)?
         .edit(destination.key, &context.product, desired.as_ref())?;
-    let ledger = ledger(context, &destination.path);
-    let ledger_before = inputs.read(&ledger)?;
-    let owned = ownership(context, &destination.path, ledger_before.as_deref())?;
-    if let Some(record) = &owned {
+    let ledger = read_ledger(context, &destination.path, inputs, project_ledger_dir)?;
+    let owned = ledger.record.as_ref();
+    if let Some(record) = owned {
         if edited_server(record, current.as_ref()) {
             return Err(Error::Conflict(format!(
                 "Owned {} entry was edited in {}; resolve it manually",
@@ -683,7 +837,7 @@ fn server_change(
     }
     let gemini_has_hook = destination.surfaces.iter().any(|s| s == "gemini")
         && (context.prompt_hook.is_some()
-            || owned_sides(owned.as_ref()).any(|side| hooks::settings_hook(Some(side)).is_some()));
+            || owned_sides(owned).any(|side| hooks::settings_hook(Some(side)).is_some()));
     let (previous_value, desired_value) = if gemini_has_hook {
         let desired_hook = match context.prompt_hook.as_ref().filter(|_| !options.remove) {
             Some(group) => Some(hooks::gemini_group(context, group)?),
@@ -697,7 +851,7 @@ fn server_change(
                 destination.format,
             )?)
         };
-        let hook = hooks::gemini(&document, owned.as_ref(), desired_hook.as_ref())?;
+        let hook = hooks::gemini(&document, owned, desired_hook.as_ref())?;
         if let Some(groups) = hook.groups_for_edit() {
             after = document.edit_settings(None, Some(groups))?;
         }
@@ -720,9 +874,11 @@ fn server_change(
     let (record, ownership) = next_record(
         context,
         &destination.path,
-        owned.as_ref(),
+        owned,
         previous_value,
         desired_value,
+        ledger.legacy.is_some(),
+        project_ledger_dir,
     );
     Ok(Some(Change {
         kind: Kind::Server,
@@ -730,8 +886,9 @@ fn server_change(
         path: destination.path,
         before,
         after,
-        ledger,
-        ledger_before,
+        ledger: ledger.path,
+        ledger_before: ledger.before,
+        legacy_ledger: ledger.legacy,
         record,
         ownership,
         launch: None,
@@ -742,20 +899,30 @@ fn server_change(
 /// or `None` when removing one that is absent and unowned. An unowned file with
 /// exactly the desired text, or exactly what an older release wrote, is taken
 /// over; any other unowned file refuses.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "composes host definition rendering with ownership and ledger relocation"
+)]
 fn definition_change(
     host: &agents::ConfigHost,
     context: &Context,
     options: &Options,
     approved: &[String],
     remembered: &[String],
+    write_approvals: bool,
     inputs: &Inputs,
+    project_ledger_dir: Option<&str>,
 ) -> Result<Option<Change>> {
     let path = agents::definition_path(host, context, options.scope, options.remove)?;
     let before = inputs.read(&path)?;
-    let ledger = ledger(context, &path);
-    let ledger_before = inputs.read(&ledger)?;
-    let owned = ownership(context, &path, ledger_before.as_deref())?;
+    let ledger = read_ledger(context, &path, inputs, project_ledger_dir)?;
     let current = before.clone().map(Value::String);
+    // A fresh checkout can hold a definition an older release committed, with
+    // no ownership record; compare it in the form this release writes.
+    let generated = before
+        .as_deref()
+        .map(|text| agents::definition_in_current_form(context, text))
+        .transpose()?;
     let after = if options.remove {
         None
     } else {
@@ -773,25 +940,27 @@ fn definition_change(
         // again. Without a ledger, a file byte-identical to the legacy
         // rendering (a teammate's shared checkout) is adopted as it is rather
         // than refused as unowned; any other unowned text still refuses below.
-        let legacy = match &owned {
+        let legacy = match &ledger.record {
             Some(record) => record
                 .desired
                 .as_ref()
                 .and_then(Value::as_str)
                 .is_some_and(|text| agents::definition_unapproved(text).is_none()),
-            None => before.is_some() && before == Some(render(false)?),
+            None => generated.is_some() && generated == Some(render(false)?),
         };
-        Some(render(chooses_approvals(options) || !legacy)?)
+        Some(render(
+            write_approvals && (chooses_approvals(options) || !legacy),
+        )?)
     };
     let desired = after.clone().map(Value::String);
-    match &owned {
+    match &ledger.record {
         Some(record) if edited(record, current.as_ref()) => {
             return Err(Error::Conflict(format!(
                 "{} was edited after setup wrote it; restore or delete it, then run setup again",
                 path.display()
             )));
         }
-        None if current.is_some() && current != desired => {
+        None if current.is_some() && generated != after => {
             return Err(Error::Conflict(format!(
                 "{} exists and was not written by setup; delete it or keep it instead of running setup",
                 path.display()
@@ -799,10 +968,18 @@ fn definition_change(
         }
         _ => {}
     }
-    if options.remove && current.is_none() && owned.is_none() {
+    if options.remove && current.is_none() && ledger.record.is_none() {
         return Ok(None);
     }
-    let (record, ownership) = next_record(context, &path, owned.as_ref(), current, desired);
+    let (record, ownership) = next_record(
+        context,
+        &path,
+        ledger.record.as_ref(),
+        current,
+        desired,
+        ledger.legacy.is_some(),
+        project_ledger_dir,
+    );
     Ok(Some(Change {
         kind: Kind::Definition,
         launch: if options.remove {
@@ -817,8 +994,9 @@ fn definition_change(
         path,
         before,
         after,
-        ledger,
-        ledger_before,
+        ledger: ledger.path,
+        ledger_before: ledger.before,
+        legacy_ledger: ledger.legacy,
         ownership,
     }))
 }
@@ -831,15 +1009,15 @@ fn claude_other_rules(
     options: &Options,
     approved: &[String],
     inputs: &Inputs,
+    project_ledger_dir: Option<&str>,
 ) -> Result<(Vec<String>, Vec<String>)> {
     let path = agents::claude_settings(context, options.scope);
     if !inputs.exists(&path)? {
         return Ok((Vec::new(), Vec::new()));
     }
     let current = inputs.document(&path, agents::Format::Json)?.allowed()?;
-    let ledger_before = inputs.read(&ledger(context, &path))?;
     // As in claude_approvals: an interrupted publication may own either side.
-    let record = ownership(context, &path, ledger_before.as_deref())?;
+    let record = read_ledger(context, &path, inputs, project_ledger_dir)?.record;
     let owned: Vec<String> = owned_sides(record.as_ref())
         .flat_map(|rules| setting_rules(Some(rules)))
         .collect();
@@ -901,21 +1079,37 @@ fn next_record(
     owned: Option<&storage::Record>,
     previous: Option<Value>,
     desired: Option<Value>,
+    migrating_legacy: bool,
+    project_ledger_dir: Option<&str>,
 ) -> (storage::Record, OwnershipChange) {
     let ownership_change = match owned.filter(|record| record.desired == desired) {
-        Some(record) if !record.pending && record.previous == desired => OwnershipChange::Unchanged,
+        Some(record) if !migrating_legacy && !record.pending && record.previous == desired => {
+            OwnershipChange::Unchanged
+        }
         Some(_) => OwnershipChange::Repair,
         None => OwnershipChange::Material,
     };
     let record = storage::Record {
         version: 1,
-        path: path.to_owned(),
+        path: recorded_path(context, path, project_ledger_dir),
         product: context.product.clone(),
         previous,
         desired,
         pending: owned.is_some_and(|r| r.pending),
     };
     (record, ownership_change)
+}
+
+fn project_relative(
+    context: &Context,
+    path: &std::path::Path,
+    project_ledger_dir: Option<&str>,
+) -> Option<PathBuf> {
+    project_ledger_dir?;
+    if context.home.starts_with(&context.root) {
+        return None;
+    }
+    path.strip_prefix(&context.root).ok().map(ToOwned::to_owned)
 }
 
 fn ledger(context: &Context, path: &std::path::Path) -> PathBuf {
@@ -925,20 +1119,99 @@ fn ledger(context: &Context, path: &std::path::Path) -> PathBuf {
         .join(format!("{}.json", storage::identity(path)))
 }
 
+fn ledger_path(
+    context: &Context,
+    path: &std::path::Path,
+    project_ledger_dir: Option<&str>,
+) -> PathBuf {
+    match (
+        project_ledger_dir,
+        project_relative(context, path, project_ledger_dir),
+    ) {
+        (Some(dir), Some(relative)) => context
+            .root
+            .join(dir)
+            .join(&context.product)
+            .join(format!("{}.json", storage::identity(&relative))),
+        _ => ledger(context, path),
+    }
+}
+
+fn recorded_path(
+    context: &Context,
+    path: &std::path::Path,
+    project_ledger_dir: Option<&str>,
+) -> PathBuf {
+    project_relative(context, path, project_ledger_dir).unwrap_or_else(|| path.to_owned())
+}
+
+/// The per-user record earlier releases kept for a project file, when the
+/// consumer now stores project records inside the project.
+fn legacy_ledger(
+    context: &Context,
+    path: &std::path::Path,
+    inputs: &Inputs,
+    project_ledger_dir: Option<&str>,
+) -> Result<Option<(PathBuf, String)>> {
+    if project_relative(context, path, project_ledger_dir).is_none() {
+        return Ok(None);
+    }
+    let legacy = ledger(context, path);
+    Ok(inputs.read(&legacy)?.map(|text| (legacy, text)))
+}
+
+struct LedgerState {
+    path: PathBuf,
+    before: Option<String>,
+    legacy: Option<(PathBuf, String)>,
+    record: Option<storage::Record>,
+}
+
+fn read_ledger(
+    context: &Context,
+    path: &std::path::Path,
+    inputs: &Inputs,
+    project_ledger_dir: Option<&str>,
+) -> Result<LedgerState> {
+    let ledger = ledger_path(context, path, project_ledger_dir);
+    let before = inputs.read(&ledger)?;
+    // Probe the per-user record even beside a project record, so a migration
+    // interrupted after the project record was written still retires it.
+    let legacy = legacy_ledger(context, path, inputs, project_ledger_dir)?;
+    let record = ownership(
+        context,
+        path,
+        before
+            .as_deref()
+            .or(legacy.as_ref().map(|(_, text)| text.as_str())),
+        project_ledger_dir,
+    )?;
+    Ok(LedgerState {
+        path: ledger,
+        before,
+        legacy,
+        record,
+    })
+}
+
 /// The product's ownership record for `path`, refusing one for another file.
 fn ownership(
     context: &Context,
     path: &std::path::Path,
     ledger: Option<&str>,
+    project_ledger_dir: Option<&str>,
 ) -> Result<Option<storage::Record>> {
     let Some(text) = ledger else {
         return Ok(None);
     };
-    let record = serde_json::from_str::<storage::Record>(text)
+    let mut record = serde_json::from_str::<storage::Record>(text)
         .map_err(|_| Error::invalid("Invalid setup ownership record; restore it before repair"))?;
-    if record.version != 1 || record.path != path || record.product != context.product {
+    let recorded = recorded_path(context, path, project_ledger_dir);
+    let named = record.path == recorded || record.path == path;
+    if record.version != 1 || !named || record.product != context.product {
         return Err(Error::Conflict("Mismatched setup ownership record".into()));
     }
+    record.path = recorded;
     Ok(Some(record))
 }
 
@@ -946,16 +1219,30 @@ fn ownership(
 /// selection was found, including an empty selection. Explicit choices win;
 /// otherwise reuse saved approvals unless resetting, then use catalog defaults.
 /// A saved selection keeps the tools it left unapproved; tools it never offered
-/// take their catalog default.
+/// take their catalog default unless `policy.omit_default_approvals` is set.
 fn approved(
     context: &Context,
     options: &Options,
     selected_agents: &[String],
     inputs: &Inputs,
+    policy: SetupPolicy,
+    for_picker: bool,
 ) -> Approvals {
     let saved = (!options.reset_tool_permissions)
-        .then(|| current_approvals(context, options, selected_agents, inputs))
+        .then(|| {
+            current_approvals(
+                context,
+                options,
+                selected_agents,
+                inputs,
+                policy.project_ledger_dir,
+            )
+        })
         .flatten();
+    let active = !policy.omit_default_approvals
+        || options.approved.is_some()
+        || options.reset_tool_permissions
+        || saved.is_some();
     // Catalog order, so the review reads the same however the set was found.
     let approved = context
         .tools
@@ -964,13 +1251,14 @@ fn approved(
             (Some(explicit), _) => explicit.contains(&tool.name),
             (None, Some(saved)) => {
                 saved.approved.contains(&tool.name)
-                    || (tool.approved
+                    || (!policy.omit_default_approvals
+                        && tool.approved
                         && saved
                             .offered
                             .as_ref()
                             .is_some_and(|offered| !offered.contains(&tool.name)))
             }
-            (None, None) => tool.approved,
+            (None, None) => (for_picker || active) && tool.approved,
         })
         .map(|t| t.name.clone())
         .collect();
@@ -998,6 +1286,7 @@ fn approved(
         approved,
         remembered,
         saved: options.approved.is_some() || saved.is_some(),
+        active,
     }
 }
 
@@ -1007,6 +1296,7 @@ struct Approvals {
     approved: Vec<String>,
     remembered: Vec<String>,
     saved: bool,
+    active: bool,
 }
 
 /// Whether this setup chooses approvals rather than reusing a saved selection.
@@ -1028,10 +1318,11 @@ fn current_approvals(
     options: &Options,
     selected_agents: &[String],
     inputs: &Inputs,
+    project_ledger_dir: Option<&str>,
 ) -> Option<Saved> {
     if let Some(host) = selected_agents.iter().find_map(|a| agents::config_host(a))
         && let Ok(path) = agents::definition_path(host, context, options.scope, options.remove)
-        && let Some(source) = saved_entry(context, &path, inputs)
+        && let Some(source) = saved_entry(context, &path, inputs, project_ledger_dir)
         && let Some(source) = source.as_str()
     {
         let (approved, offered) = agents::definition_approvals(source);
@@ -1039,7 +1330,7 @@ fn current_approvals(
     }
     if selected_agents.iter().any(|a| a == "codex")
         && let Ok(destination) = agents::destination(context, "codex", options.scope)
-        && let Some(entry) = saved_entry(context, &destination.path, inputs)
+        && let Some(entry) = saved_entry(context, &destination.path, inputs, project_ledger_dir)
         && let Some(tools) = entry["tools"].as_object()
     {
         // The owned entry names every offered tool, approved or prompting.
@@ -1054,7 +1345,7 @@ fn current_approvals(
     }
     if selected_agents.iter().any(|a| a == "claude") {
         let path = agents::claude_settings(context, options.scope);
-        let record = saved_record(context, &path, inputs)?;
+        let record = saved_record(context, &path, inputs, project_ledger_dir)?;
         if record
             .desired
             .as_ref()
@@ -1091,17 +1382,24 @@ fn current_approvals(
     None
 }
 
-fn saved_entry(context: &Context, path: &std::path::Path, inputs: &Inputs) -> Option<Value> {
-    saved_record(context, path, inputs)?.desired
+fn saved_entry(
+    context: &Context,
+    path: &std::path::Path,
+    inputs: &Inputs,
+    project_ledger_dir: Option<&str>,
+) -> Option<Value> {
+    saved_record(context, path, inputs, project_ledger_dir)?.desired
 }
 
 fn saved_record(
     context: &Context,
     path: &std::path::Path,
     inputs: &Inputs,
+    project_ledger_dir: Option<&str>,
 ) -> Option<storage::Record> {
-    let saved = inputs.read(&ledger(context, path)).ok()?;
-    ownership(context, path, saved.as_deref()).ok()?
+    read_ledger(context, path, inputs, project_ledger_dir)
+        .ok()?
+        .record
 }
 
 /// Explicit choices win, then an existing publisher, then owned or detected native agents.
@@ -1125,15 +1423,17 @@ pub fn setup_defaults(context: &Context, options: &Options) -> Vec<String> {
             if destination.surfaces.first().map(String::as_str) != Some(id) {
                 return Vec::new();
             }
-            if saved_entry(context, &destination.path, &inputs).is_none() {
+            if saved_entry(context, &destination.path, &inputs, None).is_none() {
                 return Vec::new();
             }
+            // The shared entry alone provides no evidence of Claude-specific setup.
             if id == "claude" && options.scope == Scope::Project {
                 let mut found = Vec::new();
                 if saved_entry(
                     context,
                     &agents::claude_settings(context, options.scope),
                     &inputs,
+                    None,
                 )
                 .is_some()
                 {
@@ -1146,7 +1446,7 @@ pub fn setup_defaults(context: &Context, options: &Options) -> Vec<String> {
                     &context.home,
                     &context.agent_homes,
                     &context.product,
-                ) && saved_entry(context, &copilot_hooks, &inputs).is_some()
+                ) && saved_entry(context, &copilot_hooks, &inputs, None).is_some()
                 {
                     found.push("copilot-cli".to_owned());
                 }
@@ -1163,19 +1463,24 @@ pub fn setup_defaults(context: &Context, options: &Options) -> Vec<String> {
 
 /// Claude Code permission rules for the approved tools. Setup owns only the
 /// rules it added; a rule the user already had is left alone and never removed.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one reconciliation of Claude permission rules, prompt hooks, server approval and ledger relocation"
+)]
 fn claude_approvals(
     context: &Context,
     options: &Options,
     approved: &[String],
     remembered: &[String],
+    write_approvals: bool,
     inputs: &Inputs,
+    project_ledger_dir: Option<&str>,
 ) -> Result<Option<Change>> {
     let path = agents::claude_settings(context, options.scope);
     let before = inputs.read(&path)?;
-    let ledger = ledger(context, &path);
-    let ledger_before = inputs.read(&ledger)?;
-    let record = ownership(context, &path, ledger_before.as_deref())?;
-    let owned = owned_claude_rules(record.as_ref());
+    let ledger = read_ledger(context, &path, inputs, project_ledger_dir)?;
+    let record = ledger.record.as_ref();
+    let owned = owned_claude_rules(record);
     let desired: Vec<String> = if options.remove {
         Vec::new()
     } else {
@@ -1184,9 +1489,7 @@ fn claude_approvals(
             .map(|tool| agents::claude_rule(&context.product, tool))
             .collect()
     };
-    if record.is_none()
-        && (options.remove || (context.tools.is_empty() && context.prompt_hook.is_none()))
-    {
+    if record.is_none() && (options.remove || (!write_approvals && context.prompt_hook.is_none())) {
         return Ok(None);
     }
     let source = before.as_deref().unwrap_or("{}\n");
@@ -1199,14 +1502,14 @@ fn claude_approvals(
     let (current, rules) = document.plan_allow_list(&stale, &desired)?;
     let hook = hooks::claude(
         &document,
-        record.as_ref(),
+        record,
         context.prompt_hook.as_ref().filter(|_| !options.remove),
     )?;
     let edited = document.edit_settings(
         rules.as_deref().map(|rules| ("allow", rules)),
         hook.groups_for_edit(),
     )?;
-    let owned_enabled = owned_sides(record.as_ref()).any(records_enabled_mcpjson_server);
+    let owned_enabled = owned_sides(record).any(records_enabled_mcpjson_server);
     let enable_server = !desired.is_empty() || hook.owned.is_some();
     let (edited, now_enabled) = apply_claude_mcpjson_approval(
         context,
@@ -1215,7 +1518,7 @@ fn claude_approvals(
         before.as_deref(),
         edited,
         owned_enabled,
-        record.as_ref().is_some_and(|r| r.pending),
+        record.is_some_and(|r| r.pending),
         enable_server,
     )?;
     let now_owned: Vec<String> = desired
@@ -1230,13 +1533,11 @@ fn claude_approvals(
     };
     // Preserve an empty selection for a known catalog. Settings that only
     // managed a hook leave the first future catalog free to propose defaults.
-    let recorded_selection = owned_sides(record.as_ref()).any(records_permission_selection);
+    let recorded_selection = owned_sides(record).any(records_permission_selection);
     // A selection also records the tools it offered, so a later setup can
     // approve tools added since by default. A selection saved without them
     // keeps its shape until the user chooses approvals again.
-    let recorded_offered = record
-        .as_ref()
-        .and_then(|r| offered_tools(r.desired.as_ref()));
+    let recorded_offered = record.and_then(|r| offered_tools(r.desired.as_ref()));
     let previous_selection = match (recorded_selection, recorded_offered) {
         (false, _) => Selection::None,
         (true, None) => Selection::Unrecorded,
@@ -1244,7 +1545,7 @@ fn claude_approvals(
     };
     let desired = (!options.remove).then(|| {
         let selection = match &previous_selection {
-            Selection::None if context.tools.is_empty() => Selection::None,
+            Selection::None if !write_approvals => Selection::None,
             Selection::Unrecorded if !chooses_approvals(options) => Selection::Unrecorded,
             // Remembered tools left the catalog unapproved and get no rule.
             _ => Selection::Offered(
@@ -1258,10 +1559,17 @@ fn claude_approvals(
         };
         settings_record(&now_owned, hook.owned, selection, now_enabled)
     });
-    let previous = record
-        .as_ref()
-        .map(|_| settings_record(&owned, hook.observed, previous_selection, owned_enabled));
-    let (record, ownership) = next_record(context, &path, record.as_ref(), previous, desired);
+    let previous =
+        record.map(|_| settings_record(&owned, hook.observed, previous_selection, owned_enabled));
+    let (record, ownership) = next_record(
+        context,
+        &path,
+        record,
+        previous,
+        desired,
+        ledger.legacy.is_some(),
+        project_ledger_dir,
+    );
     Ok(Some(Change {
         kind: Kind::Approvals,
         agents: vec!["claude".into()],
@@ -1269,8 +1577,9 @@ fn claude_approvals(
         path,
         before,
         after,
-        ledger,
-        ledger_before,
+        ledger: ledger.path,
+        ledger_before: ledger.before,
+        legacy_ledger: ledger.legacy,
         ownership,
         launch: None,
     }))
@@ -1415,6 +1724,14 @@ pub fn human(value: &Value) -> String {
     )];
     if let Some(note) = value["launch_note"].as_str() {
         lines.push(format!("  {note}"));
+    }
+    for requirement in value["version_requirements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        lines.push(format!("  {requirement}"));
     }
     let scope = if value["scope"] == "user" {
         Scope::User
@@ -1681,12 +1998,13 @@ fn permissions(
     context: &Context,
     options: &Options,
     inputs: &Inputs,
+    policy: SetupPolicy,
 ) -> Result<Option<Vec<String>>> {
     let Approvals {
         approved: marked,
         saved,
         ..
-    } = approved(context, options, &options.agents, inputs);
+    } = approved(context, options, &options.agents, inputs, policy, true);
     let source = if saved {
         "Saved selection. Use --reset-tool-permissions to restore current defaults."
     } else {

@@ -158,10 +158,16 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
         }
         PublicCommand::Setup {
             agents,
+            scope,
             profile,
             remove,
             dry_run,
         } => {
+            if *scope != Scope::Project {
+                return Err(Error::Invalid(
+                    "Shield integrations are project scoped; user scope is not supported",
+                ));
+            }
             let path = start.canonicalize()?;
             let root = if input.project.is_some() {
                 path.as_path()

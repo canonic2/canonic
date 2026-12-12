@@ -114,8 +114,10 @@ interaction instead.
 Use `Context::local_at_root` when the consumer already selected an explicit root;
 it canonicalizes that root without replacing it with an enclosing checkout.
 `run_with_policy` and `prepare_with_policy` accept `SetupPolicy` for terminal-only
-authorization, optional project cwd on supported adapters, and exclusive install routes
-(Hub alone or native agents alone). `Authorization::TerminalOnly`
+authorization, optional project cwd on supported adapters, exclusive install routes
+(Hub alone or native agents alone), omitting default tool approvals on fresh setup
+(`omit_default_approvals`), and project-relative ownership ledgers (`project_ledger_dir`,
+which also reads and retires earlier per-user ledgers). `Authorization::TerminalOnly`
 rejects `yes` on every request and requires confirmation for material changes
 and removal. A repeat verifies existing registrations or repairs an exact value
 from its owned record without a new prompt.
@@ -145,9 +147,10 @@ definition), and removal can
 withdraw an owned definition after the marker is gone. Where both markers
 exist, the picker preselects Hub.
 Install/repair checks the trusted executable's catalog before publication. The
-child has a 30-second deadline and a 16 MiB stdout limit; timeout kills and reaps
+child has a 30-second deadline and a 16 MiB output limit; timeout kills and reaps
 the direct child and reports an error without changing agent configuration.
-Catalog stderr is discarded. The check must not start detached workers; this
+On non-zero exit, up to 8 KiB of trimmed stderr is included in the error instead
+of written to protocol stdout. The check must not start detached workers; this
 does not provide process-tree containment.
 Agent trust and reload requirements still apply after publication; writing
 configuration does not prove a live MCP connection.

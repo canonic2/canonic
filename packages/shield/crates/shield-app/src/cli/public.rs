@@ -46,6 +46,9 @@ pub enum PublicCommand {
         /// Select a native agent or hub explicitly. Repeat to select several.
         #[arg(long = "agent", value_parser = maintenance_integration_names())]
         agents: Vec<String>,
+        /// Setup scope; Shield integrations are project scoped and reject user scope.
+        #[arg(long, value_enum, default_value_t = Scope::Project)]
+        scope: Scope,
         /// Select the Baseline pack and its profile for a new project.
         #[arg(long, value_enum, conflicts_with = "remove")]
         profile: Option<Profile>,
@@ -950,7 +953,23 @@ mod mcp_setup_tests {
         };
         assert_eq!(agents, ["codex", "claude"]);
         assert!(Cli::try_parse_from(["shield", "init", "--no-setup"]).is_ok());
-        assert!(Cli::try_parse_from(["shield", "setup"]).is_ok());
+        let default_setup = Cli::try_parse_from(["shield", "setup"]).unwrap();
+        assert!(matches!(
+            default_setup.command,
+            PublicCommand::Setup {
+                scope: Scope::Project,
+                ..
+            }
+        ));
+        let user_setup = Cli::try_parse_from(["shield", "setup", "--scope", "user"]).unwrap();
+        assert!(matches!(
+            user_setup.command,
+            PublicCommand::Setup {
+                scope: Scope::User,
+                ..
+            }
+        ));
+        assert!(Cli::try_parse_from(["shield", "setup", "--yes"]).is_err());
     }
 
     #[test]

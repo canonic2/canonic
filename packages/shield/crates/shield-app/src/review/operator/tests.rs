@@ -289,3 +289,29 @@ fn doctor_keeps_source_and_projection_integrity_unchecked_without_preparing_poli
     );
     assert_eq!(std::fs::read(state_path).unwrap(), before);
 }
+
+#[test]
+fn top_level_setup_refuses_user_scope() {
+    use clap::Parser as _;
+    let root = assert_fs::TempDir::new().unwrap();
+    let cli = crate::cli::Cli::try_parse_from([
+        "shield",
+        "setup",
+        "--project",
+        root.path().to_str().unwrap(),
+        "--scope",
+        "user",
+        "--dry-run",
+    ])
+    .unwrap();
+    let error = super::dispatch(&cli).err().expect("user scope refused");
+    assert!(
+        matches!(
+            error,
+            crate::review::Error::Invalid(
+                "Shield integrations are project scoped; user scope is not supported"
+            )
+        ),
+        "{error}"
+    );
+}
