@@ -18,8 +18,8 @@ use std::{
 };
 
 /// Answers clients of a closed terminal for `CLOSED_GRACE`: followers
-/// reading its last milestones. A closed terminal takes no attachment or
-/// replay, so no launch digest applies.
+/// reading its last milestones and the first CLI attachment draining its
+/// output. Ordinary reattachment and replay are refused after exit.
 pub(super) fn serve_completed(terminal: &Terminal, listener: &UnixListener) {
     let deadline = Instant::now() + CLOSED_GRACE;
     let mut watched = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
