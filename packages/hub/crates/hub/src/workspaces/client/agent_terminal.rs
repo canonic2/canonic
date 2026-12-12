@@ -57,6 +57,8 @@ const REPLAY: u8 = 19;
 /// A follower's request for the terminal's state and milestones, answered
 /// with one JSON frame.
 const OBSERVE: u8 = 20;
+/// The first CLI attachment can consume output even if startup already exited.
+const ATTACH_STARTED: u8 = 21;
 /// How long a closed terminal's owner still answers followers, so the last
 /// milestones reach them.
 const CLOSED_GRACE: Duration = Duration::from_secs(5);
@@ -1406,9 +1408,8 @@ fn handshake(
     let Some((mode, payload)) = read_frame(&stream)? else {
         return Ok(None);
     };
-    // After the terminal ends, its owner stays only for followers; to
-    // anything else it is gone.
-    if mode != OBSERVE && terminal.state().closed {
+    // After exit, only followers and the first CLI attachment can drain it.
+    if !matches!(mode, OBSERVE | ATTACH_STARTED) && terminal.state().closed {
         return Ok(None);
     }
     if mode == REPLAY {
@@ -1427,12 +1428,19 @@ fn handshake(
         write_frame(&stream, OBSERVE, &serde_json::to_vec(&reply)?)?;
         return Ok(None);
     }
-    if !payload.is_empty() || !matches!(mode, ATTACH | RESUME_CAPTURE) {
+    if !payload.is_empty() || !matches!(mode, ATTACH | ATTACH_STARTED | RESUME_CAPTURE) {
         return Ok(None);
     }
     stream.set_read_timeout(None)?;
     let stream = Arc::new(stream);
     let mut state = terminal.state();
+    if state.closed && mode == ATTACH_STARTED {
+        write_frame(stream.as_ref(), ATTACHED, b"closed")?;
+        if !state.output.is_empty() {
+            write_frame(stream.as_ref(), DATA, &state.output)?;
+        }
+        return Ok(None);
+    }
     // One attachment at a time holds the keyboard.
     if state.closed || state.delivering || state.operator.is_some() {
         return Ok(None);
@@ -1586,6 +1594,22 @@ fn socket_path(root: &Path, id: &str) -> Result<PathBuf> {
 
 /// The local operator shares the same PTY. Ending this view leaves its owner in place.
 pub(crate) fn attach(root: &Path, id: &str, resume_capture: bool) -> Result<u8> {
+    attach_mode(
+        root,
+        id,
+        if resume_capture {
+            RESUME_CAPTURE
+        } else {
+            ATTACH
+        },
+    )
+}
+
+pub(crate) fn attach_started(root: &Path, id: &str) -> Result<u8> {
+    attach_mode(root, id, ATTACH_STARTED)
+}
+
+fn attach_mode(root: &Path, id: &str, mode: u8) -> Result<u8> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         return Err(Error::new(
             "terminal_required",
@@ -1593,21 +1617,67 @@ pub(crate) fn attach(root: &Path, id: &str, resume_capture: bool) -> Result<u8> 
         ));
     }
     let path = socket_path(root, id)?;
-    let stream = connect_operator(&path, "the agent terminal is unavailable")?;
-    let attach_error = |step, error| Error::new("terminal_attach", format!("{step}: {error}"));
+    let (stream, payload) = connect_attachment(&path, mode)?;
+    if mode == RESUME_CAPTURE {
+        return Ok(0);
+    }
+    stream
+        .set_read_timeout(None)
+        .map_err(|error| attach_error("clear attachment deadline", &error))?;
+    let raw = RawMode::enter();
+    let (focus, pending, late) = focus::Mode::capture(raw.0.is_some())
+        .map_err(|error| attach_error("capture terminal focus mode", &error))?;
+    let signals = relay::Signals::register()?;
+    let size = window();
+    if payload != b"closed"
+        && let Err(error) = write_frame(&stream, RESIZE, &resize(size.rows, size.cols))
+        && !(mode == ATTACH_STARTED
+            && matches!(
+                error.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ))
+    {
+        // A first turn can exit between its attachment acknowledgement and resize.
+        // Drain its already-buffered output and inspect the committed outcome.
+        return Err(attach_error("send terminal size", &error));
+    }
+    let status = relay::run(
+        stream,
+        &pending,
+        (late, false),
+        &signals,
+        Some(DETACH_KEY),
+        |_| Ok(()),
+    )?;
+    drop(focus);
+    drop(raw);
+    if mode == ATTACH_STARTED
+        && status.is_none()
+        && !observe(root, id, &json!({}), HANDSHAKE_TIMEOUT)
+            .is_ok_and(|page| page["closed"] == false)
+    {
+        return started_exit_status(root, id, &signals);
+    }
+    Ok(status.unwrap_or(0))
+}
+
+fn attach_error(step: &str, error: &io::Error) -> Error {
+    Error::new("terminal_attach", format!("{step}: {error}"))
+}
+
+fn connect_attachment(path: &Path, mode: u8) -> Result<(UnixStream, Vec<u8>)> {
+    let stream = connect_operator(path, "the agent terminal is unavailable")?;
     stream
         .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
-        .map_err(|error| attach_error("set attachment deadline", error))?;
-    let mode = if resume_capture {
-        RESUME_CAPTURE
-    } else {
-        ATTACH
-    };
-    write_frame(&stream, mode, &[]).map_err(|error| attach_error("request attachment", error))?;
-    let Ok(Some((ATTACHED, _))) = read_frame(&stream) else {
-        // An owner still answering followers after its terminal ended
-        // refuses attachments; that terminal is gone, not busy.
-        if observe_at(&path, &json!({}), HANDSHAKE_TIMEOUT)
+        .map_err(|error| attach_error("set attachment deadline", &error))?;
+    write_frame(&stream, mode, &[]).map_err(|error| attach_error("request attachment", &error))?;
+    let Ok(Some((ATTACHED, payload))) = read_frame(&stream) else {
+        if mode == ATTACH_STARTED {
+            // A retained owner from an older binary only understands ATTACH.
+            // Retrying attachment changes no launch inputs and starts no execution.
+            return connect_attachment(path, ATTACH);
+        }
+        if observe_at(path, &json!({}), HANDSHAKE_TIMEOUT)
             .is_ok_and(|observed| observed["closed"] == true)
         {
             return Err(Error::new(
@@ -1620,30 +1690,25 @@ pub(crate) fn attach(root: &Path, id: &str, resume_capture: bool) -> Result<u8> 
             "the terminal closed or its input is busy; retry when idle",
         ));
     };
-    if resume_capture {
-        return Ok(0);
+    Ok((stream, payload))
+}
+
+fn started_exit_status(root: &Path, id: &str, signals: &relay::Signals) -> Result<u8> {
+    let deadline = Instant::now() + owned::OUTCOME_LIMIT;
+    loop {
+        if let Some(status) = signals.status().or_else(|| execution_exit_status(root, id)) {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::new(
+                "cleanup_pending",
+                format!(
+                    "agent exited; inspect hub process list --json for execution {id}'s outcome"
+                ),
+            ));
+        }
+        thread::sleep(Duration::from_millis(20));
     }
-    stream
-        .set_read_timeout(None)
-        .map_err(|error| attach_error("clear attachment deadline", error))?;
-    let raw = RawMode::enter();
-    let (focus, pending, late) = focus::Mode::capture(raw.0.is_some())
-        .map_err(|error| attach_error("capture terminal focus mode", error))?;
-    let signals = relay::Signals::register()?;
-    let size = window();
-    write_frame(&stream, RESIZE, &resize(size.rows, size.cols))
-        .map_err(|error| attach_error("send terminal size", error))?;
-    let status = relay::run(
-        stream,
-        &pending,
-        (late, false),
-        &signals,
-        Some(DETACH_KEY),
-        |_| Ok(()),
-    )?;
-    drop(focus);
-    drop(raw);
-    Ok(status.unwrap_or(0))
 }
 
 #[cfg(test)]
@@ -1651,6 +1716,73 @@ mod tests {
     use super::*;
     use nix::sys::socket::{setsockopt, sockopt::SndBuf};
     use std::io::Read;
+
+    #[test]
+    fn first_cli_attachment_accepts_an_older_owners_protocol() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let path = temp.path().join("owner.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                for mode in [ATTACH_STARTED, ATTACH] {
+                    let mut ready = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
+                    assert!(
+                        poll(
+                            &mut ready,
+                            PollTimeout::try_from(HANDSHAKE_TIMEOUT).unwrap()
+                        )
+                        .unwrap()
+                            > 0
+                    );
+                    let (stream, _) = listener.accept().unwrap();
+                    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).unwrap();
+                    assert_eq!(read_frame(&stream).unwrap(), Some((mode, Vec::new())));
+                    if mode == ATTACH {
+                        write_frame(&stream, ATTACHED, &[]).unwrap();
+                    }
+                }
+            });
+            let (_stream, payload) = connect_attachment(&path, ATTACH_STARTED).unwrap();
+            assert_eq!(payload, Vec::<u8>::new());
+        });
+    }
+
+    #[test]
+    fn first_cli_attachment_drains_a_terminal_that_already_exited() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let terminal = Terminal {
+            state: Mutex::new(State {
+                closed: true,
+                output: b"finished\n".to_vec(),
+                ..State::default()
+            }),
+            stream,
+            output_scope: crate::features::pagination::scope("agent_terminal_read", &"ended")
+                .unwrap(),
+            workspace: "acme".into(),
+            kind: "claude".into(),
+            permission_mode: None,
+        };
+        for mode in [ATTACH_STARTED, ATTACH, RESUME_CAPTURE] {
+            let (client, owner) = UnixStream::pair().unwrap();
+            client.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).unwrap();
+            thread::scope(|scope| {
+                scope.spawn(|| relay_operator(&terminal, owner, Some("digest")).unwrap());
+                write_frame(&client, mode, &[]).unwrap();
+                if mode == ATTACH_STARTED {
+                    assert_eq!(
+                        read_frame(&client).unwrap(),
+                        Some((ATTACHED, b"closed".to_vec()))
+                    );
+                    assert_eq!(
+                        read_frame(&client).unwrap(),
+                        Some((DATA, b"finished\n".to_vec()))
+                    );
+                }
+                assert_eq!(read_frame(&client).unwrap(), None);
+            });
+        }
+    }
 
     #[test]
     fn launch_without_presets_keeps_the_legacy_host_replay_digest() {
