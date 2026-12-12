@@ -302,7 +302,7 @@ fn agent_outputs() -> Value {
         literal.clone(),
         json!({"type":"array","minItems":1,"maxItems":MAX_TOKENS,"items":literal}),
     ]);
-    let prefix = json!({"type":"array","minItems":2,"maxItems":MAX_TOKENS,"items":token});
+    let prefix = json!({"type":"array","minItems":1,"maxItems":MAX_TOKENS,"items":token});
     let codex = object(
         json!({"prefixes":{"type":"array","minItems":1,"maxItems":MAX_PREFIXES,"items":prefix}, "trust_project_node_tests":{"type":"boolean"}, "trust_project_node_scripts":{"type":"boolean"}}),
         &["prefixes"],
@@ -513,6 +513,56 @@ mod tests {
         let mut schema = json!({"$defs":definitions(),"$ref":"#/$defs/rule_custom"});
         schema["$defs"]["normalized_input"] = json!({"type":"object"});
         schema
+    }
+
+    #[test]
+    fn codex_rule_executable_prefix_schema_and_saved_capabilities_agree() {
+        use crate::policy::{CustomRules, normalize_retained_custom, rules::document};
+
+        let schema = rule_schema();
+        let mut row = json!({"id":"launch","decision":"allow",
+            "conditions":{"domain":"argv","executable":{"one_of":["acme","~/bin/acme"]},
+                "arguments":{"kind":"any"}}});
+        for (prefixes, accepted) in [
+            (json!([["acme"]]), true),
+            (json!([[["acme", "~/bin/acme"]]]), true),
+            (json!([]), false),
+            (json!([[]]), false),
+            (json!([[[]]]), false),
+            (json!([[""]]), false),
+        ] {
+            row["agents"] = json!({"codex":{"prefixes":prefixes}});
+            assert_eq!(
+                canonic_mcp_kit::schema::validate(&schema, &row).is_ok(),
+                accepted
+            );
+            let result = document(std::slice::from_ref(&row));
+            assert_eq!(result.is_ok(), accepted, "{result:?}");
+            if !accepted {
+                continue;
+            }
+            let mut saved = result.unwrap();
+            let source = saved.to_string();
+            assert_eq!(normalize_retained_custom(&source).unwrap(), saved);
+            CustomRules::from_yaml(&source).unwrap();
+            let mut capabilities = definitions()["policy_capabilities"].take();
+            canonic_mcp_kit::schema::validate(&capabilities, &saved["capabilities"]).unwrap();
+            // A reader advertising only the prior set must reject the new document.
+            let feature = "codex-rule-executable-prefixes-v1";
+            capabilities["items"]["enum"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|v| v != feature);
+            assert!(
+                canonic_mcp_kit::schema::validate(&capabilities, &saved["capabilities"]).is_err()
+            );
+            saved["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|v| v != feature);
+            assert!(CustomRules::from_yaml(&saved.to_string()).is_err());
+            assert!(normalize_retained_custom(&saved.to_string()).is_err());
+        }
     }
 
     #[test]

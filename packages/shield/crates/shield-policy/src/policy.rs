@@ -101,6 +101,7 @@ pub const CAPABILITIES: &[&str] = &[
     "directory-options-v1",
     "templates-v1",
     "agent-outputs-v1",
+    rules::agent_outputs::CODEX_RULE_EXECUTABLE_PREFIXES,
     rules::agent_outputs::CODEX_EXECUTABLE_PREFIXES,
     rules::agent_outputs::CODEX_HOME_EXECUTABLE_PREFIXES,
     "mcp-integrations-v1",

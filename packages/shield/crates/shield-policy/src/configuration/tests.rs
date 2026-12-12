@@ -166,6 +166,45 @@ fn write_exclusions_require_explicit_shared_and_local_schemas() {
 }
 
 #[test]
+fn codex_rule_executable_prefix_follows_explicit_policy_and_active_decisions_after_reload() {
+    let rules = policy::rules::document(&[
+        json!({"id":"launch","decision":"allow","conditions":{"domain":"argv",
+            "executable":{"one_of":["acme","acme-cli"]},"arguments":{"kind":"any"}},
+            "agents":{"codex":{"prefixes":[[["acme","acme-cli"]]]}}}),
+        json!({"id":"logs","decision":"allow","conditions":{"domain":"argv",
+            "executable":"acme","arguments":{"kind":"prefix","values":["logs"]}},
+            "agents":{"codex":{"prefixes":[["acme","logs"]]}}}),
+        json!({"id":"ask","decision":"ask","conditions":{"domain":"argv",
+            "executable":"ask","arguments":{"kind":"any"}},"agents":{"codex":{"prefixes":[["ask"]]}}}),
+        json!({"id":"deny","decision":"deny","conditions":{"domain":"argv",
+            "executable":"deny","arguments":{"kind":"any"}},"agents":{"codex":{"prefixes":[["deny"]]}}}),
+    ]).unwrap().to_string();
+    for (version, setting, expected) in [
+        (1, "", "logs"),
+        (2, "", "launch"),
+        (2, "publish_codex_prefixes: false", "launch"),
+    ] {
+        let config = format!("schema_version: {version}\npacks: []\nrules: rules.yml\n{setting}\n");
+        let snapshot = Candidate::from_yaml(&config)
+            .unwrap()
+            .capture(&[], Some(&rules))
+            .unwrap();
+        let compiled = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+        let loaded =
+            Evaluator::from_authenticated_compiled(compiled.compiled_bytes().to_vec()).unwrap();
+        for evaluator in [&compiled, &loaded] {
+            let prefixes = evaluator.declared_codex_prefixes();
+            assert_eq!(prefixes.len(), 1);
+            assert_eq!(prefixes[0].owner, "custom");
+            assert_eq!(prefixes[0].rule, expected);
+            assert_eq!(prefixes[0].covers("acme-cli", &[]), version == 2);
+            assert_eq!(prefixes[0].covers("acme", &["--probe"]), version == 2);
+            assert_eq!(evaluator.codex_prefixes().is_empty(), !setting.is_empty());
+        }
+    }
+}
+
+#[test]
 fn codex_prefix_publication_opt_out_is_strict_and_defaults_to_enabled() {
     for (setting, enabled) in [
         ("", true),

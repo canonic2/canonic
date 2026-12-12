@@ -16,6 +16,7 @@ pub(crate) const CLAUDE_MCP_PERMISSIONS: &str = "claude-mcp-permissions-v1";
 /// The agent-neutral declaration, an integration's `permissions`.
 pub(crate) const MCP_TOOL_PERMISSIONS: &str = "mcp-tool-permissions-v1";
 pub(crate) const CODEX_EXECUTABLE_PREFIXES: &str = "codex-executable-prefixes-v1";
+pub(crate) const CODEX_RULE_EXECUTABLE_PREFIXES: &str = "codex-rule-executable-prefixes-v1";
 pub(crate) const CODEX_HOME_EXECUTABLE_PREFIXES: &str = "codex-home-executable-prefixes-v1";
 
 pub(in crate::policy) fn validate_executable_prefixes(
@@ -142,10 +143,10 @@ enum Token {
 }
 
 impl Token {
-    fn tokens(&self) -> Vec<String> {
+    fn tokens(&self) -> &[String] {
         match self {
-            Self::One(token) => vec![token.clone()],
-            Self::Any(tokens) => tokens.clone(),
+            Self::One(token) => std::slice::from_ref(token),
+            Self::Any(tokens) => tokens,
         }
     }
 }
@@ -226,6 +227,10 @@ pub fn home_executable_matches(token: &str, executable: &str) -> bool {
 }
 
 impl Agents {
+    pub(super) fn has_executable_prefix(&self) -> bool {
+        self.codex.prefixes.iter().any(|prefix| prefix.len() == 1)
+    }
+
     pub(super) fn trusts_project_node_tests(&self) -> bool {
         self.codex.trust_project_node_tests
     }
@@ -260,10 +265,14 @@ impl Agents {
         }
         let bound = bound(rule, self.trusts_project_node_scripts())?;
         for prefix in prefixes {
-            let pattern = pattern(prefix)?;
-            let within = pattern.len() >= bound.len()
-                && pattern
+            validate_pattern(prefix)?;
+            // Only a one-position declaration opts an all-arguments rule
+            // into executable publication. Legacy policy omits that shape.
+            let within = (bound.len() > 1 || prefix.len() == 1)
+                && prefix.len() >= bound.len()
+                && prefix
                     .iter()
+                    .map(Token::tokens)
                     .zip(&bound)
                     .all(|(tokens, allowed)| tokens.iter().all(|t| allowed.contains(t)));
             if !within {
@@ -272,17 +281,17 @@ impl Agents {
                 ));
             }
             if self.trusts_project_node_tests()
-                && (pattern[0].as_slice() != ["node"] || pattern[1].as_slice() != ["--test"])
+                && !matches!(prefix.as_slice(), [name, flag, ..]
+                    if name.tokens() == ["node"] && flag.tokens() == ["--test"])
             {
                 return Err(Error::Contract(
                     "trusted Node test prefixes must start with node --test",
                 ));
             }
             if self.trusts_project_node_scripts()
-                && (pattern[0].as_slice() != ["node"]
-                    || !pattern[1]
-                        .iter()
-                        .all(|script| project_node_script_path(script).is_some()))
+                && !matches!(prefix.as_slice(), [name, scripts, ..]
+                    if name.tokens() == ["node"]
+                        && scripts.tokens().iter().all(|s| project_node_script_path(s).is_some()))
             {
                 return Err(Error::Contract(
                     "trusted Node script prefixes must start with node and a literal project-relative .js, .cjs or .mjs path",
@@ -312,7 +321,10 @@ pub(in crate::policy) fn codex_prefixes(
         .map(|prefix| CodexPrefix {
             owner: owner.into(),
             rule: rule.id.clone(),
-            pattern: prefix.iter().map(Token::tokens).collect(),
+            pattern: prefix
+                .iter()
+                .map(|position| position.tokens().to_vec())
+                .collect(),
             trust_project_node_tests: agents.trusts_project_node_tests(),
             trust_project_node_scripts: agents.trusts_project_node_scripts(),
         })
@@ -335,26 +347,24 @@ pub(crate) fn project_node_script_path(argument: &str) -> Option<&str> {
     .then_some(path)
 }
 
-/// A declared prefix as Codex positions: an executable and at least one
-/// argument, each position holding printable, nonempty tokens.
-fn pattern(prefix: &[Token]) -> Result<Vec<Vec<String>>, Error> {
-    if !(2..=MAX_TOKENS).contains(&prefix.len()) {
+fn validate_pattern(prefix: &[Token]) -> Result<(), Error> {
+    if !(1..=MAX_TOKENS).contains(&prefix.len()) {
         return Err(Error::Contract(
-            "an agents.codex prefix names an executable and at least one argument",
+            "an agents.codex prefix has 1 to 32 positions starting with the executable",
         ));
     }
-    prefix
-        .iter()
-        .map(|position| {
-            let tokens = position.tokens();
-            let printable = |t: &String| !t.is_empty() && !t.chars().any(char::is_control);
-            (!tokens.is_empty() && tokens.len() <= MAX_TOKENS && tokens.iter().all(printable))
-                .then_some(tokens)
-                .ok_or(Error::Contract(
-                    "agents.codex prefix tokens are nonempty printable text",
-                ))
-        })
-        .collect()
+    for tokens in prefix.iter().map(Token::tokens) {
+        if !(1..=MAX_TOKENS).contains(&tokens.len())
+            || tokens
+                .iter()
+                .any(|t| t.is_empty() || t.chars().any(char::is_control))
+        {
+            return Err(Error::Contract(
+                "agents.codex prefix tokens are nonempty printable text",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Bounds host prefixes by the rule. Explicit script trust can publish a
@@ -362,13 +372,15 @@ fn pattern(prefix: &[Token]) -> Result<Vec<Vec<String>>, Error> {
 /// rule's applied Allow, including all remaining arguments and requirements.
 fn bound(rule: &Rule, project_node_scripts: bool) -> Result<Vec<Vec<String>>, Error> {
     let refuse = Error::Contract(
-        "agents.codex needs an argv rule with a literal executable and argument prefix",
+        "agents.codex needs an argv rule with a literal executable and either any arguments or a literal argument prefix",
     );
     if rule.invocation.is_some() || rule.conditions["domain"] != "argv" {
         return Err(refuse);
     }
+    let executable = &rule.conditions["executable"];
     let arguments = &rule.conditions["arguments"];
     let key = match arguments["kind"].as_str() {
+        Some("any") => return Ok(vec![literals(executable).ok_or(refuse)?]),
         Some("prefix" | "exact") => "values",
         Some("sequence" | "risk_tokens" | "options") => "prefix",
         _ => return Err(refuse),
@@ -382,7 +394,7 @@ fn bound(rule: &Rule, project_node_scripts: bool) -> Result<Vec<Vec<String>>, Er
     } else {
         tokens
     };
-    std::iter::once(&rule.conditions["executable"])
+    std::iter::once(executable)
         .chain(tokens)
         .map(|selector| {
             literals(selector).ok_or(Error::Contract(
@@ -524,6 +536,39 @@ mod tests {
     }
 
     #[test]
+    fn codex_rule_executable_prefix_requires_literal_all_argument_scope_without_node_trust() {
+        let launch = json!({"id":"launch","decision":"allow",
+            "conditions":{"domain":"argv","executable":{"exact":"node"},"arguments":{"kind":"any"}},
+            "agents":{"codex":{"prefixes":[["node"]]}}});
+        let valid = |row: &Value| crate::policy::rules::document(std::slice::from_ref(row)).is_ok();
+        assert!(valid(&launch));
+        let (codex, conditions) = ("/agents/codex", "/conditions");
+        for (parent, key, value) in [
+            (codex, "trust_project_node_tests", json!(true)),
+            (codex, "trust_project_node_scripts", json!(true)),
+            (codex, "prefixes", json!([[["node", "other"]]])),
+            (codex, "prefixes", json!([["node", "--test"]])),
+            (conditions, "arguments", json!({"kind":"exact","values":[]})),
+            (
+                conditions,
+                "arguments",
+                json!({"kind":"prefix","values":["logs"]}),
+            ),
+            (
+                conditions,
+                "arguments",
+                json!({"kind":"sequence","prefix":[],"rest":{"kind":"any"}}),
+            ),
+            (conditions, "executable", json!({"regex":"^node$"})),
+            ("", "expires_at", json!("2035-01-01T00:00:00Z")),
+        ] {
+            let mut row = launch.clone();
+            row.pointer_mut(parent).unwrap()[key] = value;
+            assert!(!valid(&row), "{row}");
+        }
+    }
+
+    #[test]
     fn declared_prefixes_stay_within_the_rule_and_follow_its_decision() {
         let allowed = rule(&json!([
             ["acme", "logs", "filter"],
@@ -574,7 +619,6 @@ mod tests {
             );
         }
         for arguments in [
-            json!({"kind":"any"}),
             json!({"kind":"prefix","values":[{"regex":"^l"}]}),
             json!({"kind":"sequence","prefix":[],"rest":{"kind":"any"}}),
         ] {

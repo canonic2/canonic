@@ -1010,6 +1010,7 @@ fn sync_prefix_rules_for(
 mod tests {
     use super::*;
     use crate::configuration;
+    use review::session_modes::{self, Mode};
 
     const PREFIX_FILE: &str = ".codex/rules/shield.rules";
 
@@ -1532,6 +1533,83 @@ mod tests {
         }
     }
 
+    #[test]
+    fn explicit_codex_rule_executable_prefix_repairs_and_enforces_full_requests() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let portable = "~/bin/acme";
+        let rules = crate::policy::rules::document(&[
+            json!({"id":"launch","decision":"allow",
+                "conditions":{"domain":"argv","executable":{"one_of":["acme",portable]},
+                    "arguments":{"kind":"any"}},
+                "requirements":{"cwd":{"exact":{"root":"project"}}},"on_unmet":{"decision":"deny"},
+                "agents":{"codex":{"prefixes":[[["acme",portable]]]}}}),
+            json!({"id":"review","decision":"ask","conditions":{"domain":"argv",
+                "executable":"acme","arguments":{"kind":"exact","values":["publish"]}}}),
+            json!({"id":"stop","decision":"deny","conditions":{"domain":"argv",
+                "executable":"acme","arguments":{"kind":"exact","values":["delete"]}}}),
+        ])
+        .unwrap();
+        let bundle = configuration::Bundle::capture(
+            "schema_version: 2\npacks: []\nrules: rules.yml\n",
+            &[],
+            Some(&rules.to_string()),
+        )
+        .unwrap();
+        let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
+        let path = root.path().join(PREFIX_FILE);
+        let setup = || {
+            let meta = review::project::metadata(&review::project::checkpoint(&context).unwrap());
+            let mut plan = prepare(root.path(), &meta, IntegrationChoice::agent("codex")).unwrap();
+            let preview = setup_preview(root.path(), plan.as_mut()).unwrap();
+            assert_eq!(
+                preview["codex_prefixes"][0]["pattern"],
+                json!([["acme", portable]])
+            );
+            assert!(!path.exists());
+            let receipt = finish(&context, &meta, plan.as_ref(), None).unwrap();
+            assert!(receipt["setup_error"].is_null(), "{receipt}");
+            std::fs::read_to_string(&path).unwrap()
+        };
+        let file = setup();
+        let absolute = std::env::home_dir().unwrap().join("bin").join("acme");
+        let quoted = serde_json::to_string(&absolute).unwrap();
+        assert!(
+            file.contains(&format!(r#"pattern = [["acme", "{portable}", {quoted}]]"#)),
+            "{file}"
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(setup(), file);
+        // Explicit policy reads the conversation's saved mode, ignoring the
+        // fallback mode supplied by the native adapter.
+        let mut context = context;
+        context.agent = Some("codex".into());
+        context.session_id = Some("acme-session".into());
+        for mode in [Mode::Default, Mode::AllowAsks, Mode::AllowAll] {
+            if mode != Mode::Default {
+                let confirmation = session_modes::confirmation(&context, &json!({"mode":mode}))
+                    .unwrap()
+                    .unwrap();
+                session_modes::set(&context, &confirmation.arguments.unwrap(), true).unwrap();
+            }
+            for (source, disposition, code) in [
+                ("acme", "allowed", "policy-allow"),
+                ("acme --arbitrary --version", "allowed", "policy-allow"),
+                ("acme publish", "blocked", "approval-required"),
+                ("acme delete", "blocked", "policy-deny"),
+            ] {
+                let receipt = native_receipt(&context, root.path(), source, false);
+                if mode != Mode::Default {
+                    assert_eq!(receipt["mode"], mode.as_str(), "{receipt}");
+                }
+                assert_eq!(receipt["code"], code, "{mode:?} {source}: {receipt}");
+                assert_eq!(
+                    receipt["disposition"], disposition,
+                    "{mode:?} {source}: {receipt}"
+                );
+            }
+        }
+    }
+
     fn native_receipt(context: &Context, root: &Path, source: &str, complete: bool) -> Value {
         use crate::{
             agents::Event,
@@ -1550,7 +1628,7 @@ mod tests {
                 integration: "codex",
                 event: Event::Before,
                 approval: NativeApproval::Fallback,
-                session_mode: review::session_modes::Mode::Default,
+                session_mode: Mode::Default,
                 context_complete: complete,
                 working_files: None,
             },

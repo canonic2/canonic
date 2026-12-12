@@ -1377,8 +1377,37 @@ may add tokens after it. A rule matching `aws logs` can list
 `[aws, logs, tail]` but not `[aws]` or `[aws, s3]`. The rule's executable and
 argument prefix must be literals or a `one_of` of literals.
 
-In explicit-policy projects, a selected pack can declare a prefix containing
-only the executable. This hands every invocation of the executable to Shield,
+In an explicit-policy project (`schema_version: 2` in the project configuration),
+an argv rule with `arguments: {kind: any}` can publish the executable alone.
+Use `[acme]` for one name. To cover several launchers, list the accepted names
+in a single position, as in this custom rule:
+
+```yaml
+  - id: acme-launchers
+    decision: allow
+    conditions:
+      domain: argv
+      executable: {one_of: [acme, acme-cli, ~/bin/acme]}
+      arguments: {kind: any}
+    agents:
+      codex:
+        prefixes:
+          - [[acme, acme-cli, ~/bin/acme]]
+```
+
+This rule allows every argument list, including a bare launch, `acme --version`
+and `acme-cli --profile work run`. Review that scope before granting host
+access. Shield checks the full request, including requirements and more
+specific Ask or Deny rules. A prefix grants no Node execution trust.
+For `kind: any`, use only one-position prefixes. Each name must appear
+literally in the rule's executable selector. Shield adds
+`codex-rule-executable-prefixes-v1` alongside `agent-outputs-v1` when it
+writes the rules document. Older readers reject this capability, so update
+Shield and restart running servers before sharing the rule. Legacy projects
+publish only rule prefixes that include arguments.
+
+In explicit-policy projects, a selected pack can also declare a prefix
+independent of a rule. This hands every invocation of the executable to Shield,
 whether its rules allow it or ask, so you see Shield's approval instead of a
 Codex prompt. List one literal basename or `~/` path per prefix.
 A pack can list up to 16 unique prefixes, each at most 128 bytes. Use
@@ -1396,7 +1425,6 @@ Shield reviews publication with the pack change and checks the complete
 invocation at runtime. Policy rules supply the Allow, Ask or Deny decision.
 MCP calls use the connection and tool approval hooks.
 The published rules omit narrower prefixes for the same executable spelling.
-Legacy-policy projects retain their existing rule-level prefixes.
 
 Use the same `~/` path in the Shield executable selector for a tool
 installed under each person's home folder. Use slash-separated path components
