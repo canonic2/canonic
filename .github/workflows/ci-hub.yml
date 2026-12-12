@@ -4,10 +4,12 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - '.github/actions/setup-rust-macos/**'
       - '.github/workflows/cd-cli-release.yml'
       - '.github/workflows/cd-preflight.yml'
       - '.github/workflows/cd-hub.yml'
       - '.github/workflows/ci-hub.yml'
+      - '.github/workflows/ci-rust.yml'
       - '.github/workflows/ci-windows.yml'
       - '.github/workflows/ci-agent-kit-consumers.yml'
       - '.github/scripts/agent_kit_consumer_checks.py'
@@ -35,54 +37,14 @@ concurrency:
 jobs:
   changes:
     uses: ./.github/workflows/ci-agent-kit-consumers.yml
+
   check:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
-    name: Hub • Linux x64
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-        working-directory: packages/hub
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Rustfmt
-        run: cargo fmt --all --check
-      # One shared cache covers Clippy, tests, doctests, and xtask packaging.
-      # Only main saves, so pull requests restore main's dependencies without
-      # evicting them. Saving after a failure keeps the cache warm while a
-      # check is red.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: packages/hub -> target
-          shared-key: hub-linux
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
-        with:
-          tool: cargo-nextest
-      - name: Configure Nextest reporting
-        run: printf '[profile.default.junit]\npath = "ci-junit.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
-      - name: Clippy, tests, doctests, and release packaging (Linux x64)
-        env:
-          NEXTEST_STATUS_LEVEL: fail
-        run: |
-          cargo clippy --locked --workspace --all-targets
-          cargo nextest run --locked --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
-          cargo test --doc --locked
-          cargo test --locked -p xtask
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: hub-linux-x64-tests-${{ github.run_attempt }}
-          path: |
-            packages/hub/target/nextest/default/ci-*.xml
-            packages/hub/target/cargo-timings/*.html
-          if-no-files-found: ignore
-          retention-days: 7
+    uses: ./.github/workflows/ci-rust.yml
+    with:
+      package: hub
+      macos: false
 
   windows:
     needs: changes
@@ -95,8 +57,8 @@ jobs:
 
   # macOS runners are scarce and billed per minute. The macOS job is CI's only
   # macOS build of Hub and its path dependencies, so a pull request skips it
-  # only when every changed file is one that job never builds or reads. Pushes
-  # to main, manual runs and any failure to list the files run it.
+  # only when every changed file is one that job never builds or reads. Manual
+  # dispatches and any failure to list the files run it.
   macos-scope:
     needs: changes
     if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
@@ -123,7 +85,7 @@ jobs:
               # Hub embeds docs/ and skills/, and the kits embed their own
               # guides, so only Hub's top-level notes and release tooling skip.
               case "$path" in
-                .github/workflows/ci-hub.yml) ;;
+                .github/workflows/ci-hub.yml | .github/actions/setup-rust-macos/*) ;;
                 LICENSE | .github/workflows/* | release/* | tools/docker/linux-release/* | packages/hub/xtask/*) continue ;;
                 packages/hub/*/*) ;;
                 packages/hub/*.md) continue ;;
@@ -151,27 +113,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Ensure Rust toolchain is installed
-        run: |
-          set -euo pipefail
-          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
-          if ! command -v rustup >/dev/null 2>&1 && [[ ! -x "$cargo_bin/rustup" ]]; then
-            curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
-            /bin/sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --default-toolchain none --profile minimal
-          fi
-          export PATH="$cargo_bin:$PATH"
-          rustup toolchain install
-          if ! rustup default >/dev/null 2>&1; then
-            rustup default "$(rustup show active-toolchain | awk '{print $1}')"
-          fi
-          echo "$cargo_bin" >> "$GITHUB_PATH"
-      # Only main saves, and only after a successful run: a run that fails
-      # before building would save a nearly empty cache under the full key.
+      - uses: ./.github/actions/setup-rust-macos
+        with:
+          working-directory: packages/hub
+      # Only save after a successful run: a run that fails before building
+      # would save a nearly empty cache under the full key.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: packages/hub -> target
           shared-key: hub-recovery-macos
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
           cache-on-failure: false
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:

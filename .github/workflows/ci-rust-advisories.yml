@@ -18,16 +18,9 @@ concurrency:
 
 jobs:
   advisories:
-    name: ${{ matrix.package }} • Dependency advisories
+    name: Rust • Dependency advisories
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        package: [agent-kit, hub, mcp-kit, process-kit, registry-kit, shield, testrun, tui-kit]
-    defaults:
-      run:
-        working-directory: packages/${{ matrix.package }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,7 +28,17 @@ jobs:
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-deny@0.20.2
-      - name: Fetch current RustSec advisories
-        run: cargo deny fetch db
-      - name: Check the locked dependency graph
-        run: cargo deny --locked check advisories
+      - name: Check locked dependency graphs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo deny --manifest-path packages/hub/Cargo.toml fetch db
+          failed=0
+          for package in agent-kit hub mcp-kit process-kit registry-kit shield testrun tui-kit; do
+            echo "::group::$package"
+            if ! (cd "packages/$package" && cargo deny --locked check advisories); then
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"

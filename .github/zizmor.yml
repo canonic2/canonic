@@ -1,0 +1,5 @@
+# actionlint v1.7.12 does not yet support GitHub's $/... self-repository syntax
+# for local actions or reusable workflows; re-enable once actionlint supports it.
+rules:
+  self-repository:
+    disable: true

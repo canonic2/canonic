@@ -1,0 +1,30 @@
+name: Set up Rust toolchain on macOS
+description: Ensure rustup and the package's rust-toolchain.toml channel are installed and on PATH.
+
+inputs:
+  working-directory:
+    description: Package directory containing rust-toolchain.toml
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Ensure Rust toolchain is installed
+      shell: bash
+      env:
+        WORKDIR: ${{ inputs.working-directory }}
+      # cargo_bin comes only from runner CARGO_HOME/HOME, never untrusted input.
+      run: | # zizmor: ignore[github-env]
+        set -euo pipefail
+        cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+        if ! command -v rustup >/dev/null 2>&1 && [[ ! -x "$cargo_bin/rustup" ]]; then
+          curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+          /bin/sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --default-toolchain none --profile minimal
+        fi
+        export PATH="$cargo_bin:$PATH"
+        cd "$WORKDIR"
+        rustup toolchain install
+        if ! rustup default >/dev/null 2>&1; then
+          rustup default "$(rustup show active-toolchain | awk '{print $1}')"
+        fi
+        echo "$cargo_bin" >> "$GITHUB_PATH"
