@@ -54,8 +54,10 @@ pub fn relocate_project(context: &Context, previous_root: &Path) -> Result<Vec<P
         context: context.clone(),
         scope: Scope::Project,
         remove: false,
+        project_ledger_dir: None,
         changes: Vec::new(),
         other_scopes: Vec::new(),
+        version_requirements: Vec::new(),
         approvals: BTreeMap::new(),
         kept_by_other_rules: Vec::new(),
         other_rules: Vec::new(),
@@ -94,12 +96,18 @@ fn registration(
 ) -> Result<Option<Change>> {
     let new_ledger = ledger(context, &destination.path);
     let ledger_before = storage::read(&new_ledger)?;
-    let owned =
-        if let Some(record) = ownership(context, &destination.path, ledger_before.as_deref())? {
-            Some(record)
-        } else {
-            ownership(context, previous, storage::read(old_ledger)?.as_deref())?
-        };
+    let owned = if let Some(record) =
+        ownership(context, &destination.path, ledger_before.as_deref(), None)?
+    {
+        Some(record)
+    } else {
+        ownership(
+            context,
+            previous,
+            storage::read(old_ledger)?.as_deref(),
+            None,
+        )?
+    };
     let Some(record) = owned else { return Ok(None) };
     let Some(before) = storage::read(&destination.path)? else {
         return Ok(None);
@@ -145,6 +153,7 @@ fn registration(
         after: Some(after),
         ledger: new_ledger,
         ledger_before,
+        legacy_ledger: None,
         record: storage::Record {
             version: 1,
             path: destination.path,

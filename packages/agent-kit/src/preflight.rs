@@ -7,6 +7,7 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+const STDERR_LIMIT: u64 = 8 * 1024;
 
 struct OwnedChild(Child);
 
@@ -40,22 +41,26 @@ pub fn check(context: &Context) -> Result<()> {
 }
 
 fn run(command: &mut Command, timeout: Duration) -> std::result::Result<(), String> {
-    // A private temporary file avoids pipe-reader threads that can hang when a
-    // descendant inherits stdout. Never expose catalog stderr on protocol stdout.
+    // Private temporary files avoid pipe-reader threads that can hang when a
+    // descendant inherits stdout/stderr. Never expose catalog stderr on protocol stdout.
     let mut stdout = tempfile::tempfile().map_err(|e| e.to_string())?;
+    let mut stderr = tempfile::tempfile().map_err(|e| e.to_string())?;
     let output = stdout.try_clone().map_err(|e| e.to_string())?;
+    let error_output = stderr.try_clone().map_err(|e| e.to_string())?;
     let deadline = Instant::now() + timeout;
     let mut child = OwnedChild(
         command
             .stdin(Stdio::null())
             .stdout(output)
-            .stderr(Stdio::null())
+            .stderr(error_output)
             .spawn()
             .map_err(|e| format!("Installed MCP catalog check could not run: {e}"))?,
     );
     let status = loop {
-        if stdout.metadata().map_err(|e| e.to_string())?.len() > storage::LIMIT {
-            return Err("Installed MCP catalog check exceeded its stdout limit".into());
+        if stdout.metadata().map_err(|e| e.to_string())?.len() > storage::LIMIT
+            || stderr.metadata().map_err(|e| e.to_string())?.len() > storage::LIMIT
+        {
+            return Err("Installed MCP catalog check exceeded its output limit".into());
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -75,10 +80,26 @@ fn run(command: &mut Command, timeout: Duration) -> std::result::Result<(), Stri
         .take(storage::LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > storage::LIMIT {
-        return Err("Installed MCP catalog check exceeded its stdout limit".into());
+    if bytes.len() as u64 > storage::LIMIT
+        || stderr.metadata().map_err(|e| e.to_string())?.len() > storage::LIMIT
+    {
+        return Err("Installed MCP catalog check exceeded its output limit".into());
     }
-    if !status.success() || serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
+    if !status.success() {
+        let mut error_bytes = Vec::new();
+        if stderr.seek(SeekFrom::Start(0)).is_ok() {
+            let _ = stderr.take(STDERR_LIMIT).read_to_end(&mut error_bytes);
+        }
+        let detail = String::from_utf8_lossy(&error_bytes);
+        let detail = detail.trim();
+        if !detail.is_empty() {
+            return Err(format!(
+                "Installed MCP catalog check failed ({status}): {detail}"
+            ));
+        }
+        return Err("Installed MCP catalog check failed or returned invalid JSON".into());
+    }
+    if serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
         return Err("Installed MCP catalog check failed or returned invalid JSON".into());
     }
     Ok(())
@@ -130,8 +151,8 @@ mod tests {
                 "--nocapture",
             ])
             .env(CHILD, "1");
-        let error = run(&mut command, Duration::from_secs(2)).unwrap_err();
-        assert!(error.contains("stdout limit"), "{error}");
+        let error = run(&mut command, TIMEOUT).unwrap_err();
+        assert!(error.contains("output limit"), "{error}");
     }
 
     #[cfg(unix)]
@@ -139,11 +160,16 @@ mod tests {
     fn catalog_accepts_json_and_refuses_invalid_output_and_exit_failure() {
         let mut valid = Command::new("/usr/bin/printf");
         valid.arg("{}");
-        run(&mut valid, Duration::from_secs(2)).unwrap();
+        run(&mut valid, TIMEOUT).unwrap();
         let mut invalid = Command::new("/usr/bin/printf");
         invalid.arg("invalid JSON");
-        assert!(run(&mut invalid, Duration::from_secs(2)).is_err());
+        assert!(run(&mut invalid, TIMEOUT).is_err());
         let mut failure = Command::new("/usr/bin/false");
-        assert!(run(&mut failure, Duration::from_secs(2)).is_err());
+        assert!(run(&mut failure, TIMEOUT).is_err());
+        let mut failing_with_stderr = Command::new("/bin/sh");
+        failing_with_stderr.args(["-c", "printf 'bad catalog: missing skill\\n' >&2; exit 1"]);
+        let error = run(&mut failing_with_stderr, TIMEOUT).unwrap_err();
+        assert!(error.contains("bad catalog: missing skill"), "{error}");
+        assert!(error.contains("exit status: 1"), "{error}");
     }
 }

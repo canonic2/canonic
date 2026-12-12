@@ -20,7 +20,7 @@ use std::{
 
 pub use agents::{
     CONFIG_HOSTS, ConfigHost, Format, HUB, SURFACES, Surface, SurfaceFile, VersionRequirement,
-    catalog, config_host, surface, surfaces,
+    catalog, claude_rule, config_host, destination_file, surface, surfaces,
 };
 pub use detection::{defaults_on_path as discovery_defaults, on_path, search_path};
 pub use preflight::check as check_catalog;
@@ -48,9 +48,28 @@ pub struct SetupPolicy {
     /// Refuse Hub together with native agents or
     /// the other host for install/repair; allow removal.
     pub exclusive_routes: bool,
+    /// Omit tool approvals on fresh setup unless explicitly selected or reset,
+    /// and keep newly added tools unapproved until selected.
+    pub omit_default_approvals: bool,
+    /// Optional project-relative folder for project-scope ownership ledgers
+    /// (for example `.hub/local/agent-setup`), so ownership moves and copies
+    /// with the project. Legacy per-user ledgers are still read and retired.
+    pub project_ledger_dir: Option<&'static str>,
     /// Payload-free trace observer. The returned guard lives through the bounded
     /// catalog check; the observer cannot replace execution or its validation.
     pub catalog_observer: Option<CatalogObserver>,
+}
+
+impl SetupPolicy {
+    /// Default setup policy for use in `const` policy definitions.
+    pub const DEFAULT: Self = Self {
+        authorization: Authorization::ConfirmOrExplicitYes,
+        project_directory: false,
+        exclusive_routes: false,
+        omit_default_approvals: false,
+        project_ledger_dir: None,
+        catalog_observer: None,
+    };
 }
 
 /// Metadata observer returning a guard retained through catalog execution.
@@ -206,16 +225,7 @@ impl Context {
     }
 
     fn local_resolved(product: &str, root: PathBuf, arguments: Vec<String>) -> Result<Self> {
-        let native_home =
-            dirs::home_dir().ok_or_else(|| Error::invalid("Home directory is unavailable"))?;
-        let home = native_home.canonicalize()?;
-        let native_config = dirs::config_dir()
-            .ok_or_else(|| Error::invalid("User configuration directory is unavailable"))?;
-        // Resolve an OS alias such as /var before validating owned descendants;
-        // linked agent files and directories are still refused by storage.
-        let config = native_config
-            .strip_prefix(&native_home)
-            .map_or_else(|_| native_config.clone(), |suffix| home.join(suffix));
+        let (home, state) = native_state()?;
         Ok(Self {
             product: product.into(),
             program: std::env::current_exe()?,
@@ -224,24 +234,8 @@ impl Context {
             check_arguments: vec!["--check".into()],
             root,
             home,
-            state: config.join("Canonic/agent-setup"),
-            agent_homes: [
-                ("claude", "CLAUDE_CONFIG_DIR"),
-                ("codex", "CODEX_HOME"),
-                ("kimi", "KIMI_CODE_HOME"),
-                ("copilot-cli", "COPILOT_HOME"),
-                ("cline-cli", "CLINE_MCP_SETTINGS_PATH"),
-                ("cline-data", "CLINE_DATA_DIR"),
-                ("cline-dir", "CLINE_DIR"),
-                ("gemini", "GEMINI_CLI_HOME"),
-                ("xdg", "XDG_CONFIG_HOME"),
-                ("roaming", "APPDATA"),
-            ]
-            .into_iter()
-            .filter_map(|(agent, key)| {
-                std::env::var_os(key).map(|value| (agent.into(), PathBuf::from(value)))
-            })
-            .collect(),
+            state,
+            agent_homes: default_agent_homes(),
             tools: Vec::new(),
             prompt_hook: None,
         })
@@ -253,6 +247,47 @@ impl Context {
         self.tools = tools;
         self
     }
+}
+
+/// Agent home and XDG environment overrides captured from this process.
+#[must_use]
+pub fn default_agent_homes() -> BTreeMap<String, PathBuf> {
+    [
+        ("claude", "CLAUDE_CONFIG_DIR"),
+        ("codex", "CODEX_HOME"),
+        ("kimi", "KIMI_CODE_HOME"),
+        ("copilot-cli", "COPILOT_HOME"),
+        ("cline-cli", "CLINE_MCP_SETTINGS_PATH"),
+        ("cline-data", "CLINE_DATA_DIR"),
+        ("cline-dir", "CLINE_DIR"),
+        ("gemini", "GEMINI_CLI_HOME"),
+        ("xdg", "XDG_CONFIG_HOME"),
+        ("roaming", "APPDATA"),
+    ]
+    .into_iter()
+    .filter_map(|(agent, key)| {
+        std::env::var_os(key).map(|value| (agent.into(), PathBuf::from(value)))
+    })
+    .collect()
+}
+
+/// The canonical home directory and the per-user folder holding setup ledgers
+/// and destination locks shared by Canonic writers of native agent files.
+///
+/// # Errors
+/// Returns an error when the native home or configuration directory is unavailable.
+pub fn native_state() -> Result<(PathBuf, PathBuf)> {
+    let native_home =
+        dirs::home_dir().ok_or_else(|| Error::invalid("Home directory is unavailable"))?;
+    let home = native_home.canonicalize()?;
+    let native_config = dirs::config_dir()
+        .ok_or_else(|| Error::invalid("User configuration directory is unavailable"))?;
+    // Resolve an OS alias such as /var before validating owned descendants;
+    // linked agent files and directories are still refused by storage.
+    let config = native_config
+        .strip_prefix(&native_home)
+        .map_or_else(|_| native_config.clone(), |suffix| home.join(suffix));
+    Ok((home, config.join("Canonic/agent-setup")))
 }
 
 /// Find the closest checkout/workspace boundary without invoking Git or Gate.

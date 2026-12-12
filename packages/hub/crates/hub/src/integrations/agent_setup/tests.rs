@@ -143,27 +143,27 @@ fn explicit_cli_approvals_can_select_none_and_reject_unknown_tools() {
 #[cfg(unix)]
 #[test]
 fn catalog_check_preserves_failure_cause_and_rejects_invalid_output() {
-    use std::os::unix::process::ExitStatusExt;
-    use std::process::{ExitStatus, Output};
-
-    let mut output = Output {
-        status: ExitStatus::from_raw(256),
-        stdout: Vec::new(),
-        stderr: b"hub: invalid MCP skills: invalid skill address: skill://hub/workspace-cleanup\n"
-            .to_vec(),
-    };
-    let error = workflow::validate_catalog_output(&output).unwrap_err();
+    let (_temp, mut context) = fixture();
+    context.program = std::path::PathBuf::from("/bin/sh");
+    context.arguments = vec![
+        "-c".into(),
+        "printf 'hub: invalid MCP skills: invalid skill address: skill://hub/workspace-cleanup\\n' >&2; exit 1".into(),
+    ];
+    context.check_arguments.clear();
+    let error = canonic_agent_kit::check_catalog(&context).unwrap_err();
     assert_eq!(error.code(), "agent_setup_catalog_check");
-    assert!(error.to_string().contains("exit status: 1"));
-    assert!(error.to_string().contains("skill://hub/workspace-cleanup"));
+    assert!(error.to_string().contains("exit status: 1"), "{error}");
+    assert!(
+        error.to_string().contains("skill://hub/workspace-cleanup"),
+        "{error}"
+    );
 
-    output.status = ExitStatus::from_raw(0);
-    output.stdout = b"not JSON".to_vec();
-    let error = workflow::validate_catalog_output(&output).unwrap_err();
-    assert!(error.to_string().contains("invalid JSON"));
+    context.arguments = vec!["-c".into(), "printf 'not JSON'".into()];
+    let error = canonic_agent_kit::check_catalog(&context).unwrap_err();
+    assert!(error.to_string().contains("invalid JSON"), "{error}");
 
-    output.stdout = br#"{"ok":true}"#.to_vec();
-    assert!(workflow::validate_catalog_output(&output).is_ok());
+    context.arguments = vec!["-c".into(), r#"printf '{"ok":true}'"#.into()];
+    assert!(canonic_agent_kit::check_catalog(&context).is_ok());
 }
 
 #[cfg(unix)]
@@ -174,7 +174,7 @@ fn discovery_defaults_follow_catalog_scope_and_explicit_intent() {
     let (temp, context) = fixture();
     let bin = temp.path().join("cli");
     fs::create_dir(&bin).unwrap();
-    for (_, names) in agents::catalog() {
+    for (_, names) in canonic_agent_kit::catalog() {
         for name in names {
             let path = bin.join(name);
             // Valid executable metadata; discovery must never try to run it.
@@ -196,10 +196,17 @@ fn discovery_defaults_follow_catalog_scope_and_explicit_intent() {
             scope,
             ..Options::default()
         };
-        let expected: Vec<_> = agents::catalog()
+        let expected: Vec<_> = canonic_agent_kit::catalog()
             .filter(|(id, names)| {
                 !names.is_empty()
-                    && agents::destination(&context, id, scope).is_ok()
+                    && canonic_agent_kit::destination_file(
+                        &context.root,
+                        &context.home,
+                        &context.agent_homes,
+                        id,
+                        scope,
+                    )
+                    .is_ok()
                     && !matches!(
                         (*id, scope),
                         ("opencode", _) | ("augment-cli", Scope::Project)
@@ -252,7 +259,8 @@ fn discovery_defaults_follow_catalog_scope_and_explicit_intent() {
                 .unwrap()
                 .contains("OpenCode 1.x")
         );
-        let choice = workflow::agent_choice(&context, "opencode", scope);
+        let choice = canonic_agent_kit::PreparationSession::new(&context, scope, workflow::POLICY)
+            .inspect("opencode", false);
         assert!(choice.detail.contains("OpenCode 1.x"));
     }
     assert_eq!(
@@ -274,7 +282,10 @@ fn hub_setup_writes_an_owned_definition_that_hub_accepts() {
         ..Options::default()
     };
     // Hub is offered first, and only where Hub is configured.
-    assert_eq!(agents::catalog().next().map(|(id, _)| id), Some("hub"));
+    assert_eq!(
+        canonic_agent_kit::catalog().next().map(|(id, _)| id),
+        Some("hub")
+    );
     let error = prepare(&context, &options).err().unwrap();
     assert_eq!(error.code(), "agent_setup_invalid_selection");
     assert!(error.to_string().contains("run `hub setup`"), "{error}");
@@ -313,6 +324,12 @@ fn hub_setup_writes_an_owned_definition_that_hub_accepts() {
     assert_eq!(
         definition.permissions.tools.keys().collect::<Vec<_>>(),
         ["status"]
+    );
+    // Approvals reach only agents that enforce them, so `hub setup` keeps
+    // publishing to hosts without native tool approval.
+    assert_eq!(
+        definition.permissions.agents.as_deref(),
+        Some(&["claude".to_owned(), "codex".to_owned()][..])
     );
 
     // Rerunning changes nothing and keeps the earlier approvals.
@@ -419,11 +436,14 @@ fn fixture() -> (tempfile::TempDir, Context) {
         product: "hub".into(),
         program: base.join("Program Files/hub"),
         arguments: vec!["mcp".into(), "serve".into()],
+        launch_command: None,
+        check_arguments: vec!["--check".into()],
         root: base.join("project"),
         home: base.join("home"),
         state: base.join("state"),
         agent_homes: std::collections::BTreeMap::default(),
         tools: Vec::new(),
+        prompt_hook: None,
     };
     fs::create_dir_all(&context.root).unwrap();
     fs::create_dir_all(&context.home).unwrap();
@@ -496,12 +516,17 @@ fn project_scope_from_home_or_above_writes_nothing() {
     assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
     assert!(!context.state.exists());
     // The picker's disabled row names the reason, not a generic label.
-    let row = workflow::agent_choice(&context, "codex", Scope::Project);
-    let reason = row.disabled.expect("disabled in project scope from home");
+    let row =
+        canonic_agent_kit::PreparationSession::new(&context, Scope::Project, workflow::POLICY)
+            .inspect("codex", false);
+    let reason = row
+        .unavailable
+        .expect("disabled in project scope from home");
     assert!(reason.contains("home folder"), "{reason}");
     assert!(
-        workflow::agent_choice(&context, "codex", Scope::User)
-            .disabled
+        canonic_agent_kit::PreparationSession::new(&context, Scope::User, workflow::POLICY)
+            .inspect("codex", false)
+            .unavailable
             .is_none()
     );
     // User scope from home stays available.
@@ -776,7 +801,7 @@ fn project_default_user_scope_and_unavailable_scopes_are_separate() {
 
 #[test]
 fn toml_entry_changes_preserve_other_settings_and_servers() {
-    use agents::Format;
+    use canonic_agent_kit::Format;
     let text = "# preserved\nmodel = 'example'\n[mcp_servers.other]\ncommand = 'other'\n";
     let entry = json!({"command":"/Program Files/hub", "args":["mcp", "serve"], "cwd":"/project"});
     let (before, installed) =
@@ -803,7 +828,7 @@ fn toml_entry_changes_preserve_other_settings_and_servers() {
 
 #[test]
 fn jsonc_editing_preserves_comments_and_rejects_ambiguous_documents() {
-    use agents::Format;
+    use canonic_agent_kit::Format;
     for text in [
         "{\"mcpServers\":{\"a\":1,\"owned\":2,\"b\":3}}",
         "{\"mcpServers\":{\"a\":1,\"owned\":2}}",

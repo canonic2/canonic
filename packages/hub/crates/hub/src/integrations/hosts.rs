@@ -134,15 +134,9 @@ pub(crate) fn get(id: &str) -> Option<&'static Surface> {
 }
 
 /// Every catalog ID, in catalog order.
+#[cfg(test)]
 pub(crate) fn ids() -> impl Iterator<Item = &'static str> {
     SURFACES.iter().map(|surface| surface.id)
-}
-
-pub(crate) fn tool_approval_hosts() -> impl Iterator<Item = &'static str> {
-    SURFACES
-        .iter()
-        .filter(|host| host.support(Feature::ToolApproval).reason().is_none())
-        .map(|host| host.id)
 }
 
 pub(crate) const OPENCODE_V2_REFUSAL: &str = "Hub writes OpenCode 1.x entries. Configure OpenCode 2.x servers under `mcp.servers` in OpenCode.";

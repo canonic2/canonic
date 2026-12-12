@@ -6,10 +6,7 @@ use super::{
     model::{Decision, DefaultDecision},
     resolve::Server,
 };
-use crate::integrations::{
-    agent_setup::agents,
-    hosts::{Feature, Surface},
-};
+use crate::integrations::hosts::{Feature, Surface};
 use serde_json::{Value, json};
 
 pub(super) struct Rule {
@@ -104,7 +101,7 @@ fn claude(server: &Server, refuse: &impl Fn(&str) -> Error) -> Result<Vec<Rule>>
         }
         rules.push(Rule {
             decision,
-            name: agents::claude_rule(alias, name),
+            name: canonic_agent_kit::claude_rule(alias, name),
         });
     }
     if !rules.is_empty() && (!claude_name(alias) || alias.ends_with('_')) {

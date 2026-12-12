@@ -908,13 +908,9 @@ fn setup_mcp(cli: &Cli, options: &agent_setup::Options) -> workspaces::Result<Va
             format!("Invalid MCP catalog: {e}; no agent configuration changed"),
         )
     })?;
-    let context = if cli.root_explicit {
-        agent_setup::Context::local_at_root("hub", &cli.root, arguments)
-    } else {
-        agent_setup::Context::local("hub", &cli.root, arguments)
-    }
-    .map_err(|e| workspaces::Error::new(e.code(), e.to_string()))?
-    .with_tools(tools);
+    let context = agent_setup::context(&cli.root, cli.root_explicit, arguments)
+        .map_err(|e| workspaces::Error::new(e.code(), e.to_string()))?
+        .with_tools(tools);
     agent_setup::run(&context, options.clone(), cli.json)
         .map_err(|e| workspaces::Error::new(e.code(), e.to_string()))
 }

@@ -367,6 +367,42 @@ pub(crate) struct Destination {
     pub surfaces: Vec<String>,
 }
 
+/// Resolve an agent's configuration file, MCP server key and format for `scope`,
+/// honoring explicit home/XDG overrides and existing JSONC alternatives.
+///
+/// # Errors
+/// Returns an error if the agent ID is unknown, unsupported in `scope`, or
+/// multiple ambiguous configuration files exist.
+pub fn destination_file(
+    root: &Path,
+    home: &Path,
+    agent_homes: &std::collections::BTreeMap<String, PathBuf>,
+    id: &str,
+    scope: Scope,
+) -> Result<(PathBuf, &'static str, Format)> {
+    let project = scope == Scope::Project;
+    let Some(surface) = surface(id) else {
+        return Err(Error::selection(format!(
+            "Unknown agent {id}; choose one of {}",
+            catalog()
+                .map(|(candidate, _)| candidate)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    };
+    let file = surface.file(scope).map_err(Error::selection)?;
+    let base = if project { root } else { home };
+    let mut path = base.join(file.path);
+    if !project {
+        path = user_path(home, agent_homes, id, path)?;
+    }
+    let (path, format) = existing_alternate(root, id, project, path, file.format)?;
+    if path.to_str().is_none() {
+        return Err(Error::invalid("Agent configuration path is not Unicode"));
+    }
+    Ok((path, file.key, format))
+}
+
 pub(crate) fn destination(context: &Context, id: &str, scope: Scope) -> Result<Destination> {
     if context.root.to_str().is_none() {
         return Err(Error::invalid(
@@ -382,29 +418,14 @@ pub(crate) fn destination(context: &Context, id: &str, scope: Scope) -> Result<D
             context.root.display()
         )));
     }
-    let Some(surface) = surface(id) else {
-        return Err(Error::selection(format!(
-            "Unknown agent {id}; choose one of {}",
-            catalog()
-                .map(|(candidate, _)| candidate)
-                .collect::<Vec<_>>()
-                .join(", ")
-        )));
-    };
-    let file = surface.file(scope).map_err(Error::selection)?;
-    let base = if project {
-        &context.root
-    } else {
-        &context.home
-    };
-    let mut path = base.join(file.path);
-    if !project {
-        path = user_path(context, id, path)?;
-    }
-    let (path, format) = existing_alternate(context, id, project, path, file.format)?;
-    if path.to_str().is_none() {
-        return Err(Error::invalid("Agent configuration path is not Unicode"));
-    }
+    let (path, key, format) = destination_file(
+        &context.root,
+        &context.home,
+        &context.agent_homes,
+        id,
+        scope,
+    )?;
+    let surface = surface(id).expect("destination_file admitted known surface");
     // Project files are often committed, so they name the command for PATH
     // lookup instead of this user's install path; user files keep the path.
     let program = launch_command(context, scope)?;
@@ -422,7 +443,7 @@ pub(crate) fn destination(context: &Context, id: &str, scope: Scope) -> Result<D
     };
     Ok(Destination {
         path,
-        key: file.key,
+        key,
         format,
         entry: entry(context, id, program),
         surfaces: shared_surfaces,
@@ -431,7 +452,12 @@ pub(crate) fn destination(context: &Context, id: &str, scope: Scope) -> Result<D
 
 /// A user-scope path after the agent's native home and XDG overrides, so setup
 /// never writes a default file the agent ignores.
-fn user_path(context: &Context, id: &str, mut path: PathBuf) -> Result<PathBuf> {
+fn user_path(
+    home: &Path,
+    agent_homes: &std::collections::BTreeMap<String, PathBuf>,
+    id: &str,
+    mut path: PathBuf,
+) -> Result<PathBuf> {
     let absolute = |directory: &PathBuf| {
         if directory.is_absolute() {
             Ok(())
@@ -440,23 +466,23 @@ fn user_path(context: &Context, id: &str, mut path: PathBuf) -> Result<PathBuf> 
         }
     };
     // Cline CLI: the settings path wins, then the data folder, then its home.
-    if id == "cline-cli" && !context.agent_homes.contains_key("cline-cli") {
-        if let Some(data) = context.agent_homes.get("cline-data") {
+    if id == "cline-cli" && !agent_homes.contains_key("cline-cli") {
+        if let Some(data) = agent_homes.get("cline-data") {
             absolute(data)?;
             path = data.join("settings/cline_mcp_settings.json");
-        } else if let Some(dir) = context.agent_homes.get("cline-dir") {
+        } else if let Some(dir) = agent_homes.get("cline-dir") {
             absolute(dir)?;
             path = dir.join("data/settings/cline_mcp_settings.json");
         }
     }
     if id == "claude" {
         let dir = crate::claude::UserConfigDir::resolve(
-            &context.home,
-            context.agent_homes.get("claude").map(PathBuf::as_path),
+            home,
+            agent_homes.get("claude").map(PathBuf::as_path),
         )?;
         return Ok(dir.state_dir().join(crate::claude::STATE_FILE));
     }
-    if let Some(directory) = context.agent_homes.get(id) {
+    if let Some(directory) = agent_homes.get(id) {
         absolute(directory)?;
         path = match id {
             "cline-cli" => directory.clone(),
@@ -469,7 +495,7 @@ fn user_path(context: &Context, id: &str, mut path: PathBuf) -> Result<PathBuf> 
         };
     }
     if matches!(id, "opencode" | "kilo" | "goose" | "windsurf")
-        && let Some(config) = context.agent_homes.get("xdg").filter(|p| p.is_absolute())
+        && let Some(config) = agent_homes.get("xdg").filter(|p| p.is_absolute())
     {
         path = config.join(match id {
             "opencode" => "opencode/opencode.json",
@@ -480,11 +506,10 @@ fn user_path(context: &Context, id: &str, mut path: PathBuf) -> Result<PathBuf> 
     }
     #[cfg(windows)]
     if id == "goose" {
-        path = context
-            .agent_homes
+        path = agent_homes
             .get("roaming")
             .cloned()
-            .unwrap_or_else(|| context.home.join("AppData/Roaming"))
+            .unwrap_or_else(|| home.join("AppData/Roaming"))
             .join("Block/goose/config/config.yaml");
     }
     Ok(path)
@@ -492,7 +517,7 @@ fn user_path(context: &Context, id: &str, mut path: PathBuf) -> Result<PathBuf> 
 
 /// Prefers an existing supported alternative file, and refuses ambiguous ones.
 fn existing_alternate(
-    context: &Context,
+    root: &Path,
     id: &str,
     project: bool,
     mut path: PathBuf,
@@ -515,10 +540,10 @@ fn existing_alternate(
     if id == "kilo" {
         let candidates = if project {
             vec![
-                context.root.join(".kilo/kilo.jsonc"),
-                context.root.join(".kilo/kilo.json"),
-                context.root.join("kilo.jsonc"),
-                context.root.join("kilo.json"),
+                root.join(".kilo/kilo.jsonc"),
+                root.join(".kilo/kilo.json"),
+                root.join("kilo.jsonc"),
+                root.join("kilo.json"),
             ]
         } else {
             vec![path.clone(), path.with_extension("json")]
@@ -761,7 +786,7 @@ pub(crate) fn definition(
         id = host.id,
     );
     if !approved.is_empty() {
-        text.push_str("permissions:\n  tools:\n");
+        text.push_str(&permissions_header());
         for tool in approved {
             text.push_str("    ");
             text.push_str(&quote(tool));
@@ -786,12 +811,7 @@ pub(crate) fn definition(
         text.push('\n');
     }
     if let Some(group) = &context.prompt_hook {
-        let portable = portable_prompt_hooks(context, group)?;
-        text.push_str("hooks: ");
-        text.push_str(
-            &serde_json::to_string(&portable).map_err(|e| Error::invalid(e.to_string()))?,
-        );
-        text.push('\n');
+        text.push_str(&hooks_line(&portable_prompt_hooks(context, group)?)?);
     }
     Ok(text)
 }
@@ -850,6 +870,49 @@ fn portable_prompt_hooks(context: &Context, group: &Value) -> Result<Vec<Value>>
         }
     }
     Ok(portable)
+}
+
+/// The lines that open a definition's approvals. They apply only to agents that
+/// enforce them natively; the host keeps every other agent asking instead of
+/// refusing its publication.
+fn permissions_header() -> String {
+    let agents: Vec<_> = APPROVALS
+        .iter()
+        .filter(|id| config_host(id).is_none())
+        .map(|id| format!("\"{id}\""))
+        .collect();
+    format!(
+        "permissions:\n  agents: [{}]\n  tools:\n",
+        agents.join(", ")
+    )
+}
+
+fn hooks_line(hooks: &[Value]) -> Result<String> {
+    Ok(format!(
+        "hooks: {}\n",
+        serde_json::to_string(hooks).map_err(|e| Error::invalid(e.to_string()))?
+    ))
+}
+
+/// A definition in the form this release writes. Older releases approved tools
+/// without naming the agents they apply to, and published prompt hooks only to
+/// Claude Code and Codex; any other text is unchanged.
+pub(crate) fn definition_in_current_form(context: &Context, source: &str) -> Result<String> {
+    let text = source.replacen(
+        "\npermissions:\n  tools:\n",
+        &format!("\n{}", permissions_header()),
+        1,
+    );
+    let Some(group) = &context.prompt_hook else {
+        return Ok(text);
+    };
+    let hooks = portable_prompt_hooks(context, group)?;
+    let older: Vec<_> = hooks
+        .iter()
+        .filter(|hook| hook["agents"] == json!(["claude", "codex"]))
+        .cloned()
+        .collect();
+    Ok(text.replacen(&hooks_line(&older)?, &hooks_line(&hooks)?, 1))
 }
 
 /// The comment that lists the offered tools a definition leaves unapproved.
@@ -980,6 +1043,7 @@ pub(crate) fn claude_settings(context: &Context, scope: Scope) -> PathBuf {
 }
 
 /// Claude Code's permission rule for one tool of this product's server.
-pub(crate) fn claude_rule(product: &str, tool: &str) -> String {
+#[must_use]
+pub fn claude_rule(product: &str, tool: &str) -> String {
     format!("mcp__{product}__{tool}")
 }
