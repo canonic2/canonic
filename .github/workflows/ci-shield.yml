@@ -28,11 +28,13 @@ concurrency:
 
 jobs:
   check:
+    name: Test
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: shield
 
   windows:
+    name: Test
     uses: ./.github/workflows/ci-windows.yml
     with:
       package: shield

@@ -1,4 +1,4 @@
-name: Release preflight
+name: Release Preflight
 
 on:
   workflow_call:
@@ -21,6 +21,7 @@ permissions:
 
 jobs:
   ci:
+    name: Check CI
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -63,23 +64,11 @@ jobs:
           gh run view "$run_id" -R "$GITHUB_REPOSITORY" --json url,status,conclusion,jobs |
             jq -e --arg product "$PRODUCT" '
               . as $run |
-              (if $product == "lattice" then
-                [["Lattice • Checks", "Lattice • Browser tests"],
-                 ["Lattice • Lint", "Lattice • Format", "Lattice • Typecheck",
-                  "Lattice • Unit tests", "Lattice • Browser tests"]]
-              else
-                (["x86_64", "aarch64"] | map("windows / \($product) on \(.)-pc-windows-msvc")) as $windows |
-                if $product == "hub" then
-                  [["Hub • Linux x64", "Hub • Tests (macOS arm64)"] + $windows,
-                   ["Hub • Rustfmt", "Hub • Clippy (Linux x64)", "Hub • Tests (Linux x64)",
-                    "Hub • Doctests", "Hub • Release packaging", "Hub runtime on macOS"] + $windows]
-                else
-                  [(["Linux x64", "Tests (macOS arm64)"] | map("check / \($product) • \(.)")) + $windows,
-                   (["Rustfmt", "Clippy (Linux x64)", "Tests (Linux x64)", "Doctests", "Packaging", "Tests (macOS arm64)"] | map("check / \($product) • \(.)")) + $windows]
-                end
-              end) as $accepted |
+              (if $product == "lattice" then ["Checks", "Browser tests"]
+               else ["Test / Linux", "Test / macOS", "Test / Windows x64", "Test / Windows ARM64"]
+               end) as $required |
               if $run.status == "completed" and $run.conclusion == "success" and
-                 any($accepted[]; all(.[]; . as $name | any($run.jobs[]; .name == $name and .conclusion == "success")))
+                 all($required[]; . as $name | any($run.jobs[]; .name == $name and .conclusion == "success"))
               then $run.url
               else error("Required jobs must pass in \($run.url). Check CI and rerun the release.")
               end'

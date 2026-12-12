@@ -1,5 +1,7 @@
-name: Rust package checks
+name: Rust CI
 
+# Callers name their job Test, so GitHub shows Test / Linux and Test / macOS,
+# which cd-preflight.yml requires.
 on:
   workflow_call:
     inputs:
@@ -17,7 +19,7 @@ env:
 
 jobs:
   check:
-    name: ${{ inputs.package }} • Linux x64
+    name: Linux
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -113,7 +115,7 @@ jobs:
   # or top-level notes that macOS tests never compile or read.
   macos-scope:
     if: github.event_name == 'pull_request'
-    name: ${{ inputs.package }} • Select macOS job
+    name: Changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -148,7 +150,7 @@ jobs:
   macos:
     needs: macos-scope
     if: ${{ !cancelled() && needs.macos-scope.result != 'failure' && (github.event_name != 'pull_request' || needs.macos-scope.outputs.run == 'true') }}
-    name: ${{ inputs.package }} • Tests (macOS arm64)
+    name: macOS
     # Route trusted canonic2/canonic runs to NoMac CI to avoid GitHub's
     # macos-15 arm64 queue; fork PR protection relies on repo approval policy.
     runs-on: ${{ github.repository == 'canonic2/canonic' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'canonic2/canonic')) && 'nomac' || 'macos-15' }}

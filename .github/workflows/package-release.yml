@@ -1,4 +1,4 @@
-name: Publish a package
+name: Package Release
 
 on:
   workflow_call:
@@ -28,6 +28,7 @@ concurrency:
 
 jobs:
   preflight:
+    name: Preflight
     uses: ./.github/workflows/cd-preflight.yml
     permissions:
       actions: read
@@ -37,7 +38,7 @@ jobs:
       commit: ${{ inputs.commit }}
 
   check:
-    name: Check ${{ inputs.package }} ${{ inputs.version }}
+    name: Check package
     needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -94,7 +95,7 @@ jobs:
           cargo package --locked --all-features --registry crates-io
 
   publish:
-    name: Publish ${{ inputs.package }} ${{ inputs.version }}
+    name: Publish
     needs: check
     if: inputs.publish
     runs-on: ubuntu-24.04
@@ -187,7 +188,7 @@ jobs:
           fi
 
   github-release:
-    name: GitHub release ${{ inputs.package }}/v${{ inputs.version }}
+    name: GitHub release
     needs: publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10

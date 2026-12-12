@@ -1,5 +1,7 @@
-name: Native Windows checks
+name: Windows CI
 
+# Callers name their job Test, so GitHub shows Test / Windows x64 and
+# Test / Windows ARM64, which cd-preflight.yml requires.
 on:
   workflow_call:
     inputs:
@@ -26,7 +28,7 @@ env:
 
 jobs:
   windows:
-    name: ${{ inputs.package }} on ${{ matrix.target }}
+    name: Windows ${{ matrix.target == 'aarch64-pc-windows-msvc' && 'ARM64' || 'x64' }}
     runs-on: ${{ matrix.target == 'aarch64-pc-windows-msvc' && 'windows-11-arm' || 'windows-2025' }}
     timeout-minutes: 45
     strategy:

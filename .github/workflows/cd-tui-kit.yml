@@ -1,5 +1,5 @@
 name: TUI Kit Release
-run-name: ${{ inputs.publish && 'Publish' || 'Check' }} TUI Kit ${{ inputs.version }}
+run-name: TUI Kit ${{ inputs.version }} • ${{ inputs.publish && 'publish' || 'check' }}
 
 on:
   workflow_dispatch:
@@ -21,6 +21,7 @@ permissions: {}
 
 jobs:
   release:
+    name: Release
     uses: ./.github/workflows/package-release.yml
     permissions:
       actions: read

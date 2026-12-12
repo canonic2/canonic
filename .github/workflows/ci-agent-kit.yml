@@ -27,11 +27,13 @@ concurrency:
 
 jobs:
   check:
+    name: Test
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: agent-kit
 
   windows:
+    name: Test
     uses: ./.github/workflows/ci-windows.yml
     with:
       package: agent-kit
@@ -39,7 +41,7 @@ jobs:
       tests: all()
 
   consumer-check:
-    name: Agent Kit consumer check selection
+    name: Test / Scripts
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

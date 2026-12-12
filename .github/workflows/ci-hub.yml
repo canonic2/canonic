@@ -32,13 +32,16 @@ concurrency:
   group: ci-hub-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# These job names match the ones ci-rust.yml gives the other products, and
+# cd-preflight.yml requires them.
 jobs:
   changes:
+    name: Changes
     uses: ./.github/workflows/ci-agent-kit-consumers.yml
   check:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
-    name: Hub • Linux x64
+    name: Test / Linux
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -87,6 +90,7 @@ jobs:
   windows:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
+    name: Test
     uses: ./.github/workflows/ci-windows.yml
     with:
       package: hub
@@ -99,7 +103,7 @@ jobs:
   macos-scope:
     needs: changes
     if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
-    name: Hub • Select macOS job
+    name: Test / Changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -137,7 +141,7 @@ jobs:
   macos:
     needs: [changes, macos-scope]
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' && needs.macos-scope.result != 'failure' && (github.event_name != 'pull_request' || needs.macos-scope.outputs.run == 'true') }}
-    name: Hub • Tests (macOS arm64)
+    name: Test / macOS
     # Route trusted canonic2/canonic runs to NoMac CI to avoid GitHub's
     # macos-15 arm64 queue; fork PR protection relies on repo approval policy.
     runs-on: ${{ github.repository == 'canonic2/canonic' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'canonic2/canonic')) && 'nomac' || 'macos-15' }}

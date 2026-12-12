@@ -1,4 +1,4 @@
-name: Agent Kit consumer change selection
+name: Agent Kit Changes
 
 on:
   workflow_call:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   select:
-    name: Check for Agent Kit packaging-only changes
+    name: Agent Kit
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

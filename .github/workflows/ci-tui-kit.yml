@@ -24,11 +24,13 @@ concurrency:
 
 jobs:
   check:
+    name: Test
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: tui-kit
 
   windows:
+    name: Test
     uses: ./.github/workflows/ci-windows.yml
     with:
       package: tui-kit
