@@ -49,7 +49,7 @@ pub struct MessagePrompt {
 /// The agents working in a workspace.
 #[derive(Debug, Clone, Subcommand)]
 pub enum Command {
-    /// Start an agent of a kind in the workspace's checkout; it starts no turn without a prompt, and a kind Hub cannot start returns a terminal launch command.
+    /// Start an agent in the workspace checkout, attached by default; use --background to return immediately. A kind Hub cannot start returns a terminal launch command.
     Start {
         /// Agent kind: codex, claude, gemini, agy, copilot-cli, opencode or another agent ID Hub supports.
         kind: String,
@@ -60,6 +60,9 @@ pub enum Command {
         /// Model for the host to use; the host's default when omitted.
         #[arg(long)]
         model: Option<String>,
+        /// Start without attaching; required for JSON output or redirected input/output.
+        #[arg(long)]
+        background: bool,
         /// Compatibility argument for callers that supplied the old default explicitly.
         #[arg(long, hide = true)]
         shield_mode: Option<String>,
@@ -190,6 +193,7 @@ impl Command {
                 shield_mode,
                 host,
                 request_id,
+                background: _,
             } => {
                 super::shield::validate_mode(shield_mode.as_deref())?;
                 Ok((
@@ -301,6 +305,7 @@ pub(crate) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
                 prompt_file: None,
             },
             model: text("model"),
+            background: true,
             shield_mode: text("shield_mode"),
             host: text("host"),
             request_id: text("request_id"),

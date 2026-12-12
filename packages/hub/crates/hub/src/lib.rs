@@ -108,6 +108,10 @@ fn dispatch(cli: &Cli) -> ExitCode {
     }
     match execute_cli(cli) {
         Ok((data, shown)) => {
+            #[cfg(target_os = "macos")]
+            if let Some(code) = foreground_agent_start(cli, &data) {
+                return code;
+            }
             if let Some(command) = shown.as_ref().filter(|command| command.is_shell()) {
                 return interactive(&Cli {
                     command: command.clone(),
@@ -168,6 +172,36 @@ fn dispatch(cli: &Cli) -> ExitCode {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn foreground_agent_start(cli: &Cli, data: &Value) -> Option<ExitCode> {
+    if !matches!(
+        &cli.command,
+        Command::Agent {
+            command: features::agents::api::Command::Start {
+                background: false,
+                host: None,
+                ..
+            },
+        }
+    ) || data["outcome"] != "terminal_started"
+    {
+        return None;
+    }
+    let execution = data["execution"].as_str()?;
+    if let Some(prompt) = data["pending_prompt"].as_str() {
+        eprintln!(
+            "Enter this prompt in the agent:\n{}",
+            escape_controls(prompt)
+        );
+    }
+    let result = workspaces::state_root(cli)
+        .and_then(|root| workspaces::client::agent_terminal::attach_started(&root, execution));
+    Some(match result {
+        Ok(status) => ExitCode::from(status),
+        Err(error) => write_command_error(error.into(), cli.json),
+    })
+}
+
 fn write_command_error(mut error: CommandError, json: bool) -> ExitCode {
     if let CommandError::Workspace(error) = &mut error {
         add_cli_recovery(error);
@@ -201,12 +235,21 @@ fn execute_cli(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
     #[cfg(target_os = "macos")]
     if let Command::Agent { command } = &cli.command
         && let features::agents::api::Command::Start {
-            kind, host: None, ..
+            kind,
+            host: None,
+            background,
+            ..
         } = command
         && workspaces::client::agent_terminal::detached::supported(kind)
     {
         use workspaces::client::agent_terminal::{Start, detached};
         let (_, input) = command.input()?;
+        if !background && (cli.json || !io::stdin().is_terminal() || !io::stdout().is_terminal()) {
+            return Err(workspaces::Error::new(
+                "terminal_required",
+                "hub agent start attaches by default; use an interactive terminal or add --background (required with --json)",
+            ).into());
+        }
         let root = workspaces::state_root(cli)?;
         let workspace = workspaces::select_id(
             &root,
@@ -1225,6 +1268,41 @@ fn write_output(text: &str, stderr: bool, code: u8) -> ExitCode {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn agent_start_defaults_to_foreground_only_for_cli() {
+        use features::agents::api::{self, Command as Agent};
+        let arguments = ["hub", "agent", "start", "claude"];
+        assert!(matches!(
+            Cli::try_parse_from(arguments).unwrap().command,
+            Command::Agent {
+                command: Agent::Start {
+                    background: false,
+                    ..
+                }
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(arguments.into_iter().chain(["--background"]))
+                .unwrap()
+                .command,
+            Command::Agent {
+                command: Agent::Start {
+                    background: true,
+                    ..
+                }
+            }
+        ));
+        assert!(matches!(
+            api::tool("agent_start", &json!({"kind":"claude"})).unwrap(),
+            Command::Agent {
+                command: Agent::Start {
+                    background: true,
+                    ..
+                }
+            }
+        ));
+    }
 
     #[test]
     fn container_logs_dispatch_to_streaming_only_with_follow() {
