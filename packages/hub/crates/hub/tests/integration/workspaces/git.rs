@@ -1596,9 +1596,30 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
 
     // The CLI refuses before terminal launch or handoff, and the managed route
     // before connecting to a host; neither records an agent.
-    assert_not_ready(&hub(&["agent", "start", "claude", "-w", "unready"]));
-    assert_not_ready(&hub(&["agent", "start", "codex", "-w", "unready"]));
-    assert_not_ready(&hub(&["agent", "start", "gemini", "-w", "unready"]));
+    assert_not_ready(&hub(&[
+        "agent",
+        "start",
+        "claude",
+        "--background",
+        "-w",
+        "unready",
+    ]));
+    assert_not_ready(&hub(&[
+        "agent",
+        "start",
+        "codex",
+        "--background",
+        "-w",
+        "unready",
+    ]));
+    assert_not_ready(&hub(&[
+        "agent",
+        "start",
+        "gemini",
+        "--background",
+        "-w",
+        "unready",
+    ]));
     let missing_host = format!("unix://{}", home.join("missing.sock").display());
     assert_not_ready(&hub(&[
         "agent",
@@ -1614,7 +1635,7 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
         .current_dir(&project)
         .env_remove("_HUB_SESSION_OWNER")
         .envs(scope_env(&manager.root))
-        .args(["agent", "start", "claude", "-w", "unready"])
+        .args(["agent", "start", "claude", "--background", "-w", "unready"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&human.stderr);

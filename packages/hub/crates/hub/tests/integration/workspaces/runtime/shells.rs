@@ -816,13 +816,148 @@ fn cli_agent_terminal_survives_the_start_command_and_detaches_without_stopping()
     }
 }
 
+#[test]
+fn cli_agent_start_attaches_by_default_and_can_detach_and_reattach() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = agent_terminal_fixture_path(&runtime);
+    let id = fresh_id();
+    let arguments = ["agent", "start", "claude", "--request-id", &id];
+    let environment = [("PATH", path.as_str())];
+    let mut terminal = Terminal::spawn_with_environment(
+        &runtime,
+        &arguments,
+        &runtime.manager.checkout,
+        &environment,
+    );
+    terminal.expect_bytes("program: claude");
+    terminal.send("foreground reply\n");
+    terminal.expect_bytes("reply: foreground reply");
+    terminal.send("\u{1d}");
+    assert_eq!(terminal.wait(), Some(0));
+    let shown = runtime.call(&["agent", "show", &id, "-w", "acme"]);
+    assert_eq!(shown["agent"]["execution"], id, "{shown}");
+    let background = cli_agent_start(&runtime, &path, &["claude", "--request-id", &id]);
+    assert_eq!(background["data"]["execution"], id, "{background}");
+    // Attachment mode is not launch identity; retry attaches to the same execution.
+    let mut terminal = Terminal::spawn_with_environment(
+        &runtime,
+        &arguments,
+        &runtime.manager.checkout,
+        &environment,
+    );
+    terminal.send("reattached foreground\n");
+    terminal.expect_bytes("reply: reattached foreground");
+    runtime.call(&["process", "stop", "--execution", &id]);
+    assert_eq!(terminal.wait(), Some(130));
+    runtime.wait(|status| status["state"] == "stopped");
+}
+
+#[test]
+fn cli_foreground_agent_reports_a_quick_exit_status() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = agent_terminal_fixture_path(&runtime);
+    fs::write(
+        runtime.manager.temp().join("tools/claude"),
+        "#!/bin/sh\nprintf 'foreground complete\\n'\nexit 7\n",
+    )
+    .unwrap();
+    let mut terminal = Terminal::spawn_with_environment(
+        &runtime,
+        &["agent", "start", "claude"],
+        &runtime.manager.checkout,
+        &[("PATH", path.as_str())],
+    );
+    terminal.expect_bytes("foreground complete");
+    assert_eq!(terminal.wait(), Some(7));
+    runtime.wait(|status| status["state"] == "stopped");
+}
+
+#[test]
+fn cli_foreground_agent_requires_a_terminal_before_starting() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = agent_terminal_fixture_path(&runtime);
+    for arguments in [
+        vec!["agent", "start", "claude"],
+        vec!["--json", "agent", "start", "claude"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_hub"))
+            .current_dir(&runtime.manager.checkout)
+            .envs(scope_env(&runtime.manager.root))
+            .env("PATH", &path)
+            .args(&arguments)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(text.contains("--background"), "{text}");
+        if arguments[0] == "--json" {
+            let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(reply["error"]["code"], "terminal_required", "{reply}");
+        }
+        assert_eq!(runtime.status()["state"], "stopped");
+        assert_eq!(
+            runtime.call(&["agent", "list", "-w", "acme"])["agents"],
+            json!([])
+        );
+    }
+}
+
+#[test]
+fn cli_foreground_agent_rejects_json_even_on_a_terminal() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = agent_terminal_fixture_path(&runtime);
+    let mut terminal = Terminal::spawn_with_environment(
+        &runtime,
+        &["--json", "agent", "start", "claude"],
+        &runtime.manager.checkout,
+        &[("PATH", path.as_str())],
+    );
+    terminal.expect_bytes("\"code\":\"terminal_required\"");
+    assert_ne!(terminal.wait(), Some(0));
+    assert_eq!(runtime.status()["state"], "stopped");
+}
+
+#[test]
+fn cli_foreground_agent_keeps_a_manual_first_prompt_visible() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = agent_terminal_fixture_path(&runtime);
+    let id = fresh_id();
+    let file = runtime.manager.temp().join("prompt.md");
+    fs::write(&file, "manual prompt ".repeat(3000)).unwrap();
+    let mut terminal = Terminal::spawn_with_environment(
+        &runtime,
+        &[
+            "agent",
+            "start",
+            "claude",
+            "--request-id",
+            &id,
+            "--prompt-file",
+            file.to_str().unwrap(),
+        ],
+        &runtime.manager.checkout,
+        &[("PATH", path.as_str())],
+    );
+    terminal.expect_bytes("Enter this prompt in the agent:");
+    terminal.expect_bytes("manual prompt manual prompt");
+    terminal.expect_bytes("program: claude");
+    terminal.send("\u{1d}");
+    assert_eq!(terminal.wait(), Some(0));
+    runtime.call(&["process", "stop", "--execution", &id]);
+    runtime.wait(|status| status["state"] == "stopped");
+}
+
 fn cli_agent_start(runtime: &Runtime, path: &str, arguments: &[&str]) -> Value {
     // No --project, -w, or TTY. Discover the workspace from its checkout.
     let output = Command::new(env!("CARGO_BIN_EXE_hub"))
         .current_dir(&runtime.manager.checkout)
         .envs(scope_env(&runtime.manager.root))
         .env("PATH", path)
-        .args(["--json", "agent", "start"])
+        .args(["--json", "agent", "start", "--background"])
         .args(arguments)
         .output()
         .unwrap();

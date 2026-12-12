@@ -286,18 +286,25 @@ Name the kind. `-w` selects the workspace; without it, Hub uses the workspace
 whose checkout contains the current directory.
 
 ```sh
-hub agent start claude --prompt 'Fix the failing API tests' --json
-hub agent start codex --prompt-file ./review-prompt.md --json
+hub agent start claude
+hub agent start codex --prompt-file ./review-prompt.md
+hub agent start claude --background --prompt 'Fix the failing API tests' --json
 ```
 
-With no `--host` on macOS, these commands return `outcome: "terminal_started"`,
-an `execution` ID, and an `attach_command` you can run from another terminal.
-They work with redirected input and output, and the terminal stays running
-after the start command exits. Hub uses your Claude Code profile and applies
+With no `--host` on macOS, Hub starts the local agent and attaches your
+terminal by default. Input and output must be interactive terminals; JSON
+output requires `--background`. When the agent exits, the command returns its
+exit status. Press Ctrl+] to detach while leaving the agent running.
+
+Add `--background` to return immediately with `outcome: "terminal_started"`,
+an `execution` ID, and an `attach_command`. Background starts work with
+redirected input and output, and the agent stays running after the start
+command exits. MCP `agent_start` starts in the background and keeps its
+connection ownership. Hub uses your Claude Code profile and applies
 the same workspace startup checks as MCP `agent_start`. A Claude prompt is the
 interactive session's first turn, handled as if you typed it: a prompt that
 starts with `/acme-flow` runs the workspace's `acme-flow` skill. Attach to
-follow it or to keep working with the agent.
+follow a background start or to keep working with the agent.
 
 `terminal_started` confirms Hub opened the terminal. First prompt processing
 is still unconfirmed. Run the attach command to handle native login, trust or

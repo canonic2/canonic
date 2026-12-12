@@ -1538,7 +1538,11 @@ fn independent_manager_survives_session_closure(symlinked: bool) {
         !hold.exists(),
         "the shared manager did not pause its handoff"
     );
-    assert_eq!(shared.status()["state"], "running");
+    // Detached admission acknowledges ownership before service readiness settles.
+    assert_eq!(
+        shared.wait(|status| status["state"] == "running")["state"],
+        "running"
+    );
     assert_eq!(shared.stop()["state"], "stopped");
 }
 

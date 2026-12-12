@@ -346,6 +346,7 @@ fn workspace_codex_inventory_uses_the_frozen_environment_and_write_guard() {
             "agent",
             "start",
             "codex",
+            "--background",
             "--prompt",
             "Review changes",
         ])
@@ -1187,7 +1188,14 @@ fn cli_agent_terminal_keeps_the_reviewed_claude_config_until_exit() {
         let output = project
             .command(env!("CARGO_BIN_EXE_hub"))
             .current_dir(&checkout)
-            .args(["--json", "agent", "start", "claude", "--prompt-file"])
+            .args([
+                "--json",
+                "agent",
+                "start",
+                "claude",
+                "--background",
+                "--prompt-file",
+            ])
             .arg(&file)
             .output()
             .unwrap();
