@@ -1167,10 +1167,15 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     {
         return Protection::DeniedRead;
     }
+    // The project root is canonical, but a host may submit an alias of it,
+    // such as macOS /var for /private/var. Callers classify the resolved path
+    // too, so an alias gains no access its target lacks. A relative path names
+    // a file in some other repository; Shield's own folder must not resolve it.
     if access.follows_project_reads()
-        && guard
-            .project_reads
-            .is_some_and(|reads| within(path, reads.root))
+        && guard.project_reads.is_some_and(|reads| {
+            within(path, reads.root)
+                || path.is_absolute() && within(&resolve_existing(path), reads.root)
+        })
     {
         return Protection::None;
     }
@@ -1570,6 +1575,68 @@ mod portable_policy_guards {
                 "{request}"
             );
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn project_reads_follow_an_alias_of_the_root_without_opening_other_paths() {
+        let folder = assert_fs::TempDir::new().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let root = folder.join("project");
+        let outside = folder.join("outside");
+        for project in [&root, &outside] {
+            std::fs::create_dir_all(project.join(".shield/state")).unwrap();
+            std::fs::write(project.join(".shield/state/state.json"), "Acme").unwrap();
+        }
+        std::fs::write(root.join("secret.txt"), "Acme").unwrap();
+        let alias = folder.join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        std::os::unix::fs::symlink(outside.join(".shield"), root.join("escape")).unwrap();
+        let excluded = ["secret.txt".to_owned()];
+        let reads = ProjectReads::new(&root, &excluded);
+        let guard = Guard {
+            cache: None,
+            allow: PathAccess::default(),
+            working_files: None,
+            project_reads: Some(&reads),
+        };
+        for base in [&root, &alias] {
+            for (path, access, expected) in [
+                (".shield/state/state.json", Access::Read, Protection::None),
+                (
+                    ".shield/state/state.json",
+                    Access::Write,
+                    Protection::Blocked,
+                ),
+                ("secret.txt", Access::Read, Protection::DeniedRead),
+                ("escape/state/state.json", Access::Read, Protection::Blocked),
+            ] {
+                let path = base.join(path);
+                let found = classify(&path, guard, access).max(classify(
+                    &resolve_existing(&path),
+                    guard,
+                    access,
+                ));
+                assert_eq!(found, expected, "{}", path.display());
+            }
+        }
+        // A relative name that reaches the project from Shield's own folder
+        // still names another repository's file.
+        let mut relative: PathBuf = std::env::current_dir()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .components()
+            .skip(1)
+            .map(|_| "..")
+            .collect();
+        relative.push(root.strip_prefix("/").unwrap());
+        relative.push(".shield/state/state.json");
+        assert!(relative.is_relative() && relative.is_file());
+        assert_eq!(
+            classify(&relative, guard, Access::GitContent),
+            Protection::Blocked
+        );
     }
 
     #[test]
