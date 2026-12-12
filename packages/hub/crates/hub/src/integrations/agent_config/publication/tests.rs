@@ -230,6 +230,97 @@ const CLAUDE_LOCAL: &str = ".claude/settings.local.json";
 const APPROVED_CONNECTIONS: &str = projection::CLAUDE_CONNECTION_APPROVALS;
 const STDIO_SERVER: &str = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\n";
 
+#[cfg(target_os = "macos")]
+#[test]
+fn builtin_trace_hooks_are_reviewed_owned_portable_and_removed_independently() {
+    let project = Project::new(&[
+        CONFIG,
+        (
+            CLAUDE_LOCAL,
+            r#"{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"manual-callback"}]}]}}"#,
+        ),
+    ]);
+    let prepare = || {
+        let mut snapshot = Snapshot::capture(&project.root()).unwrap().with_hub();
+        snapshot.agents.clone_from(&project.agents);
+        resolve::resolve(snapshot).unwrap()
+    };
+    let effective = prepare();
+    let candidate = plan(
+        &effective,
+        &Selection::default(),
+        false,
+        &project.environment(),
+    )
+    .unwrap();
+    assert!(candidate.requires_confirmation());
+    assert_eq!(candidate.review()["hooks_changed"], true);
+    // Preview is read-only, and the user callback remains intact.
+    assert!(!project.root().path.join(".codex/hooks.json").exists());
+    candidate.apply(&project.environment()).unwrap();
+    for (file, host) in [(CLAUDE_LOCAL, "claude"), (".codex/hooks.json", "codex")] {
+        let hooks = project.json(file);
+        for event in [
+            "SessionStart",
+            "SessionEnd",
+            "UserPromptSubmit",
+            "PostToolUse",
+            "SubagentStart",
+            "SubagentStop",
+            "Stop",
+            "Interrupt",
+        ]
+        .into_iter()
+        .chain(
+            ["PostToolUseFailure", "PostModelSwitch"]
+                .into_iter()
+                .filter(|_| host == "claude"),
+        ) {
+            assert!(
+                hooks["hooks"][event]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|group| {
+                        group["hooks"][0]["command"] == format!("hub __trace-hook {host}")
+                    }),
+                "{host} {event}"
+            );
+        }
+        assert!(
+            !project
+                .read(file)
+                .contains(project.root().path.to_str().unwrap())
+        );
+    }
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)["hooks"]["PostToolUse"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let candidate = plan(
+        &prepare(),
+        &Selection::default(),
+        false,
+        &project.environment(),
+    )
+    .unwrap();
+    assert!(!candidate.requires_confirmation());
+    assert_eq!(candidate.effects, [] as [super::state::Effect; 0]);
+    removal(&prepare(), &project.environment())
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
+        "manual-callback"
+    );
+    assert!(!project.read(CLAUDE_LOCAL).contains("__trace-hook"));
+    assert!(!project.read(".codex/hooks.json").contains("__trace-hook"));
+}
+
 #[test]
 fn claude_connection_approvals_review_the_published_aliases_and_preserve_manual_entries() {
     let project = Project::new(&[
@@ -6597,20 +6688,22 @@ fn withdrawal_leaves_the_manual_item_a_preexisting_approval_records() {
 fn a_removed_manual_item_is_not_restored_without_review() {
     let project = manually_approved_project();
     setup_root(&project, true);
-    project.edit(
-        CLAUDE_LOCAL,
-        r#"{"enabledMcpjsonServers":["unrelated","acme-notes","hub"]}"#,
-    );
+    let mut settings = project.json(CLAUDE_LOCAL);
+    let hooks = settings["hooks"].clone();
+    settings[APPROVED_CONNECTIONS] = json!(["unrelated", "acme-notes", "hub"]);
+    project.edit(CLAUDE_LOCAL, &settings.to_string());
     // Hub doesn't own the item, so its absence is no conflict: adding it is
     // a new approval for the developer to review.
     let candidate = root_plan(&project);
     assert!(candidate.requires_confirmation());
+    assert_eq!(candidate.review()["hooks_changed"], false);
     assert!(
         actions(&candidate.review()).contains(&("add".into(), format!("{CLAUDE_LOCAL}:acme"))),
         "{}",
         candidate.review()
     );
     candidate.apply(&project.environment()).unwrap();
+    assert_eq!(project.json(CLAUDE_LOCAL)["hooks"], hooks);
     let (_, receipts) = state::receipts(&project.root()).unwrap();
     assert!(!receipts.entries[&approval_id("acme")].preexisting);
 }

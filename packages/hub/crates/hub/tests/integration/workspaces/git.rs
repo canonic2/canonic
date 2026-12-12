@@ -1326,8 +1326,47 @@ fn managed_checkout_publishes_only_the_project_reviewed_agent_configuration() {
             .unwrap();
     assert!(codex.contains("[mcp_servers.acme]"), "{codex}");
     assert_eq!(claude["mcpServers"]["acme"]["command"], "acme-guard");
-    assert_eq!(settings, json!({"enabledMcpjsonServers":["acme","hub"]}));
-    assert!(checkout.join(".codex/hooks.json").is_file());
+    let mut expected = json!({"enabledMcpjsonServers":["acme","hub"]});
+    if cfg!(target_os = "macos") {
+        expected["hooks"] = [
+            "Interrupt",
+            "PostModelSwitch",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "SessionEnd",
+            "SessionStart",
+            "Stop",
+            "SubagentStart",
+            "SubagentStop",
+            "UserPromptSubmit",
+        ]
+        .into_iter()
+        .map(|event| {
+            (
+                event.to_owned(),
+                json!([{"hooks":[{
+                    "type":"command", "command":"hub __trace-hook claude", "timeout":5
+                }]}]),
+            )
+        })
+        .collect();
+    }
+    assert_eq!(settings, expected);
+    let hooks: Value =
+        serde_json::from_slice(&fs::read(checkout.join(".codex/hooks.json")).unwrap()).unwrap();
+    assert_eq!(
+        hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "'acme-guard' check --context"
+    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            hooks["hooks"]["SessionStart"],
+            json!([{"hooks":[{
+                "type":"command", "command":"hub __trace-hook codex", "timeout":5
+            }]}])
+        );
+        assert_eq!(hooks["hooks"].as_object().unwrap().len(), 9);
+    }
     assert!(
         checkout
             .join(".hub/local/agent-config/receipts.json")

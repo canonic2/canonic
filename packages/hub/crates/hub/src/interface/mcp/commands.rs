@@ -49,11 +49,33 @@ pub(super) fn command(name: &str, arguments: &Value) -> Option<Command> {
     if let Some(command) = report(name, arguments) {
         return Some(Command::Report { command });
     }
+    if let Some(command) = trace(name, arguments) {
+        return Some(Command::Trace { command });
+    }
     let get = Arguments(arguments);
     if let Some(command) = process(name, &get) {
         return Some(Command::Process { command });
     }
     workspaces(name, &get).or_else(|| project(name, &get))
+}
+
+fn trace(name: &str, arguments: &Value) -> Option<crate::features::tracing::Command> {
+    use crate::features::tracing::{Command, Filters};
+    let page = crate::features::pagination::Arguments::from_json(arguments);
+    match name {
+        "trace_list" => Some(Command::List {
+            filters: Box::new(serde_json::from_value::<Filters>(arguments.clone()).ok()?),
+            page,
+            all_projects: false,
+        }),
+        "trace_show" => Some(Command::Show {
+            id: Arguments(arguments).required("id"),
+            span: arguments["span"] == true,
+            page,
+            all_projects: false,
+        }),
+        _ => None,
+    }
 }
 
 fn report(name: &str, arguments: &Value) -> Option<crate::features::reporting::Command> {
