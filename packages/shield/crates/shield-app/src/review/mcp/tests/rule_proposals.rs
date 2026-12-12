@@ -759,10 +759,21 @@ fn proposed_make_rule_checks_repeated_directory_options_in_order() {
     }
 }
 
+fn setup_codex(root: &Path, context: &mut Context) -> String {
+    use crate::review::integrations;
+
+    context.agent = Some("codex".into());
+    let before = project::checkpoint(context).unwrap();
+    let choice = integrations::IntegrationChoice::agent("codex");
+    let plan = integrations::setup::prepare(root, &before.operator, choice)
+        .unwrap()
+        .unwrap();
+    integrations::apply(context, &before.operator, &plan).unwrap();
+    before.policy_revision
+}
+
 #[test]
 fn codex_prefix_proposal_publishes_exact_rule_after_host_approval() {
-    use crate::review::{integrations, project};
-
     let rule = json!({
         "id":"smoke-prefix",
         "decision":"allow",
@@ -780,17 +791,7 @@ fn codex_prefix_proposal_publishes_exact_rule_after_host_approval() {
         ("rule_add", json!({"layer":"project","rule":rule})),
     ] {
         let (root, mut context, _connection) = fixture();
-        context.agent = Some("codex".into());
-        let before = project::checkpoint(&context).unwrap();
-        let metadata = project::metadata(&before);
-        let plan = integrations::setup::prepare(
-            root.path(),
-            &metadata,
-            integrations::IntegrationChoice::agent("codex"),
-        )
-        .unwrap()
-        .unwrap();
-        integrations::apply(&context, &metadata, &plan).unwrap();
+        let before_revision = setup_codex(root.path(), &mut context);
 
         let transport = crate::mcp::tests::Transport::start(
             crate::mcp::Server::for_review(context.clone()).unwrap(),
@@ -814,7 +815,7 @@ fn codex_prefix_proposal_publishes_exact_rule_after_host_approval() {
         assert!(!prefix_file.exists());
         assert_eq!(
             project::checkpoint(&context).unwrap().policy_revision,
-            before.policy_revision
+            before_revision
         );
 
         let reply = transport.call(json!(3), "policy_apply", apply);
@@ -828,6 +829,71 @@ fn codex_prefix_proposal_publishes_exact_rule_after_host_approval() {
         );
         transport.close().1.unwrap();
     }
+}
+
+#[test]
+fn codex_prefix_proposal_reviews_and_revokes_all_argument_launchers() {
+    let bundle = Bundle::capture("schema_version: 2\npacks: []\n", &[], None).unwrap();
+    let (root, mut context, connection) = fixture_with(&bundle);
+    setup_codex(root.path(), &mut context);
+    let path = root.path().join(".codex/rules/shield.rules");
+    let rule = json!({"id":"launch","decision":"allow",
+        "conditions":{"domain":"argv","executable":{"one_of":["acme","acme-cli"]},
+            "arguments":{"kind":"any"}},
+        "agents":{"codex":{"prefixes":[[["acme","acme-cli"]]]}}});
+    let proposed = invoke(
+        &context,
+        &connection,
+        "rule_add",
+        json!({"layer":"project","rule":rule}),
+    );
+    assert_eq!(proposed["data"]["status"], "pending", "{proposed}");
+    let apply = &proposed["data"]["apply_arguments"];
+    assert!(
+        apply["change"]
+            .as_str()
+            .unwrap()
+            .contains("outside its sandbox"),
+        "{apply}"
+    );
+    // Approval must show both names in one executable position.
+    let pattern = apply["details"].as_str().unwrap().lines().next().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(pattern).unwrap(),
+        json!([["acme", "acme-cli"]])
+    );
+    assert!(!path.exists());
+    application::apply(&context, &connection, apply);
+    let published = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        published.contains(r#"pattern = [["acme", "acme-cli"]]"#),
+        "{published}"
+    );
+    assert!(published.contains("custom launch"), "{published}");
+    let rules = root.path().join(".shield/rules.yml");
+    assert!(
+        std::fs::read_to_string(&rules)
+            .unwrap()
+            .contains("codex-rule-executable-prefixes-v1")
+    );
+    let removal = invoke(
+        &context,
+        &connection,
+        "rule_remove",
+        json!({"layer":"project","rule_id":"launch"}),
+    );
+    assert_eq!(removal["data"]["status"], "pending", "{removal}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), published);
+    application::apply(&context, &connection, &removal["data"]["apply_arguments"]);
+    assert!(!path.exists());
+    assert!(
+        !rules.exists()
+            || !std::fs::read_to_string(&rules)
+                .unwrap()
+                .contains("codex-rule-executable-prefixes-v1")
+    );
+    let retained = &project::checkpoint(&context).unwrap().operator["retained_codex_prefixes"];
+    assert_eq!(retained["patterns"], json!([[["acme", "acme-cli"]]]));
 }
 
 #[test]
@@ -910,8 +976,6 @@ fn codex_prefix_proposal_preserves_argument_path_checks_and_review() {
 #[cfg(unix)]
 #[test]
 fn codex_prefix_proposal_materializes_home_relative_executable() {
-    use crate::review::{integrations, project};
-
     if !crate::test_support::isolated_home(concat!(
         module_path!(),
         "::codex_prefix_proposal_materializes_home_relative_executable"
@@ -919,22 +983,12 @@ fn codex_prefix_proposal_materializes_home_relative_executable() {
         return;
     }
     let (root, mut context, connection) = fixture();
-    context.agent = Some("codex".into());
     let home = std::env::home_dir().unwrap();
     let cargo = home.join(".cargo/bin/cargo");
     let cargo = cargo.to_str().unwrap();
     let package = root.path().join("package");
     std::fs::create_dir(&package).unwrap();
-    let before = project::checkpoint(&context).unwrap();
-    let metadata = project::metadata(&before);
-    let setup = integrations::setup::prepare(
-        root.path(),
-        &metadata,
-        integrations::IntegrationChoice::agent("codex"),
-    )
-    .unwrap()
-    .unwrap();
-    integrations::apply(&context, &metadata, &setup).unwrap();
+    setup_codex(root.path(), &mut context);
     let generated = root.path().join(".codex/rules");
     std::fs::create_dir_all(&generated).unwrap();
     std::fs::write(generated.join(".gitignore"), "private.rules\n!shield.rules").unwrap();

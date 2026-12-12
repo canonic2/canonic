@@ -681,6 +681,9 @@ impl Rule {
         }
         if let Some(agents) = &self.agents {
             result.insert("agent-outputs-v1".into());
+            if agents.has_executable_prefix() {
+                result.insert(agent_outputs::CODEX_RULE_EXECUTABLE_PREFIXES.into());
+            }
             if agents.trusts_project_node_tests() {
                 result.insert("project-node-tests-v1".into());
             }
