@@ -21,6 +21,7 @@ permissions: {}
 
 jobs:
   release:
+    name: Release
     uses: ./.github/workflows/cd-cli-release.yml
     secrets: inherit
     permissions:

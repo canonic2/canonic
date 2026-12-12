@@ -1,4 +1,4 @@
-name: Release CLI product
+name: CLI Release
 
 on:
   workflow_call:
@@ -42,6 +42,7 @@ concurrency:
 jobs:
   preflight:
     if: inputs.candidate_run == ''
+    name: Preflight
     uses: ./.github/workflows/cd-preflight.yml
     permissions:
       actions: read
@@ -53,7 +54,7 @@ jobs:
   build-linux:
     needs: preflight
     if: &trusted-release inputs.candidate_run == '' && github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(fromJSON('["hub","shield","testrun"]'), inputs.product)
-    name: Build ${{ matrix.target }}
+    name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     permissions:
@@ -62,8 +63,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
-          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { name: Linux x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { name: Linux ARM64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_TARGET: ${{ matrix.target }}
@@ -96,7 +97,7 @@ jobs:
   build-windows:
     needs: preflight
     if: *trusted-release
-    name: Build ${{ matrix.target }}
+    name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     permissions:
@@ -108,8 +109,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: windows-2025, target: x86_64-pc-windows-msvc, arch: amd64 }
-          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64 }
+          - { name: Windows x64, runner: windows-2025, target: x86_64-pc-windows-msvc, arch: amd64 }
+          - { name: Windows ARM64, runner: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64 }
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_TARGET: ${{ matrix.target }}
@@ -141,7 +142,7 @@ jobs:
   build-macos:
     needs: preflight
     if: *trusted-release
-    name: Build ${{ matrix.target }}
+    name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     permissions:
@@ -150,8 +151,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: macos-15-intel, target: x86_64-apple-darwin, timeout: 150 }
-          - { runner: nomac, target: aarch64-apple-darwin, timeout: 55 }
+          - { name: macOS x64, runner: macos-15-intel, target: x86_64-apple-darwin, timeout: 150 }
+          - { name: macOS ARM64, runner: nomac, target: aarch64-apple-darwin, timeout: 55 }
     defaults:
       run:
         shell: bash
@@ -204,7 +205,7 @@ jobs:
   sign-linux:
     needs: build-linux
     if: *trusted-release
-    name: Sign Linux archives
+    name: Sign Linux
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: linux-release
@@ -283,7 +284,7 @@ jobs:
   sign-macos:
     needs: build-macos
     if: *trusted-release
-    name: Sign macOS archives
+    name: Sign macOS
     runs-on: macos-15
     timeout-minutes: 20
     environment: macos-release
@@ -340,7 +341,7 @@ jobs:
   notarize-wait:
     needs: sign-macos
     if: *trusted-release
-    name: Wait for Apple notarization
+    name: Notarize macOS
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     environment: macos-release
@@ -393,7 +394,7 @@ jobs:
 
   admit-candidate:
     if: &trusted-publish inputs.candidate_run != '' && github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(fromJSON('["hub","shield","testrun"]'), inputs.product)
-    name: Admit candidate run ${{ inputs.candidate_run }}
+    name: Check candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -417,7 +418,7 @@ jobs:
   publish:
     needs: admit-candidate
     if: *trusted-publish
-    name: publish
+    name: Publish
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

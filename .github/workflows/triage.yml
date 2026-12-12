@@ -1,4 +1,4 @@
-name: Issue triage
+name: Triage
 
 on:
   issues:
@@ -38,7 +38,7 @@ jobs:
         run: python3 -B .github/scripts/triage.py sync-labels
 
   intake:
-    name: Label a new or edited issue
+    name: Label issue
     if: github.event_name == 'issues'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -61,7 +61,7 @@ jobs:
         run: python3 -B .github/scripts/triage.py label-issue
 
   needs-info:
-    name: Follow up on needs-info issues
+    name: Follow up
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

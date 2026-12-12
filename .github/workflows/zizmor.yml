@@ -1,4 +1,4 @@
-name: Workflow security
+name: Workflows CI
 
 on:
   pull_request:
@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   zizmor:
-    name: Audit workflows with zizmor
+    name: Security
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -27,7 +27,7 @@ jobs:
           version: 1.33.1
 
   workflow-syntax:
-    name: Workflow syntax
+    name: Syntax
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
