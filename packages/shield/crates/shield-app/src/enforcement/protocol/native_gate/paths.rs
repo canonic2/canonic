@@ -1152,14 +1152,6 @@ pub(super) fn recursive_read(path: &str, cwd: &Path, guard: Guard<'_>, search: &
 // The active project supplies content exclusions. The existing protections
 // still own changes to policy and settings and access outside the project.
 fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
-    if user_state_root().is_some_and(|private| path.starts_with(private)) {
-        return Protection::Blocked;
-    }
-    if guard.explicit_access()
-        && (guard.cache.is_some_and(|cache| within(path, cache)) || project_runtime_path(path))
-    {
-        return Protection::Blocked;
-    }
     if access.reads_content()
         && guard
             .project_reads
@@ -1167,6 +1159,8 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     {
         return Protection::DeniedRead;
     }
+    // Project reads precede every fixed path group; only explicit exclusions
+    // restrict them. Mutating accesses never take this branch.
     // The project root is canonical, but a host may submit an alias of it,
     // such as macOS /var for /private/var. Callers classify the resolved path
     // too, so an alias gains no access its target lacks. A relative path names
@@ -1178,6 +1172,14 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
         })
     {
         return Protection::None;
+    }
+    if user_state_root().is_some_and(|private| path.starts_with(private)) {
+        return Protection::Blocked;
+    }
+    if guard.explicit_access()
+        && (guard.cache.is_some_and(|cache| within(path, cache)) || project_runtime_path(path))
+    {
+        return Protection::Blocked;
     }
     if matches!(access, Access::Write | Access::Restore)
         && guard.working_files.is_some_and(|scope| {
@@ -1284,8 +1286,9 @@ fn project_runtime_path(path: &Path) -> bool {
     }) || explicit_policy(path) == Some(true)
 }
 
-/// A bounded SDK read cannot use policy to open private operator storage or
-/// credential-bearing host configuration. The operand is already canonical.
+/// Bounded SDK reads share project exclusions and permission with native reads.
+/// Outside the project, private storage and host configuration stay protected.
+/// The operand is already canonical.
 pub(crate) fn read_allowed(
     path: &Path,
     cache: Option<&Path>,
@@ -1526,6 +1529,42 @@ mod portable_policy_guards {
             classify(&cwd.join("policy/renamed.yml"), guard, Access::Write),
             Protection::Blocked
         );
+    }
+
+    #[test]
+    fn project_reads_precede_fixed_cache_checks_but_keep_denials_and_writes() {
+        let folder = assert_fs::TempDir::new().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let excluded = ["plans".to_owned()];
+        let cache = root.join("plans");
+        let target = cache.join("example.txt");
+        for explicit in [false, true] {
+            for (denied, expected) in [
+                (&[][..], Protection::None),
+                (&excluded[..], Protection::DeniedRead),
+            ] {
+                let reads = ProjectReads::new(&root, denied).with_explicit_access(explicit);
+                let guard = Guard {
+                    cache: Some(&cache),
+                    allow: PathAccess::default(),
+                    working_files: None,
+                    project_reads: Some(&reads),
+                };
+                assert_eq!(classify(&target, guard, Access::Read), expected);
+                assert_eq!(classify(&target, guard, Access::Write), Protection::Blocked);
+                assert_eq!(
+                    classify(&target, guard, Access::Restore),
+                    Protection::Blocked
+                );
+                assert!(!read_allowed(
+                    &target,
+                    Some(&cache),
+                    &root.join("other-project"),
+                    &crate::configuration::AccessPaths::default(),
+                    explicit
+                ));
+            }
+        }
     }
 
     #[test]

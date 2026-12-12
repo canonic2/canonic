@@ -33,6 +33,7 @@ fn copy(from: &Path, to: &Path) {
 }
 
 fn add_approval(root: &Path, context: &Context) {
+    review::read_approval::tests::require_read_approval(root);
     let path = Path::new(&context.project_root).join("acme.txt");
     fs::write(&path, "Acme text").expect("fixture text");
     let input = json!({"protocol_version":1,"request_id":"acme-read","expected_project_id":context.project_id,

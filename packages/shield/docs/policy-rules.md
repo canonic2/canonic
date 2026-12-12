@@ -498,8 +498,11 @@ Native callbacks check explicitly named protected paths and auxiliary files,
 without scanning search descendants or imposing directory-size or depth limits.
 A search of an approved folder follows policy even when protected files exist
 below it. Inside the project, direct reads and listings of Shield's project
-state and agent settings follow ordinary policy and declared read exclusions;
-writes to them stay blocked. Shield's per-user state and caches stay blocked.
+policy, runtime state, caches and agent settings follow ordinary policy and
+declared read exclusions. These project reads need no protected-settings read
+approval. This applies to both policy versions and the bounded SDK text reader.
+Existing write and removal protections still apply. Shield's per-user state
+and caches outside the project stay blocked.
 `--no-ignore` without glob filters supplies a visible-only footprint.
 A `--files` listing supports `--hidden` and globs and skips the native
 content check; declared policy exclusions still apply. Shield recognizes a

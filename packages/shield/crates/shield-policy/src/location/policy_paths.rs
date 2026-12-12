@@ -32,13 +32,24 @@ pub(crate) struct ScopedEffect {
 }
 
 impl Observer {
-    pub(crate) fn explicit_scope(&self) -> Option<ScopeEvidence> {
-        if !self.explicit_access || !matches!(self.input, Input::Argv { .. } | Input::File { .. }) {
+    pub(crate) fn project_scope(&self) -> Option<ScopeEvidence> {
+        if !matches!(self.input, Input::Argv { .. } | Input::File { .. }) {
             return None;
         }
         let targets = self.targets.get_or_init(|| self.collect());
         let mut complete =
             targets.complete && !targets.items.is_empty() && !self.filesystem_unknown();
+        // Legacy policy grants only proven project reads by default. A read
+        // operand of a mutation must never grant the mutation itself.
+        if !self.explicit_access
+            && (!complete
+                || targets
+                    .items
+                    .iter()
+                    .any(|target| !matches!(target.action, "read" | "metadata")))
+        {
+            return None;
+        }
         let mut effects = Vec::with_capacity(targets.items.len());
         for target in &targets.items {
             let (access, union) = match target.action {
@@ -59,8 +70,14 @@ impl Observer {
                 complete = false;
                 continue;
             };
-            let Some(roots) = self.reference(&json!({"root":union}), true, false, Some(&path))
-            else {
+            let reference = if self.explicit_access {
+                json!({"root":union})
+            } else {
+                // An absolute reference selects only this project, without
+                // adding an outside write root the command works in.
+                json!({"root":"absolute","path":self.project})
+            };
+            let Some(roots) = self.reference(&reference, true, false, Some(&path)) else {
                 complete = false;
                 continue;
             };
@@ -85,7 +102,9 @@ impl Observer {
                 })
                 .max_by_key(|root| root.path.components().count())
             else {
-                return Some(ScopeEvidence::Outside { path, access });
+                return self
+                    .explicit_access
+                    .then_some(ScopeEvidence::Outside { path, access });
             };
             effects.push(ScopedEffect {
                 path,
@@ -93,11 +112,11 @@ impl Observer {
                 root: root.path.clone(),
             });
         }
-        Some(if complete && self.ensure_budget().is_ok() {
-            ScopeEvidence::Within { effects }
+        if complete && self.ensure_budget().is_ok() {
+            Some(ScopeEvidence::Within { effects })
         } else {
-            ScopeEvidence::Unknown
-        })
+            self.explicit_access.then_some(ScopeEvidence::Unknown)
+        }
     }
 
     pub(crate) fn excluded_access(&self) -> Option<Exclusion<'_>> {

@@ -479,6 +479,7 @@ fn retained_sdk_protocol_cases() -> (assert_fs::TempDir, Vec<Value>) {
     let (fixture_root, context, record) = fixture();
     install(&context, &record);
     let root = Path::new(&context.project_root);
+    review::read_approval::tests::require_read_approval(root);
     let path = root.join("acme.txt");
     fs::write(&path, "Acme private text").unwrap();
     let mut cases = Vec::new();

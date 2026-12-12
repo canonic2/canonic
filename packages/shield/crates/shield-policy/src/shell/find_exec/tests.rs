@@ -148,7 +148,21 @@ fn find_exec_applies_child_policy_and_preserves_launcher_scope() {
                 .contains("child invocation")
         );
     }
-    assert_eq!(evaluate(&policy(&[]), &root, BATCH)["decision"], "deny");
+    let report = evaluate(&policy(&[]), &root, BATCH);
+    assert_project_wc_read(&report);
+}
+
+fn assert_project_wc_read(report: &Value) {
+    assert_eq!(report["decision"], "allow", "{report:#}");
+    let wc = report["analysis_coverage"]["operations"]
+        .as_array()
+        .expect("modeled shell operations")
+        .iter()
+        .find(|operation| operation["request"]["executable"] == "wc")
+        .expect("checked wc invocation");
+    let evaluation = &wc["evaluation"]["evaluation"];
+    assert_eq!(evaluation["reason"], "project-scope-grant", "{wc:#}");
+    assert_eq!(evaluation["matches"], json!([]), "{wc:#}");
 }
 
 #[test]
@@ -189,13 +203,17 @@ fn shell_derived_reads_do_not_inherit_exact_argv_allow() {
             "domain":"exact_request","input":input,"executable":null,
             "context":{"cwd":root,"environment":null}}}),
     ]);
-    assert_eq!(
-        evaluate_input(&evaluator, &root, &input, None)["decision"],
-        "allow"
+    let direct = evaluate_input(&evaluator, &root, &input, None);
+    assert_eq!(direct["decision"], "allow", "{direct:#}");
+    assert!(
+        direct["explanation"]["matches"]
+            .to_string()
+            .contains("allow-exact-wc"),
+        "{direct:#}"
     );
-    for (source, expected) in [("wc -l src/*", "ask"), (BATCH, "deny")] {
+    for source in ["wc -l src/*", BATCH] {
         let report = evaluate(&evaluator, &root, source);
-        assert_eq!(report["decision"], expected, "{report:#}");
+        assert_project_wc_read(&report);
         assert!(
             !report["explanation"]["matches"]
                 .to_string()

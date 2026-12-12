@@ -379,32 +379,44 @@ mod private_namespace_tests {
     fn bounded_text_read_uses_project_exclusions_in_state_and_other_folders() {
         let folder = assert_fs::TempDir::new().unwrap();
         let root = folder.path().canonicalize().unwrap();
-        let state = root.join(".shield/state/example.txt");
-        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        std::fs::write(&state, "Acme text").unwrap();
-        let path = state.to_str().unwrap();
-        assert!(Binding::open(&root, &root, path).is_ok());
-        assert!(
-            Binding::open_for_policy(
-                &root,
-                &root,
-                path,
-                &crate::configuration::AccessPaths::default(),
-                true,
-            )
-            .is_err()
-        );
-
-        let paths =
-            serde_json::from_value(serde_json::json!({"deny_read": [".shield/state"]})).unwrap();
-        assert!(Binding::open_scoped(&root, &root, path, &paths).is_err());
+        let paths = serde_json::from_value(
+            serde_json::json!({"deny_read": [".shield/state", ".shield/cache"]}),
+        )
+        .unwrap();
+        for relative in [".shield/state/example.txt", ".shield/cache/example.txt"] {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "Acme text").unwrap();
+            for explicit in [false, true] {
+                let binding = Binding::open_for_policy(
+                    &root,
+                    &root,
+                    path.to_str().unwrap(),
+                    &crate::configuration::AccessPaths::default(),
+                    explicit,
+                )
+                .unwrap();
+                assert!(binding.read_allowed(Some(&root.join(".shield/cache"))));
+                binding.verify().unwrap();
+                assert!(
+                    Binding::open_for_policy(
+                        &root,
+                        &root,
+                        path.to_str().unwrap(),
+                        &paths,
+                        explicit
+                    )
+                    .is_err()
+                );
+            }
+        }
     }
 
     #[test]
-    fn explicitly_readable_user_state_root_never_opens_private_sdk_proofs() {
+    fn user_state_reads_stay_private_outside_the_project() {
         if !crate::test_support::isolated_home(concat!(
             module_path!(),
-            "::explicitly_readable_user_state_root_never_opens_private_sdk_proofs"
+            "::user_state_reads_stay_private_outside_the_project"
         )) {
             return;
         }
@@ -443,5 +455,25 @@ mod private_namespace_tests {
             )
             .is_ok()
         );
+        // A project that contains this namespace still has ordinary read
+        // permission; the same bytes stay private to projects outside it.
+        let denied = serde_json::from_value(serde_json::json!({"deny_read": [".shield"]})).unwrap();
+        for explicit in [false, true] {
+            let path = private.join("profile.txt");
+            assert!(
+                Binding::open_for_policy(
+                    &home,
+                    &home,
+                    path.to_str().unwrap(),
+                    &crate::configuration::AccessPaths::default(),
+                    explicit,
+                )
+                .is_ok()
+            );
+            assert!(
+                Binding::open_for_policy(&home, &home, path.to_str().unwrap(), &denied, explicit,)
+                    .is_err()
+            );
+        }
     }
 }

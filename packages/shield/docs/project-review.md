@@ -174,7 +174,10 @@ interrupted installation with `shield mcp setup`. [Ask handling](policy-decision
 shield protection set
 ```
 
-In-project reads follow active rules and the project's read exclusions.
+In-project reads follow active rules and the project's read exclusions,
+including Shield policy, runtime state, caches, and agent settings and hooks.
+Only an explicit policy denial or read exclusion restricts these project reads;
+the protected-settings read choice does not add an approval requirement.
 Native hooks block changes to agent settings by default. In explicit access
 policy, project policy files follow the same access grants, exclusions and
 rules as other project sources. Legacy policy requires a proposal for direct
@@ -279,8 +282,9 @@ agent reports that it could not ask you, choose an approval policy that allows
 prompts with `/permissions` in the same Codex session; the agent then asks
 again.
 
-Runtime state, caches, the `.shield` folder and its ignore file are never
-offered, even once, and neither is a request that also touches them.
+Writes and removals of runtime state, caches, the `.shield` folder and its
+ignore file are never offered, even once, and neither is a request that also
+performs those changes. Project reads retain their ordinary permissions.
 
 ## Custom rules and proposed changes
 

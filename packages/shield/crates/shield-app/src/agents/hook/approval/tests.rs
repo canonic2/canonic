@@ -1354,6 +1354,17 @@ fn invalid_policy_recovery_preserves_fixed_guards_and_never_uses_old_allow() {
         for command in [
             "cat .shield/state/state.json",
             "cat .shield/cache/compiled.bin",
+        ] {
+            let refused = shell(root, agent, command);
+            assert_eq!(
+                refused["hookSpecificOutput"]["permissionDecision"], "deny",
+                "{command}: {refused}"
+            );
+            assert!(offered_id(&refused).is_some(), "{command}: {refused}");
+        }
+        for command in [
+            "printf bad > .shield/state/state.json",
+            "printf bad > .shield/cache/compiled.bin",
             "printf bad > .shield/config.yml",
             "shield protection set",
             "git checkout --ours -- .shield",

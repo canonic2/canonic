@@ -241,6 +241,86 @@ fn compound_interpreter_guidance_keeps_conditions_and_cancellation() {
     assert!(report.standalone_interpreter_next_action().is_none());
 }
 
+#[test]
+fn legacy_project_reads_default_to_allow_without_opening_mutations_or_outside_paths() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let parent = fixture.path().canonicalize().unwrap();
+    let root = parent.join("project");
+    std::fs::create_dir_all(root.join(".shield/state")).unwrap();
+    std::fs::write(root.join("note.txt"), "Acme").unwrap();
+    std::fs::write(root.join(".shield/state/example.txt"), "Acme").unwrap();
+    std::fs::write(parent.join("outside.txt"), "Acme").unwrap();
+    let context = Context {
+        cwd: root.to_str().unwrap().into(),
+        environment: None,
+        working_files: None,
+    };
+    let snapshot = Candidate::from_yaml("schema_version: 1\npacks: []\n")
+        .unwrap()
+        .capture(&[], None)
+        .unwrap();
+    let engine = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+    for (source, decision) in [
+        ("cat note.txt", Decision::Allow),
+        ("cat .shield/state/example.txt", Decision::Allow),
+        ("ls .shield/state", Decision::Allow),
+        ("cat ../outside.txt", Decision::Ask),
+        ("cp note.txt copy.txt", Decision::Ask),
+        ("rm note.txt", Decision::Ask),
+        ("cat note.txt > copy.txt", Decision::Ask),
+        ("cat note.txt; cp note.txt copy.txt", Decision::Ask),
+        ("acme note.txt", Decision::Ask),
+    ] {
+        let result = evaluate_shell(&engine, source, &context, &|| Ok(())).unwrap();
+        assert_eq!(result.decision, decision, "{source}: {}", json!(result));
+    }
+    for (action, decision) in [("read", "allow"), ("write", "ask"), ("remove", "ask")] {
+        let input = serde_json::from_value(json!({"kind":"file","action":action,
+            "sources":if action == "write" {vec![]} else {vec!["note.txt"]},
+            "destination":if action == "write" {json!("copy.txt")} else {Value::Null},"recursive":false,"original_input":{}})).unwrap();
+        let result = engine
+            .evaluate_normalized(
+                &input,
+                &context,
+                &context.cwd,
+                None,
+                &crate::evidence::policy_now(),
+                &|| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(result["decision"], decision, "{result}");
+    }
+    let rules = crate::policy::rules::document(&[
+        json!({"id":"deny-cat","decision":"deny","conditions":{"domain":"argv","executable":"cat","arguments":{"kind":"any"}}}),
+        json!({"id":"ask-read","decision":"ask","conditions":{"domain":"file","action":"read"}}),
+    ]).unwrap().to_string();
+    let snapshot = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\naccess_paths:\n  deny_read: [.shield/state]\n").unwrap().capture(&[], Some(&rules)).unwrap();
+    let engine = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+    for source in ["cat note.txt", "cat .shield/state/example.txt"] {
+        assert_eq!(
+            evaluate_shell(&engine, source, &context, &|| Ok(()))
+                .unwrap()
+                .decision,
+            Decision::Deny
+        );
+    }
+    let read = serde_json::from_value(json!({"kind":"file","action":"read","sources":["note.txt"],"destination":null,"recursive":false,"original_input":{}})).unwrap();
+    let result = engine
+        .evaluate_normalized(
+            &read,
+            &context,
+            &context.cwd,
+            None,
+            &crate::evidence::policy_now(),
+            &|| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(
+        result["decision"], "ask",
+        "explicit Ask stays configured: {result}"
+    );
+}
+
 /// Explicit policy needs no `.` entry: the project and the agent's working
 /// files are always read and write roots, and exclusions still win, for
 /// both operands and resolved aliases.

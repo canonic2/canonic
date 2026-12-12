@@ -82,6 +82,7 @@ fn install_registration(fixture: &Fixture, mode: &str) {
 
 fn read_evidence(fixture: &Fixture) -> (crate::runtime::EvaluatedRequest, String) {
     let root = Path::new(&fixture.context.project_root);
+    crate::review::read_approval::tests::require_read_approval(root);
     let path = root.join("acme.txt");
     std::fs::write(&path, "Acme private text").unwrap();
     let binding =
