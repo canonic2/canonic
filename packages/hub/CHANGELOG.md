@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.84.0
+
+- Breaking change: `hub agent start` now attaches your terminal by default and returns the agent's exit status. Add `--background` to scripts using JSON output or redirected input/output. Press Ctrl+] to detach; MCP `agent_start` continues to start agents in the background.
+- Inspect retained agent traces across workspaces with `hub trace list`, `hub trace show`, `trace_list`, and `trace_show`. Tag launches, filter observed skills and tools, and configure retention or opt out with `tracing.disabled`.
+- On macOS, `hub setup` publishes Claude Code and Codex trace callbacks. Traces retain observed metadata and available usage counters with coverage markers; prompts, tool arguments, results, and raw transcripts are not retained.
+- Run Gemini CLI as a first-class agent, including foreground ACP turns, resumable follow-ups, and run reports. Report filtering accepts agent IDs independently of the supported launch adapters.
+- Publish native skills for Gemini CLI, Antigravity, GitHub Copilot CLI, OpenCode, and Cursor through `hub setup`.
+- Publish Shield's OpenCode V1 enforcement plugin alongside its MCP connection when Shield's Hub definition declares the plugin hook, and support Gemini and GitHub Copilot CLI prompt hooks.
+- Use the shared MCP setup workflow for consistent flag validation, mutually exclusive connection routes, and clearer setup labels.
+- Prepare Claude Code profile trust for relayed turns as well as terminal launches, and clean up the deleted checkout's profile record during workspace removal.
+- Preserve the `checkout_changed` refusal when retrying workspace removal after a checkout changes.
+
 ## 0.83.0
 
 - Breaking change: `agent_run` now requires MCP Tasks support and returns a protocol Task handle instead of waiting inline. Retrieve the final result with `tasks/get` and reconnect Hub MCP clients after upgrading.
