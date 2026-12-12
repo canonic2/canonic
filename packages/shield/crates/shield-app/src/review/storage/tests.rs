@@ -437,6 +437,30 @@ fn windows_replacement_refuses_nul_without_truncating_the_target() {
     assert!(!source.exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_replacement_waits_for_a_brief_reader_and_refuses_a_lasting_one() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let source = root.path().join("source");
+    let target = root.path().join("target");
+    fs::write(&source, "Acme replacement").unwrap();
+    fs::write(&target, "Acme original").unwrap();
+
+    let reader = fs::File::open(&target).unwrap();
+    assert!(super::replace(&source, &target).is_err());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "Acme original");
+    assert_eq!(fs::read_to_string(&source).unwrap(), "Acme replacement");
+
+    let brief = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(reader);
+    });
+    super::replace(&source, &target).unwrap();
+    brief.join().unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "Acme replacement");
+    assert!(!source.exists());
+}
+
 #[test]
 fn a_busy_history_lock_without_observations_is_not_a_history_failure() {
     let (root, context) = enrolled();
