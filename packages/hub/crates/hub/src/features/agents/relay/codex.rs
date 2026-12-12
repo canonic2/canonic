@@ -343,6 +343,8 @@ impl RelayProtocol for CodexRelay {
             workspace: workspace.to_owned(),
             kind: "codex".into(),
             session: self.session.clone()?,
+            trace_session: None,
+            report_measured: false,
             preceding: self
                 .usage
                 .continuation(snapshots)

@@ -269,6 +269,40 @@ pub(crate) fn listed(_: &Path, _: &Path) -> bool {
     false
 }
 
+/// The previously registered project paths and root IDs visible to this user.
+/// A locator can survive removal, so consumers must verify the current state.
+#[cfg(unix)]
+pub(crate) fn registered_projects() -> Result<Vec<(String, PathBuf)>> {
+    let directory = project::endpoint_directory()?;
+    match std::fs::symlink_metadata(&directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        _ => super::storage::private_directory(&directory)?,
+    }
+    let mut projects = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if super::storage::private_directory(&path).is_err() {
+            continue;
+        }
+        let Some(record) = super::storage::read(&path.join(FILE))
+            .ok()
+            .and_then(|bytes| super::storage::decode::<Record>(&bytes).ok())
+        else {
+            continue;
+        };
+        let root = record.project.join(project::STATE);
+        if record.version == VERSION
+            && record.project.is_absolute()
+            && super::model::valid_id(&record.root_id)
+            && project::endpoints(&root).is_ok_and(|expected| expected == path)
+        {
+            projects.push((record.root_id, root));
+        }
+    }
+    projects.sort_unstable();
+    Ok(projects)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

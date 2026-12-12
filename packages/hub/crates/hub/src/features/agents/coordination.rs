@@ -582,7 +582,7 @@ impl Engine {
         backend: &mut dyn Backend,
     ) -> Result<Value> {
         preflight(name, input, &backend.info().capabilities)?;
-        let (mut operation, summary) = {
+        let (mut operation, summary, trace_root) = {
             let workspace_lock = self.workspace_lock(&workspace.id)?;
             let _workspace = lock(&workspace_lock)?;
             let content = self.content_snapshot(&workspace.id)?;
@@ -624,7 +624,20 @@ impl Engine {
                 &summary,
             )?;
             content.publish(self, &next)?;
-            (operation, summary)
+            (operation, summary, content.root)
+        };
+        let trace = match crate::features::tracing::host_thread::Capture::begin(
+            &trace_root,
+            &workspace.id,
+            kind,
+            input.model.as_deref(),
+            &operation,
+        ) {
+            Ok(trace) => trace,
+            Err(error) => {
+                eprintln!("hub: host-thread trace unavailable ({})", error.code);
+                None
+            }
         };
         let payload = {
             let workspace_lock = self.workspace_lock(&workspace.id)?;
@@ -744,6 +757,11 @@ impl Engine {
                 .map(|e| e.code),
             )
         };
+        if let Some(trace) = trace
+            && let Err(error) = trace.finish(&op, agent.as_ref())
+        {
+            eprintln!("hub: host-thread trace incomplete ({})", error.code);
+        }
         match result {
             Ok(()) => Ok(json!({
                 "outcome": outcome(name, &op),

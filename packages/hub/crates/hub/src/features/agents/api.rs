@@ -69,6 +69,9 @@ pub enum Command {
         /// 32 lowercase hexadecimal digits; a retry with the same input returns the same request.
         #[arg(long)]
         request_id: Option<String>,
+        /// Set a local trace tag. Repeat for additional tags.
+        #[arg(long = "tag", value_name = "KEY=VALUE")]
+        tags: Vec<String>,
     },
     /// List the agents working in the workspace with their state and capabilities, including live agent terminals.
     List {
@@ -190,6 +193,7 @@ impl Command {
                 shield_mode,
                 host,
                 request_id,
+                tags: _,
             } => {
                 super::shield::validate_mode(shield_mode.as_deref())?;
                 Ok((
@@ -304,6 +308,12 @@ pub(crate) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
             shield_mode: text("shield_mode"),
             host: text("host"),
             request_id: text("request_id"),
+            tags: value["tags"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(key, value)| value.as_str().map(|value| format!("{key}={value}")))
+                .collect(),
         },
         "agent_list" => Command::List {
             page: crate::features::pagination::Arguments::from_json(value),

@@ -280,6 +280,57 @@ delete. Set a retention age and use `hub report prune` to preview expiry.
 Add `--yes` to delete the eligible records. Both operations preserve active
 reports. [Retention settings](configuration.md#configure-run-reporting)
 
+#### Inspect agent traces
+
+Use `hub trace list` to inspect retained agent spans across the selected
+project's workspaces. Use `hub trace show TRACE_ID` to follow the direct
+parent links or `hub trace show SPAN_ID --span` to inspect one span. Follow
+`next_cursor` with `--cursor` for the next page. The local CLI accepts
+`--all-projects` to query registered projects and identifies unavailable
+project stores. The `trace_list` and `trace_show` MCP tools query the selected
+project.
+
+Pass `tags` to `agent_run` or a managed terminal's `agent_start` call. On a CLI
+terminal launch, repeat `--tag KEY=VALUE`. For example,
+`hub trace list --tag workflow=review` finds the
+assigned work. `--skill`, `--server` and `--tool` filter native observations.
+Tokens carry coverage and measurement-source fields. Missing evidence remains
+unknown; it is not a measured zero.
+
+On macOS, project `hub setup` includes Hub's Claude Code and Codex trace
+callbacks in its reviewed hook changes. New workspaces inherit the approved
+publication through the normal setup path. No hand-authored trace hook
+definition is needed. Hub preserves other hook handlers and removes only its
+owned callbacks when its integration is withdrawn. The callbacks make no
+hook decision and respect the project's trace opt-out.
+
+Hub correlates these events with a running agent it started. It retains
+identifiers, outcomes and observed tool names. For Codex it also uses the
+native default-profile proxy to read matching thread metadata and estimated
+thread usage, without resuming a thread or changing a turn. Available counters
+stay on the session with partial coverage and an `estimated` marker. Per-model
+measurement spans are slices of that same snapshot; do not add them to the
+session total. Missing billing routes and counters remain unknown. Explicit
+native spawn-call receiver IDs link subagents to
+their launch request. A matching Codex thread in a registered checkout can
+therefore receive a trace even when an editor started it.
+
+For Claude, hooks supply the exact native transcript file. Hub reads bounded
+increments and retains assistant-message model and usage metadata, deduplicated
+by API response ID. This is request usage with partial coverage, not a session
+total. Asynchronous transcript writes can appear at a later callback. Optional
+native subagent metadata links a subagent to its launching tool-use ID. Prompts,
+tool arguments, results and raw transcript records are not retained.
+
+An editor-started Claude session can be registered at its native session-start
+hook when its executable and process birth match the installed host and its
+directory selects a registered checkout. Native Hub MCP results containing an
+existing execution identity can connect cross-workspace work to the exact
+`hub` tool call. Other server aliases and results without that identity remain
+unlinked. Native skill-tool events prove invocation; Codex skill selection
+alone does not. Exact skill-to-tool nesting is unknown when the host supplies
+no matching parent identity. Other terminal hosts retain unknown coverage.
+
 ### From the command line
 
 Name the kind. `-w` selects the workspace; without it, Hub uses the workspace

@@ -7,3 +7,4 @@ pub(crate) mod pagination;
 pub(crate) mod plugins;
 pub(crate) mod reporting;
 pub(crate) mod task;
+pub(crate) mod tracing;

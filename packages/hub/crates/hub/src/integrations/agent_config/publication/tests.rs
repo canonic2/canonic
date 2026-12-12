@@ -230,6 +230,89 @@ const CLAUDE_LOCAL: &str = ".claude/settings.local.json";
 const APPROVED_CONNECTIONS: &str = projection::CLAUDE_CONNECTION_APPROVALS;
 const STDIO_SERVER: &str = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\n";
 
+#[cfg(target_os = "macos")]
+#[test]
+fn builtin_trace_hooks_are_reviewed_owned_portable_and_removed_independently() {
+    let project = Project::new(&[
+        CONFIG,
+        (
+            CLAUDE_LOCAL,
+            r#"{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"manual-callback"}]}]}}"#,
+        ),
+    ]);
+    let prepare = || {
+        let mut snapshot = Snapshot::capture(&project.root()).unwrap().with_hub();
+        snapshot.agents.clone_from(&project.agents);
+        resolve::resolve(snapshot).unwrap()
+    };
+    let effective = prepare();
+    let candidate = plan(
+        &effective,
+        &Selection::default(),
+        false,
+        &project.environment(),
+    )
+    .unwrap();
+    assert!(candidate.requires_confirmation());
+    assert_eq!(candidate.review()["hooks_changed"], true);
+    // Preview is read-only, and the user callback remains intact.
+    assert!(!project.root().path.join(".codex/hooks.json").exists());
+    candidate.apply(&project.environment()).unwrap();
+    for (file, host) in [(CLAUDE_LOCAL, "claude"), (".codex/hooks.json", "codex")] {
+        let hooks = project.json(file);
+        for event in [
+            "SessionStart",
+            "SessionEnd",
+            "PostToolUse",
+            "SubagentStart",
+            "SubagentStop",
+            "Stop",
+        ] {
+            assert!(
+                hooks["hooks"][event]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|group| {
+                        group["hooks"][0]["command"] == format!("hub __trace-hook {host}")
+                    }),
+                "{host} {event}"
+            );
+        }
+        assert!(
+            !project
+                .read(file)
+                .contains(project.root().path.to_str().unwrap())
+        );
+    }
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)["hooks"]["PostToolUse"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let candidate = plan(
+        &prepare(),
+        &Selection::default(),
+        false,
+        &project.environment(),
+    )
+    .unwrap();
+    assert!(!candidate.requires_confirmation());
+    assert_eq!(candidate.effects, [] as [super::state::Effect; 0]);
+    removal(&prepare(), &project.environment())
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
+        "manual-callback"
+    );
+    assert!(!project.read(CLAUDE_LOCAL).contains("__trace-hook"));
+    assert!(!project.read(".codex/hooks.json").contains("__trace-hook"));
+}
+
 #[test]
 fn claude_connection_approvals_review_the_published_aliases_and_preserve_manual_entries() {
     let project = Project::new(&[

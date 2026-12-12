@@ -286,6 +286,11 @@ to select another project; it cannot be combined with user scope.
 The short setup review shows integrations to configure and integrations to
 remove as separate entries, including when one setup does both.
 
+On macOS, project setup also publishes Hub's native trace callbacks for
+Claude Code and Codex beside other handlers. They appear in the hook review
+and follow the same ownership, drift, repair and removal rules. The project
+trace opt-out makes the callbacks return without recording events.
+
 Hub preserves unrelated native settings. An edited owned entry or a conflicting
 unowned entry stops setup with its location. `--yes` preserves that refusal.
 Use `--adopt` only to take ownership of entries already holding the desired

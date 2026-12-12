@@ -112,6 +112,29 @@ command previews eligible inactive reports based on their last recorded
 activity. Apply deletion with `hub report prune --yes`.
 [Report usage and fields](agents.md#save-and-compare-run-measurements)
 
+## Configure agent tracing
+
+Hub records local metadata for agent terminals and foreground relays it
+starts. Set tracing defaults in the owning project's `hub.yml` or use its
+`hub.local.yml` override.
+
+```yaml
+version: 2
+tracing:
+  tags:
+    workflow: review
+  max_age_days: 30
+```
+
+Tag keys and values use 1 to 64 ASCII letters, digits, periods, underscores
+or hyphens and begin with a letter or digit. A span can carry up to 16 tags.
+Launch tags override inherited tags and defaults. If their combined keys
+exceed 16, Hub keeps explicit tags first and reports the number of omitted
+keys. Set `tracing.disabled: true` to opt out of
+new capture. Trace data is stored in the project's private Hub state.
+`hub trace prune` previews inactive spans older than `max_age_days`.
+`hub trace prune --yes` applies the configured age limit.
+
 ## Describe services and commands
 
 ```yaml

@@ -7,7 +7,8 @@ use super::{envelopes, input, tasks};
 use crate::{
     features::{
         agents::relay::{Resume, Run, Stop, StopCheck},
-        reporting::{Agent, Evidence, Measurement},
+        reporting::{Agent, Evidence, Measurement, Outcome as TraceOutcome},
+        tracing::{Capture, Launch, Tags},
     },
     interface::{cli::Cli, hash},
     workspaces::{self, Error, client::agent_terminal::Start},
@@ -291,7 +292,12 @@ impl Runs {
         // A caller that supplies a recovery ID can cancel even before it receives
         // the creation reply. Check durable intent before starting native work.
         let result = job.cancel_requested().and_then(|cancel| {
-            if cancel || stop().is_some() {
+            let stopped = stop();
+            if cancel || stopped.is_some() {
+                if let Err(error) = input.capture_before_launch(stopped.unwrap_or(Stop::Cancelled))
+                {
+                    eprintln!("hub: stopped relay trace unavailable ({})", error.code);
+                }
                 return Ok(None);
             }
             self.drive(job, signals, input, capabilities, &stop)
@@ -431,9 +437,34 @@ struct RunInput {
     resume: Option<String>,
     measure: Option<bool>,
     evidence: Evidence,
+    tags: Tags,
 }
 
 impl RunInput {
+    fn capture_before_launch(&self, stop: Stop) -> workspaces::Result<()> {
+        let execution = workspaces::model::id()?;
+        if let Some(capture) = Capture::begin(
+            &self.root,
+            Launch {
+                workspace: &self.workspace,
+                execution: &execution,
+                agent: &self.kind,
+                requested_model: self.model.as_deref(),
+                tags: self.tags.clone(),
+                parent: None,
+                relay: true,
+                resumed_session: None,
+            },
+        )? {
+            let outcome = match stop {
+                Stop::Cancelled => TraceOutcome::Cancelled,
+                Stop::Interrupted => TraceOutcome::Interrupted,
+            };
+            capture.settle(outcome)?;
+        }
+        Ok(())
+    }
+
     fn new(root: PathBuf, arguments: &Value) -> workspaces::Result<Self> {
         let prompt = arguments["prompt"].as_str().expect("validated prompt");
         if prompt.trim().is_empty() || prompt.len() > 128 * 1024 {
@@ -468,6 +499,7 @@ impl RunInput {
             resume,
             measure: arguments["measure"].as_bool(),
             evidence: Evidence::from_input(arguments)?,
+            tags: Tags::from_json(arguments)?,
         })
     }
 }
@@ -490,6 +522,7 @@ impl Runs {
             resume,
             measure,
             evidence,
+            tags,
         } = input;
         let execution = workspaces::model::id()?;
         let prepare =
@@ -513,8 +546,9 @@ impl Runs {
             prompt: None,
             request_id: Some(execution),
             config: None,
+            tags: Tags::default(),
         };
-        let child = Run::start(&root, &start, prompt, resume, measurement, stop)
+        let child = Run::start(&root, &start, prompt, resume, measurement, tags, stop)
             .map_err(|error| with_notice(error, notice.as_ref()))?;
         Ok((child, notice))
     }

@@ -9,7 +9,15 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     (
         "agent_start",
         "Start an agent only on explicit user request, and follow supervised terminal launches with hub agent watch EXECUTION --json in Claude Code's Monitor or equivalent live streaming, falling back to agent_wait.",
-        &["workspace", "kind", "prompt", "model", "host", "request_id"],
+        &[
+            "workspace",
+            "kind",
+            "prompt",
+            "model",
+            "host",
+            "request_id",
+            "tags",
+        ],
         &["kind"],
     ),
     (
@@ -30,6 +38,7 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
             "request_id",
             "measure",
             "evidence",
+            "tags",
         ],
         &["kind", "prompt"],
     ),
@@ -160,6 +169,12 @@ fn schema(tool: &str, field: &str) -> Value {
         "measure" if tool == AGENT_RUN => json!({
             "type":"boolean","description":"Save a project report for this foreground turn. Omit to inherit from the verified caller relay or use the project default."
         }),
+        "tags" => {
+            let mut tags = super::traces::tags();
+            tags["description"] =
+                json!("Local trace tags. Use up to 16 short identifier keys and values.");
+            tags
+        }
         "evidence" if tool == AGENT_RUN => {
             let label = json!({"type":"string","pattern":crate::features::reporting::LABEL_PATTERN,"maxLength":64});
             json!({

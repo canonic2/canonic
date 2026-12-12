@@ -83,12 +83,19 @@ pub(crate) struct Start {
     pub prompt: Option<String>,
     pub request_id: Option<String>,
     pub config: Option<PathBuf>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::features::tracing::Tags::is_empty"
+    )]
+    pub tags: crate::features::tracing::Tags,
 }
 
 struct Launch<'a> {
     root: &'a Path,
     workspace: &'a str,
     kind: &'a str,
+    requested_model: Option<&'a str>,
+    tags: &'a crate::features::tracing::Tags,
     config: Option<&'a Path>,
     argv: Vec<String>,
     pending_prompt: Option<&'a str>,
@@ -128,7 +135,7 @@ impl<'a> Launch<'a> {
         let path = socket_path(root, &id)?;
         // Preserve replay identity for launches that selected host behavior.
         let legacy_mode: Option<&str> = None;
-        let digest = crate::interface::hash::digest(&serde_json::to_vec(&(
+        let mut digest = crate::interface::hash::digest(&serde_json::to_vec(&(
             &input.workspace,
             &input.kind,
             &input.config,
@@ -136,10 +143,15 @@ impl<'a> Launch<'a> {
             invocation.pending_prompt,
             legacy_mode,
         ))?);
+        if !input.tags.is_empty() {
+            digest = crate::interface::hash::digest(&serde_json::to_vec(&(digest, &input.tags))?);
+        }
         Ok(Self {
             root,
             workspace: &input.workspace,
             kind: &input.kind,
+            requested_model: input.model.as_deref(),
+            tags: &input.tags,
             config: input.config.as_deref(),
             argv: invocation.argv,
             pending_prompt: invocation.pending_prompt,
@@ -165,6 +177,7 @@ impl<'a> Launch<'a> {
         if let Some(mode) = permission_mode {
             mode.extend(&mut result);
         }
+        crate::features::tracing::terminal_identity(self.root, &self.id, &mut result);
         result
     }
 
@@ -209,6 +222,11 @@ impl<'a> Launch<'a> {
     }
 
     fn open(&self, cancelled: impl Fn() -> bool + Sync) -> Result<(Session, Operator)> {
+        use crate::features::{
+            reporting::Outcome,
+            tracing::{Capture, Launch},
+        };
+
         let cancelled = Some(&cancelled as &(dyn Fn() -> bool + Sync));
         check_terminal_cancellation(cancelled)?;
         // Reserve the ID before preparing launch configuration.
@@ -225,6 +243,47 @@ impl<'a> Launch<'a> {
                 "The previous terminal is unavailable. Use a new request ID to start another.",
             ));
         }
+        let parent = crate::workspaces::closure::caller::Caller::current().direct_agent(&state);
+        let mut trace = match Capture::begin(
+            self.root,
+            Launch {
+                workspace: self.workspace,
+                execution: &self.id,
+                agent: self.kind,
+                requested_model: self.requested_model,
+                tags: self.tags.clone(),
+                parent: parent.as_deref(),
+                relay: false,
+                resumed_session: None,
+            },
+        ) {
+            Ok(trace) => trace,
+            Err(error) => {
+                eprintln!("hub: agent terminal trace unavailable ({})", error.code);
+                None
+            }
+        };
+        let result = self.open_reserved(&state, listener, cancelled, &mut trace);
+        if let Err(error) = &result
+            && let Some(trace) = trace
+        {
+            let outcome = if error.code == "request_cancelled" {
+                Outcome::Cancelled
+            } else {
+                Outcome::Failed
+            };
+            let _ = trace.settle(outcome);
+        }
+        result
+    }
+
+    fn open_reserved(
+        &self,
+        state: &model::Registry,
+        listener: Listener,
+        cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+        trace: &mut Option<crate::features::tracing::Capture>,
+    ) -> Result<(Session, Operator)> {
         let (
             TerminalSetup {
                 program,
@@ -234,10 +293,10 @@ impl<'a> Launch<'a> {
             },
             permission_mode,
             _,
-        ) = self.prepare(&state)?;
+        ) = self.prepare(state)?;
         // Task changes count from the terminal's start.
         let task =
-            load_task(self.root, &state, self.workspace).map(|document| TaskWatch::new(&document));
+            load_task(self.root, state, self.workspace).map(|document| TaskWatch::new(&document));
         let mut argv = self.argv.clone();
         argv[0] = program;
         argv.splice(1..1, arguments);
@@ -297,7 +356,13 @@ impl<'a> Launch<'a> {
         })?;
         let tracked = Arc::clone(&terminal);
         let root = self.root.to_path_buf();
-        thread::Builder::new().spawn(move || track(&root, &tracked, task))?;
+        let capture = trace.take();
+        thread::Builder::new().spawn(move || {
+            track(&root, &tracked, task);
+            if let Some(capture) = capture {
+                settle_trace(&root, capture);
+            }
+        })?;
         Ok((
             session,
             Operator {
@@ -1064,6 +1129,23 @@ fn execution_exit_status(root: &Path, execution: &str) -> Option<u8> {
     super::terminal_phase(&view["execution"]).then(|| super::exit_status(&view))
 }
 
+fn settle_trace(root: &Path, trace: crate::features::tracing::Capture) {
+    use crate::features::reporting::Outcome;
+    let outcome = match owned::execution(root, trace.session_id())
+        .ok()
+        .as_ref()
+        .and_then(|view| view["execution"]["phase"].as_str())
+    {
+        Some("succeeded") => Outcome::Completed,
+        Some("failed") => Outcome::Failed,
+        Some("cancelled") => Outcome::Cancelled,
+        _ => Outcome::Interrupted,
+    };
+    if let Err(error) = trace.settle(outcome) {
+        eprintln!("hub: agent terminal trace incomplete ({})", error.code);
+    }
+}
+
 /// Why a live terminal's observed output does not show it idle and settled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NotReady {
@@ -1662,6 +1744,7 @@ mod tests {
             prompt: None,
             request_id: Some("cccccccccccccccccccccccccccccccc".into()),
             config: None,
+            tags: crate::features::tracing::Tags::default(),
         };
         let legacy = crate::interface::hash::digest(
             &serde_json::to_vec(&json!(["acme", "claude", null, ["claude"], null, null])).unwrap(),

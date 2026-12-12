@@ -98,8 +98,16 @@ fn agent_starts_in_a_shield_checkout_without_preset_authority() {
 fn agent_terminal_uses_a_real_pty_and_transfers_control_to_the_operator() {
     // Configured environment, such as Shield's Ask handling, reaches every
     // agent terminal without the starting client carrying it.
-    let runtime = Runtime::new(
-        json!({"version":2,"env":{"PATH":"tools:/usr/bin:/bin","ACME_AGENT_SETTING":"block"}}),
+    let manager = Manager::new();
+    let test_user_dir = user_dir(&manager.root);
+    let runtime = Runtime::with_manager(
+        manager,
+        json!({"version":2,"env":{
+            "PATH":"tools:/usr/bin:/bin",
+            "ACME_AGENT_SETTING":"block",
+            "ACME_TRACE_HOOK":env!("CARGO_BIN_EXE_hub"),
+            "ACME_TRACE_TEST_USER_DIR":test_user_dir
+        }}),
     );
     let path = agent_terminal_fixture_path(&runtime);
     let make_client = || {
@@ -117,6 +125,21 @@ fn agent_terminal_uses_a_real_pty_and_transfers_control_to_the_operator() {
     let (execution, cursor) = assert_agent_terminal_start(&runtime, &mut client);
 
     let mut other = make_client();
+    let trace = other.call("trace_show", json!({"id":execution,"span":true}));
+    assert_eq!(trace["data"]["trace_id"], execution, "{trace}");
+    assert_eq!(trace["data"]["source"], "hub_terminal", "{trace}");
+    assert_eq!(trace["data"]["outcome"], "incomplete", "{trace}");
+    assert_eq!(trace["data"]["token_coverage"], "unknown", "{trace}");
+    assert_eq!(
+        trace["data"]["observed_model"], "fixture-native-claude",
+        "{trace}"
+    );
+    let skill = other.call("trace_list", json!({"skill":"review"}));
+    assert_eq!(skill["data"]["items"][0]["trace_id"], execution, "{skill}");
+    assert!(
+        !skill.to_string().contains("fixture-private-skill-args"),
+        "{skill}"
+    );
     assert_eq!(
         other.call("agent_terminal_read", json!({"execution":execution}))["error"]["code"],
         "terminal_missing"
@@ -127,6 +150,24 @@ fn agent_terminal_uses_a_real_pty_and_transfers_control_to_the_operator() {
     assert_agent_terminal_prompts(&mut client, &cursor);
     assert!(client.close().success());
     runtime.wait(|status| status["state"] == "stopped");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let trace = runtime.call(&["trace", "show", &execution, "--span"]);
+        if trace["outcome"] != "incomplete" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{trace}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let traces = runtime.call(&["trace", "list", "--all-projects"]);
+    assert!(
+        traces["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|span| span["id"] == execution),
+        "{traces}"
+    );
 }
 
 #[test]
@@ -585,6 +626,11 @@ fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
                 "printf 'program: %s\\n' \"${0##*/}\"\n",
                 "printf 'checkout: %s\\n' \"$PWD\"\n",
                 "printf 'agent setting: %s\\n' \"${ACME_AGENT_SETTING-unset}\"\n",
+                "if [ -n \"${ACME_TRACE_HOOK-}\" ]; then\n",
+                "  printf '%s\\n' '{\"session_id\":\"fixture-native-session\",\"hook_event_name\":\"SessionStart\",\"model\":\"fixture-native-claude\"}' | HUB_TEST_USER_DIR=\"$ACME_TRACE_TEST_USER_DIR\" \"$ACME_TRACE_HOOK\" __trace-hook claude\n",
+                "  printf '%s\\n' '{\"session_id\":\"fixture-native-session\",\"prompt_id\":\"fixture-native-prompt\",\"hook_event_name\":\"UserPromptSubmit\"}' | HUB_TEST_USER_DIR=\"$ACME_TRACE_TEST_USER_DIR\" \"$ACME_TRACE_HOOK\" __trace-hook claude\n",
+                "  printf '%s\\n' '{\"session_id\":\"fixture-native-session\",\"prompt_id\":\"fixture-native-prompt\",\"hook_event_name\":\"PostToolUse\",\"tool_use_id\":\"fixture-native-skill\",\"tool_name\":\"Skill\",\"tool_input\":{\"skill\":\"review\",\"args\":\"fixture-private-skill-args\"}}' | HUB_TEST_USER_DIR=\"$ACME_TRACE_TEST_USER_DIR\" \"$ACME_TRACE_HOOK\" __trace-hook claude\n",
+                "fi\n",
                 "printf 'argument: %s\\n' \"$@\"\n",
                 "while IFS= read -r line; do\n",
                 "  if [ \"$line\" = detached-reply ]; then\n",
@@ -633,6 +679,7 @@ fn assert_agent_terminal_start(runtime: &Runtime, client: &mut Client) -> (Strin
     let started = client.call("agent_start", request.clone());
     assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
     let execution = started["data"]["execution"].as_str().unwrap();
+    assert_eq!(started["data"]["span_id"], execution, "{started}");
     assert_eq!(client.call("agent_start", request.clone()), started);
     let mut modified = request;
     modified["prompt"] = json!("changed input");

@@ -9,6 +9,7 @@ mod planning;
 mod plugins;
 mod proxy;
 mod reports;
+mod traces;
 
 pub(super) const AGENT_RUN: &str = "agent_run";
 
@@ -34,6 +35,8 @@ const READS: &[&str] = &[
     "docs_read",
     "report_list",
     "report_show",
+    "trace_list",
+    "trace_show",
     "mcp_app_create_preview",
     "mcp_catalog_show",
     "workspace_list",
@@ -284,6 +287,8 @@ pub(super) const ORDER: &[&str] = &[
     "agent_wait",
     "report_list",
     "report_show",
+    "trace_list",
+    "trace_show",
     "plugin_list",
     "plugin_show",
     "plugin_enable",
@@ -351,6 +356,7 @@ fn unordered() -> Vec<Tool> {
         plugins::tools(),
         agents::tools(),
         reports::tools(),
+        traces::tools(),
         configuration(),
         inspection(),
         workspace_changes(),
