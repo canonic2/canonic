@@ -730,7 +730,11 @@ mod tests {
         let binary = root.path().join("testrun");
         let publisher = root.path().join("publisher sources");
         let mappings = [(publisher.clone(), "/src")];
-        fs::write(&binary, b"\0/src/packages/testrun/src/lib.rs\0").unwrap();
+        fs::write(
+            &binary,
+            b"\0/src/packages/testrun/crates/testrun/src/lib.rs\0",
+        )
+        .unwrap();
         verify_remapping(&binary, &mappings).unwrap();
         fs::write(&binary, format!("\0{}/src/lib.rs\0", publisher.display())).unwrap();
         assert!(

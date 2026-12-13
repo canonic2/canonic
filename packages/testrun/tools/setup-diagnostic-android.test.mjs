@@ -35,7 +35,7 @@ test('cold setup verifies before extraction and warm offline builds reuse the sa
   assert.deepEqual(options.calls.map(call => call.program), ['unzip', first.gradle]);
   assert.equal(await readFile(join(options.cache, 'gradle-9.3.1-bin.zip'), 'utf8'), archive.toString());
   const build = options.calls[1];
-  const args = ['-p', 'tests/fixtures/diagnostics/apps/android', '--no-daemon', '--console=plain', 'assembleDebug'];
+  const args = ['-p', 'crates/testrun/tests/fixtures/diagnostics/apps/android', '--no-daemon', '--console=plain', 'assembleDebug'];
   assert.deepEqual(build.args, args);
   assert.equal(build.env.ANDROID_HOME, options.sdk);
   assert.equal(build.env.GRADLE_USER_HOME, join(options.cache, 'gradle-home'));

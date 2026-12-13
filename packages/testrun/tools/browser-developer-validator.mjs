@@ -33,7 +33,7 @@ for(const name of [...packages].sort()){
   }
 }
 const base=resolve(dirname(fileURLToPath(import.meta.url)),'..');
-const manifestPath=resolve(base,'src/browser/reading/developer-validator-source.json');
+const manifestPath=resolve(base,'crates/testrun-browser/src/browser/reading/developer-validator-source.json');
 try{
   const pinned=JSON.parse(await readFile(manifestPath,'utf8'));
   if(JSON.stringify(pinned.files)!==JSON.stringify(files)||JSON.stringify(pinned.packages)!==JSON.stringify(versions))throw Error('Pinned validator inputs changed; review and update the source inventory explicitly');
@@ -44,7 +44,7 @@ async function save(path,value){
 }
 const noticesPath=resolve(base,'third-party/browser/developer-tool-notices/LICENSE');
 await mkdir(dirname(noticesPath),{recursive:true});
-await save(resolve(base,'src/browser/reading/developer-validator.js'),output);
+await save(resolve(base,'crates/testrun-browser/src/browser/reading/developer-validator.js'),output);
 await save(manifestPath,`${JSON.stringify({schemaVersion:1,ajv:ajv.version,esbuild:esbuild.version,outputSha256:sha(output),packages:versions,files},null,2)}\n`);
 await save(noticesPath,notices.join('\n\n'));
 process.stdout.write(`Bundled AJV ${ajv.version}: ${Buffer.byteLength(output)} bytes, ${files.length} pinned inputs.\n`);

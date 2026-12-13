@@ -48,8 +48,8 @@ async function main() {
   if (digest(core) !== coreSha256) throw new Error('Pinned device descriptor bundle changed');
   const data = descriptors(core.toString('utf8'));
   const manifest = JSON.stringify({playwrightVersion:'1.64.1',source:'lib/coreBundle.js',sourceModule:'packages/isomorphic/deviceDescriptorsSource.json',
-    sourceSha256:coreSha256,data:'src/browser/devices.json',dataSha256:digest(data),license:'third-party/browser/upstream-notices/LICENSE'}, null, 2) + '\n';
-  for (const [file, value] of [['src/browser/devices.json', data], ['tools/browser-provenance/device-descriptors.json', manifest]]) {
+    sourceSha256:coreSha256,data:'crates/testrun-browser/src/browser/devices.json',dataSha256:digest(data),license:'third-party/browser/upstream-notices/LICENSE'}, null, 2) + '\n';
+  for (const [file, value] of [['crates/testrun-browser/src/browser/devices.json', data], ['tools/browser-provenance/device-descriptors.json', manifest]]) {
     if (mode === '--check') {
       if (await readFile(resolve(root, file), 'utf8') !== value) throw new Error(`Pinned device descriptor drift: ${file}`);
     } else {

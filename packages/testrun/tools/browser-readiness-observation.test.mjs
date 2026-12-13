@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const source=await readFile(new URL('../tests/fixtures/browser-readiness-observation.js',import.meta.url),'utf8');
+const source=await readFile(new URL('../crates/testrun/tests/fixtures/browser-readiness-observation.js',import.meta.url),'utf8');
 function fixture() {
   const button={hidden:true,disabled:true},output={},events={},frames=[];
   let changed,clock=0,focused=true;

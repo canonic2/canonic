@@ -1,5 +1,39 @@
 # Testrun development
 
+The package root is a virtual Cargo workspace. `crates/testrun/` owns CLI/MCP
+and catalog composition, manager workflows, discovery, collection and product
+integration tests. Default Cargo commands select this product; `xtask/` owns
+developer and release tasks. Internal crates have `publish = false`.
+The product and its internal crates inherit the version in the root
+`[workspace.package]`; update that version and `Cargo.lock` together for a bump.
+The lockfile, toolchain, Cargo configuration, profiles and shared lints stay
+at the root, alongside docs, native bridges, runner/helper assets, probes,
+skills and release resources. Build scripts use explicit paths to these assets.
+
+| Crate under `crates/` | Owns |
+| --- | --- |
+| `testrun-foundation` | Errors, UI/target/reference data, shared verb schemas, paging, private artifacts, leases and TLS configuration |
+| `testrun-host` | Bounded processes, durable records, outcome archives and private local IPC |
+| `testrun-control` | Input authority and viewer channels; product supplies mobile action validation |
+| `testrun-media` | Media packets, grants and feed/viewer transport; mobile feeds retain source guards in product adapters |
+| `testrun-build` | Build input fingerprints and successful artifact caching |
+| `testrun-native` | Native compilation/linkage and full-track video verification |
+| `testrun-android` | Android transport, input, hierarchy, capture, apps, connectivity and helper generation |
+| `testrun-simulator` | Simulator capture/input sources, incarnation checks and native workers; product retains discovery/boot policy |
+| `testrun-browser-wire` | Pinned protocol schemas, object tables, Playwright/CDP connections and resource indexing |
+| `testrun-http` | Host HTTP contexts, requests, cookie/TLS/proxy transports, response evidence and shared request data |
+| `testrun-browser` | Engine preparation, sessions, routing, browser storage and diagnostics; converts browser state into plain HTTP options |
+| `testrun-diagnostics` | Bounded offline decoders, analysis models, query and comparison; product retains collection, worker launch and symbolication |
+
+Each capability's unit tests and fixtures live with it. Select the owner with
+`cargo test --locked -p canonic-testrun-http --lib <filter>` for HTTP,
+`-p canonic-testrun-browser` for sessions, `-p canonic-testrun-browser-wire`
+for wire protocols, or `-p canonic-testrun-diagnostics` for offline analysis. Product integration
+tests use the re-exported capability interfaces. Internal crates never depend
+on the product. Native sources and helper assets remain at the package root;
+their owning crate's build script compiles them. Runtime source identity walks
+local crate dependencies as well as product assets.
+
 Run Cargo from this package, where rustup selects the pinned toolchain. A
 focused run is `cargo test --locked --lib <filter> -- --test-threads=4`; replace
 `--lib` with `--test diagnostic_analysis` or `--test integration` to select an
@@ -41,17 +75,17 @@ With `--test diagnostic_analysis` the filter verifies the real executable's
 retained queries and native-artifact export.
 These fixtures do not profile a live app or certify a device/template/tool range.
 
-`src/protocol.rs` drives canonic-mcp-kit's I/O-free Session and validated Catalog.
+`crates/testrun/src/protocol.rs` drives canonic-mcp-kit's I/O-free Session and validated Catalog.
 Testrun's Tokio transport owns reads/writes, lanes, deadlines and cleanup;
-`src/schema.rs` maps shared argument errors to Testrun errors. The library's stdio
-driver is not used. `tests/integration/mcp.rs` exercises strict startup, frames
+`crates/testrun-foundation/src/schema.rs` maps shared argument errors to Testrun errors. The library's stdio
+driver is not used. `crates/testrun/tests/integration/mcp.rs` exercises strict startup, frames
 and catalog publication; scheduling fixtures cover cancellation, fatal duplicate
 IDs, task stop priority and native probe disposal. See [AI agents (MCP)](docs/mcp.md).
 
-The bundled guides use canonic-mcp-kit's documentation module. `build.rs` calls
+The bundled guides use canonic-mcp-kit's documentation module. `crates/testrun/build.rs` calls
 its build helper, which bundles every Markdown page under `docs/` into
 `OUT_DIR`, refuses symlinks and asks Cargo to rebuild when `docs/` changes; the
-selected pages also feed the runtime build identity. `src/documentation.rs`
+selected pages also feed the runtime build identity. `crates/testrun/src/documentation.rs`
 embeds the bundle, publishes the library's three tools, runs each query on a
 blocking thread with a deadline and cancellation check, and maps the library's
 failures to Testrun errors. `protocol/responsive.rs` admits these calls without
@@ -82,7 +116,7 @@ library. `main.rs` creates the Tokio runtime and applies the MCP-only shutdown
 boundary after the CLI returns. Unit tests cover parsing and exit decisions;
 startup fixtures verify their process output and status.
 
-`src/playback` owns managed media validation, bounded signal statistics and private
+`crates/testrun/src/playback` owns managed media validation, bounded signal statistics and private
 clip artifacts, plus controller-owned Android/Indigo
 adapters. `qa/playback.rs` uses the existing session leases and outcome archive;
 `managed/playback.rs` adds durable receipts and status lookup. The Android helper
@@ -97,13 +131,13 @@ selects javac when set. Build output stays in Cargo's `OUT_DIR`. The initial
 device helper requires Android 12/API 31 or newer and verifies shell authority
 and framework service initialization before readiness.
 
-`tests/integration/playback.rs` exercises published MCP/CLI media calls against
+`crates/testrun/tests/integration/playback.rs` exercises published MCP/CLI media calls against
 an owned adb/helper protocol fixture, including duplicate tags, preflight,
 deduplication, unknown outcomes, UI coexistence and device-side helper cleanup.
 `playback/ios.rs` tests balanced consumer reports and cancellation/failure release
 without hardware. These host fixtures do not establish real player/device support.
 
-`src/applications.rs` owns durable deployment transactions;
+`crates/testrun/src/applications.rs` owns durable deployment transactions;
 `applications/package.rs` owns bounded private package snapshots;
 `applications/adapter.rs` owns Apple/Android installation and inventory commands;
 `applications/physical.rs` owns bounded read-only USB installation-proxy inventory.
@@ -111,7 +145,7 @@ without hardware. These host fixtures do not establish real player/device suppor
 executable/process identity and native absence verification, independently of XCTest.
 `managed/applications.rs` reuses the target's connected device actor or, on a
 target that is not connected, takes temporary exclusive leases for one call
-through the target's queue. `tests/integration/applications.rs` exercises the
+through the target's queue. `crates/testrun/tests/integration/applications.rs` exercises the
 CLI and MCP using unique fake adb identities, including app commands before
 `connect` and through a connected device shared by several clients. Platform-command fixtures do not establish real deployment,
 data-retention or developer-image/media coexistence acceptance.
@@ -172,7 +206,7 @@ launches by app ID; use the composed mode to verify profile launch args/env.
 Both deployment modes require the launched app to become foreground. The Android
 fixture uses a 720×1280 display; product deadlines are unchanged.
 
-`src/device_setup.rs` owns bounded readiness and Developer Mode guidance;
+`crates/testrun/src/device_setup.rs` owns bounded readiness and Developer Mode guidance;
 `device_setup/discovery.rs` merges safe Apple device metadata;
 `device_setup/support.rs` owns exclusive Cryptex replacement and service checks;
 `device_setup/support/assets.rs` owns pinned acquisition and cache verification.
@@ -188,7 +222,7 @@ per-key lifetime lease. Focused fixtures cover certificate-derived team IDs,
 saved choices, profile expiry/authorization and cache reuse/invalidation.
 `android/readiness.rs` owns bounded Android doctor checks and partial observation
 readiness reports, shared by direct CLI/MCP diagnosis and probed listings.
-`tests/integration/startup.rs` checks finite-stdio startup, the published catalog
+`crates/testrun/tests/integration/startup.rs` checks finite-stdio startup, the published catalog
 and managed Android routing through a fake adb. These fixtures do not certify
 live image replacement or phone reboot recovery. The explicit developer-support
 download suite verifies real public assets without contacting a phone.
@@ -199,7 +233,7 @@ cleanup records whose device actor or manager is gone and builds the cleanup
 inventory that status, blockers and recovery report. Host task end
 (`testrun task stop`, MCP `testrun/task_end`) releases nothing; the MCP server
 refuses requests it received before the task end with `TASK_ENDED`.
-`tests/integration/android_contract/host_lifecycle.rs` exercises task end and
+`crates/testrun/tests/integration/android_contract/host_lifecycle.rs` exercises task end and
 client departure leaving devices connected, task end refusing queued input while
 dispatched input settles, manager loss, automatic retry of a failed release,
 foreign records reported as blockers, manager lifetime and build handover
@@ -218,7 +252,7 @@ manager_handover:: -- --include-ignored --test-threads=1` with that fixture.
 The Android script, loopback browser protocol peer and shell program keep the
 suite independent of installed browsers, connected devices and host installation.
 
-`build.rs` fingerprints all bundled Markdown and expected Rust, native, Java
+`crates/testrun/build.rs` fingerprints all bundled Markdown and expected Rust, native, Java
 and runner source types, including the runner project and shared scheme. Local path dependencies, found
 transitively from each `Cargo.toml` excluding dev-dependencies, contribute their
 manifest, any build script and `src/` Rust files, since `Cargo.lock` records no
@@ -232,7 +266,7 @@ cache record before invoking its compiler.
 `device_media/startup.rs` retains physical acquisition tasks, the device-media
 lease and remote release witnesses when their caller is cancelled. The registry
 fixtures exercise cancellation before readiness, background release and retry of
-an unverified release. `tests/integration/android_contract/recovery.rs` exercises
+an unverified release. `crates/testrun/tests/integration/android_contract/recovery.rs` exercises
 startup task end, controller death after input dispatch and disconnect/reconnect
 ordering through shipping MCP/CLI processes with an owned adb fixture.
 
@@ -314,10 +348,10 @@ write a detached `.sigstore.json` bundle.
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets
-cargo test --all-targets -- --test-threads=4
-bash tests/concrete-tap.sh # macOS; no device needed
-bash tests/runner-transport.sh # macOS; owned loopback sockets, no device
-bash tests/simulator-geometry.sh # macOS; no simulator needed
+cargo test --workspace --all-targets -- --test-threads=4
+bash crates/testrun/tests/concrete-tap.sh # macOS; no device needed
+bash crates/testrun/tests/runner-transport.sh # macOS; owned loopback sockets, no device
+bash crates/testrun/tests/simulator-geometry.sh # macOS; no simulator needed
 cargo test --doc
 cargo doc --no-deps --document-private-items
 ```
@@ -402,33 +436,33 @@ startup closes without contacting a fake physical target. A retryable acquisitio
 failure is retried once without input.
 These host fixtures replace
 the native controller boundary; they do not establish physical-device delivery.
-CLI commands and MCP servers are clients (`src/managed/remote.rs`) of one
-manager per user and data root (`src/managed/service.rs`, started on demand
+CLI commands and MCP servers are clients (`crates/testrun/src/managed/remote.rs`) of one
+manager per user and data root (`crates/testrun/src/managed/service.rs`, started on demand
 through the hidden `testrun managed-owner --root` entry point). The manager
-runs on `canonic-process-kit` (`src/managed/host.rs`,
-`src/managed/remote/manager.rs`): the library owns the data root's lease and
+runs on `canonic-process-kit` (`crates/testrun/src/managed/host.rs`,
+`crates/testrun/src/managed/remote/manager.rs`): the library owns the data root's lease and
 private sockets, peer checks, framing, detached startup, admission,
 retirement, drain and MCP attachments as handed-off connections. Each client sends
-its identity with every request (`src/managed/identity.rs`): an optional host
+its identity with every request (`crates/testrun/src/managed/identity.rs`): an optional host
 label from `TESTRUN_TASK_ID` or `CODEX_THREAD_ID`, the workspace that namespaces
 test builds, and `TESTRUN_SIMULATOR_DEVICE_SET`. Identity grants nothing; every
 client reaches the same devices. An MCP server keeps the manager resident with
 a presence connection. Drain and release retirement close that connection so
 the MCP server can attach to the successor.
-The manager's device pool (`src/managed/service/registry.rs`) holds every
-connected target with its last use on the awake clock (`src/managed/clock.rs`),
+The manager's device pool (`crates/testrun/src/managed/service/registry.rs`) holds every
+connected target with its last use on the awake clock (`crates/testrun/src/managed/clock.rs`),
 temporary claims of app operations and preparation, a viewer hold and a failed
 release with its retry backoff; nothing in it belongs to a client.
-`src/managed/service/requests.rs` assigns request roles and resolves each request
+`crates/testrun/src/managed/service/requests.rs` assigns request roles and resolves each request
 to a pooled target before admitting it to that target's FIFO queue, which every
-client's requests share. `src/managed/service/lifetime.rs` releases a target on
+client's requests share. `crates/testrun/src/managed/service/lifetime.rs` releases a target on
 `disconnect` or after ten minutes without use, retries a failed release two
 seconds later and then at doubling intervals up to 30 seconds, and keeps one
 library hold while anything is pooled; the library exits the manager once
-nothing is left. `src/managed/service/recovery.rs` serves the
+nothing is left. `crates/testrun/src/managed/service/recovery.rs` serves the
 control subset behind `testrun manager status|blockers|retry|operation show|stop|drain`.
 Each device actor runs on its own thread under a supervisor
-(`src/managed/supervisor.rs`) that holds the device's lease and native handles.
+(`crates/testrun/src/managed/supervisor.rs`) that holds the device's lease and native handles.
 The data root is `TESTRUN_DATA_ROOT`, else the user-specific
 `/tmp/testrun-qa-<uid>/`; it holds the manager's lease anchor
 (`manager.lock`), its ordinary and control sockets (`manager.sock`,
@@ -437,7 +471,7 @@ The data root is `TESTRUN_DATA_ROOT`, else the user-specific
 actor records.
 Tests and development give each run its own data root, so its manager
 inherits that run's fake tools; integration fixtures use `Workspace` in
-`tests/integration/main.rs`. Controller/media authority is verified by a
+`crates/testrun/tests/integration/main.rs`. Controller/media authority is verified by a
 kernel-held ownership generation, not by the recorded PID. Records survive
 disconnect and have no automatic expiry; status returns at most eight history
 entries. Manager logs and diagnostics remain private and are not required for the
@@ -445,18 +479,18 @@ QA workflow. A client that reaches a manager of another protocol asks it to
 retire when empty. While it is busy, new clients receive
 `OWNER_UPGRADE_PENDING` and existing compatible clients can finish their work.
 An explicit drain releases targets after admitted work settles.
-`src/managed/transition.rs` settles
+`crates/testrun/src/managed/transition.rs` settles
 records of the current layout that a lost manager left and reports what it
 cannot settle as blockers; records of earlier layouts are kept as history.
 Target leases are shared by every manager and data root, so
 a device held elsewhere is refused with `DEVICE_IN_USE`.
 Unit tests drive the manager against fixture device actors
-(`src/managed/tests.rs`, `src/managed/service/tests.rs`): clients in different
+(`crates/testrun/src/managed/tests.rs`, `crates/testrun/src/managed/service/tests.rs`): clients in different
 workspaces sharing one device's FIFO queue, target resolution, release and its
 automatic retry, idle release, quarantine, upgrades and exit. Upgrade,
 polling and attachment cases serve the fixture through the library on the
 test's own data root (`host::fixture`). Pool decisions
-have their own unit tests in `src/managed/service/registry/tests.rs`.
+have their own unit tests in `crates/testrun/src/managed/service/registry/tests.rs`.
 Batch tests also cover whole-sequence preflight, stop-on-error, retained/conflicting
 command IDs and refusal after uncertain dispatch. Private IPC tests exercise
 reconnecting clients, peer identity, message bounds and endpoint ownership.
@@ -467,12 +501,12 @@ results, independently rendered counts and durable results after disconnect.
 
 ## Source ownership
 
-`src/browser/` owns the private browser binding: `transport.rs` frames bounded
+`crates/testrun-browser-wire/src/browser/` owns the private browser binding: `transport.rs` frames bounded
 JSON, `schema.rs` validates generated protocol data, `objects.rs` owns epoch-bound
 references, `dispatcher.rs` applies lifecycle events and correlates calls, and
 `connection.rs` / `events.rs` own independent bounded I/O/control/event lanes.
-Run in-memory fixtures with `cargo test --locked --lib browser:: -- --test-threads=4`.
-That binding carries no session authority. `contract.rs` owns backend-independent
+Run in-memory fixtures with `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --lib browser:: -- --test-threads=4`.
+That binding carries no session authority. The browser crate's `contract.rs` owns backend-independent
 lifecycle requests, schemas and initial capability/version pins. `lifecycle.rs`
 owns resource kinds and generations; `session.rs` and `session/` supervise owned
 Firefox/WebKit launch, context/page selection, handle/document lifetimes, callback
@@ -498,7 +532,7 @@ identity and document replacement independently of Playwright. `cdp/process.rs`
 owns the isolated Chrome process/profile and `cdp/session/` owns retained native
 lifecycle workflows and event/reply ordering. `browser/owned.rs` selects that
 backend or the Playwright session behind the manager.
-In-memory fixtures use `cargo test --locked --lib browser::cdp:: -- --test-threads=4`.
+In-memory fixtures use `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --lib browser::cdp:: -- --test-threads=4`.
 Private Chrome preparation pins the archive size/digest and installs no Node or
 Playwright runtime. Public Chrome operations include lifecycle, navigation,
 bounded reading/snapshots, conditions, frames, native input/actions, dialogs,
@@ -526,7 +560,7 @@ alias handling.
 The [MIME manifest](tools/browser-provenance/http-mime.json) records the
 source and generated-data hashes.
 
-`TESTRUN_BROWSER_ROOT=/absolute/private/cache cargo test --locked --features acceptance-browser-lifecycle --lib item_two_shared_application -- --test-threads=1`
+`TESTRUN_BROWSER_ROOT=/absolute/private/cache cargo test --locked -p canonic-testrun-browser --features acceptance-browser-lifecycle --lib item_two_shared_application -- --test-threads=1`
 runs the common application journey on test-owned Chrome, Firefox and WebKit in
 headed/headless modes. It requires explicit browser acceptance scope. Individual
 test suffixes select one engine/mode. The separate installed public checkpoint
@@ -543,7 +577,7 @@ viewer input, a stalled frame viewer, recording independence and source recovery
 after viewport growth/document replacement. Each cell catches assertions and
 disconnects its owned resources before propagating a failure.
 
-`TESTRUN_BROWSER_ROOT=/absolute/private/cache cargo test --locked --features acceptance-browser-lifecycle --lib browser::cdp::session::native -- --test-threads=1`
+`TESTRUN_BROWSER_ROOT=/absolute/private/cache cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-browser-lifecycle --lib browser::cdp::session::native -- --test-threads=1`
 is an explicit live acceptance suite. It prepares only the pinned private Chrome
 build, launches two isolated connections in each headed/headless mode, checks
 reference isolation and context/page cleanup, and verifies profile release.
@@ -572,13 +606,13 @@ private browser cache:
 
 | Suite | Command |
 | --- | --- |
-| Lifecycle, headed and headless | `cargo test --locked --features acceptance-browser-lifecycle --lib browser::session::native -- --test-threads=1` |
-| Page controls and screenshots | `cargo test --locked --features acceptance-browser-lifecycle --lib browser::session::page_native -- --test-threads=1` |
-| Uploads, choosers and downloads | `cargo test --locked --features acceptance-browser-lifecycle --lib browser::session::transfer_native -- --test-threads=1` |
-| Context settings, permissions and media | `cargo test --locked --features acceptance-browser-lifecycle --lib browser::session::settings_native -- --test-threads=1` |
-| Virtual time | `cargo test --locked --features acceptance-browser-lifecycle --lib browser::session::clock_native -- --test-threads=1` |
-| Preview and recording | `cargo test --locked --features acceptance-browser-lifecycle --lib browser::session::preview_native -- --test-threads=1` |
-| Driver fixtures | `cargo test --locked --features acceptance-browser-driver --lib browser:: -- --test-threads=4` |
+| Lifecycle, headed and headless | `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-browser-lifecycle --lib browser::session::native -- --test-threads=1` |
+| Page controls and screenshots | `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-browser-lifecycle --lib browser::session::page_native -- --test-threads=1` |
+| Uploads, choosers and downloads | `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-browser-lifecycle --lib browser::session::transfer_native -- --test-threads=1` |
+| Context settings, permissions and media | `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-browser-lifecycle --lib browser::session::settings_native -- --test-threads=1` |
+| Virtual time | `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-browser-lifecycle --lib browser::session::clock_native -- --test-threads=1` |
+| Preview and recording | `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-browser-lifecycle --lib browser::session::preview_native -- --test-threads=1` |
+| Driver fixtures | `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-browser-driver --lib browser:: -- --test-threads=4` |
 
 `browser/page.rs` defines page/locator models; `session/page.rs` implements reads,
 actions and waits with event barriers. `session/capture.rs` validates and publishes
@@ -633,7 +667,7 @@ module and is not implemented by these Playwright process APIs.
 `node --test tools/browser-inventory.test.mjs` runs the browser inventory parser
 fixtures with Node. In a combined Canonic checkout, run
 `node tools/browser-inventory.mjs /path/to/playwright-core` to regenerate the
-internal source inventory and `src/browser/protocol-schema.json`. Add `--check`
+internal source inventory and `crates/testrun-browser-wire/src/browser/protocol-schema.json`. Add `--check`
 to detect drift.
 
 MCP target runtimes own their session/native state and ordered mutation queues.
@@ -665,7 +699,7 @@ failed cleanup remains owned. Raw session journals live with run evidence, so
 closed-session lookup survives lane retirement without retaining runtime scratch
 directories. Retiring a lane leaves the device connected in the manager.
 
-`tests/integration/emulator.rs` runs the AVD lifecycle through shipping MCP with
+`crates/testrun/tests/integration/emulator.rs` runs the AVD lifecycle through shipping MCP with
 an owned fake adb and emulator: boot refusal and launch arguments, cancellation,
 repeated connect, launch failure and manager death. Other fake-adb suites set an
 absent `ANDROID_AVD_HOME` so the host's AVDs never appear in their listings.
@@ -684,7 +718,7 @@ selected-device acceptance remains distinct. See the
 accessibility roles while retaining native names. Managed inspection and media
 reuse the existing controller through bounded, authority-fenced local requests.
 
-Capabilities live directly under `src/`, with role submodules inside each
+Capabilities live directly under `crates/testrun/src/`, with role submodules inside each
 capability. Public CLI and MCP entry points compose the same QA workflows.
 
 | Owner | Responsibilities |
@@ -719,7 +753,7 @@ In `runner/ios`, `TestrunRunnerTests.swift` owns session state and routing.
 `RunnerTransport.swift`, `RunnerScope.swift`, `RunnerInput.swift` and
 `RunnerObservations.swift` separate framing/journals, scope resolution, gestures
 and snapshots. `RunnerRequests.swift` owns locked admission and inspection budgets
-outside the UI executor. `tests/runner-transport.sh` compiles production transport
+outside the UI executor. `crates/testrun/tests/runner-transport.sh` compiles production transport
 against a fake XCTest executor and uses real authenticated TCP requests to verify
 heartbeat/busy replies during blocked reads, expiry, caller cancellation, subsequent
 read/input recovery, deduplication and explicit owned-runner stop. The native
@@ -754,7 +788,7 @@ input and identity handles are not treated as capture handles for binding reads.
 
 ## Explicit acceptance suites
 
-`cargo test --all-targets -- --test-threads=4` runs all host checks with zero
+`cargo test --workspace --all-targets -- --test-threads=4` runs all host checks with zero
 ignored tests and four concurrent cases. These fixtures launch additional owned
 processes and native workers; the case limit bounds that host load while keeping
 each case's assertions and deadlines intact. `.cargo/config.toml` sets
@@ -778,12 +812,12 @@ prerequisites in the environment, followed by `-- --nocapture --test-threads=1`:
 | `cargo test --features acceptance-android --test integration emulator::native` | `TESTRUN_TEST_AVD`: a stopped owned `Testrun-QA-` AVD with a Quick Boot snapshot; `TESTRUN_TEST_COLD_AVD`: one without a saved snapshot. Starts, freezes and stops them read-only, opens a visible emulator window and kills the manager; checks their data images are unchanged |
 | `cargo test --features acceptance-android --test integration android` | `TESTRUN_TEST_ANDROID`: booted owned `Testrun-QA-` emulator; includes UI input, Tab and a probed key chord, app inventory, URL outcomes, a recording (through the shipping binary on macOS) and network persistence with explicit online recovery |
 | `cargo test --features acceptance-downloads downloads_and_verifies_pinned_developer_support` | Explicit host internet/cache access; downloads and verifies pinned developer assets without contacting a phone |
-| `cargo test --locked --features acceptance-browser-driver --lib browser::` | Explicit absolute `TESTRUN_TEST_NODE`, `TESTRUN_TEST_PLAYWRIGHT_CORE` and `TESTRUN_TEST_BROWSERS` paths; runs browser binding fixtures plus owned Node bootstrap/kill/termination and a shell descendant fixture; no browser launch or downloads |
-| `cargo test --locked --features acceptance-browser-lifecycle --lib browser::session::native` | Same explicitly selected private paths; macOS 15 x64, pinned Node 24.12.0 / Playwright 1.64.1 / Firefox 1555 / WebKit 2370. Launches both engines headless and headed with owned ephemeral profiles, exercises context/page/handle lifetimes and orderly descendant cleanup; no external URLs, downloads or device actions |
-| `cargo test --locked --features acceptance-browser-lifecycle --lib browser::session::preview_native` | Same three selected private paths; owned Firefox/WebKit headed/headless, JPEG sources, private loopback viewer service, document replacement and viewport growth; no external URLs or mobile devices |
-| `cargo test --locked --features acceptance-browser-lifecycle --lib browser::session::settings_native` | Same three selected private paths; owned Firefox/WebKit headed/headless and localhost pages, context creation options, cookies/local-storage/IndexedDB snapshots, page-event cursors, offline/geolocation/permission isolation, media overrides and recording; no external URLs or mobile devices |
-| `cargo test --locked --features acceptance-browser-lifecycle --lib browser::session::clock_native` | Same three selected private paths; owned Firefox/WebKit headed/headless, virtual timers, context isolation, host observation/deadline isolation and paused preview/recording; no external URLs or mobile devices |
-| `cargo test --locked --features acceptance-downloads --lib browser::preparation::tests::private_downloads` | Downloads the four fixed HTTPS archives into a temporary private root, concurrently prepares both engines and verifies complete offline reuse; no browser launch |
+| `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-browser-driver --lib browser::` | Explicit absolute `TESTRUN_TEST_NODE`, `TESTRUN_TEST_PLAYWRIGHT_CORE` and `TESTRUN_TEST_BROWSERS` paths; runs browser binding fixtures plus owned Node bootstrap/kill/termination and a shell descendant fixture; no browser launch or downloads |
+| `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-browser-lifecycle --lib browser::session::native` | Same explicitly selected private paths; macOS 15 x64, pinned Node 24.12.0 / Playwright 1.64.1 / Firefox 1555 / WebKit 2370. Launches both engines headless and headed with owned ephemeral profiles, exercises context/page/handle lifetimes and orderly descendant cleanup; no external URLs, downloads or device actions |
+| `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-browser-lifecycle --lib browser::session::preview_native` | Same three selected private paths; owned Firefox/WebKit headed/headless, JPEG sources, private loopback viewer service, document replacement and viewport growth; no external URLs or mobile devices |
+| `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-browser-lifecycle --lib browser::session::settings_native` | Same three selected private paths; owned Firefox/WebKit headed/headless and localhost pages, context creation options, cookies/local-storage/IndexedDB snapshots, page-event cursors, offline/geolocation/permission isolation, media overrides and recording; no external URLs or mobile devices |
+| `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-browser-lifecycle --lib browser::session::clock_native` | Same three selected private paths; owned Firefox/WebKit headed/headless, virtual timers, context isolation, host observation/deadline isolation and paused preview/recording; no external URLs or mobile devices |
+| `cargo test --locked -p canonic-testrun-browser -p canonic-testrun-browser-wire -p canonic-testrun-http --features acceptance-downloads --lib browser::preparation::tests::private_downloads` | Downloads the four fixed HTTPS archives into a temporary private root, concurrently prepares both engines and verifies complete offline reuse; no browser launch |
 | `cargo test --locked --features acceptance-browser-public --test integration browser::` | macOS 15 x64; real CLI and stdio MCP with a test-owned cache and manager, automatic preparation, both headless engines, a browser shared by CLI and MCP, contexts, evaluation, diagnostic privacy, preview/recording alongside input, screenshots/transfers and disconnect; optional `TESTRUN_TEST_INSTALLED_BINARY=/absolute/path/to/testrun` selects an installed command; no external page URLs or devices |
 
 The Intel entries describe the verified acceptance matrix. Some Playwright
@@ -810,7 +844,7 @@ the selected Xcode installation and the selected device set.
 Set `TESTRUN_TEST_BINARY=/absolute/path/to/testrun` in its environment to run
 the same lifecycle gate against a local release executable.
 
-`bash tests/simulator-geometry.sh` compiles the production simulator bridge against a
+`bash crates/testrun/tests/simulator-geometry.sh` compiles the production simulator bridge against a
 host-only ownership fixture with a real IOSurface. It checks 5,000 geometry calls
 across primary/fallback surface getters, invalid peers, missing surfaces and
 exceptions. Every call must release its autoreleased temporaries before returning,
@@ -818,7 +852,7 @@ while preserving status codes and scalar dimensions. The test needs host access
 to IOSurface when run from an agent sandbox.
 
 Create a new simulator whose name starts with `Testrun-QA-`. Boot it with
-simctl. Compile `tests/fixtures/ios/Fixture.m` into a temporary app using the
+simctl. Compile `crates/testrun/tests/fixtures/ios/Fixture.m` into a temporary app using the
 installed iOS simulator SDK, UIKit/Foundation and the host simulator architecture;
 copy its Info.plist, ad-hoc sign, install and launch the fixture on that UUID.
 
@@ -844,7 +878,7 @@ Android acceptance uses a separately created `Testrun-QA-` emulator selected by
 serial; never use a connected phone by default. Physical runner syntax and project
 lint are separate from xcodebuild and real-device validation.
 
-On macOS, `bash packages/testrun/tests/concrete-tap.sh` compiles the production
+On macOS, `bash packages/testrun/crates/testrun/tests/concrete-tap.sh` compiles the production
 concrete-tap adapter with a host-only XCTest boundary fixture. It verifies callback
 failures/timeouts, ABI and admission refusal, exceptions, late/duplicate callbacks
 and issue quarantine without contacting hardware. Real foreground/occlusion and
@@ -933,7 +967,7 @@ reference pages. Keep Cargo caches between runs.
 | Apply formatting | `cargo fmt --all` |
 | Verify formatting | `cargo fmt --all --check` |
 | Strict Clippy and type checking | `cargo clippy --workspace --all-targets -- -D warnings` |
-| Tests | `cargo test --all-targets -- --test-threads=4` |
+| Tests | `cargo test --workspace --all-targets -- --test-threads=4` |
 | Documentation examples | `cargo test --doc` |
 | API reference HTML | `cargo doc --no-deps --document-private-items` |
 | Dependency advisories | `cargo deny check advisories` (requires cargo-deny; no license/source policy is configured) |

@@ -1,7 +1,7 @@
 import {cp, mkdir, readFile, readdir, writeFile} from 'node:fs/promises';
 import {isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-const source = fileURLToPath(new URL('../tests/fixtures/diagnostics/', import.meta.url));
+const source = fileURLToPath(new URL('../crates/testrun/tests/fixtures/diagnostics/', import.meta.url));
 export const frameworks = JSON.parse(await readFile(join(source, 'apps/web/frameworks.json'), 'utf8'));
 
 export async function prepareWeb(framework, destination, versions) {

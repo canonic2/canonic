@@ -54,7 +54,7 @@ export async function ownedReactNativeApp(appRoot,expected){
   }
   return {owner,profile,project};
 }
-const fixtures=new URL('../tests/fixtures/diagnostics/',import.meta.url);
+const fixtures=new URL('../crates/testrun/tests/fixtures/diagnostics/',import.meta.url);
 /** Refresh the checked-in app entry, shared JS faults and probe; leave the probe disabled. */
 export async function installFixtureSources(project,profile){
   const entry=profile.framework==='expo'?'App.js':'App.tsx';

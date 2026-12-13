@@ -11,7 +11,7 @@ test('Acme Java/Kotlin compile against the selected Android API and expose caugh
   const jar = process.env.DIAGNOSTIC_ANDROID_JAR; const javac = process.env.DIAGNOSTIC_JAVAC; const kotlinc = process.env.DIAGNOSTIC_KOTLINC;
   for (const value of [jar, javac, kotlinc]) assert.ok(value && isAbsolute(value), 'Select installed absolute DIAGNOSTIC_ANDROID_JAR, DIAGNOSTIC_JAVAC and DIAGNOSTIC_KOTLINC paths');
   const directory = await mkdtemp(join(tmpdir(), 'testrun-diagnostic-android-'));
-  const source = resolve(import.meta.dirname, '../tests/fixtures/diagnostics/android');
+  const source = resolve(import.meta.dirname, '../crates/testrun/tests/fixtures/diagnostics/android');
   const options = {timeout: 30000, maxBuffer: 1048576, cwd: directory};
   try {
     const driver = join(directory, 'Driver.java');

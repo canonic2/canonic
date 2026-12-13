@@ -9,7 +9,7 @@ async function helper(relativePath) {
 }
 
 test('an acknowledged click can remove its target while hit verification remains strict', async () => {
-  const action = await helper('../src/browser/cdp/session/actions.js');
+  const action = await helper('../crates/testrun-browser/src/browser/cdp/session/actions.js');
   const removed = {isConnected:false};
   const click = {kind:'click'};
   assert.equal((await action({}, removed, {stage:'prepare', action:click})).error, 'STALE_REFERENCE');
@@ -23,7 +23,7 @@ test('an acknowledged click can remove its target while hit verification remains
 });
 
 test('an oversized page snapshot retains usable locators and tells the caller how to narrow', async () => {
-  const read = await helper('../src/browser/reading/dom.js');
+  const read = await helper('../crates/testrun-browser/src/browser/reading/dom.js');
   const button = {
     tagName:'BUTTON', children:[], innerText:'🚀'.repeat(140),
     matches:selector=>selector.startsWith('a[href]'),

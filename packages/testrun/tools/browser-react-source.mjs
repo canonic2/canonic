@@ -16,7 +16,7 @@ async function save(path,content){
 await mkdir(new URL('third-party/browser/react-notices/',base),{recursive:true});
 const notice=bytes.toString('utf8').match(/^\/\*![\s\S]*?\*\//)?.[0];
 if(!notice?.includes('MIT license'))throw Error('React license notice missing');
-await save('src/browser/reading/react-hook.js',bytes);
-await save('src/browser/reading/react-hook-source.json',JSON.stringify({repository:'vercel-labs/agent-browser',commit:'04ba5264dade678062c3cdcce0f4f293e748249f',path:'cli/src/native/react/installHook.js',bytes:bytes.length,sha256,license:'MIT',upstream:'facebook/react'},null,2)+'\n');
+await save('crates/testrun-browser/src/browser/reading/react-hook.js',bytes);
+await save('crates/testrun-browser/src/browser/reading/react-hook-source.json',JSON.stringify({repository:'vercel-labs/agent-browser',commit:'04ba5264dade678062c3cdcce0f4f293e748249f',path:'cli/src/native/react/installHook.js',bytes:bytes.length,sha256,license:'MIT',upstream:'facebook/react'},null,2)+'\n');
 await save('third-party/browser/react-notices/LICENSE',notice+'\n');
 process.stdout.write(`Pinned React hook: ${bytes.length} bytes (${fileURLToPath(base)}).\n`);

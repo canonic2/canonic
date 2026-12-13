@@ -2,11 +2,11 @@
 /dist/
 /labs/
 /rustc-ice-*.txt
-/tests/fixtures/diagnostics/apps/android/.gradle/
-/tests/fixtures/diagnostics/apps/android/.kotlin/
-/tests/fixtures/diagnostics/apps/android/build/
-/tests/fixtures/diagnostics/apps/android/app/build/
-/tests/fixtures/diagnostics/apps/android/local.properties
-/tests/fixtures/diagnostics/apps/ios/AcmeDiagnostics.xcodeproj/xcuserdata/
-/tests/fixtures/diagnostics/apps/ios/AcmeDiagnostics.xcodeproj/project.xcworkspace/
+/crates/testrun/tests/fixtures/diagnostics/apps/android/.gradle/
+/crates/testrun/tests/fixtures/diagnostics/apps/android/.kotlin/
+/crates/testrun/tests/fixtures/diagnostics/apps/android/build/
+/crates/testrun/tests/fixtures/diagnostics/apps/android/app/build/
+/crates/testrun/tests/fixtures/diagnostics/apps/android/local.properties
+/crates/testrun/tests/fixtures/diagnostics/apps/ios/AcmeDiagnostics.xcodeproj/xcuserdata/
+/crates/testrun/tests/fixtures/diagnostics/apps/ios/AcmeDiagnostics.xcodeproj/project.xcworkspace/
 

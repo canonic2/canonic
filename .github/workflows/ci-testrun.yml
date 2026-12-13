@@ -49,3 +49,5 @@ jobs:
     with:
       package: testrun
       tests: test(browser::profiles::windows::tests::)
+      workspace: true
+      lint-workspace: true

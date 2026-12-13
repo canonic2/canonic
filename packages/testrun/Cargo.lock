@@ -416,14 +416,21 @@ version = "0.23.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
- "brotli-decompressor",
  "canonic-agent-kit",
  "canonic-mcp-kit",
  "canonic-process-kit",
+ "canonic-testrun-android",
+ "canonic-testrun-browser",
+ "canonic-testrun-build",
+ "canonic-testrun-control",
+ "canonic-testrun-diagnostics",
+ "canonic-testrun-foundation",
+ "canonic-testrun-host",
+ "canonic-testrun-media",
+ "canonic-testrun-native",
+ "canonic-testrun-simulator",
  "canonic-tui-kit",
- "cc",
  "clap",
- "cookie_store",
  "dirs",
  "flate2",
  "futures-util",
@@ -433,12 +440,73 @@ dependencies = [
  "openssl",
  "plist",
  "portable-pty",
+ "regex",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "tar",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "ureq",
+ "url",
+ "uuid",
+ "vt100",
+ "windows-sys 0.101.0",
+ "zip",
+]
+
+[[package]]
+name = "canonic-testrun-android"
+version = "0.23.1"
+dependencies = [
+ "canonic-testrun-build",
+ "canonic-testrun-foundation",
+ "canonic-testrun-host",
+ "canonic-testrun-native",
+ "image",
+ "libc",
  "quick-xml",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-testrun-browser"
+version = "0.23.1"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "canonic-mcp-kit",
+ "canonic-process-kit",
+ "canonic-testrun-browser-wire",
+ "canonic-testrun-control",
+ "canonic-testrun-foundation",
+ "canonic-testrun-host",
+ "canonic-testrun-http",
+ "canonic-testrun-media",
+ "canonic-testrun-native",
+ "cookie_store",
+ "dirs",
+ "flate2",
+ "futures-util",
+ "image",
+ "libc",
+ "openssl",
+ "plist",
  "regex",
  "regex-automata",
  "rustls",
  "serde",
- "serde-saphyr",
  "serde_json",
  "sha1 0.11.0",
  "sha2 0.11.3",
@@ -452,10 +520,178 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
- "vt100",
  "webpki-roots",
  "windows-sys 0.101.0",
  "zip",
+]
+
+[[package]]
+name = "canonic-testrun-browser-wire"
+version = "0.23.1"
+dependencies = [
+ "base64 0.23.1",
+ "canonic-testrun-foundation",
+ "futures-util",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-testrun-build"
+version = "0.23.1"
+dependencies = [
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "tempfile",
+]
+
+[[package]]
+name = "canonic-testrun-control"
+version = "0.23.1"
+dependencies = [
+ "canonic-process-kit",
+ "canonic-testrun-foundation",
+ "canonic-testrun-host",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-testrun-diagnostics"
+version = "0.23.1"
+dependencies = [
+ "base64 0.23.1",
+ "canonic-mcp-kit",
+ "canonic-testrun-foundation",
+ "flate2",
+ "quick-xml",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "time",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-testrun-foundation"
+version = "0.23.1"
+dependencies = [
+ "base64 0.23.1",
+ "canonic-mcp-kit",
+ "canonic-process-kit",
+ "dirs",
+ "libc",
+ "regex",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "ureq",
+ "uuid",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "canonic-testrun-host"
+version = "0.23.1"
+dependencies = [
+ "canonic-process-kit",
+ "canonic-testrun-foundation",
+ "dirs",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "canonic-testrun-http"
+version = "0.23.1"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "brotli-decompressor",
+ "canonic-testrun-browser-wire",
+ "canonic-testrun-foundation",
+ "canonic-testrun-native",
+ "cookie_store",
+ "flate2",
+ "libc",
+ "openssl",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "ureq",
+ "url",
+ "uuid",
+ "webpki-roots",
+]
+
+[[package]]
+name = "canonic-testrun-media"
+version = "0.23.1"
+dependencies = [
+ "axum",
+ "canonic-process-kit",
+ "canonic-testrun-foundation",
+ "canonic-testrun-host",
+ "futures-util",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-testrun-native"
+version = "0.23.1"
+dependencies = [
+ "canonic-testrun-build",
+ "canonic-testrun-foundation",
+ "cc",
+ "serde_json",
+]
+
+[[package]]
+name = "canonic-testrun-simulator"
+version = "0.23.1"
+dependencies = [
+ "canonic-testrun-foundation",
+ "canonic-testrun-host",
+ "canonic-testrun-native",
+ "plist",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "time",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

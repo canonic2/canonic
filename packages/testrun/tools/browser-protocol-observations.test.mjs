@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const source=await readFile(new URL('../tests/fixtures/browser-protocol-observations.cjs',import.meta.url),'utf8');
+const source=await readFile(new URL('../crates/testrun-browser/tests/fixtures/browser-protocol-observations.cjs',import.meta.url),'utf8');
 class Stream extends EventEmitter {
   writes=[];
   write(...args){this.writes.push(args);return false;}

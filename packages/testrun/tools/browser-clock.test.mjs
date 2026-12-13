@@ -5,10 +5,10 @@ import { createHash } from 'node:crypto';
 import { createContext, runInContext } from 'node:vm';
 import { clockSource } from './browser-cdp-helper.mjs';
 
-const helper = await readFile(new URL('../src/browser/reading/clock.js', import.meta.url), 'utf8');
-const install = await readFile(new URL('../src/browser/cdp/session/clock-install.js', import.meta.url), 'utf8');
-const apply = await readFile(new URL('../src/browser/cdp/session/clock-apply.js', import.meta.url), 'utf8');
-const driver = runInContext(await readFile(new URL('../src/browser/driver/bootstrap.js', import.meta.url), 'utf8'), createContext({}));
+const helper = await readFile(new URL('../crates/testrun-browser/src/browser/reading/clock.js', import.meta.url), 'utf8');
+const install = await readFile(new URL('../crates/testrun-browser/src/browser/cdp/session/clock-install.js', import.meta.url), 'utf8');
+const apply = await readFile(new URL('../crates/testrun-browser/src/browser/cdp/session/clock-apply.js', import.meta.url), 'utf8');
+const driver = runInContext(await readFile(new URL('../crates/testrun-browser/src/browser/driver/bootstrap.js', import.meta.url), 'utf8'), createContext({}));
 const epoch = 1700000000000;
 function document(history = [], sdk = false) {
   // Native scheduling is captured before replacement. Only the helper's own
@@ -185,7 +185,7 @@ test('overlapping startup registrations keep cached timer APIs virtual until the
 });
 
 test('the installed comparison scenario tolerates different real elapsed time before pause', async () => {
-  const steps = JSON.parse(await readFile(new URL('../tests/fixtures/browser-clock-scenario.json', import.meta.url)));
+  const steps = JSON.parse(await readFile(new URL('../crates/testrun/tests/fixtures/browser-clock-scenario.json', import.meta.url)));
   const exercise = async elapsed => {
     const page = document(), history = [], report = [];
     for (const step of steps) {

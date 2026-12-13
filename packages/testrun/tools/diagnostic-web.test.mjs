@@ -4,7 +4,7 @@ import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {frameworks, prepareWeb} from './prepare-diagnostic-web.mjs';
-import {createController} from '../tests/fixtures/diagnostics/apps/web/controls.js';
+import {createController} from '../crates/testrun/tests/fixtures/diagnostics/apps/web/controls.js';
 
 test('web controls reproduce faults, correct the same observation and dispose bounded scheduled work', async () => {
   const pending = new Map(); let next = 0, state, updates = 0;
