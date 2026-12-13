@@ -96,9 +96,9 @@ export function archiveName(name, version, target) {
 /** The release target that runs on this host, or an error for other hosts. */
 export function hostTarget(platform = process.platform, arch = process.arch) {
   const cpu = { x64: 'x86_64', arm64: 'aarch64' }[arch];
-  const os = { darwin: 'apple-darwin', linux: 'unknown-linux-gnu' }[platform];
+  const os = { darwin: 'apple-darwin', linux: 'unknown-linux-gnu', win32: 'pc-windows-msvc' }[platform];
   if (!cpu || !os) {
-    throw new Error(`Candidate installation supports macOS and Linux on x64 or ARM64, not ${platform} ${arch}.`);
+    throw new Error(`Candidate installation supports macOS, Linux and Windows on x64 or ARM64, not ${platform} ${arch}.`);
   }
   return `${cpu}-${os}`;
 }

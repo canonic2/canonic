@@ -232,8 +232,9 @@ own acceptance.
 
 ### Portable Windows packages
 
-After building, optionally Authenticode-sign and timestamp `shield.exe`, then
-package that final executable from the same checkout and toolchain:
+After building, optionally [sign](../../release/windows/README.md)
+`shield.exe`, then package that final executable from the same checkout and
+toolchain:
 
 ```powershell
 powershell -NoProfile -File scripts/package-windows.ps1 -Architecture x64

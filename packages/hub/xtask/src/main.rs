@@ -218,7 +218,9 @@ fn install(args: &[String]) -> Result<()> {
     }
     let prefix = match prefix {
         Some(prefix) => prefix,
-        None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(".local"),
+        None => std::env::home_dir()
+            .ok_or("the account has no home folder")?
+            .join(".local"),
     };
     if company_signed && identity.is_some() {
         return Err("Use CANONIC_MACOS_SIGNING_IDENTITY with --company-signed".into());

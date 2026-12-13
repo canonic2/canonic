@@ -63,8 +63,9 @@ with its `.sha256` and `candidate.json` in each.
    after it never hold up a release; SHA must already have passing CI on
    `main`, because a dispatch tests only the tip. That run checks that SHA is on
    `main` with successful CI, builds every target natively from SHA, signs
-   and notarizes the macOS executables, signs the Linux archives with
-   Cosign and attests every artifact. The command waits for the run, then
+   and notarizes the macOS executables, signs the
+   [Windows executables](../../release/windows/README.md), signs the Linux
+   archives with Cosign and attests every artifact. The command waits for the run, then
    downloads and checks every target's artifact. Pass `--run ID` to adopt a
    candidate run that was dispatched another way, with `--commit` when it
    built a commit older than the `main` tip it ran from.
@@ -73,7 +74,8 @@ with its `.sha256` and `candidate.json` in each.
    `--prefix DIR`'s `bin`. It verifies the checksum and the candidate record,
    then the signature against your trusted keys: `codesign` against the
    Developer ID fingerprint on macOS, `cosign verify-blob` against the public
-   key on Linux. It checks that the binary reports the version, installs the
+   key on Linux, Authenticode against `CANONIC_WINDOWS_SIGNING_PUBLISHER_ID`
+   on Windows. It checks that the binary reports the version, installs the
    `share` folder when there is one, then runs the `afterInstall` steps. A
    failed check leaves the installed binary untouched. `--with NAME` also
    installs one of the product's `optional` executables. One that is already
@@ -110,8 +112,8 @@ folder:
 - `artifacts/NAME-TARGET/`: one folder per target, as the workflow uploads
   it. Each holds the archive, its `.sha256` file and `candidate.json`
   (`version`, `target`, `commit`, `archive`, `sha256`). macOS folders also hold
-  `macos-signing.json`, and Linux folders hold the `.sigstore.json` signature
-  bundle.
+  `macos-signing.json`, Windows folders `windows-signing.json`, and Linux
+  folders the `.sigstore.json` signature bundle.
 
 ## Publishing access
 
@@ -142,7 +144,7 @@ file:
 - `CANONIC_LINUX_SIGNING_PUBLIC_KEY`: the absolute path of the Linux release
   public key PEM. Linux installs need `cosign` on `PATH`.
 
-Install supports macOS and Linux on x64 and ARM64.
+Install supports macOS, Linux and Windows on x64 and ARM64.
 
 ## Files
 

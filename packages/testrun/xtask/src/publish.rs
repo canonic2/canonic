@@ -278,6 +278,40 @@ fn verify_macos_candidates(root: &Path, version: &str, fingerprint: &str) -> Res
     Ok(())
 }
 
+// The hosted Windows job verifies the Authenticode signature of every
+// executable before upload. Bind that evidence to the selected candidate.
+fn verify_windows_candidates(root: &Path, version: &str, publisher: &str) -> Result<()> {
+    // 1.0 marks every Artifact Signing customer, so it identifies no publisher.
+    let profile = publisher
+        .strip_prefix("1.3.6.1.4.1.311.97.")
+        .filter(|profile| *profile != "1.0" && profile.contains('.'))
+        .is_some_and(|profile| {
+            profile
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        });
+    if !profile {
+        return Err(
+            "Set CANONIC_WINDOWS_SIGNING_PUBLISHER_ID to the trusted certificate profile identifier"
+                .into(),
+        );
+    }
+    for target in TARGETS
+        .iter()
+        .filter(|target| target.ends_with("-pc-windows-msvc"))
+    {
+        let folder = root.join(format!("testrun-{target}"));
+        let evidence = read_json(&folder.join("windows-signing.json"))
+            .map_err(|error| format!("Build a signed Windows candidate for {target}: {error}"))?;
+        if evidence["publisherId"] != publisher
+            || evidence["sha256"] != digest(&folder.join(archive_name(version, target)))?
+        {
+            return Err(format!("Invalid Windows signing evidence for {target}"));
+        }
+    }
+    Ok(())
+}
+
 fn read_json(path: &Path) -> Result<Value> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -575,6 +609,8 @@ fn hosted_publish(version: &str, commit: &str, artifacts: &Path) -> Result<()> {
     let (assets, sign) = candidate_files(artifacts, version, commit)?;
     let fingerprint = std::env::var("CANONIC_MACOS_SIGNING_FINGERPRINT").unwrap_or_default();
     verify_macos_candidates(artifacts, version, &fingerprint)?;
+    let publisher = std::env::var("CANONIC_WINDOWS_SIGNING_PUBLISHER_ID").unwrap_or_default();
+    verify_windows_candidates(artifacts, version, &publisher)?;
     let existing = release_by_tag(&tag)?;
     if let Some(release) = &existing {
         if release["draft"] == true {

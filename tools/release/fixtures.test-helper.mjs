@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { writeZip } from '../../release/windows/zip.mjs';
 import { archiveName, loadProduct } from './product.mjs';
 
 export const VERSION = '1.2.3';
@@ -82,10 +83,11 @@ export function ciRun(product, overrides = {}) {
 export function writeTarget(directory, product, target, { calls, extra = {} } = {}) {
   const folder = path.join(directory, `${product.name}-${target}`);
   const archive = archiveName(product.name, VERSION, target);
-  const top = path.basename(archive, '.tar.gz');
+  const windows = target.endsWith('-msvc');
+  const top = `${product.name}-${VERSION}-${target}`;
   const build = fs.mkdtempSync(path.join(os.tmpdir(), 'canonic-build-'));
   try {
-    const executable = path.join(build, top, product.binary);
+    const executable = path.join(build, top, product.binary + (windows ? '.exe' : ''));
     fs.mkdirSync(path.dirname(executable), { recursive: true });
     const record = calls ? `echo "$@" >> '${calls}'\n` : '';
     fs.writeFileSync(executable, `#!/bin/sh\n${record}echo "${product.name} ${VERSION}"\n`, { mode: 0o755 });
@@ -94,7 +96,8 @@ export function writeTarget(directory, product, target, { calls, extra = {} } = 
       fs.writeFileSync(path.join(build, top, file), text);
     }
     fs.mkdirSync(folder, { recursive: true });
-    execFileSync('tar', ['-czf', path.join(folder, archive), '-C', build, top]);
+    if (windows) writeZip(path.join(build, top), top, path.join(folder, archive));
+    else execFileSync('tar', ['-czf', path.join(folder, archive), '-C', build, top]);
   } finally {
     fs.rmSync(build, { recursive: true, force: true });
   }
