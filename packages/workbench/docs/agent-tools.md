@@ -38,8 +38,8 @@ formatting stdout for the invoking host (plain text for Claude Code and Codex,
 JSON `hookSpecificOutput.additionalContext` for Gemini CLI, JSON
 `additionalContext` for Copilot CLI; `--format` overrides auto-detection).
 Codex uses `.codex/hooks.json` beside its MCP configuration; Claude Code uses
-`.claude/settings.local.json` in project scope and `~/.claude/settings.json` in
-user scope; Gemini CLI uses `.gemini/settings.json` (or
+`.claude/settings.local.json` in project scope and `~/.claude/settings.json` (or
+`$CLAUDE_CONFIG_DIR/settings.json`) in user scope; Gemini CLI uses `.gemini/settings.json` (or
 `$GEMINI_CLI_HOME/.gemini/settings.json` in user scope); Copilot CLI uses
 `.github/hooks/workbench.json` in project scope and
 `~/.copilot/hooks/workbench.json` (or `$COPILOT_HOME/hooks/workbench.json`) in
