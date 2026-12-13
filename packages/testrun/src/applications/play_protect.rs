@@ -4,6 +4,7 @@
 use super::*;
 use crate::android::Android;
 use std::{sync::Mutex, time::Duration};
+use tokio::sync::Notify;
 
 /// Play Store owns the prompt; its window taking focus during an install is the signal.
 const VERIFIER: &str = "com.android.vending";
@@ -48,22 +49,24 @@ impl Default for Cadence {
     }
 }
 
-/// Watches the screen while an install runs. Returns only when the install
-/// must stop waiting; answers given along the way are pushed to `answers`.
+/// Watches while installation runs, returning an error if it must stop waiting.
+/// Completion stops reads and polling, but an issued tap finishes within its
+/// existing command deadline before its acknowledged answer is recorded.
 pub(super) async fn watch(
     android: &Android,
     serial: &str,
     answer: Answer,
     cadence: Cadence,
     answers: &Mutex<Vec<Value>>,
-) -> Error {
+    completed: &Notify,
+) -> Option<Error> {
     // A Play Store window already in front before the prompt could appear is not the prompt.
-    let baseline = focus(android, serial).await;
-    tokio::time::sleep(cadence.delay).await;
+    let baseline = while_installing(completed, focus(android, serial)).await?;
+    while_installing(completed, tokio::time::sleep(cadence.delay)).await?;
     loop {
-        let current = focus(android, serial).await;
+        let current = while_installing(completed, focus(android, serial)).await?;
         if current.is_some() && current != baseline && is_verifier(current.as_deref()) {
-            let options = buttons(android, serial).await;
+            let options = while_installing(completed, buttons(android, serial)).await?;
             let chosen = options.as_ref().ok().and_then(|nodes| {
                 nodes.iter().find(|node| {
                     answer
@@ -74,23 +77,34 @@ pub(super) async fn watch(
             match chosen {
                 Some(node) if answers.lock().unwrap().len() < MAX_ANSWERS => {
                     if let Err(error) = tap(android, serial, &node["frame"]).await {
-                        return prompt_error(answer, &options, Some(error));
+                        return Some(prompt_error(answer, &options, Some(error)));
                     }
                     answers
                         .lock()
                         .unwrap()
                         .push(json!({"answer":answer,"label":node["label"]}));
                     // Let the dialog close before the next focus read.
-                    tokio::time::sleep(cadence.interval * 2).await;
+                    while_installing(completed, tokio::time::sleep(cadence.interval * 2)).await?;
                 }
-                Some(_) => return prompt_error(answer, &options, None),
+                Some(_) => return Some(prompt_error(answer, &options, None)),
                 // An answer was requested but its button is not readable yet:
                 // retry until the install's own deadline.
                 None if !answer.is_fail() && options.is_err() => {}
-                None => return prompt_error(answer, &options, None),
+                None => return Some(prompt_error(answer, &options, None)),
             }
         }
-        tokio::time::sleep(cadence.interval).await;
+        while_installing(completed, tokio::time::sleep(cadence.interval)).await?;
+    }
+}
+
+async fn while_installing<T>(
+    completed: &Notify,
+    operation: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = completed.notified() => None,
+        value = operation => Some(value),
     }
 }
 

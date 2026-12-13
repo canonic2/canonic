@@ -104,7 +104,7 @@ an error; there is no handwritten input fallback.
 Picker height may grow to 16 rows; `Host::open` supplies the initial height.
 
 An application already holding a terminal must release or hand off its lease
-before opening a prompt. Drone uses `TerminalSession::handoff` for this. Custom
+before opening a prompt. Use `TerminalSession::handoff` for this. Custom
 chat/gallery screens can render components directly under their existing lease.
 They still use the shared components' keyboard and presentation contracts.
 
