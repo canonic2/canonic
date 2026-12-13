@@ -257,6 +257,11 @@ async fn browser_peer(
 async fn browser_worker_retains_a_disposable_protocol_connection() {
     let fixture = Fixture::new();
     let build = fixture.select(Path::new(env!("CARGO_BIN_EXE_testrun")));
+    // Browser connections, even to this fixture peer, need a supported macOS release.
+    if fixture.cli(&["browser", "doctor", "--engine", "chrome"])["hostSupported"] == false {
+        eprintln!("Skipped: this macOS release does not support browser connections");
+        return;
+    }
     let (endpoint, peer) = browser_peer(None).await;
     let target = fixture.browser_fixture(&endpoint);
     let manager = Root::explicit(fixture.workspace.data_root()).unwrap();
