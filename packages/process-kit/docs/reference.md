@@ -457,9 +457,14 @@ because sockets cannot start without it. Windows on Arm itself adds
 a new process group, and outside the client's job object when that job allows
 breakaway; a job that forbids breakaway keeps the manager inside it, so closing
 that job ends the manager.
-Only null stdin and the selected log handles are inherited on Windows;
-captured output pipes belonging to the starting client close when that client
-exits, independently of the manager. Arguments retain Windows CRT quoting,
+The manager inherits only null stdin and the selected log. Other descriptors
+and handles the client holds, including a pipe it inherited from its own
+caller, close when the client exits, independently of the manager. To give a
+manager an open resource, send it over a [live handover](live-handover.md)
+session. On Linux before 5.11, and on macOS when the client has 1,024 or more
+descriptors open, the manager can still inherit descriptors numbered at or above
+the client's open-file limit, or 65,536 if that is lower.
+On Windows, arguments retain Windows CRT quoting,
 and the explicit environment is encoded as a case-insensitively sorted Unicode
 block. Embedded NULs and invalid environment names are refused before launch.
 The client reaps it on a dedicated thread while alive; `start_reaped()` returns

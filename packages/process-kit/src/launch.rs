@@ -192,7 +192,7 @@ impl Launcher for Spawn {
 #[cfg(unix)]
 #[allow(
     unsafe_code,
-    reason = "std exposes no safe pre-exec setsid hook; the child calls only the async-signal-safe setsid syscall"
+    reason = "std exposes no safe pre-exec hook; the child makes only direct system calls"
 )]
 fn detach(command: &mut Command) {
     use std::os::unix::process::CommandExt;
@@ -200,11 +200,78 @@ fn detach(command: &mut Command) {
     // setsid creates both a new session and a new process group before exec.
     unsafe {
         command.pre_exec(|| {
+            close_inherited_on_exec();
             nix::unistd::setsid()
                 .map(|_| ())
                 .map_err(std::io::Error::from)
         });
     }
+}
+
+/// Keep only the standard streams across exec. A client can itself inherit a
+/// caller's pipe; a manager holding it would delay the caller's EOF until the
+/// manager exits. Descriptors are marked rather than closed because std
+/// reports a failed exec over one of them.
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "std and nix expose no descriptor-range call; each block states its invariants"
+)]
+fn close_inherited_on_exec() {
+    use nix::libc;
+    /// Bounds the scan where the descriptor limit is effectively unlimited.
+    const SCAN_LIMIT: libc::c_int = 1 << 16;
+    let mark = |descriptor: libc::c_int| {
+        // SAFETY: the call takes only integers. An unused number fails with
+        // EBADF and changes nothing.
+        unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) };
+    };
+    // SAFETY: the call takes only integers and changes only descriptor flags.
+    // Linux before 5.11 refuses it, leaving the scan below.
+    #[cfg(target_os = "linux")]
+    if unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3,
+            libc::c_uint::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        )
+    } == 0
+    {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut open = [libc::proc_fdinfo {
+            proc_fd: 0,
+            proc_fdtype: 0,
+        }; 1024];
+        let capacity = size_of_val(&open);
+        // SAFETY: the pointer and size describe `open`, which outlives the
+        // call; the kernel writes whole entries and returns their byte count.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDLISTFDS,
+                0,
+                open.as_mut_ptr().cast(),
+                libc::c_int::try_from(capacity).unwrap_or(0),
+            )
+        };
+        // A failed call returns nothing, and a full list may be incomplete.
+        let written = usize::try_from(written).unwrap_or(0);
+        if (1..capacity).contains(&written) {
+            for entry in &open[..written / size_of::<libc::proc_fdinfo>()] {
+                if entry.proc_fd > 2 {
+                    mark(entry.proc_fd);
+                }
+            }
+            return;
+        }
+    }
+    // SAFETY: the call takes no arguments and reads the process's own limit.
+    let limit = unsafe { libc::getdtablesize() }.min(SCAN_LIMIT);
+    (3..limit).for_each(mark);
 }
 #[cfg(not(any(unix, windows)))]
 fn detach(_: &mut Command) {}
