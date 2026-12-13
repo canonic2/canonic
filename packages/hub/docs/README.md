@@ -13,8 +13,8 @@ first checkout and pick up where you left off.
 - [Run your first service](run-a-service.md) serves an HTML page on a
   workspace port, then walks through finding the address, reading logs,
   and stopping the service.
-- [Install and update Hub](installation.md) covers source installation,
-  executable locations, and updating an existing copy.
+- [Install and update Hub](installation.md) covers the installer, manual
+  archives, updates, and checking which version is in use.
 
 Your **project** holds the shared configuration and can have many
 **workspaces**. Each workspace has one **task** and a **checkout**, the
@@ -79,8 +79,6 @@ that owns the work until it finishes or you stop it.
   local overrides, and validation commands.
 - [Paged results](pagination.md) explains limits, cursors, and how to read
   complete results.
-- [Development](development.md) covers building Hub and running focused checks.
-
 ## Troubleshooting
 
 - [Troubleshoot Hub](troubleshooting.md) starts with common symptoms and

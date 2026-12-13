@@ -117,6 +117,5 @@ its model or removing its artifact.
 Raw packets include the selected request/result and can contain secrets. Ordinary
 status omits them; reads and queries expose private content deliberately. Native
 capture/query permissions still apply before the copy. See
-[access and retention](diagnostic-access.md). Owned fixtures verify borrowing,
-generation/mismatch refusal, retained querying and preservation; they do not
-establish additional live engine, host, navigation or profiler acceptance.
+[access and retention](diagnostic-access.md). For the tested browsers and hosts, see
+[what is verified](diagnostic-verification.md).

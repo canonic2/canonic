@@ -114,8 +114,8 @@ parses. Imported labels and symbols remain unverified producer claims.
 | WKWebView / WebKit-backed Tauri | Explicit WebKit/app snapshots, compatible browser-operation or Chrome trace exports | WKWebView does not speak CDP; a WKWebView bundle declaring embedded CDP refuses. Native Apple evidence and existing WebKit owners retain their boundaries |
 | Unity / Unreal / custom engine | Explicit scripting/native/asset/CPU/GPU snapshots, Chrome trace or speedscope exports | Native evidence retains build/architecture. Unity binary profiler data and Unreal `.utrace` require their own explicit exporter; Testrun neither decodes nor runs those tools |
 
-These are fixture-tested parser/transport contracts, not certified live SDK,
-runtime-version or deployment combinations. Evented speedscope requires balanced
+Live SDKs, runtime versions and deployments are unverified for these families; see
+[what is verified](diagnostic-verification.md). Evented speedscope requires balanced
 open/close events with valid frames and ordered axis positions. It emits
 exclusive leaf intervals; sums are not CPU utilization or GPU completion.
 

@@ -120,6 +120,5 @@ If a checkpoint consumes the lease and returns an error, it also owns any final
 settled line. The host cannot print that line after losing the lease.
 
 Normal completion explicitly restores terminal modes. Operational and cleanup
-errors remain observable together; Drop is a best-effort backstop. Full native
-terminal compatibility needs its own acceptance; state/render tests establish
-neither host trust nor configuration publication.
+errors remain observable together; Drop is a best-effort backstop. Check your
+prompts in each terminal you support.

@@ -1351,6 +1351,3 @@ Closing stdin drains admitted work and joins the worker before exit 0. Framing o
 transport failure cancels and joins work and exits 1. Resident clients complete
 each call from its correlated envelope; process exit supplies no missing result or
 permission. Native blocking stdin readers end at process exit after early failure.
-
-Native macOS tests and pinned official SDK fixtures exercise this interface; live-agent
-setup and Linux/Windows runtime coverage remain separate validation work.

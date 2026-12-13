@@ -141,5 +141,5 @@ Both imports share the 8 MiB raw/expanded, 64-level/300000-token JSON, 20000-row
 64 KiB row, 16 MiB index and isolated-worker deadline limits. UI imports allow
 4096 records, 4096 nodes per tree and at most 32 clocks; size inventories allow
 10000 entries. Query pages have a 256 KiB ceiling: reduce limit if refused.
-No live host/device/build/framework/GPU export matrix or target overhead is
-certified by fixture parsing.
+Exports vary by host, device, build, framework and GPU; see
+[what is verified](diagnostic-verification.md).

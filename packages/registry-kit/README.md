@@ -7,8 +7,7 @@ entries.
 
 ## Add the library
 
-Consumers require Rust 1.102 or newer; the checkout pins its own development
-toolchain. Add the dependency to your application's `Cargo.toml`:
+Registry Kit requires Rust 1.102 or newer. Add the dependency to your application's `Cargo.toml`:
 
 ```toml
 [dependencies]
@@ -48,12 +47,10 @@ position. Products own cursor encoding. See [Find and select packs](docs/guides/
 - [Quick start](docs/getting-started/quick-start.md): acquire and cache your first pack.
 - [Integration workflow](docs/guides/integration.md): enrollment, resolution and installation.
 - [Publish a registry](docs/publishing/hosting-and-signing.md): serve signed catalogs and releases.
-- [Development](docs/contributing/development.md): checks, tests and tools.
 
-Select checks individually from this directory with Cargo: `cargo fmt --check`,
-strict `cargo clippy`, `cargo nextest run`, `cargo test --doc`, `cargo doc` or
-`cargo deny check`.
-See [development](docs/contributing/development.md) for their purposes and costs.
+## Development
+
+[Development](DEVELOPMENT.md) covers the library's checks, tests and tools.
 
 ## License
 

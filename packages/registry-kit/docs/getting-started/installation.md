@@ -11,7 +11,6 @@ serde_json = "1.0"
 
 Import the library as `canonic_registry_kit`. It requires Rust 1.102 or newer
 and uses the Rust 2024 edition.
-The library checkout pins Rust nightly-2026-11-09 in `rust-toolchain.toml`.
 
 Add `semver` when constructing version requirements or releases. Add `serde` and
 `serde_json` when embedding registrations, checkpoints or locked entries in your

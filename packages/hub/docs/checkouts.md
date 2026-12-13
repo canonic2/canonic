@@ -447,13 +447,12 @@ deletable managed checkout.
 
 ## Git compatibility
 
-Native fixtures verify installed Git on macOS. The CLI requires Git 2.31 or newer
-for its selected flags and probes those capabilities through real commands; this
-is not acceptance of every Git version/platform. Source repositories
+Hub requires Git 2.31 or newer and checks that the installed Git supports the
+options it uses. Managed checkouts are verified on macOS. Source repositories
 must have a committed revision and use ordinary SHA-1 repositories or their linked
 worktrees. Bare, unborn, shallow, partial/promisor, sparse-configured and non-SHA-1
 repositories refuse. Submodule gitlinks, committed `.gitattributes` and local
-filter configuration (including LFS) require separate compatibility acceptance and
+filter configuration (including LFS) aren't supported and
 also refuse. These checks happen before creating the destination.
 
 Git comes from the manager's PATH, with its executable path/version recorded in

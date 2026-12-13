@@ -15,15 +15,6 @@ server definition.
 Consumers require Rust 1.102 or newer. Add the crates.io dependency with
 `cargo add canonic-agent-kit@0.11`.
 
-To use Agent Kit from a sibling checkout, add this to `Cargo.toml`:
-
-```toml
-[dependencies]
-canonic-agent-kit = { path = "../agent-kit" }
-```
-
-Adjust the path to your checkout's `packages/agent-kit` directory.
-
 ## Set up your server
 
 Start with the [review-only example](docs/README.md#review-a-registration) to
@@ -60,7 +51,7 @@ permission reset, formatting behavior, ownership and conflict recovery.
 ## Development
 
 Development uses Cargo from `packages/agent-kit/`.
-[Development and checks](docs/development.md) lists the commands and explains
+[Development and checks](DEVELOPMENT.md) lists the commands and explains
 focused verification and temporary configuration fixtures.
 
 ## License

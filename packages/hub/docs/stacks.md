@@ -11,12 +11,13 @@ time running a target, start with [Run your first service](run-a-service.md).
 
 ### 1. Prepare the project
 
-From the Canonic checkout, copy the example to a new directory you own.
-Replace `/path/to/acme-stack` with that destination. Commit the example so
+Download the example from the Canonic repository and copy it to a new directory
+you own. Replace `/path/to/acme-stack` with that destination. Commit the example so
 both workspaces start with the same files.
 
 ```sh
-cp -R packages/hub/crates/hub/tests/fixtures/stacks /path/to/acme-stack
+git clone --depth 1 https://github.com/canonic2/canonic.git canonic-examples
+cp -R canonic-examples/packages/hub/crates/hub/tests/fixtures/stacks /path/to/acme-stack
 cd /path/to/acme-stack
 cp recipes/native.yaml hub.yml
 git init -b main
@@ -111,6 +112,4 @@ application-side settings it needs:
 Command names are passed to programs exactly as written, even when they are
 symlinks, so tools such as rustup proxies behave as they do in a shell.
 
-Hub's acceptance runs both native configurations in two workspaces created from different
-commits and the hybrid configuration on the Docker engine. Other languages work the same way:
-any command that reads its port and paths from the environment or arguments.
+Other languages work the same way: any command that reads its port and paths from the environment or arguments.

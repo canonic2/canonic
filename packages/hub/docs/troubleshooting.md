@@ -19,7 +19,7 @@ with that ID.
 
 | What you see | Where to start |
 | --- | --- |
-| `hub` is missing or reports an unexpected version | Check the executable on your PATH in [Install and update Hub](installation.md#install-from-source). |
+| `hub` is missing or reports an unexpected version | Check the executable on your PATH in [Install and update Hub](installation.md#install-hub). |
 | A project or agent still appears to use an older release | [Check which build is in use](installation.md#check-which-build-is-in-use). |
 | Wrong project, workspace, or configuration | Check [working directory and workspace selection](cli.md#select-the-project-and-workspace) and [configuration precedence](configuration.md#choose-where-the-configuration-lives). |
 | A workspace creation refused or got stuck | Read its operation and [continue blocked creation](checkouts.md#continue-a-blocked-creation). |
@@ -34,6 +34,22 @@ with that ID.
 | A run, command or shell refuses with `execution_capacity` | Follow [Eight executions are already active](#eight-executions-are-already-active). |
 | An agent cannot see Hub’s tools or updated integrations | Check [MCP troubleshooting](mcp.md#troubleshooting) and [publication recovery](agent-configuration.md#inspect-and-recover). |
 | The OS denies access to the Hub manager before the CLI sends a request | Use the [configured Hub MCP tools](mcp.md#tools) for workspace tasks, or retry the CLI command from the same checkout in a terminal with manager access. |
+| A command is slow | [Find where a command spends its time](#find-where-a-command-spends-its-time). |
+
+## Find where a command spends its time
+
+Set `HUB_TRACE=1` on any `hub` command to print how long each phase took when
+it exits:
+
+```sh
+HUB_TRACE=1 hub workspace show -w feature
+```
+
+Nested phases are indented under the phase that ran them, and `spawn <program>`
+names a program Hub started. The command's own output and exit status don't
+change. Set `HUB_TRACE` to an absolute file path to append one JSON line per
+Hub process instead, including a manager the command starts. Attach the report
+when you file an issue about a slow command.
 
 ## A target fails to start
 

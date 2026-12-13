@@ -2,15 +2,13 @@
 
 ## Add the dependency
 
-The library is not published. Depend on it by path from a sibling package:
+Add the library and `serde_json` to your package:
 
-```toml
-[dependencies]
-canonic-mcp-kit = { path = "../mcp-kit" }
-serde_json = "1.0"
+```sh
+cargo add canonic-mcp-kit serde_json
 ```
 
-It needs Rust 1.102 or later and has no features.
+It needs Rust 1.102 or later. The guides name the optional feature each one uses.
 
 ## Publish a tool
 

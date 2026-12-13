@@ -279,7 +279,7 @@ fn mcp_setup_terminal_confirmation_install_repeat_and_remove() {
             panic!(
                 "Could not launch the MCP setup terminal fixture: {error}. \
                  This Unix integration test requires Python 3 on PATH as python3; \
-                 see docs/development.md."
+                 see DEVELOPMENT.md."
             )
         });
     assert!(

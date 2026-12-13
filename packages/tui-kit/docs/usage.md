@@ -1,5 +1,11 @@
 # Usage
 
+To add the library to your project, start with
+[Use components in your application](#use-components-in-your-application). The
+`cargo` commands below open a component in the gallery; run them from
+`packages/tui-kit` in a clone of the
+[Canonic repository](https://github.com/canonic2/canonic).
+
 ## Tree Browser
 
 Run `cargo run --locked --features gallery -- --component tree-browser --scenario main`.
@@ -527,14 +533,11 @@ Unicode document text. Components receive explicit profiles and never inspect
 environment variables or query the terminal. Automatic background detection
 through OSC 11 is not implemented; select light tokens explicitly.
 
-## Local consumers
+## Use components in your application
 
-Consuming CLIs declare `canonic-tui-kit` as a required, versioned local path
-dependency. Every build includes the shared terminal UI. Interactive prompts use
-its components and leases; unsupported terminals return errors. Hosts retain
-plain and structured noninteractive protocols. No package registry is involved
-for this library. Upstream dependencies
-are resolved through their Cargo lockfiles.
+Add the library with `cargo add canonic-tui-kit`. Interactive prompts use
+its components and leases; unsupported terminals return errors. Your application
+keeps its own plain and structured noninteractive output.
 
 ```rust
 use canonic_tui_kit::{picker::{Action, Picker}, event::{Event, KeyCode, KeyEvent, KeyModifiers}};

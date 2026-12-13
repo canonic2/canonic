@@ -13,14 +13,12 @@ none of those product operations.
 ## Try the gallery
 
 TUI Kit is published on crates.io as `canonic-tui-kit`; add it to a project
-with `cargo add canonic-tui-kit`. The gallery runs from a checkout. Consumers
-require Rust 1.102 or newer, and the gallery needs an interactive terminal.
-This checkout pins its own development toolchain.
-
-From the repository root:
+with `cargo add canonic-tui-kit`. It requires Rust 1.102 or newer. The gallery
+runs from the repository and needs an interactive terminal:
 
 ```sh
-cd packages/tui-kit
+git clone --depth 1 https://github.com/canonic2/canonic.git
+cd canonic/packages/tui-kit
 cargo gallery
 ```
 
@@ -35,18 +33,16 @@ See [Usage](docs/usage.md) for component and scenario arguments.
 
 ## Use the library
 
-From a sibling Rust package, add a versioned local dependency:
+Add the library to your Rust package:
 
-```toml
-[dependencies]
-canonic-tui-kit = { version = "0.6.0", path = "../tui-kit" }
+```sh
+cargo add canonic-tui-kit
 ```
 
-Adjust the path to your checkout's `packages/tui-kit` directory. Rust code imports
-the crate as `canonic_tui_kit`.
+Rust code imports the crate as `canonic_tui_kit`.
 
 For ordinary CLI questions, use the [shared prompt host](docs/cli-prompts.md).
-For a custom application, follow [Local consumers](docs/usage.md#local-consumers)
+For a custom application, follow [Use components in your application](docs/usage.md#use-components-in-your-application)
 to acquire a terminal lease, render components and dispatch input. Importing the
 library does not enter terminal modes or start an event loop. Plain and
 structured noninteractive output stay with the host.
@@ -66,7 +62,7 @@ consumer responsibilities.
 
 ## Development
 
-[Development](docs/development.md) covers formatting, lint, tests, snapshots and
+[Development](DEVELOPMENT.md) covers formatting, lint, tests, snapshots and
 terminal verification. Select checks individually; gallery use does not require
 running coverage or installing a separate command.
 

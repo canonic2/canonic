@@ -139,5 +139,5 @@ derived index, 16 evidence references per attempt, 32 instrumentation labels.
 The declared run budget is at most 24 hours; imported budgets are not enforced
 execution deadlines. Duplicate IDs, unknown fields, decreasing/out-of-budget
 attempt times are refused. Runs exceeding their declared attempt/time budgets
-remain inspectable and cannot produce an eligible comparison. Live acceptance and long-running
-campaign execution remain separate work.
+remain inspectable and cannot produce an eligible comparison. Testrun compares
+the runs you import; it doesn't schedule or execute a long-running campaign.

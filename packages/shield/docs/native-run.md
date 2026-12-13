@@ -38,8 +38,7 @@ protected installation path for Git:
 
 On ARM64 use `clangarm64` in place of `ucrt64`. Executables and DLLs must have
 the native architecture of Shield: AMD64 for its x64 build, ARM64 for its ARM64
-build. The ARM64 implementation is accepted for this stage without native
-runtime tests; this is not an ARM64 acceptance result.
+build. The ARM64 build is untested.
 
 For example, from PowerShell with an enrolled project and a matching active rule:
 
@@ -343,7 +342,5 @@ follow the existing redaction contract. Opt-out/purge and unavailable history do
 not change execution permission or child results; failures are reported separately.
 The [project history guide](project-review.md) describes inspection and settings.
 
-Native acceptance covers macOS 15.7.9 with x86_64 approval fixtures and AMD64
-Windows with MSVC, including exact grant retries, timeout and real Ctrl-Break
-with console restoration. Other tools, loader configurations, and platforms are
-unverified. Operator identity is caller-declared.
+The runner is verified on macOS 15.7.9 on Intel and on x64 Windows. Other
+platforms, tools and loader configurations are unverified. Operator identity is caller-declared.

@@ -2,10 +2,8 @@
 
 <a id="distribution"></a>
 
-The [Install page](https://canonic.sh/testrun/install/) lists the latest complete
-release when available. Release archives target macOS, Windows and Linux on
-ARM64 and x64 (AMD64). Linux archives carry Canonic signatures. The hosted
-macOS signing workflow produces notarized Developer ID Application executables.
+Testrun runs on macOS, Windows and Linux, on ARM64 and x64 (AMD64). The
+[Install page](https://canonic.sh/testrun/install/) lists the latest release.
 
 ## Install from the terminal
 
@@ -30,23 +28,6 @@ PowerShell window to pick up the change.
 Run `testrun --version` to verify the installation. Run the same installer again
 to update. Use the archive steps below to verify a Linux signature with Cosign.
 
-## Install in one command
-
-On macOS or Linux:
-
-```sh
-curl -fsSL https://canonic.sh/testrun/install.sh | sh
-```
-
-On Windows, run in PowerShell:
-
-```powershell
-irm -UseBasicParsing https://canonic.sh/testrun/install.ps1 | iex
-```
-
-Open a new terminal if prompted and run `testrun --version`. Rerun the same
-command to update your installation.
-
 ## Install a release archive manually
 
 1. Download the archive for your operating system and architecture. Compare its
@@ -66,34 +47,7 @@ cosign verify-blob --key linux-release.pub --bundle ARCHIVE.sigstore.json --inse
 ```
 
 Run `testrun --help` to see the available commands and `testrun docs list` to
-find the guides embedded in your build.
-
-## Build from source
-
-Install Rust through rustup and run the following from the Canonic source
-checkout.
-
-```sh
-cd packages/testrun
-cargo xtask install
-```
-
-On macOS and Linux, the installer puts the command in `~/.local/bin` and
-its runner resources in `~/.local/share/testrun` by default. With the
-command directory on your PATH, run `testrun --version`. See
-[Development](development.md) for build requirements and options.
-
-You don't need a signing key to install from source. Without one, the
-installer says that company signing isn't configured and installs your build.
-
-Canonic maintainers get a company-signed build by default on macOS and Linux
-when signing is configured. Set `CANONIC_MACOS_SIGNING_IDENTITY` to the full
-Canonic Inc. Developer ID Application name on macOS. On Linux, configure
-Cosign 3.1.3 or newer, the Azure Key Vault URI in `CANONIC_LINUX_SIGNING_KEY`,
-and the independently trusted public PEM in `CANONIC_LINUX_SIGNING_PUBLIC_KEY`.
-The installer verifies the signature before replacing the installed binary,
-and stops if signing fails. `--company-signed` requires a signature, and
-`--unsigned` installs without it.
+find the guides included with your version.
 
 ## Host requirements
 
@@ -106,7 +60,7 @@ to find your first workflow.
 | --- | --- | --- |
 | iOS simulators and physical iPhones | macOS with Xcode and the selected simulator runtime or device support | [iOS QA](ios.md#setup-and-readiness) |
 | Android devices and emulators | Android SDK platform tools (`adb`). Emulator launches also need an installed emulator and AVD. | [Android QA](android.md#setup-and-readiness) |
-| Isolated Chrome, Firefox and WebKit | A native Testrun build on macOS 15 (Apple Silicon or Intel), Windows x64, or Windows 11 ARM64 with x64 user-mode emulation. Headed Windows launches require the manager in the active console session. | [Browsers](browser.md) |
+| Isolated Chrome, Firefox and WebKit | Testrun on macOS 15 (Apple Silicon or Intel), Windows x64, or Windows 11 ARM64 with x64 user-mode emulation. Headed Windows launches require the manager in the active console session. | [Browsers](browser.md) |
 
 `testrun browser doctor --engine chrome` checks the browser host and prepared
 dependencies without opening a browser or downloading anything. For mobile
@@ -115,12 +69,14 @@ using the target's discovered ID.
 
 ## Update an existing installation
 
-The binary includes generated Playwright and native CDP protocol schema data.
-Their upstream notices are installed as `browser/PLAYWRIGHT-LICENSE`,
-`browser/PLAYWRIGHT-NOTICE` and `browser/CDP-LICENSE` under
-`PREFIX/share/testrun`. This does not install
-Node, Playwright runtime files or browser builds. An explicit browser connection
-prepares those private dependencies on the supported host; see [browser setup](browser.md).
+Run the install command again. For a manual installation, replace the
+extracted `bin/` and `share/` directories with those from a newer archive.
+
+Installing or updating Testrun does not install Node, Playwright runtime files
+or browser builds. An explicit browser connection prepares those private
+dependencies on the supported host; see [browser setup](browser.md). Notices
+for the bundled Playwright and CDP protocol data are in
+`share/testrun/browser/`.
 
 Testrun starts without a configuration file. Agents and tools on the same host
 use the one installed command. Restart an agent's Testrun MCP server to load a
@@ -148,7 +104,7 @@ retrying.
 ## Diagnostic tools
 
 Diagnostics bundle one component: the analysis parser, which is the `testrun`
-executable itself and updates when you install a new build. Every other tool a
+executable itself and updates with Testrun. Every other tool a
 diagnostic source uses is yours to install and update; Testrun never downloads
 or updates it. Install only the tools for the sources you use. A missing tool
 affects only that source's sections; other commands and sources keep working.

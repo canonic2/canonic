@@ -594,7 +594,7 @@ its owner marker, so every package resolves from versions published before it.
 
 Expo Go, Expo iOS, physical/release builds, other selected versions, allocation/retaining analysis, native
 bridge/network failures, source-map symbolication, loss and causal overhead require
-separate evidence. See [diagnostics verification](../../../../docs/diagnostic-verification.md)
+separate evidence. See [diagnostics verification](../VERIFICATION.md)
 for the tested configurations.
 
 ## Select fixture acceptance
@@ -615,4 +615,4 @@ node --test tools/prepare-diagnostic-app.test.mjs
 ```
 
 See the [fault bounds](../README.md) and
-[diagnostic verification guide](../../../../docs/diagnostic-verification.md).
+[diagnostics verification guide](../VERIFICATION.md).

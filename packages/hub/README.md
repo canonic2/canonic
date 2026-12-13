@@ -12,17 +12,21 @@ from a terminal or coding agent.
 
 ### Install
 
-On macOS, install Rust through rustup and make sure Git 2.31 or newer is
-available. Run these commands from the Canonic source checkout.
+On macOS or Linux, run this in a terminal.
 
 ```sh
-cd packages/hub
-cargo xtask install
+curl -fsSL https://canonic.sh/hub/install.sh | sh
 ```
 
-Make sure `~/.local/bin` is on your `PATH` and run `hub --version`.
-See [Install and update Hub](docs/installation.md) for prerequisites and
-other install locations.
+On Windows, run this in PowerShell.
+
+```powershell
+irm -UseBasicParsing https://canonic.sh/hub/install.ps1 | iex
+```
+
+Run `hub --version` to verify the installation. Managed checkouts need Git
+2.31 or newer. See [Install and update Hub](docs/installation.md) for PATH
+setup, release archives and updates.
 
 ### Create a workspace
 
@@ -63,6 +67,10 @@ open it in a browser, and stop it again.
 
 Read the bundled guides through `hub docs list`, `hub docs search QUERY`,
 or `hub docs read PAGE`.
+
+## Development
+
+[Development](DEVELOPMENT.md) covers building from source, checks, and tests.
 
 ## License
 

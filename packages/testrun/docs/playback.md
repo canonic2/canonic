@@ -101,9 +101,9 @@ testrun audio probe --duration-ms 2000 --accept-route-change
 The matching MCP tool is `audio_probe` on a physical iPhone or Android device.
 `durationMs` is 100..10000 (default 2000); `retainClip` defaults to false.
 Android requires `acceptRouteChange: true` (CLI `--accept-route-change`) on every
-call. Its experimental remote-submix capture changes output routing and captured
-policy-restricted fixture audio on the lab-tested Android 12 phone. Newer
-versions may reject it. Recorder failure does not disable media state, controls
+call. Its experimental remote-submix capture changes output routing, and on Android
+12 it can capture audio from apps that restrict capture. Newer versions may reject
+it. Recorder failure does not disable media state, controls
 or volume.
 
 Results report sample counts, decoded duration, RMS/peak dBFS and digital-zero

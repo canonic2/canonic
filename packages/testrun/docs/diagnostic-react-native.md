@@ -143,7 +143,7 @@ inspect the original runtime before starting another profiler. Status reports
 this uncertainty and never claims cleanup after hard manager loss. Endpoint and
 captured content stay out of ordinary status, but raw evidence can contain secrets.
 
-Owned fixtures verify the protocol subset and parser, including unavailable
-endpoints and contention. No live RN/Expo version range, release/profile-build,
-phone, background-mode or external-debugger acceptance is certified. Restricted
-builds use the existing native logs/report sources when JS inspection is absent.
+Physical phones, release and profile builds, background mode and use beside another
+debugger are unverified. [What is verified](diagnostic-verification.md) explains
+how to list the tested React Native and Expo versions. When a build doesn't allow
+JS inspection, use the native log and report sources.

@@ -12,12 +12,9 @@ Your package needs `canonic-mcp-kit` twice: as an ordinary dependency, and as a
 build dependency with the `docs-build` feature, which is the only part that
 reads files.
 
-```toml
-[dependencies]
-canonic-mcp-kit = { path = "../mcp-kit" }
-
-[build-dependencies]
-canonic-mcp-kit = { path = "../mcp-kit", features = ["docs-build"] }
+```sh
+cargo add canonic-mcp-kit
+cargo add --build canonic-mcp-kit --features docs-build
 ```
 
 Put your guides in `docs/` beside `Cargo.toml`, then bundle them from

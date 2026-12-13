@@ -12,9 +12,9 @@ and sockets. Your application owns candidate selection, resource inventories,
 durable ownership, adoption and recovery. These APIs are opt-in;
 `client::connect_versioned` still requests natural retirement.
 
-Cross-process resource transfer has native acceptance on macOS, Linux and Windows.
-Windows acceptance covers same-user processes in one session; transfers across
-integrity/logon boundaries and provider failure paths remain unverified.
+Cross-process resource transfer works on macOS, Linux and Windows. On Windows it is
+verified between processes of the same user in one session; transfers across
+integrity or logon boundaries are unverified.
 
 ## Keep resource owners stable
 

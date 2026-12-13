@@ -124,14 +124,14 @@ These are workspace candidates without source-revision attestation.
 
 Extract the archive, then copy its `shield` executable to a stable folder on PATH,
 for example `~/.local/bin/shield`, with mode 755. Follow
-[Install and update Shield](installation.md) for verification, project setup,
+[Install and update Shield](docs/installation.md) for verification, project setup,
 updates, and removal.
 
 The portable GNU/Linux release uses Ubuntu 22.04 and caps its glibc requirements
 at 2.35. `BUILD.json` records the observed target toolchain and ELF requirements.
 The bounded native runner additionally
 requires a supported glibc 1.1 loader cache, readable kernel procfs, protected
-system images and the exact commands in [native execution](native-run.md#supported-contract).
+system images and the exact commands in [native execution](docs/native-run.md#supported-contract).
 Musl-only hosts are outside this GNU build target.
 
 ### Linux release signing
@@ -254,8 +254,8 @@ The scripts do not sign or publish anything. Sign before packaging and compute
 checksums after signing. ARM64 build/package execution has not been verified;
 its implementation is accepted for this stage without native runtime acceptance.
 
-See [Windows installation](installation.md#windows) to install the archive,
-verify the command, and manage later updates or removal.
+See [manual installation](docs/installation.md#install-a-release-archive-manually)
+to install the archive and verify the command.
 
 ### Supported Windows commands and acceptance
 
@@ -271,7 +271,7 @@ are retained as evidence and do not grant more syntax.
 Native handoff refuses unclassified source under every mode, including when an
 allowing mode runs ordinary policy Ask requests. Extended Windows sequence/cmd acceptance needs a
 separately scoped native target; portable parser/hook fixtures do not establish it.
-The [checked native runner](native-run.md) also supports three bounded System32
+The [checked native runner](docs/native-run.md) also supports three bounded System32
 leaf forms on AMD64 and ARM64 Windows, requiring matching native PE images.
 Native AMD64 acceptance covers Allow/Deny/Ask, exact
 one-time grants, replay refusal, timeout, Ctrl-Break and console restoration.
@@ -282,7 +282,7 @@ exact grants and refusal of wrappers, local copies and unsupported argv.
 ARM64 checked execution uses the same ACL, held-image, grant and Job contracts;
 it refuses foreign-architecture executables/DLLs, including x64 Git under
 emulation. ARM64 runtime behavior is assumed working for this stage, not tested.
-There are no published Windows installers or native ARM64 acceptance results.
+There are no native ARM64 acceptance results.
 
 The ignored native-host fixtures need Node 24+, Git for Windows and isolated
 copies of Claude Code 2.1.312 and Codex 0.166.0. Install the pinned CLIs in an
@@ -507,11 +507,20 @@ npm --prefix adapters test
 npm --prefix adapters/sdk-tests test
 ```
 
-`cargo xtask install` installs into `~/.local/bin`, with the company
-signature when one is [configured](installation.md) and ad-hoc signed on macOS otherwise;
+`cargo xtask install` builds `shield` and installs it into `~/.local/bin`;
 `--prefix DIR` selects another root, and Cargo options after `--` reach
 `cargo install`, such as `cargo xtask install -- --offline` to use cached
 dependencies.
+
+The build carries the company signature on macOS and Linux when signing is
+configured. Without it, the installer says so and continues; macOS builds are
+then signed ad hoc. Set `CANONIC_MACOS_SIGNING_IDENTITY` to the full Canonic
+Inc. Developer ID Application name on macOS. On Linux, install Cosign 3.1.3 or
+newer and set the Azure Key Vault URI in `CANONIC_LINUX_SIGNING_KEY` and the
+independently trusted public PEM in `CANONIC_LINUX_SIGNING_PUBLIC_KEY`. The
+installer verifies the signature before replacing the installed binary and
+stops if signing fails. `--company-signed` requires a signature; `--unsigned`
+installs without it.
 
 For one adapter or local SDK regression against the current development binary,
 use `cargo xtask adapter-test --file adapters/path/to/file.test.mjs --filter 'test name'`

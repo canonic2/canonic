@@ -9,7 +9,7 @@ app failures.
 - [Getting started](getting-started.md) helps you choose a host and target, then
   capture a mobile screenshot or check a browser's pages.
 - [Install and update Testrun](distribution.md) covers terminal installers,
-  release archives, source builds, and target prerequisites.
+  release archives, updates, and target prerequisites.
 
 ## Test apps and browsers
 
@@ -62,4 +62,5 @@ app failures.
 - [Memory, allocation and retention investigations](diagnostic-memory.md) covers memory evidence and comparisons.
 - [Network requests and data inspection](diagnostic-network-data.md) covers retained request evidence and data access.
 - [Background, media, energy and device context](diagnostic-scenario-context.md) covers recording the conditions of a run.
+- [Check what a diagnostic workflow is verified for](diagnostic-verification.md) lists the tested hosts, targets, and runtimes.
 - [Troubleshooting](troubleshooting.md) helps diagnose installation, target readiness, and cleanup problems.

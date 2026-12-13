@@ -1,18 +1,20 @@
 # Quick start
 
 In this chapter you will build a task control that updates a status message
-when you complete the task. You need **Chromium 133+**, **Node 24.12+** to run
-the example host, and this repository's Lattice checkout. Other browser engines
-are unsupported. Embedded browser hosts must also use Chromium 133+; Lattice
-ships no polyfills for missing APIs.
+when you complete the task. You need **Chromium 133+** and **Node 24.12+** to run
+the example host. Other browser engines are unsupported. Embedded browser hosts
+must also use Chromium 133+; Lattice ships no polyfills for missing APIs.
 
-The example below loads Lattice from the checkout.
+To add Lattice to an application you already have, see
+[Use Lattice in your own project](#use-lattice-in-your-own-project).
 
 ## Run the existing examples
 
-From the repository root, start the example host:
+The examples live in the Canonic repository. Clone it and start the example host:
 
 ```sh
+git clone --depth 1 https://github.com/canonic2/canonic.git
+cd canonic
 node packages/lattice/examples/serve.js
 ```
 
@@ -23,7 +25,7 @@ the fields. Tear down removes the view and ends its bindings.
 The same host serves Lattice's source files, the task-list example and
 [the guide tutorial](http://127.0.0.1:4177/examples/tutorial/). The tutorial runs
 the component and keyed-row implementations introduced in later chapters;
-their sources and browser coverage live in
+their sources are in
 [examples/tutorial](../../examples/tutorial/README.md).
 
 ## Build your first page
@@ -109,12 +111,15 @@ leaves, aborting it ends those subscriptions.
 
 ## Use Lattice in your own project
 
-A local consumer can use a package-manager path dependency, such as
-`"@canonic2/lattice": "link:../lattice"`, with a path relative to its own
-`package.json`.
+Install Lattice from npm in your application directory:
 
-For native browser modules, serve the source and provide an import map. A
-package-manager link alone does not tell a browser how to resolve a package name:
+```sh
+npm install @canonic2/lattice
+```
+
+A bundler resolves the package's exports on its own. For native browser modules,
+serve the installed files and provide an import map, because a browser can't
+resolve a package name by itself:
 
 ```html
 <script type="importmap">
@@ -128,9 +133,10 @@ package-manager link alone does not tell a browser how to resolve a package name
 </script>
 ```
 
-These URLs are examples: your server must actually serve those files. Put the
+These URLs are examples: your server must actually serve those files from
+`node_modules/@canonic2/lattice/`. Put the
 map before modules that use it. Each document, including an iframe, needs its
-own import map. A bundler can instead resolve the package's exports.
+own import map.
 
 You can now continue with the store behind the page.
 

@@ -76,6 +76,4 @@ the TLS server on a host that permits loopback listeners. Fixtures can panic on
 invalid setup inputs or failure to start a listener; they are test conveniences,
 not production adapters.
 
-See [Development](../contributing/development.md) for the library's own checks.
-
 [Documentation index](../README.md)

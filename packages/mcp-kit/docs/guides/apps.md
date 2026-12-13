@@ -160,11 +160,9 @@ Use the producing `ResultSchema` for tool output checks. See
 ## Host boundary
 
 The example implements the `2026-01-26` frame handshake, receives tool results
-and makes a refresh call through the host. Its script has an in-process host
-fixture (`node --test examples/apps/status.test.mjs`); this verifies messages and document packaging,
-without certifying rendering in a specific chat host. Hosts own the sandbox,
-bridge, consent, resizing and model context. Consumer frontend builds and
-compatible-host acceptance belong to each consumer.
+and makes a refresh call through the host. Hosts own the sandbox,
+bridge, consent, resizing and model context. Build your own frontend and check how
+it renders in each chat host you support.
 
 The selected profile follows the [stable MCP Apps specification](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx).
 Generated UI documents and additional host/frame APIs are outside this catalog.

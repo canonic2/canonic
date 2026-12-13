@@ -174,4 +174,5 @@ truncated transport headers and unsupported link payloads remain unavailable;
 unknown link types/pcapng and malformed record lengths refuse. PCAP source offsets
 refer to expanded bytes and its timestamps are not aligned to application time.
 The shared raw/expanded 8 MiB, JSON/model/row/page and isolated worker limits apply.
-Live app/proxy/provider/database/version acceptance and overhead remain unverified.
+Live proxies, providers and databases are unverified; see
+[what is verified](diagnostic-verification.md).

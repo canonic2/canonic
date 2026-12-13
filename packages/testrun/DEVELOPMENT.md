@@ -46,7 +46,7 @@ Testrun's Tokio transport owns reads/writes, lanes, deadlines and cleanup;
 `src/schema.rs` maps shared argument errors to Testrun errors. The library's stdio
 driver is not used. `tests/integration/mcp.rs` exercises strict startup, frames
 and catalog publication; scheduling fixtures cover cancellation, fatal duplicate
-IDs, task stop priority and native probe disposal. See [MCP transport](mcp.md).
+IDs, task stop priority and native probe disposal. See [MCP transport](docs/mcp.md).
 
 The bundled guides use canonic-mcp-kit's documentation module. `build.rs` calls
 its build helper, which bundles every Markdown page under `docs/` into
@@ -271,7 +271,7 @@ canonic-tui-kit is a required dependency for CLI interaction. Signing choices us
 its shared inline picker; MCP and unattended requests never acquire a terminal.
 CLI presentation maps supplied facts to shared settled-document blocks; human
 output is the default and public CLI fixtures that parse results pass `--json`.
-See the [CLI guide](cli.md) for output and cancellation behavior.
+See the [CLI guide](docs/cli.md) for output and cancellation behavior.
 Native simulator code links Apple's macOS media frameworks and
 loads the selected Xcode simulator frameworks at runtime.
 
@@ -282,7 +282,16 @@ Run `cargo xtask install` from `packages/testrun` to install the command into
 `--prefix /path/to/prefix` to choose another root and put its `bin` directory on
 PATH. The installer puts runner source and the license in `PREFIX/share/testrun`,
 where optional XCTest setup can use them without the checkout. See
-[distribution](distribution.md) for host requirements and manager replacement.
+[distribution](docs/distribution.md) for host requirements and manager replacement.
+
+The build carries the company signature on macOS and Linux when signing is
+configured. Without it, the installer says so and continues. Set
+`CANONIC_MACOS_SIGNING_IDENTITY` to the full Canonic Inc. Developer ID
+Application name on macOS. On Linux, install Cosign 3.1.3 or newer and set the
+Azure Key Vault URI in `CANONIC_LINUX_SIGNING_KEY` and the independently trusted
+public PEM in `CANONIC_LINUX_SIGNING_PUBLIC_KEY`. The installer verifies the
+signature before replacing the installed binary and stops if signing fails.
+`--company-signed` requires a signature; `--unsigned` installs without it.
 
 The local installer builds for the host. Canonic's portable GNU/Linux candidates
 use an Ubuntu 22.04 build environment and are checked against glibc 2.35 for the
@@ -493,7 +502,7 @@ without modifying DOM inputs. `node --test tools/browser-cdp-helper.test.mjs`
 tests extraction refusal and string decoding. In a combined Canonic checkout,
 `node tools/browser-cdp-helper.mjs /path/to/playwright-core` extracts literal
 helper bytes from the verified package; adding `--check` checks drift.
-The [selector manifest](../tools/browser-provenance/cdp-selector.json) records
+The [selector manifest](tools/browser-provenance/cdp-selector.json) records
 its source, helper, adapter and Mac editing-command hashes. The shared bounded
 DOM reader, document-local element registry and condition observations live
 under `browser/reading/`.
@@ -503,7 +512,7 @@ Node at runtime. `node tools/browser-http-mime.mjs /path/to/playwright-core`
 extracts the table and its MIT license as data; adding `--check` detects drift
 and `node --test tools/browser-http-mime.test.mjs` checks extraction refusal and
 alias handling.
-The [MIME manifest](../tools/browser-provenance/http-mime.json) records the
+The [MIME manifest](tools/browser-provenance/http-mime.json) records the
 source and generated-data hashes.
 
 `TESTRUN_BROWSER_ROOT=/absolute/private/cache cargo test --locked --features acceptance-browser-lifecycle --lib item_two_shared_application -- --test-threads=1`
@@ -657,7 +666,7 @@ isolation and target churn with archived lookup after retirement. The media-help
 fixture checks independent prepared reads. Native
 host fixtures cover image-worker lifetime and the retained platform adapters;
 selected-device acceptance remains distinct. See the
-[iOS guide](ios.md).
+[iOS guide](docs/ios.md).
 
 `targets/capabilities.rs` owns shared capability names and adapter limits;
 `qa/capabilities.rs` owns selected-session verification/admission. `ui` normalizes
@@ -832,7 +841,9 @@ menu-effect acceptance still requires an explicitly selected physical device.
 
 Evidence belongs in private temporary run directories. Preserve artifacts when
 a test fails; remove owned fixture artifacts when their investigation is complete.
-See [diagnostics verification](diagnostic-verification.md).
+See [diagnostics verification](tests/fixtures/diagnostics/VERIFICATION.md) for the
+diagnostic fixtures, their host checks, the acceptance workflows and the host
+workload measurement.
 
 ## Selected physical video acceptance
 

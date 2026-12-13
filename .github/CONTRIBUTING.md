@@ -55,8 +55,8 @@ clearly unchecked AI output may be closed.
 
 ## Build from source
 
-Each package's README covers its requirements, build and tests. Run Cargo from
-the package's own directory, for example:
+Each package's `DEVELOPMENT.md` covers its requirements, build and tests. Run
+Cargo from the package's own directory, for example:
 
 ```sh
 cd packages/agent-kit

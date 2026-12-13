@@ -80,7 +80,7 @@ Tasks integration fixtures use the Acme example's consumer-owned store in
 private temporary folders. Those persistence fixtures require Unix directory
 flushes; they test reopen/recovery alongside the in-memory protocol transport.
 
-See the [documentation index](../README.md) for usage guides. When changing
+See the [documentation index](docs/README.md) for usage guides. When changing
 an API, keep its rustdoc and the corresponding guide consistent.
 
 ## Measuring test performance

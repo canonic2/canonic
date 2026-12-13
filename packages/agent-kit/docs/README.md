@@ -1,8 +1,6 @@
 # Using Agent Kit
 
-For package tooling and test boundaries, see [Development and checks](development.md).
-
-Add `canonic-agent-kit = { path = "../agent-kit" }` to a sibling Rust package.
+Add the library to your Rust package with `cargo add canonic-agent-kit`.
 
 For a product that inherits the agent host's current project directory,
 `relocate_project(&context, &previous_root)` migrates an exactly owned

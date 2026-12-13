@@ -153,6 +153,6 @@ an explicit unsupported result.
 
 Zero results, a full/truncated page, expired retention, denied access, sampling,
 late arrivals and aggregate suppression never establish incident-wide absence
-or app health. Keep these gaps beside the evidence. No provider/account live
-acceptance, billing calibration or cross-host compatibility campaign is implied
-by the owned fixture checks.
+or app health. Keep these gaps beside the evidence. Live provider accounts and
+query billing are unverified, so check your provider's own cost reporting. See
+[what is verified](diagnostic-verification.md).

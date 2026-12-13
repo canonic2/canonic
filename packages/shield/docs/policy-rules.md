@@ -392,8 +392,7 @@ names an existing path. GNU treats a plain format word as an operand, so Shield 
 words as paths too. Unknown options, unresolved paths and recursive copies
 cannot establish positive containment. Observations are fresh per request.
 Fixed operations use direct path facts. Bounded search metadata checks are
-described below.
-Linux/Windows native acceptance is not established by macOS tests.
+described below. These checks are verified on macOS only.
 
 ### Check paths in command arguments
 

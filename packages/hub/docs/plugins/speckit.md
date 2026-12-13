@@ -103,7 +103,7 @@ settings or native agent skill files.
 ## Run, resume and recover workflows
 
 Hub uses Spec Kit's `workflow run`, `resume` and `status` JSON interface and
-validates the returned run identity and status. Recorded acceptance used 1.3.1.
+validates the returned run identity and status. It is tested with Spec Kit 1.3.1.
 Select an installed workflow ID or a YAML file relative to the bound tool root.
 The executable defaults to `specify`; select an isolated installation with a
 private option when needed:
@@ -233,7 +233,5 @@ terminal handoff for interactive agents; it starts no agent turn.
 The plugin registry is compiled into Hub; project markers do not load executable
 plugins or install packages. Spec Kit is the first production adapter. Explicit
 feature context supports Git, directory and Gate checkout providers on Unix;
-it does not require branch-name inference. Real Claude/Codex model invocation,
-managed Git/Gate acceptance and cross-platform acceptance are separate from the
-focused native workflow fixtures. Customized scripts or extensions need their
-own compatibility evidence.
+it does not require branch-name inference. Check customized Spec Kit scripts and
+extensions in a test workspace before relying on them.

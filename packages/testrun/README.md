@@ -27,7 +27,7 @@ irm -UseBasicParsing https://canonic.sh/testrun/install.ps1 | iex
 
 Run `testrun --version` to verify the installation. The
 [installation guide](docs/distribution.md) covers PATH setup, release archives,
-and building from source.
+and updates.
 
 ### Inspect a target
 
@@ -67,8 +67,8 @@ offline with `testrun docs list`, `testrun docs search QUERY`, or
 
 ## Development
 
-[Development](docs/development.md) covers local checks, fixtures, and
-platform acceptance.
+[Development](DEVELOPMENT.md) covers building from source, local checks,
+fixtures, and platform acceptance.
 
 ## License
 
