@@ -194,17 +194,29 @@ jobs:
     needs: publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    environment: github-release
     permissions:
-      contents: write
+      contents: read
     env:
-      GH_TOKEN: ${{ github.token }}
       PACKAGE: ${{ inputs.package }}
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_COMMIT: ${{ inputs.commit }}
     steps:
       - *checkout
+      # GitHub refuses github.token a release on a commit whose workflow files
+      # differ from those on main, which moves on after the release commit.
+      - name: Create a release token
+        id: release-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
       - name: Create the release from the changelog entry
         shell: bash
+        env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
         run: |
           set -euo pipefail
           tag="$PACKAGE/v$RELEASE_VERSION"

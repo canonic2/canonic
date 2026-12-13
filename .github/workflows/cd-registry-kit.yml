@@ -23,9 +23,10 @@ jobs:
   release:
     name: Release
     uses: ./.github/workflows/package-release.yml
+    secrets: inherit
     permissions:
       actions: read
-      contents: write
+      contents: read
       id-token: write
     with:
       package: registry-kit

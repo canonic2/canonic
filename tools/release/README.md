@@ -113,6 +113,25 @@ folder:
   `macos-signing.json`, and Linux folders hold the `.sigstore.json` signature
   bundle.
 
+## Publishing access
+
+GitHub refuses a workflow's own `github.token` a release on a commit whose
+workflow files differ from those on `main`, which can move on while a
+candidate is tested. Publish jobs therefore use a short-lived token from a
+GitHub App. Set it up once for each repository that publishes releases:
+
+1. Install the App on the repository with **Contents** and **Workflows**
+   read and write access.
+2. Create a `github-release` environment and restrict it to the `main` branch.
+   Only workflows running from `main` can then use the key; releases can still
+   target older commits on `main`.
+3. In that environment, add the App's client ID as the variable
+   `RELEASE_APP_CLIENT_ID` and its private key, the whole PEM file, as the
+   secret `RELEASE_APP_PRIVATE_KEY`.
+
+A workflow that calls a shared release workflow passes the key on with
+`secrets: inherit`.
+
 ## Trusted keys
 
 `install` reads two settings from the environment or the repository's `.env`
