@@ -1,8 +1,39 @@
 # Shield changelog
 
-## 0.80.0
+## 0.83.0
 
-- Let selected permission packs publish executable-wide Codex prefixes in explicit-policy projects. Shield still checks the full command, including leading options such as `git -C`. Published rules omit narrower prefixes covered by the same executable.
+### Permissions
+
+- Read project files without extra approval by default, including Shield policy, runtime state, caches, and agent settings inside the project. Policy denials and read exclusions still apply, and existing protections for writes and removals are unchanged. To restrict these reads, add a read exclusion.
+- Treat an absolute path that reaches the project through a symlink as inside the project. Links that leave the project stay protected.
+- Decide `git --git-dir` commands that name a linked worktree's Git file like the plain Git command, including Gate repositories in a Hub workspace. Rules can check these paths with `accept: verified_main_checkout`.
+- On Windows, ask about `git switch`, `git reset`, and `git stash` only when they change policy files. Recognize alternate spellings of protected names on macOS and Windows.
+
+### Agent permission settings
+
+- Let packs declare Allow, Ask, and Deny for exact MCP tools once for every supported agent. Shield publishes the decisions to Claude Code settings and to Codex tool settings in `.codex/config.toml`, and still checks each call its hook receives. An integration can name up to 2048 tools. Existing Claude-only declarations keep working.
+- Let selected packs publish executable-wide Codex prefixes in explicit-policy projects. Custom rules that allow every argument can also publish the executable alone. Prefixes can use `~/` for tools installed under each person's home folder. Shield still checks the full command, including leading options such as `git -C`.
+- Publish the active policy's native MCP permissions on first use in a new worktree, clone, or Hub workspace. Shield leaves entries you removed and servers you changed for `shield mcp setup` to review.
+
+### Agents and setup
+
+- Register Shield's MCP server in the project settings of Cursor, VS Code Copilot, Kilo, Kiro, Kimi, Qwen, Amp, Droid, and Augment CLI with `shield mcp setup --agent <id>`. These registrations provide Shield's tools and do not enforce policy through hooks.
+- Publish Copilot CLI hooks and the OpenCode V1 plugin through Hub. The Copilot CLI agent ID is `copilot-cli`; existing `copilot` installations and commands keep working.
+- Support Antigravity CLI 1.5.27 and 1.5.28 and Gemini CLI 0.73.0. Link completed Antigravity and Copilot CLI calls to their decisions in history when the agent supplies a tool-call ID.
+- Preview or remove integrations with `shield setup --dry-run` and `shield setup --remove`.
+- Recognize Shield hooks stored as encoded PowerShell commands on Windows during setup, repair, and removal.
+
+### Reviews and recovery
+
+- Prepare a Git diff as one Codex `apply_patch` call with the `patch_prepare` MCP tool on macOS and Linux. Shield checks every destination, and Codex applies the edit under its own permissions.
+- Review large pack updates by proposal ID, with a link to the full list of changes before approval.
+- Retry a pack update in the same MCP connection after its worker stops unexpectedly. Shield diagnostics report worker startup and installation problems.
+- Explain why Shield blocked a request that policy allowed, and keep the refusal code and explanation in request history.
+- Retry saves on Windows for up to half a second while another program has the file open. Fix Windows log, history, and state handling.
+
+### Downloads
+
+- Sign macOS executables with Developer ID and notarize them.
 
 ## 0.79.0
 
