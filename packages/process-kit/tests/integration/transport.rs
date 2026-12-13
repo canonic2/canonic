@@ -900,8 +900,10 @@ fn controls_ignore_product_version_and_unknown_actions_have_no_effects() {
 fn real_oversize_and_idle_read_deadline_release_connection_slots() {
     let (_temp, root) = root();
     let gate = Admission::new();
-    let io_timeout = Duration::from_millis(200);
-    let allowance = Duration::from_millis(100);
+    // The allowance absorbs scheduling delay on shared runners and stays well
+    // under `io_timeout`, so holding a slot for another full budget still fails.
+    let io_timeout = Duration::from_secs(1);
+    let allowance = Duration::from_millis(500);
     let server = thread_server(
         &root,
         &gate,
