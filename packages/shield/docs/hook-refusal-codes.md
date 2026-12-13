@@ -18,6 +18,8 @@ Use Shield's reviewed policy workflow for an intended permission change.
 Shield could not verify file effects in the submitted shell dialect. Check the
 shell and command form in the [shell analysis guide](policy-rules.md#understand-wrappers-and-shell-commands).
 Use a supported file tool for a file operation or have the operator perform it.
+In PowerShell and cmd, this also covers scripts and other code that no rule trusts; see
+[failure boundary and coverage](claude-project.md#failure-boundary-and-coverage).
 
 ### `unsupported-operation`
 

@@ -324,12 +324,28 @@ pub fn supported_dialect(analysis: &Value) -> bool {
     }
 }
 
+/// A native dialect without complete coverage: source its parser could not
+/// read, or a command that runs code no analysis vouches for, such as a script.
+#[must_use]
+pub fn unsupported_native(analysis: &Value) -> bool {
+    native_dialect(analysis) && !supported_dialect(analysis)
+}
+
+/// Native source its dedicated parser could not read, so nothing is known
+/// about the paths it reaches. Each parser reads the whole source or none of it.
 #[must_use]
 pub fn opaque_native(analysis: &Value) -> bool {
+    native_dialect(analysis)
+        && analysis["structure"]["kind"]
+            .as_str()
+            .is_none_or(|kind| kind == "opaque")
+}
+
+fn native_dialect(analysis: &Value) -> bool {
     matches!(
         analysis["dialect"].as_str(),
         Some("powershell" | "cmd" | "unsupported")
-    ) && !supported_dialect(analysis)
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

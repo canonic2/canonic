@@ -457,6 +457,173 @@ fn project_reads_keep_the_disabled_and_source_less_native_write_floor() {
     }
 }
 
+/// A project without rules that decides native shell requests.
+struct NativeProject {
+    _folder: assert_fs::TempDir,
+    root: std::path::PathBuf,
+    project_id: String,
+}
+
+impl NativeProject {
+    fn new() -> Self {
+        let folder = assert_fs::TempDir::new().unwrap();
+        let bundle =
+            crate::configuration::Bundle::capture("schema_version: 1\npacks: []\n", &[], None)
+                .unwrap();
+        let context = crate::review::mcp::initialize_fixture(folder.path(), &bundle);
+        Self {
+            _folder: folder,
+            root: context.project_root.into(),
+            project_id: context.project_id,
+        }
+    }
+
+    fn evaluate(&self, session_mode: Mode, operation: &Value) -> Value {
+        let input = json!({"protocol_version":1,"request_id":"acme-native","expected_project_id":self.project_id,
+            "cwd":self.root,"operation":operation,"host":null,"approval_request_id":null});
+        super::super::evaluate_native(
+            &self.root,
+            &serde_json::to_vec(&input).unwrap(),
+            &json!({}),
+            NativeContext {
+                integration: "claude",
+                event: crate::agents::Event::Before,
+                approval: NativeApproval::Prompt,
+                session_mode,
+                context_complete: true,
+                working_files: None,
+            },
+            None,
+            &|_| {},
+        )
+        .0
+    }
+
+    fn disabled(&self, operation: &Value) -> Result<(), &'static str> {
+        let state = crate::review::mode::Disabled {
+            root: self.root.clone(),
+            cache: None,
+            access: path_access::PathAccess::default(),
+        };
+        disabled(&self.root, operation, &state, None)
+    }
+}
+
+fn shell(dialect: &str, source: &str) -> Value {
+    json!({"kind":"shell","source":source,"dialect":dialect})
+}
+
+#[test]
+fn readable_native_scripts_run_only_at_the_protection_floor() {
+    let project = NativeProject::new();
+    // Without a rule, no analysis vouches for a script. The floor decides
+    // these exactly as it decides the same commands in a POSIX shell.
+    for (source, refusal) in [
+        ("node report.mjs", None),
+        ("node -e \"dangerous()\"", None),
+        ("node report.mjs ; git status", None),
+        ("node report.mjs ; rg Acme .shield/state/state.json", None),
+        ("node report.mjs ; shield enable", Some("operator-cli")),
+        (
+            "node report.mjs ; git diff --output=.shield/config.yml",
+            Some("protected-access"),
+        ),
+        (
+            "node report.mjs ; git diff --output=.mcp.json",
+            Some("protected-access"),
+        ),
+        ("node .shield/state/report.mjs", Some("protected-access")),
+        // Git runs these as nested commands, which also leaves coverage partial.
+        ("git submodule foreach \"node report.mjs\"", None),
+        (
+            "git submodule foreach \"shield enable\"",
+            Some("operator-cli"),
+        ),
+        ("git bisect run shield enable", Some("operator-cli")),
+    ] {
+        let posix = project.evaluate(Mode::AllowAll, &shell("posix", source));
+        for (dialect, separator) in [("powershell", ";"), ("cmd", "&")] {
+            let operation = shell(dialect, &source.replace(';', separator));
+            assert_eq!(project.disabled(&operation).err(), refusal, "{operation}");
+            let receipt = project.evaluate(Mode::AllowAll, &operation);
+            let disposition = if refusal.is_some() {
+                "blocked"
+            } else {
+                "allowed"
+            };
+            assert_eq!(receipt["disposition"], disposition, "{receipt}");
+            for field in ["disposition", "code", "fixed_protection"] {
+                assert_eq!(receipt[field], posix[field], "{field}: {receipt}");
+            }
+            for mode in [Mode::Default, Mode::DenyAsks, Mode::AllowAsks] {
+                let receipt = project.evaluate(mode, &operation);
+                assert_eq!(receipt["disposition"], "blocked", "{receipt}");
+                assert_eq!(receipt["code"], "unsupported-shell", "{receipt}");
+            }
+        }
+    }
+}
+
+#[test]
+fn unreadable_native_source_stays_refused_at_the_protection_floor() {
+    let project = NativeProject::new();
+    for (dialect, source) in [
+        ("powershell", "node report.mjs > out.txt"),
+        ("powershell", "node report.mjs && git status"),
+        ("powershell", "node report.mjs; Get-Content notes.txt"),
+        ("powershell", "node $SCRIPT"),
+        ("cmd", "node report.mjs > out.txt"),
+        ("cmd", "node report.mjs | node -"),
+        ("cmd", "node report.mjs & type notes.txt"),
+        ("cmd", "node %SCRIPT%"),
+        ("unsupported", "node report.mjs"),
+    ] {
+        let operation = shell(dialect, source);
+        assert_eq!(
+            project.disabled(&operation),
+            Err("unsupported-shell"),
+            "{operation}"
+        );
+        let receipt = project.evaluate(Mode::AllowAll, &operation);
+        assert_eq!(receipt["disposition"], "blocked", "{receipt}");
+        assert_eq!(receipt["code"], "unsupported-shell", "{receipt}");
+    }
+}
+
+#[test]
+fn allow_all_native_scripts_keep_read_exclusions_and_policy_recovery() {
+    let project = NativeProject::new();
+    let local = project.root.join(".shield/config.local.yml");
+    std::fs::write(
+        &local,
+        r#"{"schema_version":1,"access_paths":{"deny_read":[".shield/state"]}}"#,
+    )
+    .unwrap();
+    for (dialect, separator) in [("powershell", ";"), ("cmd", "&")] {
+        let source = format!("node report.mjs {separator} rg Acme .shield/state/state.json");
+        let receipt = project.evaluate(Mode::AllowAll, &shell(dialect, &source));
+        assert_eq!(receipt["disposition"], "blocked", "{receipt}");
+        assert_eq!(receipt["code"], "project-read-denied", "{receipt}");
+    }
+    // One-time approval under invalid policy still needs complete coverage.
+    std::fs::write(&local, "schema_version: [").unwrap();
+    for dialect in ["powershell", "cmd"] {
+        for (source, reviewable) in [("git status", true), ("node report.mjs", false)] {
+            let receipt = project.evaluate(Mode::AllowAll, &shell(dialect, source));
+            assert_eq!(receipt["code"], "policy-files-invalid", "{receipt}");
+            assert_eq!(receipt["decision"], "deny", "{receipt}");
+            assert_eq!(
+                !receipt["diagnostics"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("cannot get an exact review"),
+                reviewable,
+                "{receipt}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_busy_protection_check_reports_contention_instead_of_invalid_authorization() {
     let root = assert_fs::TempDir::new().unwrap();
@@ -547,10 +714,7 @@ fn native_dialect_sequences_preserve_protected_access_and_opaque_refusals() {
             &evaluator,
         )
         .unwrap();
-        assert!(
-            !opaque_shell(&json!({"_shell_analysis":analysis})),
-            "{analysis}"
-        );
+        assert!(!crate::shell::unsupported_native(&analysis), "{analysis}");
         let finding = paths::protection(
             &analysis,
             &path,
@@ -566,12 +730,12 @@ fn native_dialect_sequences_preserve_protected_access_and_opaque_refusals() {
         assert_eq!(finding.0, paths::Protection::Blocked, "{analysis}");
     }
     let analysis = crate::shell::analyze(
-        "node -e dangerous",
+        "git status & type .shield\\state\\state.json",
         crate::shell::Dialect::Cmd,
         path.to_str().unwrap(),
         path.to_str().unwrap(),
         &evaluator,
     )
     .unwrap();
-    assert!(opaque_shell(&json!({"_shell_analysis":analysis})));
+    assert!(crate::shell::opaque_native(&analysis));
 }

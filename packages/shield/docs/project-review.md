@@ -101,8 +101,11 @@ Agents cannot use a disabled checkout to edit runtime state, forge grants or
 invoke the operator CLI. Saved protected-file Allow choices remain in force;
 other protected accesses are refused. Shell commands are refused when Shield
 sees them reach a protected file or run the operator CLI, or when it can't read
-their shell dialect. It can't see what a script does or what an unknown
-variable expands to, so it doesn't refuse a command for using them. Other
+their shell dialect. It can't see what a script does or what an unknown Bash
+variable expands to, so it doesn't refuse a command for using them. In
+PowerShell and cmd, Shield reads only the
+[literal calls it supports](claude-project.md#failure-boundary-and-coverage), such
+as `node report.mjs`, and refuses other syntax. Other
 requests return no permission decision and follow your agent's own permissions
 and sandbox. Project rules and [session modes](session-modes.md) are not
 applied, and Shield records no native request history while disabled.
