@@ -205,12 +205,12 @@ the named configuration file and rerun the command. The reported location is
 the opening marker of the conflict.
 
 ```sh
-testrun config check --root .
+testrun config check --project .
 testrun config schema --version 2
 testrun project list --root .
 testrun project show mobile --root .
 testrun project status mobile --profile dev --root .
-testrun build start dev --app mobile --root .
+testrun build start dev --app mobile --project .
 ```
 
 Build commands resolve `cwd` relative to the selected application's root;

@@ -363,6 +363,20 @@ are supplied by workspace execution. Expansion is one pass with no shell
 evaluation or argument splitting. `$${hub.checkout}` is a literal escaped token;
 ordinary shell variables such as `$HOME` and `${OTHER}` remain unchanged by Hub.
 
+## Read the variables Hub sets
+
+Services, commands and shells in a workspace receive these variables, along
+with their own port variables:
+
+| Variable | Value |
+| --- | --- |
+| `HUB_PROJECT_ID` | The Hub project's ID |
+| `HUB_WORKSPACE_ID` | The workspace's ID, useful for naming per-workspace resources |
+| `HUB_CHECKOUT` | The absolute path of the workspace's checkout |
+| `HUB_GENERATION_ID` | This run of the service or command |
+| `HUB_EXECUTION_ID` | The execution, for [commands that have one](commands.md#environment-and-binding) |
+| `HUB_CONFIG_DIR`, `HUB_DATA_DIR`, `HUB_CACHE_DIR` | The workspace's own folders, described below |
+
 ## Keep tool state per workspace
 
 Every workspace has its own `config`, `data` and `cache` folders. Processes receive

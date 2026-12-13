@@ -25,14 +25,15 @@ cancels from any step. Cancellation changes nothing and exits 130. Final
 confirmation defaults to Cancel. Text fields support editing, undo, paste, and
 Ctrl-J for newlines; oversized input is rejected.
 
-Onboarding lists Claude Code and Codex as independent checkboxes and preselects
-those with executable CLIs on `PATH`, without starting the tools. All agents
-remain available to select or deselect; aliases and tools outside `PATH` are not
-detected. `--agent` selections bypass detection, and `--no-setup` skips agent
-setup. Space or a number toggles each agent; Enter continues with the marked
-agents. With none marked, Enter skips agent setup for now. Removal is offered
-only by `mcp setup --remove`. `--agent claude --agent codex` selects every
-registered agent directly, for `init` and `mcp setup` alike.
+Onboarding lists the supported agents as independent checkboxes. It marks the
+agents you already set up, or Hub in a Hub project, or else the agent CLIs it
+finds on `PATH`, without starting them. All agents remain available to select or
+deselect; aliases and tools outside `PATH` are not detected. The list says which
+agents get [Shield's MCP server without hooks](project-review.md#agents-without-hooks).
+Repeat `--agent` to select agents directly with `init`, `setup` or `mcp setup`;
+`init --no-setup` skips agent setup. Space or a number toggles each agent; Enter
+continues with the marked agents. With none marked, Enter skips agent setup for
+now. To remove integrations, use `setup --remove` or `mcp setup --remove`.
 
 When enrollment is absent but generated Shield host entries remain, onboarding
 can reclaim entries that exactly match the current binary, project and generated
@@ -64,16 +65,17 @@ digests and identifiers, provenance and unchanged items. JSON errors carry their
 `code` and `message` plus `details` (the cause) and every `recovery` step.
 Policy-changing operations requiring confirmation refuse JSON/unattended
 mutation, and Shield has no `--yes` to accept a review unattended.
-`mcp setup --dry-run --json` returns the setup review without writing. Agents prepare changes as MCP proposals and request host approval with
-`policy_apply`, or the operator can confirm with `shield policy review`.
-Native hooks, MCP and SDK
-interfaces never acquire this operator UI or emit human presentation.
+`setup --dry-run --json` and `mcp setup --dry-run --json` return the setup
+review without writing. Agents prepare changes as MCP proposals and request host
+approval with `policy_apply`, or the operator can confirm with
+`shield policy review`. Native hooks, MCP and SDK interfaces never acquire this
+operator UI or emit human presentation.
 
 ## Command workflows
 
 | Command | Workflow |
 | --- | --- |
-| `setup` | Initialize, repeat, or repair Shield using saved or detected choices |
+| `setup [--agent AGENT]... [--remove] [--dry-run]` | Initialize, repeat, repair or remove Shield using saved or detected choices |
 | `init` | Review project configuration, select agents, confirm enrollment |
 | `mcp setup [--agent AGENT]... [--remove] [--pending review\|cancel] [--dry-run]` | Install, repair or remove project hooks/MCP integrations; omission opens guided selection or resumes confirmed work; pending reviews conflicts or cancellation; removal keeps unselected agents; restart/trust the agent after registration changes |
 | `status`, `doctor` | Inspect the policy files, history, registrations and reported problems |

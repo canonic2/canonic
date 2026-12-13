@@ -126,8 +126,9 @@ checks are already enabled and the result names `shield mcp setup`.
 Run `shield setup` to initialize a project or repair its integrations. It reuses
 saved choices and detects a publisher or a native agent for a new project. Use
 `--agent` to select explicitly. `shield init --no-setup` initializes policy
-without setting up an integration. `shield mcp setup` exposes the guided
-registration and removal options.
+without setting up an integration. Add `--dry-run` to see the review without
+writing anything, or `--remove` to uninstall agent integrations.
+`shield mcp setup` exposes the guided registration and removal options.
 
 New projects start with no packs. Use `shield setup --profile strict` to
 select the signed Baseline pack with its Strict profile. Download or
@@ -167,6 +168,31 @@ project, first Codex setup reviews `allow-asks` and later setup keeps the saved
 choice. Status and doctor show the effective legacy default mode. Finish an
 interrupted installation with `shield mcp setup`. [Ask handling](policy-decisions.md#what-happens-after-ask) ·
 [Integration guide](claude-project.md)
+
+### Agents without hooks
+
+For these agents, setup registers Shield's MCP server in the project settings
+and installs no hooks:
+
+| Agent | `--agent` |
+| --- | --- |
+| Cursor | `cursor` |
+| GitHub Copilot in VS Code | `copilot-vscode` |
+| Kilo | `kilo` |
+| Kiro | `kiro` |
+| Kimi | `kimi` |
+| Qwen | `qwen` |
+| Amp | `amp` |
+| Droid | `droid` |
+| Augment CLI | `augment-cli` |
+
+```sh
+shield mcp setup --agent cursor
+```
+
+The agent can read the policy and propose changes for your review. Shield does
+not check the agent's own commands, file edits or tool calls, so your policy is
+not enforced there. Keep using that agent's own permission settings.
 
 ## Protected files
 

@@ -222,8 +222,9 @@ The table lists common tools. Run `hub mcp serve --check` for the full catalog.
 | Use workflow plugins | `plugin_list`, `plugin_binding_list`, `plugin_context_show`, `plugin_workflow_list`, `plugin_workflow_show` |
 | Agents in a workspace | `agent_list`, `agent_show`, `agent_terminal_read`, `agent_wait`, `agent_report`; on an explicit user request `agent_start`, `agent_run`, `agent_message`, `agent_stop` |
 | Saved foreground run measurements | `report_list`, `report_show` |
+| Agent traces | `trace_list`, `trace_show` |
 | Project configuration | `init`, `config_check`, `config_check_compose`, `config_plan`, `config_schema` |
-| Agent configuration | `setup`, `mcp_catalog_show`, `mcp_catalog_probe`, `mcp_app_create_preview` |
+| Agent configuration | `setup`, `lint`, `mcp_catalog_show`, `mcp_catalog_probe`, `mcp_app_create_preview` |
 | Project | `doctor`, `manager_status`, `manager_stop`, `manager_drain` |
 | Bundled guides | `docs_list`, `docs_search`, `docs_read` |
 

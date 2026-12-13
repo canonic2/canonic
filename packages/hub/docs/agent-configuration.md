@@ -134,8 +134,9 @@ at any time. A prompt is the session's first turn. Claude Code loads the
 workspace's own `CLAUDE.md`, skills, settings and hooks, and owns sign-in.
 
 Hub creates the workspace from your project, so it records Claude Code's
-trust for it before the first launch, from `hub agent start` or a relayed
-`hub agent run` turn, and the agent starts without a trust dialog. It saves the record Claude's own dialog would: for the workspace
+trust for it before the first launch, from `hub agent start` or a turn
+started with the `agent_run` MCP tool, and the agent starts without a trust
+dialog. It saves the record Claude's own dialog would: for the workspace
 folder in a Gate workspace, or for the main repository in a Git worktree,
 which covers every worktree of the repository. Hub takes the lock Claude
 Code uses for `.claude.json`, adds only that folder's
@@ -877,6 +878,30 @@ an agent honors move the file Hub writes, as they do for the agent. Personal
 definitions may use absolute paths and start wherever the agent runs, and
 Hub-held logins are yours across projects. `--scope user` refuses an explicit
 `--project`.
+
+## Check agent instructions
+
+`hub lint` checks the project's agent instructions, rules, skills and agent
+definitions without changing them. It reports:
+
+- files that exceed, or come close to, an agent's size limits;
+- invalid frontmatter or TOML;
+- broken links and includes;
+- duplicate names and unsafe paths.
+
+```sh
+hub lint
+hub lint --path .agents/skills --agent codex
+hub lint --strict --json
+```
+
+Without `--path`, Hub finds the project's agent files itself. `--agent` selects
+whose size limits apply: `agy`, `claude`, `codex` or `gemini`. Without it, Hub
+infers the agents from the files it finds. `--severity error` hides warnings.
+
+The command exits with a nonzero status when it reports an error. With
+`--strict`, warnings fail it too, which suits a CI check. Agents can run the
+same check with the read-only `lint` MCP tool.
 
 ## Inspect and recover
 

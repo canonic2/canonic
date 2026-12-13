@@ -118,7 +118,8 @@ authorization, optional project cwd on supported adapters, exclusive install rou
 which also reads and retires earlier per-user ledgers). `Authorization::TerminalOnly`
 rejects `yes` on every request and requires confirmation for material changes
 and removal. A repeat verifies existing registrations or repairs an exact value
-from its owned record without a new prompt.
+from its owned record without a new prompt. For a command line without `--yes`,
+parse `TerminalOptions` instead of `Options` and convert it with `into()`.
 The optional catalog observer receives only the executable path and returns a
 guard held through the shared bounded check, for tracing. It cannot replace
 execution or turn an invalid catalog result into success.
@@ -157,6 +158,23 @@ configuration does not prove a live MCP connection.
 JSON/JSONC and TOML preserve unrelated formatting. YAML is normalized to
 equivalent JSON and the review discloses that conversion. Malformed or
 ambiguous documents fail before publication.
+
+## Encode entries and hooks yourself
+
+When your product writes agent configuration through its own workflow, use the
+same encoders that setup uses. They return values and write no files:
+
+| You want to | Use |
+| --- | --- |
+| Encode an MCP server for one agent | `entries::encode` with a `Connection` for stdio or Streamable HTTP, including environment references, headers and OAuth client settings |
+| Find an agent's hook file and event names | `hooks::hooks_path`, `hooks::native_event`, `hooks::envelope_format` |
+| Encode a command hook | `hooks::encode_group`, or `hooks::encode_named_object` for Antigravity CLI |
+| Separate Codex tool approvals from a server entry | `codex::split_approvals`, `codex::with_approvals` |
+| Edit Codex tool approvals in an existing `config.toml` | `codex::patch_table_approvals`, which keeps comments, formatting and settings it doesn't own |
+
+The shared hook encoders cover Claude Code, Codex, Gemini CLI, GitHub Copilot
+CLI and Antigravity CLI. An encoder returns an error for a setting the agent
+can't represent, such as renaming an environment variable for Codex.
 
 ## Claude Code's state file
 
