@@ -211,7 +211,9 @@ fn install(args: &[String]) -> Result<()> {
         local_install::company_signed(options.flag("company-signed"), options.flag("unsigned"))?;
     let prefix = match options.get("prefix") {
         Some(prefix) => PathBuf::from(prefix),
-        None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(".local"),
+        None => std::env::home_dir()
+            .ok_or("the account has no home folder")?
+            .join(".local"),
     };
     let installed = local_install::install(
         cargo()

@@ -306,6 +306,40 @@ fn verify_macos_candidates(root: &Path, version: &str, fingerprint: &str) -> Res
     Ok(())
 }
 
+// The hosted Windows job verifies the Authenticode signature of every
+// executable before upload. Bind that evidence to the selected candidate.
+fn verify_windows_candidates(root: &Path, version: &str, publisher: &str) -> Result<()> {
+    // 1.0 marks every Artifact Signing customer, so it identifies no publisher.
+    let profile = publisher
+        .strip_prefix("1.3.6.1.4.1.311.97.")
+        .filter(|profile| *profile != "1.0" && profile.contains('.'))
+        .is_some_and(|profile| {
+            profile
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        });
+    if !profile {
+        return Err(
+            "Set CANONIC_WINDOWS_SIGNING_PUBLISHER_ID to the trusted certificate profile identifier"
+                .into(),
+        );
+    }
+    for target in TARGETS
+        .iter()
+        .filter(|target| target.ends_with("-pc-windows-msvc"))
+    {
+        let folder = root.join(format!("hub-{target}"));
+        let evidence = read_json(&folder.join("windows-signing.json"))
+            .map_err(|error| format!("Build a signed Windows candidate for {target}: {error}"))?;
+        if evidence["publisherId"] != publisher
+            || evidence["sha256"] != digest(&folder.join(archive_name(version, target)))?
+        {
+            return Err(format!("Invalid Windows signing evidence for {target}"));
+        }
+    }
+    Ok(())
+}
+
 fn read_json(path: &Path) -> Result<Value> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -501,6 +535,8 @@ fn publish_candidates(tag: &str, version: &str, commit: &str, directory: &Path) 
     let (assets, sign) = candidate_files(directory, version, commit)?;
     let fingerprint = std::env::var("CANONIC_MACOS_SIGNING_FINGERPRINT").unwrap_or_default();
     verify_macos_candidates(directory, version, &fingerprint)?;
+    let publisher = std::env::var("CANONIC_WINDOWS_SIGNING_PUBLISHER_ID").unwrap_or_default();
+    verify_windows_candidates(directory, version, &publisher)?;
     if let Some(current) = existing
         .as_ref()
         .filter(|release| release["draft"] == false)
@@ -712,6 +748,53 @@ mod tests {
             verify(&fingerprint)
                 .unwrap_err()
                 .contains("Invalid macOS signing evidence")
+        );
+    }
+
+    #[test]
+    fn publishing_requires_windows_candidates_signed_by_the_trusted_profile() {
+        let root = tempfile::tempdir().unwrap();
+        fake_candidates(root.path());
+        let publisher = "1.3.6.1.4.1.311.97.990309390.766961637";
+        let verify = |publisher: &str| verify_windows_candidates(root.path(), VERSION, publisher);
+        assert!(
+            verify(publisher)
+                .unwrap_err()
+                .contains("Build a signed Windows candidate")
+        );
+        for target in ["aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc"] {
+            let folder = root.path().join(format!("hub-{target}"));
+            let sha256 = digest(&folder.join(archive_name(VERSION, target))).unwrap();
+            fs::write(
+                folder.join("windows-signing.json"),
+                json!({"publisherId": publisher, "sha256": sha256}).to_string(),
+            )
+            .unwrap();
+        }
+        verify(publisher).unwrap();
+        assert!(
+            verify(&format!("{publisher}1"))
+                .unwrap_err()
+                .contains("Invalid Windows signing evidence")
+        );
+        for unusable in ["", "1.3.6.1.4.1.311.97.1.0", "1.3.6.1.4.1.311.97.12."] {
+            assert!(
+                verify(unusable)
+                    .unwrap_err()
+                    .contains("CANONIC_WINDOWS_SIGNING_PUBLISHER_ID")
+            );
+        }
+        fs::write(
+            root.path()
+                .join("hub-x86_64-pc-windows-msvc")
+                .join(archive_name(VERSION, "x86_64-pc-windows-msvc")),
+            "another build",
+        )
+        .unwrap();
+        assert!(
+            verify(publisher)
+                .unwrap_err()
+                .contains("Invalid Windows signing evidence")
         );
     }
 

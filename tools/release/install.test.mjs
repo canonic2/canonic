@@ -100,8 +100,45 @@ test('installation needs the trusted public key and a downloaded candidate', asy
   const { install, root } = setup(t, 'acme');
   await assert.rejects(install({ env: {} }), /CANONIC_LINUX_SIGNING_PUBLIC_KEY/);
   await assert.rejects(install({ version: '9.9.9' }), /No Acme 9\.9\.9 candidate.*cli\.mjs candidate packages\/acme 9\.9\.9/);
-  await assert.rejects(install({ platform: 'win32' }), /supports macOS and Linux/);
+  await assert.rejects(install({ platform: 'freebsd' }), /supports macOS, Linux and Windows/);
   assert.equal(fs.existsSync(path.join(root, 'cosign.log')), false);
+});
+
+test('a Windows candidate installs only with the trusted profile\'s signature on every executable', async t => {
+  const root = temporary(t);
+  const subject = fixtureProduct(root, 'acme');
+  const work = workDirectory(subject, VERSION);
+  fs.mkdirSync(path.join(work, 'artifacts'), { recursive: true });
+  fs.writeFileSync(path.join(work, 'run.json'), JSON.stringify({ commit: COMMIT, run: RUN }));
+  const { folder, sha256 } = writeTarget(path.join(work, 'artifacts'), subject, 'aarch64-pc-windows-msvc',
+    { extra: { 'acme-helper.exe': 'new helper' } });
+  const publisherId = '1.3.6.1.4.1.311.97.990309390.766961637.194916062.941502583';
+  const evidence = path.join(folder, 'windows-signing.json');
+  fs.writeFileSync(evidence, JSON.stringify({ publisherId, sha256 }));
+  const bin = path.join(root, 'prefix', 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'acme.exe'), 'previous');
+  const verified = [];
+  const install = (overrides = {}) => installCandidate({
+    product: { ...subject, afterInstall: [] }, version: VERSION, root, prefix: path.join(root, 'prefix'), extras: ['acme-helper'],
+    env: { CANONIC_WINDOWS_SIGNING_PUBLISHER_ID: publisherId }, platform: 'win32', arch: 'arm64', log: quiet,
+    verifyWindows: (file, publisher) => verified.push([path.basename(file), publisher]), ...overrides,
+  });
+  const unchanged = () => {
+    assert.deepEqual(fs.readdirSync(bin), ['acme.exe']);
+    assert.equal(fs.readFileSync(path.join(bin, 'acme.exe'), 'utf8'), 'previous');
+  };
+
+  await assert.rejects(install({ env: {} }), /CANONIC_WINDOWS_SIGNING_PUBLISHER_ID/);
+  await assert.rejects(install({ env: { CANONIC_WINDOWS_SIGNING_PUBLISHER_ID: `${publisherId}1` } }), /signing record does not match/);
+  await assert.rejects(install({ verifyWindows() { throw new Error('fixture mismatch'); } }), /fixture mismatch/);
+  unchanged();
+
+  const { installed } = await install();
+  assert.equal(installed, path.join(bin, 'acme.exe'));
+  assert.deepEqual(verified, [['acme.exe', publisherId], ['acme-helper.exe', publisherId]]);
+  assert.deepEqual(fs.readdirSync(bin).sort(), ['acme-helper.exe', 'acme.exe']);
+  assert.match(fs.readFileSync(installed, 'utf8'), /^#!\/bin\/sh/);
 });
 
 test('a product with resources replaces them, and platform-only steps skip other hosts', async t => {

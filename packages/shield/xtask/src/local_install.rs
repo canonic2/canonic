@@ -41,12 +41,31 @@ fn signer_configured(
     in_environment: impl Fn(&str) -> bool,
     settings: &str,
 ) -> Result<bool> {
-    let signer = match os {
-        "macos" => "CANONIC_MACOS_SIGNING_IDENTITY",
-        "linux" => "CANONIC_LINUX_SIGNING_KEY",
+    // The last setting alone verifies release candidates; it cannot sign.
+    let (signer, family, verifies) = match os {
+        "macos" => (
+            "CANONIC_MACOS_SIGNING_IDENTITY",
+            "CANONIC_MACOS_SIGNING_",
+            "CANONIC_MACOS_SIGNING_FINGERPRINT",
+        ),
+        "linux" => (
+            "CANONIC_LINUX_SIGNING_KEY",
+            "CANONIC_LINUX_SIGNING_",
+            "CANONIC_LINUX_SIGNING_PUBLIC_KEY",
+        ),
+        "windows" => (
+            "CANONIC_WINDOWS_SIGNING_ACCOUNT",
+            "CANONIC_WINDOWS_SIGNING_",
+            "CANONIC_WINDOWS_SIGNING_PUBLISHER_ID",
+        ),
         _ => return Ok(false),
     };
-    if in_environment(signer) {
+    // A partly configured Windows signer is selected too, then reports what is missing.
+    let partial = [
+        "CANONIC_WINDOWS_SIGNING_ENDPOINT",
+        "CANONIC_WINDOWS_SIGNING_PROFILE",
+    ];
+    if in_environment(signer) || (os == "windows" && partial.into_iter().any(&in_environment)) {
         return Ok(true);
     }
     let in_settings = settings.lines().any(|line| {
@@ -56,11 +75,7 @@ fn signer_configured(
         let name = name.trim();
         let name = name.strip_prefix("export ").unwrap_or(name).trim();
         let value = value.trim();
-        // The fingerprint alone verifies release candidates; it cannot sign.
-        let selects = name == signer
-            || (os == "macos"
-                && name.starts_with("CANONIC_MACOS_SIGNING_")
-                && name != "CANONIC_MACOS_SIGNING_FINGERPRINT");
+        let selects = name.starts_with(family) && name != verifies;
         selects && !matches!(value, "" | "\"\"" | "''") && !value.starts_with('#')
     });
     if in_settings {
@@ -132,13 +147,28 @@ fn stage_and_publish(
         .join("bin")
         .join(installed.file_name().expect("binary name"));
     prepare(stage.path(), &staged)?;
-    fs::rename(&staged, installed)
+    replace(&staged, installed, &stage.path().join("previous"))
         .map_err(|error| format!("cannot publish {}: {error}", installed.display()))
+}
+
+/// Renames `staged` to `installed`. Windows can move a running executable
+/// aside but not overwrite it, so there the old one goes to `previous`.
+fn replace(staged: &Path, installed: &Path, previous: &Path) -> std::io::Result<()> {
+    let aside = cfg!(windows) && installed.exists();
+    if aside {
+        fs::rename(installed, previous)?;
+    }
+    fs::rename(staged, installed).inspect_err(|_| {
+        if aside {
+            let _ = fs::rename(previous, installed);
+        }
+    })
 }
 
 enum Signer {
     Mac(MacSigner),
     Linux { public_key: PathBuf, key: String },
+    Windows { script: PathBuf },
 }
 
 impl Signer {
@@ -155,7 +185,13 @@ impl Signer {
                 let (public_key, key) = signing::local_inputs()?;
                 Ok(Self::Linux { public_key, key })
             }
-            _ => Err("Company-signed local installation requires macOS or Linux".into()),
+            "windows" => {
+                let script = workspace_root()?.join("release/windows/signing.mjs");
+                // Report missing settings or tools before the build.
+                run(Command::new("node").arg(&script).arg("check"))?;
+                Ok(Self::Windows { script })
+            }
+            _ => Err("Company-signed local installation requires macOS, Linux or Windows".into()),
         }
     }
 
@@ -170,6 +206,10 @@ impl Signer {
                     .arg(staged))
             }
             Self::Linux { public_key, key } => signing::sign_local(staged, public_key, key),
+            // The script also verifies the signature it adds.
+            Self::Windows { script } => {
+                run(Command::new("node").arg(script).arg("sign").arg(staged))
+            }
         }
     }
 }
@@ -275,6 +315,8 @@ mod tests {
         for (os, signer) in [
             ("macos", "CANONIC_MACOS_SIGNING_IDENTITY"),
             ("linux", "CANONIC_LINUX_SIGNING_KEY"),
+            ("windows", "CANONIC_WINDOWS_SIGNING_ACCOUNT"),
+            ("windows", "CANONIC_WINDOWS_SIGNING_PROFILE"),
         ] {
             assert!(signer_configured(os, |name| name == signer, "").unwrap());
             assert!(!signer_configured(os, none, "").unwrap());
@@ -289,12 +331,13 @@ mod tests {
             assert!(!signer_configured(os, none, &unset).unwrap());
         }
         // These verify release candidates and cannot sign.
-        let verify_only =
-            "CANONIC_MACOS_SIGNING_FINGERPRINT=ab\nCANONIC_LINUX_SIGNING_PUBLIC_KEY=/fixture.pem";
-        for os in ["macos", "linux"] {
+        let verify_only = "CANONIC_MACOS_SIGNING_FINGERPRINT=ab\n\
+             CANONIC_LINUX_SIGNING_PUBLIC_KEY=/fixture.pem\n\
+             CANONIC_WINDOWS_SIGNING_PUBLISHER_ID=1.2.3";
+        for os in ["macos", "linux", "windows"] {
             assert!(!signer_configured(os, none, verify_only).unwrap());
         }
-        assert!(!signer_configured("windows", |_| true, "").unwrap());
+        assert!(!signer_configured("freebsd", |_| true, "").unwrap());
     }
 
     #[test]
@@ -329,7 +372,7 @@ mod tests {
         );
         assert!(!direct.requirement().contains("H\""));
 
-        let keychain = PathBuf::from("/private/tmp/test signing.keychain-db");
+        let keychain = std::env::temp_dir().join("test signing.keychain-db");
         let fingerprint = "0123456789ABCDEF0123456789ABCDEF01234567";
         let pinned = MacSigner::new(
             identity.into(),
