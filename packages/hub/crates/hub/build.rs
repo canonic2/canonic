@@ -12,6 +12,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("HUB_TEST_MANAGED_PROXY").as_deref() == Ok("1") {
         println!("cargo:rustc-cfg=hub_managed_proxy_tests");
     }
+    // A local build can carry its own version without editing the manifest.
+    println!("cargo:rerun-if-env-changed=CANONIC_DEV_VERSION");
+    if let Ok(version) = std::env::var("CANONIC_DEV_VERSION") {
+        println!("cargo:rustc-env=CARGO_PKG_VERSION={version}");
+    }
     // Clap's full command tree exceeds MSVC's default 1 MiB main stack in
     // debug builds. Match Rust's 2 MiB worker-stack reservation; committed
     // pages still grow on demand. Only the executable needs this setting.

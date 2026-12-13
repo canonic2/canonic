@@ -284,6 +284,17 @@ PATH. The installer puts runner source and the license in `PREFIX/share/testrun`
 where optional XCTest setup can use them without the checkout. See
 [distribution](docs/distribution.md) for host requirements and manager replacement.
 
+Name a local build by setting `CANONIC_DEV_VERSION` to the next release's
+version with a `-dev.N` suffix, such as `0.24.0-dev.1` after 0.23.0:
+
+```sh
+CANONIC_DEV_VERSION=0.24.0-dev.1 cargo xtask install
+```
+
+The build reports that version and no tracked file changes. Raise `N` for each
+build you install: a running manager is replaced only by a newer version.
+`0.24.0-dev.2` is newer than `0.24.0-dev.1` and older than `0.24.0`.
+
 The build carries the company signature on macOS and Linux when signing is
 configured. Without it, the installer says so and continues. Set
 `CANONIC_MACOS_SIGNING_IDENTITY` to the full Canonic Inc. Developer ID
