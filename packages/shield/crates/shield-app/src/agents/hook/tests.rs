@@ -290,7 +290,9 @@ fn disabled_enforcement_still_refuses_forged_authority_and_operator_commands() {
             "mv .shield .shield-old",
             "shield enable",
             "shield session grant approve forged-grant",
-            "eval \"$ACME_UNVERIFIED_COMMAND\"",
+            "node tools/report.mjs > .shield/state/state.json",
+            "node tools/report.mjs \"$ACME_REPORT\" && rm -rf .shield",
+            "eval \"$ACME_UNVERIFIED_COMMAND\"; shield enable",
         ] {
             denied(agent, shell_tool(root.path(), agent, source));
         }
@@ -301,6 +303,36 @@ fn disabled_enforcement_still_refuses_forged_authority_and_operator_commands() {
     let before: Value = serde_json::from_slice(&before).unwrap();
     assert_eq!(after["operator"], before["operator"]);
     assert_eq!(after["session_grants"], before["session_grants"]);
+}
+
+#[test]
+fn disabled_enforcement_leaves_partly_analyzed_commands_to_the_host() {
+    let (root, mut context) = fixture();
+    context.agent = Some("claude".into());
+    let connection = review::mcp::Connection::new("acme-partial-pause".into());
+    confirm_mode(&context, &connection, "disable");
+    for adapter in crate::agents::ADAPTERS {
+        let agent = adapter.spec().id;
+        // Codex and Gemini submit PowerShell on Windows, whose partly analyzed
+        // forms stay refused; OpenCode reports every shell launch as unmodeled.
+        if agent == "opencode" || cfg!(windows) && ["codex", "gemini"].contains(&agent) {
+            continue;
+        }
+        for source in [
+            "node tools/report.mjs --body-file notes.txt",
+            "python3 tools/report.py",
+            "ls \"$ACME_FOLDER\"",
+            "git log $(git merge-base HEAD main)",
+            "for name in a b; do echo \"$name\"; done",
+            "eval \"$ACME_UNVERIFIED_COMMAND\"",
+        ] {
+            assert_eq!(
+                shell_tool(root.path(), agent, source),
+                adapter.abstain(Event::Before),
+                "{agent}: {source}"
+            );
+        }
+    }
 }
 
 #[test]

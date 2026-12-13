@@ -99,8 +99,10 @@ registrations remain in place. `status` and `doctor` report `enforcement` as
 While disabled, native hooks retain protected-file and operator-command guards.
 Agents cannot use a disabled checkout to edit runtime state, forge grants or
 invoke the operator CLI. Saved protected-file Allow choices remain in force;
-other protected accesses are refused. Shell requests must have a verifiable
-protected footprint; unsupported or incomplete analysis is refused. Other
+other protected accesses are refused. Shell commands are refused when Shield
+sees them reach a protected file or run the operator CLI, or when it can't read
+their shell dialect. It can't see what a script does or what an unknown
+variable expands to, so it doesn't refuse a command for using them. Other
 requests return no permission decision and follow your agent's own permissions
 and sandbox. Project rules and [session modes](session-modes.md) are not
 applied, and Shield records no native request history while disabled.

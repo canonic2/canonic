@@ -139,11 +139,9 @@ fn disabled_shell(
         working_files,
     )
     .map_err(|_| "protection-failure")?;
-    if !matches!(
-        analysis["coverage"].as_str(),
-        Some("single-literal-invocation" | "structured-literal-operations")
-    ) || !crate::shell::supported_dialect(&analysis)
-    {
+    // Partial coverage of a readable dialect is ordinary: an empty policy
+    // vouches for no script or expansion. `floor` inspects what was read.
+    if !crate::shell::supported_dialect(&analysis) {
         return Err("unsupported-shell");
     }
     Ok(analysis)
