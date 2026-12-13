@@ -1,9 +1,16 @@
 //! Lanes, keys, capacity, deadlines, cancellation and progress.
 
 use crate::fixture::{Events, Host, Latch, Script, arguments, result_text, text, tool_name};
-use canonic_mcp_kit::stdio::{BudgetStart, Lane, Options};
+use canonic_mcp_kit::stdio::{BudgetStart, Direction, Lane, Observer, Options};
 use serde_json::json;
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
+};
 
 /// Records `start <message>` and `end <message>`, waiting on `latch` for `acme_probe`
 /// and `acme_change`.
@@ -376,4 +383,53 @@ fn owned_progress_reporter_never_routes_late_updates_to_another_rpc() {
     );
     assert_eq!(host.recv()["id"], 3);
     host.assert_quiet();
+}
+
+#[test]
+fn a_reply_finished_while_output_blocks_is_still_sent() {
+    let events = Events::new();
+    let first = Latch::default();
+    let second = Latch::default();
+    let finished = Arc::new(AtomicBool::new(false));
+    let script = {
+        let (events, first, second) = (events.clone(), first.clone(), second.clone());
+        let finished = Arc::clone(&finished);
+        Script::new(move |request, context| {
+            let message = arguments(&request)["message"].as_str().unwrap().to_owned();
+            events.record(message.clone());
+            if message == "first" {
+                first.wait(context);
+            } else {
+                second.wait(context);
+                finished.store(true, Ordering::SeqCst);
+            }
+            text(&message)
+        })
+    };
+    // Stands in for a writer that parks, as a full bounded channel does. The
+    // second call finishes meanwhile, and this park takes its thread wakeup.
+    let observer: Observer = Arc::new(move |direction, frame: &[u8]| {
+        if matches!(direction, Direction::Output)
+            && serde_json::from_slice::<serde_json::Value>(frame).unwrap()["id"] == 1
+        {
+            second.release();
+            while !finished.load(Ordering::SeqCst) {
+                thread::park_timeout(Duration::from_millis(5));
+            }
+            thread::park_timeout(Duration::from_millis(100));
+        }
+    });
+    let options = Options {
+        budget_start: BudgetStart::Never,
+        observer: Some(observer),
+        ..lanes(2, 8)
+    };
+    let host = Host::ready(script, options, json!({}));
+    host.call(1, "acme_change", json!({"message":"first"}));
+    assert_eq!(events.next(), "first");
+    host.call(2, "acme_change", json!({"message":"second"}));
+    assert_eq!(events.next(), "second");
+    first.release();
+    assert_eq!(host.recv()["id"], 1);
+    assert_eq!(host.recv()["id"], 2);
 }

@@ -1,11 +1,13 @@
 //! Reads bounded newline-terminated frames on a dedicated thread.
 
-use super::observation::{FrameKind, ObservationKind, Stage, Trace};
+use super::{
+    Wakeup,
+    observation::{FrameKind, ObservationKind, Stage, Trace},
+};
 
 use std::{
     io::{self, BufRead, Read},
     sync::mpsc::SyncSender,
-    thread::Thread,
 };
 
 /// One reader event for the dispatcher.
@@ -23,14 +25,14 @@ pub(super) enum Input {
 pub(super) fn read(
     mut reader: impl BufRead,
     events: &SyncSender<Input>,
-    dispatcher: &Thread,
+    dispatcher: &Wakeup,
     limit: usize,
     trace: &Trace,
 ) {
     let _reading = trace.span_with_parent(Stage::Reader, Stage::Connection);
     let emit = |event| {
         let sent = events.send(event).is_ok();
-        dispatcher.unpark();
+        dispatcher.wake();
         sent
     };
     let bound = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
@@ -71,14 +73,14 @@ pub(super) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::Cursor, sync::mpsc, thread};
+    use std::{io::Cursor, sync::mpsc};
 
     fn events(input: &[u8], limit: usize) -> Vec<Result<Vec<u8>, &'static str>> {
         let (sender, receiver) = mpsc::sync_channel(16);
         read(
             Cursor::new(input.to_vec()),
             &sender,
-            &thread::current(),
+            &Wakeup::current(),
             limit,
             &Trace::default(),
         );

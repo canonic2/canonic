@@ -1,6 +1,7 @@
 //! A bounded, connection-owned producer queue that wakes the dispatcher.
+use super::Wakeup;
 use crate::Change;
-use std::{sync::mpsc, thread};
+use std::sync::mpsc;
 
 /// Changes buffered for one connection before publication must apply backpressure.
 pub const CHANGE_BUFFER: usize = 16;
@@ -9,7 +10,7 @@ pub const CHANGE_BUFFER: usize = 16;
 #[derive(Debug, Clone)]
 pub struct ChangeSender {
     sender: mpsc::SyncSender<PendingChange>,
-    dispatcher: thread::Thread,
+    dispatcher: Wakeup,
     prompts: bool,
     resources: bool,
 }
@@ -77,17 +78,20 @@ impl ChangeSender {
             mpsc::TrySendError::Full(pending) => SendChangeError::Full(pending.change),
             mpsc::TrySendError::Disconnected(pending) => SendChangeError::Closed(pending.change),
         })?;
-        self.dispatcher.unpark();
+        self.dispatcher.wake();
         Ok(())
     }
 }
 
-pub(crate) fn channel(options: &crate::SessionOptions) -> (ChangeSender, ChangeReceiver) {
+pub(crate) fn channel(
+    options: &crate::SessionOptions,
+    dispatcher: Wakeup,
+) -> (ChangeSender, ChangeReceiver) {
     let (sender, receiver) = mpsc::sync_channel(CHANGE_BUFFER);
     (
         ChangeSender {
             sender,
-            dispatcher: thread::current(),
+            dispatcher,
             prompts: options.prompts.is_some(),
             resources: options.resources.is_some()
                 || options.skills.is_some()
@@ -104,7 +108,7 @@ mod tests {
 
     #[test]
     fn subscriptions_queue_is_bounded_and_returns_unsent_changes() {
-        let (sender, receiver) = channel(&crate::SessionOptions::default());
+        let (sender, receiver) = channel(&crate::SessionOptions::default(), Wakeup::current());
         let catalog = Arc::new(crate::Catalog::new(vec![]).unwrap());
         for _ in 0..CHANGE_BUFFER {
             sender.send(Change::Tools(catalog.clone())).unwrap();
@@ -130,7 +134,7 @@ mod tests {
 
     #[test]
     fn subscriptions_sender_rejects_disabled_catalogs_before_queueing() {
-        let (sender, receiver) = channel(&crate::SessionOptions::default());
+        let (sender, receiver) = channel(&crate::SessionOptions::default(), Wakeup::current());
         let prompts = Arc::new(crate::PromptCatalog::new(vec![]).unwrap());
         let resources = Arc::new(crate::ResourceCatalog::new(vec![], vec![]).unwrap());
         let Err(SendChangeError::Invalid(Change::Prompts(unsent))) =
@@ -156,7 +160,7 @@ mod tests {
             resources: Some(resources.clone()),
             ..crate::SessionOptions::default()
         };
-        let (sender, receiver) = channel(&options);
+        let (sender, receiver) = channel(&options, Wakeup::current());
         sender.send(Change::Prompts(prompts)).unwrap();
         sender.send(Change::Resources(resources)).unwrap();
         sender
@@ -178,7 +182,7 @@ mod tests {
             )),
             ..crate::SessionOptions::default()
         };
-        let (sender, receiver) = channel(&options);
+        let (sender, receiver) = channel(&options, Wakeup::current());
         let resources = Arc::new(
             crate::ResourceCatalog::new(
                 vec![crate::Resource::new("acme://report", "Report")],

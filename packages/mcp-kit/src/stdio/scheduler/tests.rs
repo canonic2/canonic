@@ -15,7 +15,7 @@ impl Handler for NoCalls {
 
 fn scheduler_with_progress(frames: Vec<(u64, Value)>) -> (Scheduler, Session) {
     let mut scheduler =
-        Scheduler::start(&Arc::new(NoCalls), &Options::default(), thread::current()).unwrap();
+        Scheduler::start(&Arc::new(NoCalls), &Options::default(), Wakeup::current()).unwrap();
     // Supply one live assignment without a consumer handler.
     scheduler.lanes[0].idle.clear();
     scheduler.lanes[0].running = 1;

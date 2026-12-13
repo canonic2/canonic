@@ -8,7 +8,7 @@ use super::observation::{FrameKind, ObservationKind, Settlement, Span, Stage, Tr
 use super::{
     Admission, BudgetStart, Confirm, Context, DeadlineMessages, Elicit, ElicitResume,
     ElicitationPolicy, Handler, Options, Outcome, Outgoing, PROGRESS_BUFFER, Progress, Request,
-    Resume, ServeError,
+    Resume, ServeError, Wakeup,
 };
 use crate::{
     control::Control,
@@ -24,7 +24,7 @@ use std::{
         Arc,
         mpsc::{self, Receiver, Sender, SyncSender},
     },
-    thread::{self, JoinHandle, Thread},
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -217,7 +217,7 @@ pub(crate) struct Scheduler {
     finished: Receiver<(u64, Finish)>,
     progress: Receiver<(u64, Value)>,
     progress_sender: SyncSender<(u64, Value)>,
-    dispatcher: Thread,
+    dispatcher: Wakeup,
     sequence: u64,
     timeout: Duration,
     budget_start: BudgetStart,
@@ -245,7 +245,7 @@ impl Scheduler {
     pub(crate) fn start<H: Handler>(
         handler: &Arc<H>,
         options: &Options,
-        dispatcher: Thread,
+        dispatcher: Wakeup,
     ) -> Result<Self, ServeError> {
         Self::start_inner(handler, options, dispatcher, None)
     }
@@ -253,7 +253,7 @@ impl Scheduler {
     pub(crate) fn start_with_catalog<H: Handler>(
         handler: &Arc<H>,
         options: &Options,
-        dispatcher: Thread,
+        dispatcher: Wakeup,
         catalog: &crate::Catalog,
     ) -> Result<Self, ServeError> {
         Self::start_inner(handler, options, dispatcher, Some(catalog))
@@ -262,13 +262,13 @@ impl Scheduler {
     fn start_inner<H: Handler>(
         handler: &Arc<H>,
         options: &Options,
-        dispatcher: Thread,
+        dispatcher: Wakeup,
         catalog: Option<&crate::Catalog>,
     ) -> Result<Self, ServeError> {
         let (finished_sender, finished) = mpsc::channel();
         let (progress_sender, progress) = mpsc::sync_channel(PROGRESS_BUFFER);
         let mut scheduler = Self {
-            execution: super::execution::Execution::new(options, catalog)?,
+            execution: super::execution::Execution::new(options, catalog, &dispatcher)?,
             elicitation_policy: options.elicitation.clone(),
             lanes: Vec::new(),
             workers: Vec::new(),
@@ -410,8 +410,8 @@ impl Scheduler {
         // without bound before input, cancellation or deadlines are handled.
         // Progress left behind needs no extra wake-up. The channel holds at most
         // one drain's worth, so any item left after a full drain was enqueued
-        // during it; Context::progress unparks after every enqueue, leaving a
-        // token that makes the next park return immediately.
+        // during it; Context::progress wakes the dispatcher after every enqueue,
+        // which makes its next wait return immediately.
         for _ in 0..PROGRESS_BUFFER {
             let Ok((sequence, notification)) = self.progress.try_recv() else {
                 break;
@@ -1149,7 +1149,7 @@ fn work<H: Handler>(
     handler: &H,
     incoming: &Receiver<Assignment>,
     finished: &Sender<(u64, Finish)>,
-    dispatcher: &Thread,
+    dispatcher: &Wakeup,
     limit: usize,
 ) {
     while let Ok(assignment) = incoming.recv() {
@@ -1244,7 +1244,7 @@ fn work<H: Handler>(
         if finished.send((assignment.sequence, finish)).is_err() {
             return;
         }
-        dispatcher.unpark();
+        dispatcher.wake();
     }
 }
 
