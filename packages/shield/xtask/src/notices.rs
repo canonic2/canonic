@@ -20,6 +20,7 @@ const FIRST_PARTY: &[&str] = &[
     "shield-policy",
     "shield-shell-syntax",
     "shield-trace",
+    "canonic-agent-kit",
     "canonic-mcp-kit",
     "canonic-process-kit",
     "canonic-registry-kit",
@@ -304,6 +305,39 @@ mod tests {
         );
         fs::write(&vcs, r#"{"git":{"sha1":"other"}}"#).unwrap();
         assert_eq!(shared_upstream_license(package, &item, &[]), None);
+    }
+
+    /// A local dependency missing from one of these lists fails only when a
+    /// release builds.
+    #[test]
+    fn release_lists_cover_every_local_dependency() {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let rustc = output(Command::new("rustc").arg("-vV")).unwrap();
+        let host = rustc
+            .lines()
+            .find_map(|line| line.strip_prefix("host: "))
+            .unwrap();
+        let windows = fs::read_to_string(package.join("scripts/package-windows.ps1")).unwrap();
+        let graph = metadata(package, host).unwrap();
+        for item in dependencies(&graph).unwrap() {
+            if !item["source"].is_null() {
+                continue;
+            }
+            let name = text(item, "name");
+            assert!(FIRST_PARTY.contains(&name), "FIRST_PARTY misses {name}");
+            assert!(
+                windows.contains(&format!("'{name}'")),
+                "package-windows.ps1 misses {name}"
+            );
+            let source = Path::new(text(item, "manifest_path"))
+                .strip_prefix(package.parent().unwrap())
+                .unwrap();
+            let folder = source.iter().next().unwrap().to_str().unwrap();
+            assert!(
+                crate::linux::SOURCES.contains(&folder),
+                "the Linux builder's SOURCES misses {folder}"
+            );
+        }
     }
 
     #[test]

@@ -99,8 +99,8 @@ try {
     # Match the Rust release packager's first-party notice list.
     $firstPartyNames = @(
         'canonic-shield', 'shield-app', 'shield-json', 'shield-native', 'shield-policy',
-        'shield-shell-syntax', 'shield-trace', 'canonic-mcp-kit', 'canonic-process-kit',
-        'canonic-registry-kit', 'canonic-tui-kit'
+        'shield-shell-syntax', 'shield-trace', 'canonic-agent-kit', 'canonic-mcp-kit',
+        'canonic-process-kit', 'canonic-registry-kit', 'canonic-tui-kit'
     )
     foreach ($id in ($seen.Keys | Sort-Object)) {
         $item = $packages[$id]

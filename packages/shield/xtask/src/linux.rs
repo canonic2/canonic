@@ -35,8 +35,9 @@ const RECIPE_FILES: &[&str] = &[
     "smoke.ts",
 ];
 /// The packages Shield builds from, copied into the builder's source snapshot.
-const SOURCES: &[&str] = &[
+pub const SOURCES: &[&str] = &[
     "shield",
+    "agent-kit",
     "mcp-kit",
     "registry-kit",
     "tui-kit",
