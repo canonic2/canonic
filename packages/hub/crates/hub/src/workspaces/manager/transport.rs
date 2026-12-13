@@ -40,13 +40,40 @@ const EXACT_WORKSPACE: &str = "hub-exact-workspace-v1";
 /// The manager computes removal and data-reset inventories using unpinned Gate
 /// Git targets and archived generation temporary folders.
 const REMOVAL_INVENTORY: &str = "hub-removal-inventory-v1";
+/// The manager approves a checkout's Codex hooks at launch, in any workspace.
+const CODEX_HOOK_APPROVAL: &str = "hub-codex-hook-approval-v1";
 
 fn removal_inventory_upgrade_error(identity: &Identity) -> Error {
-    let mut error = Error::new(
-        "manager_upgrade_required",
+    let mut error = upgrade_required(
+        identity,
         "this manager uses an earlier cleanup inventory format; run hub manager drain or let its work finish, then retry with the updated Hub",
     );
     error.context.insert("request_sent".into(), json!(false));
+    error
+}
+
+/// An earlier manager refuses Codex hooks this build approves, and names a
+/// manual launch. Updating the manager is the recovery instead.
+fn codex_hook_refusal(error: Error, manager: &Identity) -> Error {
+    if manager
+        .capabilities
+        .iter()
+        .any(|capability| capability == CODEX_HOOK_APPROVAL)
+        || !matches!(
+            error.code.as_str(),
+            "agent_hook_review_required" | "invocation"
+        )
+    {
+        return error;
+    }
+    upgrade_required(
+        manager,
+        "this manager is from an earlier Hub that can't approve Codex hooks at launch; run hub manager drain or let its work finish, then retry",
+    )
+}
+
+fn upgrade_required(identity: &Identity, message: &str) -> Error {
+    let mut error = Error::new("manager_upgrade_required", message);
     error
         .context
         .insert("manager_id".into(), json!(identity.manager_id));
@@ -1809,6 +1836,7 @@ fn begin_foreground(
     let admission = upgrade::SelectionMode::for_action(&action, image);
     let request_id = request_identity(&action).map(str::to_owned);
     let requires = exact_workspace_requirement(&action);
+    let codex_hooks = matches!(&action, Action::AdHoc { input } if input.codex_hook_review);
     let mut envelope = envelope(request_id.clone(), Payload::Action(action), requires)?;
     let deliver = |request: &Request| {
         if before_send.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
@@ -1833,7 +1861,14 @@ fn begin_foreground(
         delivery_failure(&root, &error, failure, request_id.as_deref())
     })?;
     upgrade::offer(&runtime, Some(&manager), &reply, &envelope.requires[0]);
-    Ok((product_reply(reply)?, stream))
+    let reply = product_reply(reply).map_err(|error| {
+        if codex_hooks {
+            codex_hook_refusal(error, &manager)
+        } else {
+            error
+        }
+    })?;
+    Ok((reply, stream))
 }
 
 fn begin_compatible_execution(

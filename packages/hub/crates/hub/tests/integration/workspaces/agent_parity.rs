@@ -5,6 +5,8 @@ use mcp::Client;
 use toml_edit::DocumentMut;
 
 #[cfg(target_os = "macos")]
+mod hook_review;
+#[cfg(target_os = "macos")]
 mod live;
 
 const KINDS: [&str; 2] = ["claude", "codex"];

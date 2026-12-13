@@ -820,7 +820,6 @@ pub(crate) fn shield_publication(checkout: &Path, kind: &str) -> Result<ShieldPu
 pub(crate) struct CodexHookSlots {
     pub(crate) published: BTreeMap<String, String>,
     pub(crate) corresponding: BTreeMap<String, String>,
-    pub(crate) can_inherit: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -835,32 +834,13 @@ pub(crate) fn codex_hook_slots(project: &Path, checkout: &Path) -> Result<CodexH
     }
 
     // Linked Git worktrees can load hooks directly from the main checkout.
-    // Match those declarations even when Hub cannot transfer a new approval.
-    // Main-checkout drift must not hide the target's own native approvals.
+    // Main-checkout drift must not hide the target's own declarations.
     let corresponding =
         native_codex_hook_slots(project, &checkout_receipts, false).unwrap_or_default();
-    let can_inherit = !corresponding.is_empty()
-        && project_approves_hook_inheritance(project, &checkout_receipts).unwrap_or(false);
     Ok(CodexHookSlots {
         published,
         corresponding,
-        can_inherit,
     })
-}
-
-#[cfg(target_os = "macos")]
-fn project_approves_hook_inheritance(
-    project: &Path,
-    checkout_receipts: &state::Receipts,
-) -> Result<bool> {
-    let Some(project) = discovery::classify(project)?.project_root(project) else {
-        return Ok(false);
-    };
-    let (_, project_receipts) = state::receipts(&project)?;
-    Ok(project_receipts.approves_workspaces()?
-        && project_receipts.matches_checkout_without_claude_mcp_approvals(checkout_receipts)
-        && unresolved(&project).is_ok()
-        && !paused_grant(&project, &project_receipts))
 }
 
 #[cfg(target_os = "macos")]
@@ -995,9 +975,6 @@ mod tests {
             },
         }))
         .unwrap();
-        let mut project_receipts = checkout_receipts.clone();
-        project_receipts.workspace_approval = Some(project_receipts.workspace_digest().unwrap());
-        state::save_receipts(&project, &project_receipts).unwrap();
         state::save_receipts(&checkout, &checkout_receipts).unwrap();
         let write_hooks = |root: &Root, pre_tool_use| {
             fs::write(
@@ -1021,7 +998,6 @@ mod tests {
             slots.corresponding["check"],
             key(&project, "pre_tool_use", 0)
         );
-        assert!(slots.can_inherit);
 
         write_hooks(&project, [&check, &check]);
         let slots = codex_hook_slots(&project.path, &checkout.path).unwrap();
@@ -1031,17 +1007,6 @@ mod tests {
             slots.corresponding["log"],
             key(&project, "user_prompt_submit", 0)
         );
-        assert!(slots.can_inherit);
-
-        project_receipts.entries.extend(receipts("a").entries);
-        project_receipts.workspace_approval = Some(project_receipts.workspace_digest().unwrap());
-        state::save_receipts(&project, &project_receipts).unwrap();
-        let slots = codex_hook_slots(&project.path, &checkout.path).unwrap();
-        assert_eq!(
-            slots.corresponding["log"],
-            key(&project, "user_prompt_submit", 0)
-        );
-        assert!(!slots.can_inherit);
 
         write_hooks(&checkout, [&check, &check]);
         assert!(matches!(

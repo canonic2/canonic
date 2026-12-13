@@ -139,13 +139,20 @@ impl AgentAdapter for Codex {
         workspace: &crate::workspaces::model::Workspace,
         program: String,
     ) -> Result<crate::workspaces::client::agent_terminal::TerminalSetup> {
-        let codex_hook_review = matches!(workspace.provider.as_str(), "gate" | "git");
+        use crate::integrations::agent_config::publication::checkout::codex_hook_slots;
+        let checkout = &workspace.checkout.path;
+        // A manager from an earlier Hub refuses the hook check in a directory
+        // workspace, so ask for it there only when Hub publishes hooks.
+        let codex_hook_review = matches!(workspace.provider.as_str(), "gate" | "git")
+            || codex_hook_slots(crate::workspaces::project::root_of(root), checkout)
+                .map_or(true, |slots| !slots.published.is_empty());
         Ok(crate::workspaces::client::agent_terminal::TerminalSetup {
             program,
+            // The hook check adds the folder trust itself.
             arguments: if codex_hook_review {
                 Vec::new()
             } else {
-                self.checkout_arguments(root, &workspace.checkout.path)
+                self.checkout_arguments(root, checkout)
             },
             codex_hook_review,
             launch_files: None,

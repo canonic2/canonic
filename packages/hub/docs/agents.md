@@ -85,7 +85,7 @@ the folder. It does so when you already trust the project in Codex, or when
 the checkout's `.codex/config.toml` holds only the MCP servers Hub set up there
 from the project's current setup. Hub reads `config.toml` in `CODEX_HOME` (or
 `~/.codex`) and never changes it. If you marked the project untrusted, or
-already decided about the workspace folder in Codex, Codex asks as usual.
+already decided about the workspace folder in Codex, your decision stands.
 
 Claude Code starts in a workspace Hub created as an interactive session with
 your profile and the workspace's own project configuration: its `CLAUDE.md`,
@@ -109,19 +109,35 @@ date on its next ordinary run, such as starting the project's manager, setup
 or creating a workspace. Shield reads the same list to recognize the servers
 Hub set up in a workspace.
 
-For managed Git and Gate checkouts where Hub publishes Codex hooks, the macOS
-launcher checks the hook inventory before starting a terminal. A hook
-reviewed and enabled in the main checkout can run in the new checkout when
-Hub's project setup approved the same configuration and Codex reports the
-same hook hash. Differences in who approved Claude Code server connections
-have no effect on Codex hook approval. The approval lasts for the launch.
+Where Hub publishes Codex hooks, Hub starts Codex on macOS with every enabled
+hook approved, so Codex doesn't stop to ask you to review them. This applies to
+`hub agent start`, `agent_start` and `agent_run`, in workspaces and in the main
+checkout. It includes hooks Hub didn't publish, such as your own in
+`~/.codex/hooks.json`, and hooks that changed since you last reviewed them. The
+approval lasts for that launch. To keep a hook from running, disable it in
+Codex.
 
-Hub checks the hooks with the terminal's workspace environment and write guard.
-If the recipe selects a different Codex profile, Hub uses that profile's own
-review decisions. An `agent_hook_review_required` refusal includes a command
-under `next` that opens Codex through Hub with the workspace environment. After
-reviewing the hooks, retry `agent_start`. If the installed Codex cannot
-provide an inventory, use the attended terminal or check the installation.
+Codex reads an ordinary Git worktree's hooks from the main checkout. If the
+workspace publishes a hook the main checkout doesn't, the launch refuses with
+`workspace_not_ready`. Run the `setup` in `next`, which selects the main checkout,
+then retry. A hook defined only on the workspace's branch can't load until its
+definition is in the main checkout. Gate workspaces use their own hooks.
+
+If neither you nor Hub has trusted the folder, as can happen in the main
+checkout, Codex asks about it in the terminal before it loads the hooks. Attach
+and answer. `agent_run` can't show that question, so it refuses until you do.
+
+A launch refuses with `agent_hook_review_required` when a hook Hub published is
+disabled or missing in Codex, when you marked the folder untrusted, or when the
+installed Codex cannot list its hooks. The command under `next` opens Codex with the workspace environment so
+you can inspect the hooks or check the installation.
+
+After a Hub update, a manager still running from the earlier version can refuse
+a Codex launch with `manager_upgrade_required`. Let its work finish or run
+`hub manager drain`, then retry.
+
+If you start Codex yourself, including with `hub -w WORKSPACE -- codex`, or the
+project publishes no Codex hooks through Hub, Codex asks about new hooks as usual.
 
 An `agent_claude_profile_unavailable` refusal means your Claude Code profile
 or settings stop the launch. It provides an attended Claude Code launch in

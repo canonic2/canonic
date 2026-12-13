@@ -896,6 +896,9 @@ fn serve_engine(
         .capabilities
         .push(super::AGENT_TERMINAL_KIND.into());
     identity.capabilities.push(super::REMOVAL_INVENTORY.into());
+    identity
+        .capabilities
+        .push(super::CODEX_HOOK_APPROVAL.into());
     #[cfg(debug_assertions)]
     if fixture.is_some() && fixture_owner::legacy_process_list() {
         identity

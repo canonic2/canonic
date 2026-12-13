@@ -50,38 +50,60 @@ pub(crate) fn grant(
     checkout: &Path,
     reviewed: impl FnOnce() -> bool,
 ) -> Option<bool> {
+    let config = configuration(codex_home)?;
+    let root_levels = levels(&config, root)?;
+    if !levels(&config, checkout)?.is_empty() || root_levels.contains(&Some("untrusted")) {
+        return None;
+    }
+    let root_trusted = root_levels.contains(&Some("trusted"));
+    (root_trusted || reviewed()).then_some(root_trusted)
+}
+
+/// Whether the user's Codex configuration in `codex_home` decides about none
+/// of `paths`, so Codex asks whether to trust the folder it starts in.
+#[cfg(target_os = "macos")]
+pub(super) fn undecided(codex_home: &Path, paths: &[&Path]) -> bool {
+    configuration(codex_home).is_some_and(|config| {
+        paths
+            .iter()
+            .all(|path| levels(&config, path).is_some_and(|levels| levels.is_empty()))
+    })
+}
+
+/// The user's Codex configuration, empty when the file doesn't exist.
+fn configuration(codex_home: &Path) -> Option<toml_edit::DocumentMut> {
     if !codex_home.is_absolute() {
         return None;
     }
-    let config = match std::fs::read_to_string(codex_home.join("config.toml")) {
-        Ok(text) => Some(text.parse::<toml_edit::DocumentMut>().ok()?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return None,
+    match std::fs::read_to_string(codex_home.join("config.toml")) {
+        Ok(text) => text.parse().ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Some(toml_edit::DocumentMut::new())
+        }
+        Err(_) => None,
+    }
+}
+
+/// The trust level of each `projects` entry for `path`, or `None` when
+/// `projects` is malformed.
+fn levels<'a>(config: &'a toml_edit::DocumentMut, path: &Path) -> Option<Vec<Option<&'a str>>> {
+    let Some(projects) = config.get("projects") else {
+        return Some(Vec::new());
     };
-    let projects = match config.as_ref().and_then(|config| config.get("projects")) {
-        Some(projects) => Some(projects.as_table_like()?),
-        None => None,
-    };
-    let levels = |path: &Path| {
-        let forms = forms(path);
+    let forms = forms(path);
+    Some(
         projects
-            .into_iter()
-            .flat_map(|projects| projects.iter())
-            .filter(move |(key, _)| forms.iter().any(|form| Path::new(key) == form))
+            .as_table_like()?
+            .iter()
+            .filter(|(key, _)| forms.iter().any(|form| Path::new(key) == form))
             .map(|(_, entry)| {
                 entry
                     .as_table_like()
                     .and_then(|entry| entry.get("trust_level"))
                     .and_then(toml_edit::Item::as_str)
             })
-            .collect::<Vec<_>>()
-    };
-    let root_levels = levels(root);
-    if !levels(checkout).is_empty() || root_levels.contains(&Some("untrusted")) {
-        return None;
-    }
-    let root_trusted = root_levels.contains(&Some("trusted"));
-    (root_trusted || reviewed()).then_some(root_trusted)
+            .collect(),
+    )
 }
 
 pub(super) fn project_arguments(paths: &[&Path]) -> Vec<String> {
