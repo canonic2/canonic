@@ -203,6 +203,11 @@ claude_auto_mode_review: false
 | `registries` | `sources` by alias and an optional `default` alias | None | `shield registry add`, `remove` and `default` |
 | `claude_auto_mode_review` | `true`, `false` | `false` | Editing the file |
 
+`.codex/config.toml` follows ordinary policy for reads and writes, including
+in other workspaces. The automatic agent-settings protections do not apply
+to that file. Explicit Deny rules and `access_paths.deny_read` exclusions
+still apply.
+
 `claude_auto_mode_review` decides who handles a policy Ask in Claude Code auto
 mode, when the session's [mode](session-modes.md) leaves it pending. With
 `false`, Shield returns the Ask to Claude Code, and auto mode decides it as it
