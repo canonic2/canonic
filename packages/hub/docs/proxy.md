@@ -8,7 +8,8 @@ For browser access on your own machine, see [local browser routes](routing.md).
 ## Sign in and choose a hosted project
 
 Sign in to Canonic with `hub proxy login`. Hub opens a browser, or prints a
-device code with `--device`. Login and connector credentials use the operating
+device code with `--device`. Use `--show-url` to print the sign-in address
+instead of opening a browser. Login and connector credentials use the operating
 system credential store. `hub proxy logout` revokes the saved controller login.
 
 List your hosted projects with `hub proxy projects`, then select one explicitly
@@ -32,7 +33,8 @@ and `delete`. Manage exact HTTP method/path routes with `hub proxy route create`
 and deletions require the current `--revision` from status. Deleting an endpoint
 also deletes its routes. Pausing an endpoint preserves each route's own setting.
 Pass `--enabled false` to `hub proxy route update` to pause one route, or
-`--enabled true` with its new revision to resume it.
+`--enabled true` with its new revision to resume it. `--unassign` removes the
+route's connector.
 
 Request IDs accept 1 to 128 ASCII letters, digits, hyphens or underscores. Reuse
 the same ID and parameters when retrying creation. A revision conflict returns
@@ -56,7 +58,10 @@ On Unix, attach a running local workspace with `hub proxy connect` and explicit
 Stop the foreground command to disconnect, or permanently revoke its grant with
 `hub proxy revoke GRANT --remote-project PROJECT --revision REVISION`.
 Owners and admins may revoke connectors in their project. Developers may revoke
-their own connectors. A revoked grant needs a replacement ID to reconnect.
+their own connectors. A revoked grant needs a replacement ID to reconnect: pass
+a new one with `hub proxy connect --grant ID`. To change the services an
+existing grant allows, pass its ID with `--grant` and its current revision with
+`--grant-revision`.
 
 ```sh
 hub proxy connect --remote-project project-1 -w acme --service receivers-callback --service receivers-webhook

@@ -259,7 +259,12 @@ free port:
 ```
 
 Goals that `use api` receive its URL in `ACME_API_URL`, and the URL is
-written as `[LOCALHOST]` in compared output.
+written as `[LOCALHOST]` in compared output. The URL is
+`http://127.0.0.1:{port}` unless you set `url`, for example to add a path.
+
+Testrun waits up to 30 seconds for the service to accept connections on its
+port. Set `ready_timeout_ms` (100 to 600000) for a service that starts more
+slowly.
 
 ## Isolation
 

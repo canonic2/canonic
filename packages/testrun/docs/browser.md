@@ -4300,7 +4300,7 @@ If preparation fails, inspect status and
 cause. Fix host network, proxy, permissions or disk space, disconnect, then
 reconnect. A corrupt installation
 returns `BUNDLE_CORRUPT`; disconnect the browsers using that exact build before
-replacing its private cache directory. Cache pruning and persistent profiles have
-no public command in this slice. With no manager running, status reports durable
+replacing its private cache directory. Testrun has no command to prune the cache
+or keep a persistent profile. With no manager running, status reports durable
 records as last-known state and never treats them as proof of live resources or
 successful cleanup.

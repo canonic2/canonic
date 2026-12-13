@@ -28,8 +28,9 @@ An allowance for that exact command does not automatically allow
 `acme-check verify --write`. Arguments and working directory can be part of a
 rule. A request with no deciding rule returns Ask.
 
-Claude can prompt for Ask. A new Codex setup lets valid Ask requests proceed by
-default, even with a Strict pack profile. See
+What Ask does depends on the agent: Claude Code can prompt you, while Codex
+offers a Shield review for a matching Ask rule and otherwise uses its own
+permissions. See
 [what happens after Ask](policy-decisions.md#what-happens-after-ask).
 
 ## The pieces you configure
@@ -77,6 +78,9 @@ the intercepted tools, platform verification, and setup and approval steps.
 | [Gemini CLI and Antigravity CLI](google-agents.md) | Ordinary tool approval uses the host's native prompt. Policy changes use a separate confirmation flow when supported by the client. |
 | [Copilot CLI](copilot-cli.md) | Prompt mode refuses Ask when it cannot show a prompt. |
 | [OpenCode V1](opencode.md) | The plugin uses a standing Ask decision, Deny by default. |
+
+Other agents can use Shield's MCP tools, but Shield does not check their
+requests. See [agents without hooks](project-review.md#agents-without-hooks).
 
 Projects that publish integrations through Hub can use
 [managed setup](claude-project.md#set-up-through-hub). Hosts that embed

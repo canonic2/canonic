@@ -159,7 +159,7 @@ These checks cover Shield's own hooks and registration. For a Codex approval
 prompt on another MCP server published by Hub, inspect that server's native
 approval settings through Hub.
 
-Use `hub setup --dry-run` to inspect a publication plan or.
+Use `hub setup --dry-run` to inspect a publication plan without applying it.
 If Hub reports that published hooks were removed, review their restoration
 with Hub's returned action or run `hub setup --adopt` in the same project.
 

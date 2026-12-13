@@ -91,7 +91,7 @@ Claude Code starts in a workspace Hub created as an interactive session with
 your profile and the workspace's own project configuration: its `CLAUDE.md`,
 skills, settings and hooks. The agent starts work at once, with no folder
 trust dialog: before the first launch, whether a terminal or a relayed
-`agent run` turn, Hub records the trust Claude Code's own dialog would save in
+`agent_run` turn, Hub records the trust Claude Code's own dialog would save in
 your profile's `.claude.json`. For a Gate workspace that is the workspace
 folder. For a Git worktree it is the main repository, which covers its other
 worktrees too. Hub adds nothing when the folder already has its own record.
@@ -251,6 +251,9 @@ hub report show REPORT_ID --json
 hub task show --section summary --json
 ```
 
+You can also filter reports with `--task`, `--role`, `--skill`, `--model`,
+`--outcome` and `--coverage`, and by start time with `--since` and `--before`.
+
 Reports contain timestamps, the root's elapsed wall time, each execution's
 elapsed time and time awaiting relayed input, and the counters that Hub could
 verify. Child durations can overlap, so read wall time from
@@ -294,6 +297,8 @@ Pass `tags` to `agent_run` or a managed terminal's `agent_start` call. On a CLI
 terminal launch, repeat `--tag KEY=VALUE`. For example,
 `hub trace list --tag workflow=review` finds the
 assigned work. `--skill`, `--server` and `--tool` filter native observations.
+Use `--task`, `--workspace-id`, `--outcome`, `--since` and `--before` to narrow
+the list further.
 Tokens carry coverage and measurement-source fields. Missing evidence remains
 unknown; it is not a measured zero.
 
