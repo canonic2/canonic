@@ -3,10 +3,10 @@ pub(super) mod prompts;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -22,6 +22,52 @@ fn modes() -> (u32, u32) {
         winapi_util::console::mode(io::stdin()).expect("fixture console input mode"),
         winapi_util::console::mode(io::stdout()).expect("fixture console output mode"),
     )
+}
+
+/// A started PowerShell process that sends one Ctrl-Break on request.
+struct BreakHelper(std::process::Child);
+impl BreakHelper {
+    /// Starts the helper and waits until it can send immediately.
+    fn start() -> Self {
+        let shell = std::path::PathBuf::from(winsafe::GetSystemDirectory().unwrap())
+            .join("WindowsPowerShell/v1.0/powershell.exe");
+        let mut child = Command::new(shell)
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/windows-control-break.ps1"
+            ))
+            .creation_flags(0x0800_0000) // Its own hidden console; do not alter this one's modes.
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        if ready.trim() != "ready" {
+            Self(child).finish();
+            panic!("console-control helper was not ready: {ready:?}");
+        }
+        Self(child)
+    }
+
+    fn send(mut self, process: u32) {
+        writeln!(self.0.stdin.take().unwrap(), "{process}").unwrap();
+        self.finish();
+    }
+
+    fn finish(self) {
+        let output = self.0.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "owned console-control helper failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]
@@ -121,10 +167,17 @@ fn console_fixture() {
         command.stderr(fs::File::create(root.join("console-operator.stderr")).unwrap());
     }
     let status = if control_break {
+        let process_ids = || {
+            let job = JOB.lock().unwrap();
+            job.as_ref().unwrap().query_process_id_list().unwrap()
+        };
+        // The helper is ready before the target starts, so its startup cannot
+        // use up the target's time limit.
+        let mut helper = Some(BreakHelper::start());
+        let prepared = process_ids();
         command.creation_flags(0x0000_0200); // New process group within this owned console.
         let mut child = command.spawn().unwrap();
         let deadline = Instant::now() + DEADLINE;
-        let mut sent = false;
         loop {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
@@ -134,41 +187,13 @@ fn console_fixture() {
                 "console-control fixture deadline"
             );
             let launched = automatic_break
-                && JOB
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .query_process_id_list()
-                    .unwrap()
-                    .iter()
-                    .any(|pid| {
-                        *pid != usize::try_from(std::process::id()).unwrap()
-                            && *pid != usize::try_from(child.id()).unwrap()
-                    });
-            if !sent && (root.join("console-break-request").exists() || launched) {
-                let shell = std::path::PathBuf::from(winsafe::GetSystemDirectory().unwrap())
-                    .join("WindowsPowerShell/v1.0/powershell.exe");
-                let signal = Command::new(shell)
-                    .args(["-NoProfile", "-NonInteractive", "-File"])
-                    .arg(concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/tests/fixtures/windows-control-break.ps1"
-                    ))
-                    .args(["-ProcessId", &child.id().to_string()])
-                    .creation_flags(0x0800_0000) // Attach only after PowerShell startup; do not alter console modes.
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .output()
-                    .unwrap();
-                assert!(
-                    signal.status.success(),
-                    "owned console-control helper failed ({}): {}",
-                    signal.status,
-                    String::from_utf8_lossy(&signal.stderr)
-                );
-                sent = true;
+                && process_ids().iter().any(|pid| {
+                    !prepared.contains(pid) && *pid != usize::try_from(child.id()).unwrap()
+                });
+            if (root.join("console-break-request").exists() || launched)
+                && let Some(helper) = helper.take()
+            {
+                helper.send(child.id());
             }
             std::thread::sleep(Duration::from_millis(10));
         }

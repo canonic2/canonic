@@ -153,18 +153,28 @@ pub(crate) fn test_options() -> stdio::Options {
     options(None)
 }
 
-/// Serves complete input, then returns every output frame. Only read-only
-/// calls are reliable here: input ends at once, which refuses queued mutations.
+/// Sends every message at once, then returns every output frame. Input stays
+/// open until each request has a reply, because ending it cancels calls that
+/// outlast the disconnect grace.
 fn exchange(server: Server, messages: &[Value]) -> Vec<Value> {
-    let mut output = Vec::new();
-    serve(
-        server,
-        Cursor::new(frames(messages)),
-        &mut output,
-        &test_options(),
-    )
-    .unwrap();
-    lines(&output)
+    let transport = Transport::start(server);
+    let input = transport.input.as_ref().unwrap();
+    input.send(frames(messages)).unwrap();
+    let requests = messages
+        .iter()
+        .filter(|message| message.get("id").is_some() && message.get("method").is_some())
+        .count();
+    let mut outputs = Vec::new();
+    let mut replies = 0;
+    while replies < requests {
+        let output = transport.receive();
+        replies += usize::from(output.get("method").is_none());
+        outputs.push(output);
+    }
+    let (rest, result) = transport.close();
+    result.unwrap();
+    outputs.extend(rest);
+    outputs
 }
 
 fn reply(outputs: &[Value], id: &Value) -> Value {
