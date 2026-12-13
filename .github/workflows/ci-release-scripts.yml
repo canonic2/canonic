@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - '.github/scripts/cli_release_workflow.test.mjs'
       - '.github/workflows/cd-cli-release.yml'
       - '.github/workflows/ci-release-scripts.yml'
       - 'release/**'
@@ -35,3 +36,4 @@ jobs:
         run: >-
           node --test release/macos/signing.test.mjs release/macos/archive.test.mjs release/linux/sign.test.mjs
           tools/release/candidate.test.mjs tools/release/install.test.mjs tools/release/cli.test.mjs
+          .github/scripts/cli_release_workflow.test.mjs
