@@ -9,6 +9,9 @@ Start with the [quick start](getting-started.md).
 
 ## Guides
 
+Guides that run a bundled example use the `packages/mcp-kit` folder of a clone
+of the [Canonic repository](https://github.com/canonic2/canonic).
+
 - [Quick start](getting-started.md) — dependency, a first tool and a stdio server.
 - [Serve over stdio](guides/stdio.md) — lanes, keys, deadlines, progress, extension methods and disconnection.
 - [Replace implementations without reconnecting](guides/worker-replacement.md) — stable frontends, native process adapters, compatible cutover and resource ownership.
@@ -36,10 +39,6 @@ Start with the [quick start](getting-started.md).
 
 - [API map](reference/api.md) — find the right type or function and build rustdoc.
 - [Errors](reference/errors.md) — reply codes, refusals and what to do about them.
-
-## Contributing
-
-- [Development](contributing/development.md) — build, checks and test tooling.
 
 These guides describe the supported public API. Generated rustdoc supplies
 exact signatures; the resource and Skills guides describe their publication

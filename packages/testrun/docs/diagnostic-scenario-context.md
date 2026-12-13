@@ -142,6 +142,6 @@ action status rather than replayed. Broader locale/timezone/appearance/text-size
 rotation/permission setters and automatic restoration are not registered here.
 
 The shared raw/expanded 8 MiB, JSON/depth/model/row limits and isolated worker
-deadline apply; at most 4096 scenario records and 32 clocks are accepted. Live
-OS/build/background/audio-route/peripheral/device/energy acceptance and overhead
-remain unverified. No active hardware or setting change runs during analysis.
+deadline apply; at most 4096 scenario records and 32 clocks are accepted.
+Evidence from live devices, peripherals and energy tools is unverified; see
+[what is verified](diagnostic-verification.md). No active hardware or setting change runs during analysis.

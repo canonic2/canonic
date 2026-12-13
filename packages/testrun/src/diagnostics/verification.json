@@ -26,5 +26,5 @@
     {"id":"remote","families":["OTLP","Prometheus","Loki","Sentry","Crashlytics","Play Vitals","CloudWatch","Tempo","Jaeger","Grafana Cloud","Datadog","New Relic","Honeycomb"],"fixture":"owned fixed-GET peers and explicit native/OTLP JSON projections with scoped query/cost/retention limits","liveAcceptance":"unverified","gaps":["real account/region/permissions/retention/sampling/billing and native vendor REST routes"]}
   ],
   "performance": {"owner":"the ignored diagnostic_access_overhead_measurement test with an explicit new TESTRUN_DIAGNOSTIC_REPORT path","workload":"bounded owned host import; CLI round trips and retained bytes","targets":"not measured; no app overhead, tail latency or universal throughput guarantee","acceptance":"correctness, declared byte/row/event limits and cleanup; observed times are diagnostics, not shipping thresholds"},
-  "nextOperation":{"tool":"docs_read","arguments":{"path":"diagnostic-verification.md"},"purpose":"choose the explicit fixture/acceptance scope before starting a campaign"}
+  "nextOperation":{"tool":"docs_read","arguments":{"path":"diagnostic-verification.md"},"purpose":"check what is verified and how to try an unlisted combination"}
 }

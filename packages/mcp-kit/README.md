@@ -11,25 +11,19 @@ from your own runtime.
 ## Installation
 
 The library is published on crates.io as `canonic-mcp-kit`. You need Rust
-1.102 or later; the checkout pins the toolchain version.
+1.102 or later.
 
 ```sh
 cargo add canonic-mcp-kit serde_json
 ```
 
-To use MCP Kit from a sibling checkout instead, add a local path dependency
-and adjust the path to your checkout's `packages/mcp-kit` directory:
-
-```toml
-[dependencies]
-canonic-mcp-kit = { path = "../mcp-kit" }
-```
-
 ## Quick start
 
-Run the bundled example from `packages/mcp-kit`:
+Clone the repository and run the bundled example:
 
 ```sh
+git clone --depth 1 https://github.com/canonic2/canonic.git
+cd canonic/packages/mcp-kit
 cargo run --locked --example skills
 ```
 
@@ -122,7 +116,7 @@ cargo build --locked --all-features
 cargo nextest run --locked --all-features --lib 'session::'
 ```
 
-[Developing MCP](docs/contributing/development.md) covers individual checks
+[Developing MCP](DEVELOPMENT.md) covers individual checks
 and test tooling.
 
 ## License

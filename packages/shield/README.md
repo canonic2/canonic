@@ -14,17 +14,21 @@ requests against rules kept with your project and explains each **Allow**,
 
 ### Install
 
-On macOS or GNU/Linux, install Rust through rustup and run these commands
-from the Canonic source checkout.
+On macOS or GNU/Linux, run this in a terminal.
 
 ```sh
-cd packages/shield
-cargo xtask install
+curl -fsSL https://canonic.sh/shield/install.sh | sh
 ```
 
-Make sure `~/.local/bin` is on your `PATH` and run `shield --version`.
-See [Install and update Shield](docs/installation.md) for Windows,
-portable archives when available, and other install locations.
+On Windows, run this in PowerShell.
+
+```powershell
+irm -UseBasicParsing https://canonic.sh/shield/install.ps1 | iex
+```
+
+Run `shield --version` to verify the installation. See
+[Install and update Shield](docs/installation.md) for supported systems, PATH
+setup, release archives and updates.
 
 <a id="quick-start"></a>
 
@@ -64,8 +68,8 @@ for version changes.
 
 ## Development
 
-[Developing Shield](docs/development.md) covers the source layout, local
-builds, and verification.
+[Developing Shield](DEVELOPMENT.md) covers the source layout, building from
+source, and verification.
 
 ## License
 

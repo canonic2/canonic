@@ -136,7 +136,7 @@ Unix seconds. [Measuring foreground runs](agents.md#save-and-compare-run-measure
 
 ## Installed implementation updates
 
-`cargo xtask install` publishes a verified update receipt beside the installed
+The Hub installer publishes a verified update receipt beside the installed
 command and keeps private executable images in `.hub-mcp/` in that command's
 directory. A running server observes only that installation. Installing a newer
 compatible release lets future command calls use a new worker while the same
@@ -162,9 +162,9 @@ or bundled skills require a host reconnect. If an open connection cannot read
 the project's newer state format,
 the tool result includes `recovery_action: reconnect_mcp`. It also names the
 installed build when the connection has verified its update receipt. Reconnect
-Hub in the MCP host to load that build. A development binary or installation
-without the verified receipt serves its original implementation until
-reconnected. `serve --check`, setup
+Hub in the MCP host to load that build. An installation without the verified
+receipt, such as a manually extracted archive, serves its original
+implementation until reconnected. `serve --check`, setup
 and ordinary CLI invocations do not watch installations or start MCP workers.
 A stale installation receipt or failed optional worker startup also keeps the
 original implementation serving and prints a warning on stderr.
@@ -176,9 +176,9 @@ If an exchange fails after effects may have occurred, inspect the operation or
 workspace through the CLI before deciding whether to retry, then reconnect the
 MCP host. Hub does not replay uncertain work.
 
-Native replacement fixtures are recorded for macOS, Linux and Windows.
-Foreground service/manager retention is verified on macOS; Windows foreground
-execution retains the runtime's unsupported-platform refusal.
+Worker updates work on macOS, Linux and Windows. Foreground services and their
+manager stay running across an update on macOS; Windows doesn't support
+foreground execution.
 
 ## Tools
 
@@ -409,8 +409,6 @@ both. Task details exceeding 64 KiB direct callers to `task_show`; at most
 100 steps and 100 checks are displayed, each with an explicit omitted count.
 
 Host sandboxing, layout and presentation depend on the selected Apps host.
-Protocol and frame fixtures verify packaging and interaction; they do not
-establish presentation acceptance in a chat host.
 
 ## Deferred workspace operations
 

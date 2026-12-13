@@ -299,7 +299,7 @@ disposable headless profiles over the DevTools protocol, using
 browser fixtures and requires both prerequisites.
 
 Stack acceptance is opt-in through its campaign. It runs the
-[representative stack](stacks.md) in disposable workspaces, which needs installed
+[representative stack](docs/stacks.md) in disposable workspaces, which needs installed
 PHP and `rustc`, plus the Docker prerequisites above for its hybrid configuration. The
 same target runs the maximum-size graph test, a 128-service configuration of guarded
 processes. A narrower nextest filter selects one named case within a campaign.
@@ -315,7 +315,7 @@ test-owned `HUB_GIT` launcher in `tests/xdg/git/run.sh` to select that file afte
 scrubbing `GIT_*` variables. Runtime services and host tools inherit HOME.
 The fixture configuration disables detached Git maintenance. Native acceptance
 currently uses Git 2.56.0 on Darwin x86_64; capability refusals and
-the selected flag floor are documented in [Git worktrees](checkouts.md).
+the selected flag floor are documented in [Git worktrees](docs/checkouts.md).
 Recovery tests retain receipts at provider boundaries and exercise actual Git
 administration failures without touching developer repositories or projects.
 
@@ -372,7 +372,7 @@ total `us`. The trace setting stays private to Hub's processes.
 Costs that grow with history or size only show on state built up by real use.
 `tests/fixtures/scaling/aged-project.sh` builds a project with ordinary Git workspace
 worktrees and aged project state with recorded commands;
-The [scaling fixture guide](../crates/hub/tests/fixtures/scaling/README.md) describes it.
+The [scaling fixture guide](crates/hub/tests/fixtures/scaling/README.md) describes it.
 The scaling tests (`cargo nextest run --locked --test integration scaling`)
 compare traced commands on fresh and aged project state.
 
@@ -404,7 +404,7 @@ reference pages. Keep Cargo caches between runs.
 `src/features/plugins.rs` defines the adapter contract and compiled registry. Each plugin
 has its own file under `src/features/plugins/`, starting with `speckit.rs`. Shared modules
 there own configuration, binding/context orchestration and durable operations.
-Reader guides follow the same per-plugin organization under [plugins](plugins/README.md).
+Reader guides follow the same per-plugin organization under [plugins](docs/plugins/README.md).
 
 `cargo nextest run --locked --lib plugins` covers the compiled adapter boundary,
 configuration, content binding and operation invariants. Use
@@ -538,8 +538,18 @@ Windows MSVC builds reserve a 2 MiB main stack for the executable's Clap
 command-tree construction. The default 1 MiB reservation overflows in debug
 startup; worker threads retain Rust's own stack settings.
 
-`cargo xtask install` uses the company signature when one is
-[configured](installation.md). Otherwise, on macOS it uses an available Apple
+## Install a local build
+
+`cargo xtask install` uses the company signature on macOS and Linux when
+signing is configured. Set `CANONIC_MACOS_SIGNING_IDENTITY` to the full Canonic
+Inc. Developer ID Application name on macOS. On Linux, install Cosign 3.1.3 or
+newer and set the Azure Key Vault URI in `CANONIC_LINUX_SIGNING_KEY` and the
+independently trusted public PEM in `CANONIC_LINUX_SIGNING_PUBLIC_KEY`. The
+installer verifies the signature before replacing the installed binary and
+stops if signing fails. `--company-signed` requires a signature; `--unsigned`
+installs without it.
+
+Without the company signature, on macOS it uses an available Apple
 Development identity to preserve Keychain grants across rebuilds, otherwise ad-hoc signing.
 `--sign-identity ID` selects an explicit signing identity instead of either.
 If signing with the selected identity fails, installation reports that failure.

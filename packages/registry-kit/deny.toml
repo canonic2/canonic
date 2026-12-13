@@ -1,4 +1,4 @@
-# Dependency checks for `cargo deny check`. See docs/contributing/development.md.
+# Dependency checks for `cargo deny check`. See DEVELOPMENT.md.
 
 [graph]
 all-features = true

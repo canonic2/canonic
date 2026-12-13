@@ -135,6 +135,6 @@ helper installs, forced collection, uploads or OEM security bypass occur.
 
 Every ADB client has at most four seconds or the remaining collection duration.
 Stop also interrupts long between-cycle waits. Existing target release, manager
-drain, replay and evidence preservation apply. Native device/OEM/Android-version
-acceptance, thermal sensor variations and capture overhead remain unverified;
-owned fake-ADB tests establish the host contract, not target performance.
+drain, replay and evidence preservation apply. Results vary by device, OEM, Android
+version and thermal sensor, and capture overhead is unverified. See
+[what is verified](diagnostic-verification.md).

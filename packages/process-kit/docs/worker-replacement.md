@@ -88,9 +88,7 @@ On Windows, `launch::contain_worker` places the current inert worker in an owned
 kill-on-close Job Object. Keep the guard through its lifetime. Ordinary children
 remain contained; explicitly detached manager launches use native breakaway.
 `launch::protect_stdio` returns non-inherited protocol copies and redirects both
-native and CRT standard streams. Native Windows fixtures verify Rust/CRT output
-isolation, private protocol copies, ordinary-child containment and detached
-manager survival after worker termination; see the [acceptance map](../specs/verification.md).
+native and CRT standard streams, so stray output can't corrupt the protocol.
 
 ## Retain dispatch through the response
 
@@ -206,13 +204,8 @@ Independent native/owner-channel supervision handles abrupt frontend death.
 
 ## Platform scope
 
-The controller uses portable Rust and existing platform leases. The native
-Acme fixture demonstrates separate frontend/worker processes, a retained host
-stream, owner-pipe EOF and reaping on macOS. Separate native Windows fixtures
-verify Job containment, CRT isolation and incremental framing with peer identity.
-The incremental framing/peer identity and explicit-image detached-launch fixtures
-also pass natively on Linux.
-The complete generic controller fixture on Linux/Windows, protocol-specific MCP
-legacy/modern behavior and product resource adoption require their own integration
-acceptance. Generic fixtures do not prove
-that an existing MCP server transparently upgrades.
+The controller uses portable Rust and the platform's own leases. Complete worker
+replacement is verified on macOS. On Windows, worker containment and stream
+isolation are verified; on Linux, framing, peer identity and detached launch are.
+Test the complete replacement in your application on each platform you ship,
+including how your protocol and resources move to the new worker.

@@ -17,7 +17,8 @@ Simulator/native inventory needs macOS and Xcode's `xcrun`. Physical streaming
 also needs an already installed compatible `idevicesyslog`, device pairing/trust
 and service access. Xcode/developer-support or lock restrictions can make
 individual reads unavailable. Testrun reports those gaps without preparing the
-device. No OS/Xcode/libimobiledevice range is certified by the owned fixture tests.
+device. Not every OS, Xcode and libimobiledevice version is tested; see
+[what is verified](diagnostic-verification.md).
 Host architecture/version and available tool versions are retained as observations.
 
 ## Collect a selected target
@@ -162,6 +163,5 @@ owned temporary copies are removed. See [privacy and retention](diagnostic-acces
 
 Source/analysis stop acknowledges cancellation; poll until settled before claiming
 cleanup. Normal cancellation/drain reaps owned clients and preserves captured
-data. Host/manager hard-loss and native transport/version acceptance remain
-unverified. Fixture checks do not certify release devices, actual Xcode symbol
-results, complete system reporting or target overhead.
+data. Cleanup after the host or manager is killed, physical devices, release
+builds and capture overhead are unverified.

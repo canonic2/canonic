@@ -11,7 +11,7 @@ UUID-checked dSYM symbolication through the shared investigation tools.
 
 ## Setup and readiness
 
-Install with `cargo xtask install` from `packages/testrun`. On macOS with Xcode
+[Install Testrun](distribution.md) first. On macOS with Xcode
 selected, run `testrun target list --kind simulator` or
 `testrun target list --kind device` to discover simulators and USB devices.
 Select the complete `targetId`; names and discovery order never select a device.

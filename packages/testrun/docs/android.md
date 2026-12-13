@@ -129,9 +129,9 @@ also gives `settleSamples`.
 
 ### Experimental streaming preference
 
-Source builds expose `connect --android-capture stream`, or MCP
+To capture from a video stream, pass `connect --android-capture stream`, or MCP
 `connect({targetId: "android:SERIAL", androidCapture: "stream"})`. The default
-is `screenshot`. This backend is experimental; integrated acceptance is pending.
+is `screenshot`. Streaming is experimental.
 
 Streaming is limited to fast observations on a physical API 31 Android device
 over USB with a macOS host. It uses an owned H.264 helper and host decoder.

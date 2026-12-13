@@ -24,6 +24,7 @@ remain available when you choose to use them directly.
 | A change cannot obtain confirmation | [Terminal confirmation](#terminal-confirmation-is-unavailable) |
 | The hook says Codex cannot request approval | [In-session approval connection](#the-hook-says-codex-cannot-request-approval) |
 | Shield says state is briefly locked | [Concurrent updates](#shield-says-state-is-briefly-locked) |
+| Shield is slow, or you need details for an issue | [Diagnostic logs](#record-diagnostic-logs) |
 
 ## Shield says state is briefly locked
 
@@ -39,10 +40,28 @@ rejected approval. Final authorization remains blocked until its required
 state can be checked.
 
 Repeated refusals during ordinary parallel requests need investigation. Use
-[diagnostic logs](development.md#debug-builds-and-diagnostics) to distinguish
-policy evaluation, final handoff and optional bookkeeping. Session-context
-capture uses a short metadata transaction and does not prepare policy artifacts
-under the writer lock.
+[diagnostic logs](#record-diagnostic-logs) to distinguish
+policy evaluation, final handoff and optional bookkeeping.
+
+## Record diagnostic logs
+
+Logging is off by default. To turn it on for an agent session, set
+`SHIELD_DEBUG_LOG_DIR` to a folder in the environment that starts the agent:
+
+```sh
+SHIELD_DEBUG_LOG_DIR=/path/to/shield-logs claude
+```
+
+For one command, pass `--debug-log-dir DIRECTORY`; `--no-debug-log` turns
+logging off. Each hook call writes its own file, and the MCP server keeps one
+file for as long as it runs. An agent that filters its child processes'
+environment can drop the variable; no files then appear in the folder.
+
+Each line is a JSON record with timings, the tool and request IDs, the policy
+decision and the stage that took the time. Commands, arguments, tool results,
+policy content, project paths and credentials are left out. Files are private
+to your user and stop at 8 MiB; Shield keeps at most 32 of them and removes the
+oldest finished ones. A logging failure never changes a decision.
 
 ## The hook says Codex cannot request approval
 

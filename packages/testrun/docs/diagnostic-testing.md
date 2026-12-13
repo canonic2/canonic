@@ -171,6 +171,6 @@ The report's capture strategy is `none`, `prebuffered` or `post_failure`.
 Before/after windows are bounded at 300 seconds and the declared byte budget at
 8 MiB. Only `prebuffered` may declare nonzero `beforeMs`; `none` requires zero
 windows/budget. Loss remains explicit and prevents complete-coverage assertions.
-These are unverified producer bounds. Automatic failure triggers and a new
-pre-event ring buffer are unregistered. Live runner/device/control acceptance
-and native binary attachment decoding remain separate work.
+Testrun records these bounds as the producer declared them. It has no automatic
+failure trigger or pre-event ring buffer, and doesn't decode native binary
+attachments.

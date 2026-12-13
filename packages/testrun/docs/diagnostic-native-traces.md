@@ -8,8 +8,8 @@ launch profilers, install tools or read an input file.
 Open an investigation with the same explicit `targetId` and `appId` as the source.
 Reuse the returned collector and analysis references; analysis and queries do
 not repeat the app journey. Native capture can perturb execution and expose
-system/neighbor-process information. No app-overhead measurement or live
-device/template certification is established by registration.
+system/neighbor-process information. A backend being listed doesn't mean it is
+tested on your device; see [what is verified](diagnostic-verification.md).
 
 ## Record or import
 
@@ -71,7 +71,7 @@ the app, requesting all processes or accepting prompts. Each template's actual
 availability, data schemas and permissions are independent. Device/simulator
 birth/app association remains caller-selected and unverified; host PID birth
 and executable witnesses are read around attach. Recheck target and PID before
-starting. No live template/OS matrix is certified.
+starting.
 
 ### App and render-server CPU on physical iOS
 

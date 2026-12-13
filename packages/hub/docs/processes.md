@@ -586,11 +586,11 @@ that grace. Detached services and active commands keep their supervisor alive.
 
 ## Native limits
 
-Runtime acceptance covers Darwin x86_64. Other hosts/architectures require their
-own native acceptance. Process-group supervision is cooperative containment:
+Running services and commands is verified on Intel Macs; other hosts are less
+tested. Process-group supervision is cooperative containment:
 double-fork escapes that close all descriptors before observation can evade it.
-Unknown births and foreign listeners never authorize signals. Process-crash
-tests do not establish power-loss durability.
+Unknown births and foreign listeners never authorize signals. Hub recovers from
+its own crash; a power loss can lose its most recent state.
 
 A project bounds active service runs, commands and ordinary shells at eight,
 active/unresolved node instances at 256, launching adapters at eight and finite

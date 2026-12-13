@@ -1,4 +1,4 @@
-# Test runner settings for `cargo nextest run`. See docs/development.md.
+# Test runner settings for `cargo nextest run`. See DEVELOPMENT.md.
 
 [profile.default]
 # Keep process and PTY fixtures within a bounded host load.

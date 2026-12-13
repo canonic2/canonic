@@ -178,8 +178,8 @@ and declared app/build metadata. For example, wrap an owned channel call in
 `probe.measure('channel operation', () => channel.invokeMethod('load'), actionId: 'action:acme')`.
 The template preserves application results/errors and stops emitting after
 `dispose()` or its event budget; it registers no global extension or handler.
-It has no Flutter dependency and is not installed/executed by Testrun. It requires
-validation with the consuming app's Dart SDK; fixture checks do not certify it.
+It has no Flutter dependency and is not installed/executed by Testrun. Check that
+it compiles and runs with your app's Dart SDK.
 
 Collect Android/Apple evidence alongside Dart observations with the same action
 IDs. Native plugin crashes, GPU faults and OS termination can occur without a
@@ -196,8 +196,7 @@ reload or hard manager loss can leave inspector handles unverified; status repor
 that explicitly. Socket-owned subscriptions end with closure, without global
 stream resets. Existing native/browser sources retain independent ownership.
 
-Owned peer/parser/CLI fixtures verify these contracts. Selected Flutter 3.47.9
-Debug fixture apps passed live acceptance on an API 36 x86_64 Android emulator and
-an iOS 26.2 simulator.
-Desktop/phone/profile/release/background behavior, other SDK versions, AOT
-symbolication and general target overhead remain unverified.
+This is verified with Flutter 3.47.9 Debug apps on an API 36 x86_64 Android emulator
+and an iOS 26.2 simulator. Desktop, phones, profile and release builds, background
+behavior, other SDK versions, AOT symbolication and capture overhead are unverified.
+See [what is verified](diagnostic-verification.md).

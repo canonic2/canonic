@@ -1,12 +1,8 @@
 # Connect Gemini CLI and Antigravity CLI
 
 Gemini CLI and Antigravity CLI use Shield's shared policy engine, setup ownership,
-proposal validation and session grants. On macOS, Gemini CLI 0.67.0 and 0.73.0
-were checked with a local scripted provider for Allow, Ask, Deny, and interactive
-Ask acceptance and cancellation. Logged-in Antigravity CLI 1.5.1 checks covered
-interactive Ask acceptance and refusal. Headless enforcement was verified on
-Antigravity CLI 1.5.27 with both direct setup and Hub-published hooks. Interactive
-Ask, MCP confirmation forms and other platforms remain unverified on 1.5.27.
+proposal validation and session grants. Both are verified on macOS only. The
+[capability table](#compare-the-two-agents) lists the tested versions.
 
 From an initialized Shield project, run:
 
@@ -74,7 +70,7 @@ Antigravity CLI 1.5.4 and later document a shared tool-call ID for pre-tool and
 post-tool events. Shield uses it to associate completion with its decision.
 Gemini and older Antigravity payloads leave the tool-call ID absent.
 
-Gemini returns native `ask` decisions; the headless fixture waits for confirmation
+Gemini returns native `ask` decisions; a headless run waits for confirmation
 without returning the requested content. Antigravity uses `auto_approve` for a
 fully modeled policy Allow and `force_ask` for Ask. On Antigravity CLI 1.5.27,
 headless checks confirm `auto_approve` approves a default write prompt while
@@ -115,20 +111,21 @@ also overrides a matching native `permissions.allow` rule.
 
 Gemini must trust the workspace before it loads project hooks. A successful
 setup or `--skip-trust` alone does not establish that the running CLI loaded them.
-The native test explicitly trusts only its isolated scratch workspace.
 Antigravity doctor reports a disabled Shield hook as a diagnostic. Removing its
 integration deletes an empty owned MCP configuration file and preserves unrelated
 server entries and settings.
 
+## Compare the two agents
+
 | Capability | Gemini CLI | Antigravity CLI |
 | --- | --- | --- |
-| Shared policy, setup/repair/removal, explicit MCP identity | Implemented | Implemented |
-| Native Allow/Ask/Deny | macOS 0.67.0 and 0.73.0 verified with a local provider, including interactive Ask | macOS 1.5.1, 1.5.27 and 1.5.28 verified, including interactive Ask and `force_ask` overriding native `permissions.allow` on 1.5.28 |
+| Shared policy, setup/repair/removal, explicit MCP identity | Supported | Supported |
+| Native Allow/Ask/Deny | Verified on 0.67.0 and 0.73.0, including interactive Ask | Verified on 1.5.1, 1.5.27 (headless only) and 1.5.28, including interactive Ask and `force_ask` overriding native `permissions.allow` on 1.5.28 |
 | Policy confirmation | Native 0.67.0 and 0.73.0 omit MCP form capability | Native 1.5.1 and 1.5.28 (`v1.0.0`) lack usable MCP forms; Shield reports `approval_unavailable` immediately |
 | Skills and current-session outputs | Editable skills; read-only session outputs | Editable skills; read-only session outputs |
-| Session grant protocol | Shared implementation and transport fixtures | Shared implementation and transport fixtures |
+| Session grants | Supported; untested in a live session | Supported; untested in a live session |
 | Hub-managed publication | Hook interception and MCP server load verified on macOS 0.73.0 | Headless hook interception verified on macOS 1.5.27 |
-| Linux/Windows native acceptance | Not established | Not established |
+| Linux and Windows | Untested | Untested |
 
 ## Skill folders
 

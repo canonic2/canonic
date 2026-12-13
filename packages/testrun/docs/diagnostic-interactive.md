@@ -153,5 +153,5 @@ stack, 32 environment labels and 16 KiB messages. Native text allows 1,024 block
 256 lines per block and 4 KiB per line, additionally subject to the row limit.
 Large reports are refused rather than silently truncated.
 
-Protocol and parser fixtures cover these paths. Live debugger/build/native
-runtime-check compatibility and overhead remain unverified.
+Compatibility with your debugger, build and runtime checks isn't guaranteed. See
+[what is verified](diagnostic-verification.md) before relying on a result.

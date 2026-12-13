@@ -1,6 +1,6 @@
 # Development
 
-This is one unpublished Cargo package, with optional `gallery` feature and
+This is one Cargo package, published as `canonic-tui-kit`, with optional `gallery` feature and
 `tui-gallery` binary. Rust nightly-2026-11-09 (rustc 1.102), Rust 2024, Cargo.lock, rustfmt, strict Clippy,
 nextest, doctests, rustdoc, cargo-deny, insta and proptest.
 
@@ -11,8 +11,7 @@ coverage report to `target/llvm-cov/`. There is no coverage percentage gate.
 Add `--offline` to use cached dependencies. `cargo gallery` opens the
 component selector; it is an alias in `.cargo/config.toml` for
 `cargo run --quiet --locked --features gallery --bin tui-gallery --`, so gallery
-options follow it. No root workspace, distribution script or registry
-publication exists.
+options follow it.
 
 ## Fast iteration
 
@@ -84,7 +83,7 @@ completion, autosave snapshots and editor conflicts. `editor/atoms.rs` carries
 lossless chips through transactions; `composer/codec.rs` encodes caller-owned
 streams. The foreground editor adapter is invoked explicitly by a host and
 wrapped in `TerminalSession::handoff`. `gallery/composer.rs` simulates those host
-ports with 99 named scenarios. See [composer workflows](usage.md#composer-workflows).
+ports with 99 named scenarios. See [composer workflows](docs/usage.md#composer-workflows).
 
 `theme/tokens.rs` defines semantic color/symbol/cell contracts; `theme.rs`
 resolves profiles and reusable styles. `ui.rs` owns the labeled rule primitive.

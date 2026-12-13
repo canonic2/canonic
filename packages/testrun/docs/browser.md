@@ -867,7 +867,7 @@ Source recovery failure does not authorize repeating that mutation.
 
 Status distinguishes actual encoded dimensions, independently measured CSS
 geometry, driver-reported viewport, source timestamps and host arrival age.
-Source timestamp calibration and performance acceptance remain unverified.
+Source timestamps aren't calibrated, so don't use them to measure performance.
 Verified frames include a CSS-to-pixel transform and a ten-second input observation.
 The pinned Firefox source can add one pixel of right/bottom JPEG padding at odd
 viewport sizes; the transform identifies that padding, which is outside CSS input
@@ -930,8 +930,7 @@ Completed and partial results contain a private artifact path, SHA-256, byte
 count, manifest, geometry, timing/drop statistics and full-track decode evidence.
 Publication requires the decoded frame count to equal admitted encoder frames.
 Recordings stop at 256 MiB of observed in-progress data; this is a monitored bound,
-not a hard disk quota. Live masks, calibrated capture timing and media performance
-acceptance remain unavailable.
+not a hard disk quota. Live masks and calibrated capture timing are unavailable.
 
 ## Evaluate and inspect values
 

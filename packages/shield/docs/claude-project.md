@@ -524,11 +524,15 @@ protection for those outcomes. Direct same-user processes remain outside isolati
 
 On Windows, Claude Code setup installs direct executable hooks with blocking
 failure handling. Codex setup writes encoded Windows command hooks. Claude's
-`PowerShell` tool and Codex's native default use the PowerShell grammar: one
-literal invocation of a supported native program. See the
-[Windows development limits](development.md#native-windows-development) for
-the supported names and quoting. Other PowerShell syntax and cmd requests are
-refused under every mode.
+`PowerShell` tool and Codex's native default use the PowerShell grammar.
+
+Shield checks literal calls to `git`, `rg`, `node`, `rustc`, `cargo`, `make`,
+`just` and `shield`. PowerShell commands can use non-expanding quotes, the call
+operator `&`, and semicolons or newlines between commands; cmd commands can use
+`&`, `&&` and `||`. Shield refuses other syntax under every mode, including
+PowerShell `&&` and `||`, variable expansion, redirection, cmdlets, batch files,
+empty arguments and embedded quotes.
+
 Gemini and Antigravity also have [native integrations](google-agents.md), with
 their own tool mappings and host limits. Native hooks cannot consume
 the separate runner's stored approval grants.

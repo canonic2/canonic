@@ -350,9 +350,8 @@ on its own: restart the Codex session, or run `codex mcp login <server>`.
 If another program already uses port 4850, the helper fails and the agent
 reports that the server is unavailable; free the port or set `mcp_auth.port`.
 
-On macOS, Keychain asks whether `hub` may read its items. A local install
-signed with an Apple Development certificate keeps that permission across
-rebuilds; an ad-hoc signed build asks again after each rebuild.
+On macOS, Keychain asks whether `hub` may read its items. Choose **Always
+Allow** to keep that permission when you update Hub.
 Unlock the login Keychain before retrying a logout that failed while it was
 locked. Logout can clear leftover parts of the selected session even if Hub
 cannot read the old token data.

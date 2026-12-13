@@ -1,7 +1,7 @@
 # Development
 
 For application integration tests, start with
-[Test your integration](../guides/testing.md). This page covers contributing to
+[Test your integration](docs/guides/testing.md). This page covers contributing to
 the library itself. Run the commands below from `packages/registry-kit`.
 
 The library uses Rust nightly-2026-11-09 (rustc 1.102), Rust 2024, a committed
@@ -74,10 +74,8 @@ so the snapshot redacts them.
 The TLS fixtures in `src/testing/fixtures/` are public test data valid until
 2126. They must never be used for real services.
 
-See the [documentation index](../README.md) for public usage guides. When changing
+See the [documentation index](docs/README.md) for public usage guides. When changing
 an API, keep its rustdoc and the corresponding usage guide consistent.
-
-[Documentation index](../README.md)
 
 ## Individual Rust verification
 

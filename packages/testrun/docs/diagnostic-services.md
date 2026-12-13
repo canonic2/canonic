@@ -26,7 +26,7 @@ available, does not authenticate the parent's birth or establish a complete tree
 | --- | --- | --- |
 | macOS | Kernel birth identity, fixed selected-PID `ps` fields, second birth check | RSS bytes and native reported CPU average; not retained heap or an instantaneous CPU rate |
 | Linux | Selected `/proc/PID` stat/status and permitted I/O, boot ID and second birth check | Lifetime CPU clock ticks, RSS bytes, thread count and available I/O counters; no assumed tick frequency or network attribution |
-| Windows | Fixed noninteractive PowerShell/.NET selected-process reads with start-time checks | Working set, lifetime CPU milliseconds, threads and handles; parent identity unavailable. Windows native acceptance remains unverified |
+| Windows | Fixed noninteractive PowerShell/.NET selected-process reads with start-time checks | Working set, lifetime CPU milliseconds, threads and handles; parent identity unavailable. Unverified on Windows hosts |
 
 Inspect the settled collector, analyze it, then query `kind:"process"` or
 `kind:"metric"`. The `host-process-v1` rows retain units, definitions, observed
@@ -134,9 +134,10 @@ Limits include 10,000 JS nodes/samples, depth 256, 10,000 selected JFR events,
 4,096 pprof samples with up to 16 value types, 256 resolved frames per sample,
 10,000 StackProf frames, eight Cachegrind event columns, 64 minidump streams and
 1,024 threads/modules, plus shared row/index/query budgets. Event time units,
-sample losses, unresolved symbols and incomplete coverage remain explicit. These
-fixture-tested readers do not certify live profiler/runtime/host/version ranges,
-production overhead, complete process trees or app health.
+sample losses, unresolved symbols and incomplete coverage remain explicit. An
+artifact that imports cleanly says nothing about production overhead, the complete
+process tree or app health. See [what is verified](diagnostic-verification.md) for
+the tested runtimes and hosts.
 
 If process identity changes, select the intended new birth explicitly. If an
 export refuses, choose a supported bounded export with the exact runtime/build

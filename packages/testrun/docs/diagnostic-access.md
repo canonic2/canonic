@@ -179,19 +179,6 @@ monotonic clock, includes host waits/I/O/finalization and excludes admission and
 the final receipt flush. It is not app CPU time, peak memory or native capture
 overhead. Older saved records and unrecorded outcomes have `cost: null`, not zero.
 
-Measure the current host workflow on an owned import fixture:
-
-```sh
-cd packages/testrun
-TESTRUN_DIAGNOSTIC_REPORT=/absolute/path/to/new-report.json cargo test --locked --test diagnostic_analysis diagnostic_access_overhead_measurement -- --ignored --test-threads=1
-```
-
-This selects three repetitions each of disabled discovery, lightweight
-collection and deep analysis using the same 256-event file. It starts only an
-isolated fixture manager and owned parser processes, then cleans up. It refuses
-an existing report path. CLI measurements include startup, IPC and polling;
-internal run measurements and retained-file growth are recorded separately.
-The report states its observed host scope and limits. Native disabled/lightweight/deep capture overhead
-must be measured by each later adapter on its selected app/target; those costs
-are currently `not_measured`. The [Android source](diagnostic-android.md) declares
+How much a native capture slows your app is reported as `not_measured`. To find
+out, time the same app workload with and without the capture. The [Android source](diagnostic-android.md) declares
 its sampling cadence, child deadlines, private report reads and target limits.

@@ -109,6 +109,4 @@ The [filters browser tests](../../examples/filters/filters.browser.test.js)
 and [task browser tests](../../examples/tasks/tasks.browser.test.js) demonstrate
 those boundaries with shipping APIs.
 
-The [package README](../../README.md#development) lists Lattice's own test commands.
-
 **Next:** [TypeScript and JSDoc](typescript.md)

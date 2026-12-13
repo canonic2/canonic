@@ -8,7 +8,7 @@ inherits from Git, and how to choose what to keep when you finish.
 
 ## Before you begin
 
-- Use macOS and check the [installation prerequisites](installation.md#before-you-begin).
+- Use macOS with [Git 2.31 or newer](checkouts.md#git-compatibility).
 - Choose a separate [supported Git project](checkouts.md#git-compatibility)
   with at least one commit. Use a project without Hub configuration or one
   configured for Git worktrees.

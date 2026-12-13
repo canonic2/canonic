@@ -56,7 +56,7 @@ Run `node --test tools/diagnostic-fixtures.test.mjs` from the package for the
 SDK-free JS model contract.
 `DIAGNOSTIC_HOST=macos node --test tools/diagnostic-fixtures-native.test.mjs`
 exercises nonfatal native controls. The explicitly configured Android source check in
-the [verification guide](../../../docs/diagnostic-verification.md) checks Java/
+the [verification guide](VERIFICATION.md) checks Java/
 Kotlin compilation and caught/corrected JVM controls without device execution.
 Other framework/service/engine adapters retain their native-format and
 owned protocol fixtures in `src/diagnostics/`; they do not inherit executable

@@ -6,10 +6,9 @@ HTTP listener, sessions, catalogs and scheduler. Compatible implementation
 processes switch between completed workflows. Existing calls finish on their
 original process; installing a file does not automatically initiate a switch.
 
-```toml
-[dependencies]
-canonic-mcp-kit = { path = "../mcp-kit", features = ["worker-process"] }
-canonic-process-kit = { path = "../process-kit" }
+```sh
+cargo add canonic-mcp-kit --features worker-process
+cargo add canonic-process-kit
 ```
 
 The API is available on macOS, Linux and Windows. Your native process adapter
@@ -196,4 +195,4 @@ a competing replacement. Native callbacks must honor their deadlines.
 
 This mode preserves transport continuity; it does not migrate active stacks,
 replace the frontend binary, adopt arbitrary resources or discover installed
-versions. Each native adapter needs acceptance on its target platform.
+versions. Test your native adapter on each platform you ship.

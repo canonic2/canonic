@@ -852,8 +852,7 @@ recorded.
 ## State and lifecycle owner
 
 Each project's state lives in its `.hub/local/state/` (see
-[Projects and their state](#projects-and-their-state)). Native acceptance
-currently covers macOS. Per-user host port leases coordinate declared ports
+[Projects and their state](#projects-and-their-state)). Per-user host port leases coordinate declared ports
 across projects. Undeclared application resources are not coordinated across
 projects.
 

@@ -35,8 +35,7 @@ failures.
 
 [Install Testrun](https://canonic.sh/testrun/#install) ·
 [Inspect your first target](packages/testrun/docs/getting-started.md) ·
-[Testrun docs](packages/testrun/docs/README.md) ·
-[Build from source](packages/testrun/docs/distribution.md#build-from-source)
+[Testrun docs](packages/testrun/docs/README.md)
 
 ## Shield
 
@@ -47,8 +46,7 @@ reads, and web requests against rules stored with your project and explains each
 [Install Shield](https://canonic.sh/shield/#install) ·
 [Set up a project](packages/shield/docs/getting-started.md) ·
 [Shield docs](packages/shield/docs/README.md) ·
-[Permission packs](https://github.com/canonic2/shield-registry) ·
-[Build from source](packages/shield/README.md#installation)
+[Permission packs](https://github.com/canonic2/shield-registry)
 
 ## Hub
 
@@ -56,15 +54,13 @@ Create isolated Git worktrees for coding tasks. Keep each workspace's goal,
 plan, agent configuration and persistent data together, and run its commands
 and services on demand.
 
-[Build and install Hub](packages/hub/README.md#install) ·
+[Install Hub](https://canonic.sh/hub/install/) ·
 [Create your first workspace](packages/hub/docs/getting-started.md) ·
 [Hub docs](packages/hub/docs/README.md)
 
 ## Libraries
 
-The libraries are available from source. Use the Rust kits as local Cargo path
-dependencies. Lattice runs as native JavaScript. Each package's README covers
-its requirements and setup.
+The Rust kits are published on crates.io and Lattice on npm. Each package's README covers its requirements and setup.
 
 | Package | Use it to | Start here |
 | --- | --- | --- |
@@ -81,9 +77,10 @@ This repository contains the source for Shield, Testrun, Hub, and the libraries,
 Workbench's guides and releases. Workbench's implementation lives in a private
 repository.
 
-Start with the package's README for setup and checks. Run Cargo commands from
-the Rust package's own directory. For example, to run Agent Kit's tests,
-use these commands from the repository root.
+To build a product from source, start with the `DEVELOPMENT.md` in its package:
+[Testrun](packages/testrun/DEVELOPMENT.md), [Shield](packages/shield/DEVELOPMENT.md),
+[Hub](packages/hub/DEVELOPMENT.md), or the library's own. Run Cargo commands from the Rust package's own directory. For
+example, to run Agent Kit's tests, use these commands from the repository root.
 
 ```sh
 cd packages/agent-kit

@@ -37,9 +37,5 @@ read the [integration workflow](guides/integration.md).
 - [Limits](reference/limits.md) — size, count and time budgets.
 - [Errors and troubleshooting](reference/errors.md) — refusals and recovery steps.
 
-## Contributing
-
-- [Development](contributing/development.md) — build, checks and test tooling.
-
 These guides describe the supported public API. Generated rustdoc supplies exact
 signatures and error variants.

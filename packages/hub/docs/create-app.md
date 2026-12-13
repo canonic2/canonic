@@ -155,10 +155,8 @@ are repaired through manifest validation, update and export verification.
 
 ## Current limits
 
-The guided native path supports Claude Code. Codex is rejected before remote
-creation because its callback derivation and credential isolation still need
-acceptance. The shared publisher has fixture-tested Claude and Codex encodings;
-that does not establish a working Codex app-creation flow.
+App creation supports Claude Code. Hub refuses to create an app for Codex, before
+anything is created in Slack.
 
 The command verifies the saved Slack app settings and publishes the selected
 configuration. Sign in through Claude Code and check tool discovery, the

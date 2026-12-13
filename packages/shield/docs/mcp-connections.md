@@ -58,7 +58,7 @@ Shell prefix rules do not decide MCP calls.
 
 With policy schema version 2, a policy Allow for a third-party MCP call in
 Claude Code's Accept Edits mode leaves approval to Claude Code. An active pack
-can [declare a native permission](#declare-native-claude-permissions) for an
+can [declare a native permission](#declare-native-tool-permissions) for an
 exact tool. Shield's PreToolUse hook still returns applicable policy Ask and
 Deny decisions. Claude reports the server name and configuration scope. A session
 can keep using its startup connection after the project file changes.

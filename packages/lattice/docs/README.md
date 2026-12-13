@@ -47,9 +47,7 @@ Read these in order. The examples grow from one task into a task list.
 The repository includes three runnable examples:
 
 - [Guide tutorial](../examples/tutorial/README.md) runs the component, reflected
-  input and retained-list recipes shown in this guide. Its browser cases import
-  those source implementations directly.
-
+  input and retained-list recipes shown in this guide.
 - [Filters](../examples/filters/index.html) shares a query across several fields.
   Its [entry](../examples/filters/app.js), [capability](../examples/filters/filters.js)
   and [bindings](../examples/filters/bindings.js) show the full state-to-element flow.
@@ -57,4 +55,3 @@ The repository includes three runnable examples:
   fixed-height windowed list. Start here after the list chapters.
 
 Use the [quick start](guide/quick-start.md) to serve these pages locally.
-Repository setup and development commands belong to the [package README](../README.md).

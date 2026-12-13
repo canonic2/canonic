@@ -94,5 +94,5 @@ Use `diagnostics read` only for explicit private raw bytes. Imported UTF-8
 analyzed offline; broad bugreports require deliberate file selection and remain
 broad, with unknown per-row app scope. Binary protobuf/ZIP reports and full native
 symbolication are not decoded. See [formats](diagnostic-formats.md) and
-[privacy/retention](diagnostic-access.md). Native app/capture overhead and live
-physical/emulator/OEM behavior have not been measured by the owned fixture tests.
+[privacy/retention](diagnostic-access.md). Capture overhead and
+physical or OEM devices are unverified; see [what is verified](diagnostic-verification.md).

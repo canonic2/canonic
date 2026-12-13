@@ -8,8 +8,8 @@ that produced a decision.
 
 - [Your first Shield project](getting-started.md) walks you through setup,
   connecting an agent, and inspecting a request.
-- [Install and update Shield](installation.md) covers source and portable
-  installation, updates, and removal.
+- [Install and update Shield](installation.md) covers the installer, manual
+  archives, updates, and removal.
 - [What is Shield?](introduction.md) explains project policy, agent enforcement,
   and what Shield checks.
 - [Understand policy decisions](policy-decisions.md) explains Allow, Ask and
@@ -78,5 +78,3 @@ that produced a decision.
   missing integrations, invalid policy, and recovery errors.
 - [Compiled policy cache](compiled-cache.md) explains where the cache lives and
   how to choose another location.
-- [Developing Shield](development.md) covers build, verification, and diagnostics
-  for contributors to the public source.

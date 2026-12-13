@@ -10,22 +10,14 @@ supplies the request handler and decides which resources keep the manager alive.
 ## Add the library
 
 Process Kit is published on crates.io as `canonic-process-kit`. It supports
-macOS, Linux and Windows 10 version 1803 or later. Consumers require Rust 1.102
-or newer; the checkout pins its own development toolchain.
+macOS, Linux and Windows 10 version 1803 or later, and requires Rust 1.102 or
+newer.
 
 Add the library and `serde_json`, which carries request and reply bodies in the
 manager/client example:
 
 ```sh
 cargo add canonic-process-kit serde_json
-```
-
-To use Process Kit from a sibling checkout instead, add this to `Cargo.toml`
-and adjust the path to your checkout's `packages/process-kit` directory:
-
-```toml
-[dependencies]
-canonic-process-kit = { path = "../process-kit" }
 ```
 
 ## Start a manager and client
@@ -65,7 +57,7 @@ your adapters supply process control, protocol compatibility and owner-loss clea
 
 ## Development
 
-See [Development](docs/development.md) for individual checks and fixture
+See [Development](DEVELOPMENT.md) for individual checks and fixture
 ownership. Tests and socket fixtures use their own temporary roots.
 
 ## License

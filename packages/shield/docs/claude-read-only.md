@@ -11,6 +11,16 @@ Code 2.1.292 process and a local provider. It has no runtime dependencies; your
 host supplies the SDK. It does not install CLI settings. For a normal coding
 session, use [native project setup](claude-project.md).
 
+## Get the adapter
+
+[Install Shield](installation.md), then clone the
+[Canonic repository](https://github.com/canonic2/canonic) at the tag of your
+installed version, such as `shield/v0.79.0`. The adapter is plain JavaScript in
+`packages/shield/adapters/` and needs no build. Keep the clone and the installed
+`shield` on the same version. The examples below use `/path/to/canonic` for the
+clone and `/path/to/shield` for the installed executable, which `command -v shield`
+prints.
+
 ## Explicit general-runtime registration
 
 The separate `claude-runtime-read-only` module opts into `general-runtime-v1`.
@@ -43,12 +53,13 @@ developer. The token stays outside model input and command arguments.
 
 The profile authorizes only the fixed read mapping. It adds no policy permission
 and cannot bypass Deny or the exact-read approval required by Ask. Callback
-session labels are attribution, not proof of a native Claude session. This new
-mapping has no installed-host acceptance claim; the SDK/version evidence below
-describes the retained adapter.
+session labels are attribution, not proof of a native Claude session. This profile
+is untested with a live Claude session; the SDK versions above apply to
+`createClaudeReadOnlyHooks` and `createClaudeReadOnlySession`.
 
 Import `createClaudeRuntimeReadOnlyClient` from
-`adapters/src/modules/claude-runtime-read-only/index.mjs` for this profile. It
+`packages/shield/adapters/src/modules/claude-runtime-read-only/index.mjs` in your
+[copy of the adapter](#get-the-adapter). It
 returns `{hooks, close}`. Pass `hooks` to your trusted SDK host and await `close()`
 when the session ends. Supply `binary`, `project`, the reviewed `binaryDigest`
 and optional `timeoutMs` from trusted application configuration. Closing cancels
@@ -119,7 +130,7 @@ An unmatched read returns Ask: the adapter blocks it and stores a pending
 request for operator review. Deny blocks without creating a request. Native
 prompts cannot bypass these outcomes, and rules cannot enable unsupported tools.
 
-Import the adapter from this private checkout in a trusted SDK host:
+Import the adapter in a trusted SDK host:
 
 ```js
 import { query } from '@anthropic-ai/claude-agent-sdk';
@@ -127,7 +138,7 @@ import { createClaudeReadOnlyHooks } from '/path/to/canonic/packages/shield/adap
 
 const root = '/path/to/acme';
 const hooks = await createClaudeReadOnlyHooks({
-  binary: '/path/to/canonic/packages/shield/target/release/shield',
+  binary: '/path/to/shield',
   project: root,
   timeoutMs: 5000,
 });
@@ -165,7 +176,7 @@ import { createClaudeReadOnlySession } from '/path/to/canonic/packages/shield/ad
 
 async function readWithApproval(showHumanForm) {
   const options = await createClaudeReadOnlySession({
-    binary: '/path/to/canonic/packages/shield/target/release/shield',
+    binary: '/path/to/shield',
     project: '/path/to/acme',
     onElicitation: (request, context) => showHumanForm(request, context.signal),
   });
@@ -193,9 +204,8 @@ once unchanged after acceptance. A different factory, session, path or window
 cannot consume it. Policy editing, other MCP servers and process tools remain
 outside this read-only session.
 
-The pinned SDK's elicitation callback and exact read retry are covered by owned
-local-provider tests for Accept and Decline. This is an application-supplied form
-interface; the noninteractive example above supplies no such interface.
+Your application supplies this form interface; the noninteractive example above
+has none.
 
 ## Supported reads and failures
 
