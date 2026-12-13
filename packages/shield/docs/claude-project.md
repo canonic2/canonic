@@ -529,9 +529,22 @@ failure handling. Codex setup writes encoded Windows command hooks. Claude's
 Shield checks literal calls to `git`, `rg`, `node`, `rustc`, `cargo`, `make`,
 `just` and `shield`. PowerShell commands can use non-expanding quotes, the call
 operator `&`, and semicolons or newlines between commands; cmd commands can use
-`&`, `&&` and `||`. Shield refuses other syntax under every mode, including
-PowerShell `&&` and `||`, variable expansion, redirection, cmdlets, batch files,
-empty arguments and embedded quotes.
+`&`, `&&` and `||`. Shield refuses other syntax under every mode, and while
+enforcement is disabled, including PowerShell `&&` and `||`, variable expansion,
+redirection, cmdlets, batch files, empty arguments and embedded quotes.
+
+Shield can read a command that runs other code, such as `node report.mjs`,
+`node -e "…"` or `git bisect run`, but not what that code does. In PowerShell and
+cmd it refuses these commands, with three exceptions:
+
+- A rule [trusts the script](policy-rules.md#trust-a-bounded-command-that-executes-code)
+  and it is the whole command.
+- The session is in [`allow-all`](session-modes.md#modes). The command runs.
+- [Enforcement is disabled](project-review.md#disable-or-enable-shield). Your
+  agent's own permissions decide.
+
+In the last two cases, Shield still refuses a command that it sees change a
+protected file or run the `shield` CLI.
 
 Gemini and Antigravity also have [native integrations](google-agents.md), with
 their own tool mappings and host limits. Native hooks cannot consume

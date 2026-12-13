@@ -179,7 +179,17 @@ fn native_sequence_diagnostics_share_parser_owned_coverage_and_decisions() {
         let analysis = shell::analyze(source, dialect, &root, &root, &evaluator).unwrap();
         assert_eq!(analysis["decision"], expected, "{source}: {analysis}");
         assert_eq!(shell::supported_dialect(&analysis), admitted, "{analysis}");
-        assert_eq!(shell::opaque_native(&analysis), !admitted, "{analysis}");
+        assert_eq!(
+            shell::unsupported_native(&analysis),
+            !admitted,
+            "{analysis}"
+        );
+        // A script launch is read in full, though no analysis vouches for it.
+        assert_eq!(
+            shell::opaque_native(&analysis),
+            !admitted && source != "node -e dangerous",
+            "{analysis}"
+        );
         let input = Input::Shell {
             source: source.into(),
             dialect: serde_json::to_value(dialect)

@@ -313,26 +313,39 @@ fn disabled_enforcement_leaves_partly_analyzed_commands_to_the_host() {
     confirm_mode(&context, &connection, "disable");
     for adapter in crate::agents::ADAPTERS {
         let agent = adapter.spec().id;
-        // Codex and Gemini submit PowerShell on Windows, whose partly analyzed
-        // forms stay refused; OpenCode reports every shell launch as unmodeled.
-        if agent == "opencode" || cfg!(windows) && ["codex", "gemini"].contains(&agent) {
+        // OpenCode reports every shell launch as unmodeled.
+        if agent == "opencode" {
             continue;
         }
-        for source in [
-            "node tools/report.mjs --body-file notes.txt",
-            "python3 tools/report.py",
-            "ls \"$ACME_FOLDER\"",
-            "git log $(git merge-base HEAD main)",
-            "for name in a b; do echo \"$name\"; done",
-            "eval \"$ACME_UNVERIFIED_COMMAND\"",
+        // Codex and Gemini submit PowerShell on Windows, whose parser reads
+        // only literal calls to a few programs.
+        let powershell = cfg!(windows) && ["codex", "gemini"].contains(&agent);
+        for (source, powershell_reads) in [
+            ("node tools/report.mjs --body-file notes.txt", true),
+            ("python3 tools/report.py", false),
+            ("ls \"$ACME_FOLDER\"", false),
+            ("git log $(git merge-base HEAD main)", false),
+            ("for name in a b; do echo \"$name\"; done", false),
+            ("eval \"$ACME_UNVERIFIED_COMMAND\"", false),
         ] {
-            assert_eq!(
-                shell_tool(root.path(), agent, source),
-                adapter.abstain(Event::Before),
-                "{agent}: {source}"
-            );
+            let reply = shell_tool(root.path(), agent, source);
+            if powershell && !powershell_reads {
+                assert_eq!(denial_decision(&reply), "deny", "{agent}: {source}");
+            } else {
+                assert_eq!(reply, adapter.abstain(Event::Before), "{agent}: {source}");
+            }
         }
     }
+    let powershell = |source: &str| {
+        tool(
+            root.path(),
+            "claude",
+            "PowerShell",
+            &json!({"command":source}),
+        )
+    };
+    assert_eq!(powershell("node tools/report.mjs; git status"), json!({}));
+    assert_unsupported_shell(&powershell("node tools/report.mjs | Out-File notes.txt"));
 }
 
 #[test]

@@ -102,7 +102,9 @@ fn floor(
             "operator-cli"
         });
     }
-    if opaque_shell(value) || protected_removal(value, cwd, owner, guard) {
+    if crate::shell::opaque_native(&value["_shell_analysis"])
+        || protected_removal(value, cwd, owner, guard)
+    {
         return Err("protected-access");
     }
     match footprint(value, owner, cwd, guard).finding.0 {
@@ -139,9 +141,9 @@ fn disabled_shell(
         working_files,
     )
     .map_err(|_| "protection-failure")?;
-    // Partial coverage of a readable dialect is ordinary: an empty policy
+    // Partial coverage of readable source is ordinary: an empty policy
     // vouches for no script or expansion. `floor` inspects what was read.
-    if !crate::shell::supported_dialect(&analysis) {
+    if crate::shell::opaque_native(&analysis) {
         return Err("unsupported-shell");
     }
     Ok(analysis)
@@ -238,7 +240,7 @@ pub(super) fn resolve(
                         "codex-prefix-drift" | "codex-prefix-unverified" | PROJECT_PREFIX_AUTHORITY
                     )
                 )
-                || fixed(value, owner, cwd, guard)
+                || fixed(value, owner, cwd, guard, native.session_mode)
         );
         value["deny_rules"] = deny_rules(value);
         if value["code"] == "policy-deny"
@@ -371,9 +373,15 @@ fn deny_rules(value: &Value) -> Value {
 }
 
 /// Opaque shell grammar has no verified footprint, so it may reach any path.
-fn opaque_shell(value: &Value) -> bool {
+/// Only `allow-all`, which keeps just the floor, also runs a native command
+/// that was read but not fully analyzed, such as a script launch.
+fn unsupported_shell(value: &Value, mode: Mode) -> bool {
     let shell = &value["_shell_analysis"];
-    crate::shell::opaque_native(shell)
+    if mode.allows_denies() {
+        crate::shell::opaque_native(shell)
+    } else {
+        crate::shell::unsupported_native(shell)
+    }
 }
 
 fn file_access(value: &Value) -> paths::Access {
@@ -428,9 +436,9 @@ fn footprint(
 /// Whether the request still reaches protected state with every operator-openable
 /// group open: review state, caches, the `.shield` folder or its ignore file, a
 /// working-folder root or the operator CLI.
-fn fixed(value: &Value, owner: &Path, cwd: &Path, guard: paths::Guard<'_>) -> bool {
+fn fixed(value: &Value, owner: &Path, cwd: &Path, guard: paths::Guard<'_>, mode: Mode) -> bool {
     let open = opened(guard);
-    opaque_shell(value)
+    unsupported_shell(value, mode)
         || paths::operator_cli(&value["_shell_analysis"], cwd)
         || protected_removal(value, cwd, owner, open)
         || footprint(value, owner, cwd, open).finding.0 >= paths::Protection::CwdUnresolved
@@ -463,7 +471,7 @@ fn gate(
     // No native resource protection can be inferred from an opaque grammar.
     // A standing Ask fallback must not allow that grammar to edit protected
     // state without a verified footprint.
-    if opaque_shell(value) {
+    if unsupported_shell(value, native.session_mode) {
         block(value, "unsupported-shell");
         return Ok(());
     }
