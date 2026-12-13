@@ -520,65 +520,45 @@ fn trusted_execution_covers_only_its_own_direct_command_in_lists() {
 // Shield does not follow `cd` on Windows, so every command after it asks.
 #[cfg(unix)]
 #[test]
-fn trusted_execution_needs_current_environment_after_cd() {
+fn trusted_execution_keeps_the_reported_environment_after_cd() {
     let project = assert_fs::TempDir::new().unwrap();
     std::fs::create_dir(project.path().join("subdir")).unwrap();
     let cwd = project.path().to_str().unwrap();
-    let environment = BTreeMap::from([("PWD".into(), cwd.into())]);
-    let mut files = crate::location::WorkingFiles::default();
-    files.observe_environment(std::iter::once("PWD".into()));
-    for (cd, requirement) in [
-        ("cd -P ./subdir", json!({"fields":{"PWD":cwd}})),
-        ("cd .", json!({"unset_or_empty":["OLDPWD"]})),
-        ("cd .", Value::Null),
-    ] {
-        let mut rule = test_rule();
-        let checks_environment = !requirement.is_null();
-        if checks_environment {
-            rule["requirements"]["environment"] = requirement;
-        } else {
-            rule["requirements"]
-                .as_object_mut()
-                .unwrap()
-                .remove("environment");
-        }
-        let evaluator = pack(&rule, true, "recommended", &json!({}), None);
-        for dialect in [Dialect::Bash, Dialect::Posix] {
-            let evaluate = |source: &str| {
-                analyze_with_working_files(
-                    source,
-                    dialect,
-                    cwd,
-                    Some(&environment),
-                    cwd,
-                    &evaluator,
-                    &|| Ok(()),
-                    Some(&files),
-                )
-                .unwrap()
-            };
-            assert_eq!(evaluate("node --test")["decision"], "allow");
-            let source = format!("{cd} && node --test");
-            let report = evaluate(&source);
-            assert_eq!(shell_operation(&report, "cd")["decision"], "allow");
-            assert_eq!(report["decision"], "ask", "{dialect:?} {source}: {report}");
-            let node = shell_operation(&report, "node");
-            assert_eq!(node["context"]["environment_known"], false);
-            let evaluation = &node["evaluation"]["evaluation"];
-            if checks_environment {
-                assert!(
-                    evaluation["requirement_checks"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(
-                            |check| check["predicate_path"] == "/requirements/environment"
-                                && check["code"] == "evidence_unavailable"
-                        ),
-                    "{node}"
+    let evaluator = pack(&test_rule(), true, "recommended", &json!({}), None);
+    let evaluate = |source: &str, dialect, observed: &str, reported: bool| {
+        let environment = BTreeMap::from([(observed.to_owned(), "acme".to_owned())]);
+        let mut files = crate::location::WorkingFiles::default();
+        files.observe_environment(std::iter::once(observed.into()));
+        analyze_with_working_files(
+            source,
+            dialect,
+            cwd,
+            reported.then_some(&environment),
+            cwd,
+            &evaluator,
+            &|| Ok(()),
+            Some(&files),
+        )
+        .unwrap()
+    };
+    for dialect in [Dialect::Bash, Dialect::Posix] {
+        for reported in [true, false] {
+            for (source, observed, expected) in [
+                ("cd -P ./subdir && node --test", "ACME", "allow"),
+                ("cd . && node --test", "ACME", "allow"),
+                ("cd subdir; node --test", "ACME", "allow"),
+                ("cd subdir && node --test", "NODE_OPTIONS", "ask"),
+                (
+                    "export NODE_OPTIONS=acme && cd subdir && node --test",
+                    "ACME",
+                    "ask",
+                ),
+            ] {
+                let report = evaluate(source, dialect, observed, reported);
+                assert_eq!(
+                    report["decision"], expected,
+                    "{dialect:?} {source} {observed} {reported}: {report}"
                 );
-            } else {
-                assert_eq!(evaluation["decision"], "allow");
             }
         }
     }

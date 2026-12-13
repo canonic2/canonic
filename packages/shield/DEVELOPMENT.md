@@ -522,6 +522,9 @@ installer verifies the signature before replacing the installed binary and
 stops if signing fails. `--company-signed` requires a signature; `--unsigned`
 installs without it.
 
+A prerelease build such as `0.84.0-dev.1` counts as the release it leads to when
+a pack's `engines.shield` range is checked.
+
 For one adapter or local SDK regression against the current development binary,
 use `cargo xtask adapter-test --file adapters/path/to/file.test.mjs --filter 'test name'`
 from this package. It builds `target/debug/shield` and supplies that binary

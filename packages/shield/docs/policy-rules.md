@@ -865,10 +865,12 @@ In Bash and POSIX shells, the same rule can cover a direct literal invocation
 in a sequential or `&&` list. For example,
 `node tools/check.mjs && git status --short` can be allowed when both commands
 pass their respective checks. Every operation in the list still needs coverage
-and permission. Earlier commands can invalidate evidence a later command needs.
-For example, `cd` can change `PWD` or `OLDPWD`, leaving a later interpreter's
-launch environment uncertain. Trust applies to a literal invocation without
-redirections, assignments, wrappers or substitutions.
+and permission. A command after `cd folder &&` is checked from that folder with
+the same environment. Earlier commands can invalidate evidence a later command
+needs. For example, `export` or `source` can change variables, so a rule that
+checks the environment asks for an interpreter that runs after them. Trust applies
+to a literal invocation without redirections, assignments, wrappers or
+substitutions.
 Pipelines and other compound forms keep their usual review. For Codex access
 outside its sandbox, review a separate [prefix permission](#codex-prefix-rules).
 
