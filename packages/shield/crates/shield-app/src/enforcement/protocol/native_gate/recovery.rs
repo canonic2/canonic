@@ -33,8 +33,16 @@ pub(in crate::enforcement::protocol) fn inspect(
     match &input.operation {
         Operation::Shell { .. } => {
             let operation = serde_json::to_value(&input.operation).map_err(|_| "invalid-input")?;
-            value["_shell_analysis"] =
-                super::disabled_shell(owner, &cwd, &operation, native.working_files)?;
+            let analysis = super::disabled_shell(owner, &cwd, &operation, native.working_files)?;
+            // A person approves this exact request without policy evidence, so
+            // it needs complete coverage, unlike a disabled checkout.
+            if !matches!(
+                analysis["coverage"].as_str(),
+                Some("single-literal-invocation" | "structured-literal-operations")
+            ) {
+                return Err("unsupported-shell".into());
+            }
+            value["_shell_analysis"] = analysis;
         }
         Operation::File {
             action,
