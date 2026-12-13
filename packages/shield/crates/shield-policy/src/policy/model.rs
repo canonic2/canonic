@@ -414,7 +414,7 @@ impl PackDocument {
         let requirement = semver::VersionReq::parse(&self.engines.shield)
             .map_err(|_| Error::Contract("invalid Shield version requirement"))?;
         let version = super::engine::current().map_err(|_| Error::Syntax)?;
-        if !requirement.matches(&version) {
+        if !super::engine::supports(&requirement, &version) {
             return Err(Error::Engine {
                 pack: self.id.clone(),
                 required: self.engines.shield.clone(),
@@ -487,10 +487,9 @@ impl CustomDocument {
 pub(super) const DIRECTORY_OPTIONS: &str = "directory-options-v1";
 /// Whether a requirement that excludes `running` asks for a newer Shield: a
 /// lower bound, not an upper one, is what rejects it. Bounds are compared
-/// with the release the running version belongs to, since semver's
-/// prerelease rule would otherwise make every plain bound reject it.
+/// with the release the running version belongs to, as `engine::supports` does.
 pub(super) fn requires_newer(requirement: &semver::VersionReq, running: &semver::Version) -> bool {
-    let running = &semver::Version::new(running.major, running.minor, running.patch);
+    let running = &super::engine::release(running);
     requirement
         .comparators
         .iter()

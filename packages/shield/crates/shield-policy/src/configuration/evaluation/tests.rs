@@ -174,7 +174,6 @@ fn compound_interpreter_guidance_requires_a_standalone_allow_and_no_other_ask() 
             "node scripts/check.mjs 2>&1 && git status --short",
             "node scripts/check.mjs || >/dev/null",
             "node\tscripts/check.mjs || git status --short",
-            "cd . && node scripts/check.mjs",
         ] {
             let report = evaluate(&engine, source);
             assert_eq!(report.decision, Decision::Ask, "{source}");

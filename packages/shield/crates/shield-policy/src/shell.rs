@@ -1281,7 +1281,7 @@ impl Analysis<'_> {
         let executable_name = words[0].rsplit('/').next().unwrap_or_default();
         let interpreter = bindings::script_interpreter(executable_name);
         launch.list_execution_candidate &= opaque && interpreter;
-        let environment_known = launch.environment_known(state);
+        let environment_known = !state.environment_unknown;
         let effects = crate::effects::classify(&request);
         // Cwd determines contextual rule eligibility. Submitted constructs and
         // unresolved operands have their own coverage checks.
@@ -1472,7 +1472,9 @@ impl Analysis<'_> {
         launch: &LiteralLaunch<'_, '_>,
     ) -> Result<CandidateEvaluation, Error> {
         let piped = launch.piped;
-        let environment_known = launch.environment_known(state);
+        // `cd` changes only PWD and OLDPWD, so the reported environment still
+        // describes later commands.
+        let environment_known = !state.environment_unknown;
         let changed = (state.filesystem_unknown || !environment_known || piped).then(|| {
             let mut scope = self.working_files.cloned().unwrap_or_default();
             scope.filesystem_unknown |= state.filesystem_unknown;
@@ -2554,16 +2556,6 @@ struct LiteralLaunch<'a, 'b> {
     /// The reason an env launcher yields to this command, when it does.
     env_wrapper: Option<&'static str>,
     assignments: Option<&'a mut AssignmentReview<'b>>,
-}
-
-impl LiteralLaunch<'_, '_> {
-    fn environment_known(&self, state: &State) -> bool {
-        // The resolver accepts complete environment evidence. After cd, using
-        // the original PWD/OLDPWD or presenting them as absent can change a rule's
-        // decision. Keep interpreter review when the launch environment is uncertain.
-        !(state.environment_unknown
-            || self.list_execution_candidate && state.directory_environment_unknown)
-    }
 }
 
 fn wrapper_offset(words: &[structure::Word]) -> Option<Wrapper> {

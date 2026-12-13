@@ -240,7 +240,7 @@ fn unsupported_release(bytes: &str) -> bool {
         .or_else(|| header.engine.as_str())
         .and_then(|range| semver::VersionReq::parse(range).ok())
         .zip(current.ok())
-        .is_some_and(|(range, current)| !range.matches(&current))
+        .is_some_and(|(range, current)| !policy::engine::supports(&range, &current))
 }
 fn matches_entry(pack: &policy::Pack, entry: &Entry) -> Result<(), Error> {
     if pack.id() != entry.id.to_string() || pack.version() != entry.version.to_string() {

@@ -859,11 +859,34 @@ fn a_prerelease_shield_is_too_new_for_an_upper_bound_it_fails() {
         ("^0.79", true),
     ] {
         let requirement = semver::VersionReq::parse(required).unwrap();
-        assert!(!requirement.matches(&running), "{required}");
+        assert!(!engine::supports(&requirement, &running), "{required}");
         assert_eq!(
             super::model::requires_newer(&requirement, &running),
             newer,
             "{required}"
+        );
+    }
+}
+
+#[test]
+fn a_prerelease_shield_loads_packs_for_the_release_it_leads_to() {
+    for (running, required, accepted) in [
+        ("0.84.0-dev.1", ">=0.83.0", true),
+        ("0.84.0-dev.1", ">=0.83.0, <1.0.0", true),
+        ("0.84.0-dev.1", ">=0.84.0", true),
+        ("0.84.0-dev.1", "=0.84.0-dev.1", true),
+        ("0.84.0-dev.1", ">=0.85.0", false),
+        ("0.84.0-dev.1", "<0.84.0", false),
+        ("0.84.0", ">=0.84.0", true),
+        ("0.84.0", "<0.84.0", false),
+    ] {
+        let _engine = engine::enter(Some(running.parse().unwrap()));
+        let mut document = document("acme/test", vec![rule("read", "exact", &["read"], "allow")]);
+        document["engines"] = json!({"shield":required});
+        assert_eq!(
+            Pack::from_yaml(&document.to_string()).is_ok(),
+            accepted,
+            "{running} {required}"
         );
     }
 }
