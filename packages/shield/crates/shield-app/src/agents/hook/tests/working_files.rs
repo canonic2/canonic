@@ -779,6 +779,47 @@ fn approved_external_workdirs_keep_launch_policy_and_path_permissions() {
 
 #[cfg(unix)]
 #[test]
+fn approved_nested_workdirs_keep_launch_policy_and_path_permissions() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let nested = root.join(".gate/worktrees/acme");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("note.txt"), "Acme note").unwrap();
+    let context = scoped_project(&root);
+    // A nested enrollment must neither supply policy nor defeat an explicit
+    // write-root approval made under the launch enrollment.
+    let empty = Bundle::capture("schema_version: 1\npacks: []\n", &[], None).unwrap();
+    review::mcp::initialize_fixture(&nested, &empty);
+    let decide = |command| native_shell_at(&context, &nested, "codex", command);
+    assert_eq!(decide("cat note.txt")["code"], "invalid-context");
+    let config = root.join(".shield/config.yml");
+    for access in ["read", "write"] {
+        fs::write(
+            &config,
+            json!({"schema_version":1,"packs":[],"rules":"rules.yml",
+                "access_paths":{access:[nested]}})
+            .to_string(),
+        )
+        .unwrap();
+        if access == "read" {
+            assert_eq!(decide("cat note.txt")["code"], "invalid-context");
+            continue;
+        }
+        for command in ["cat note.txt", "printf x > note.txt", "acme-project-only"] {
+            let reply = decide(command);
+            assert_eq!(reply["decision"], "allow", "{command}: {reply}");
+        }
+        for command in ["acme-denied", "printf x > .shield/config.yml"] {
+            let reply = decide(command);
+            assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        }
+    }
+    fs::write(config, "schema_version: 1\npacks: []\nrules: rules.yml\n").unwrap();
+    assert_eq!(decide("cat note.txt")["code"], "invalid-context");
+}
+
+#[cfg(unix)]
+#[test]
 fn commands_reaching_an_approved_write_root_name_the_working_recovery() {
     let fixture = assert_fs::TempDir::new().unwrap();
     let parent = fixture.path().canonicalize().unwrap();
