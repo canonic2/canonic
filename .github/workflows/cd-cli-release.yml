@@ -421,9 +421,10 @@ jobs:
     name: Publish
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    environment: github-release
     permissions:
       actions: read
-      contents: write
+      contents: read
     steps:
       # The candidate's own commit supplies its release notes and manifests.
       - *checkout
@@ -442,10 +443,24 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.5
+      # Compile dependencies before the release token exists in this job.
+      - name: Build the publisher
+        working-directory: packages/${{ inputs.product }}
+        run: cargo build --locked --package xtask
+      # GitHub refuses github.token a release on a commit whose workflow files
+      # differ from those on main, which moves on after the release commit.
+      - name: Create a release token
+        id: release-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
       - name: Verify signed candidates and publish GitHub release
         working-directory: packages/${{ inputs.product }}
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
           RELEASE_VERSION: ${{ inputs.version }}
           SIGNING_PUBLIC_PEM: ${{ vars.CANONIC_LINUX_SIGNING_PUBLIC_PEM }}
           CANONIC_MACOS_SIGNING_FINGERPRINT: ${{ vars.CANONIC_MACOS_SIGNING_FINGERPRINT }}
