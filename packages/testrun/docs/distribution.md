@@ -83,13 +83,17 @@ its runner resources in `~/.local/share/testrun` by default. With the
 command directory on your PATH, run `testrun --version`. See
 [Development](development.md) for build requirements and options.
 
-On macOS and Linux, add `--company-signed` to require company signing and
-verification before replacing the installed binary. Set
-`CANONIC_MACOS_SIGNING_IDENTITY` to the full Canonic Inc. Developer ID
-Application name on macOS. On Linux, configure Cosign 3.1.3 or newer, the
-Azure Key Vault URI in `CANONIC_LINUX_SIGNING_KEY`, and the independently
-trusted public PEM in `CANONIC_LINUX_SIGNING_PUBLIC_KEY`. Runner resources
-are installed at the usual path.
+You don't need a signing key to install from source. Without one, the
+installer says that company signing isn't configured and installs your build.
+
+Canonic maintainers get a company-signed build by default on macOS and Linux
+when signing is configured. Set `CANONIC_MACOS_SIGNING_IDENTITY` to the full
+Canonic Inc. Developer ID Application name on macOS. On Linux, configure
+Cosign 3.1.3 or newer, the Azure Key Vault URI in `CANONIC_LINUX_SIGNING_KEY`,
+and the independently trusted public PEM in `CANONIC_LINUX_SIGNING_PUBLIC_KEY`.
+The installer verifies the signature before replacing the installed binary,
+and stops if signing fails. `--company-signed` requires a signature, and
+`--unsigned` installs without it.
 
 ## Host requirements
 

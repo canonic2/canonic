@@ -5,7 +5,69 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{Result, run, signing};
+use crate::{Result, run, signing, workspace_root};
+
+/// Whether to apply the company signature. A configured signer is the default,
+/// and only a host without one, or `--unsigned`, installs without it.
+pub fn company_signed(requested: bool, unsigned: bool) -> Result<bool> {
+    if requested && unsigned {
+        return Err("Use either --company-signed or --unsigned".into());
+    }
+    if requested || unsigned {
+        return Ok(requested);
+    }
+    let settings = workspace_root()?.join(".env");
+    let settings = match fs::read_to_string(&settings) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("cannot read {}: {error}", settings.display())),
+    };
+    let configured = signer_configured(
+        std::env::consts::OS,
+        |name| std::env::var_os(name).is_some_and(|value| !value.is_empty()),
+        &settings,
+    )?;
+    if !configured {
+        println!("Company signing is not configured. Installing without the company signature.");
+    }
+    Ok(configured)
+}
+
+/// The environment can select a signer here. Signing settings in the
+/// checkout's `.env` need its local installer, so they stop the install
+/// instead of letting it continue unsigned.
+fn signer_configured(
+    os: &str,
+    in_environment: impl Fn(&str) -> bool,
+    settings: &str,
+) -> Result<bool> {
+    let signer = match os {
+        "macos" => "CANONIC_MACOS_SIGNING_IDENTITY",
+        "linux" => "CANONIC_LINUX_SIGNING_KEY",
+        _ => return Ok(false),
+    };
+    if in_environment(signer) {
+        return Ok(true);
+    }
+    let in_settings = settings.lines().any(|line| {
+        let Some((name, value)) = line.split_once('=') else {
+            return false;
+        };
+        let name = name.trim();
+        let name = name.strip_prefix("export ").unwrap_or(name).trim();
+        let value = value.trim();
+        // The fingerprint alone verifies release candidates; it cannot sign.
+        let selects = name == signer
+            || (os == "macos"
+                && name.starts_with("CANONIC_MACOS_SIGNING_")
+                && name != "CANONIC_MACOS_SIGNING_FINGERPRINT");
+        selects && !matches!(value, "" | "\"\"" | "''") && !value.starts_with('#')
+    });
+    if in_settings {
+        return Err("This checkout's .env configures company signing, which this command cannot open. Use the checkout's local installer, or pass --unsigned to install without the company signature".into());
+    }
+    Ok(false)
+}
 
 /// Cargo writes to a private root in company mode. Only the verified
 /// executable is renamed into bin, leaving Cargo's staging data behind.
@@ -194,6 +256,38 @@ fn valid_identity(identity: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_signing_is_the_default_and_never_becomes_unsigned() {
+        assert!(company_signed(true, false).unwrap());
+        assert!(!company_signed(false, true).unwrap());
+        assert!(company_signed(true, true).is_err());
+
+        let none = |_: &str| false;
+        for (os, signer) in [
+            ("macos", "CANONIC_MACOS_SIGNING_IDENTITY"),
+            ("linux", "CANONIC_LINUX_SIGNING_KEY"),
+        ] {
+            assert!(signer_configured(os, |name| name == signer, "").unwrap());
+            assert!(!signer_configured(os, none, "").unwrap());
+            for line in [
+                format!("{signer}=fixture"),
+                format!("export {signer}='a b'"),
+            ] {
+                let error = signer_configured(os, none, &line).unwrap_err();
+                assert!(error.contains("--unsigned"), "{error}");
+            }
+            let unset = format!("# {signer}=x\n{signer}=\n{signer}=\"\"\n{signer}= # later");
+            assert!(!signer_configured(os, none, &unset).unwrap());
+        }
+        // These verify release candidates and cannot sign.
+        let verify_only =
+            "CANONIC_MACOS_SIGNING_FINGERPRINT=ab\nCANONIC_LINUX_SIGNING_PUBLIC_KEY=/fixture.pem";
+        for os in ["macos", "linux"] {
+            assert!(!signer_configured(os, none, verify_only).unwrap());
+        }
+        assert!(!signer_configured("windows", |_| true, "").unwrap());
+    }
 
     #[test]
     fn company_mode_requires_the_full_developer_id_application_name() {

@@ -32,9 +32,10 @@ Tasks:
       native runner: the archive, its .sha256 and candidate.json in DIR.
   {linux}
   {sign}
-  install [--company-signed] [--prefix DIR] [-- CARGO_ARGS...]
-      Install shield into DIR/bin, default ~/.local/bin. On macOS the default is ad-hoc signing.
-      --company-signed verifies the staged binary before installation.
+  install [--company-signed | --unsigned] [--prefix DIR] [-- CARGO_ARGS...]
+      Install shield into DIR/bin, default ~/.local/bin. Configured company
+      signing is the default; the binary is verified before it is installed.
+      Without it, or with --unsigned, macOS builds are signed ad hoc.
       CARGO_ARGS reach cargo install: --profile diagnostic installs a build
       with debug symbols and automatic diagnostic logging.
   adapter-test --file FILE --filter PATTERN
@@ -202,11 +203,12 @@ fn release_build(args: &[String]) -> Result<()> {
 }
 
 fn install(args: &[String]) -> Result<()> {
-    let options = Options::parse_with(args, &["prefix"], &["company-signed"])?;
+    let options = Options::parse_with(args, &["prefix"], &["company-signed", "unsigned"])?;
     if let Some(argument) = options.positional.first() {
         return Err(format!("unexpected argument {argument}\n\n{}", usage()));
     }
-    let company_signed = options.flag("company-signed");
+    let company_signed =
+        local_install::company_signed(options.flag("company-signed"), options.flag("unsigned"))?;
     let prefix = match options.get("prefix") {
         Some(prefix) => PathBuf::from(prefix),
         None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(".local"),
