@@ -1014,14 +1014,14 @@ fn evaluate_inner(
     };
     // Shell programs can write relative to their cwd without naming a target.
     // File and web tools retain their operation-specific policy checks.
-    let approved_external_cwd = native.is_some()
+    let approved_cwd = native.is_some()
         && matches!(
             &input.operation,
             Operation::Shell { .. } | Operation::File { .. } | Operation::Web { .. }
         )
-        && !cwd.starts_with(root)
+        && !valid_scope
         && snapshot.allows_external_cwd(&cwd, !matches!(&input.operation, Operation::Shell { .. }));
-    if !cwd.is_dir() || !(valid_scope || approved_external_cwd) || cwd.to_str().is_none() {
+    if !cwd.is_dir() || !(valid_scope || approved_cwd) || cwd.to_str().is_none() {
         return (failure(id, "invalid-context"), 2);
     }
     let operation = match &input.operation {

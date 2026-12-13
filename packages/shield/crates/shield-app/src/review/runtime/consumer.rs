@@ -881,7 +881,13 @@ fn in_access_root(
     reads_only: bool,
 ) -> bool {
     crate::location::Observer::approved_roots(root, cwd, paths, reads_only)
-        .is_some_and(|roots| roots.iter().any(|path| cwd.starts_with(path)))
+        // The implicit project root must not admit an unapproved nested
+        // enrollment. Only an additional or verified workspace root can do so.
+        .is_some_and(|roots| {
+            roots
+                .iter()
+                .any(|path| path != root && cwd.starts_with(path))
+        })
 }
 
 /// Load the policy the project's files say now. The review state supplies only
