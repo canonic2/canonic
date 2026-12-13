@@ -429,4 +429,4 @@ Durations use `ms`, `s` or `m`.
 | A terminal goal times out on `wait` | Open the kept run root and the `.cast` recording from `--report-dir` to see the screen |
 
 Related: [Configure several projects](configuration.md),
-[CLI output](cli.md), [MCP transport](mcp.md).
+[CLI output](cli.md), [AI agents (MCP)](mcp.md).

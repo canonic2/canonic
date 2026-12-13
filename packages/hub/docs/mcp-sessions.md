@@ -206,7 +206,7 @@ callback.
 Hub-owned definitions currently refuse explicit OAuth `scopes` and public
 `headers`. Hub discovers scopes from the server's OAuth metadata and forwards
 headers sent by the agent.
-[Agent configuration](agent-configuration.md) describes definitions, agent
+[Set up Hub and your agents](agent-configuration.md) describes definitions, agent
 selection and publication.
 
 Setup refuses conflicting native entries. A dry run writes nothing. Setup

@@ -62,4 +62,4 @@ dependency advisories, sources and licenses, with crate-scoped exceptions for
 foldhash (Zlib), option-ext 0.2.0
 (MPL-2.0), and encoding_rs (BSD-3-Clause), matching existing consumer policies.
 
-[Usage and ownership](docs/README.md)
+[Agent Kit documentation](docs/README.md) covers using the library.

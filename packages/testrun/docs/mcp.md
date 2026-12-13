@@ -1,8 +1,11 @@
-# MCP transport
+# AI agents (MCP)
+
+<a id="mcp-transport"></a>
 
 Use [Agent setup](#agent-setup) to register Testrun. For your first target,
-follow [Getting started](getting-started.md) and use the corresponding tools
-below. For connection and recovery problems, see [Troubleshooting](troubleshooting.md).
+follow [Your first Testrun target](getting-started.md) and use the corresponding
+tools below. For connection and recovery problems, see
+[Troubleshoot Testrun](troubleshooting.md).
 
 ## Tool catalog
 

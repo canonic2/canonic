@@ -17,7 +17,7 @@ Consumers require Rust 1.102 or newer. Add the crates.io dependency with
 
 ## Set up your server
 
-Start with the [review-only example](docs/README.md#review-a-registration) to
+Start with the [quick start](docs/getting-started.md) to
 print a proposed Codex registration without changing configuration. For an
 existing server, connect its launch arguments and tool defaults to the setup flow:
 
@@ -45,8 +45,15 @@ configuration is written; publication alone does not establish a live connection
 - **Configuration primitives:** use the document codecs and storage APIs when
   your application owns the complete workflow.
 
-The [usage guide](docs/README.md) covers supported agents and scopes, tool
-permission reset, formatting behavior, ownership and conflict recovery.
+## Documentation
+
+- [Quick start](docs/getting-started.md) prints a proposed registration.
+- [Set up your server](docs/server-setup.md) covers guided setup, tool
+  approvals, prompt hooks, and the supported agents and scopes.
+- [Read and write agent files](docs/agent-files.md) covers encoders, formatting
+  behavior, and storage for your own workflow.
+
+The [full guide index](docs/README.md) groups all the guides.
 
 ## Development
 

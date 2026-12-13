@@ -54,8 +54,8 @@ that produced a decision.
   loading requirements.
 - [Configure project MCP servers](mcp-connections.md) covers connection bindings,
   pack permissions, and local stdio settings.
-- [Use Shield from an agent (MCP)](project-mcp.md) covers inspecting policy,
-  reading guides, and proposing changes for review.
+- [AI agents (MCP)](project-mcp.md) covers inspecting policy through Shield's
+  tools, reading guides, and proposing changes for review.
 
 ## Integrate Shield
 
@@ -78,3 +78,10 @@ that produced a decision.
   missing integrations, invalid policy, and recovery errors.
 - [Compiled policy cache](compiled-cache.md) explains where the cache lives and
   how to choose another location.
+
+## Read the docs offline
+
+`shield docs list` lists the pages bundled with your installed version.
+Try `shield docs search "session"` to find a topic or
+`shield docs read getting-started.md` to read a page. Agents can use the same
+guides through Shield's [MCP tools](project-mcp.md).

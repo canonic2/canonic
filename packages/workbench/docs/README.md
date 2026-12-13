@@ -8,8 +8,8 @@ share a screenshot with annotations and a prompt for a coding agent.
 
 <a id="start-here"></a>
 
-- [Getting started](getting-started.md) walks you through installation, your
-  first `workbench.yaml`, and opening a page on the canvas.
+- [Your first Workbench page](getting-started.md) walks you through
+  installation, your first `workbench.yaml`, and opening a page on the canvas.
 
 ## Work with pages
 
@@ -32,7 +32,8 @@ share a screenshot with annotations and a prompt for a coding agent.
 - [Vue previews](vue.md) covers single-file components, plugins, slots, and events.
 - [Astro previews](astro.md) covers server-rendered components and pages.
 - [HTML previews](html.md) covers plain HTML, CSS, and scripts.
-- [Custom adapters](custom-adapters.md) explains how to register another technology and configure the compiler.
+- [Custom adapters and compiler settings](custom-adapters.md) explains how to
+  register another technology and configure the compiler.
 
 ## Connect your implementation
 
@@ -47,4 +48,4 @@ share a screenshot with annotations and a prompt for a coding agent.
 - [Design-system export](design-system-export.md) explains the contents of the ZIP and how to use it.
 - [The VS Code extension](extension.md) covers commands, the server, runtime,
   files and network access, standalone use, and project manager recovery.
-- [Troubleshooting](troubleshooting.md) helps diagnose missing pages, lenses, stories, or screenshots.
+- [Troubleshoot Workbench](troubleshooting.md) helps diagnose missing pages, lenses, stories, or screenshots.

@@ -373,7 +373,7 @@ Hub's callback, `http://127.0.0.1:4850/callback`. Hub-owned definitions refuse
 explicit `scopes` and public `headers`; scopes come from OAuth metadata.
 Hub holds no API keys: a server that uses one keeps
 `owner: native` and the agent sends the key. See
-[Managed MCP logins](mcp-sessions.md).
+[Hub-held MCP logins](mcp-sessions.md).
 
 With Hub permission authority, use exact protocol tool names for decisions:
 

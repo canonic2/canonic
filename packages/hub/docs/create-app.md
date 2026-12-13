@@ -19,7 +19,7 @@ see [Create the app only](#create-the-app-only).
   `claude mcp login`. Pass `--claude-bin PATH` to `hub mcp app create slack` for another binary.
 - A Hub project in which you set up Claude Code with `hub setup --agent claude`,
   which also creates `.hub/config.yml` when the project has none; see
-  [Agent configuration](agent-configuration.md).
+  [Set up Hub and your agents](agent-configuration.md).
 - Permission to create an app in the intended Slack workspace, with a Slack
   app configuration access token generated from the Slack app management page.
   Hub explains acquisition before requesting hidden input.

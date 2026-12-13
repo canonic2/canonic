@@ -1,4 +1,6 @@
-# Use Shield from an agent (MCP)
+# AI agents (MCP)
+
+<a id="use-shield-from-an-agent-mcp"></a>
 
 MCP lets an agent inspect Shield policy, explain decisions, read guides, and
 propose changes. You approve changes through the host or terminal. Native hooks

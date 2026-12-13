@@ -5,7 +5,9 @@
 Testrun runs on macOS, Windows and Linux, on ARM64 and x64 (AMD64). The
 [Install page](https://canonic.sh/testrun/install/) lists the latest release.
 
-## Install from the terminal
+## Install Testrun
+
+<a id="install-from-the-terminal"></a>
 
 On macOS or Linux, run:
 
@@ -67,7 +69,9 @@ dependencies without opening a browser or downloading anything. For mobile
 targets, [check readiness](troubleshooting.md#the-device-is-missing-or-unavailable)
 using the target's discovered ID.
 
-## Update an existing installation
+## Update Testrun
+
+<a id="update-an-existing-installation"></a>
 
 Run the install command again. For a manual installation, replace the
 extracted `bin/` and `share/` directories with those from a newer archive.

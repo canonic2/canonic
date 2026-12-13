@@ -16,7 +16,7 @@ open a new page and repeat the step. If WebKit's browser process is lost, calls
 fail with `BACKEND_LOST`; disconnect, connect again and repeat the step. Use
 `testrun browser doctor --engine webkit --include-details` to check the available modes and
 preparation state for WebKit. For the first launch and a page check, follow
-[Getting started](getting-started.md#try-a-browser).
+[Try a browser](getting-started.md#try-a-browser).
 It prepares private pinned browser builds automatically, with Node and Playwright
 for Firefox/WebKit.
 You do not need a global Node, npm or Playwright installation.

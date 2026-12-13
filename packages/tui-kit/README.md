@@ -29,9 +29,9 @@ scenarios. Some components handle Esc and Ctrl-C locally; see
 [Gallery controls](docs/usage.md#gallery) for their exit and cancellation keys.
 
 The gallery also supports listing scenarios without an interactive terminal.
-See [Usage](docs/usage.md) for component and scenario arguments.
+See [Components and gallery](docs/usage.md) for component and scenario arguments.
 
-## Use the library
+## Add the library
 
 Add the library to your Rust package:
 
@@ -42,8 +42,8 @@ cargo add canonic-tui-kit
 Rust code imports the crate as `canonic_tui_kit`.
 
 For ordinary CLI questions, use the [shared prompt host](docs/cli-prompts.md).
-For a custom application, follow [Use components in your application](docs/usage.md#use-components-in-your-application)
-to acquire a terminal lease, render components and dispatch input. Importing the
+For a custom application, follow the [quick start](docs/getting-started.md)
+to dispatch input to components and handle their actions. Importing the
 library does not enter terminal modes or start an event loop. Plain and
 structured noninteractive output stay with the host.
 
@@ -57,8 +57,15 @@ structured noninteractive output stay with the host.
 | Navigate and inspect content | [Tree Browser](docs/usage.md#tree-browser), [Code and diff inspection](docs/usage.md#code-and-diff-inspection) |
 | Compose an application shell | [Dialogs](docs/usage.md#dialogs), [Commands and keyboard help](docs/usage.md#commands-and-keyboard-help), [Status panels](docs/usage.md#status-panels-and-notices), [Inline composition](docs/usage.md#inline-composition) |
 
-The [usage guide](docs/usage.md) owns detailed controls, lifecycle behavior and
-consumer responsibilities.
+## Documentation
+
+- [Quick start](docs/getting-started.md) asks a question and uses a component.
+- [Build consistent CLI prompts](docs/cli-prompts.md) covers guided steps,
+  choices, text input and reviews.
+- [Components and gallery](docs/usage.md) describes controls, lifecycle behavior
+  and consumer responsibilities.
+
+The [full guide index](docs/README.md) groups all the guides.
 
 ## Development
 

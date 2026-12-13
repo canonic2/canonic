@@ -1,4 +1,6 @@
-# Read every page
+# Paged results
+
+<a id="read-every-page"></a>
 
 List commands and tools accept `cursor` and `limit`. Start without a cursor,
 then send the returned `nextCursor` with the same filters. Stop when it is null.

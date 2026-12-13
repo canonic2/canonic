@@ -1,13 +1,13 @@
 # Testrun documentation
 
 Testrun lets you inspect and control iOS, Android and browser targets, and test
-command-line programs, from a CLI or a coding agent. Use it to reproduce behavior, capture evidence, and investigate
-app failures.
+command-line programs, from a CLI or a coding agent. Use it to reproduce
+behavior, capture evidence, and investigate app failures.
 
 ## Get started
 
-- [Getting started](getting-started.md) helps you choose a host and target, then
-  capture a mobile screenshot or check a browser's pages.
+- [Your first Testrun target](getting-started.md) helps you choose a host and
+  target, then capture a mobile screenshot or check a browser's pages.
 - [Install and update Testrun](distribution.md) covers terminal installers,
   release archives, updates, and target prerequisites.
 
@@ -28,9 +28,9 @@ app failures.
 ## Use the CLI and MCP
 
 - [CLI output](cli.md) covers readable and JSON results, exit status, and recovery.
-- [MCP transport](mcp.md) covers agent setup and the tool catalog.
+- [AI agents (MCP)](mcp.md) covers agent setup and the tool catalog.
 - [Configure several projects](configuration.md) shows how to select a project and profile.
-- [Read every page](pagination.md) shows how to follow cursors in paginated results.
+- [Paged results](pagination.md) shows how to follow cursors in paginated results.
 
 ## Investigate failures
 
@@ -63,4 +63,11 @@ app failures.
 - [Network requests and data inspection](diagnostic-network-data.md) covers retained request evidence and data access.
 - [Background, media, energy and device context](diagnostic-scenario-context.md) covers recording the conditions of a run.
 - [Check what a diagnostic workflow is verified for](diagnostic-verification.md) lists the tested hosts, targets, and runtimes.
-- [Troubleshooting](troubleshooting.md) helps diagnose installation, target readiness, and cleanup problems.
+- [Troubleshoot Testrun](troubleshooting.md) helps diagnose installation, target readiness, and cleanup problems.
+
+## Read the docs offline
+
+`testrun docs list` lists the pages bundled with your installed version.
+Try `testrun docs search "cleanup"` to find a topic or
+`testrun docs read getting-started.md` to read a page. Agents can use the
+`docs_list`, `docs_search` and `docs_read` [tools](mcp.md#tool-catalog).

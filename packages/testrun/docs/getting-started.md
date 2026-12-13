@@ -1,4 +1,4 @@
-# Getting started
+# Your first Testrun target
 
 Choose the host where Testrun runs and the target you want to test. Then
 capture a mobile screenshot or start a browser and verify its page list.

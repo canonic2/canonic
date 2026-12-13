@@ -4,43 +4,52 @@ Lattice helps you keep JavaScript state and a browser interface in step. You
 change state, select the values a view needs, and apply those values to native
 elements or Web Components.
 
-Start with the guide if you are learning Lattice. Use the API reference when
-you already know which function you need.
+## Get started
 
-## Getting started
+<a id="getting-started"></a>
 
-- [Introduction](guide/introduction.md) — what Lattice does and how the pieces fit.
-- [Quick start](guide/quick-start.md) — build a working task control in one HTML file.
+- [Quick start](guide/quick-start.md) builds a working task control in one HTML
+  file and shows how to add Lattice to your own project.
+- [Introduction](guide/introduction.md) explains what Lattice does and how the
+  pieces fit.
 
 The guide assumes you know JavaScript functions, objects, modules and DOM
 events. The component chapters also introduce the Web Component patterns they use.
 
-## Essentials
+## Learn the essentials
+
+<a id="essentials"></a>
 
 Read these in order. The examples grow from one task into a task list.
 
-1. [State](guide/state.md) — create, read and update a store.
-2. [Selections](guide/selections.md) — derive the values your interface needs.
-3. [Watchers](guide/watchers.md) — respond to changes and end subscriptions.
-4. [Components](guide/components.md) — build a reusable element with plain inputs.
-5. [Bindings and actions](guide/bindings.md) — connect an element to application state.
-6. [Lifetimes](guide/lifecycle.md) — mount, disconnect and clean up a view.
-7. [Collections](guide/collections.md) — manage independently changing items.
-8. [Rendering lists](guide/list-rendering.md) — retain rows, handle selection and replace items.
+1. [State](guide/state.md) shows how to create, read and update a store.
+2. [Selections](guide/selections.md) shows how to derive the values your
+   interface needs.
+3. [Watchers](guide/watchers.md) shows how to respond to changes and end
+   subscriptions.
+4. [Components](guide/components.md) builds a reusable element with plain inputs.
+5. [Bindings and actions](guide/bindings.md) connects an element to application
+   state.
+6. [Lifetimes](guide/lifecycle.md) shows how to mount, disconnect and clean up a
+   view.
+7. [Collections](guide/collections.md) covers independently changing items.
+8. [Rendering lists](guide/list-rendering.md) shows how to retain rows, handle
+   selection and replace items.
 
-## Going further
+## Go further
 
-- [Choosing state ownership](guide/state-ownership.md) — local state, shared snapshots and independent items.
-- [Maintain counts and sums](guide/aggregates.md) — incrementally update reversible collection summaries.
-- [Large lists](guide/windowing.md) — windowing, focus and the costs to measure.
-- [Testing](guide/testing.md) — test results, dependencies and observable behavior.
-- [TypeScript and JSDoc](guide/typescript.md) — type selections and expose read-only interfaces.
+<a id="going-further"></a>
 
-## API reference
-
-[API overview](api/README.md) · [Stores](api/store.md) ·
-[Collections](api/collection.md) · [Element helpers](api/elements.md) ·
-[Testing helpers](api/testing.md)
+- [Choosing state ownership](guide/state-ownership.md) compares local state,
+  shared snapshots and independent items.
+- [Maintain counts and sums](guide/aggregates.md) shows how to update collection
+  summaries incrementally.
+- [Large lists](guide/windowing.md) covers windowing, focus and the costs to
+  measure.
+- [Testing](guide/testing.md) shows how to test results, dependencies and
+  observable behavior.
+- [TypeScript and JSDoc](guide/typescript.md) shows how to type selections and
+  expose read-only interfaces.
 
 ## Runnable examples
 
@@ -55,3 +64,13 @@ The repository includes three runnable examples:
   fixed-height windowed list. Start here after the list chapters.
 
 Use the [quick start](guide/quick-start.md) to serve these pages locally.
+
+## Reference
+
+<a id="api-reference"></a>
+
+- [API reference](api/README.md) lists the entry points, shared patterns and
+  public types.
+- [Stores](api/store.md), [Collections](api/collection.md),
+  [Element helpers](api/elements.md) and [Testing helpers](api/testing.md)
+  describe each entry point's functions and options.

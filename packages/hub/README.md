@@ -62,11 +62,12 @@ open it in a browser, and stop it again.
   and local overrides.
 - [CLI reference](docs/cli.md) shows common commands and how they select a
   project or workspace.
-- [Troubleshooting](docs/troubleshooting.md) helps diagnose setup, startup,
+- [Troubleshoot Hub](docs/troubleshooting.md) helps diagnose setup, startup,
   and cleanup problems.
 
-Read the bundled guides through `hub docs list`, `hub docs search QUERY`,
-or `hub docs read PAGE`.
+The [full guide index](docs/README.md) groups all user guides. Read them
+offline with `hub docs list`, `hub docs search QUERY`, or
+`hub docs read PAGE`. See [release notes](CHANGELOG.md) for version changes.
 
 ## Development
 

@@ -115,7 +115,7 @@ the switcher as soon as you save either file.
 
 Workbench adds every space the folder's `workbench.yaml` describes and
 switches to the first. A folder without a `workbench.yaml` isn't added. Write
-one first; see [Getting started](getting-started.md#2-write-workbenchyaml).
+one first; see [Write `workbench.yaml`](getting-started.md#2-write-workbenchyaml).
 
 The name in the switcher is the space's `name`, or, without one, the folder's
 name for a single-space file and the id for a space under `spaces`. A

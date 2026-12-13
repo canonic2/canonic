@@ -1,4 +1,6 @@
-# Configure a project
+# Project configuration
+
+<a id="configure-a-project"></a>
 
 Use `hub.yml` to share which services and commands your project runs and
 how Hub creates its checkouts. Put developer-specific overrides in an
@@ -85,7 +87,7 @@ from the directory you run Hub in. `hub config check`, `hub config plan` and
 `--config` also applies to `hub process run`, `exec` and `shell` and to
 `hub workspace create`, which reads its provider, layout and `checkout.copy`
 from that file. Through MCP, pass the same file as an absolute `config` path.
-[Workspace hooks](hooks.md) use the owning project's default configuration
+[Lifecycle hooks](hooks.md) use the owning project's default configuration
 and its sibling local override.
 
 ## Configure run reporting

@@ -1,4 +1,6 @@
-# Create and inspect Git worktrees
+# Checkouts
+
+<a id="create-and-inspect-git-worktrees"></a>
 
 Hub creates a Git worktree from a committed revision. Each checkout gets
 its own files and index. Git refs, stashes and remotes are shared, and

@@ -1,4 +1,4 @@
-# Getting started
+# Your first Workbench page
 
 Open your first page on the Workbench canvas, switch its scenario and try an
 annotation. The last two steps cover local files and adding a component preview.

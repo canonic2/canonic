@@ -1,4 +1,6 @@
-# Docker Compose services
+# Docker Compose
+
+<a id="docker-compose-services"></a>
 
 Use a Compose target to run a project's containers alongside its native
 services. Hub assigns each workspace its own managed containers, bridge

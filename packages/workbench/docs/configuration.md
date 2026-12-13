@@ -2,7 +2,7 @@
 
 `workbench.yaml` is the whole of a project's Workbench setup. This page lists
 every key. For a guided introduction, start with
-[Getting started](getting-started.md).
+[Your first Workbench page](getting-started.md).
 
 The project root is the folder that holds `workbench.yaml`, or holds it as
 `.config/workbench.yaml`; see [Where the file lives](#where-the-file-lives).
@@ -694,7 +694,7 @@ everything else:
   under `problems`, with previews that couldn't load and
   [docs problems](docs-pages.md#requirements-and-problems), alongside the
   config as your machine resolves it. See
-  [Troubleshooting](troubleshooting.md#read-the-resolved-config).
+  [Read the resolved config](troubleshooting.md#read-the-resolved-config).
 
 ## Editing with the form
 
