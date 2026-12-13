@@ -605,10 +605,14 @@ async fn overlapping_probe_refuses_before_acquisition_instead_of_queuing_another
     // Killing only this CLI does not cancel the controller's admitted probe or its cleanup.
     first.kill().await.unwrap();
     std::fs::remove_file(f.root.path().join("probe_block")).unwrap();
-    assert_eq!(
-        f.target_status().await["lastMediaOperation"]["state"],
-        "completed"
-    );
+    // Status reads the saved outcome, which is unknown until the controller records the result.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while f.target_status().await["lastMediaOperation"]["state"] != "completed" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the controller must record the completed probe");
     assert_eq!(f.call(&["media", "status"]).await["count"], 2);
     f.call(&["disconnect"]).await;
     assert!(f.root.path().join("cleanup").exists());
