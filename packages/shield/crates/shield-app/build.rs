@@ -3,6 +3,11 @@
 use std::{env, fs, io, path::Path};
 
 fn main() -> io::Result<()> {
+    // A local build can carry its own version without editing the manifest.
+    println!("cargo:rerun-if-env-changed=CANONIC_DEV_VERSION");
+    if let Ok(version) = env::var("CANONIC_DEV_VERSION") {
+        println!("cargo:rustc-env=CARGO_PKG_VERSION={version}");
+    }
     let root = Path::new("../..");
     // Each skill folder holds one SKILL.md. Fail rather than silently omitting
     // new support files or embedding a link outside the bundle.

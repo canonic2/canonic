@@ -540,6 +540,17 @@ startup; worker threads retain Rust's own stack settings.
 
 ## Install a local build
 
+Name a local build by setting `CANONIC_DEV_VERSION` to the next release's
+version with a `-dev.N` suffix, such as `0.85.0-dev.1` after 0.84.0:
+
+```sh
+CANONIC_DEV_VERSION=0.85.0-dev.1 cargo xtask install
+```
+
+The build reports that version and no tracked file changes. Raise `N` for each
+build you install: running MCP servers and managers move only to a newer
+version. `0.85.0-dev.2` is newer than `0.85.0-dev.1` and older than `0.85.0`.
+
 `cargo xtask install` uses the company signature on macOS and Linux when
 signing is configured. Set `CANONIC_MACOS_SIGNING_IDENTITY` to the full Canonic
 Inc. Developer ID Application name on macOS. On Linux, install Cosign 3.1.3 or

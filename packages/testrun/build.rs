@@ -6,6 +6,11 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(testrun_packaged)");
+    // A local build can carry its own version without editing the manifest.
+    println!("cargo:rerun-if-env-changed=CANONIC_DEV_VERSION");
+    if let Ok(version) = std::env::var("CANONIC_DEV_VERSION") {
+        println!("cargo:rustc-env=CARGO_PKG_VERSION={version}");
+    }
     let guides = canonic_mcp_kit::docs::build::embed().expect("Embed Testrun documentation");
     build_skills::embed().expect("Embed Testrun MCP skills");
     // Relative names keep the identity independent of the checkout location.
@@ -188,6 +193,7 @@ fn runtime_identity(mut files: Vec<PathBuf>) {
         "DEBUG",
         "CARGO_ENCODED_RUSTFLAGS",
         "RUSTC",
+        "CANONIC_DEV_VERSION",
     ] {
         configuration.push(format!("{key}={}", std::env::var(key).unwrap_or_default()));
     }
