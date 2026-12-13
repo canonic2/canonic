@@ -452,6 +452,25 @@ fn agent_terminal_kind_reaches_only_managers_that_record_it() {
 }
 
 #[test]
+fn an_earlier_managers_codex_hook_refusal_asks_to_update_the_manager() {
+    let manager =
+        |capabilities: Vec<String>| Identity::new("1.0.0".into(), VERSION, capabilities).unwrap();
+    let refusal = |code: &str, manager: &Identity| {
+        codex_hook_refusal(Error::new(code, "refused"), manager).code
+    };
+    let earlier = manager(vec![]);
+    let current = manager(vec![CODEX_HOOK_APPROVAL.into()]);
+    for code in ["agent_hook_review_required", "invocation"] {
+        assert_eq!(refusal(code, &earlier), "manager_upgrade_required");
+        assert_eq!(refusal(code, &current), code);
+    }
+    assert_eq!(
+        refusal("workspace_not_ready", &earlier),
+        "workspace_not_ready"
+    );
+}
+
+#[test]
 fn explicit_default_on_an_external_host_keeps_the_legacy_wire_input() {
     let input = crate::features::agents::model::Input {
         kind: Some("codex".into()),

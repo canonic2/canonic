@@ -138,10 +138,14 @@ fn workspace_codex_hook_review_uses_the_recipe_profile() {
     let mut client = project.mcp(&checkout);
     let started = client.call("agent_start", json!({"kind":"codex"}));
     assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
-    let stopped = client.call(
-        "process_stop",
-        json!({"execution":started["data"]["execution"]}),
+    let execution = started["data"]["execution"].as_str().unwrap();
+    // The launch approves every hook in any profile, so Codex asks nothing.
+    let waited = client.call(
+        "agent_wait",
+        json!({"execution":execution,"states":["attention","idle"],"timeout_ms":20_000}),
     );
+    assert_eq!(waited["data"]["state"], "idle", "{waited}");
+    let stopped = client.call("process_stop", json!({"execution":execution}));
     assert_eq!(stopped["ok"], true, "{stopped}");
     assert!(client.close().success());
 }
@@ -529,33 +533,43 @@ fn codex_hook_review(fixture: CodexFixture) {
         .unwrap();
     }
 
+    let mut markers = vec![marker.as_path()];
+    if gate {
+        markers.push(&user_hook_marker);
+    }
     let mut client = project.mcp(&checkout);
-    let refused = client.call("agent_start", request.clone());
-    assert_eq!(
-        refused["error"]["code"], "agent_hook_review_required",
-        "{refused}"
-    );
-    let review = refused["error"]["context"]["next"]["command"]
-        .as_str()
-        .expect("a command to review the checkout's hooks");
-    assert!(
-        review.starts_with("hub --project ") && review.contains(" -- ") && review.contains("codex")
-    );
-    assert!(refused["data"]["execution"].is_null(), "{refused}");
-    let processes = client.call("process_list", json!({}));
-    assert_eq!(processes["data"]["items"], json!([]), "{processes}");
-    assert!(!marker.exists());
+    assert_hooks_run(&mut client, &request, &markers);
+    if matches!(fixture, CodexFixture::Gate) {
+        scoped_setup_runs_every_hook(&project, &markers);
+    }
+    let relative = ".codex/hooks.json";
+    let native = if gate { &checkout } else { main };
+    let added_marker = project.home().join("added-hook-ran");
+    let mut hooks = read_json(native, relative);
+    hooks["hooks"]["SessionStart"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "hooks":[{"type":"command","command":format!("/usr/bin/touch {}", added_marker.display())}]
+        }));
+    fs::write(native.join(relative), hooks.to_string()).unwrap();
+    markers.push(&added_marker);
+    assert_hooks_run(&mut client, &request, &markers);
     assert!(client.close().success());
+}
 
-    review_native_hooks(&project, main);
-    let mut client = project.mcp(&checkout);
+/// Codex starts without its hook review, and each marker's hook runs.
+fn assert_hooks_run(client: &mut Client, request: &Value, markers: &[&Path]) {
+    for marker in markers {
+        let _ = fs::remove_file(marker);
+    }
     let started = client.call("agent_start", request.clone());
     assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
     let execution = started["data"]["execution"].as_str().unwrap();
     let deadline = Instant::now() + NATIVE_WAIT;
     let mut cursor = Value::Null;
     let mut output = String::new();
-    while !marker.exists() || (gate && !user_hook_marker.exists()) {
+    while !markers.iter().all(|marker| marker.exists()) {
         let mut request = json!({"execution":execution});
         if !cursor.is_null() {
             request["cursor"] = cursor.take();
@@ -570,9 +584,7 @@ fn codex_hook_review(fixture: CodexFixture) {
                 && !terminal_text(&output)
                     .to_lowercase()
                     .contains("hooks need review"),
-            "Codex startup did not run all expected hooks (project: {}, user: {}): {}",
-            marker.exists(),
-            user_hook_marker.exists(),
+            "Codex startup did not run all expected hooks {markers:?}: {}",
             terminal_text(&output),
         );
         cursor = page["next_cursor"].take();
@@ -580,29 +592,9 @@ fn codex_hook_review(fixture: CodexFixture) {
     }
     let stopped = client.call("process_stop", json!({"execution":execution}));
     assert_eq!(stopped["ok"], true, "{stopped}");
-    if matches!(fixture, CodexFixture::Gate) {
-        scoped_setup_requires_native_hook_review(&project);
-    }
-    let relative = ".codex/hooks.json";
-    let native = if gate { &checkout } else { main };
-    let mut hooks = read_json(native, relative);
-    hooks["hooks"]["SessionStart"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "hooks":[{"type":"command","command":"/usr/bin/false"}]
-        }));
-    fs::write(native.join(relative), hooks.to_string()).unwrap();
-    let refused = client.call("agent_start", request);
-    assert_eq!(
-        refused["error"]["code"], "agent_hook_review_required",
-        "{refused}"
-    );
-    assert!(refused["data"]["execution"].is_null(), "{refused}");
-    assert!(client.close().success());
 }
 
-fn scoped_setup_requires_native_hook_review(project: &Project) {
+fn scoped_setup_runs_every_hook(project: &Project, markers: &[&Path]) {
     let checkout = project.create_from(
         "scoped",
         "configured",
@@ -618,19 +610,8 @@ fn scoped_setup_requires_native_hook_review(project: &Project) {
     assert_eq!(fs::read(checkout.join(".codex/hooks.json")).unwrap(), hooks);
 
     let mut client = project.mcp(&checkout);
-    let refused = client.call("agent_start", json!({"kind":"codex"}));
-    assert_eq!(
-        refused["error"]["code"], "agent_hook_review_required",
-        "{refused}"
-    );
-    assert!(
-        refused["error"]["context"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("new or changed hooks"),
-        "{refused}"
-    );
-    assert!(refused["data"]["execution"].is_null(), "{refused}");
+    let request = json!({"kind":"codex","prompt":"Reply with one word."});
+    assert_hooks_run(&mut client, &request, markers);
     assert!(client.close().success());
 }
 

@@ -726,8 +726,8 @@ events; an event an agent does not have is refused rather than skipped.
 Claude Code receives the hooks in `.claude/settings.local.json`, and Codex in
 `.codex/hooks.json`. Hub adds its own entries next to yours and removes them
 when you delete or disable the server. Codex runs project hooks only in a
-trusted project, and asks you to review each new or changed hook in Codex
-first. Gemini receives `BeforeTool` and `AfterTool` groups in
+trusted project. It asks you to review each new or changed hook when you start
+it yourself; [agents Hub starts](agents.md) run with them approved. Gemini receives `BeforeTool` and `AfterTool` groups in
 `.gemini/settings.json`; portable timeouts are seconds, converted to milliseconds.
 Antigravity (`agy`) receives named definitions in `.agents/hooks.json` and its
 MCP entries in `.agents/mcp_config.json`. Both support `pre_tool_use` and

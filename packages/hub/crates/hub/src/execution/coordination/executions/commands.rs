@@ -476,16 +476,13 @@ fn review_codex_hooks(
             "terminal request was cancelled",
         ));
     }
-    if input.terminal.is_none()
-        || maintenance
-        || input.secret_profile.is_some()
-        || !matches!(workspace.provider.as_str(), "git" | "gate")
-    {
+    let supported = !maintenance && input.secret_profile.is_none();
+    let Some(terminal) = input.terminal.filter(|_| supported) else {
         return Err(Error::new(
             "invocation",
-            "Codex hook review requires a managed workspace terminal",
+            "Codex hook review requires a workspace terminal",
         ));
-    }
+    };
     #[cfg(target_os = "macos")]
     {
         crate::features::agents::codex::hook_review::prepare(
@@ -497,12 +494,13 @@ fn review_codex_hooks(
                 .expect("ad hoc node")
                 .command,
             environment,
+            terminal.pipe,
             cancelled,
         )
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (plan, root, environment);
+        let _ = (plan, root, workspace, environment, terminal);
         Err(Error::new(
             "agent_capability",
             "Codex terminal review requires macOS",
