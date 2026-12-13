@@ -43,10 +43,14 @@ position. Products own cursor encoding. See [Find and select packs](docs/guides/
 
 ## Documentation
 
-- [Documentation](docs/README.md): developer guides and reference, organized by task.
-- [Quick start](docs/getting-started/quick-start.md): acquire and cache your first pack.
-- [Integration workflow](docs/guides/integration.md): enrollment, resolution and installation.
-- [Publish a registry](docs/publishing/hosting-and-signing.md): serve signed catalogs and releases.
+- [Quick start](docs/getting-started/quick-start.md) acquires and caches your
+  first pack.
+- [Integration workflow](docs/guides/integration.md) covers enrollment,
+  resolution and installation.
+- [Hosting and signing](docs/publishing/hosting-and-signing.md) shows how to
+  serve signed catalogs and releases.
+
+The [full guide index](docs/README.md) groups all the guides.
 
 ## Development
 

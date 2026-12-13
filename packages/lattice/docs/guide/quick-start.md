@@ -1,14 +1,18 @@
 # Quick start
 
 In this chapter you will build a task control that updates a status message
-when you complete the task. You need **Chromium 133+** and **Node 24.12+** to run
-the example host. Other browser engines are unsupported. Embedded browser hosts
-must also use Chromium 133+; Lattice ships no polyfills for missing APIs.
+when you complete the task. To add Lattice to an application you already have,
+see [Use Lattice in your own project](#use-lattice-in-your-own-project).
 
-To add Lattice to an application you already have, see
-[Use Lattice in your own project](#use-lattice-in-your-own-project).
+## Before you begin
 
-## Run the existing examples
+You need **Chromium 133+** and **Node 24.12+** to run the example host. Other
+browser engines are unsupported. Embedded browser hosts must also use Chromium
+133+; Lattice ships no polyfills for missing APIs.
+
+## 1. Run the existing examples
+
+<a id="run-the-existing-examples"></a>
 
 The examples live in the Canonic repository. Clone it and start the example host:
 
@@ -28,7 +32,9 @@ the component and keyed-row implementations introduced in later chapters;
 their sources are in
 [examples/tutorial](../../examples/tutorial/README.md).
 
-## Build your first page
+## 2. Build your first page
+
+<a id="build-your-first-page"></a>
 
 Create `packages/lattice/examples/hello-lattice/index.html` and paste this page:
 
@@ -138,6 +144,8 @@ These URLs are examples: your server must actually serve those files from
 map before modules that use it. Each document, including an iframe, needs its
 own import map.
 
-You can now continue with the store behind the page.
+## Next steps
 
-**Next:** [State](state.md)
+- [State](state.md) explains the store behind the page and starts the guide.
+- [Components](components.md) turns the task control into a reusable element.
+- [API reference](../api/README.md) lists every function and option.

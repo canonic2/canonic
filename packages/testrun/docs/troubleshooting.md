@@ -1,4 +1,4 @@
-# Troubleshooting
+# Troubleshoot Testrun
 
 Use these checks to identify the installed build, confirm target readiness, and
 recover an interrupted operation. For a failure inside the app you're testing,
@@ -16,7 +16,7 @@ installing a new build, restart the agent or MCP server. Use
 The offline guides from `testrun docs list` belong to the installed build. If
 the terminal finds a new binary but the manager still runs the old one, check
 `testrun manager status` and follow
-[Update an existing installation](distribution.md#update-an-existing-installation).
+[Update Testrun](distribution.md#update-testrun).
 
 ## The device is missing or unavailable
 

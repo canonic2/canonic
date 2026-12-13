@@ -1,44 +1,79 @@
-# MCP library documentation
+# MCP Kit documentation
 
 `canonic-mcp-kit` gives a Rust program a Model Context Protocol server: strict
 framing, the initialization handshake, a validated tool catalog, argument
 checks, bounded results, cancellation, deadlines, progress and host
 confirmation. Your program supplies the tools and decides what they may do.
 
-Start with the [quick start](getting-started.md).
+## Get started
 
-## Guides
+- [Quick start](getting-started.md) builds a stdio server with one tool.
 
 Guides that run a bundled example use the `packages/mcp-kit` folder of a clone
 of the [Canonic repository](https://github.com/canonic2/canonic).
 
-- [Quick start](getting-started.md) — dependency, a first tool and a stdio server.
-- [Serve over stdio](guides/stdio.md) — lanes, keys, deadlines, progress, extension methods and disconnection.
-- [Replace implementations without reconnecting](guides/worker-replacement.md) — stable frontends, native process adapters, compatible cutover and resource ownership.
-- [Serve over Streamable HTTP](guides/http.md) — the `http-server` driver, request headers, `x-mcp-header` arguments, SSE, cancellation and your own HTTP server.
-- [Protect an HTTP server with bearer tokens](guides/authorization.md) — protected-resource metadata, your token verifier, per-tool scopes and the grant your handler receives.
-- [Issue tokens from your server](guides/authorization-server.md) — the optional embedded OAuth 2.1 server: sign-in, clients, machine and enterprise users, refresh rotation and storage.
-- [Return application lists in pages](guides/application-pagination.md) — typed limits, scoped cursors and incremental item budgets.
-- [List tools in pages](guides/pagination.md) — opaque cursors, revision-specific visibility and large catalog discovery.
-- [Notify hosts about changes](guides/subscriptions.md) — opt-in modern streams, filters, catalog replacement and resource updates.
-- [Publish metadata and inspect trace context](guides/metadata.md) — custom JSON, implementation details, icons and request-local propagation strings.
-- [Ask the user to confirm](guides/confirmation.md) — form confirmation and its continuation.
-- [Publish resources and templates](guides/resources.md) — guides, reports and binary artifacts through validated URIs, tool-result links and embedded contents.
-- [Publish an interactive MCP App](guides/apps.md) — bundled HTML, linked tools, app-only actions, text fallback and host boundaries.
-- [Publish reusable prompts](guides/prompts.md) — optional catalogs, string arguments and typed conversation messages.
-- [Suggest argument values](guides/completion.md) — optional contextual choices for prompt arguments and resource-template variables.
-- [Return audio and content hints](guides/audio.md) — inline recordings, audience, priority and modification hints, and task persistence.
-- [Validate arguments and results](guides/schemas.md) — prepared JSON Schema 2020-12, bundled references, resource limits and output contracts.
-- [Publish bundled skills](guides/skills.md) — offline workflows, verified manifests, directory reads, generated skills, modern request context and legacy resource fallback.
-- [Bundle your guides as documentation tools](guides/documentation.md) — build-time guide bundles and the list, search and read tools.
-- [Return a task for long-running work](guides/tasks.md) — optional handles, durable consumer state, polling, input and cancellation.
-- [Collect choices, fields and external consent](guides/elicitation.md) — rich forms and bounded legacy/modern interactions.
-- [Drive the session yourself](guides/session.md) — use the protocol core from another runtime.
+## Run a server
+
+<a id="guides"></a>
+
+- [Serve over stdio](guides/stdio.md) covers lanes, keys, deadlines, progress,
+  extension methods and disconnection.
+- [Serve over Streamable HTTP](guides/http.md) covers the `http-server` driver,
+  request headers, SSE, cancellation and using your own HTTP server.
+- [Protect an HTTP server with bearer tokens](guides/authorization.md) shows how
+  to supply a token verifier, set per-tool scopes and read the caller's grant.
+- [Issue tokens from your server](guides/authorization-server.md) covers the
+  optional embedded OAuth 2.1 server, its clients, users and storage.
+- [Replace implementations without reconnecting the host](guides/worker-replacement.md)
+  shows how to update your server behind a stable frontend.
+- [Drive the session yourself](guides/session.md) shows how to use the protocol
+  core from another runtime.
+
+## Build tools
+
+- [Validate tool arguments and results](guides/schemas.md) covers JSON Schema
+  2020-12, bundled references, resource limits and output contracts.
+- [Return a task for long-running work](guides/tasks.md) covers handles, durable
+  state, polling, input and cancellation.
+- [Return application lists in pages](guides/application-pagination.md) covers
+  typed limits, scoped cursors and incremental item budgets.
+- [Return audio and content hints](guides/audio.md) covers inline recordings and
+  audience, priority and modification hints.
+- [List tools in pages](guides/pagination.md) explains how hosts discover a
+  large catalog.
+
+## Ask the user
+
+- [Ask the user to confirm](guides/confirmation.md) shows how to request
+  confirmation through a form and continue after the answer.
+- [Collect choices, fields and external consent](guides/elicitation.md) covers
+  richer forms and consent at an external URL.
+
+## Publish content
+
+- [Publish resources and templates](guides/resources.md) shows how to serve
+  guides, reports and binary artifacts by URI.
+- [Publish bundled skills](guides/skills.md) covers offline workflows, verified
+  manifests and generated skills.
+- [Publish reusable prompts](guides/prompts.md) covers prompt catalogs,
+  arguments and typed messages.
+- [Publish an interactive MCP App](guides/apps.md) covers bundled HTML, linked
+  tools, app-only actions and text fallback.
+- [Bundle your guides as documentation tools](guides/documentation.md) shows how
+  to give agents list, search and read tools for your docs.
+- [Suggest argument values](guides/completion.md) covers contextual choices for
+  prompt arguments and resource-template variables.
+- [Notify hosts about changes](guides/subscriptions.md) covers change streams,
+  filters, catalog replacement and resource updates.
+- [Publish metadata and inspect trace context](guides/metadata.md) covers custom
+  JSON, implementation details, icons and trace strings.
 
 ## Reference
 
-- [API map](reference/api.md) — find the right type or function and build rustdoc.
-- [Errors](reference/errors.md) — reply codes, refusals and what to do about them.
+- [API map](reference/api.md) helps you find the right type or function and
+  build rustdoc.
+- [Errors](reference/errors.md) lists reply codes and refusals, and what to do
+  about them.
 
 These guides describe the supported public API. Generated rustdoc supplies
 exact signatures; the resource and Skills guides describe their publication

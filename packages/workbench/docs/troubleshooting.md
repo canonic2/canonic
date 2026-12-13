@@ -1,4 +1,4 @@
-# Troubleshooting
+# Troubleshoot Workbench
 
 Workbench reports what it can't use instead of guessing, so most problems have
 a message somewhere. This page lists where to look, then common symptoms.

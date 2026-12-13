@@ -46,7 +46,7 @@ Testrun's Tokio transport owns reads/writes, lanes, deadlines and cleanup;
 `src/schema.rs` maps shared argument errors to Testrun errors. The library's stdio
 driver is not used. `tests/integration/mcp.rs` exercises strict startup, frames
 and catalog publication; scheduling fixtures cover cancellation, fatal duplicate
-IDs, task stop priority and native probe disposal. See [MCP transport](docs/mcp.md).
+IDs, task stop priority and native probe disposal. See [AI agents (MCP)](docs/mcp.md).
 
 The bundled guides use canonic-mcp-kit's documentation module. `build.rs` calls
 its build helper, which bundles every Markdown page under `docs/` into

@@ -1,6 +1,14 @@
 # Quick start
 
-## Add the dependency
+Build an MCP server that offers one tool, `acme_status`, over stdio.
+
+## Before you begin
+
+You need Rust 1.102 or newer and a Rust package for the server.
+
+## 1. Add the library
+
+<a id="add-the-dependency"></a>
 
 Add the library and `serde_json` to your package:
 
@@ -8,9 +16,11 @@ Add the library and `serde_json` to your package:
 cargo add canonic-mcp-kit serde_json
 ```
 
-It needs Rust 1.102 or later. The guides name the optional feature each one uses.
+The guides name the optional feature each one uses.
 
-## Publish a tool
+## 2. Publish a tool
+
+<a id="publish-a-tool"></a>
 
 A `Catalog` is your validated tool list. Each tool has a name, one sentence on
 what it returns or changes, and an object schema for its arguments:
@@ -45,7 +55,9 @@ The supported dialect is JSON Schema 2020-12, including `pattern` and `$ref`
 siblings. See [argument and result schemas](guides/schemas.md) for bundled
 references, output contracts and resource limits.
 
-## Implement the handler
+## 3. Implement the handler
+
+<a id="implement-the-handler"></a>
 
 ```rust,ignore
 use canonic_mcp_kit::{
@@ -73,7 +85,9 @@ impl Handler for Acme {
 }
 ```
 
-## Serve
+## 4. Serve
+
+<a id="serve"></a>
 
 ```rust,ignore
 use canonic_mcp_kit::stdio::{self, Options};
@@ -92,5 +106,9 @@ let result = stdio::serve(
 with a `ServeError` for a broken connection. Write diagnostics to stderr or a
 file, never to stdout.
 
-Next: [serve over stdio](guides/stdio.md) explains lanes, deadlines and
-disconnection.
+## Next steps
+
+- [Serve over stdio](guides/stdio.md) to choose lanes and deadlines and handle
+  disconnection.
+- [Validate tool arguments and results](guides/schemas.md) with richer schemas.
+- [Serve over Streamable HTTP](guides/http.md) for remote hosts.

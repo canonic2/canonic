@@ -64,12 +64,12 @@ The Rust kits are published on crates.io and Lattice on npm. Each package's READ
 
 | Package | Use it to | Start here |
 | --- | --- | --- |
-| [Agent Kit](packages/agent-kit/README.md) | Register and manage an MCP server in coding agents' native configuration | [Usage and ownership](packages/agent-kit/docs/README.md) |
-| [MCP Kit](packages/mcp-kit/README.md) | Build MCP servers with tools, resources and user interaction over stdio or HTTP | [Get started](packages/mcp-kit/docs/getting-started.md) |
-| [Process Kit](packages/process-kit/README.md) | Run and communicate with a shared local background manager | [Get started](packages/process-kit/docs/getting-started.md) |
+| [Agent Kit](packages/agent-kit/README.md) | Register and manage an MCP server in coding agents' native configuration | [Quick start](packages/agent-kit/docs/getting-started.md) |
+| [MCP Kit](packages/mcp-kit/README.md) | Build MCP servers with tools, resources and user interaction over stdio or HTTP | [Quick start](packages/mcp-kit/docs/getting-started.md) |
+| [Process Kit](packages/process-kit/README.md) | Run and communicate with a shared local background manager | [Quick start](packages/process-kit/docs/getting-started.md) |
 | [Registry Kit](packages/registry-kit/README.md) | Acquire verified packs from signed registries and resolve their dependencies | [Quick start](packages/registry-kit/docs/getting-started/quick-start.md) |
-| [TUI Kit](packages/tui-kit/README.md) | Build terminal interfaces and guided setup flows from reusable components | [Usage and gallery](packages/tui-kit/docs/usage.md) |
-| [Lattice](packages/lattice/README.md) | Manage JavaScript state, keyed collections and Web Component bindings | [Guide and examples](packages/lattice/docs/README.md) |
+| [TUI Kit](packages/tui-kit/README.md) | Build terminal interfaces and guided setup flows from reusable components | [Quick start](packages/tui-kit/docs/getting-started.md) |
+| [Lattice](packages/lattice/README.md) | Manage JavaScript state, keyed collections and Web Component bindings | [Quick start](packages/lattice/docs/guide/quick-start.md) |
 
 ## Development
 

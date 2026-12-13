@@ -161,7 +161,7 @@ async fn bundled_docs_work_offline_with_project_replacements_and_unusable_runtim
         .unwrap();
     assert_eq!(
         read["result"]["structuredContent"]["data"]["content"],
-        "# MCP transport\n"
+        "# AI agents (MCP)\n"
     );
     assert_eq!(
         std::fs::read_to_string(&data).unwrap(),

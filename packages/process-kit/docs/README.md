@@ -1,17 +1,24 @@
 # Process Kit documentation
 
-Use this library when many short-lived commands need one per-user process
-to retain shared live state. Your application decides what that state means
-and when it can be released.
+`canonic-process-kit` gives many short-lived commands one per-user process that
+retains shared live state. Your application decides what that state means and
+when it can be released.
 
-Start with [a minimal manager and client](getting-started.md). Then read the
-[API reference](reference.md) for admission transfers, control extensions,
-launch choices, limits and failure handling.
+## Get started
 
-[Build a live manager handover](live-handover.md) when updates must preserve
-running resources. It covers admission fences, standby copies, platform boundaries
-and application-owned commit/recovery.
+- [Quick start](getting-started.md) builds a program with a manager and a client
+  that sends it a request.
 
-[Replace workers behind a stable frontend](worker-replacement.md) when the host
-connection must outlive implementation updates. It covers dispatch reservations,
-process-adapter callbacks, bounded deferral and shutdown/reconciliation.
+## Guides
+
+- [Build a live manager handover](live-handover.md) shows how an update can
+  preserve running resources. It covers admission fences, standby copies,
+  platform boundaries and application-owned commit and recovery.
+- [Replace workers behind a stable frontend](worker-replacement.md) shows how a
+  host connection can outlive implementation updates. It covers dispatch
+  reservations, process-adapter callbacks, bounded deferral and shutdown.
+
+## Reference
+
+- [API reference](reference.md) covers admission transfers, control extensions,
+  launch choices, limits and failure handling.

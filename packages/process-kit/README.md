@@ -22,7 +22,7 @@ cargo add canonic-process-kit serde_json
 
 ## Start a manager and client
 
-Follow [A minimal manager and client](docs/getting-started.md) to build a program
+Follow the [quick start](docs/getting-started.md) to build a program
 with an internal manager mode and an ordinary client mode. The example starts
 an absent manager explicitly, sends an echo request and prints
 `{"echo":"hello"}`. The manager exits after its empty grace period.
@@ -51,9 +51,13 @@ To keep a host connection open across implementation updates,
 The generic supervisor handles between-call cutover and retained obligations;
 your adapters supply process control, protocol compatibility and owner-loss cleanup.
 
-- [API reference](docs/reference.md): request handling, resource holds, control
-  lanes, version handoff and recovery.
-- [Get started](docs/getting-started.md): the complete manager/client example.
+## Documentation
+
+- [Quick start](docs/getting-started.md) builds a complete manager and client.
+- [API reference](docs/reference.md) covers request handling, resource holds,
+  control lanes, version handoff and recovery.
+
+The [full guide index](docs/README.md) groups all the guides.
 
 ## Development
 

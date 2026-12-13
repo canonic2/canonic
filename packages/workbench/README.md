@@ -36,7 +36,7 @@ Check its platform requirements when choosing a download.
 
 ### Preview a page
 
-Follow [Getting started](https://canonic.sh/workbench/docs/getting-started/)
+Follow [Your first Workbench page](https://canonic.sh/workbench/docs/getting-started/)
 to create a `workbench.yaml` and add a page. Run **Workbench: Open Canvas**
 from the Command Palette and switch between the two scenarios to check that
 the page shows each state.
@@ -63,7 +63,7 @@ the page shows each state.
   and capturing pages through MCP and the CLI.
 - [Configuration reference](https://canonic.sh/workbench/docs/configuration/)
   lists the supported `workbench.yaml` keys.
-- [Troubleshooting](https://canonic.sh/workbench/docs/troubleshooting/) helps
+- [Troubleshoot Workbench](https://canonic.sh/workbench/docs/troubleshooting/) helps
   diagnose missing pages, previews, and screenshots.
 
 ## Commands

@@ -1,9 +1,25 @@
-# A minimal manager and client
+# Quick start
 
-Add the local dependency shown in the package README. The following program
-uses an explicit root passed to both modes. Its internal `manager-internal`
-mode serves requests; its ordinary mode explicitly chooses to start an absent
-manager. Production CLI parsing should hide the internal mode.
+Build a program with a background manager and a client that starts it, sends an
+echo request and prints the reply.
+
+## Before you begin
+
+You need Rust 1.102 or newer on macOS, Linux or Windows 10 version 1803 or
+later, and a Rust application named `acme`.
+
+## 1. Add the library
+
+```sh
+cargo add canonic-process-kit serde_json
+```
+
+## 2. Write the manager and client
+
+The program uses an explicit root passed to both modes. Its internal
+`manager-internal` mode serves requests; its ordinary mode explicitly chooses to
+start an absent manager. Production CLI parsing should hide the internal mode.
+Save it as `src/main.rs`:
 
 ```rust,no_run
 use canonic_process_kit::{Result, client, core::{Admission, IdleGrace},
@@ -49,10 +65,16 @@ fn main() -> Result<()> {
 }
 ```
 
-Run `acme client /short/private/root` from the built application's directory.
-The reply contains `{"echo":"hello"}`. The manager exits after its 30-second
-empty grace. Each real mutation needs a unique request ID and product-owned
-deduplication against that ID and its content.
+## 3. Run the client
+
+Build the application, then run `acme client /short/private/root` from the built
+application's directory. The reply contains `{"echo":"hello"}`. The manager exits
+after its 30-second empty grace.
+
+## Adapt it to your application
+
+Each real mutation needs a unique request ID and product-owned deduplication
+against that ID and its content.
 
 The versioned connection compares the client's release with the running
 manager's `Identity::build`. A newer client replaces an empty older manager;
@@ -72,4 +94,10 @@ after cleanup finishes. `Admission::hold()` supports initial resources loaded
 before readiness. During drain, already admitted mutations can transfer their
 responsibility; new work cannot acquire a hold.
 
-Use [the reference](reference.md) to add controls and choose a launch path.
+## Next steps
+
+- [API reference](reference.md) to add controls and choose a launch path.
+- [Build a live manager handover](live-handover.md) to keep resources running
+  through an update.
+- [Replace workers behind a stable frontend](worker-replacement.md) to keep a
+  host connection open through an update.

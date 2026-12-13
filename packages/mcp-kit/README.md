@@ -8,16 +8,16 @@ do. The library handles protocol messages, validation and request lifetimes,
 with ready-to-use stdio and Streamable HTTP drivers or a core you can drive
 from your own runtime.
 
-## Installation
+## Add the library
 
 The library is published on crates.io as `canonic-mcp-kit`. You need Rust
-1.102 or later.
+1.102 or newer.
 
 ```sh
 cargo add canonic-mcp-kit serde_json
 ```
 
-## Quick start
+## Try an example
 
 Clone the repository and run the bundled example:
 
@@ -39,7 +39,7 @@ Close stdin to stop it. After dependencies are acquired, the example needs no
 network access; its workflow files are embedded in the executable.
 
 See the [example source](examples/skills.rs), or follow the
-[first-tool guide](docs/getting-started.md) to build your own server.
+[quick start](docs/getting-started.md) to build your own server.
 
 ## Highlights
 
@@ -95,29 +95,24 @@ authority by itself.
 
 ## Documentation
 
-- [Your first tool](docs/getting-started.md): build a server with a complete example.
-- [Stdio](docs/guides/stdio.md) and [HTTP](docs/guides/http.md): choose a driver and
-  configure request handling.
-- [Authorization](docs/guides/authorization.md): protect HTTP access and choose a
-  token verifier or [embedded authorization server](docs/guides/authorization-server.md).
+- [Quick start](docs/getting-started.md) builds a server with one tool.
+- [Stdio](docs/guides/stdio.md) and [HTTP](docs/guides/http.md) show how to run a
+  driver and configure request handling.
+- [Authorization](docs/guides/authorization.md) shows how to protect HTTP access
+  with a token verifier or the
+  [embedded authorization server](docs/guides/authorization-server.md).
 - [Resources](docs/guides/resources.md), [skills](docs/guides/skills.md) and
-  [MCP Apps](docs/guides/apps.md): publish content and workflows.
-- [All guides](docs/README.md): schemas, pagination, subscriptions, prompts,
-  completion, Tasks and user interaction.
-- [API map](docs/reference/api.md) and [errors](docs/reference/errors.md):
-  consult types, limits and recovery paths.
+  [MCP Apps](docs/guides/apps.md) show how to publish content and workflows.
+- [API map](docs/reference/api.md) and [errors](docs/reference/errors.md) list
+  types, limits and recovery paths.
+
+The [full guide index](docs/README.md) groups all the guides, including schemas,
+pagination, prompts, Tasks and user interaction.
 
 ## Development
 
-From `packages/mcp-kit`:
-
-```sh
-cargo build --locked --all-features
-cargo nextest run --locked --all-features --lib 'session::'
-```
-
-[Developing MCP](DEVELOPMENT.md) covers individual checks
-and test tooling.
+[Development](DEVELOPMENT.md) covers building from source, individual checks and
+test tooling.
 
 ## License
 

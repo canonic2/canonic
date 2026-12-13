@@ -1,4 +1,6 @@
-# Listing and continuing results
+# Paged results
+
+<a id="listing-and-continuing-results"></a>
 
 Hub list commands and MCP tools accept `cursor` and `limit` (`--cursor` and
 `--limit` in the CLI). To page through workspaces, start with
@@ -45,7 +47,7 @@ continuation fields as MCP.
 | Project actionable steps | `task step next --all` | Priority, workspace creation time, workspace ID, in-progress before to-do, step ID |
 | Notes | `task show --section notes` | Updated revision descending, creation time descending, note ID |
 | Task history | `task history` / `task_history` | Revision ascending |
-| Managed MCP logins | `mcp auth list` (CLI only) | Session ID |
+| Hub-held MCP logins | `mcp auth list` (CLI only) | Session ID |
 
 Task listing order is independent of the authored plan order retained by exports.
 Report searches that inspect a full batch of candidates can return an empty

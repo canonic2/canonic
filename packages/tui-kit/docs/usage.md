@@ -1,8 +1,9 @@
-# Usage
+# Components and gallery
 
-To add the library to your project, start with
-[Use components in your application](#use-components-in-your-application). The
-`cargo` commands below open a component in the gallery; run them from
+Look up a component's controls, states and what your application must handle. To
+add the library to your project, start with the [quick start](getting-started.md).
+
+The `cargo` commands below open a component in the gallery; run them from
 `packages/tui-kit` in a clone of the
 [Canonic repository](https://github.com/canonic2/canonic).
 
@@ -533,31 +534,18 @@ Unicode document text. Components receive explicit profiles and never inspect
 environment variables or query the terminal. Automatic background detection
 through OSC 11 is not implemented; select light tokens explicitly.
 
-## Use components in your application
+## Use chat in your application
 
-Add the library with `cargo add canonic-tui-kit`. Interactive prompts use
-its components and leases; unsupported terminals return errors. Your application
-keeps its own plain and structured noninteractive output.
+<a id="use-components-in-your-application"></a>
 
-```rust
-use canonic_tui_kit::{picker::{Action, Picker}, event::{Event, KeyCode, KeyEvent, KeyModifiers}};
-
-let mut picker = Picker::new("Review", vec!["Allow once".into(), "Cancel".into()], Some(1));
-let result = picker.update(&Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
-assert_eq!(result, Action::Selected(1));
-```
-
-The host dispatches events and renders components in its Ratatui frame. Components
-return actions; the host decides how to execute or reject them. `Chat::push`,
+The [quick start](getting-started.md#3-use-a-component-in-your-own-interface)
+shows how a host dispatches events and handles actions. For chat, `Chat::push`,
 `append`, `set_status` and `set_input` support plain hosts. Rich hosts use
 `push_record`, revision-addressed `apply`, `resynchronize`, `finish_turn` and
 `take_intents`; acknowledge copy/open and complete opaque paging requests.
 Drain Composer intents separately for saving, commands and external editor work. `chat::Action::Submit`
 carries a `Submission`; acknowledge its ticket through `chat.composer_mut()`.
 Submission clears the box immediately; acknowledgement preserves fresh edits.
-`TerminalSession` is an optional host helper
-for one full-screen event loop; inline integrations can own their own runtime.
-Never acquire another terminal session for a nested picker.
 
 ## Completion Menu
 

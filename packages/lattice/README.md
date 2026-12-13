@@ -9,9 +9,11 @@ version. Other browser engines are unsupported; Lattice ships no polyfills.
 
 ## Try an example
 
-From the repository root:
+Clone the repository and start the example host:
 
 ```sh
+git clone --depth 1 https://github.com/canonic2/canonic.git
+cd canonic
 node packages/lattice/examples/serve.js
 ```
 
@@ -20,7 +22,7 @@ browser. Type in one field: the other fields and summary update with it. The
 [quick start](docs/guide/quick-start.md) explains the host, local imports and how
 to build your own task control.
 
-## Use the library
+## Add the library
 
 Install Lattice from npm in your application directory.
 

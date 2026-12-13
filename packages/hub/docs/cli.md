@@ -1,4 +1,6 @@
-# Hub CLI reference
+# CLI reference
+
+<a id="hub-cli-reference"></a>
 
 Use `hub --help` to see the commands in your installed version and
 `hub process run --help` for a command’s full options.
@@ -16,10 +18,10 @@ Use `hub --help` to see the commands in your installed version and
 | Check a workspace’s services | `hub process list --running -w feature` · `hub process url -w feature` | [Inspect a run](processes.md#inspect-without-keeping-a-manager-alive) |
 | Stop one execution | `hub process stop --execution EXECUTION_ID` | [Stop services and commands](processes.md#stop-services-and-commands) |
 | Validate the project configuration | `hub config check` | [Project configuration](configuration.md) |
-| Connect the project’s agents | `hub setup` | [Agent configuration](agent-configuration.md) |
+| Connect the project’s agents | `hub setup` | [Set up Hub and your agents](agent-configuration.md) |
 | Find your project and workspace | `hub status` | [Where am I?](workspaces.md#see-where-you-are) |
-| Read a saved operation | `hub operation show OPERATION_ID --json` | [Troubleshooting](troubleshooting.md) |
-| Check the host and project | `hub doctor` | [Troubleshooting](troubleshooting.md) |
+| Read a saved operation | `hub operation show OPERATION_ID --json` | [Troubleshoot Hub](troubleshooting.md) |
+| Check the host and project | `hub doctor` | [Troubleshoot Hub](troubleshooting.md) |
 | Lint agent instructions, rules and skills | `hub lint` · `hub lint --path DIR --agent agy` | [Check agent instructions](agent-configuration.md#check-agent-instructions) |
 | See which version manages this project | `hub manager status --json` | [Check which build is in use](installation.md#check-which-build-is-in-use) |
 | Find a bundled guide | `hub docs list` · `hub docs read README.md` | [Bundled documentation](mcp.md#bundled-documentation) |

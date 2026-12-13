@@ -58,7 +58,7 @@ screens and UI elements, send input, and collect evidence. The
 - [Investigate failures](docs/debugging.md) explains how to capture, query,
   and export diagnostic evidence.
 - <a id="cli"></a>[CLI output](docs/cli.md) covers JSON, exit status, cancellation, and recovery.
-- [Troubleshooting](docs/troubleshooting.md) helps diagnose installation,
+- [Troubleshoot Testrun](docs/troubleshooting.md) helps diagnose installation,
   target readiness, and cleanup problems.
 
 The [full guide index](docs/README.md) groups all user guides. Read them

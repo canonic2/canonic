@@ -141,7 +141,7 @@ hooks:
 Commit the ignore rule so Git ignores `.env.local` in the new checkout.
 Hub syncs the file before `hub workspace create` reports the workspace
 ready. The same [fixed-path launch rule](#sync-a-file-for-tools-outside-hub)
-applies to the synced file. See [Workspace hooks](hooks.md) for local opt-out
+applies to the synced file. See [Lifecycle hooks](hooks.md) for local opt-out
 and retrying a blocked sync.
 
 ## Open a shell with named inputs

@@ -4,9 +4,14 @@ This example creates a local registry, reads its catalog, acquires one release
 and stores its bytes in a digest cache. It uses an opaque text artifact so you
 can try the API without defining a pack format.
 
-Use the dependencies from [Installation](installation.md). Save the following
-as your application's `src/main.rs` and run `cargo run`. Each run creates a new
-temporary directory and prints its location; remove that directory when done.
+## Before you begin
+
+You need Rust 1.102 or newer and a Rust application. Add the dependencies from
+[Installation](installation.md).
+
+## 1. Write the example
+
+Save the following as your application's `src/main.rs`:
 
 ```rust
 use canonic_registry_kit::{
@@ -57,12 +62,21 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 ```
 
+## 2. Run it
+
+Run `cargo run`. It prints the acquired release, `acme/git@1.0.0`, and the
+temporary directory that holds the files. Each run creates a new directory;
+remove it when you're done.
+
 `discover` canonicalizes the directory and validates its catalog. `admit` records
 release digests. `artifact` checks bytes against the entry, and `get` verifies
 retained bytes again. The 64 KiB artifact limit is chosen by this example.
 
+## Next steps
+
 For a real application, persist checkpoints, review sources before enrollment,
 validate the pack format and resolve its dependencies before installation.
-The [integration workflow](../guides/integration.md) connects those steps.
 
-[Documentation index](../README.md)
+- [Integration workflow](../guides/integration.md) connects those steps.
+- [Core concepts](concepts.md) explains packs, sources and retained state.
+- [Documentation index](../README.md) lists every guide.
