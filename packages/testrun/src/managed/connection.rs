@@ -206,12 +206,21 @@ impl Caller {
         // time for it so the caller sees the cause rather than the cleanup phase.
         let mut settling: Option<tokio::time::Instant> = None;
         loop {
-            if let Some(state) = storage::read::<Value>(&owner.directory.join("state.json"))? {
-                if state["state"] == "closing" && owner.held()? {
-                    let since = *settling.get_or_insert_with(tokio::time::Instant::now);
-                    if since.elapsed() < Duration::from_secs(30) {
-                        tokio::time::sleep(Duration::from_millis(25)).await;
-                        continue;
+            if let Some(mut state) = storage::read::<Value>(&owner.directory.join("state.json"))? {
+                if state["state"] == "closing" {
+                    if owner.held()? {
+                        let since = *settling.get_or_insert_with(tokio::time::Instant::now);
+                        if since.elapsed() < Duration::from_secs(30) {
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                            continue;
+                        }
+                    } else if let Some(settled) =
+                        storage::read::<Value>(&owner.directory.join("state.json"))?
+                    {
+                        // The final error is published before the actor releases
+                        // its lease. Refresh a cleanup snapshot read before that
+                        // publication rather than losing the startup failure.
+                        state = settled;
                     }
                 }
                 if state["state"] == "closing" || state["state"] == "closed" {
