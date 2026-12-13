@@ -1250,6 +1250,19 @@ fn settings_protection(
     access: Access,
     configuration: bool,
 ) -> Protection {
+    // Working-file scopes can protect the entire .codex directory. Only this
+    // file follows ordinary policy; callers still check resolved aliases and
+    // explicit exclusions before reaching the settings guard.
+    if path
+        .file_name()
+        .is_some_and(|name| native_name(name, std::ffi::OsStr::new("config.toml")))
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| native_name(name, std::ffi::OsStr::new(".codex")))
+    {
+        return Protection::None;
+    }
     let writes = matches!(access, Access::Write | Access::Restore);
     if configuration
         && guard.working_files.is_some_and(|scope| {
@@ -2004,7 +2017,7 @@ mod historical_skills {
         ));
         assert_eq!(
             classify(
-                &root.path().join(".codex/config.toml"),
+                &root.path().join(".claude/settings.json"),
                 guard,
                 Access::Write
             ),
@@ -2043,7 +2056,7 @@ mod editable_skills {
         assert!(!removal(&skills.join("new/SKILL.md"), root.path(), guard));
         assert_eq!(
             classify(&config.join("config.toml"), guard, Access::Write),
-            Protection::Blocked
+            Protection::None
         );
         for state in [".shield/state/state.json", ".shield/review/state.json"] {
             assert_eq!(
@@ -2057,6 +2070,127 @@ mod editable_skills {
             classify(&config.join("credentials.json"), guard, Access::Write),
             Protection::Blocked
         );
+    }
+}
+
+#[cfg(test)]
+mod codex_configuration {
+    use super::*;
+
+    #[test]
+    fn codex_config_follows_ordinary_policy_in_project_and_sibling() {
+        let folder = assert_fs::TempDir::new().unwrap();
+        let parent = folder.path().canonicalize().unwrap();
+        let root = parent.join("project");
+        let sibling = parent.join("sibling");
+        let reads = ProjectReads::new(&root, &[]);
+        let scope = crate::location::WorkingFiles {
+            protected: vec![root.join(".codex"), sibling.join(".codex")],
+            ..Default::default()
+        };
+        for working_files in [None, Some(&scope)] {
+            let guard = Guard {
+                cache: None,
+                allow: PathAccess::default(),
+                working_files,
+                project_reads: Some(&reads),
+            };
+            for base in [&root, &sibling] {
+                let config = base.join(".codex/config.toml");
+                for access in [Access::Read, Access::Write, Access::Restore] {
+                    assert_eq!(classify(&config, guard, access), Protection::None);
+                }
+                for (executable, arguments) in [
+                    ("cat", vec![config.to_str().unwrap()]),
+                    (
+                        "rg",
+                        vec![
+                            "-n",
+                            "sandbox|permissions|writable",
+                            config.to_str().unwrap(),
+                        ],
+                    ),
+                    ("touch", vec![config.to_str().unwrap()]),
+                ] {
+                    let request =
+                        serde_json::json!({"executable":executable,"arguments":arguments});
+                    assert_eq!(
+                        inspect(&request, &root, &root, true, guard, Access::Write).0,
+                        Protection::None,
+                        "{request}"
+                    );
+                }
+            }
+            assert_eq!(
+                classify(&sibling.join(".codex/hooks.json"), guard, Access::Write),
+                Protection::Blocked
+            );
+            assert_eq!(
+                classify(&sibling.join(".claude/settings.json"), guard, Access::Read),
+                Protection::Sensitive
+            );
+            assert_eq!(
+                classify(&sibling.join(".shield/config.yml"), guard, Access::Write),
+                Protection::Blocked
+            );
+        }
+    }
+
+    #[test]
+    fn codex_config_keeps_explicit_read_exclusions_and_cache_protection() {
+        let folder = assert_fs::TempDir::new().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let excluded = [".codex/config.toml".to_owned()];
+        let reads = ProjectReads::new(&root, &excluded);
+        let config = root.join(".codex/config.toml");
+        let guard = Guard {
+            cache: None,
+            allow: PathAccess::default(),
+            working_files: None,
+            project_reads: Some(&reads),
+        };
+        assert_eq!(
+            classify(&config, guard, Access::Read),
+            Protection::DeniedRead
+        );
+        assert_eq!(
+            classify(
+                &config,
+                Guard {
+                    cache: Some(&config),
+                    project_reads: None,
+                    ..guard
+                },
+                Access::Write
+            ),
+            Protection::Blocked
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_config_alias_cannot_open_protected_state() {
+        let folder = assert_fs::TempDir::new().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".codex")).unwrap();
+        std::fs::create_dir_all(root.join(".shield/review")).unwrap();
+        let target = root.join(".shield/review/state.json");
+        std::fs::write(&target, "{}").unwrap();
+        let config = root.join(".codex/config.toml");
+        std::os::unix::fs::symlink(&target, &config).unwrap();
+        let guard = Guard {
+            cache: None,
+            allow: PathAccess::default(),
+            working_files: None,
+            project_reads: None,
+        };
+        for executable in ["cat", "touch"] {
+            let request = serde_json::json!({"executable":executable,"arguments":[config]});
+            assert_eq!(
+                inspect(&request, &root, &root, true, guard, Access::Write).0,
+                Protection::Blocked
+            );
+        }
     }
 }
 
@@ -2076,7 +2210,7 @@ mod windows_tests {
             r"C:\Acme\.SHIELD\ReVieW\state.json",
             r"C:\Acme\.shield.\review\state.json:stream",
             r"C:\Acme\.shield\CACHE\plan.bin",
-            r"C:\Acme\.CoDeX\CONFIG.TOML:stream",
+            r"C:\Acme\.CoDeX\HOOKS.JSON:stream",
             r"C:\Acme\.CLAUDE\settings.json::$DATA",
         ] {
             assert!(

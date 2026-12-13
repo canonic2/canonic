@@ -12,6 +12,9 @@ fn fixture() -> (assert_fs::TempDir, review::Context) {
     let context = review::mcp::initialize_fixture(root.path(), &bundle);
     fs::create_dir_all(root.path().join(".codex")).unwrap();
     fs::write(root.path().join(".codex/config.toml"), "# Acme\n").unwrap();
+    // Codex config.toml follows ordinary policy; hooks.json exercises the
+    // automatic settings guard and its one-time approval route.
+    fs::write(root.path().join(".codex/hooks.json"), "{}\n").unwrap();
     fs::create_dir_all(root.path().join(".claude")).unwrap();
     fs::write(root.path().join(".claude/settings.json"), "{}").unwrap();
     enroll(root.path());
@@ -848,7 +851,7 @@ fn stale_native_handoff_preserves_an_approved_grant() {
 fn codex_settings_change_recovers_in_the_session_once() {
     let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
-    let command = "git checkout -- .codex/config.toml";
+    let command = "git checkout -- .codex/hooks.json";
 
     let refused = shell(root, "codex", command);
     assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
@@ -1108,7 +1111,7 @@ fn git_restoration_reviews_both_effects_and_allows_only_the_identical_retry() {
     let root = Path::new(&context.project_root);
     assert!(restoration_git(root, &["init", "-q"]).status.success());
     for agent in ["codex", "claude"] {
-        let command = "git checkout --ours -- .shield/config.yml .codex/config.toml";
+        let command = "git checkout --ours -- .shield/config.yml .codex/hooks.json";
         let refused = shell(root, agent, command);
         let id = offered_id(&refused)
             .expect("a modeled policy/settings restoration offers exact approval");
@@ -1133,7 +1136,7 @@ fn git_restoration_reviews_both_effects_and_allows_only_the_identical_retry() {
         let changed = shell(
             root,
             agent,
-            "git checkout --theirs -- .shield/config.yml .codex/config.toml",
+            "git checkout --theirs -- .shield/config.yml .codex/hooks.json",
         );
         assert_eq!(
             changed["hookSpecificOutput"]["permissionDecision"], "deny",
@@ -1169,7 +1172,7 @@ fn invalid_policy_recovery_records_reviews_and_consumes_without_policy_writes() 
                 .unwrap();
             }
             fs::write(&path, broken).unwrap();
-            let command = format!("git checkout --ours -- .shield/{file} .codex/config.toml");
+            let command = format!("git checkout --ours -- .shield/{file} .codex/hooks.json");
             let refused = shell(root, agent, &command);
             let id = offered_id(&refused).unwrap_or_else(|| panic!("{file}: {refused}"));
             assert!(
@@ -1273,13 +1276,13 @@ fn invalid_policy_recovery_rechecks_fixed_targets_before_spending_an_approval() 
     let root = Path::new(&context.project_root);
     assert!(restoration_git(root, &["init", "-q"]).status.success());
     fs::write(root.join(".shield/config.yml"), "packs: [\n").unwrap();
-    let command = "git checkout --ours -- .shield/config.yml .codex/config.toml";
+    let command = "git checkout --ours -- .shield/config.yml .codex/hooks.json";
     let id = offered_id(&shell(root, "codex", command)).unwrap();
     assert_eq!(
         request_approve(root, "codex", &id, true)["data"]["status"],
         "approved"
     );
-    let settings = root.join(".codex/config.toml");
+    let settings = root.join(".codex/hooks.json");
     let original = fs::read(&settings).unwrap();
     let moved = settings.clone();
     let state = root.join(".shield/state/state.json");
@@ -1307,7 +1310,7 @@ fn invalid_policy_recovery_keeps_pending_and_approved_requests_actionable() {
         let (_folder, context) = fixture();
         let root = Path::new(&context.project_root);
         assert!(restoration_git(root, &["init", "-q"]).status.success());
-        let command = "git checkout --ours -- .shield/config.yml .codex/config.toml";
+        let command = "git checkout --ours -- .shield/config.yml .codex/hooks.json";
         let id = offered_id(&shell(root, "codex", command)).unwrap();
         if before_approval {
             assert_eq!(
@@ -1532,14 +1535,14 @@ fn scoped_stash_all_can_review_exact_agent_settings_but_never_fixed_state() {
     let root = Path::new(&context.project_root);
     for arguments in [
         &["init", "-q"][..],
-        &["add", "--", ".codex/config.toml"],
+        &["add", "--", ".codex/hooks.json"],
         &["commit", "-qm", "Acme base"],
     ] {
         let output = restoration_git(root, arguments);
         assert!(output.status.success(), "{output:?}");
     }
-    fs::write(root.join(".codex/config.toml"), "# Acme change\n").unwrap();
-    let command = "git stash push --all -- .codex/config.toml";
+    fs::write(root.join(".codex/hooks.json"), "{\"acme\":true}\n").unwrap();
+    let command = "git stash push --all -- .codex/hooks.json";
     let refused = shell(root, "codex", command);
     let id = offered_id(&refused).expect("literal settings change can be reviewed");
     let fixed = shell(root, "codex", &format!("{command} .shield/state"));
@@ -1567,8 +1570,8 @@ fn git_restoration_keeps_direct_writes_unknown_forms_and_fixed_neighbors_closed(
     let root = Path::new(&context.project_root);
     assert!(restoration_git(root, &["init", "-q"]).status.success());
     for command in [
-        "git checkout --ours -- .shield/state/state.json .codex/config.toml",
-        "git checkout --ours -- .codex/config.toml .shield/config.yml .shield/state/state.json",
+        "git checkout --ours -- .shield/state/state.json .codex/hooks.json",
+        "git checkout --ours -- .codex/hooks.json .shield/config.yml .shield/state/state.json",
         "git checkout --ours -- .shield/.gitignore .shield/config.yml",
         "git checkout --ours -- .shield/cache/acme",
         "git checkout --ours -- .shield",
@@ -1630,7 +1633,7 @@ fn git_restoration_supports_revision_index_forms_decline_and_open_settings() {
             ..Default::default()
         },
     );
-    let command = "git restore --source=HEAD -- .shield/config.yml .codex/config.toml";
+    let command = "git restore --source=HEAD -- .shield/config.yml .codex/hooks.json";
     let refused = shell(root, "codex", command);
     let id = offered_id(&refused).unwrap();
     let question =
@@ -1789,8 +1792,8 @@ fn git_restoration_rebase_lifecycle_resolves_continues_and_aborts_in_another_wor
         )
         .unwrap();
         fs::write(
-            target.join(".codex/config.toml"),
-            format!("# Acme {side}\n"),
+            target.join(".codex/hooks.json"),
+            format!("{{\"acme\":\"{side}\"}}\n"),
         )
         .unwrap();
     };
@@ -1801,7 +1804,7 @@ fn git_restoration_rebase_lifecycle_resolves_continues_and_aborts_in_another_wor
         "add",
         "--",
         ".shield/config.yml",
-        ".codex/config.toml",
+        ".codex/hooks.json",
         "keep.txt",
     ]);
     checked(&["commit", "-q", "-m", "Acme base"]);
@@ -1837,7 +1840,7 @@ fn git_restoration_rebase_lifecycle_resolves_continues_and_aborts_in_another_wor
                     "--ours",
                     "--",
                     ":/.shield/config.yml",
-                    ":/.codex/config.toml"
+                    ":/.codex/hooks.json"
                 ]
             )
             .status
@@ -1846,7 +1849,7 @@ fn git_restoration_rebase_lifecycle_resolves_continues_and_aborts_in_another_wor
         assert!(
             reviewed_restoration_git(
                 root,
-                &["add", "--", ":/.shield/config.yml", ":/.codex/config.toml"]
+                &["add", "--", ":/.shield/config.yml", ":/.codex/hooks.json"]
             )
             .status
             .success()
@@ -1961,7 +1964,7 @@ fn patch_review_limit_uses_the_exact_form_and_never_offers_oversized_approval() 
             &json!({
                 "hook_event_name":"PreToolUse","tool_name":"apply_patch","tool_use_id":"acme-patch",
                 "session_id":"acme-session","cwd":root,"tool_input":{
-                    "command":format!("*** Begin Patch\n*** Update File: .codex/config.toml\n@@\n-# Acme\n+{content}\n*** End Patch")
+                    "command":format!("*** Begin Patch\n*** Update File: .codex/hooks.json\n@@\n-{{}}\n+{content}\n*** End Patch")
                 }
             }),
         )
@@ -2012,7 +2015,7 @@ fn patch_review_limit_uses_the_exact_form_and_never_offers_oversized_approval() 
 fn grouping_guidance_keeps_the_single_request_route_and_pending_id() {
     let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
-    shell(root, "codex", "git checkout -- .codex/config.toml");
+    shell(root, "codex", "git checkout -- .codex/hooks.json");
     let command = "git checkout -- .claude/settings.json";
     let refused = shell(root, "codex", command);
     let id = offered_id(&refused).unwrap();
@@ -2207,7 +2210,7 @@ fn a_patch_that_also_reaches_review_state_is_not_offered() {
     let root = Path::new(&context.project_root);
     for state in [".shield/state", ".shield/review"] {
         let patch = format!(
-            "*** Begin Patch\n*** Update File: .codex/config.toml\n@@\n-# Acme\n+# Acme changed\n*** Add File: {state}/acme.json\n+{{}}\n*** End Patch"
+            "*** Begin Patch\n*** Update File: .codex/hooks.json\n@@\n-{{}}\n+{{\"acme\":true}}\n*** Add File: {state}/acme.json\n+{{}}\n*** End Patch"
         );
         let value = hook(
             root,
@@ -2233,8 +2236,8 @@ fn fixed_protected_state_never_offers_in_session_approval() {
             "rm -rf .shield",
             "cat acme.txt > .shield/.gitignore",
             // A settings change cannot carry runtime state with it.
-            "sed -i 's/a/b/' .codex/config.toml; touch .shield/state/acme",
-            "sed -i 's/a/b/' .codex/config.toml; touch .shield/review/acme",
+            "sed -i 's/a/b/' .codex/hooks.json; touch .shield/state/acme",
+            "sed -i 's/a/b/' .codex/hooks.json; touch .shield/review/acme",
             "shield protection set",
         ] {
             let value = shell(root, agent, command);

@@ -43,7 +43,7 @@ fn asked(root: &Path, arguments: &[&str]) -> Result<Vec<Vec<String>>, Protection
                     "{arguments:?}"
                 );
                 assert!(
-                    paths.contains(&root.join(".codex/config.toml")),
+                    !paths.contains(&root.join(".codex/config.toml")),
                     "{arguments:?}"
                 );
                 revisions
@@ -1362,8 +1362,8 @@ fn real_git_worktree_entry_queries_its_own_policy_and_stashes() {
         Protection::Undetermined
     );
     // Protected agent settings cannot be restored unseen either.
-    std::fs::create_dir(child.join(".codex")).unwrap();
-    std::fs::write(child.join(".codex/config.toml"), "# saved settings\n").unwrap();
+    std::fs::create_dir(child.join(".claude")).unwrap();
+    std::fs::write(child.join(".claude/settings.json"), "{}\n").unwrap();
     git(
         &child_entry,
         &["stash", "push", "-u", "-m", "Acme settings"],

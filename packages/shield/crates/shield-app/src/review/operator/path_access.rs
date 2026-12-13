@@ -115,7 +115,7 @@ fn agent_settings() -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn agent_settings_name_every_adapter_file_once() {
+    fn agent_settings_name_every_protected_adapter_file_once() {
         let paths = super::agent_settings();
         for adapter in crate::agents::ADAPTERS {
             let spec = adapter.spec();
@@ -123,12 +123,13 @@ mod tests {
                 .chain(spec.mcp_path)
                 .chain(spec.prefix_rules_path)
                 .chain(spec.settings_paths.iter().copied())
-                .filter(|path| *path != ".mcp.json")
+                .filter(|path| !matches!(*path, ".mcp.json" | ".codex/config.toml"))
             {
                 assert_eq!(paths.iter().filter(|p| **p == path).count(), 1, "{path}");
             }
         }
         assert!(paths.contains(&".codex/rules/shield.rules"), "{paths:?}");
         assert!(!paths.contains(&".mcp.json") && !paths.contains(&".shield"));
+        assert!(!paths.contains(&".codex/config.toml"));
     }
 }

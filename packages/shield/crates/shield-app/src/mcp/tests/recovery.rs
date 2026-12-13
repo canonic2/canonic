@@ -358,7 +358,7 @@ fn git_restoration_stdio_review_keeps_both_warnings_through_decline_and_accept()
                 transport.send(&message);
             }
             assert!(transport.receive()["result"].is_object());
-            let input = json!({"command":"git checkout --ours -- .shield/config.yml .codex/config.toml", "workdir":project.review.project_root});
+            let input = json!({"command":"git checkout --ours -- .shield/config.yml .codex/hooks.json", "workdir":project.review.project_root});
             for action in ["decline", "accept"] {
                 let refused = native(&project, agent, "Bash", input.clone());
                 assert_eq!(
@@ -515,7 +515,7 @@ fn invalid_policy_recovery_stdio_retains_diagnostics_confirmation_and_exact_retr
                 let diagnostic = transport.call(json!(20), tool, &json!({}));
                 assert_eq!(diagnostic["result"]["isError"], false, "{diagnostic}");
             }
-            let input = json!({"command":"git checkout --ours -- .shield/config.yml .codex/config.toml", "workdir":project.review.project_root});
+            let input = json!({"command":"git checkout --ours -- .shield/config.yml .codex/hooks.json", "workdir":project.review.project_root});
             for action in ["decline", "accept"] {
                 let refused = native(&project, agent, "Bash", input.clone());
                 assert_eq!(

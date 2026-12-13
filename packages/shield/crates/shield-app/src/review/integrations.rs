@@ -77,6 +77,9 @@ pub(crate) fn protected_files() -> &'static [&'static str] {
         .chain(host_definition::paths())
         .chain(mcp_surfaces::project_paths().iter().copied())
         .chain([legacy::BASE])
+        // Codex configuration follows ordinary policy, including explicit
+        // denials, rather than the automatic agent-settings guard.
+        .filter(|path| *path != ".codex/config.toml")
         .collect()
     })
 }
