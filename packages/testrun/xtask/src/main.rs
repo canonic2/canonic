@@ -27,11 +27,12 @@ Tasks:
       installs them. A GNU/Linux candidate builds in the shared container of
       tools/docker/linux-release and adds the verifier's .linux.json.
   {sign}
-  install [--company-signed] [--prefix DIR] [-- CARGO_ARGS...]
-      Install testrun into DIR/bin, default ~/.local/bin, ad-hoc signed on
-      macOS, and the iOS runner sources, license and notices into
-      DIR/share/testrun. --company-signed verifies the staged binary before
-      installation. CARGO_ARGS reach cargo install, such as --offline.
+  install [--company-signed | --unsigned] [--prefix DIR] [-- CARGO_ARGS...]
+      Install testrun into DIR/bin, default ~/.local/bin, and the iOS runner
+      sources, license and notices into DIR/share/testrun. Configured company
+      signing is the default; the binary is verified before it is installed.
+      Without it, or with --unsigned, macOS builds are signed ad hoc.
+      CARGO_ARGS reach cargo install, such as --offline.
   stage-release BINARY PREFIX
       Copy a built executable and its resources into a new package directory.
   browser-session-checkpoint --installed PATH --cache DIR
@@ -259,11 +260,13 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 fn install(args: &[String]) -> Result<()> {
     let mut prefix = None;
     let mut company_signed = false;
+    let mut unsigned = false;
     let mut extra: Vec<OsString> = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--company-signed" => company_signed = true,
+            "--unsigned" => unsigned = true,
             "--prefix" => {
                 prefix = Some(PathBuf::from(
                     args.next().ok_or("--prefix needs a directory")?,
@@ -273,6 +276,7 @@ fn install(args: &[String]) -> Result<()> {
             other => return Err(format!("unknown install option {other}\n\n{}", usage())),
         }
     }
+    let company_signed = local_install::company_signed(company_signed, unsigned)?;
     let prefix = match prefix {
         Some(prefix) => prefix,
         None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(".local"),

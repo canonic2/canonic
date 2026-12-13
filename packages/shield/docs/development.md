@@ -507,7 +507,8 @@ npm --prefix adapters test
 npm --prefix adapters/sdk-tests test
 ```
 
-`cargo xtask install` installs into `~/.local/bin`, ad-hoc signed on macOS;
+`cargo xtask install` installs into `~/.local/bin`, with the company
+signature when one is [configured](installation.md) and ad-hoc signed on macOS otherwise;
 `--prefix DIR` selects another root, and Cargo options after `--` reach
 `cargo install`, such as `cargo xtask install -- --offline` to use cached
 dependencies.

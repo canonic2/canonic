@@ -57,21 +57,25 @@ To install into a different location, run
 `cargo xtask install --prefix /path/to/prefix` and add the chosen prefix's
 `bin` directory to your `PATH`.
 
-On macOS and Linux, add `--company-signed` to require company signing and
-verification before replacing the installed binary. This mode uses the full
-Canonic Inc. Developer ID Application name in `CANONIC_MACOS_SIGNING_IDENTITY`
-on macOS. On Linux, configure Cosign 3.1.3 or newer, the Azure Key Vault URI
-in `CANONIC_LINUX_SIGNING_KEY`, and the independently trusted public PEM in
-`CANONIC_LINUX_SIGNING_PUBLIC_KEY`.
+You don't need a signing key to install from source. Without one, the
+installer says that company signing isn't configured and installs your build.
+
+Canonic maintainers get a company-signed build by default on macOS and Linux
+when signing is configured. Set `CANONIC_MACOS_SIGNING_IDENTITY` to the full
+Canonic Inc. Developer ID Application name on macOS. On Linux, configure
+Cosign 3.1.3 or newer, the Azure Key Vault URI in `CANONIC_LINUX_SIGNING_KEY`,
+and the independently trusted public PEM in `CANONIC_LINUX_SIGNING_PUBLIC_KEY`.
+The installer verifies the signature before replacing the installed binary,
+and stops if signing fails. `--company-signed` requires a signature, and
+`--unsigned` installs without it.
 
 ## Update a source installation
 
 Switch the Canonic checkout to the revision you want to install and rerun
-`cargo xtask install` from `packages/hub` with the same options, including
-`--company-signed` for a company-signed installation. Use the same prefix
+`cargo xtask install` from `packages/hub` with the same options and prefix,
 and confirm the version with `hub --version`.
 
-On macOS, the default install mode uses an available Apple Development
+On macOS, a build without the company signature uses an available Apple Development
 identity to preserve Keychain grants across rebuilds. If signing fails,
 unlock or repair the signing key. See [Development](development.md) for selecting an
 explicit identity or ad-hoc signing.

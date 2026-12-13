@@ -538,9 +538,10 @@ Windows MSVC builds reserve a 2 MiB main stack for the executable's Clap
 command-tree construction. The default 1 MiB reservation overflows in debug
 startup; worker threads retain Rust's own stack settings.
 
-On macOS, `cargo xtask install` uses an available Apple Development identity
-to preserve Keychain grants across rebuilds, otherwise ad-hoc signing.
-`--sign-identity ID` selects an explicit signing identity.
+`cargo xtask install` uses the company signature when one is
+[configured](installation.md). Otherwise, on macOS it uses an available Apple
+Development identity to preserve Keychain grants across rebuilds, otherwise ad-hoc signing.
+`--sign-identity ID` selects an explicit signing identity instead of either.
 If signing with the selected identity fails, installation reports that failure.
 Unlock or repair the signing key, or use `cargo xtask install --sign-identity -`
 to choose ad-hoc signing; rebuilding with an ad-hoc signature can prompt for

@@ -28,13 +28,14 @@ Tasks:
       builds in the shared container of tools/docker/linux-release on a
       runner of its architecture and adds the verifier's .linux.json.
   {sign}
-  install [--company-signed | --sign-identity ID] [--prefix DIR] [-- CARGO_ARGS...]
+  install [--company-signed | --unsigned] [--sign-identity ID] [--prefix DIR] [-- CARGO_ARGS...]
       Install hub into DIR/bin, default ~/.local/bin, and publish its MCP
-      installation receipt. On macOS it signs with ID, or with an Apple
+      installation receipt. Configured company signing is the default; the
+      binary is verified before it is installed. Without it, or with
+      --unsigned, macOS builds are signed with ID, or with an Apple
       Development identity from the login keychain so Keychain grants last
       across rebuilds, or ad hoc (`-`) without one. CARGO_ARGS reach
       cargo install, such as --offline.
-      --company-signed verifies the staged binary before installation.
   schema
       Regenerate config/hub.schema.json and config/hub.local.schema.json
       from the configuration model.";
@@ -192,11 +193,13 @@ fn install(args: &[String]) -> Result<()> {
     let mut prefix = None;
     let mut identity = None;
     let mut company_signed = false;
+    let mut unsigned = false;
     let mut extra: Vec<OsString> = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--company-signed" => company_signed = true,
+            "--unsigned" => unsigned = true,
             "--prefix" => {
                 prefix = Some(PathBuf::from(
                     args.next().ok_or("--prefix needs a directory")?,
@@ -220,6 +223,9 @@ fn install(args: &[String]) -> Result<()> {
     if company_signed && identity.is_some() {
         return Err("Use CANONIC_MACOS_SIGNING_IDENTITY with --company-signed".into());
     }
+    // --sign-identity is an explicit choice of another signer.
+    let company_signed =
+        local_install::company_signed(company_signed, unsigned || identity.is_some())?;
     let binary = local_install::install(
         without_test_environment(&mut cargo())
             .args(["install", "--path", "crates/hub", "--bin", "hub"])
