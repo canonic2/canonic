@@ -5192,8 +5192,35 @@ fn shared_project_file_refuses_when_one_surface_would_skip_and_the_other_writes(
     let project = Project::new(&[CONFIG, NATIVE]).choosing(&["claude", "copilot-cli"]);
     let error = project.plan(&Selection::default(), false).err().unwrap();
     assert_eq!(error.code(), "capability_unavailable");
-    assert!(error.to_string().contains("copilot-cli"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("Select claude or copilot-cli, not both"),
+        "{error}"
+    );
     assert!(!project.temp.path().join(".mcp.json").exists());
+}
+
+#[test]
+fn agents_needing_different_shared_entries_are_told_to_select_one() {
+    let launch =
+        "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp, args: ['{agent}']}\n";
+    let files = [CONFIG, NATIVE, (".hub/mcp/acme.yml", launch)];
+    let project = Project::new(&files).choosing(&["claude", "codex", "copilot-cli"]);
+    let error = project.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+    let message = error.to_string();
+    assert!(
+        message.contains("claude and copilot-cli need different acme entries in .mcp.json"),
+        "{message}"
+    );
+    // Two conflicts over one file give the recovery once, and following it works.
+    let recovery = "Select claude or copilot-cli, not both; they share .mcp.json";
+    assert_eq!(message.matches(recovery).count(), 1, "{message}");
+    Project::new(&files)
+        .choosing(&["claude", "codex"])
+        .sync()
+        .unwrap();
 }
 
 #[test]
