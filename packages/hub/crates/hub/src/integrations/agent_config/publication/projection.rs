@@ -167,6 +167,8 @@ pub(crate) fn project(
     // Delegated permissions are Shield's to write; Hub writes none of them.
     let approvals = effective.authority.requested == Authority::Hub;
     let mut refusals = Vec::new();
+    // What to choose between when agents sharing a file need different entries.
+    let mut choices = BTreeSet::new();
     let mut skipped = Vec::new();
     let mut desired: BTreeMap<EntryKey, Desired> = BTreeMap::new();
     for server in effective.servers.values() {
@@ -204,7 +206,7 @@ pub(crate) fn project(
                 &workspace_port,
             ) {
                 Ok(HostOutcome::Supported(items)) => {
-                    record_desired(&mut desired, &mut refusals, host, items);
+                    record_desired(&mut desired, &mut refusals, &mut choices, host, items);
                 }
                 Ok(HostOutcome::Unsupported(reason)) => {
                     if can_skip_host(server, selection, host, approvals) {
@@ -225,12 +227,13 @@ pub(crate) fn project(
         // CLI in `.mcp.json`) cannot independently publish and skip the same
         // server: promote any skip whose host reads a written entry to refusal.
         for skip in server_skipped {
-            let shared_entry_written = desired.values().any(|item| {
+            let shared_entry = desired.values().find(|item| {
                 item.server == server.id
                     && item.surfaces.iter().any(|surface| surface == &skip.agent)
             });
-            if shared_entry_written {
+            if let Some(item) = shared_entry {
                 refusals.push(skip.to_string());
+                choices.insert(shared_file_choice(item, &skip.agent));
             } else {
                 skipped.push(skip);
             }
@@ -240,34 +243,62 @@ pub(crate) fn project(
         project_attribution(effective, selection, agent_homes, &mut desired);
         Ok(Projection { desired, skipped })
     } else {
-        Err(Error::CapabilityUnavailable(format!(
-            "{UNREPRESENTABLE}{}",
-            refusals.join("; ")
-        )))
+        Err(unrepresentable(&refusals, &choices))
     }
 }
 
+/// The refusal of a candidate: every reason, then each choice that resolves one.
+fn unrepresentable(refusals: &[String], choices: &BTreeSet<String>) -> Error {
+    let mut message = format!("{UNREPRESENTABLE}{}", refusals.join("; "));
+    for choice in choices {
+        message.push_str(". ");
+        message.push_str(choice);
+    }
+    Error::CapabilityUnavailable(message)
+}
+
+/// The agents other than `host` that read `item`'s file.
+fn other_surfaces(item: &Desired, host: &str) -> String {
+    item.surfaces
+        .iter()
+        .filter(|surface| *surface != host)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// How to resolve a refusal where `host` cannot share `item`'s file.
+fn shared_file_choice(item: &Desired, host: &str) -> String {
+    format!(
+        "Select {} or {host}, not both; they share {}",
+        other_surfaces(item, host),
+        item.entry.destination
+    )
+}
+
+/// Adds `items` to `desired`, refusing an entry another server or agent holds.
 fn record_desired(
     desired: &mut BTreeMap<EntryKey, Desired>,
     refusals: &mut Vec<String>,
+    choices: &mut BTreeSet<String>,
     host: &str,
     items: Vec<Desired>,
 ) {
     for item in items {
         if let Some(existing) = desired.get_mut(&item.entry) {
-            if existing.value != item.value {
-                refusals.push(format!(
-                    "{} and {} share {} entry {} but need different values",
-                    existing.surfaces.join("/"),
-                    host,
-                    item.entry.destination,
-                    item.entry.alias
-                ));
-            } else if existing.server != item.server {
+            if existing.server != item.server {
                 refusals.push(format!(
                     "{} and {} both use entry {} in {}",
                     existing.server, item.server, item.entry.alias, item.entry.destination
                 ));
+            } else if existing.value != item.value {
+                refusals.push(format!(
+                    "{} and {host} need different {} entries in {}",
+                    other_surfaces(existing, host),
+                    item.entry.alias,
+                    item.entry.destination
+                ));
+                choices.insert(shared_file_choice(existing, host));
             }
             continue;
         }

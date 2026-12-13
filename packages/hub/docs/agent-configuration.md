@@ -78,6 +78,12 @@ OpenCode 2.x in its own settings. Hub refuses to publish into a file that alread
 uses the 2.x server map. Select `augment-cli` for Auggie 1.x prerelease at project
 scope. Auggie 0.x uses Hub's `--scope user` path.
 
+Claude Code and Copilot CLI read the same project file, `.mcp.json`. Setup
+refuses to select both when a server needs a different entry for each, such as
+one that passes `{agent}` as an argument, or when only one of them supports the
+server's login. The error names the server and the two agents. Run `hub setup`
+again with only one of them selected.
+
 ## Inspect details when needed
 
 Normal output describes outcomes rather than generated native settings.
