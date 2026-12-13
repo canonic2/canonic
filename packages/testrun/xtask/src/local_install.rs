@@ -217,9 +217,17 @@ impl MacSigner {
             Some((keychain, fingerprint)) => (fingerprint.as_str(), Some(keychain)),
             None => (self.identity.as_str(), None),
         };
-        let mut args = ["--force", "--sign", identity, "--timestamp=none"]
-            .map(OsStr::new)
-            .to_vec();
+        // Releases run under the hardened runtime, so local builds do too.
+        let mut args = [
+            "--force",
+            "--sign",
+            identity,
+            "--options",
+            "runtime",
+            "--timestamp=none",
+        ]
+        .map(OsStr::new)
+        .to_vec();
         if let Some(keychain) = keychain {
             args.extend([OsStr::new("--keychain"), keychain.as_os_str()]);
         }
@@ -310,7 +318,14 @@ mod tests {
         let direct = MacSigner::new(identity.into(), None, None).unwrap();
         assert_eq!(
             direct.sign_args(),
-            ["--force", "--sign", identity, "--timestamp=none"]
+            [
+                "--force",
+                "--sign",
+                identity,
+                "--options",
+                "runtime",
+                "--timestamp=none",
+            ]
         );
         assert!(!direct.requirement().contains("H\""));
 
@@ -328,6 +343,8 @@ mod tests {
                 "--force",
                 "--sign",
                 fingerprint,
+                "--options",
+                "runtime",
                 "--timestamp=none",
                 "--keychain",
                 keychain.to_str().unwrap(),
