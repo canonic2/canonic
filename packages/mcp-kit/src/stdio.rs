@@ -12,6 +12,7 @@ mod observation;
 mod protect;
 mod reader;
 pub(crate) mod scheduler;
+mod wakeup;
 pub(crate) use changes::ChangeReceiver;
 #[cfg(feature = "http-server")]
 pub(crate) use changes::channel as change_channel;
@@ -22,6 +23,7 @@ pub use observation::{
 };
 pub(crate) use observation::{Span, Trace};
 pub use protect::{Protocol, protect};
+pub(crate) use wakeup::Wakeup;
 
 use crate::{
     control::{Control, Interrupted},
@@ -470,7 +472,7 @@ enum Progress {
         token: Value,
         sequence: u64,
         sender: mpsc::SyncSender<(u64, Value)>,
-        dispatcher: thread::Thread,
+        dispatcher: Wakeup,
     },
     #[cfg(all(feature = "worker-process", any(unix, windows)))]
     Remote {
@@ -669,7 +671,7 @@ impl Progress {
                 }
                 let notification = rpc::notification("notifications/progress", params);
                 let sent = sender.try_send((*sequence, notification)).is_ok();
-                dispatcher.unpark();
+                dispatcher.wake();
                 sent
             }
         }
@@ -714,7 +716,7 @@ pub fn serve<H: Handler>(
     let session = Session::try_new(catalog, options.session.clone())?;
     let trace = Trace::connection(options.observations.as_ref());
     let _connection = trace.span(Stage::Connection);
-    let dispatcher = thread::current();
+    let dispatcher = Wakeup::current();
     let scheduler = scheduler::Scheduler::start_with_catalog(
         &handler,
         options,
@@ -724,9 +726,10 @@ pub fn serve<H: Handler>(
     let (frames, incoming) = mpsc::sync_channel(INPUT_BUFFER);
     let limit = options.session.max_message_bytes;
     let reader_trace = trace.clone();
+    let reader_wakeup = dispatcher.clone();
     let reading = thread::Builder::new()
         .name("mcp-input".into())
-        .spawn(move || reader::read(input, &frames, &dispatcher, limit, &reader_trace))
+        .spawn(move || reader::read(input, &frames, &reader_wakeup, limit, &reader_trace))
         .map_err(ServeError::Spawn)?;
     let mut connection = Connection {
         trace: trace.clone(),
@@ -742,10 +745,11 @@ pub fn serve<H: Handler>(
             observer: options.observer.clone(),
             limit: options.max_output_bytes,
         },
+        dispatcher: dispatcher.clone(),
         eof: false,
     };
     if options.session.subscriptions.is_some() {
-        let (sender, receiver) = changes::channel(&options.session);
+        let (sender, receiver) = changes::channel(&options.session, dispatcher.clone());
         connection.changes = Some(receiver);
         let _callback = trace.span(Stage::Callback);
         connection.handler.connected(sender);
@@ -886,6 +890,7 @@ struct Connection<H, W> {
     scheduler: scheduler::Scheduler,
     handler: Arc<H>,
     output: Output<W>,
+    dispatcher: Wakeup,
     eof: bool,
 }
 
@@ -955,14 +960,12 @@ impl<H: Handler, W: Write> Connection<H, W> {
                 }
                 Err(mpsc::TryRecvError::Disconnected) if !self.eof => self.disconnect()?,
                 Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => {
-                    match [self.scheduler.next_wake(), self.session.subscription_wait()]
-                        .into_iter()
-                        .flatten()
-                        .min()
-                    {
-                        Some(wait) => thread::park_timeout(wait),
-                        None => thread::park(),
-                    }
+                    self.dispatcher.wait(
+                        [self.scheduler.next_wake(), self.session.subscription_wait()]
+                            .into_iter()
+                            .flatten()
+                            .min(),
+                    );
                 }
             }
         }

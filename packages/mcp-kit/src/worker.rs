@@ -14,7 +14,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    thread::Thread,
     time::{Duration, Instant},
 };
 
@@ -197,7 +196,7 @@ pub struct Frontend {
     control: Mutex<()>,
     operation: Mutex<()>,
     attached: AtomicBool,
-    dispatcher: Mutex<Option<Thread>>,
+    dispatcher: Mutex<Option<stdio::Wakeup>>,
     bytes: AtomicUsize,
     holds: Arc<AtomicUsize>,
     max_bytes: usize,
@@ -318,13 +317,14 @@ impl Frontend {
         if let Ok(dispatcher) = self.dispatcher.lock()
             && let Some(dispatcher) = &*dispatcher
         {
-            dispatcher.unpark();
+            dispatcher.wake();
         }
     }
     pub(crate) fn attach(
         self: &Arc<Self>,
         catalog: &Catalog,
         options: &stdio::Options,
+        dispatcher: &stdio::Wakeup,
     ) -> Result<Attachment, Error> {
         let capacity = options
             .lanes
@@ -345,7 +345,7 @@ impl Frontend {
         self.attached
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::Busy)?;
-        *self.dispatcher.lock().map_err(|_| Error::Busy)? = Some(std::thread::current());
+        *self.dispatcher.lock().map_err(|_| Error::Busy)? = Some(dispatcher.clone());
         Ok(Attachment(Arc::clone(self)))
     }
     pub(crate) fn reserve(

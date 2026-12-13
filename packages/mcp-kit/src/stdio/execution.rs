@@ -113,7 +113,11 @@ pub(crate) struct Execution {
     _attachment: Option<crate::worker::Attachment>,
 }
 impl Execution {
-    pub(crate) fn new(options: &Options, catalog: Option<&Catalog>) -> Result<Self, ServeError> {
+    pub(crate) fn new(
+        options: &Options,
+        catalog: Option<&Catalog>,
+        dispatcher: &super::Wakeup,
+    ) -> Result<Self, ServeError> {
         #[cfg(all(feature = "worker-process", any(unix, windows)))]
         {
             let attachment = options
@@ -124,6 +128,7 @@ impl Execution {
                         .attach(
                             catalog.ok_or(ServeError::Options("missing process worker catalog"))?,
                             options,
+                            dispatcher,
                         )
                         .map_err(ServeError::Worker)
                 })
@@ -135,7 +140,7 @@ impl Execution {
         }
         #[cfg(not(all(feature = "worker-process", any(unix, windows))))]
         {
-            let _ = (options, catalog);
+            let _ = (options, catalog, dispatcher);
             Ok(Self {})
         }
     }

@@ -19,6 +19,7 @@ use crate::{
     session::{Inbound, Session},
     stdio::{
         self, CHANGE_BUFFER, Handler, Options, Outgoing, PROGRESS_BUFFER, ServeError, Trace,
+        Wakeup,
         scheduler::{Scheduler, Submission},
     },
     subscription::SUBSCRIPTION_KEY,
@@ -34,7 +35,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
-    thread::{self, Thread},
+    thread,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -156,7 +157,7 @@ pub struct Shutdown(Arc<ShutdownState>);
 #[derive(Debug, Default)]
 struct ShutdownState {
     requested: AtomicBool,
-    wake: Mutex<Option<(SocketAddr, Thread)>>,
+    wake: Mutex<Option<(SocketAddr, Wakeup)>>,
 }
 
 impl Shutdown {
@@ -176,7 +177,7 @@ impl Shutdown {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some((address, dispatcher)) = wake {
-            dispatcher.unpark();
+            dispatcher.wake();
             // A blocking accept returns for this connection and sees the request.
             let _ = TcpStream::connect_timeout(&address, Duration::from_secs(1));
         }
@@ -228,7 +229,7 @@ pub fn serve<H: Handler>(
     session_options.legacy_protocols = false;
     let session = Session::try_new(catalog, session_options)?;
     let address = listener.local_addr().map_err(ServeError::Input)?;
-    let dispatcher = thread::current();
+    let dispatcher = Wakeup::current();
     let scheduler =
         Scheduler::start_with_catalog(&handler, options, dispatcher.clone(), session.catalog())?;
     let (events_sender, events) = mpsc::sync_channel(2 * http.max_connections + 1);
@@ -283,7 +284,7 @@ pub fn serve<H: Handler>(
         error: None,
     };
     if options.session.subscriptions.is_some() {
-        let (sender, receiver) = stdio::change_channel(&options.session);
+        let (sender, receiver) = stdio::change_channel(&options.session, shared.dispatcher.clone());
         server.changes = Some(receiver);
         server.handler.connected(sender);
     }
@@ -370,7 +371,7 @@ struct Shared {
     oauth: Option<Arc<crate::oauth::AuthorizationServer>>,
     notifications: HashSet<String>,
     events: SyncSender<Event>,
-    dispatcher: Thread,
+    dispatcher: Wakeup,
     next_id: AtomicU64,
     live: AtomicUsize,
     max_connections: usize,
@@ -383,7 +384,7 @@ impl Shared {
     /// Sends an event to the dispatcher; false once it has stopped.
     fn send(&self, event: Event) -> bool {
         let sent = self.events.send(event).is_ok();
-        self.dispatcher.unpark();
+        self.dispatcher.wake();
         sent
     }
 }
@@ -401,7 +402,7 @@ impl Live {
 impl Drop for Live {
     fn drop(&mut self) {
         self.0.live.fetch_sub(1, Ordering::SeqCst);
-        self.0.dispatcher.unpark();
+        self.0.dispatcher.wake();
     }
 }
 
@@ -573,14 +574,12 @@ impl<H: Handler> Dispatcher<H> {
                 self.event(event);
                 continue;
             }
-            match [self.scheduler.next_wake(), self.session.subscription_wait()]
-                .into_iter()
-                .flatten()
-                .min()
-            {
-                Some(wait) => thread::park_timeout(wait),
-                None => thread::park(),
-            }
+            shared.dispatcher.wait(
+                [self.scheduler.next_wake(), self.session.subscription_wait()]
+                    .into_iter()
+                    .flatten()
+                    .min(),
+            );
         }
     }
 
