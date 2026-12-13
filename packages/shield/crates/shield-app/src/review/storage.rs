@@ -1329,6 +1329,9 @@ pub(in crate::review) fn sync(file: &fs::File) -> std::io::Result<()> {
 
 /// Replace an owned temporary file. Windows requests write-through for the
 /// rename; Unix callers separately flush the containing directory.
+///
+/// Windows refuses the rename while any other handle has the target open, such
+/// as a reader that holds no lock, so it is retried for up to half a second.
 pub(in crate::review) fn replace(temporary: &Path, target: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
@@ -1342,7 +1345,20 @@ pub(in crate::review) fn replace(temporary: &Path, target: &Path) -> std::io::Re
                 "replacement path contains NUL",
             ));
         }
-        atomicwrites::replace_atomic(temporary, target)
+        let started = std::time::Instant::now();
+        let mut backoff = locking::Backoff::new();
+        loop {
+            match atomicwrites::replace_atomic(temporary, target) {
+                // ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION
+                Err(error)
+                    if matches!(error.raw_os_error(), Some(5 | 32))
+                        && started.elapsed() < std::time::Duration::from_millis(500) =>
+                {
+                    backoff.wait();
+                }
+                result => return result,
+            }
+        }
     }
     #[cfg(not(windows))]
     fs::rename(temporary, target)
