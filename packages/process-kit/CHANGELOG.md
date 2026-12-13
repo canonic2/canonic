@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- On macOS and Linux, a manager started through `Spawn` keeps only its standard streams. It previously inherited any other descriptor open in the client without close-on-exec, so a caller reading the client's output could wait until the manager exited.
+
 ## 0.10.2
 
 - Updated the Windows bindings to `windows-sys` 0.101 and adapted the pending socket-deletion test to use the byte-valued delete flag.

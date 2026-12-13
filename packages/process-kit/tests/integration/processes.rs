@@ -331,6 +331,11 @@ fn detached_start_has_only_allowlist_null_stdin_and_new_session() {
         launch.start_reaped_from(std::path::Path::new("relative")),
         Err(Error::Options)
     ));
+    // The child reports a failed exec over a descriptor of its own.
+    assert!(matches!(
+        launch.start_reaped_from(&root.path().join("acme-missing")),
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound
+    ));
     let reap = launch
         .start_reaped_from(&std::env::current_exe().unwrap())
         .unwrap();
@@ -474,6 +479,38 @@ fn detached_manager_survives_parent_exit_and_parent_group_signals() {
         stop(&root, "drain");
         wait(|| (!root.leased().unwrap()).then_some(()));
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn descriptor_inherited_by_the_parent_closes_while_its_detached_manager_keeps_running() {
+    use nix::{
+        fcntl::{FcntlArg, FdFlag, fcntl},
+        poll::{PollFd, PollFlags, poll},
+    };
+    use std::{io::Read, os::fd::AsFd};
+    let (_temp, root) = root();
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // A caller that leaks a pipe into the client, as a concurrent spawn on
+    // macOS can before its new pipe becomes close-on-exec.
+    fcntl(&writer, FcntlArg::F_SETFD(FdFlag::empty())).unwrap();
+    let mut parent = child(&root, "parent");
+    drop(writer);
+    ready(&root);
+    parent.0.stdin.take();
+    parent.0.wait().unwrap();
+    let closed = poll(
+        &mut [PollFd::new(reader.as_fd(), PollFlags::POLLIN)],
+        5_000_u16,
+    )
+    .unwrap();
+    let manager_alive = root.leased().unwrap();
+    // Release the manager before asserting, including when it holds the pipe.
+    stop(&root, "drain");
+    wait(|| (!root.leased().unwrap()).then_some(()));
+    assert!(manager_alive);
+    assert_eq!(closed, 1, "the manager kept the parent's descriptor open");
+    assert_eq!(reader.read(&mut [0]).unwrap(), 0);
 }
 
 #[test]
