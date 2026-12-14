@@ -24,7 +24,7 @@ function executable(machine) {
   return bytes;
 }
 
-async function fixture(t, { product = 'acme', target = X64, binary = `${product}.exe`, additional = [], machine, extra = {}, recorded } = {}) {
+async function fixture(t, { product = 'acme', target = X64, binary = `${product}.exe`, additional = [], machine, extra = {}, recorded, flat = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'windows-archive-fixture-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const name = `${product}-${VERSION}-${target}`;
@@ -45,7 +45,7 @@ async function fixture(t, { product = 'acme', target = X64, binary = `${product}
   const input = path.join(root, 'input');
   fs.mkdirSync(input);
   const archive = `${name}.zip`;
-  writeZip(stage, name, path.join(input, archive));
+  writeZip(stage, flat ? '' : name, path.join(input, archive));
   const candidate = { version: VERSION, target, commit: COMMIT, archive, sha256: await digest(path.join(input, archive)), public_revision: 'c'.repeat(40) };
   fs.writeFileSync(path.join(input, 'candidate.json'), JSON.stringify(candidate));
   fs.writeFileSync(path.join(input, `${archive}.sha256`), `${candidate.sha256}  ${archive}\n`);
@@ -74,6 +74,7 @@ async function fixture(t, { product = 'acme', target = X64, binary = `${product}
 test('signing replaces the executables and every digest that covers them', async t => {
   for (const options of [
     {}, { target: ARM64, additional: ['acme-helper.exe'] }, { product: 'testrun', binary: 'bin/testrun.exe' },
+    { product: 'shield', flat: true }, { product: 'shield', flat: true, target: ARM64 },
   ]) {
     const f = await fixture(t, options);
     await f.sign();
@@ -89,7 +90,7 @@ test('signing replaces the executables and every digest that covers them', async
 
     const final = path.join(f.root, 'final');
     extractZip(path.join(f.output, f.archive), final);
-    const folder = path.join(final, f.name);
+    const folder = options.flat ? final : path.join(final, f.name);
     const build = JSON.parse(fs.readFileSync(path.join(folder, 'BUILD.json'), 'utf8'));
     assert.equal(build.binary_sha256, await digest(path.join(folder, f.binary)));
     for (const file of options.additional ?? []) assert.equal(build.additional_binaries[file], await digest(path.join(folder, file)));
@@ -100,6 +101,8 @@ test('signing replaces the executables and every digest that covers them', async
 
 test('unexpected executables are refused before anything is signed', async t => {
   for (const [options, expected] of [
+    [{ flat: true }, /Expected one acme-/],
+    [{ product: 'shield', flat: true, extra: { 'other.exe': executable(0x8664) } }, /does not name the executable other\.exe/],
     [{ machine: 0xaa64 }, /acme\.exe does not match its build record or architecture/],
     [{ recorded: { binary_sha256: '0'.repeat(64) } }, /does not match its build record/],
     [{ recorded: { additional_binaries: { '../evil.exe': '0'.repeat(64) } } }, /invalid additional executable/],

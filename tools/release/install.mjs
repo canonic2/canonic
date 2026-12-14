@@ -9,7 +9,7 @@ import path from 'node:path';
 import { parseEnv } from 'node:util';
 
 import { SETTINGS, configuredPublisher, verifySigned } from '../../release/windows/signing.mjs';
-import { extractZip } from '../../release/windows/zip.mjs';
+import { extractZip, windowsPackageRoot } from '../../release/windows/zip.mjs';
 import { readState, verifyTarget, workDirectory } from './candidate.mjs';
 import { afterInstallCommands, hostTarget } from './product.mjs';
 
@@ -124,7 +124,7 @@ export async function installCandidate({
   const folder = path.join(work, 'artifacts', `${product.name}-${target}`);
   const { file: archive, sha256 } = await verifyTarget(folder, { name: product.name, version, target, commit: state.commit });
   const windows = platform === 'win32';
-  const top = `${product.name}-${version}-${target}`;
+  const top = windows ? windowsPackageRoot(product.name, version, target) : `${product.name}-${version}-${target}`;
   if (!windows) checkEntries(run('tar', ['-tzf', archive], `Listing ${path.basename(archive)}`), top);
   const executableName = file => windows ? `${file}.exe` : file;
 
@@ -135,7 +135,7 @@ export async function installCandidate({
     const extracted = path.join(stage, 'package');
     if (windows) {
       extractZip(archive, extracted);
-      if (fs.readdirSync(extracted).join() !== top) throw new Error(`${path.basename(archive)} holds more than ${top}/.`);
+      if (top && fs.readdirSync(extracted).join() !== top) throw new Error(`${path.basename(archive)} holds more than ${top}/.`);
     } else {
       fs.mkdirSync(extracted);
       run('tar', ['-xzf', archive, '-C', extracted, '--no-same-owner'], `Extracting ${path.basename(archive)}`);

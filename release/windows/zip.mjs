@@ -1,5 +1,5 @@
 // Reads release ZIPs, and writes them the way the native builders do: the
-// files of one folder, deflated in sorted order under a single root.
+// files of one folder, deflated in sorted order.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,6 +8,11 @@ import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 const DOS_EPOCH = 0x00210000; // 1980-01-01 00:00, the earliest ZIP time.
 const UTF8_NAMES = 0x800;
 const MAX_SIZE = 0xffffffff;
+
+/** Shield's portable ZIP and PowerShell installer put shield.exe at the archive root. */
+export function windowsPackageRoot(product, version, target) {
+  return product === 'shield' ? '' : `${product}-${version}-${target}`;
+}
 
 /** Every regular file below `root` as sorted `/` paths; links and devices are refused. */
 export function filesBelow(root) {

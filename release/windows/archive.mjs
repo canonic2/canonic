@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { digest, verifyTarget } from '../../tools/release/candidate.mjs';
 import { configuredPublisher, signFiles, verifySigned } from './signing.mjs';
-import { extractZip, filesBelow, writeZip } from './zip.mjs';
+import { extractZip, filesBelow, windowsPackageRoot, writeZip } from './zip.mjs';
 
 const MACHINES = { 'x86_64-pc-windows-msvc': 0x8664, 'aarch64-pc-windows-msvc': 0xaa64 };
 
@@ -22,11 +22,11 @@ export function machine(file) {
   return bytes.readUInt16LE(header + 4);
 }
 
-function packageName({ product, version, target, commit }) {
+function packageRoot({ product, version, target, commit }) {
   if (!MACHINES[target] || !/^[a-z][a-z0-9-]*$/.test(product) || !/^[0-9][0-9a-zA-Z.+-]*$/.test(version) || !/^[a-f0-9]{40}$/.test(commit)) {
     throw new Error('Expected a Windows release candidate target and its product, version and source SHA.');
   }
-  return `${product}-${version}-${target}`;
+  return windowsPackageRoot(product, version, target);
 }
 
 /**
@@ -35,9 +35,9 @@ function packageName({ product, version, target, commit }) {
  * The product's own executable is the first of the returned `binaries`.
  */
 async function openPackage(archive, destination, release) {
-  const name = packageName(release);
+  const name = packageRoot(release);
   extractZip(archive, destination);
-  if (fs.readdirSync(destination).join() !== name) throw new Error(`Expected one ${name} folder in ${path.basename(archive)}.`);
+  if (name && fs.readdirSync(destination).join() !== name) throw new Error(`Expected one ${name} folder in ${path.basename(archive)}.`);
   const folder = path.join(destination, name);
   const manifest = JSON.parse(fs.readFileSync(path.join(folder, 'BUILD.json'), 'utf8'));
   const binary = release.product === 'testrun' ? 'bin/testrun.exe' : `${release.product}.exe`;
@@ -61,7 +61,7 @@ async function openPackage(archive, destination, release) {
 
 /** Signs the candidate in `directory` and writes the signed one to the new folder `output`. */
 export async function signWindowsArchive(directory, output, release, { sign = signFiles, verify = verifySigned } = {}) {
-  const name = packageName(release);
+  const name = packageRoot(release);
   output = path.resolve(output);
   if (fs.existsSync(output)) throw new Error('The signed release output already exists.');
   const { file: original } = await verifyTarget(directory, { ...release, name: release.product });
@@ -105,7 +105,7 @@ export async function smokeWindowsArchive(directory, release, {
   publisherId = process.env.CANONIC_WINDOWS_SIGNING_PUBLISHER_ID, verify = verifySigned, report = reportedVersion,
 } = {}) {
   const trusted = configuredPublisher(publisherId ?? '');
-  packageName(release);
+  packageRoot(release);
   const { file, sha256 } = await verifyTarget(directory, { ...release, name: release.product });
   const evidence = JSON.parse(fs.readFileSync(path.join(directory, 'windows-signing.json'), 'utf8'));
   if (evidence.publisherId !== trusted || evidence.sha256 !== sha256) {
