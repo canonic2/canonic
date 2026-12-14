@@ -285,6 +285,93 @@ running over Streamable HTTP. Every exchange must succeed unless a
 asserts a message the server sent on its own, and `answer accept JSON`,
 `answer decline` or `answer cancel` answers the server's next elicitation.
 
+## Test a page in a browser
+
+`open` starts a browser and loads a page. The steps after it use what a person
+sees: a button called **Sign in**, a field labelled **Email**:
+
+```text
+use site
+open browser.chrome ${ACME_URL}/sign-in
+fill Email jo@example.com
+fill Password ${{ secrets.password }}
+click button 'Sign in'
+expect heading 'Good morning, Jo'
+click button Actions in row 'Sam Rivera'
+expect dialog Member
+press Escape
+expect dialog Member is gone
+```
+
+Here `site` is a [service fixture](#fixtures) that serves the app and puts its
+address in `ACME_URL`. A goal can also start the server itself with `terminal`,
+wait until it's ready and then open its page.
+
+Use `browser.chrome`, `browser.firefox` or `browser.webkit`. Each `open` starts
+a separate headless browser with an empty profile and closes it when the goal
+ends, so a goal never uses your own browser or its logins. Testrun downloads a
+browser the first time you use it. Browser steps run on the hosts in
+[Isolated browsers](browser.md); Linux isn't one of them.
+
+### Name an element
+
+| Write | Finds |
+| --- | --- |
+| `button 'Sign in'`, `heading Members`, `tab General` | An element with that ARIA role and accessible name |
+| `dialog` | The only element with that role |
+| `text 'Settings saved'` | Text on the page |
+| `field Email` | The form field with that label. `fill Email …` means the same |
+| `testid save-button` | The element with that `data-testid` |
+| `button Actions in row 'Sam Rivera'` | An element inside another one |
+| `button Pay in frame Checkout` | An element inside the frame with that title, name or label |
+
+A name has to match in full, including capital letters. `text`, and the name of
+a `row` or `listitem`, match any part and ignore capitals. Write `/…/` for a
+JavaScript regular expression, as in `tab '/^Members/'`; it has no flags, so it
+is case-sensitive. Quote a name that has spaces or is also a keyword, such as
+`button 'in'`.
+
+Steps ignore what a person can't see. If a name fits more than one element, the
+step fails and lists them. Say what holds the one you mean with `in`, or pick
+one by position with `nth 2`.
+
+### Check the page
+
+`expect` waits up to 5 seconds for the page to get there. Add `within 20s` to
+wait longer. With only an element, it checks that the element is visible. You
+can also check that it `is gone`, `is enabled`, `is disabled`, `is on`,
+`is off`, or `has VALUE` for a field. `expect url` checks the address, in full
+or against a `/…/` pattern.
+
+`click` and `fill` wait up to 10 seconds for the element to be ready, so you
+don't need an `expect` before them.
+
+### Use more than one page or program
+
+Name a page with `as` when you need a second one, and switch with `on`:
+
+```text
+open browser.chrome ${ACME_URL} as owner
+open browser.chrome ${ACME_URL} as guest
+click 'Request access'
+on owner
+expect text 'New request'
+```
+
+A page without `as` is called `browser`. `on terminal` and `on mcp` return to
+the program. `click`, `press` and `close` act on whichever you used last; steps
+such as `wait`, `type` and `screen` always use the program.
+
+### Keep a screenshot
+
+`screenshot NAME` saves the page as `NAME.png` in the goal's evidence, also when
+the goal passes. A step that fails on a page keeps the page's text and a
+`failure.png`. Testrun can't hide a secret in an image, so a goal with secrets
+doesn't keep `failure.png`. Don't use `screenshot` while a secret shows.
+
+Browser steps can't follow a link into a new tab, answer a JavaScript dialog,
+or upload a file yet.
+
 ## Drive a program from an agent or the CLI
 
 The same targets work interactively through `connect`. From the CLI:
@@ -449,7 +536,7 @@ $ testrun suite run --shard 1/4 --retries 1 --report-dir test-results
 | `--retries N` | Retry failed goals, 0 to 5 times; a goal that passes on retry is reported as flaky |
 | `--tag NAME`, `--filter TEXT` | Select goals by tag or path |
 | `--arg NAME=VALUE` | Give goals an argument; a name no goal declares is refused |
-| `--report-dir DIR` | Write `junit.xml`, `ctrf.json`, `summary.json` and evidence for goals that failed or need a review |
+| `--report-dir DIR` | Write `junit.xml`, `ctrf.json`, `summary.json` and evidence for goals that failed, need a review or took a screenshot |
 | `--no-keep-failed` | Remove failed goals' run roots too |
 
 The evidence for a goal holds each program's arguments and
@@ -537,6 +624,16 @@ they hold, such as `[macos]`, `[!windows]`, `[exec:git]`, `[env:CI]`,
 | `mcp PROGRAM ARGS…`, `mcp --url URL` | Start an MCP session |
 | `list tools\|resources\|templates\|prompts`, `call TOOL [JSON]`, `request METHOD [JSON]` | MCP requests; add `-> snapshot NAME` to snapshot the result |
 | `result error [CLASS]`, `expect notification METHOD`, `answer …` | MCP assertions and elicitation answers |
+| `open browser.chrome\|firefox\|webkit URL [as NAME]` | Start a browser and load a page |
+| `on NAME` | Switch to an open page, or to `terminal` or `mcp` |
+| `goto URL`, `reload` | Load another page, or this one again |
+| `click ELEMENT`, `fill FIELD VALUE`, `press KEY…`, `close` | Use the page, or close its browser |
+| `expect ELEMENT [is visible\|gone\|enabled\|disabled\|on\|off] [within DURATION]`, `expect FIELD has VALUE` | Wait for an element's state |
+| `expect url URL\|/PATTERN/ [within DURATION]` | Wait for the page's address |
+| `screenshot NAME` | Keep a picture of the page |
+
+`ELEMENT` is `[KIND] NAME [in KIND NAME]… [in frame NAME] [nth N]`, described in
+[Name an element](#name-an-element).
 
 Durations use `ms`, `s` or `m`.
 
@@ -553,6 +650,9 @@ Durations use `ms`, `s` or `m`.
 | `WRITE_GUARD_UNAVAILABLE` | Use `isolation: auto` or `environment`, or run on macOS or Linux |
 | `SNAPSHOT_UPDATE_REFUSED` (exit status 2) | Run `testrun snapshot accept` locally and commit the snapshots |
 | A terminal goal times out on `wait` | Open the kept run root and the `.cast` recording from `--report-dir` to see the screen |
+| A step says an element `matches 2 elements` | Say what holds the one you mean, such as `in row 'Sam Rivera'` or `in dialog Member`, or add `nth N` |
+| `The page shows no …`, or an element `is on the page but hidden` | Check the name and its capital letters in the failure's page text. If something hides the element, do what reveals it first, such as opening its menu |
+| `Cannot start chrome: Browser launch requires …` | Browser steps don't run on this host. Put a condition such as `[!linux]` before them, or `[linux] skip` at the top of the goal |
 
 Related: [Configure several projects](configuration.md),
 [CLI output](cli.md), [AI agents (MCP)](mcp.md).

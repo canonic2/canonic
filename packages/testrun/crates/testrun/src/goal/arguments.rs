@@ -153,6 +153,15 @@ impl Mask {
             let lines = secret.lines().map(str::trim);
             spellings.extend(lines.filter(|l| l.len() >= 8).map(str::to_owned));
             spellings.extend(Some(secret.trim().to_owned()).filter(|s| !s.is_empty()));
+            // A page's address holds the value as a form, a script or the
+            // URL's path, query or fragment encodes it.
+            spellings.push(url::form_urlencoded::byte_serialize(secret.as_bytes()).collect());
+            spellings.push(percent_encoded(secret, |c| {
+                !c.is_ascii_alphanumeric() && !b"-_.!~*'()".contains(&c)
+            }));
+            for reserved in [&b" \"#<>?^`{}"[..], b" \"#<>'", b" \"<>`"] {
+                spellings.push(percent_encoded(secret, |c| reserved.contains(&c)));
+            }
             // Evidence also writes values as JSON and as quoted goal words.
             for quoted in [
                 serde_json::json!(secret).to_string(),
@@ -180,6 +189,21 @@ impl Mask {
         })
     }
 
+    /// Masks text that was cut at its end, which can hold the start of a
+    /// secret.
+    pub(crate) fn apply_cut(&self, text: &str) -> String {
+        let mut masked = self.apply(text);
+        let part = self
+            .0
+            .iter()
+            .flat_map(|secret| secret.char_indices().skip(1).map(|(end, _)| &secret[..end]))
+            .filter(|start| masked.ends_with(start))
+            .map(str::len)
+            .max();
+        masked.truncate(masked.len() - part.unwrap_or(0));
+        masked
+    }
+
     /// Masks `text` in place.
     pub(crate) fn hide(&self, text: &mut String) {
         if !self.is_empty() {
@@ -200,9 +224,40 @@ impl Mask {
     }
 }
 
+/// `text` with the bytes `encode` picks, and those no URL holds, as `%XX`.
+fn percent_encoded(text: &str, encode: impl Fn(u8) -> bool) -> String {
+    let mut out = String::new();
+    for c in text.bytes() {
+        if c.is_ascii_graphic() && !encode(c) {
+            out.push(char::from(c));
+        } else {
+            out.push_str(&format!("%{c:02X}"));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masks_secrets_in_addresses_and_cut_text() {
+        let secret = "p?ss wörd&'#1".to_owned();
+        let mask = Mask::new([&secret].into_iter());
+        let mut url = url::Url::parse("http://acme.test/").unwrap();
+        url.set_path(&secret);
+        url.set_query(Some(&secret));
+        url.set_fragment(Some(&secret));
+        url.query_pairs_mut().append_pair("token", &secret);
+        assert_eq!(
+            mask.apply(url.as_str()),
+            "http://acme.test/[SECRET]?[SECRET]&token=[SECRET]#[SECRET]"
+        );
+        assert_eq!(mask.apply("p%3Fss%20w%C3%B6rd%26'%231"), "[SECRET]");
+        assert_eq!(mask.apply_cut("- text: p?ss w"), "- text: ");
+        assert_eq!(mask.apply_cut("- text: done"), "- text: done");
+    }
 
     fn declared(pairs: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
         pairs

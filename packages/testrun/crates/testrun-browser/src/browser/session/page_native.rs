@@ -18,6 +18,7 @@ fn role(name: &str) -> Locator {
         role: "button".into(),
         name: Some(name.into()),
         exact: true,
+        regex: false,
     }
 }
 fn css(selector: &str) -> Locator {
@@ -248,6 +249,7 @@ async fn form_controls(session: &Session, page: Reference) {
             Locator::Label {
                 text: "Name".into(),
                 exact: true,
+                regex: false,
             },
             Action::Fill {
                 value: "Zoë 東京".into(),

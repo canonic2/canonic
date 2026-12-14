@@ -7,6 +7,8 @@
 //! words are split, quoted or not, so its value always stays inside one word.
 
 use super::arguments::{Mask, Values};
+use super::element::{Element, Kind};
+use super::page::{self, PageStep};
 use std::fmt;
 use std::time::Duration;
 
@@ -167,11 +169,10 @@ pub(crate) enum StepKind {
         rows: u16,
     },
     Signal(String),
-    Click {
-        text: String,
-        nth: usize,
-    },
+    /// Text a terminal shows, or an element of a page.
+    Click(Element),
     Close,
+    Page(PageStep),
     Mcp {
         argv: Vec<String>,
         url: Option<String>,
@@ -306,6 +307,7 @@ fn parse_words(goal: &mut Goal, line: usize, words: &[Word]) -> Result<(), Synta
         ));
     }
     let command = &command.text;
+    let words = args;
     let args: Vec<String> = args.iter().map(|word| word.text.clone()).collect();
     let args = args.as_slice();
     match command.as_str() {
@@ -327,9 +329,26 @@ fn parse_words(goal: &mut Goal, line: usize, words: &[Word]) -> Result<(), Synta
         }
         _ => {}
     }
-    let kind = parse_step(command, args).map_err(error)?;
+    let kind = if command == "click" {
+        StepKind::Click(Element::parse(words, Kind::Own).map_err(error)?)
+    } else if let Some(step) = page::parse(command, words).map_err(error)? {
+        if let PageStep::On(name) = &step
+            && !goal.steps.iter().any(|step| step.kind.starts(name))
+        {
+            return Err(error(format!(
+                "nothing named `{name}` starts before this step; open a page `as {name}`, or use `on terminal` after a `terminal` step"
+            )));
+        }
+        StepKind::Page(step)
+    } else {
+        parse_step(command, args).map_err(error)?
+    };
     if negated && !kind_accepts_negation(&kind) {
-        return Err(error(format!("`!` cannot negate `{command}`")));
+        let hint = match &kind {
+            StepKind::Page(PageStep::Expect { .. }) => "; use `is gone`, `is disabled` or `is off`",
+            _ => "",
+        };
+        return Err(error(format!("`!` cannot negate `{command}`{hint}")));
     }
     goal.steps.push(Step {
         line,
@@ -338,6 +357,18 @@ fn parse_words(goal: &mut Goal, line: usize, words: &[Word]) -> Result<(), Synta
         kind,
     });
     Ok(())
+}
+
+impl StepKind {
+    /// Whether this step starts what `on NAME` selects.
+    fn starts(&self, name: &str) -> bool {
+        match self {
+            Self::Terminal { .. } => name == "terminal",
+            Self::Mcp { .. } => name == "mcp",
+            Self::Page(PageStep::Open { name: opened, .. }) => opened == name,
+            _ => false,
+        }
+    }
 }
 
 fn kind_accepts_negation(kind: &StepKind) -> bool {
@@ -547,7 +578,12 @@ fn parse_step(command: &str, args: &[String]) -> Result<StepKind, String> {
                 return Err("`press` needs at least one key, such as `Enter`".to_owned());
             }
             for key in args {
-                crate::program::keys::encode(key, false)?;
+                // Which one the step addresses is known when it runs.
+                if let Err(error) = crate::program::keys::encode(key, false)
+                    && page::browser_key(key).is_err()
+                {
+                    return Err(error);
+                }
             }
             StepKind::Press(args.to_vec())
         }
@@ -563,21 +599,6 @@ fn parse_step(command: &str, args: &[String]) -> Result<StepKind, String> {
             crate::program::signal_number(&name)?;
             StepKind::Signal(name)
         }
-        "click" => match args {
-            [text] => StepKind::Click {
-                text: text.clone(),
-                nth: 1,
-            },
-            [text, word, n] if word == "nth" => StepKind::Click {
-                text: text.clone(),
-                nth: n
-                    .parse()
-                    .ok()
-                    .filter(|n| *n > 0)
-                    .ok_or("`nth` takes a positive number")?,
-            },
-            _ => return Err("`click` takes TEXT and an optional `nth N`".to_owned()),
-        },
         "close" if args.is_empty() => StepKind::Close,
         "mcp" => match args {
             [flag, url] if flag == "--url" => StepKind::Mcp {
@@ -833,13 +854,31 @@ pub(crate) fn parse_duration(value: &str) -> Result<Duration, String> {
 type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
 
 /// One word of a line.
-struct Word {
-    text: String,
+pub(super) struct Word {
+    pub(super) text: String,
     /// Whether any of it came from `${{ … }}`.
     substituted: bool,
+    /// Whether any of it was in quotes.
+    quoted: bool,
 }
 
 impl Word {
+    /// Whether the word is written out, so it can be a keyword.
+    pub(super) fn literal(&self) -> bool {
+        !self.substituted && !self.quoted
+    }
+
+    /// Whether the word is the keyword `name`.
+    pub(super) fn is(&self, name: &str) -> bool {
+        self.literal() && self.text == name
+    }
+
+    /// The source of a `/…/` pattern. An argument's value is never one.
+    pub(super) fn pattern(&self) -> Option<&str> {
+        let source = self.text.strip_prefix('/')?.strip_suffix('/')?;
+        (!self.substituted && !source.is_empty()).then_some(source)
+    }
+
     /// Adds `c`, or the value of the `${{ … }}` it opens.
     fn push(
         &mut self,
@@ -899,12 +938,14 @@ fn tokenize(line: &str, values: Option<&Values>) -> Result<Vec<Word>, String> {
         let mut word = Word {
             text: String::new(),
             substituted: false,
+            quoted: false,
         };
         while let Some(&c) = chars.peek() {
             if c.is_whitespace() {
                 break;
             }
             chars.next();
+            word.quoted |= matches!(c, '\'' | '"');
             match c {
                 '\'' => loop {
                     match chars.next() {
@@ -985,6 +1026,12 @@ pub(crate) fn quote_word(word: &str) -> String {
     }
     quoted.push('"');
     quoted
+}
+
+/// The words of `line`, for tests.
+#[cfg(test)]
+pub(super) fn words(line: &str) -> Vec<Word> {
+    tokenize(line, None).unwrap()
 }
 
 #[cfg(test)]
@@ -1106,6 +1153,47 @@ mod tests {
             goal.steps[7].kind,
             StepKind::ResultError(Some("tool".into()))
         );
+    }
+
+    /// A value is a name even when it reads like a keyword, a kind or a
+    /// pattern, so it cannot change what a step looks for.
+    #[test]
+    fn argument_values_are_never_keywords() {
+        let values = Values::resolve(
+            [
+                ("kind".to_owned(), Some("button".to_owned())),
+                ("name".to_owned(), Some("/.*/".to_owned())),
+                ("state".to_owned(), Some("is".to_owned())),
+            ]
+            .into(),
+            Vec::new(),
+            &Inputs::default(),
+        )
+        .unwrap();
+        let error = |line: &str| parse_with(line, &values).unwrap_err().message;
+        assert!(error("click ${{ kind }} Save").contains("not a kind"));
+        assert!(error("expect button Save ${{ state }} gone").contains("quote a name"));
+        let goal = parse_with("click button ${{ name }}\n", &values).unwrap();
+        let StepKind::Click(element) = &goal.steps[0].kind else {
+            panic!("{goal:?}");
+        };
+        assert_eq!(
+            element.locator().selector().unwrap(),
+            r#"internal:role=button[name="/.*/"s] >> visible=true"#
+        );
+    }
+
+    #[test]
+    fn steps_select_only_what_was_started() {
+        let goal = parse(
+            "terminal acme ui\nopen browser.chrome http://acme.test as admin\non terminal\non admin\nclick Save nth 2\nexpect notification ready\n",
+        )
+        .unwrap();
+        assert_eq!(goal.steps.len(), 6);
+        assert!(matches!(goal.steps[5].kind, StepKind::Wait { .. }));
+        let message = |line: &str| parse(line).unwrap_err().message;
+        assert!(message("on browser").contains("nothing named"));
+        assert!(message("! expect button Save").contains("is gone"));
     }
 
     #[test]

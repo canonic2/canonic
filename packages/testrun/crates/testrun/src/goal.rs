@@ -6,7 +6,9 @@
 //! current directory.
 
 pub(crate) mod arguments;
+mod element;
 pub(crate) mod markdown;
+mod page;
 pub(crate) mod run;
 pub(crate) mod syntax;
 

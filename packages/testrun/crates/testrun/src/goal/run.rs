@@ -8,6 +8,7 @@
 //! Checks compare what the program really printed. Secrets are masked in
 //! whatever leaves the run: results, evidence and snapshot files.
 
+pub(crate) mod browser;
 mod checks;
 
 use super::arguments::Mask;
@@ -107,8 +108,8 @@ pub(crate) struct GoalResult {
     /// them instead of a plain pass.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) reviews: Vec<Review>,
-    /// What a failed goal leaves behind for diagnosis, and a goal with
-    /// questions for its reviewer.
+    /// What a failed goal leaves behind for diagnosis, a goal with
+    /// questions for its reviewer, and any goal that took screenshots.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) evidence: Option<Evidence>,
 }
@@ -173,7 +174,7 @@ impl GoalResult {
     }
 }
 
-/// Evidence kept when a goal fails or needs a review.
+/// Evidence kept when a goal fails, needs a review or took a screenshot.
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct Evidence {
     /// Every program the goal started: its line, kind, argv and environment.
@@ -186,6 +187,10 @@ pub(crate) struct Evidence {
     /// asciinema v2 recordings of terminal programs; written as files.
     #[serde(skip)]
     pub(crate) casts: Vec<String>,
+    /// Pages the goal kept with `screenshot`, and the one a step failed on;
+    /// written as files.
+    #[serde(skip)]
+    pub(crate) screenshots: Vec<browser::Screenshot>,
 }
 
 /// Size and modification time of every file, to diff a tree cheaply.
@@ -216,6 +221,9 @@ struct Runner<'a> {
     deadline: Instant,
     context: Option<Arc<Context>>,
     session: Option<Arc<Session>>,
+    browsers: browser::Browsers,
+    /// Whether the step that is running uses a page.
+    using_page: bool,
     latest: Latest,
     last_run: Option<(usize, command::Outcome)>,
     exit_checked: bool,
@@ -291,6 +299,8 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
         deadline: Instant::now() + timeout,
         context: None,
         session: None,
+        browsers: browser::Browsers::default(),
+        using_page: false,
         latest: Latest::None,
         last_run: None,
         exit_checked: true,
@@ -308,13 +318,21 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
         evidence: Evidence::default(),
         baseline: None,
     };
-    let outcome = match tokio::time::timeout(timeout, runner.execute(&goal)).await {
+    let mut outcome = match tokio::time::timeout(timeout, runner.execute(&goal)).await {
         Ok(outcome) => outcome,
         Err(_) => Err(Stop::Failed(runner.failure(
             runner.line,
             format!("The goal did not finish within {} s", timeout.as_secs()),
         ))),
     };
+    if let Err(Stop::Failed(failure)) = &mut outcome
+        && runner.using_page
+    {
+        runner.page_evidence(failure).await;
+    }
+    // A goal that stopped early still has its browsers, and already says why
+    // it stopped.
+    let _ = runner.browsers.close().await;
     if let Some(session) = runner.session.take() {
         runner.end_session(&session).await;
     }
@@ -335,7 +353,8 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
             .as_ref()
             .map(crate::fixture::Prepared::describe);
         let judged = result.status == Status::Passed && !result.reviews.is_empty();
-        if result.status == Status::Failed || judged {
+        let pictured = !runner.evidence.screenshots.is_empty();
+        if result.status == Status::Failed || judged || pictured {
             let mut evidence = std::mem::take(&mut runner.evidence);
             evidence.files = runner.file_changes(&context.work());
             result.evidence = Some(evidence);
@@ -453,8 +472,15 @@ impl Runner<'_> {
             }
             self.step(step).await?;
         }
+        self.using_page = false;
         self.settle_exit()?;
         self.settle_result()?;
+        // Pages close before the program, which may be the server they use.
+        if let Err(message) = self.browsers.close().await {
+            return Err(self
+                .failure(self.line, format!("The browser did not close: {message}"))
+                .into());
+        }
         if let Some(session) = self.session.take() {
             self.end_session(&session).await;
         }
@@ -755,7 +781,7 @@ impl Runner<'_> {
         self.session.clone().ok_or_else(|| {
             self.failure(
                 line,
-                "This step needs a `terminal` or `mcp` program; start one first",
+                "This step needs a `terminal` or `mcp` program; start one first, or use `expect` to check a page",
             )
         })
     }
@@ -774,7 +800,16 @@ impl Runner<'_> {
     )]
     async fn step(&mut self, step: &Step) -> Result<(), Stop> {
         let line = step.line;
+        self.using_page = match &step.kind {
+            StepKind::Page(_) => true,
+            StepKind::Click(_) | StepKind::Press(_) | StepKind::Close => self.browsers.on_page(),
+            _ => false,
+        };
         match &step.kind {
+            StepKind::Page(step) => self.page_step(line, step).await?,
+            StepKind::Click(element) if self.using_page => self.click_on(line, element).await?,
+            StepKind::Press(keys) if self.using_page => self.press_on(line, keys).await?,
+            StepKind::Close if self.using_page => self.close_page(line).await?,
             StepKind::Skip(reason) => {
                 return Err(Stop::Skipped(
                     reason.clone().unwrap_or_else(|| "skipped".into()),
@@ -1019,7 +1054,15 @@ impl Runner<'_> {
                 self.act(line, json!({"action":"signal","signal":signal}))
                     .await?;
             }
-            StepKind::Click { text, nth } => {
+            StepKind::Click(element) => {
+                let Some((text, nth)) = element.plain() else {
+                    return Err(self
+                        .failure(
+                            line,
+                            "A terminal finds text only; name the text, or `open` a page first",
+                        )
+                        .into());
+                };
                 self.act(line, json!({"action":"click","text":text,"nth":nth}))
                     .await?;
             }
@@ -1174,6 +1217,7 @@ impl Runner<'_> {
         self.note_program(line, kind, &argv, &session.env, &session.removed_env);
         self.session = Some(session);
         self.session_line = line;
+        self.browsers.select_program();
         self.latest = Latest::Session;
         Ok(())
     }
@@ -1480,6 +1524,36 @@ mod tests {
             "acme-help"
         );
         assert_eq!(default_snapshot_name(&["--".into()]), "command");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn page_elements_need_a_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("goals")).unwrap();
+        for (name, steps) in [
+            ("role.md", "click button Save\n"),
+            ("text.md", "expect text Save\n"),
+        ] {
+            let steps =
+                format!("terminal /bin/sh -c 'echo Save; sleep 30'\nwait text Save\n{steps}");
+            std::fs::write(root.join("goals").join(name), crate::goal::document(&steps)).unwrap();
+        }
+        let report = crate::suite::run(crate::suite::Request {
+            root,
+            keep_failed: false,
+            ..crate::suite::Request::default()
+        })
+        .await
+        .unwrap();
+        let goals = report["goals"].as_array().unwrap();
+        assert_eq!(goals.len(), 2, "{report:#}");
+        for goal in goals {
+            assert_eq!(goal["outcome"], "failed", "{report:#}");
+            let message = goal["failure"]["message"].as_str().unwrap();
+            assert!(message.contains("`open`"), "{message}");
+        }
     }
 
     /// An unacknowledged violation fails at the line of the program that

@@ -24,16 +24,23 @@ pub enum Locator {
         name: Option<String>,
         #[serde(default)]
         exact: bool,
+        /// `name` is a JavaScript regular expression.
+        #[serde(default)]
+        regex: bool,
     },
     Text {
         text: String,
         #[serde(default)]
         exact: bool,
+        #[serde(default)]
+        regex: bool,
     },
     Label {
         text: String,
         #[serde(default)]
         exact: bool,
+        #[serde(default)]
+        regex: bool,
     },
     Placeholder {
         text: String,
@@ -61,6 +68,12 @@ pub enum Locator {
         locator: Box<Locator>,
         #[serde(rename = "hasText")]
         has_text: String,
+        #[serde(default)]
+        regex: bool,
+    },
+    /// Only the matches a person can see.
+    Visible {
+        locator: Box<Locator>,
     },
     Nth {
         locator: Box<Locator>,
@@ -79,14 +92,11 @@ impl Locator {
         if depth > 8 {
             return Err("SELECTOR_BOUNDS");
         }
-        let text =
-            |value: &str, exact: bool| format!("{}{}", json!(value), if exact { "s" } else { "i" });
-        let attr = |value: &str, exact: bool| {
-            format!(
-                "\"{}\"{}",
-                value.replace('\\', "\\\\").replace('"', "\\\""),
-                if exact { "s" } else { "i" }
-            )
+        let text = |value: &str, exact: bool, regex: bool| {
+            if regex {
+                return pattern(value, exact);
+            }
+            Ok(format!("{}{}", json!(value), if exact { "s" } else { "i" }))
         };
         let result = match self {
             Self::Element { frame, id } => {
@@ -109,22 +119,22 @@ impl Locator {
                     }
                 )
             }
-            Self::Role { role, name, exact } => {
-                if role.is_empty()
-                    || role.len() > 64
-                    || !role.bytes().all(|c| c.is_ascii_lowercase())
-                {
-                    return Err("INVALID_ROLE");
-                }
-                format!(
-                    "internal:role={role}{}",
-                    name.as_ref()
-                        .map(|name| format!("[name={}]", attr(name, *exact)))
-                        .unwrap_or_default()
-                )
-            }
-            Self::Text { text: value, exact } => format!("internal:text={}", text(value, *exact)),
-            Self::Label { text: value, exact } => format!("internal:label={}", text(value, *exact)),
+            Self::Role {
+                role,
+                name,
+                exact,
+                regex,
+            } => role_selector(role, name.as_deref(), *exact, *regex)?,
+            Self::Text {
+                text: value,
+                exact,
+                regex,
+            } => format!("internal:text={}", text(value, *exact, *regex)?),
+            Self::Label {
+                text: value,
+                exact,
+                regex,
+            } => format!("internal:label={}", text(value, *exact, *regex)?),
             Self::Placeholder { text: value, exact }
             | Self::Alt { text: value, exact }
             | Self::Title { text: value, exact } => {
@@ -143,11 +153,18 @@ impl Locator {
                 parent.compile(depth + 1)?,
                 child.compile(depth + 1)?
             ),
-            Self::Filter { locator, has_text } => format!(
+            Self::Filter {
+                locator,
+                has_text,
+                regex,
+            } => format!(
                 "{} >> internal:has-text={}",
                 locator.compile(depth + 1)?,
-                text(has_text, false)
+                text(has_text, false, *regex)?
             ),
+            Self::Visible { locator } => {
+                format!("{} >> visible=true", locator.compile(depth + 1)?)
+            }
             Self::Nth { locator, index } => {
                 if *index > 10000 {
                     return Err("SELECTOR_BOUNDS");
@@ -179,12 +196,72 @@ impl Locator {
                 parent.check_frame(current)?;
                 child.check_frame(current)
             }
-            Self::Filter { locator, .. } | Self::Nth { locator, .. } => {
-                locator.check_frame(current)
-            }
+            Self::Filter { locator, .. }
+            | Self::Visible { locator }
+            | Self::Nth { locator, .. } => locator.check_frame(current),
             _ => Ok(()),
         }
     }
+}
+
+/// Quotes an attribute's value for a selector.
+fn attr(value: &str, exact: bool) -> String {
+    format!(
+        "\"{}\"{}",
+        value.replace('\\', "\\\\").replace('"', "\\\""),
+        if exact { "s" } else { "i" }
+    )
+}
+
+fn role_selector(
+    role: &str,
+    name: Option<&str>,
+    exact: bool,
+    regex: bool,
+) -> Result<String, &'static str> {
+    if role.is_empty() || role.len() > 64 || !role.bytes().all(|c| c.is_ascii_lowercase()) {
+        return Err("INVALID_ROLE");
+    }
+    let name = match name {
+        Some(name) if regex => format!("[name={}]", pattern(name, exact)?),
+        Some(name) => format!("[name={}]", attr(name, exact)),
+        None if regex => return Err("INVALID_SELECTOR"),
+        None => String::new(),
+    };
+    Ok(format!("internal:role={role}{name}"))
+}
+
+/// Whether `source` is a JavaScript regular expression, which a locator's
+/// `regex` and a URL matcher take without flags.
+pub fn valid_regex(source: &str) -> bool {
+    let matcher = super::routing::Matcher::Regex {
+        pattern: source.to_owned(),
+        flags: String::new(),
+    };
+    matcher.compile().is_ok()
+}
+
+/// Writes a JavaScript regular expression the way Playwright's
+/// `escapeRegexForSelector` does, so it can neither end its literal nor start
+/// another selector part.
+fn pattern(source: &str, exact: bool) -> Result<String, &'static str> {
+    if exact || source.is_empty() || source.contains(['\n', '\r', '\u{2028}', '\u{2029}', '\0']) {
+        return Err("INVALID_SELECTOR");
+    }
+    let mut out = String::from("/");
+    let mut escaped = false;
+    for c in source.chars() {
+        if !escaped && matches!(c, '/' | '"' | '\'' | '`' | '>') {
+            out.push('\\');
+        }
+        escaped = !escaped && c == '\\';
+        out.push(c);
+    }
+    if escaped {
+        return Err("INVALID_SELECTOR");
+    }
+    out.push('/');
+    Ok(out)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -346,6 +423,7 @@ pub enum Condition {
     Disabled {},
     Editable {},
     Checked {},
+    Unchecked {},
     Text {
         value: String,
         #[serde(default)]
@@ -670,6 +748,7 @@ fn variant(kind: &str, mut props: Value, fields: &[&str]) -> Value {
 pub fn locator_schema() -> Value {
     let s = json!({"type":"string","minLength":1,"maxLength":4096});
     let exact = json!({"type":"boolean","default":false});
+    let regex = json!({"type":"boolean","default":false,"description":"Match a JavaScript RegExp source; not with exact"});
     let mut variants = vec![
         variant(
             "element",
@@ -678,10 +757,21 @@ pub fn locator_schema() -> Value {
         ),
         variant("css", json!({"selector":s}), &["selector"]),
         variant("xpath", json!({"selector":s}), &["selector"]),
-        variant("role", json!({"role":s,"name":s,"exact":exact}), &["role"]),
+        variant(
+            "role",
+            json!({"role":s,"name":s,"exact":exact,"regex":regex}),
+            &["role"],
+        ),
         variant("test_id", json!({"value":s}), &["value"]),
     ];
-    for kind in ["text", "label", "placeholder", "alt", "title"] {
+    for kind in ["text", "label"] {
+        variants.push(variant(
+            kind,
+            json!({"text":s,"exact":exact,"regex":regex}),
+            &["text"],
+        ));
+    }
+    for kind in ["placeholder", "alt", "title"] {
         variants.push(variant(kind, json!({"text":s,"exact":exact}), &["text"]));
     }
     let nested = json!({"$ref":"#/$defs/browserLocator"});
@@ -692,9 +782,10 @@ pub fn locator_schema() -> Value {
     ));
     variants.push(variant(
         "filter",
-        json!({"locator":nested,"hasText":s}),
+        json!({"locator":nested,"hasText":s,"regex":regex}),
         &["locator", "hasText"],
     ));
+    variants.push(variant("visible", json!({"locator":nested}), &["locator"]));
     variants.push(variant(
         "nth",
         json!({"locator":nested,"index":{"type":"integer","minimum":0,"maximum":10000}}),
@@ -735,7 +826,15 @@ fn action_schema(locator: &Value) -> Value {
 pub(super) fn condition_schema() -> Value {
     let mut variants = Vec::new();
     for kind in [
-        "attached", "detached", "visible", "hidden", "enabled", "disabled", "editable", "checked",
+        "attached",
+        "detached",
+        "visible",
+        "hidden",
+        "enabled",
+        "disabled",
+        "editable",
+        "checked",
+        "unchecked",
     ] {
         variants.push(variant(kind, json!({}), &[]));
     }
@@ -798,11 +897,32 @@ mod tests {
             role: "button".into(),
             name: Some("Acme \" >> text=Delete".into()),
             exact: true,
+            regex: false,
         };
         assert_eq!(
             locator.selector().unwrap(),
             "internal:role=button[name=\"Acme \\\" >> text=Delete\"s]"
         );
+        let role = |name: &str, exact: bool| Locator::Role {
+            role: "tab".into(),
+            name: Some(name.into()),
+            exact,
+            regex: true,
+        };
+        let filtered = Locator::Visible {
+            locator: Box::new(Locator::Filter {
+                locator: Box::new(role(r#"^a/b \/ "c" >> text=x"#, false)),
+                has_text: r"\d+".into(),
+                regex: true,
+            }),
+        };
+        assert_eq!(
+            filtered.selector().unwrap(),
+            r#"internal:role=tab[name=/^a\/b \/ \"c\" \>\> text=x/] >> internal:has-text=/\d+/ >> visible=true"#
+        );
+        for (name, exact) in [("", false), ("a\nb", false), (r"a\", false), ("a", true)] {
+            assert_eq!(role(name, exact).selector(), Err("INVALID_SELECTOR"));
+        }
         assert!(
             Locator::Css {
                 selector: "button >> internal:text=Delete".into()
@@ -814,7 +934,8 @@ mod tests {
             Locator::Role {
                 role: "button[name=Delete]".into(),
                 name: None,
-                exact: false
+                exact: false,
+                regex: false
             }
             .selector()
             .is_err()

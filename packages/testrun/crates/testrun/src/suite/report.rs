@@ -65,8 +65,8 @@ pub(crate) fn summary(
     summary
 }
 
-/// Writes JUnit, CTRF, the summary and the evidence of goals that failed or
-/// need a review under `dir`.
+/// Writes JUnit, CTRF, the summary and the evidence of goals that failed,
+/// need a review or took a screenshot under `dir`.
 pub(crate) fn write(dir: &Path, entries: &[Entry], summary: &Value) -> Result<()> {
     let io = |error: std::io::Error| {
         Error::new(
@@ -117,6 +117,10 @@ pub(crate) fn write(dir: &Path, entries: &[Entry], summary: &Value) -> Result<()
             for (index, cast) in kept.casts.iter().enumerate() {
                 std::fs::write(evidence.join(format!("terminal-{}.cast", index + 1)), cast)
                     .map_err(io)?;
+            }
+            for screenshot in &kept.screenshots {
+                let name = format!("{}.png", screenshot.name);
+                std::fs::write(evidence.join(name), &screenshot.png).map_err(io)?;
             }
         }
     }
@@ -524,6 +528,22 @@ mod tests {
         assert_eq!(file(Some("/work/acme/apps/cli")), "goals/init.md");
         assert_eq!(file(Some("/elsewhere")), "goals/init.md");
         assert_eq!(file(None), "goals/init.md");
+    }
+
+    #[test]
+    fn screenshots_are_evidence_files() {
+        let mut passed = entry("goals/page.md", "passed", None);
+        let mut kept = crate::goal::run::Evidence::default();
+        kept.screenshots
+            .push(crate::goal::run::browser::Screenshot {
+                name: "saved".into(),
+                png: b"png".to_vec(),
+            });
+        passed.result.evidence = Some(kept);
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &[passed], &json!({})).unwrap();
+        let file = dir.path().join("evidence/goals_page.md/saved.png");
+        assert_eq!(std::fs::read(file).unwrap(), b"png");
     }
 
     #[test]
