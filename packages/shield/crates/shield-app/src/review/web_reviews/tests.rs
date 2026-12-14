@@ -77,11 +77,12 @@ fn web_reviews_decline_is_durable_per_domain_session_without_history() {
         "Changed wording does not create another offer.",
     );
     assert!(duplicate["error"].is_object(), "{duplicate}");
-    let confirmation = review::mcp::prepare_policy_confirmation(&context, &connection, args, false)
+    let route = review::mcp::ReviewRoute::Arguments;
+    let confirmation = review::mcp::prepare_policy_confirmation(&context, &connection, args, route)
         .unwrap()
         .unwrap();
     confirmation.claim_web_offer().unwrap();
-    let duplicate = review::mcp::prepare_policy_confirmation(&context, &connection, args, false)
+    let duplicate = review::mcp::prepare_policy_confirmation(&context, &connection, args, route)
         .unwrap()
         .unwrap()
         .claim_web_offer()

@@ -89,7 +89,8 @@ the affected change and propose again.
 
 ## 6. Apply and finish
 
-- Copy `apply_arguments` unchanged to `policy_apply`. Its form is the approval;
+- Follow `review_action` when the proposal returns one. Otherwise, copy
+  `apply_arguments` unchanged to `policy_apply`. Its confirmation is the approval;
   do not also ask in chat.
 - On decline or cancellation, stop; do not propose the same changes again.
 - On `stale_revision`, read the policy again and prepare a new proposal.

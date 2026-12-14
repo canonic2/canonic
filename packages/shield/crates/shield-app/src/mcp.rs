@@ -18,6 +18,7 @@ mod tasks;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use crate::review::mcp::ReviewRoute;
 use canonic_mcp_kit::{
     Annotations, Catalog, CatalogError, Client, Decision, RpcError, ServerInfo, SessionOptions,
     Tool, ToolCall, ToolResult, rpc,
@@ -300,7 +301,7 @@ impl Server {
         // Connection edits always show their private settings in a form;
         // ordinary policy retains the adapter's existing approval mechanism.
         if call.name == "policy_apply" {
-            return self.policy_apply(review, call.into(), context);
+            return self.policy_apply(review, call.into(), ReviewRoute::Arguments, context);
         }
         Outcome::Tool(reply(
             &review,
@@ -479,15 +480,15 @@ impl Server {
         &self,
         review: Arc<crate::review::Context>,
         call: ReviewedCall,
+        route: ReviewRoute,
         context: &stdio::Context,
     ) -> Outcome {
         let operation = call.operation();
-        // Shield's own review routes always confirm in its form.
         match crate::review::mcp::prepare_policy_confirmation(
             &review,
             &self.connection,
             &operation.arguments,
-            call.action.is_some(),
+            route,
         ) {
             Ok(Some(question)) => {
                 let Ok(worker) = context.worker_hold() else {
@@ -552,6 +553,7 @@ impl Server {
             Ok(args) => self.policy_apply(
                 review,
                 ReviewedCall::with_action(call, "policy_apply", args),
+                ReviewRoute::Proposal,
                 context,
             ),
             Err(error) => {
@@ -599,6 +601,7 @@ impl Server {
                         "policy_apply",
                         data["apply_arguments"].clone(),
                     ),
+                    ReviewRoute::Guided,
                     context,
                 );
             }

@@ -105,8 +105,8 @@ fn proposal(context: &Context, views: &mut Views, id: &str) -> Result<Value, Err
         value["presentation_availability"] = json!("rebuilt");
     } else {
         value["presentation_availability"] = json!("unavailable");
-        // Large pack updates can also exceed the stored presentation budget.
-        if !super::apply::offer_pack_update_form(context, row, &mut value) {
+        // Large changes can also exceed the stored presentation budget.
+        if !super::apply::offer_form_review(context, row, &mut value) {
             value["presentation_next_action"] = json!(
                 "Use the exact apply arguments from the original policy_propose result, or prepare a fresh change in this interaction; explicit application strictly revalidates the complete source."
             );

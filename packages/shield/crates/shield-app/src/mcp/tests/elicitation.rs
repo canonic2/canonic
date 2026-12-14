@@ -2,6 +2,7 @@
 use super::*;
 mod guided;
 mod installation;
+mod oversized;
 
 fn prepared(agent: &str, capabilities: &Value) -> (Transport, Project) {
     prepared_with_options(agent, capabilities, test_options(), VERSION)

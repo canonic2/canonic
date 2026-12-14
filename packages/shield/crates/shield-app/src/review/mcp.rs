@@ -95,14 +95,25 @@ impl PolicyConfirmation {
     }
 }
 
-/// With `force_form`, Shield's form confirms even where the host would
-/// otherwise approve through its native tool permission.
+/// How an approval reached Shield.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ReviewRoute {
+    /// The caller sent the approval arguments, which the host shows.
+    Arguments,
+    /// Shield's own review opens its form even where the host would otherwise
+    /// approve through its native tool permission.
+    Guided,
+    /// As [`Self::Guided`], for a proposal the caller named only by ID.
+    Proposal,
+}
+
 pub(crate) fn prepare_policy_confirmation(
     context: &Context,
     connection: &Connection,
     args: &Value,
-    force_form: bool,
+    route: ReviewRoute,
 ) -> Result<Option<PolicyConfirmation>, Error> {
+    let force_form = route != ReviewRoute::Arguments;
     let normalized = runtime_context(context)?;
     let context = &normalized;
     let confirmation = crate::agents::review::for_context(context).confirmation();
@@ -130,22 +141,45 @@ pub(crate) fn prepare_policy_confirmation(
     if !force_form && !changed && confirmation != crate::agents::review::Confirmation::Form {
         return Ok(None);
     }
+    let message = confirmation_form(context, proposal, changed, route)?;
+    // A tool-permission host's own prompt carries the save offer, and its hook
+    // claimed it before dispatch; this connection form must not claim it again.
+    Ok(Some(PolicyConfirmation {
+        proposal_id: id,
+        message,
+        web_claim: (force_form || !tool_permission).then_some(normalized),
+    }))
+}
+
+/// The complete text a person approves, or a refusal when it or its linked
+/// report exceeds what the host can show.
+fn confirmation_form(
+    context: &Context,
+    proposal: &super::model::Proposal,
+    mcp_changed: bool,
+    route: ReviewRoute,
+) -> Result<String, Error> {
     let canonical = proposal.apply_arguments();
     let mut message = confirmation::message(proposal, &canonical);
-    if proposal.operation == "pack_update" {
+    let form = crate::agents::review::for_context(context).confirmation()
+        == crate::agents::review::Confirmation::Form;
+    // The form shortens long lists. Link the complete change when the call
+    // names only a proposal, so nothing else shows it. Other forms carry no
+    // proposal ID or digest.
+    if proposal.operation == "pack_update" || (form && route == ReviewRoute::Proposal) {
         let uri = super::reports::changes_uri(context, proposal);
-        if confirmation == crate::agents::review::Confirmation::Form {
+        if form {
             let report = super::reports::changes_report(context, proposal, &canonical["changes"]);
             if !crate::mcp::review_report_fits(&uri, &report) {
                 return Err(Error::Invalid(
-                    "proposal_review_too_large: The full pack update changes exceed the review report limit. Prepare an update with fewer changes for in-session approval.",
+                    "proposal_review_too_large: The full changes exceed the review report limit. Prepare a proposal with fewer changes for in-session approval.",
                 ));
             }
         }
-        message.push_str("\n\nFull pack update changes: ");
+        message.push_str("\n\nFull changes: ");
         message.push_str(&uri);
     }
-    if changed {
+    if mcp_changed {
         message.push('\n');
         message.push_str(super::integrations::HOST_PATH_WARNING);
         // Local settings are deliberately absent from public changes and tool
@@ -161,16 +195,10 @@ pub(crate) fn prepare_policy_confirmation(
     }
     if message.len() > 48 * 1024 {
         return Err(Error::Invalid(
-            "policy review exceeds form bound; prepare a smaller change for in-session approval",
+            "proposal_review_too_large: The confirmation form exceeds its size limit. Split the changes into smaller proposals and review each separately.",
         ));
     }
-    // A tool-permission host's own prompt carries the save offer, and its hook
-    // claimed it before dispatch; this connection form must not claim it again.
-    Ok(Some(PolicyConfirmation {
-        proposal_id: id,
-        message,
-        web_claim: (force_form || !tool_permission).then_some(normalized),
-    }))
+    Ok(message)
 }
 
 pub(crate) fn review_arguments(context: &Context, reference: &str) -> Result<Value, Error> {

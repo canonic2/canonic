@@ -277,9 +277,17 @@ pub(super) fn present_cached_proposal(
     if proposal.status == "pending" && crate::review::proposal_lifecycle::owns(proposal, context) {
         let adapter = crate::agents::review::for_context(context);
         data["apply_arguments"] = present_captured_arguments(adapter, canonical, summary);
-        if uses_pack_update_form(adapter, proposal) {
+        if adapter.confirmation() == Confirmation::Form {
             proposal_guidance(adapter, canonical, data);
+            // The caller cuts the rules to a preview before its own final
+            // bound, so the complete list must not count here.
+            let rules = data
+                .as_object_mut()
+                .and_then(|object| object.remove("rules"));
             bound_proposal_result(context, proposal, data)?;
+            if let Some(rules) = rules {
+                data["rules"] = rules;
+            }
         }
     }
     Ok(())
@@ -302,6 +310,14 @@ pub(super) fn proposal_result(context: &Context, proposal: &Proposal) -> Result<
     data["apply_arguments"] = present_arguments(adapter, proposal, &canonical);
     proposal_guidance(adapter, &canonical, &mut data);
     bound_proposal_result(context, proposal, &mut data)?;
+    // Refuse here, before anything is saved or superseded, when the form could
+    // never open. Inline arguments don't bound it: it also shows private
+    // connection settings.
+    if adapter.confirmation() == Confirmation::Form {
+        let changed =
+            crate::review::publication::mcp_changed(&proposal.base_candidate, &proposal.candidate)?;
+        super::confirmation_form(context, proposal, changed, super::ReviewRoute::Proposal)?;
+    }
     Ok(data)
 }
 
@@ -313,16 +329,10 @@ fn proposal_guidance(adapter: &dyn ReviewAdapter, canonical: &Value, data: &mut 
     data["next_action"] = json!(adapter.guidance().proposed);
 }
 
-fn uses_pack_update_form(adapter: &dyn ReviewAdapter, proposal: &Proposal) -> bool {
-    proposal.operation == "pack_update" && adapter.confirmation() == Confirmation::Form
-}
-
-pub(super) fn offer_pack_update_form(
-    context: &Context,
-    proposal: &Proposal,
-    data: &mut Value,
-) -> bool {
-    if !uses_pack_update_form(crate::agents::review::for_context(context), proposal)
+/// Route a change whose arguments don't fit inline to Shield's own form. Hosts
+/// that approve the tool call itself need those arguments, so they get no route.
+pub(super) fn offer_form_review(context: &Context, proposal: &Proposal, data: &mut Value) -> bool {
+    if crate::agents::review::for_context(context).confirmation() != Confirmation::Form
         || proposal.status != "pending"
         || !crate::review::proposal_lifecycle::owns(proposal, context)
     {
@@ -333,7 +343,7 @@ pub(super) fn offer_pack_update_form(
         .map(|object| object.remove("apply_arguments"));
     data["review_action"] = json!({"tool":"policy_review","arguments":{"proposal_id":proposal.id}});
     data["next_action"] = json!(
-        "Inactive pack update prepared. Call policy_review with the proposal_id for human confirmation."
+        "Inactive change prepared. Call policy_review with the proposal_id for human confirmation."
     );
     true
 }
@@ -343,13 +353,15 @@ fn bound_proposal_result(
     proposal: &Proposal,
     data: &mut Value,
 ) -> Result<(), Error> {
-    // Leave room for candidate handles and policy_show's inspection links.
-    let limit = super::INLINE_POLICY_BYTES - 1024;
+    // Leave room for candidate handles and policy_show's inspection links. Form
+    // hosts also link the changes report and can route a larger review instead.
+    let form = crate::agents::review::for_context(context).confirmation() == Confirmation::Form;
+    let limit = super::INLINE_POLICY_BYTES - if form { 2048 } else { 1024 };
     // An approval payload that alone exceeds the budget cannot be made to fit
     // by dropping optional evidence. Select the form route before bounding it.
-    if uses_pack_update_form(crate::agents::review::for_context(context), proposal)
+    if form
         && !crate::json::fits(&data["apply_arguments"], limit)
-        && offer_pack_update_form(context, proposal, data)
+        && offer_form_review(context, proposal, data)
     {
         return super::bound_policy_result_at(data, limit);
     }
@@ -357,7 +369,7 @@ fn bound_proposal_result(
     if !matches!(result, Err(Error::Policy(crate::policy::Error::Limit))) {
         return result;
     }
-    if offer_pack_update_form(context, proposal, data) {
+    if offer_form_review(context, proposal, data) {
         return super::bound_policy_result_at(data, limit);
     }
     if proposal.operation == "pack_add" {

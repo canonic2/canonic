@@ -13,7 +13,7 @@ impl ReviewAdapter for super::ClaudeCode {
 static GUIDANCE: Guidance = Guidance {
     instructions: "Wait for Shield's MCP confirmation form for policy changes.",
     unavailable: "MCP confirmation unavailable and this attempt is closed. Ask the user to allow Shield's confirmation prompts in this session, then prepare fresh. Do not send the user to a terminal.",
-    required: "Approval required. Inspect the proposal with policy_show using its proposal_id, then copy its apply_arguments object unchanged into policy_apply.",
+    required: "Approval required. Inspect the proposal with policy_show using its proposal_id, then follow its review_action or else copy its apply_arguments object unchanged into policy_apply.",
     proposed: "Inactive change prepared. Immediately copy apply_arguments unchanged to policy_apply for MCP confirmation. Wait for its outcome before preparing another change; withdraw anything abandoned before finishing.",
     ask: "For eligible reviewed groups, prepare one bounded batch with policy_propose. Copy apply_arguments unchanged to policy_apply for MCP form confirmation. Do not repeat unchanged proposed/deferred offers. Decline or cancellation ends the offer; do not retry.",
 };

@@ -10,7 +10,7 @@ use serde_json::Value;
 pub(super) fn catalog() -> Result<ResourceCatalog, ResourceError> {
     let mut template =
         ResourceTemplate::new(crate::review::reports::TEMPLATE, "Policy review reports");
-    template.description = Some("Read the comparison, evidence or pack update changes of a retained proposal using its returned report_resources URI. Inspection grants no authority.".into());
+    template.description = Some("Read the comparison, evidence or full changes of a retained proposal using its returned report_resources URI. Inspection grants no authority.".into());
     template.mime_type = Some("application/json".into());
     ResourceCatalog::new(vec![], vec![template])
 }
