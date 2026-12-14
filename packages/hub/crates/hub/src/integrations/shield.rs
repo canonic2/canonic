@@ -66,6 +66,9 @@ enum Outcome {
     /// Shield needs its own setup in the folder, which may ask a person to
     /// review its changes.
     SetupRequired,
+    /// Shield refused its setup, usually because a person must review its
+    /// changes, while its status still reports working enforcement.
+    ReviewRequired,
     /// Shield is set up, but its enforcement is turned off in the folder;
     /// Shield's own `enable`, which a person reviews, turns it back on.
     Disabled,
@@ -101,6 +104,10 @@ impl Report {
             Outcome::Configured => return value,
             Outcome::SetupRequired => (
                 "Shield needs its setup in this folder before it enforces agents' tool calls; Shield may ask you to review its changes",
+                "setup",
+            ),
+            Outcome::ReviewRequired => (
+                "Shield is installed and its status reports enforcement working, but its setup stopped, usually because it has changes for you to review",
                 "setup",
             ),
             Outcome::Disabled => (
@@ -155,9 +162,34 @@ fn with_program(root: &Path, _: impl FnOnce(&Path, &Path) -> Report) -> Option<R
 /// Runs `shield --json setup` for `root` when Hub detects Shield there, and
 /// reports the outcome. `None` when the folder doesn't use Shield. Shield
 /// settles routine owned updates on its own; changes that need a person's
-/// review come back as `setup_required` with Shield's refusal.
+/// review come back with Shield's refusal, as `review_required` where Shield
+/// already works and `setup_required` elsewhere.
 pub(crate) fn setup(root: &Path) -> Option<Report> {
-    with_program(root, run_setup)
+    with_program(root, run_reported_setup)
+}
+
+/// Runs Shield's setup as [`setup`] does, for a caller that reports Shield's
+/// live [`readiness`] later instead of this outcome.
+pub(crate) fn setup_unreported(root: &Path) {
+    with_program(root, run_setup);
+}
+
+/// [`run_setup`], telling a refusal where Shield already works apart from one
+/// where it doesn't. Only a refusal costs the extra status run.
+///
+/// A refused first setup can leave a status that is enabled and needs no
+/// repair with no agent connected, so this also wants Shield's own evidence
+/// that its hooks are published.
+fn run_reported_setup(program: &Path, root: &Path) -> Report {
+    let mut report = run_setup(program, root);
+    if report.error.is_some()
+        && run_status(program, root).is_some_and(|status| {
+            working(&status) && status["enforcement_evidence"]["published_hooks"] == "configured"
+        })
+    {
+        report.outcome = Outcome::ReviewRequired;
+    }
+    report
 }
 
 #[cfg(unix)]
@@ -437,6 +469,51 @@ mod tests {
             run_setup(&crashes, root),
             Report::new(Outcome::SetupRequired)
         );
+    }
+
+    #[test]
+    fn a_refused_setup_is_a_review_only_where_shields_status_is_working() {
+        const REFUSED: &str =
+            r#"echo '{"error":{"code":"invalid-review","message":"JSON is read-only"}}'; exit 1"#;
+        const WORKING: &str = r#"echo '{"enforcement":"enabled","repair_needed":false,"policy_files":{"digest":"sha256:acme"},"enforcement_evidence":{"published_hooks":"configured"}}'"#;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let calls = root.join("calls");
+        for (setup, status, outcome, runs) in [
+            (REFUSED, WORKING, Outcome::ReviewRequired, 2),
+            (
+                REFUSED,
+                r#"echo '{"enforcement":"enabled","repair_needed":true,"policy_files":{"digest":"sha256:acme"},"enforcement_evidence":{"published_hooks":"needs_attention"}}'"#,
+                Outcome::SetupRequired,
+                2,
+            ),
+            // No agent is connected, or only over MCP: nothing is enforced.
+            (
+                REFUSED,
+                r#"echo '{"enforcement":"enabled","repair_needed":false,"policy_files":{"digest":"sha256:acme"},"enforcement_evidence":{"published_hooks":"absent"}}'"#,
+                Outcome::SetupRequired,
+                2,
+            ),
+            (REFUSED, "exit 1", Outcome::SetupRequired, 2),
+            // Without a refusal from Shield, its status isn't asked for.
+            ("exit 3", WORKING, Outcome::SetupRequired, 1),
+            (WORKING, WORKING, Outcome::Configured, 1),
+        ] {
+            let shield = script(
+                root,
+                "shield",
+                &format!(
+                    "echo run >> '{}'\ncase \"$*\" in *' setup') {setup} ;; *) {status} ;; esac",
+                    calls.display()
+                ),
+            );
+            let report = run_reported_setup(&shield, root);
+            assert_eq!(report.outcome, outcome, "{setup} / {status}");
+            assert_eq!(report.error.is_some(), setup == REFUSED);
+            let ran = std::fs::read_to_string(&calls).unwrap().lines().count();
+            assert_eq!(ran, runs, "{setup} / {status}");
+            std::fs::remove_file(&calls).unwrap();
+        }
     }
 
     #[test]

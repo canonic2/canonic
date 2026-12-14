@@ -25,8 +25,8 @@ case "$*" in
     touch .shield-fixture-ready
     echo '{{"schema_version":1,"enforcement":"enabled"}}' ;;
   "--json status")
-    if [ -f .shield-fixture-ready ]; then repair=false; else repair=true; fi
-    echo "{{\"schema_version\":1,\"enforcement\":\"enabled\",\"repair_needed\":$repair,\"policy_files\":{{\"digest\":\"sha256:acme\"}}}}" ;;
+    if [ -f .shield-fixture-ready ]; then repair=false hooks=configured; else repair=true hooks=needs_attention; fi
+    echo "{{\"schema_version\":1,\"enforcement\":\"enabled\",\"repair_needed\":$repair,\"policy_files\":{{\"digest\":\"sha256:acme\"}},\"enforcement_evidence\":{{\"published_hooks\":\"$hooks\"}}}}" ;;
   *) exit 2 ;;
 esac
 "#,
@@ -112,14 +112,20 @@ fn hub_setup_runs_shield_setup_only_where_the_project_uses_shield() {
         "{calls:?}"
     );
 
-    // A refusal that needs a person comes back with Shield's step.
+    // A refusal that needs a person comes back with Shield's step: as a
+    // review where Shield's status already works, as missing setup elsewhere.
     fs::write(project.with_file_name("shield-refuse"), "").unwrap();
-    let refused = hub_setup(&manager, &path, &[]);
-    let shield = &refused["data"]["shield"];
-    assert_eq!(shield["status"], "setup_required", "{refused}");
-    assert_eq!(shield["error"]["code"], "invalid", "{refused}");
-    assert_eq!(shield["next_action"]["server"], "shield", "{refused}");
-    assert_eq!(shield["next_action"]["tool"], "setup", "{refused}");
+    for (working, expected) in [(true, "review_required"), (false, "setup_required")] {
+        if !working {
+            fs::remove_file(project.join(".shield-fixture-ready")).unwrap();
+        }
+        let refused = hub_setup(&manager, &path, &[]);
+        let shield = &refused["data"]["shield"];
+        assert_eq!(shield["status"], expected, "{refused}");
+        assert_eq!(shield["error"]["code"], "invalid", "{refused}");
+        assert_eq!(shield["next_action"]["server"], "shield", "{refused}");
+        assert_eq!(shield["next_action"]["tool"], "setup", "{refused}");
+    }
 
     let other = Manager::create(true);
     let (path, log) = fixture_tools(&other.project);
@@ -337,6 +343,14 @@ fn workspace_creation_sets_up_shield_before_hooks_and_the_first_claude_launch_is
     let calls = calls_in("refused");
     assert!(calls[0].ends_with("/refused setup"), "{calls:?}");
     assert_eq!(calls[1], "after_checkout", "{calls:?}");
+    // Creation drops Shield's setup outcome, so it asks for no status before
+    // the hooks; only the result's live readiness does.
+    let lines = log_lines(&log);
+    let before_hook = lines
+        .iter()
+        .filter(|line| line.ends_with("/refused"))
+        .take_while(|line| !line.starts_with("after_checkout"));
+    assert_eq!(before_hook.count(), 1, "{lines:?}");
     let shield = &workspace["shield"];
     assert_eq!(shield["status"], "setup_required", "{workspace}");
     assert_eq!(shield["next_action"]["tool"], "setup", "{workspace}");

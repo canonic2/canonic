@@ -273,8 +273,9 @@ fn shield_line(shield: &Value) -> Option<String> {
     Some(match shield["status"].as_str() {
         Some("configured") => "Shield set up.".to_owned(),
         Some(_) => format!(
-            "{}. Next: {}",
+            "{}.{} Next: {}",
             shield["message"].as_str().unwrap_or("Shield isn't set up"),
+            shield_error(&shield["error"]),
             shield["next_action"]["command"]
                 .as_str()
                 .unwrap_or("shield setup")
@@ -284,6 +285,20 @@ fn shield_line(shield: &Value) -> Option<String> {
         }
         None => return None,
     })
+}
+
+/// Shield's own error as a sentence with a leading space; empty without one.
+fn shield_error(error: &Value) -> String {
+    let Some(code) = error["code"].as_str() else {
+        return String::new();
+    };
+    match error["message"].as_str().unwrap_or_default() {
+        "" => format!(" Shield's error: {code}."),
+        message => format!(
+            " Shield's error ({code}): {}.",
+            message.trim_end_matches('.')
+        ),
+    }
 }
 
 fn discard_review(review: &Value) -> String {
@@ -518,6 +533,27 @@ mod tests {
             json!(["Turn off Claude Code attribution: commit, pr"])
         );
         assert_eq!(added["reload_required"], true);
+    }
+
+    #[test]
+    fn the_shield_line_carries_shields_error_when_it_gave_one() {
+        let mut shield = json!({"status": "review_required", "message": "Shield stopped",
+            "next_action": {"command": "shield --project /acme setup"}});
+        let line = |shield: &Value| shield_line(shield).unwrap();
+        assert_eq!(
+            line(&shield),
+            "Shield stopped. Next: shield --project /acme setup"
+        );
+        shield["error"] = json!({"code": "invalid-review", "message": "JSON is read-only."});
+        assert_eq!(
+            line(&shield),
+            "Shield stopped. Shield's error (invalid-review): JSON is read-only. Next: shield --project /acme setup"
+        );
+        shield["error"]["message"] = json!("");
+        assert_eq!(
+            line(&shield),
+            "Shield stopped. Shield's error: invalid-review. Next: shield --project /acme setup"
+        );
     }
 
     #[test]
