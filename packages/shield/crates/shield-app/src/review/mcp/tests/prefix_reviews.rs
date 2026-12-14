@@ -1,10 +1,10 @@
 //! Full pack-add approval arguments, host forms and exact retained validation.
 use super::*;
 
-fn prefix_proposal(length: usize) -> (assert_fs::TempDir, Context, Connection, Value) {
+fn prefix_proposal(agent: &str, length: usize) -> (assert_fs::TempDir, Context, Connection, Value) {
     let bundle = Bundle::capture("schema_version: 2\npacks: []\n", &[], None).unwrap();
     let (root, mut context, connection) = fixture_with(&bundle);
-    context.agent = Some("claude".into());
+    context.agent = Some(agent.into());
     let source = root.path().join("registry");
     std::fs::create_dir(&source).unwrap();
     // Registry identity covers the resolved path; temp folders can be symlinked.
@@ -46,11 +46,11 @@ fn prefix_proposal(length: usize) -> (assert_fs::TempDir, Context, Connection, V
 
 #[test]
 fn prefix_reviews_pack_add_fits_claude_arguments_and_confirmation() {
-    let (_root, context, connection, result) = prefix_proposal(16);
+    let (_root, context, connection, result) = prefix_proposal("claude", 16);
     assert!(result["error"].is_null(), "{result}");
     let args = &result["data"]["apply_arguments"];
     assert!(crate::json::fits(args, INLINE_POLICY_BYTES - 1024));
-    let form = prepare_policy_confirmation(&context, &connection, args, false)
+    let form = prepare_policy_confirmation(&context, &connection, args, ReviewRoute::Arguments)
         .unwrap()
         .unwrap();
     for n in 0..256 {
@@ -86,8 +86,28 @@ fn prefix_reviews_pack_add_fits_claude_arguments_and_confirmation() {
 }
 
 #[test]
+fn prefix_reviews_maximum_pack_add_opens_the_form_with_every_name() {
+    let (_root, context, connection, result) = prefix_proposal("claude", 128);
+    assert!(result["error"].is_null(), "{result}");
+    let data = &result["data"];
+    assert_eq!(data["review_action"]["tool"], "policy_review", "{result}");
+    assert!(data.get("apply_arguments").is_none());
+    let id = data["review_action"]["arguments"]["proposal_id"]
+        .as_str()
+        .unwrap();
+    let args = review_arguments(&context, id).unwrap();
+    let form = prepare_policy_confirmation(&context, &connection, &args, ReviewRoute::Proposal)
+        .unwrap()
+        .unwrap();
+    for n in 0..256 {
+        let name = format!("tool-{n:03}{}", "x".repeat(120));
+        assert!(form.message.contains(&name), "{name}");
+    }
+}
+
+#[test]
 fn prefix_reviews_maximum_pack_add_reports_the_remaining_bound() {
-    let (_root, _context, _connection, result) = prefix_proposal(128);
+    let (_root, _context, _connection, result) = prefix_proposal("codex", 128);
     assert_eq!(
         result["error"]["code"], "proposal_review_too_large",
         "{result}"
