@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.85.0
+
+- On macOS, where Hub publishes Codex hooks, `hub agent start`, `agent_start`, and `agent_run` now approve every enabled Codex hook for that launch, including hooks you changed or added yourself. Disable any hook you don’t want to run in Codex before launching. Folder trust still applies.
+- If an older manager blocks a Codex launch, Hub now tells you to let its work finish or run `hub manager drain` before retrying.
+- When Claude Code and Copilot CLI need incompatible entries in the same `.mcp.json`, `hub setup` identifies the conflict and explains which agents to select separately.
+- On macOS and Linux, starting a background manager no longer leaves callers waiting for piped output until the manager exits.
+- Hub now sends completed MCP replies as soon as blocked output resumes, without waiting for another request.
+- Both Windows downloads now include signed Hub executables.
+- `cargo xtask install` now uses company signing by default when configured on macOS or Linux. Use `--unsigned` to opt out of company signing.
+- Set `CANONIC_DEV_VERSION` to give a local build its own version without editing the Cargo manifest.
+
 ## 0.84.0
 
 - Breaking change: `hub agent start` now attaches your terminal by default and returns the agent's exit status. Add `--background` to scripts using JSON output or redirected input/output. Press Ctrl+] to detach; MCP `agent_start` continues to start agents in the background.
