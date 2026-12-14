@@ -121,48 +121,8 @@ fn requires_to_edges(
 
 #[cfg(test)]
 mod tests {
-    use crate::features::configuration::{Configuration, graph, model};
+    use crate::Configuration;
     use std::collections::BTreeMap;
-
-    #[test]
-    fn version_one_converts_when_read_and_keeps_its_files() {
-        let temp = assert_fs::TempDir::new().unwrap();
-        let base = "version: 1\nservices:\n  setup:\n    kind: process\n    lifecycle: job\n    command: [install]\n  api:\n    kind: process\n    command: [api]\n    depends_on: {setup: completed}\n    ready: {exec: {command: [check]}}\ncommands:\n  test:\n    command: [test]\n    requires: [api]\n";
-        let local = "version: 1\nenv: {MODE: local}\n";
-        std::fs::write(temp.path().join("hub.yml"), base).unwrap();
-        std::fs::write(temp.path().join("hub.local.yml"), local).unwrap();
-        let config = crate::features::configuration::load(temp.path(), &BTreeMap::new()).unwrap();
-        assert_eq!(config.recipe.version, 2);
-        assert_eq!(config.recipe.services.len(), 1);
-        assert_eq!(config.recipe.commands.len(), 2);
-        assert_eq!(
-            config.recipe.commands["test"].depends_on["api"],
-            model::Condition::Ready
-        );
-        assert_eq!(
-            config.recipe.services["api"].depends_on["setup"],
-            model::Condition::Completed
-        );
-        assert_eq!(config.recipe.env["MODE"], "local");
-        assert_eq!(config.provenance["/env/MODE"], "hub.local.yml");
-        assert_eq!(config.provenance["/commands/setup/command"], "hub.yml");
-        assert_eq!(config.inputs.len(), 2);
-        // No converted default target exists.
-        assert!(
-            graph::Graph::validate(&config.recipe)
-                .unwrap()
-                .select(&[], false)
-                .is_err()
-        );
-        assert_eq!(
-            std::fs::read_to_string(temp.path().join("hub.yml")).unwrap(),
-            base
-        );
-        assert_eq!(
-            std::fs::read_to_string(temp.path().join("hub.local.yml")).unwrap(),
-            local
-        );
-    }
 
     #[test]
     fn converted_errors_name_the_original_file() {

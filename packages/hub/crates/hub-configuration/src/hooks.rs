@@ -7,27 +7,28 @@ use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Hooks {
+pub struct Hooks {
     /// Opt in to command actions in the local project configuration.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) allow_commands: bool,
+    pub allow_commands: bool,
     /// Ordered actions for a newly prepared managed checkout.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) after_checkout: Vec<Hook>,
+    pub after_checkout: Vec<Hook>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) before_launch: Vec<Hook>,
+    pub before_launch: Vec<Hook>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) after_ready: Vec<Hook>,
+    pub after_ready: Vec<Hook>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) after_completion: Vec<Hook>,
+    pub after_completion: Vec<Hook>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) after_stop: Vec<Hook>,
+    pub after_stop: Vec<Hook>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) before_remove: Vec<Hook>,
+    pub before_remove: Vec<Hook>,
 }
 
 impl Hooks {
-    pub(crate) fn is_empty(&self) -> bool {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
         !self.allow_commands
             && self
                 .events()
@@ -35,7 +36,8 @@ impl Hooks {
                 .all(|(_, actions)| actions.is_empty())
     }
 
-    pub(crate) fn events(&self) -> [(Event, &[Hook]); 6] {
+    #[must_use]
+    pub fn events(&self) -> [(Event, &[Hook]); 6] {
         [
             (Event::AfterCheckout, &self.after_checkout),
             (Event::BeforeLaunch, &self.before_launch),
@@ -46,8 +48,7 @@ impl Hooks {
         ]
     }
 
-    #[cfg(unix)]
-    pub(crate) fn target_events(&self) -> impl Iterator<Item = (Event, &[Hook])> {
+    pub fn target_events(&self) -> impl Iterator<Item = (Event, &[Hook])> {
         self.events()
             .into_iter()
             .filter(|(event, _)| !matches!(event, Event::AfterCheckout | Event::BeforeRemove))
@@ -56,7 +57,7 @@ impl Hooks {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Event {
+pub enum Event {
     AfterCheckout,
     BeforeLaunch,
     AfterReady,
@@ -66,7 +67,8 @@ pub(crate) enum Event {
 }
 
 impl Event {
-    pub(crate) fn name(self) -> &'static str {
+    #[must_use]
+    pub fn name(self) -> &'static str {
         match self {
             Self::AfterCheckout => "after_checkout",
             Self::BeforeLaunch => "before_launch",
@@ -77,7 +79,8 @@ impl Event {
         }
     }
 
-    pub(crate) const fn max_timeout_ms(self) -> u32 {
+    #[must_use]
+    pub const fn max_timeout_ms(self) -> u32 {
         match self {
             Self::BeforeLaunch | Self::AfterStop => 900_000,
             _ => 60_000,
@@ -87,7 +90,7 @@ impl Event {
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Hook {
+pub enum Hook {
     SecretsSync {
         id: String,
         target: String,
@@ -107,16 +110,14 @@ pub(crate) enum Hook {
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(untagged)]
-pub(crate) enum CommandSource {
+pub enum CommandSource {
     Argv(Vec<String>),
     Named(String),
 }
 
 impl CommandSource {
-    pub(crate) fn resolve<'a>(
-        &'a self,
-        recipe: &'a Recipe,
-    ) -> Option<(&'a [String], Option<&'a str>)> {
+    #[must_use]
+    pub fn resolve<'a>(&'a self, recipe: &'a Recipe) -> Option<(&'a [String], Option<&'a str>)> {
         match self {
             Self::Argv(argv) => Some((argv, None)),
             Self::Named(name) => recipe
@@ -143,7 +144,8 @@ impl CommandSource {
 }
 
 impl Hook {
-    pub(crate) fn id(&self) -> &str {
+    #[must_use]
+    pub fn id(&self) -> &str {
         match self {
             Self::SecretsSync { id, .. } | Self::Command { id, .. } => id,
         }

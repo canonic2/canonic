@@ -6,20 +6,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const DEVELOPMENT: &str = "development";
+pub const DEVELOPMENT: &str = "development";
 
-pub(crate) type Suggestions = BTreeMap<String, Suggestion>;
+pub type Suggestions = BTreeMap<String, Suggestion>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Suggestion {
-    pub(crate) provider: ProviderSource,
-    pub(crate) destinations: Vec<Destination>,
+pub struct Suggestion {
+    pub provider: ProviderSource,
+    pub destinations: Vec<Destination>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum ProviderSource {
+pub enum ProviderSource {
     Doppler {
         project: String,
         config: String,
@@ -29,64 +29,66 @@ pub(crate) enum ProviderSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Destination {
-    pub(crate) target: String,
-    pub(crate) member: Option<String>,
-    pub(crate) file: Option<String>,
-    pub(crate) variable: String,
+pub struct Destination {
+    pub target: String,
+    pub member: Option<String>,
+    pub file: Option<String>,
+    pub variable: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Target {
+pub struct Target {
     /// Fixed execution environment for this target. An omitted value follows the run's selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
-    pub(crate) environment: Option<String>,
+    pub environment: Option<String>,
     /// Destination variable and source selector for a native target.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
     /// Destination variables and source selectors keyed by Compose service name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) members: BTreeMap<String, BTreeMap<String, String>>,
+    pub members: BTreeMap<String, BTreeMap<String, String>>,
     /// Native files keyed by the environment variable that receives the path.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) files: BTreeMap<String, File>,
+    pub files: BTreeMap<String, File>,
     /// Files mounted for individual Compose services, keyed by the service and mount name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) member_files: BTreeMap<String, BTreeMap<String, File>>,
+    pub member_files: BTreeMap<String, BTreeMap<String, File>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct File {
+pub struct File {
     /// An ignored checkout-relative path for native targets, or an absolute container path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
-    pub(crate) path: Option<String>,
+    pub path: Option<String>,
     /// Keys and source selectors for a rendered dotenv file.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) dotenv: BTreeMap<String, String>,
+    pub dotenv: BTreeMap<String, String>,
     /// Render just the bytes of the single named entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) raw: Option<BTreeMap<String, String>>,
+    pub raw: Option<BTreeMap<String, String>>,
 }
 
 impl File {
-    pub(crate) fn inputs(&self) -> &BTreeMap<String, String> {
+    #[must_use]
+    pub fn inputs(&self) -> &BTreeMap<String, String> {
         self.raw.as_ref().unwrap_or(&self.dotenv)
     }
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Source<'a> {
+pub enum Source<'a> {
     Dotenv(&'a str),
     WorkspaceDotenv,
     Grant(&'a str),
 }
 
 impl<'a> Source<'a> {
-    pub(crate) fn parse(value: &'a str) -> Option<Self> {
+    #[must_use]
+    pub fn parse(value: &'a str) -> Option<Self> {
         match value {
             "dotenv" => Some(Self::Dotenv(".env")),
             "workspace-dotenv" => Some(Self::WorkspaceDotenv),
@@ -111,7 +113,8 @@ fn valid_relative_path(path: &str, extra_reserved: &[&str]) -> bool {
         })
 }
 
-pub(crate) fn identifier(value: &str) -> bool {
+#[must_use]
+pub fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value
@@ -121,7 +124,7 @@ pub(crate) fn identifier(value: &str) -> bool {
 }
 
 impl Target {
-    pub(crate) fn inputs(&self) -> impl Iterator<Item = (Option<&str>, &str, &str)> {
+    pub fn inputs(&self) -> impl Iterator<Item = (Option<&str>, &str, &str)> {
         self.env
             .iter()
             .map(|(key, source)| (None, key.as_str(), source.as_str()))
@@ -132,7 +135,7 @@ impl Target {
             }))
     }
 
-    pub(crate) fn files(&self) -> impl Iterator<Item = (Option<&str>, &str, &File)> {
+    pub fn files(&self) -> impl Iterator<Item = (Option<&str>, &str, &File)> {
         self.files
             .iter()
             .map(|(name, file)| (None, name.as_str(), file))
@@ -143,8 +146,8 @@ impl Target {
             }))
     }
 
-    #[cfg(unix)]
-    pub(crate) fn has_inputs(&self) -> bool {
+    #[must_use]
+    pub fn has_inputs(&self) -> bool {
         self.inputs().next().is_some() || self.files().next().is_some()
     }
 }
@@ -448,11 +451,7 @@ fn check_inputs(base: &Value, overlay: &Value, field: &str) -> Result<(), Error>
     Ok(())
 }
 
-#[cfg(unix)]
-pub(crate) fn environment<'a>(
-    recipe: &'a Recipe,
-    names: &[String],
-) -> Result<&'a str, &'static str> {
+pub fn environment<'a>(recipe: &'a Recipe, names: &[String]) -> Result<&'a str, &'static str> {
     let fixed: BTreeSet<_> = names
         .iter()
         .filter_map(|name| recipe.secrets.get(name)?.environment.as_deref())
@@ -463,7 +462,8 @@ pub(crate) fn environment<'a>(
     Ok(fixed.first().copied().unwrap_or(DEVELOPMENT))
 }
 
-pub(crate) fn sync_file<'a>(recipe: &'a Recipe, target: &str, file: &str) -> Option<&'a File> {
+#[must_use]
+pub fn sync_file<'a>(recipe: &'a Recipe, target: &str, file: &str) -> Option<&'a File> {
     let target = recipe.secrets.get(target)?;
     if target.environment.as_deref().unwrap_or(DEVELOPMENT) != DEVELOPMENT {
         return None;
@@ -474,7 +474,7 @@ pub(crate) fn sync_file<'a>(recipe: &'a Recipe, target: &str, file: &str) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::configuration::Configuration;
+    use crate::Configuration;
 
     #[test]
     fn suggestions_accept_sources_and_destinations_but_reject_authentication_and_local_overrides() {

@@ -6,110 +6,110 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Recipe {
+pub struct Recipe {
     #[schemars(range(min = 2, max = 2))]
-    pub(crate) version: u8,
+    pub version: u8,
     #[serde(default)]
-    pub(crate) checkout: Checkout,
+    pub checkout: Checkout,
     #[serde(default)]
-    pub(crate) env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
     #[serde(default)]
-    pub(crate) inherit_env: InheritEnv,
+    pub inherit_env: InheritEnv,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Compose")]
-    pub(crate) compose: Option<Compose>,
+    pub compose: Option<Compose>,
     #[serde(default)]
-    pub(crate) services: BTreeMap<String, Service>,
+    pub services: BTreeMap<String, Service>,
     #[serde(default)]
-    pub(crate) commands: BTreeMap<String, NamedCommand>,
+    pub commands: BTreeMap<String, NamedCommand>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) secrets: BTreeMap<String, super::secrets::Target>,
+    pub secrets: BTreeMap<String, super::secrets::Target>,
     /// Provider sources and destinations that the host owner can review for development.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) secret_grants: super::secrets::Suggestions,
+    pub secret_grants: super::secrets::Suggestions,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) secret_shells: BTreeMap<String, BTreeMap<String, String>>,
+    pub secret_shells: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "super::hooks::Hooks::is_empty")]
-    pub(crate) hooks: super::hooks::Hooks,
+    pub hooks: super::hooks::Hooks,
     /// Confines every process service, named command, exec and shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Sandbox")]
-    pub(crate) sandbox: Option<Sandbox>,
+    pub sandbox: Option<Sandbox>,
     /// Foreground agent run reporting for this project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Reporting")]
-    pub(crate) reporting: Option<Reporting>,
+    pub reporting: Option<Reporting>,
     /// Local metadata capture for agents launched by Hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Tracing")]
-    pub(crate) tracing: Option<Tracing>,
+    pub tracing: Option<Tracing>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Tracing {
+pub struct Tracing {
     /// Opt out of recording new agent traces for this project.
     #[serde(default)]
-    pub(crate) disabled: bool,
+    pub disabled: bool,
     /// Tags applied by default at agent launch.
-    #[serde(default, skip_serializing_if = "super::super::tracing::Tags::is_empty")]
-    pub(crate) tags: super::super::tracing::Tags,
+    #[serde(default, skip_serializing_if = "crate::tags::Tags::is_empty")]
+    pub tags: crate::tags::Tags,
     /// Age in days of inactive trace records eligible for explicit pruning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "std::num::NonZeroU32")]
-    pub(crate) max_age_days: Option<std::num::NonZeroU32>,
+    pub max_age_days: Option<std::num::NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Reporting {
+pub struct Reporting {
     /// Measure foreground agent runs when the call does not choose explicitly.
     #[serde(default)]
-    pub(crate) measure_by_default: bool,
+    pub measure_by_default: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Retention")]
-    pub(crate) retention: Option<Retention>,
+    pub retention: Option<Retention>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Retention {
+pub struct Retention {
     /// Maximum inactivity in days for reports when pruning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "std::num::NonZeroU32")]
-    pub(crate) max_age_days: Option<std::num::NonZeroU32>,
+    pub max_age_days: Option<std::num::NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Compose {
+pub struct Compose {
     /// Prefix for every managed Compose project. Hub appends a workspace and target hash.
     #[schemars(regex(pattern = "^[a-z0-9][a-z0-9_-]*$"))]
-    pub(crate) project_prefix: String,
+    pub project_prefix: String,
 }
 
 /// An operating-system restriction applied to a command and its descendants.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Sandbox {
-    pub(crate) mode: SandboxMode,
+pub struct Sandbox {
+    pub mode: SandboxMode,
     /// Extra writable paths: absolute, `~/`-relative or starting with a
     /// `${hub.*}` path token. A trailing `*` allows every path with that prefix.
     #[serde(default)]
-    pub(crate) writable: Vec<String>,
+    pub writable: Vec<String>,
 }
 
 // `write_guard` allows writes only to the workspace's own roots and declared paths;
 // reads, network and system services stay open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum SandboxMode {
+pub enum SandboxMode {
     WriteGuard,
 }
 
 impl Recipe {
-    #[cfg(unix)]
-    pub(crate) fn inherits_all(&self) -> bool {
+    #[must_use]
+    pub fn inherits_all(&self) -> bool {
         self.inherit_env.all()
             || self
                 .services
@@ -123,8 +123,8 @@ impl Recipe {
 
     /// The sandbox for one entry: the recipe's, with the entry's paths added,
     /// or the entry's own when the recipe has none.
-    #[cfg(unix)]
-    pub(crate) fn sandbox_for(&self, entry: Option<&Sandbox>) -> Option<Sandbox> {
+    #[must_use]
+    pub fn sandbox_for(&self, entry: Option<&Sandbox>) -> Option<Sandbox> {
         match (&self.sandbox, entry) {
             (None, None) => None,
             (Some(base), None) => Some(base.clone()),
@@ -144,14 +144,14 @@ impl Recipe {
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(untagged)]
-pub(crate) enum InheritEnv {
+pub enum InheritEnv {
     Keys(Vec<String>),
     Mode(InheritMode),
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum InheritMode {
+pub enum InheritMode {
     All,
 }
 
@@ -161,71 +161,81 @@ impl Default for InheritEnv {
     }
 }
 
+impl<'a> IntoIterator for &'a InheritEnv {
+    type Item = &'a String;
+    type IntoIter = std::slice::Iter<'a, String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 impl InheritEnv {
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, String> {
+    pub fn iter(&self) -> std::slice::Iter<'_, String> {
         match self {
             Self::Keys(keys) => keys.iter(),
             Self::Mode(InheritMode::All) => [].iter(),
         }
     }
 
-    #[cfg(unix)]
-    pub(crate) fn all(&self) -> bool {
+    #[must_use]
+    pub fn all(&self) -> bool {
         matches!(self, Self::Mode(InheritMode::All))
     }
 
     /// The keys a client sends, with `*` requesting full inheritance.
-    #[cfg(unix)]
-    pub(crate) fn requested(&self) -> impl Iterator<Item = String> + '_ {
+    pub fn requested(&self) -> impl Iterator<Item = String> + '_ {
         self.iter()
             .cloned()
             .chain(self.all().then(|| "*".to_owned()))
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
         matches!(self, Self::Keys(keys) if keys.is_empty())
     }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Checkout {
+pub struct Checkout {
     /// Integration remote and branch for new tasks; omitted fields are discovered.
     #[serde(default)]
-    pub(crate) base: Base,
+    pub base: Base,
     /// Gate repository-specific integration defaults, layered over `base`.
     #[serde(default)]
-    pub(crate) bases: BTreeMap<String, Base>,
+    pub bases: BTreeMap<String, Base>,
     /// Workspace supplying configured ignored files; omitted means the project root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
-    pub(crate) copy_source: Option<String>,
+    pub copy_source: Option<String>,
     #[serde(default)]
-    pub(crate) provider: Provider,
+    pub provider: Provider,
     /// Where `hub workspace create` puts a checkout when no path is given.
     #[serde(default)]
-    pub(crate) location: Location,
+    pub location: Location,
     /// Ignored source paths `hub workspace create` copies into a new workspace, keyed by a
     /// checkout-relative pattern where `*` matches within one path segment.
     /// `false` disables an entry, such as a shared one in `hub.local.yml`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) copy: BTreeMap<String, bool>,
+    pub copy: BTreeMap<String, bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Base {
+pub struct Base {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
-    pub(crate) remote: Option<String>,
+    pub remote: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
-    pub(crate) branch: Option<String>,
+    pub branch: Option<String>,
 }
 
 impl Checkout {
     /// The enabled copy patterns, sorted.
-    pub(crate) fn copy_patterns(&self) -> Vec<String> {
+    #[must_use]
+    pub fn copy_patterns(&self) -> Vec<String> {
         self.copy
             .iter()
             .filter(|(_, enabled)| **enabled)
@@ -240,7 +250,7 @@ impl Checkout {
 // comments keep the generated schema a simple enum, which local schemas retain.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Location {
+pub enum Location {
     #[default]
     Sibling,
     Gate,
@@ -248,7 +258,7 @@ pub(crate) enum Location {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Provider {
+pub enum Provider {
     #[default]
     Git,
     Gate,
@@ -257,7 +267,7 @@ pub(crate) enum Provider {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Kind {
+pub enum Kind {
     Process,
     Compose,
     Borrowed,
@@ -265,14 +275,14 @@ pub(crate) enum Kind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Lifecycle {
+pub enum Lifecycle {
     LongRunning,
     Job,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Condition {
+pub enum Condition {
     Ready,
     /// A live service, including one recovering from readiness loss.
     Started,
@@ -281,121 +291,122 @@ pub(crate) enum Condition {
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Service {
-    pub(crate) kind: Kind,
+pub struct Service {
+    pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>")]
-    pub(crate) command: Option<Vec<String>>,
+    pub command: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
-    pub(crate) cwd: Option<String>,
+    pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Lifecycle")]
-    pub(crate) lifecycle: Option<Lifecycle>,
+    pub lifecycle: Option<Lifecycle>,
     /// Follow observed descendants that create another process group or session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ProcessGroups")]
-    pub(crate) process_groups: Option<ProcessGroups>,
+    pub process_groups: Option<ProcessGroups>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ListenerOwnership")]
-    pub(crate) ownership: Option<ListenerOwnership>,
+    pub ownership: Option<ListenerOwnership>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>")]
-    pub(crate) files: Option<Vec<String>>,
+    pub files: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>")]
-    pub(crate) profiles: Option<Vec<String>>,
+    pub profiles: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
-    pub(crate) docker_context: Option<String>,
+    pub docker_context: Option<String>,
     /// Deadline in milliseconds for `docker compose up`, including dependency waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u64")]
-    pub(crate) startup_timeout_ms: Option<u64>,
+    pub startup_timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
-    pub(crate) compose_env_file: Option<String>,
+    pub compose_env_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
-    pub(crate) env_file: Option<String>,
+    pub env_file: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) allow_external_binds: Vec<String>,
+    pub allow_external_binds: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) compose_allow: Vec<ComposeEffect>,
+    pub compose_allow: Vec<ComposeEffect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) isolation: Option<Isolation>,
+    pub isolation: Option<Isolation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) volume_drivers: Vec<String>,
+    pub volume_drivers: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ComposeExternal")]
-    pub(crate) compose_external: Option<ComposeExternal>,
+    pub compose_external: Option<ComposeExternal>,
     #[serde(default)]
-    pub(crate) env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
     #[serde(default)]
-    pub(crate) inherit_env: InheritEnv,
+    pub inherit_env: InheritEnv,
     #[serde(default)]
-    pub(crate) depends_on: BTreeMap<String, Condition>,
+    pub depends_on: BTreeMap<String, Condition>,
     #[serde(default)]
-    pub(crate) ports: Ports,
+    pub ports: Ports,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Ready")]
-    pub(crate) ready: Option<Ready>,
+    pub ready: Option<Ready>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Route")]
-    pub(crate) route: Option<Route>,
+    pub route: Option<Route>,
     /// Independently gated browser routes for members of a Compose group.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) routes: BTreeMap<String, MemberRoute>,
+    pub routes: BTreeMap<String, MemberRoute>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u64")]
-    pub(crate) timeout_ms: Option<u64>,
+    pub timeout_ms: Option<u64>,
     /// Confines this process service; adds to the top-level sandbox paths.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Sandbox")]
-    pub(crate) sandbox: Option<Sandbox>,
+    pub sandbox: Option<Sandbox>,
 }
 
 impl Service {
-    pub(crate) fn is_job(&self) -> bool {
+    #[must_use]
+    pub fn is_job(&self) -> bool {
         self.lifecycle == Some(Lifecycle::Job)
     }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct NamedCommand {
+pub struct NamedCommand {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) command: Vec<String>,
+    pub command: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ComposeCommand")]
-    pub(crate) compose: Option<ComposeCommand>,
+    pub compose: Option<ComposeCommand>,
     /// Follow observed descendants that create another process group or session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ProcessGroups")]
-    pub(crate) process_groups: Option<ProcessGroups>,
+    pub process_groups: Option<ProcessGroups>,
     #[serde(default = "root_directory")]
-    pub(crate) cwd: String,
+    pub cwd: String,
     #[serde(default)]
-    pub(crate) env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
     #[serde(default)]
-    pub(crate) inherit_env: InheritEnv,
+    pub inherit_env: InheritEnv,
     #[serde(default)]
-    pub(crate) requires: Vec<String>,
+    pub requires: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) depends_on: BTreeMap<String, Condition>,
+    pub depends_on: BTreeMap<String, Condition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u64")]
-    pub(crate) timeout_ms: Option<u64>,
+    pub timeout_ms: Option<u64>,
     /// Confines this command; adds to the top-level sandbox paths.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Sandbox")]
-    pub(crate) sandbox: Option<Sandbox>,
+    pub sandbox: Option<Sandbox>,
 }
 
 impl NamedCommand {
     /// A finite node's process definition; graph edges stay with its execution.
-    #[cfg(unix)]
-    pub(crate) fn node_service(&self) -> Service {
+    #[must_use]
+    pub fn node_service(&self) -> Service {
         Service {
             kind: Kind::Process,
             command: Some(if self.compose.is_some() {
@@ -433,18 +444,18 @@ impl NamedCommand {
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ComposeExternal {
+pub struct ComposeExternal {
     #[serde(default)]
-    pub(crate) volumes: Vec<String>,
+    pub volumes: Vec<String>,
     #[serde(default)]
-    pub(crate) networks: Vec<String>,
+    pub networks: Vec<String>,
 }
 
 #[derive(
     Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,
 )]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ComposeEffect {
+pub enum ComposeEffect {
     Privileged,
     Devices,
     CapAdd,
@@ -457,8 +468,8 @@ pub(crate) enum ComposeEffect {
 }
 
 impl ComposeEffect {
-    #[cfg(unix)]
-    pub(crate) fn key(self) -> &'static str {
+    #[must_use]
+    pub fn key(self) -> &'static str {
         match self {
             Self::Privileged => "privileged",
             Self::Devices => "devices",
@@ -475,21 +486,21 @@ impl ComposeEffect {
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Isolation {
+pub enum Isolation {
     Strict,
     Relaxed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ProcessGroups {
+pub enum ProcessGroups {
     Follow,
     Strict,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ListenerOwnership {
+pub enum ListenerOwnership {
     Warn,
     Strict,
 }
@@ -497,15 +508,15 @@ pub(crate) enum ListenerOwnership {
 /// A finite, ordered operation on one member of an owned Compose target.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ComposeCommand {
-    pub(crate) target: String,
-    pub(crate) service: String,
-    pub(crate) steps: Vec<ComposeStep>,
+pub struct ComposeCommand {
+    pub target: String,
+    pub service: String,
+    pub steps: Vec<ComposeStep>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum ComposeStep {
+pub enum ComposeStep {
     Exec(Vec<String>),
     /// Run exact argv using Docker without an in-container supervision wrapper.
     ExecDirect(Vec<String>),
@@ -517,9 +528,9 @@ pub(crate) enum ComposeStep {
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct MemberRoute {
-    pub(crate) port: String,
-    pub(crate) service: String,
+pub struct MemberRoute {
+    pub port: String,
+    pub service: String,
 }
 
 fn root_directory() -> String {
@@ -528,7 +539,7 @@ fn root_directory() -> String {
 
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(untagged)]
-pub(crate) enum Ports {
+pub enum Ports {
     Auto(AutoPorts),
     WithAuto {
         auto: bool,
@@ -585,7 +596,7 @@ impl<'de> Deserialize<'de> for Ports {
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum AutoPorts {
+pub enum AutoPorts {
     Auto,
 }
 
@@ -596,12 +607,12 @@ impl Default for Ports {
 }
 
 impl Ports {
-    pub(crate) fn automatic(&self) -> bool {
+    #[must_use]
+    pub fn automatic(&self) -> bool {
         matches!(self, Self::Auto(_) | Self::WithAuto { auto: true, .. })
     }
 
-    #[cfg(unix)]
-    pub(crate) fn named_mut(&mut self) -> &mut BTreeMap<String, Port> {
+    pub fn named_mut(&mut self) -> &mut BTreeMap<String, Port> {
         if matches!(self, Self::Auto(_)) {
             *self = Self::WithAuto {
                 auto: true,
@@ -629,73 +640,70 @@ impl std::ops::Deref for Ports {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Port {
+pub struct Port {
     #[serde(default)]
-    pub(crate) protocol: Protocol,
+    pub protocol: Protocol,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u16", range(min = 1, max = 65535))]
-    pub(crate) fixed: Option<u16>,
+    pub fixed: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Listener")]
-    pub(crate) listener: Option<Listener>,
+    pub listener: Option<Listener>,
     /// Match an upstream Compose publication by member and container port.
-    #[expect(
-        clippy::struct_field_names,
-        reason = "Matches the recipe key and distinguishes container from host ports"
-    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ComposePort")]
-    pub(crate) container_port: Option<ComposePort>,
+    pub container_port: Option<ComposePort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "PortBind")]
-    pub(crate) bind: Option<PortBind>,
+    pub bind: Option<PortBind>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ComposePort {
-    pub(crate) service: String,
+pub struct ComposePort {
+    pub service: String,
     #[schemars(range(min = 1, max = 65535))]
-    pub(crate) port: u16,
+    pub port: u16,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum PortBind {
+pub enum PortBind {
     Loopback,
     Any,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Listener {
+pub enum Listener {
     Docker(DockerLabels),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct DockerLabels {
+pub struct DockerLabels {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
-    pub(crate) label: Option<String>,
+    pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) labels: Vec<String>,
+    pub labels: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
-    pub(crate) label_prefix: Option<String>,
+    pub label_prefix: Option<String>,
 }
 
 impl DockerLabels {
-    pub(crate) fn exact(&self) -> impl Iterator<Item = &String> {
+    pub fn exact(&self) -> impl Iterator<Item = &String> {
         self.label.iter().chain(&self.labels)
     }
 
-    pub(crate) fn expressions(&self) -> impl Iterator<Item = &String> {
+    pub fn expressions(&self) -> impl Iterator<Item = &String> {
         self.exact().chain(&self.label_prefix)
     }
 
     /// One to sixteen selectors, each an exact Docker label in key=value form.
-    pub(crate) fn valid(&self) -> bool {
+    #[must_use]
+    pub fn valid(&self) -> bool {
         (1..=16).contains(&self.expressions().count())
             && self.expressions().all(|label| super::docker_label(label))
     }
@@ -703,70 +711,70 @@ impl DockerLabels {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Protocol {
+pub enum Protocol {
     #[default]
     Tcp,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Route {
-    pub(crate) port: String,
+pub struct Route {
+    pub port: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Ready {
+pub struct Ready {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Http")]
-    pub(crate) http: Option<Http>,
+    pub http: Option<Http>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Tcp")]
-    pub(crate) tcp: Option<Tcp>,
+    pub tcp: Option<Tcp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Exec")]
-    pub(crate) exec: Option<Exec>,
+    pub exec: Option<Exec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ComposeReadiness")]
-    pub(crate) compose: Option<ComposeReadiness>,
+    pub compose: Option<ComposeReadiness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u64")]
-    pub(crate) timeout_ms: Option<u64>,
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Http {
-    pub(crate) url: String,
+pub struct Http {
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Tcp {
-    pub(crate) port: String,
+pub struct Tcp {
+    pub port: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Exec {
-    pub(crate) command: Vec<String>,
+pub struct Exec {
+    pub command: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Health {
+pub enum Health {
     Healthy,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(untagged)]
-pub(crate) enum ComposeReadiness {
+pub enum ComposeReadiness {
     All(Health),
     Selected(SelectedHealth),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct SelectedHealth {
-    pub(crate) healthy: Vec<String>,
+pub struct SelectedHealth {
+    pub healthy: Vec<String>,
 }

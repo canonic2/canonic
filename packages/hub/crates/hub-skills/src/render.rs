@@ -2,7 +2,7 @@
 //! segments, while HCL evaluates ordinary value expressions. No source code runs.
 
 use super::{Skill, invalid, safe_path};
-use crate::integrations::agent_config::Result;
+use crate::Result;
 use hcl::{
     Expression as Expr, Template, Value,
     eval::{Context, Evaluate},
@@ -36,7 +36,7 @@ fn weight(value: &Value) -> usize {
     }
 }
 
-pub(crate) struct Budget<'a> {
+pub struct Budget<'a> {
     steps: usize,
     bytes: usize,
     cancelled: &'a AtomicBool,
@@ -44,7 +44,7 @@ pub(crate) struct Budget<'a> {
 }
 
 impl<'a> Budget<'a> {
-    pub(crate) fn new(cancelled: &'a AtomicBool) -> Self {
+    pub fn new(cancelled: &'a AtomicBool) -> Self {
         Self {
             steps: 0,
             bytes: 0,
@@ -97,7 +97,7 @@ pub(crate) fn value(value: &serde_json::Value) -> Value {
     serde_json::from_value(value.clone()).expect("JSON values are HCL values")
 }
 
-fn failure(file: &str) -> crate::integrations::agent_config::Error {
+fn failure(file: &str) -> crate::Error {
     invalid(
         file,
         "template",
@@ -384,7 +384,7 @@ pub(crate) fn render_parsed(
             Segment::Text(v) | Segment::Argument(v) => v.len(),
         })
         .sum();
-    if bytes > super::capture::FILE_LIMIT {
+    if bytes > crate::FILE_LIMIT {
         return Err(invalid(file, "capacity", "rendered file exceeds 16 MiB"));
     }
     Ok(output)

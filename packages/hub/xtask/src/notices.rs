@@ -15,7 +15,9 @@ use crate::{Result, cargo};
 const FIRST_PARTY: &[&str] = &[
     "canonic-agent-kit",
     "canonic-hub",
+    "canonic-hub-configuration",
     "canonic-hub-proxy-protocol",
+    "canonic-hub-skills",
     "canonic-mcp-kit",
     "canonic-process-kit",
     "canonic-tui-kit",
@@ -240,6 +242,38 @@ pub fn stage_notices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn internal_language_crates_stage_as_first_party() {
+        let folder = tempfile::tempdir().unwrap();
+        let sysroot = folder.path().join("sysroot");
+        let rust_notices = sysroot.join("share/doc/rust");
+        fs::create_dir_all(&rust_notices).unwrap();
+        fs::write(rust_notices.join("COPYRIGHT-library.html"), "Rust notices").unwrap();
+        let stage = folder.path().join("stage");
+        let crates = [
+            json!({"name":"canonic-hub-configuration", "version":"0.1.0", "source":null}),
+            json!({"name":"canonic-hub-skills", "version":"0.1.0", "source":null}),
+        ];
+        let (record, count) = stage_notices(folder.path(), &stage, &crates, &sysroot).unwrap();
+        assert_eq!(record["dependencies"], json!([]));
+        assert_eq!(
+            record["first_party"],
+            json!([
+                "canonic-hub-configuration 0.1.0",
+                "canonic-hub-skills 0.1.0"
+            ])
+        );
+        assert_eq!(count, 1);
+        assert!(
+            stage
+                .join("licenses/rust-standard-library/COPYRIGHT-library.html")
+                .is_file()
+        );
+
+        let unreviewed = [json!({"name":"acme-unreviewed", "source":null})];
+        assert!(stage_notices(folder.path(), &stage, &unreviewed, &sysroot).is_err());
+    }
 
     #[test]
     fn uses_the_reviewed_pratt_license_for_the_published_revision() {

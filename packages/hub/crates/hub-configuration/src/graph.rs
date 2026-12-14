@@ -7,15 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum TargetKind {
+pub enum TargetKind {
     Service,
     Command,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Error {
-    pub(crate) field: String,
-    pub(crate) message: String,
+pub struct Error {
+    pub field: String,
+    pub message: String,
 }
 
 impl Error {
@@ -28,25 +28,24 @@ impl Error {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub(crate) struct Node {
-    pub(crate) kind: TargetKind,
-    pub(crate) depends_on: BTreeMap<String, Condition>,
+pub struct Node {
+    pub kind: TargetKind,
+    pub depends_on: BTreeMap<String, Condition>,
 }
 
 /// Dependency-first immutable selection. Service references include paths
 /// through completed commands; endpoint visibility follows ready edges only.
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub(crate) struct Selection {
-    pub(crate) roots: Vec<String>,
-    pub(crate) order: Vec<String>,
-    pub(crate) nodes: BTreeMap<String, Node>,
-    pub(crate) service_references: BTreeSet<String>,
-    pub(crate) visible_ports: BTreeMap<String, BTreeSet<String>>,
+pub struct Selection {
+    pub roots: Vec<String>,
+    pub order: Vec<String>,
+    pub nodes: BTreeMap<String, Node>,
+    pub service_references: BTreeSet<String>,
+    pub visible_ports: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Selection {
-    #[cfg(unix)]
-    pub(crate) fn ready_dependencies<'a>(&'a self, target: &str) -> impl Iterator<Item = &'a str> {
+    pub fn ready_dependencies<'a>(&'a self, target: &str) -> impl Iterator<Item = &'a str> {
         let ready = move |name: &str| {
             self.nodes[name]
                 .depends_on
@@ -68,8 +67,7 @@ impl Selection {
         })
     }
 
-    #[cfg(unix)]
-    pub(crate) fn borrowed_env(
+    pub fn borrowed_env(
         &self,
         recipe: &Recipe,
         target: &str,
@@ -97,16 +95,22 @@ impl Selection {
 }
 
 #[derive(Debug)]
-pub(crate) struct Graph {
+pub struct Graph {
     nodes: BTreeMap<String, Node>,
     order: Vec<String>,
     own_ports: BTreeMap<String, BTreeSet<String>>,
     visible_ports: BTreeMap<String, BTreeSet<String>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    pub(crate) static VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Number of static validations on this thread, for cost assertions.
+#[cfg(any(test, feature = "test-support"))]
+pub fn validation_count() -> usize {
+    VALIDATIONS.with(std::cell::Cell::get)
 }
 
 fn validate_route_names(recipe: &Recipe) -> Result<(), Error> {
@@ -126,8 +130,8 @@ fn validate_route_names(recipe: &Recipe) -> Result<(), Error> {
 }
 
 impl Graph {
-    pub(crate) fn validate(recipe: &Recipe) -> Result<Self, Error> {
-        #[cfg(test)]
+    pub fn validate(recipe: &Recipe) -> Result<Self, Error> {
+        #[cfg(any(test, feature = "test-support"))]
         VALIDATIONS.with(|count| count.set(count.get() + 1));
         let mut nodes = BTreeMap::new();
         let mut own_ports = BTreeMap::new();
@@ -228,14 +232,14 @@ impl Graph {
         Ok(graph)
     }
 
-    #[cfg(unix)]
-    pub(crate) fn contains_target(&self, target: &str) -> bool {
+    #[must_use]
+    pub fn contains_target(&self, target: &str) -> bool {
         self.nodes.contains_key(target)
     }
 
     /// Borrowed names for callers that need closure membership, without owning
     /// copies of its edges, nodes or endpoint sets.
-    pub(crate) fn selection_order(
+    pub fn selection_order(
         &self,
         roots: &[String],
         detach: bool,
@@ -274,7 +278,7 @@ impl Graph {
             .filter(move |name| selected.contains(name)))
     }
 
-    pub(crate) fn select(&self, roots: &[String], detach: bool) -> Result<Selection, Error> {
+    pub fn select(&self, roots: &[String], detach: bool) -> Result<Selection, Error> {
         let order: Vec<_> = self
             .selection_order(roots, detach)?
             .map(str::to_owned)
@@ -309,8 +313,7 @@ impl Graph {
         }
     }
 
-    #[cfg(unix)]
-    pub(crate) fn visible_ports(&self, name: &str) -> Result<&BTreeSet<String>, Error> {
+    pub fn visible_ports(&self, name: &str) -> Result<&BTreeSet<String>, Error> {
         self.visible_ports
             .get(name)
             .ok_or_else(|| Error::new("/targets", format!("unknown target: {name}")))

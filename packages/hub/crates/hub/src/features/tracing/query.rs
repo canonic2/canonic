@@ -58,7 +58,7 @@ impl Filters {
     fn prepared(&self) -> Result<Self> {
         let mut filters = self.clone();
         if !filters.tag_flags.is_empty() {
-            filters.tags = Tags::from_flags(&filters.tag_flags)?;
+            filters.tags = crate::features::tracing::tags_from_flags(&filters.tag_flags)?;
         }
         for id in [&filters.project_id, &filters.workspace_id, &filters.task]
             .into_iter()
@@ -85,9 +85,9 @@ impl Filters {
             && self.outcome.is_none_or(|outcome| span.outcome == outcome)
             && self
                 .tags
-                .0
+                .as_map()
                 .iter()
-                .all(|(key, value)| span.tags.0.get(key) == Some(value))
+                .all(|(key, value)| span.tags.as_map().get(key) == Some(value))
     }
 }
 

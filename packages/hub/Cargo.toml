@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/hub", "crates/hub-proxy-protocol", "xtask"]
+members = ["crates/hub", "crates/hub-configuration", "crates/hub-skills", "crates/hub-proxy-protocol", "xtask"]
 # Commands in this folder select Hub alone unless they request the workspace.
 default-members = ["crates/hub"]
 

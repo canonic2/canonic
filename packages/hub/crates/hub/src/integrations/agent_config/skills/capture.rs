@@ -7,7 +7,6 @@ use crate::integrations::agent_setup::storage;
 use crate::integrations::mcp_project;
 use std::{collections::BTreeMap, path::Path};
 
-pub(crate) const FILE_LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) const TOTAL_LIMIT: usize = 128 * 1024 * 1024;
 
 pub(crate) fn capture(root: &Root, local: bool) -> Result<BTreeMap<String, Bundle>> {

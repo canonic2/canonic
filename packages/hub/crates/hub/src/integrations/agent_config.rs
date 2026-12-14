@@ -130,3 +130,22 @@ impl From<std::io::Error> for Error {
 }
 
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
+
+impl From<canonic_hub_skills::Error> for Error {
+    fn from(error: canonic_hub_skills::Error) -> Self {
+        match error {
+            canonic_hub_skills::Error::Invalid {
+                file,
+                field,
+                message,
+            } => Self::Invalid {
+                file,
+                field,
+                message,
+            },
+            canonic_hub_skills::Error::CapabilityUnavailable(message) => {
+                Self::CapabilityUnavailable(message)
+            }
+        }
+    }
+}

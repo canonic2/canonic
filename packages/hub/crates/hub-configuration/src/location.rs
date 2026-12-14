@@ -8,26 +8,27 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// The default base locations, in precedence order, relative to the checkout.
-pub(crate) const DEFAULTS: [&str; 2] = ["hub.yml", ".config/hub.yml"];
+pub const DEFAULTS: [&str; 2] = ["hub.yml", ".config/hub.yml"];
 
 /// The selected base and its sibling overlay.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Location {
-    pub(crate) base: PathBuf,
-    pub(crate) local: PathBuf,
+pub struct Location {
+    pub base: PathBuf,
+    pub local: PathBuf,
     /// The base as diagnostics and provenance name it: checkout-relative when
     /// it is inside the checkout, otherwise absolute.
-    pub(crate) base_label: String,
-    pub(crate) local_label: String,
+    pub base_label: String,
+    pub local_label: String,
     /// Whether `--config` chose the base.
-    pub(crate) explicit: bool,
+    pub explicit: bool,
     /// Default locations that exist but were not selected.
-    pub(crate) shadowed: Vec<String>,
+    pub shadowed: Vec<String>,
 }
 
 impl Location {
     /// An explicitly chosen base that need not exist yet, as for initialization.
-    pub(crate) fn for_base(checkout: &Path, base: PathBuf) -> Self {
+    #[must_use]
+    pub fn for_base(checkout: &Path, base: PathBuf) -> Self {
         Self::new(checkout, base, true)
     }
 
@@ -52,7 +53,8 @@ impl Location {
     }
 
     /// What inspection reports about the selection.
-    pub(crate) fn view(&self) -> Value {
+    #[must_use]
+    pub fn view(&self) -> Value {
         json!({"file": self.base_label, "local_file": self.local_label,
             "explicit": self.explicit, "shadowed": self.shadowed})
     }
@@ -69,7 +71,7 @@ fn label(checkout: &Path, path: &Path) -> String {
 /// exist, else the first default location that exists. An existing default
 /// wins even when it is invalid; its reader reports why. `None` means the
 /// checkout has no configuration.
-pub(crate) fn select(checkout: &Path, explicit: Option<&Path>) -> Result<Option<Location>, Error> {
+pub fn select(checkout: &Path, explicit: Option<&Path>) -> Result<Option<Location>, Error> {
     if let Some(path) = explicit {
         let path = if path.is_absolute() {
             path.to_path_buf()
@@ -95,7 +97,8 @@ pub(crate) fn select(checkout: &Path, explicit: Option<&Path>) -> Result<Option<
 
 /// Whether `directory` holds project configuration at a default location,
 /// valid or not: the boundary project and agent-configuration discovery stop at.
-pub(crate) fn present(directory: &Path) -> bool {
+#[must_use]
+pub fn present(directory: &Path) -> bool {
     DEFAULTS
         .iter()
         .any(|name| directory.join(name).symlink_metadata().is_ok())
@@ -104,13 +107,15 @@ pub(crate) fn present(directory: &Path) -> bool {
 /// Whether `checkout` has configuration for this invocation: the explicit file
 /// counts whether or not it exists, so a missing one refuses instead of being
 /// treated as no configuration.
-pub(crate) fn configured(checkout: &Path, explicit: Option<&Path>) -> bool {
+#[must_use]
+pub fn configured(checkout: &Path, explicit: Option<&Path>) -> bool {
     explicit.is_some() || present(checkout)
 }
 
 /// Resolve a `--config` or MCP `config` argument against the invoking client's
 /// directory; the manager never resolves it against its own.
-pub(crate) fn absolute(path: &Path, cwd: &Path) -> PathBuf {
+#[must_use]
+pub fn absolute(path: &Path, cwd: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
     } else {

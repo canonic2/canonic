@@ -28,7 +28,7 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         AGENT_RUN,
-        "On explicit user request, start one foreground agent turn on macOS. Ordinary MCP clients receive the result with supported approvals relayed through their client; calls declaring Tasks support receive a Task handle for tasks/get and tasks/update.",
+        "On explicit user request, start one foreground agent turn on macOS; ordinary MCP clients receive the result with supported approvals relayed through their client; calls declaring Tasks support receive a Task handle for tasks/get and tasks/update.",
         &[
             "workspace",
             "kind",
