@@ -588,7 +588,7 @@ fn policy_inventory() -> Vec<Definition> {
         pack_remove(),
         (
             "policy_show",
-            "List live proposal summaries, or select a proposal by proposal_id for its status, collection previews and apply_arguments; section pages authorization_events",
+            "List live proposal summaries, or select a proposal by proposal_id for its status, collection previews and apply_arguments or review_action; section pages authorization_events",
             || {
                 object(
                     paging(

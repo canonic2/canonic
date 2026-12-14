@@ -29,7 +29,9 @@ pub(super) fn attach(context: &Context, tool: &str, data: &mut Value) {
         data["proposal_id"].as_str(),
         data["candidate_digest"].as_str(),
     ) {
-        let changes_available = data["operation"] == "pack_update"
+        let changes_available = data["operation"]
+            .as_str()
+            .is_some_and(|operation| links_changes(context, operation))
             && data["capture_availability"] != "historical_capture_unavailable"
             && !data["reasons"]["historical_capture"].is_object();
         let kinds = ["comparison", "evidence"]
@@ -49,6 +51,14 @@ pub(super) fn attach(context: &Context, tool: &str, data: &mut Value) {
             attach(context, tool, row);
         }
     }
+}
+
+/// Form hosts may review any change without its inline arguments. Elsewhere only
+/// pack updates link their changes, which keeps inline room for the arguments.
+pub(super) fn links_changes(context: &Context, operation: &str) -> bool {
+    operation == "pack_update"
+        || crate::agents::review::for_context(context).confirmation()
+            == crate::agents::review::Confirmation::Form
 }
 
 fn report_uri(context: &Context, id: &str, digest: &str, kind: &str) -> String {
@@ -105,8 +115,7 @@ pub(crate) fn read(
         return Err(Error::Missing);
     }
     if kind == "changes" {
-        if proposal.operation != "pack_update" || proposal.reasons["historical_capture"].is_object()
-        {
+        if proposal.reasons["historical_capture"].is_object() {
             return Err(Error::Missing);
         }
         store

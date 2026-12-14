@@ -41,7 +41,17 @@ fn review_resources_link_exact_comparisons_and_evidence_without_authority_or_pre
         let data = &response["result"]["structuredContent"]["data"];
         assert_eq!(response["result"]["isError"], false, "{response}");
         let links = data["report_resources"].as_array().unwrap();
-        assert_eq!(links.len(), 2);
+        assert_eq!(links.len(), 3);
+        let changes = report(&read(
+            &transport,
+            6,
+            links[2]["uri"].as_str().unwrap(),
+            false,
+        ));
+        assert_eq!(
+            changes["data"]["changes"],
+            data["apply_arguments"]["changes"]
+        );
         assert_eq!(response["result"]["content"][2]["type"], "resource_link");
         let text: Value =
             serde_json::from_str(response["result"]["content"][1]["text"].as_str().unwrap())

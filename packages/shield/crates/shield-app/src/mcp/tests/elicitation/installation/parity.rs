@@ -344,7 +344,7 @@ fn assert_retained_changes_report(
             .as_str()
             .unwrap()
             .lines()
-            .find_map(|line| line.strip_prefix("Full pack update changes: "))
+            .find_map(|line| line.strip_prefix("Full changes: "))
             .expect("guided form links the exact changes")
     } else {
         changes_uri

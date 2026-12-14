@@ -604,15 +604,10 @@ Omit `review` to prepare an inactive proposal, then use `policy_review` when rea
 to ask the person to approve it. Use `pack_show` with a `reference` to inspect one
 installed selection, its source and retained rules.
 
-When a pack update's approval arguments are too large for the inline result on
-a form-confirmation host, Shield retains the full proposal and uses
-`policy_review` by proposal ID. `policy_show` returns the same `review_action`
-for the proposing interaction. With `review: true`, Shield opens the form
-directly when it can. If a legacy settings form returns `review_action`, call
-that action next. The form shows a count and preview of whole-tool MCP
-permission changes and links to the full list. Shield refuses in-session
-approval if the full report exceeds the response limit. If the confirmation
-form is unavailable, Shield closes the attempt and leaves policy unchanged.
+An update with many changes can return a `review_action` without
+`apply_arguments`. See [large changes](#review-a-large-change). The form shows
+a count and preview of whole-tool MCP permission changes and links to the full
+list.
 
 ## Choose installed pack settings
 
@@ -753,6 +748,27 @@ shortened or omitted constraints are identified.
 | Codex | The per-call tool prompt for ordinary policy; an additional Shield form for connection settings. If prompts are disabled, enable them with `/permissions`, then prepare fresh in the session. |
 | Other or unrecognized host | Shield refuses preparation with `operator_review_required` before a proposal exists. Use inspection tools and report that in-session approval is unavailable. |
 
+#### Review a large change
+
+When a change's approval arguments are too large for the inline result, such as
+an edit to a rule that lists many scripts, hosts that confirm with Shield's form
+receive a `review_action` in place of `apply_arguments`:
+
+```json
+{"tool":"policy_review","arguments":{"proposal_id":"COPY_THE_RETURNED_PROPOSAL_ID"}}
+```
+
+Call it to open the form for the exact saved proposal. `policy_show` returns
+the same action to the interaction that prepared the change. With
+`review: true`, Shield opens the form directly when it can. The form shortens
+long lists and links the [full changes](#read-a-proposals-full-reports). If the
+form is unavailable, Shield closes the attempt and leaves policy unchanged.
+
+Preparation returns `proposal_review_too_large` and saves nothing when the form
+itself or its full changes report would exceed their limits. Codex approves the
+arguments themselves, so any change that doesn't fit inline returns the same
+error. Split the change into smaller proposals.
+
 Claude's form works in `default`, `auto`, and `bypassPermissions` modes and
 requires its own Accept response, independently of ordinary tool approval.
 The client must advertise form elicitation or apply returns
@@ -811,7 +827,7 @@ Each proposal lists what it changes in `links.targets`. The superseded proposal
 records the replacement in `links.superseded_by`; `policy_show` shows both.
 Applying it refuses with `invalid_input` and `operator_route` `policy_show`,
 naming that proposal; call `policy_show` with that `proposal_id` and, while it is still
-pending, apply the `apply_arguments` it returns. `policy_withdraw` on a proposal
+pending, [apply it](#apply-the-reviewed-proposal) from that result. `policy_withdraw` on a proposal
 that is already closed changes nothing and says so: its result keeps the
 recorded `status` and `closed_reason` and adds `already_closed: true`.
 
@@ -840,7 +856,7 @@ requires `mcp_setup` through its in-session review. When the host supplies no
 session association, the connection still bounds its lifetime.
 `policy_apply` on a closed review says why it closed and what to do next:
 after a decline, do not prepare again unless the user asks; after a
-replacement, apply the newer review's `apply_arguments`; otherwise call the
+replacement, [apply the newer review](#apply-the-reviewed-proposal); otherwise call the
 tool that prepared it, such as `pack_update`, again with a new `idempotency_key`.
 
 `policy_show` with `proposal_id` returns applied, rejected, withdrawn, stale and
@@ -1277,8 +1293,9 @@ as policy admission.
 ### Read a proposal's full reports
 
 Proposal results and `policy_show` include `report_resources` for the captured
-policy comparison and retained review evidence. Pack updates also link to a
-changes report with the full structural diff from the retained proposal. Exact proposal
+policy comparison and retained review evidence. Hosts that confirm with Shield's
+form also get a changes report with the full structural diff from the retained
+proposal. Codex gets it for pack updates. Exact proposal
 results also include MCP `resource_link` blocks. Text-only clients can read the
 same addresses from text block 1. Use MCP `resources/read` with the returned URI:
 
