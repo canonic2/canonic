@@ -360,6 +360,11 @@ fn bound_proposal_result(
     if offer_pack_update_form(context, proposal, data) {
         return super::bound_policy_result_at(data, limit);
     }
+    if proposal.operation == "pack_add" {
+        return Err(Error::Invalid(
+            "proposal_review_too_large: The pack's complete approval review exceeds this host's response limit. A single pack cannot be split. The user can review it in the operator terminal with shield pack add.",
+        ));
+    }
     Err(Error::Invalid(
         "proposal_review_too_large: The approval review exceeds the response limit. Split the changes into smaller proposals and review each separately.",
     ))

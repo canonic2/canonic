@@ -13,6 +13,7 @@ mod pack_identity;
 mod pack_info;
 mod pack_verbs;
 mod parity;
+mod prefix_reviews;
 mod reclamation;
 mod registry_enrollment;
 mod rule_proposals;

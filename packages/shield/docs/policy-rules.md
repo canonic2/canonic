@@ -1467,9 +1467,16 @@ In explicit-policy projects, a selected pack can also declare a prefix
 independent of a rule. This hands every invocation of the executable to Shield,
 whether its rules allow it or ask, so you see Shield's approval instead of a
 Codex prompt. List one literal basename or `~/` path per prefix.
-A pack can list up to 16 unique prefixes, each at most 128 bytes. Use
-`codex-executable-prefixes-v1` for the declaration and also declare
+A pack can list up to 256 unique prefixes, each at most 128 bytes. Basenames
+must not start with a period or tilde, or contain whitespace, control characters,
+slashes, backslashes or colons, except the literal `:`. Names such as `[` are
+accepted as literal tokens. Declare `codex-executable-prefixes-v1` for any
+nonempty declaration. Also declare `codex-executable-prefixes-v2` when the pack
+lists more than 16 prefixes or uses a basename outside the v1 grammar: an ASCII
+letter or digit followed by ASCII letters, digits, periods, underscores or hyphens.
+The v2 capability supplements v1 and is required only for those extensions. Also declare
 `codex-home-executable-prefixes-v1` when any prefix starts with `~/`.
+The per-rule `agents.codex.prefixes` limit stays at 16.
 
 ```yaml
 codex_executable_prefixes:

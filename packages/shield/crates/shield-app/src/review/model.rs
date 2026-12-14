@@ -1,5 +1,5 @@
 //! Shared durable provenance, links, reasons and bounded review objects.
-mod approval;
+pub(in crate::review) mod approval;
 pub(in crate::review) mod presentation;
 use super::Error;
 use serde::{Deserialize, Serialize};

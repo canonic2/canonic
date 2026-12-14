@@ -5781,6 +5781,15 @@ fn docker_0_2_1_candidate_preserves_checked_reads_and_trusted_exec() {
     assert_docker_read_fixture((&public, "0.21.2"), (&public.join(".."), "0.2.1"));
 }
 
+#[test]
+#[ignore = "requires the registry checkout containing the exact Docker 0.2.2 candidate"]
+fn docker_0_2_2_candidate_preserves_checked_reads_and_trusted_exec() {
+    let public = std::path::PathBuf::from(
+        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
+    );
+    assert_docker_read_fixture((&public, "0.21.2"), (&public.join(".."), "0.2.2"));
+}
+
 fn assert_docker_read_fixture(
     (baseline_root, baseline_version): (&std::path::Path, &str),
     (docker_root, docker_version): (&std::path::Path, &str),

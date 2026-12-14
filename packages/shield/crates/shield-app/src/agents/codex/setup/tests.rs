@@ -114,6 +114,33 @@ fn marking_apply_still_prompts_in_codex() {
 }
 
 #[test]
+fn pack_executable_prefixes_v2_project_all_literals_without_truncation() {
+    let mut tokens = vec![
+        "[".to_owned(),
+        ":".to_owned(),
+        "a\"b".to_owned(),
+        "a'b".to_owned(),
+    ];
+    tokens.extend((4..256).map(|n| format!("tool{n}")));
+    let prefixes = tokens
+        .iter()
+        .map(|token| {
+            serde_json::from_value(serde_json::json!({
+                "owner":"acme/tools","rule":"codex_executable_prefixes","pattern":[[token]],
+            }))
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let text = prefix_rules(&prefixes).unwrap();
+    assert_eq!(text.matches("prefix_rule(").count(), 256);
+    for token in tokens {
+        let quoted = serde_json::to_string(&token).unwrap();
+        assert!(text.contains(&format!("pattern = [{quoted}],")));
+        assert!(text.contains(&format!("match = [[{quoted}]],")));
+    }
+}
+
+#[test]
 fn prefix_rules_list_each_pattern_once_with_its_sources() {
     use crate::policy::rules::agent_outputs::CodexPrefix;
     assert_eq!(prefix_rules(&[]), None);

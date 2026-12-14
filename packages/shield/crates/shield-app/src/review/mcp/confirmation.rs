@@ -130,15 +130,19 @@ pub(super) fn captured_summary(candidate: &Value, reviewed_files: bool, args: &V
             lines.push(heading.into());
         }
         for prefix in prefixes {
-            let positions = prefix["pattern"].as_array().into_iter().flatten();
-            let pattern = positions
-                .map(|position| match position.as_array().map(Vec::as_slice) {
-                    Some([token]) => token.to_string(),
-                    _ => position.to_string(),
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            lines.push(format!("[{pattern}]"));
+            for pattern in crate::review::model::approval::prefix_patterns(prefix) {
+                let positions = pattern.as_array().into_iter().flatten();
+                let pattern = positions
+                    .map(|position| match position.as_array().map(Vec::as_slice) {
+                        Some([token]) => token.to_string(),
+                        _ => position.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                lines.push(crate::review::operator::label(&Value::String(format!(
+                    "[{pattern}]"
+                ))));
+            }
         }
         lines.push(String::new());
     }
@@ -601,6 +605,19 @@ fn pack_lines(pack: &Value, profile: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn prefix_reviews_confirmation_escapes_invisible_literals() {
+        let token = "acme\u{202e}\u{200b}";
+        let args = json!({"review":{"comparison":{"complete":true,"codex_prefixes":{
+            "added":[{"owner":"acme/tools","rule":"codex_executable_prefixes","pattern":[[token]]}],
+            "removed":[{"owner":"acme/tools","rule":"read","pattern":[["acme"],[token]]}]}}}});
+        let shown = captured_summary(&json!({}), false, &args);
+        for c in ['\u{202e}', '\u{200b}'] {
+            assert!(!shown.contains(c));
+            assert!(shown.contains(&c.escape_default().to_string()));
+        }
+    }
     #[test]
     fn confirmation_separates_agent_feedback_from_permission_proof() {
         let lines=feedback_lines(&json!({"feedback_changes":{"changed":true,"complete":false,"entries":[{"owner":"custom","entry_id":"read","before":{"guidance":{"message":"Before guidance"}},"after":{"guidance":{"message":"After guidance"}}}]}})).join("\n");

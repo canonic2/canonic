@@ -1,13 +1,16 @@
 //! Bounded display-only approval presentation captured while the proposal is
 //! already prepared, kept inline in the proposal. Application always checks
-//! the proposal's own files; a missing or mismatched presentation is rebuilt.
+//! the proposal's own files; cache admission never grants approval. Inspection
+//! can rebuild known older displays from the retained sources.
 use super::{Error, Proposal, State, approval};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The largest presentation kept inline; a larger one is rebuilt on demand.
 const LIMIT: usize = 32 * 1024;
-const KIND: &str = "inline-presentation-v1";
+// Older cached summaries repeat prefix rows and may contain invisible text.
+// Rebuild only their display from retained sources; never relax apply binding.
+const KIND: &str = "inline-presentation-v2";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
