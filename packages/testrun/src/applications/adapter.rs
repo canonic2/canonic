@@ -459,11 +459,26 @@ impl Tools {
                 let android = crate::android::Android {
                     adb: self.adb.clone(),
                 };
+                let completed = tokio::sync::Notify::new();
+                let watching = super::play_protect::watch(
+                    &android,
+                    id,
+                    request.play_protect,
+                    self.play_protect,
+                    &answers,
+                    &completed,
+                );
+                tokio::pin!(watching);
                 // Dropping the install stops the adb client; the device may still finish it.
                 tokio::select! {
-                    output = self.adb(id, &args) => output?,
-                    error = super::play_protect::watch(&android, id, request.play_protect, self.play_protect, &answers) => {
-                        let mut error = error;
+                    output = self.adb(id, &args) => {
+                        completed.notify_one();
+                        // Stop polling, but retain an in-flight tap's acknowledgement.
+                        // Its existing command deadline bounds this wait.
+                        let _ = watching.await;
+                        output?
+                    },
+                    Some(mut error) = &mut watching => {
                         error.details.as_mut().unwrap()["answers"] = json!(*answers.lock().unwrap());
                         return Err(error);
                     }

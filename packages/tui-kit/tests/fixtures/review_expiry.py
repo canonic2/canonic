@@ -18,9 +18,11 @@ command = [sys.argv[1], '--exact', 'runtime::prompts::guided::tests::review_expi
            '--ignored', '--nocapture']
 h = Host(args=command, controlling=True)
 try:
-    h.wait('Delete Acme')
-    h.send(b'1', 'Delete Acme')
-    h.send(b'\r', 'armed · enter again within 3 s')
+    h.wait('nothing chosen')
+    h.send(b'1', 'nothing allowed yet')
+    # Use the arm's ASCII text; a PTY read can split its decorative UTF-8 separator.
+    armed = 'enter again within 3 s'
+    h.send(b'\r', armed)
     if sys.argv[2] == 'suspended':
         os.write(h.master, b'\x1b\x1a')
         h.wait_stopped()
@@ -34,7 +36,7 @@ try:
         deadline = time.monotonic() + 1.5
     else:
         deadline = time.monotonic() + 4.5
-    while 'armed · enter again within 3 s' in h.screen():
+    while armed in h.screen():
         assert h.child.poll() is None, h.output[-2000:]
         assert time.monotonic() < deadline, (sys.argv[2], h.screen())
         if sys.argv[2] == 'busy':
@@ -43,7 +45,7 @@ try:
     # Expiry keeps the review open. The next Enter must arm it afresh;
     # only a second deliberate Enter inside the new window may submit.
     assert h.child.poll() is None
-    h.send(b'\r', 'armed · enter again within 3 s')
+    h.send(b'\r', armed)
     assert h.child.poll() is None
     os.write(h.master, b'\r')
     h.finish()
