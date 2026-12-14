@@ -1,5 +1,26 @@
 # Testrun changelog
 
+## 0.23.1
+
+### Fixes
+
+- MCP replies are sent as soon as they are ready. A reply that finished while output was blocked could wait for the next request or a deadline.
+- On macOS and Linux, a command that starts the background manager no longer keeps its caller's output open. Scripts and agents reading that output could appear to hang until the manager exited.
+- When a connection fails during startup, such as an emulator that cannot boot, the error reports the original cause instead of the cleanup that followed.
+
+### Setup
+
+- If `testrun setup` cannot read the tool catalog, the error includes the output of the failed check.
+- Tool approvals written for Hub name the agents that enforce them. Running setup again updates a definition from an earlier version.
+
+### Guides
+
+- The guides have clearer titles and first steps, and cover service URLs and startup timeouts for command and MCP server goals. Read them offline with `testrun docs list`.
+
+### Downloads
+
+- Windows executables are publisher-signed through Azure Artifact Signing. macOS executables remain notarized, and Linux archives keep their Canonic signatures.
+
 ## 0.23.0
 
 ### Setup
