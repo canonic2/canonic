@@ -1,11 +1,22 @@
 # Shield changelog
 
-## Unreleased
+## 0.85.0
 
 ### Codex
 
 - Commands that a Codex prefix rule covers but policy doesn't fully allow, such as a script whose rule lacks `trust_execution`, now explain what is missing and can be approved once. They were refused with `codex-prefix-unverified` and no way to continue.
 - A prefix for one script, such as `node release.mjs`, no longer blocks other scripts run with the same program.
+
+### Reviews
+
+- Review any large change by proposal ID on hosts that confirm with Shield's form, such as Claude Code. Editing a rule that lists many scripts no longer fails because its approval arguments are too long. The form links to the full list of changes.
+- A change too large for the form or its full report is refused with `proposal_review_too_large` before it is saved or replaces an earlier review.
+- Setup and proposal reviews group Codex prefixes by pack, so large packs fit the approval limits with every name shown. Invisible characters in review text are escaped.
+
+### Permission packs
+
+- Packs can declare up to 256 `codex_executable_prefixes`, including names such as `[` and `:`. Packs with more than 16 prefixes or an extended name need `codex-executable-prefixes-v2` in addition to v1. Existing packs keep working.
+- Support trusted container commands in version 0.2.2 of the `canonic/docker` pack.
 
 ## 0.84.0
 
