@@ -610,6 +610,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `structured-rules-v1` | Every document. |
 | `argument-rules-v1` | Argument selectors in argv rules. |
 | `argument-paths-v1` | Explicit argument-path checks. |
+| `argument-path-indices-v1` | `operand_indices` on an `argument_paths` check. |
 | `path-reaches-v1` | A `reaches` path predicate. |
 | `executable-location-v1` | Resolved executable path and optional marker checks in ordinary argv Ask/Deny rules. |
 | `command-environment-v1` | An argv rule uses `command_environment` to check explicit shell assignments. |

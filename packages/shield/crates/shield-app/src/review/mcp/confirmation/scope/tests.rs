@@ -205,6 +205,27 @@ fn confirmation_keeps_required_arguments_and_mcp_fields_visible() {
 }
 
 #[test]
+fn confirmation_names_the_only_operands_checked_as_paths() {
+    let mut requirements = json!({"argument_paths":{
+        "grammar":{"kind":"options","prefix":[],"flags":[],"values":[],"operands":true},
+        "operands":{"path":{"within":{"root":"project"}},"recursive":false}
+    }});
+    let every = predicates(&requirements, "argv", false);
+    assert!(
+        every.contains("operand paths: within project directory"),
+        "{every}"
+    );
+    requirements["argument_paths"]["operand_indices"] = json!([0, 2]);
+    let selected = predicates(&requirements, "argv", false);
+    assert!(
+        selected.contains(
+            "operand paths (only operand 0, 2, counting from 0; other operands are not checked as paths): within project directory"
+        ),
+        "{selected}"
+    );
+}
+
+#[test]
 fn confirmation_distinguishes_regular_file_argument_paths() {
     let mut rule = json!({"id":"inspect","decision":"allow",
         "conditions":{"domain":"argv","executable":"acme-check",

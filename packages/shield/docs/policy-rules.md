@@ -427,6 +427,58 @@ in the grammar when one must be supplied. These checks do not constrain implicit
 configuration, build scripts, imports or runtime file access. The rule still
 needs its own execution decision and `on_unmet` branch.
 
+With `argument-path-indices-v1`, add `operand_indices: [0]` beside `operands`
+to check only the first parsed positional operand, such as the script in
+`node FILE status`. Indices are zero-based after prefix and option parsing;
+each selected operand must be present. The complete argument grammar still
+parses the request. Leave the list out to check every operand.
+
+A rule with [execution trust](#trust-a-bounded-command-that-executes-code) can use `[0]` for
+a project script that takes its own arguments. The rule and path check must share
+a grammar with no prefix or options, `parse: stop_at_operand`, and at least one
+operand. This custom rule allows `node tools/check.mjs status ../out.json` from
+the project root, and the same script by its absolute path:
+
+```yaml
+id: project-tools-with-arguments
+decision: allow
+trust_execution: true
+conditions:
+  domain: argv
+  executable: node
+  cwd: {exact: {root: project}}
+  arguments:
+    kind: options
+    prefix: []
+    flags: []
+    values: []
+    parse: stop_at_operand
+    operands: {match: {regex: '.+'}, min: 1}
+requirements:
+  environment: {unset_or_empty: [NODE_OPTIONS]}
+  argument_paths:
+    grammar:
+      kind: options
+      prefix: []
+      flags: []
+      values: []
+      parse: stop_at_operand
+      operands: true
+    operand_indices: [0]
+    operands:
+      kind: file
+      path:
+        within: {root: project}
+        match: {regex: '^tools/.+[.]mjs$'}
+on_unmet: {decision: ask}
+```
+
+Keep the script's `match` narrow. Some tools read a bare first word as a
+subcommand even when a file has that name: `node inspect FILE` debugs `FILE`.
+Requiring a folder and a file extension excludes those words. Execution trust
+covers everything the script does with its remaining arguments. A test runner
+prefix such as `--test` cannot use `[0]`: its test files must all be checked.
+
 An option that names a Git repository, such as `git --git-dir`, can set
 `accept: verified_main_checkout` on its selection. Shield then checks the
 named folder and every folder Git reads repository data from through it. A
@@ -796,7 +848,8 @@ prefix and option parsing in both grammars. If the prefix is empty or only `--`,
 require at least one checked operand. At the top level, omitting a parser
 setting is equivalent to supplying its default. The path grammar can use
 `operands: true` when the rule's argument grammar already sets the operand
-selector and count.
+selector and count. For a script that takes its own arguments, `operand_indices: [0]`
+can [check only the script](#check-paths-in-command-arguments).
 
 This rule trusts one project test operation. The same rule can cover multiple
 test files when its [argument and path checks](#check-paths-in-command-arguments)

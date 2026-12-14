@@ -252,7 +252,28 @@ fn executable_location(value: &Value, allow: bool) -> Result<(), Error> {
 }
 
 fn argument_paths(value: &Value) -> Result<(), Error> {
-    selectors::fields(value, &["grammar", "options", "operands"])?;
+    selectors::fields(
+        value,
+        &["grammar", "options", "operands", "operand_indices"],
+    )?;
+    if let Some(indices) = value.get("operand_indices") {
+        let indices = indices.as_array().ok_or(Error::Syntax)?;
+        if value.get("operands").is_none() || indices.is_empty() {
+            return Err(Error::Contract(
+                "operand_indices needs at least one index and an operands path check",
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for index in indices {
+            let index = index
+                .as_u64()
+                .filter(|index| *index < 256)
+                .ok_or(Error::Syntax)?;
+            if !seen.insert(index) {
+                return Err(Error::Contract("operand_indices must be unique"));
+            }
+        }
+    }
     let grammar = &value["grammar"];
     argument_rules::validate(grammar)?;
     if grammar["kind"] != "options" {

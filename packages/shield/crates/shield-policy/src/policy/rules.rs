@@ -349,6 +349,17 @@ impl Rule {
         let operands = &arguments["operands"];
         let cwd = &self.conditions["cwd"];
         let bounded_operands = arguments["kind"] == "options" && operands.is_object();
+        // With nothing parsed before it, the first operand is the tool's first
+        // word. The rule's path check must exclude words the tool reads as a
+        // subcommand, such as `inspect` for Node.
+        let first_operand_runs = ["prefix", "flags", "values"]
+            .iter()
+            .all(|key| arguments[*key] == json!([]))
+            && arguments["optional_values"]
+                .as_array()
+                .is_none_or(Vec::is_empty)
+            && arguments.get("leading").is_none()
+            && arguments["parse"] == "stop_at_operand";
         let file_layouts: Vec<bool> = std::iter::once(&self.conditions)
             .chain(self.requirements.as_ref())
             .filter_map(|predicates| {
@@ -356,7 +367,9 @@ impl Rule {
                 let operand = &paths["operands"];
                 (operand["kind"] == "file"
                     && (operand["path"]["within"]["root"] == "project"
-                        || operand["path"]["exact"]["root"] == "project"))
+                        || operand["path"]["exact"]["root"] == "project")
+                    && (paths.get("operand_indices").is_none()
+                        || paths["operand_indices"] == json!([0]) && first_operand_runs))
                     .then(|| argument_rules::same_operand_layout(arguments, &paths["grammar"]))
             })
             .collect();
@@ -400,7 +413,7 @@ impl Rule {
                 if bounded_operands && !file_layouts.is_empty() {
                     "trust_execution argument_paths need the same prefix and option parsing as the rule's arguments"
                 } else {
-                    "trust_execution with nonliteral operands needs a literal script or subcommand, or a matching argument_paths check with operands.kind: file and a path inside the project"
+                    "trust_execution with nonliteral operands needs a literal script or subcommand, or a matching argument_paths check with operands.kind: file and a path inside the project; operand_indices can only be [0], with no prefix or options and parse: stop_at_operand"
                 },
             ));
         }
@@ -862,6 +875,9 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
 /// The capabilities an `argument_paths` predicate's operand and option
 /// selections need beyond `argument-paths-v1`.
 fn argument_path_capabilities(value: &Value, result: &mut BTreeSet<String>) {
+    if value.get("operand_indices").is_some() {
+        result.insert("argument-path-indices-v1".into());
+    }
     let (operands, options) = (&value["operands"], &value["options"]);
     if operands.get("kind").is_some() || any_child_has_key(options, "kind") {
         result.insert("argument-path-file-kind-v1".into());
