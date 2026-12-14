@@ -6603,6 +6603,86 @@ fn create_checkout_setup(project: &Project, checkout: &Project) -> Option<checko
     checkout::configure_with(&project, &checkout_root, || Ok(checkout.environment()))
 }
 
+#[cfg(target_os = "macos")]
+fn before_builtin_trace_hooks(project: &Project) {
+    let (_, mut receipts) = state::receipts(&project.root()).unwrap();
+    let before = receipts.entries.len();
+    receipts
+        .entries
+        .retain(|_, receipt| !projection::is_builtin_trace_hook(receipt));
+    assert!(receipts.entries.len() < before);
+    receipts.workspace_approval = Some(receipts.workspace_digest().unwrap());
+    state::save_receipts(&project.root(), &receipts).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_approved_project_before_trace_hooks_still_configures_new_checkouts() {
+    let project = Project::new(&[CONFIG, GUARD]).choosing(&["claude", "codex"]);
+    setup_root(&project, true);
+    before_builtin_trace_hooks(&project);
+    let approved = state::receipts(&project.root()).unwrap().0;
+    let checkout = Project::new(&[CONFIG, GUARD]);
+    assert_eq!(
+        create_checkout_setup(&project, &checkout),
+        Some(checkout::Outcome::Configured.into())
+    );
+    assert_eq!(
+        state::receipts(&project.root()).unwrap().0,
+        approved,
+        "checkout creation must not rewrite the project's review"
+    );
+    let (_, receipts) = state::receipts(&checkout.root()).unwrap();
+    assert_eq!(
+        receipts
+            .entries
+            .values()
+            .filter(|receipt| projection::is_builtin_trace_hook(receipt))
+            .count(),
+        18
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn trace_hook_upkeep_does_not_approve_a_changed_hub_connection() {
+    let project = Project::new(&[CONFIG]).choosing(&["claude", "codex"]);
+    setup_root(&project, true);
+    before_builtin_trace_hooks(&project);
+    let checkout = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/hub.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme-other}\n",
+        ),
+    ]);
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(checkout::Outcome::CheckoutReviewRequired)
+    );
+    assert!(!checkout.root().path.join(".mcp.json").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn trace_hook_upkeep_does_not_approve_definition_supplied_hooks() {
+    let project = Project::new(&[CONFIG, GUARD]).choosing(&["claude"]);
+    setup_root(&project, true);
+    before_builtin_trace_hooks(&project);
+    let checkout = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme-guard}\nhooks:\n  - agents: [claude]\n    events: [user_prompt_submit]\n    command: acme-new-hook\n",
+        ),
+    ]);
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(checkout::Outcome::CheckoutReviewRequired)
+    );
+    assert!(!checkout.root().path.join(".mcp.json").exists());
+}
+
 const GUARD: (&str, &str) = (
     ".hub/mcp/acme.yml",
     "schema_version: 1\nconnection: {transport: stdio, command: acme-guard}\n",

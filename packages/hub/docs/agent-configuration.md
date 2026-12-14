@@ -209,16 +209,18 @@ entries, Shield's hooks among them, are in place. The result reports it under
 
 | `shield.status` | Meaning | What to do |
 | --- | --- | --- |
-| `configured` | Shield set up the folder and enforces it | Nothing |
+| `configured` | Shield reports enabled policy and configured hooks | Nothing |
 | `review_required` | Shield is installed and its status reports enforcement working, but its setup stopped, usually because it has changes for you to review; `error` carries Shield's code and message | Run `next_action`: `shield setup` in a terminal, or Shield's MCP `setup` |
-| `setup_required` | Shield needs its setup in this folder before it enforces, or its setup failed; `error` carries Shield's code and message when it gave them | Run `next_action`: `shield setup` in a terminal, or Shield's MCP `setup` |
+| `setup_required` | Shield has not reported ready policy and hooks; `error` names the missing evidence or policy failure | Follow `next_action`, which preserves Shield's project-bound repair; when no repair is reported, inspect Shield doctor |
 | `disabled` | Shield is set up, but its enforcement is turned off in this folder | Run `next_action`: `shield enable` in a terminal, or Shield's MCP `enable` |
 | `unavailable` | Hub couldn't run `shield`, or it didn't answer in time | Install Shield on Hub's `PATH`, or check `shield status` in the folder, then run `hub setup` again |
 
 Shield's routine updates need no new decision, so a repeated `hub setup`
 settles them quietly. Hub never answers Shield's review for you. A dry run
-reports `shield.setup: after_publication` and runs nothing. Other folders have
-no `shield` field, and Hub doesn't run Shield there. On Windows, where Shield's
+reports `shield.setup: after_publication` and runs no setup. When a preview has
+no Hub changes, it also reports Shield's current status and any next action, so
+an unfinished Shield step remains visible. Other folders have no `shield`
+field, and Hub doesn't run Shield there. On Windows, where Shield's
 own setup is the route, Hub doesn't run it and reports `setup_required`.
 
 When your configuration selects Shield as the permission authority, Hub names
@@ -885,6 +887,10 @@ an agent honors move the file Hub writes, as they do for the agent. Personal
 definitions may use absolute paths and start wherever the agent runs, and
 Hub-held logins are yours across projects. `--scope user` refuses an explicit
 `--project`.
+
+Setup needs an existing, accessible OS home directory. If it cannot resolve
+that folder, its error names the exact path. A dry run treats missing optional
+agent and configuration folders as empty and creates none of them.
 
 ## Check agent instructions
 

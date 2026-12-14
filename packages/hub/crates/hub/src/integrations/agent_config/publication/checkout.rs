@@ -483,6 +483,7 @@ fn publish(
     authorized.entries.retain(|id, receipt| {
         !receipt.preexisting || candidate.receipts_after.entries.contains_key(id)
     });
+    authorized.inherit_builtin_trace_hooks(&candidate.receipts_after);
     if !candidate.unreconciled_hooks.is_empty() {
         let count = candidate.unreconciled_hooks.len();
         return withheld(Reason::UnreconciledHooks { count });

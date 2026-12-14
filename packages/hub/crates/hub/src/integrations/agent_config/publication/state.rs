@@ -7,7 +7,7 @@ use super::super::{
     layout::{Layer, Root, Scope},
 };
 use super::checkout::Reason;
-use crate::integrations::hosts::Format;
+use crate::integrations::hosts::{self, Format};
 use crate::integrations::mcp_project;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -210,6 +210,42 @@ impl Receipts {
     /// The publisher must derive the same reviewed entries in the destination.
     pub(super) fn matches_checkout(&self, checkout: &Self) -> bool {
         self.matches_checkout_except(checkout, |_| false)
+    }
+
+    /// Native trace callbacks ship with Hub itself. A project that already
+    /// approved the unchanged Hub registration also carries its built-in
+    /// additions into a new checkout after an executable upgrade. Keep this
+    /// separate from general hook/connection review: arbitrary hooks, changed
+    /// registrations and edits to previously reviewed callbacks still refuse.
+    pub(super) fn inherit_builtin_trace_hooks(&mut self, checkout: &Self) {
+        for (id, entry) in &checkout.entries {
+            if self.entries.contains_key(id) || !super::projection::is_builtin_trace_hook(entry) {
+                continue;
+            }
+            let Some(file) = hosts::get(&entry.surfaces[0])
+                .and_then(|host| host.file(hosts::Scope::Project).ok())
+            else {
+                continue;
+            };
+            let approved_registration = self.entries.iter().any(|(registration_id, approved)| {
+                approved.server == "hub"
+                    && approved.destination == file.path
+                    && approved.format == file.format
+                    && approved.key == [file.key]
+                    && approved.alias == "hub"
+                    && !approved.list
+                    && !approved.preexisting
+                    && approved.identity == entry.identity
+                    && approved.surfaces.contains(&entry.surfaces[0])
+                    && checkout
+                        .entries
+                        .get(registration_id)
+                        .is_some_and(|published| approved.same_reviewed(published))
+            });
+            if approved_registration {
+                self.entries.insert(id.clone(), entry.clone());
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]

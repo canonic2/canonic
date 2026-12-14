@@ -512,6 +512,12 @@ impl Publication {
             review["onboarding"] = onboarding.review();
             if crate::integrations::shield::detected(onboarding.root()) {
                 review["shield"] = json!({"setup": "after_publication"});
+                if !self.changes()
+                    && let Some(status) = crate::integrations::shield::readiness(onboarding.root())
+                {
+                    review["shield"] = status.view(onboarding.root());
+                    review["shield"]["setup"] = json!("after_publication");
+                }
             }
         }
         if let Some(marker) = &self.marker {

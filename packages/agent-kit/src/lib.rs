@@ -279,7 +279,15 @@ pub fn default_agent_homes() -> BTreeMap<String, PathBuf> {
 pub fn native_state() -> Result<(PathBuf, PathBuf)> {
     let native_home =
         dirs::home_dir().ok_or_else(|| Error::invalid("Home directory is unavailable"))?;
-    let home = native_home.canonicalize()?;
+    let home = native_home.canonicalize().map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!(
+                "Cannot resolve home directory {}: {error}. Check that the directory exists and is accessible",
+                native_home.display()
+            ),
+        )
+    })?;
     let native_config = dirs::config_dir()
         .ok_or_else(|| Error::invalid("User configuration directory is unavailable"))?;
     // Resolve an OS alias such as /var before validating owned descendants;

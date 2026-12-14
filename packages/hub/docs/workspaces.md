@@ -42,8 +42,11 @@ Request IDs are generated automatically; supply one only to retry a specific
 request. Repeating the same ready Hub creation returns the registered workspace.
 
 After you approve [project setup](agent-configuration.md), Hub publishes the
-same agent configuration into each Git or Gate checkout it creates. If the
-checkout requires a different connection, hook, tool permission or other native
+same agent configuration into each Git or Gate checkout it creates. When the
+installed Hub adds its built-in native trace callbacks, new checkouts receive
+them automatically when the project's approved Hub registration is unchanged.
+This does not approve definition-supplied hooks or a different Hub connection.
+If the checkout requires a different connection, hook, tool permission or other native
 setting, creation reports where to run `hub setup` for review. The checkout and
 its task remain available while agent setup is pending. `hub workspace show --json`
 and `workspace_show` report the checkout's current setup under `agent_setup`.
@@ -128,8 +131,11 @@ doesn't stop creation. Creation, `hub operation show` for a creation you didn't
 wait for, and `hub workspace show` report `shield` beside `agent_setup`, with
 the same statuses as `hub setup` except `review_required`: Shield's status
 doesn't show setup changes waiting for review, so run `hub setup` in the
-checkout to see those. The readiness summary names Shield's next command. Hub asks Shield for this each time, so it shows `configured` once you
-finish `next_action` (Shield's setup in the checkout). Until then, Claude Code
+checkout to see those. The readiness summary names Shield's next command.
+Hub asks Shield for this each time, so it shows `configured` once you
+finish `next_action`. The action follows Shield's reported repair, such as pack
+restoration or hook reconciliation; missing status evidence points to Shield
+doctor instead of repeating an already completed setup. Until then, Claude Code
 starts in its own default permission mode. While the checkout's `agent_setup`
 still needs Hub's review, Hub ran no Shield setup there and leaves `shield`
 out: run Hub's `next_action` first.

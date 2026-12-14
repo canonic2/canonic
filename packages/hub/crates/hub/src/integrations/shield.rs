@@ -83,6 +83,7 @@ pub(crate) struct Report {
     outcome: Outcome,
     /// Shield's error code and message, when it refused.
     error: Option<(String, String)>,
+    recovery: Option<Value>,
 }
 
 impl Report {
@@ -90,6 +91,7 @@ impl Report {
         Self {
             outcome,
             error: None,
+            recovery: None,
         }
     }
 
@@ -103,7 +105,7 @@ impl Report {
         let (message, tool) = match self.outcome {
             Outcome::Configured => return value,
             Outcome::SetupRequired => (
-                "Shield needs its setup in this folder before it enforces agents' tool calls; Shield may ask you to review its changes",
+                "Shield has not reported ready agent enforcement in this folder; inspect the reported reason and next action",
                 "setup",
             ),
             Outcome::ReviewRequired => (
@@ -126,6 +128,9 @@ impl Report {
         let quoted = crate::interface::output::shell_quote(&root.to_string_lossy());
         value["next_action"] = json!({"server":"shield", "tool": tool, "project": root,
             "command": format!("shield --project {quoted} {tool}")});
+        if let Some(recovery) = &self.recovery {
+            value["next_action"] = recovery.clone();
+        }
         value
     }
 }
@@ -210,6 +215,7 @@ fn run_setup(program: &Path, root: &Path) -> Report {
         }
         Some((_, value)) => Report {
             outcome: Outcome::SetupRequired,
+            recovery: value.as_ref().and_then(|value| recovery(value, root)),
             error: value.as_ref().and_then(|value| {
                 let error = &value["error"];
                 Some((
@@ -228,7 +234,9 @@ fn run_setup(_: &Path, _: &Path) -> Report {
 
 /// `otherwise`, unless Shield's JSON says enforcement is turned off.
 fn enforcement(value: &Value, otherwise: Outcome) -> Outcome {
-    if value["enforcement"] == "disabled" {
+    if value["enforcement"] == "disabled"
+        || value["enforcement_evidence"]["saved_policy"] == "disabled"
+    {
         Outcome::Disabled
     } else {
         otherwise
@@ -239,11 +247,10 @@ fn enforcement(value: &Value, otherwise: Outcome) -> Outcome {
 /// `None` when the folder doesn't use Shield.
 pub(crate) fn readiness(root: &Path) -> Option<Report> {
     with_program(root, |program, root| {
-        Report::new(match run_status(program, root) {
-            Some(status) if working(&status) => Outcome::Configured,
-            Some(status) => enforcement(&status, Outcome::SetupRequired),
-            None => Outcome::Unavailable,
-        })
+        run_status(program, root).map_or_else(
+            || Report::new(Outcome::Unavailable),
+            |status| status_report(&status, root),
+        )
     })
 }
 
@@ -281,11 +288,103 @@ fn run_status(_: &Path, _: &Path) -> Option<Value> {
 /// or missing pack shows only as `policy_files.error` with a successful exit:
 /// the files' `digest` is the positive signal that Shield can decide calls.
 fn working(status: &Value) -> bool {
+    let configured = if status["enforcement_evidence"].is_object() {
+        status["enforcement_evidence"]
+            .get("saved_policy")
+            .unwrap_or(&status["enforcement"])
+            == "enabled"
+            && status["enforcement_evidence"]["published_hooks"] == "configured"
+            && status["repair_needed"] != true
+            && status["coverage"]["repair_needed"] != true
+    } else {
+        status["enforcement"] == "enabled" && status["repair_needed"] == false
+    };
     status["error"].is_null()
-        && status["enforcement"] == "enabled"
-        && status["repair_needed"] == false
+        && configured
         && status["policy_files"]["digest"].is_string()
         && status["policy_files"]["error"].is_null()
+}
+
+/// Keep Shield's reason and project-bound repair instead of routing every
+/// refusal back to setup, which can already be complete and change nothing.
+fn status_report(status: &Value, root: &Path) -> Report {
+    if working(status) {
+        return Report::new(Outcome::Configured);
+    }
+    let outcome = enforcement(status, Outcome::SetupRequired);
+    let error = if let Some(message) = status["policy_files"]["error"].as_str() {
+        Some((
+            status["policy_files"]["code"]
+                .as_str()
+                .unwrap_or("policy_unavailable")
+                .into(),
+            message.into(),
+        ))
+    } else if outcome == Outcome::SetupRequired {
+        Some(("shield_not_ready".into(), status["summary"].as_str().unwrap_or("Shield did not report enabled policy and configured hooks; inspect Shield doctor for the missing setup evidence").into()))
+    } else {
+        None
+    };
+    let recovery = recovery(status, root).or_else(|| {
+        (outcome == Outcome::SetupRequired).then(|| {
+            let quoted = crate::interface::output::shell_quote(&root.to_string_lossy());
+            json!({"server":"shield","tool":"doctor","project":root,"arguments":{},"command":format!("shield --project {quoted} doctor")})
+        })
+    });
+    Report {
+        outcome,
+        error,
+        recovery,
+    }
+}
+
+fn recovery(status: &Value, root: &Path) -> Option<Value> {
+    let next = &status["next"];
+    let server = next["server"].as_str()?;
+    if !matches!(server, "hub" | "shield") || next["project"] != json!(root) {
+        return None;
+    }
+    if next["arguments"]
+        .get("project")
+        .is_some_and(|project| *project != json!(root))
+    {
+        return None;
+    }
+    let tool = next["tool"].as_str()?;
+    if !matches!(
+        tool,
+        "setup" | "doctor" | "mcp_setup" | "pack_restore" | "enable"
+    ) {
+        return None;
+    }
+    let argv = next["argv"].as_array()?;
+    let arguments: Option<Vec<_>> = argv.iter().map(Value::as_str).collect();
+    let arguments = arguments?;
+    let ["--project", project, rest @ ..] = arguments.as_slice() else {
+        return None;
+    };
+    if Path::new(project) != root {
+        return None;
+    }
+    let prefix: &[&str] = match (server, tool) {
+        ("hub" | "shield", "setup") => &["setup"],
+        ("shield", "doctor") => &["doctor"],
+        ("shield", "mcp_setup") => &["mcp", "setup"],
+        ("shield", "pack_restore") => &["pack", "restore"],
+        ("shield", "enable") => &["enable"],
+        _ => return None,
+    };
+    if !rest.starts_with(prefix) {
+        return None;
+    }
+    let words = arguments
+        .iter()
+        .map(|word| crate::interface::output::shell_quote(word))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(
+        json!({"server":server,"tool":tool,"project":root,"arguments":next["arguments"],"command":format!("{server} {words}")}),
+    )
 }
 
 /// Runs `program` with `arguments` in `directory` and returns whether it
@@ -554,5 +653,64 @@ mod tests {
         ] {
             assert!(!working(&not_working), "{not_working}");
         }
+    }
+
+    #[test]
+    fn current_status_evidence_clears_setup_and_never_claims_live_host_verification() {
+        let status = json!({"schema_version":1,"policy_files":{"digest":"sha256:acme"},
+            "enforcement_evidence":{"saved_policy":"enabled","published_hooks":"configured","host_loading":"unchecked","interception":"unchecked"}});
+        assert_eq!(
+            status_report(&status, Path::new("/acme")).view(Path::new("/acme")),
+            json!({"status":"configured"})
+        );
+        for (field, value) in [
+            ("saved_policy", "disabled"),
+            ("saved_policy", "unavailable"),
+            ("published_hooks", "needs_attention"),
+            ("published_hooks", "absent"),
+            ("published_hooks", "unchecked"),
+        ] {
+            let mut rejected = status.clone();
+            rejected["enforcement_evidence"][field] = json!(value);
+            assert!(!working(&rejected), "{rejected}");
+        }
+        let mut rejected = status.clone();
+        rejected["repair_needed"] = json!(true);
+        assert!(!working(&rejected));
+        rejected = status.clone();
+        rejected["coverage"]["repair_needed"] = json!(true);
+        assert!(!working(&rejected));
+        rejected = status;
+        rejected["policy_files"] = json!({"error":"missing Acme pack","code":"missing_pack"});
+        assert!(!working(&rejected));
+    }
+
+    #[test]
+    fn setup_readiness_preserves_the_actual_policy_failure_and_repair() {
+        let root = Path::new("/acme");
+        let status = json!({"policy_files":{"error":"Locked Acme pack is missing","code":"missing_pack"},
+            "next":{"server":"shield","tool":"pack_restore","project":root,"arguments":{},"argv":["--project","/acme","pack","restore"]}});
+        let report = status_report(&status, root).view(root);
+        assert_eq!(report["error"]["code"], "missing_pack");
+        assert_eq!(report["error"]["message"], "Locked Acme pack is missing");
+        assert_eq!(report["next_action"]["tool"], "pack_restore");
+        assert!(
+            report["next_action"]["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("pack restore")
+        );
+
+        let mut foreign = status;
+        foreign["next"]["project"] = json!("/other");
+        let report = status_report(&foreign, root).view(root);
+        assert_eq!(report["next_action"]["tool"], "doctor");
+        assert_eq!(report["next_action"]["project"], json!(root));
+        foreign["next"]["project"] = json!(root);
+        foreign["next"]["arguments"]["project"] = json!("/other");
+        assert_eq!(
+            status_report(&foreign, root).view(root)["next_action"]["tool"],
+            "doctor"
+        );
     }
 }
