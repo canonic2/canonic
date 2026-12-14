@@ -35,7 +35,7 @@ anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 memchr = "2.7"
 serde = { version = "1.0", features = ["derive", "rc"] }
-serde-saphyr = "2.2"
+serde-saphyr = "3.0"
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
 thiserror = "2.0"
@@ -79,7 +79,7 @@ dbus-secret-service = { version = "4.1", features = ["crypto-rust", "vendored"] 
 
 [dev-dependencies]
 canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.30.0", features = ["http-server"] }
-jsonschema = { version = "0.64.1", default-features = false }
+jsonschema = { version = "0.65.0", default-features = false }
 assert_cmd = "2.2"
 assert_fs = "1.1"
 predicates = "3.1"
