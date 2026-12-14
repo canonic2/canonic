@@ -12,10 +12,10 @@ fn main() -> ExitCode {
         Err(status) => return status,
     };
     let stdio = input.is_mcp_server();
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
-    #[cfg(windows)]
-    builder.thread_stack_size(16 * 1024 * 1024);
-    let runtime = builder
+    // Browser work, which goals run on worker threads, outgrows the default
+    // 2 MiB stack in unoptimized builds. Only the pages it uses take memory.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(16 * 1024 * 1024)
         .enable_all()
         .build()
         .expect("Testrun runtime starts");

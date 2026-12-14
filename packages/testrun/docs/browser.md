@@ -533,7 +533,7 @@ connection, resource ID and generation.
 | `page_navigate` | `goto`, `set_content`, `reload`, `back`, `forward`; explicit load milestone |
 | `page_read` | Bounded `text`, `dom`, `aria`, `form`, `count`, `state`, `geometry`, `messages`; use the returned locator hint when the reply is too large |
 | `page_action` | Click, double click, hover, fill, clear, focus, blur, check, select, press, type, drag, dispatch |
-| `page_wait` | Attached, detached, visible, hidden, enabled, disabled, editable, checked, text, value, count, exact `url`, `url_match` |
+| `page_wait` | Attached, detached, visible, hidden, enabled, disabled, editable, checked, unchecked, text, value, count, exact `url`, `url_match` |
 | `frame_enter` | Resolve an iframe element into an owned frame reference |
 | `page_screenshot` | PNG/JPEG viewport, full page, element or clip capture |
 | `page_resize` | Explicit CSS viewport width/height, with preview source reconfiguration |
@@ -548,7 +548,11 @@ sets the value directly and emits the normal `input` and `change` events.
 
 Locators use a `kind`: `css`/`xpath` with `selector`, `role` with `role` and
 optional `name`, `text`/`label`/`placeholder`/`alt`/`title` with `text`, or
-`test_id` with `value`. `within`, `filter` and `nth` compose scopes. CSS and
+`test_id` with `value`. `within`, `filter` and `nth` compose scopes, and
+`visible` keeps only the matches of its `locator` that are visible. Set
+`regex: true` on `role`, `text`, `label` or `filter` to read the name or text as
+a JavaScript regular expression without flags; it can't be combined with
+`exact`. CSS and
 semantic selectors reach open shadow roots; XPath follows its native rules.
 Actions require one match. Ambiguous locators and stale document references
 are refused. Inspect the published request schema for each variant's fields.

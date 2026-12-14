@@ -41,9 +41,9 @@ async (injected, read, options, bound, geometry) => {
     if (!elements.length && !['count','url'].includes(condition.kind))
       return {satisfied:['detached','hidden'].includes(condition.kind),matchCount:0};
     if (elements.length > 1 && condition.kind !== 'count') return {error:'AMBIGUOUS_LOCATOR'};
-    const names = {attached:'to.be.attached',detached:'to.be.detached',visible:'to.be.visible',hidden:'to.be.hidden',enabled:'to.be.enabled',disabled:'to.be.disabled',editable:'to.be.editable',checked:'to.be.checked',text:'to.have.text',value:'to.have.value',count:'to.have.count',url:'to.have.url'};
+    const names = {attached:'to.be.attached',detached:'to.be.detached',visible:'to.be.visible',hidden:'to.be.hidden',enabled:'to.be.enabled',disabled:'to.be.disabled',editable:'to.be.editable',checked:'to.be.checked',unchecked:'to.be.checked',text:'to.have.text',value:'to.have.value',count:'to.have.count',url:'to.have.url'};
     const expected = {expression:names[condition.kind],isNot:false};
-    if (condition.kind === 'checked') expected.expectedValue={checked:true};
+    if (['checked','unchecked'].includes(condition.kind)) expected.expectedValue={checked:condition.kind==='checked'};
     if (condition.kind === 'count') expected.expectedNumber=condition.value;
     if (['text','value','url'].includes(condition.kind)) expected.expectedText=[{string:condition.value,matchSubstring:!!condition.contains,normalizeWhiteSpace:condition.kind==='text'}];
     // The assertion wrapper builds failure ARIA snapshots, which polling never

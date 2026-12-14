@@ -347,6 +347,7 @@ async fn assert_submit_batch_completes_once(session: &Session, page: Reference) 
         role: "button".into(),
         name: Some("Save".into()),
         exact: true,
+        regex: false,
     };
     let requests = vec![
         Request::PageWait {

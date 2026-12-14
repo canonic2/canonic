@@ -181,6 +181,115 @@ async fn locator_click_reports_navigation_of_the_explicit_frame() {
     expect_frame_after_click("frame-child", true).await;
 }
 
+#[tokio::test]
+async fn a_click_that_navigates_while_it_is_verified_succeeds() {
+    let (result, _) = click_then_fail_verification(true).await;
+    let result = result.unwrap();
+    assert_eq!(result["dispatchCompleted"], true);
+    assert_eq!(result["documentReplaced"], true);
+}
+
+#[tokio::test]
+async fn a_click_whose_verification_fails_in_its_own_document_is_reported() {
+    let (result, mut peer) = click_then_fail_verification(false).await;
+    let error = result.unwrap_err();
+    assert_eq!(error.code, "BROWSER_METHOD_FAILED");
+    assert_eq!(error.partial.unwrap()["dispatchCompleted"], true);
+    peer.close(None).await.ok();
+}
+
+/// Clicks, then fails the check that follows, after a navigation when
+/// `navigates`.
+async fn click_then_fail_verification(navigates: bool) -> (Result<Value, Error>, Peer) {
+    let (mut worker, mut peer, _root, _context, page) = owned_page().await;
+    let request = serde_json::from_value(json!({
+        "operation":"page_action","page":page,
+        "locator":{"kind":"css","selector":"#continue"},"action":{"kind":"click"}
+    }))
+    .unwrap();
+    let action = tokio::spawn(async move {
+        worker
+            .execute_one(Uuid::new_v4(), request, deadline())
+            .await
+    });
+
+    isolated_scope(&mut peer, true).await;
+    expect_pointer_target(&mut peer).await;
+    for _ in ["mouseMoved", "mousePressed", "mouseReleased"] {
+        reply_to(&mut peer, "Input.dispatchMouseEvent", json!({})).await;
+    }
+    let verify = command(&mut peer, "Runtime.callFunctionOn").await;
+    assert_eq!(verify["params"]["arguments"][0]["value"]["stage"], "verify");
+    if navigates {
+        send(&mut peer, navigated("frame-acme", None)).await;
+    }
+    send(
+        &mut peer,
+        json!({"id":verify["id"],"sessionId":"session-acme",
+            "error":{"code":-32000,"message":"Cannot find context with specified id"}}),
+    )
+    .await;
+    if !navigates {
+        reply_to(
+            &mut peer,
+            "Runtime.evaluate",
+            json!({"result":{"type":"boolean","value":true}}),
+        )
+        .await;
+        reply_to(&mut peer, "Runtime.releaseObjectGroup", json!({})).await;
+    }
+    (action.await.unwrap(), peer)
+}
+
+fn navigated(frame: &str, parent: Option<&str>) -> Value {
+    let mut document = json!({"id":frame,"loaderId":"loader-next",
+        "url":"https://example.com/next","domainAndRegistry":"example.com",
+        "securityOrigin":"https://example.com","mimeType":"text/html",
+        "secureContextType":"Secure","crossOriginIsolatedContextType":"NotIsolated",
+        "gatedAPIFeatures":[]});
+    if let Some(parent) = parent {
+        document["parentId"] = json!(parent);
+    }
+    json!({"method":"Page.frameNavigated","sessionId":"session-acme",
+        "params":{"type":"Navigation","frame":document}})
+}
+
+/// Answers the lookups that find where to click.
+async fn expect_pointer_target(peer: &mut Peer) {
+    reply_to(
+        peer,
+        "Runtime.evaluate",
+        json!({"result":{"type":"object","subtype":"node","objectId":"Acme-link"}}),
+    )
+    .await;
+    reply_to(peer, "DOM.scrollIntoViewIfNeeded", json!({})).await;
+    reply_to(
+        peer,
+        "Runtime.callFunctionOn",
+        json!({"result":{"type":"object","value":{"pointer":true,"x":40,"y":60}}}),
+    )
+    .await;
+    reply_to(
+        peer,
+        "DOM.getContentQuads",
+        json!({"quads":[[30,50,50,50,50,70,30,70]]}),
+    )
+    .await;
+    let layout = json!({"pageX":0,"pageY":0,"clientWidth":1280,"clientHeight":720});
+    let visual = json!({"offsetX":0,"offsetY":0,"pageX":0,"pageY":0,"clientWidth":1280,
+        "clientHeight":720,"scale":1});
+    let content = json!({"x":0,"y":0,"width":1280,"height":720});
+    reply_to(
+        peer,
+        "Page.getLayoutMetrics",
+        json!({
+            "layoutViewport":layout,"visualViewport":visual,"contentSize":content,
+            "cssLayoutViewport":layout,"cssVisualViewport":visual,"cssContentSize":content,
+        }),
+    )
+    .await;
+}
+
 async fn expect_frame_after_click(native_frame: &str, detached: bool) {
     let (mut worker, mut peer, _root, _context, page) = owned_page().await;
     let iframe = native_frame == "frame-child";
@@ -210,38 +319,7 @@ async fn expect_frame_after_click(native_frame: &str, detached: bool) {
     });
 
     isolated_frame_scope(&mut peer, native_frame, true).await;
-    reply_to(
-        &mut peer,
-        "Runtime.evaluate",
-        json!({"result":{"type":"object","subtype":"node","objectId":"Acme-link"}}),
-    )
-    .await;
-    reply_to(&mut peer, "DOM.scrollIntoViewIfNeeded", json!({})).await;
-    reply_to(
-        &mut peer,
-        "Runtime.callFunctionOn",
-        json!({"result":{"type":"object","value":{"pointer":true,"x":40,"y":60}}}),
-    )
-    .await;
-    reply_to(
-        &mut peer,
-        "DOM.getContentQuads",
-        json!({"quads":[[30,50,50,50,50,70,30,70]]}),
-    )
-    .await;
-    let layout = json!({"pageX":0,"pageY":0,"clientWidth":1280,"clientHeight":720});
-    let visual = json!({"offsetX":0,"offsetY":0,"pageX":0,"pageY":0,"clientWidth":1280,
-        "clientHeight":720,"scale":1});
-    let content = json!({"x":0,"y":0,"width":1280,"height":720});
-    reply_to(
-        &mut peer,
-        "Page.getLayoutMetrics",
-        json!({
-            "layoutViewport":layout,"visualViewport":visual,"contentSize":content,
-            "cssLayoutViewport":layout,"cssVisualViewport":visual,"cssContentSize":content,
-        }),
-    )
-    .await;
+    expect_pointer_target(&mut peer).await;
     for phase in ["mouseMoved", "mousePressed", "mouseReleased"] {
         let mouse = command(&mut peer, "Input.dispatchMouseEvent").await;
         assert_eq!(mouse["sessionId"], "session-acme");
@@ -251,16 +329,7 @@ async fn expect_frame_after_click(native_frame: &str, detached: bool) {
                 json!({"method":"Page.frameDetached","sessionId":"session-acme",
                     "params":{"frameId":native_frame,"reason":"remove"}})
             } else {
-                let mut document = json!({"id":native_frame,"loaderId":"loader-next",
-                    "url":"https://example.com/next","domainAndRegistry":"example.com",
-                    "securityOrigin":"https://example.com","mimeType":"text/html",
-                    "secureContextType":"Secure","crossOriginIsolatedContextType":"NotIsolated",
-                    "gatedAPIFeatures":[]});
-                if iframe {
-                    document["parentId"] = json!("frame-acme");
-                }
-                json!({"method":"Page.frameNavigated","sessionId":"session-acme",
-                    "params":{"type":"Navigation","frame":document}})
+                navigated(native_frame, iframe.then_some("frame-acme"))
             };
             send(&mut peer, event).await;
         }

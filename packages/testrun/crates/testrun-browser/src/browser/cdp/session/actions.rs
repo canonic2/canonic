@@ -258,20 +258,29 @@ impl Worker {
         if self.index.route(scope.world, Some(Kind::World)).is_err() {
             return Ok(());
         }
-        self.action_eval(
-            id,
-            scope,
-            &object,
-            json!({"stage":"verify","action":action}),
-            deadline,
-            false,
-        )
-        .await
-        .map_err(|mut error| {
-            error.partial = Some(json!({"dispatchCompleted":true,"replayed":false}));
-            error
-        })?;
-        Ok(())
+        let verified = self
+            .action_eval(
+                id,
+                scope,
+                &object,
+                json!({"stage":"verify","action":action}),
+                deadline,
+                false,
+            )
+            .await;
+        let Err(mut error) = verified else {
+            return Ok(());
+        };
+        // The action can replace its document while the check is on its way,
+        // which leaves nothing to verify.
+        if matches!(error.code, "BROWSER_METHOD_FAILED" | "STALE_REFERENCE") {
+            self.drain()?;
+            if self.index.route(scope.world, Some(Kind::World)).is_err() {
+                return Ok(());
+            }
+        }
+        error.partial = Some(json!({"dispatchCompleted":true,"replayed":false}));
+        Err(error)
     }
 
     pub(super) async fn action_eval(

@@ -317,9 +317,9 @@ pub(crate) fn tools() -> Vec<Value> {
     vec![
         json!({
             "name":"suite_run",
-            "description":"Run goal files for command, terminal and mcp targets in parallel isolated runs, with retries, sharding and JUnit/CTRF reports",
+            "description":"Run goal files for command, terminal, mcp and browser targets in parallel isolated runs, with retries, sharding and JUnit/CTRF reports",
             "inputSchema":object(run, &["root"]),
-            "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false},
+            "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true},
         }),
         json!({
             "name":"snapshot_accept",

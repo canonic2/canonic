@@ -49,7 +49,7 @@ mod investigation;
 mod journal;
 #[cfg(all(test, feature = "acceptance-browser-lifecycle"))]
 mod journeys_native;
-mod keyboard;
+pub mod keyboard;
 pub mod lifecycle;
 pub mod network;
 pub use canonic_testrun_browser_wire::browser::objects;

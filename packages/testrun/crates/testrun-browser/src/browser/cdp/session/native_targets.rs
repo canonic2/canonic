@@ -505,14 +505,14 @@ async fn native_page_reads_preserve_semantic_locators_and_document_fences() {
                 html:"<h1>Acme checkout</h1><label>Name<input></label><input type=password value=Acme-secret-sentinel><button>Duplicate</button><button>Duplicate</button><iframe id=child srcdoc='<h2>Owned frame</h2>'></iframe><div id=shadow></div><script>document.querySelector('#shadow').attachShadow({mode:'open'}).innerHTML='<button>Shadow action</button>';let toast=document.createElement('div');toast.id='toast';toast.setAttribute('role','alert');toast.textContent='Acme transient';document.body.append(toast);setTimeout(()=>toast.remove(),500);</script>".into(), wait_until:Load::Load,
             }},Instant::now()+Duration::from_secs(20)).await.unwrap();
             let read = |locator, kind| Request::PageRead {page,frame:None,locator,read:kind,max_bytes:8192};
-            let heading = worker.execute_one(id,read(Some(Locator::Role {role:"heading".into(),name:Some("Acme checkout".into()),exact:true}),Read::Text),Instant::now()+Duration::from_secs(10)).await.unwrap();
+            let heading = worker.execute_one(id,read(Some(Locator::Role {role:"heading".into(),name:Some("Acme checkout".into()),exact:true,regex:false}),Read::Text),Instant::now()+Duration::from_secs(10)).await.unwrap();
             assert_eq!(heading["result"]["value"],"Acme checkout");
             let old_frame: Reference = serde_json::from_value(heading["frame"].clone()).unwrap();
             let form = worker.execute_one(id,read(None,Read::Form),Instant::now()+Duration::from_secs(10)).await.unwrap();
             assert!(!form.to_string().contains("Acme-secret-sentinel"));
-            let shadow = worker.execute_one(id,read(Some(Locator::Role {role:"button".into(),name:Some("Shadow action".into()),exact:true}),Read::Text),Instant::now()+Duration::from_secs(10)).await.unwrap();
+            let shadow = worker.execute_one(id,read(Some(Locator::Role {role:"button".into(),name:Some("Shadow action".into()),exact:true,regex:false}),Read::Text),Instant::now()+Duration::from_secs(10)).await.unwrap();
             assert_eq!(shadow["result"]["value"],"Shadow action");
-            let duplicate = worker.execute_one(id,read(Some(Locator::Role {role:"button".into(),name:Some("Duplicate".into()),exact:true}),Read::Text),Instant::now()+Duration::from_secs(10)).await.unwrap_err();
+            let duplicate = worker.execute_one(id,read(Some(Locator::Role {role:"button".into(),name:Some("Duplicate".into()),exact:true,regex:false}),Read::Text),Instant::now()+Duration::from_secs(10)).await.unwrap_err();
             assert_eq!(duplicate.code,"AMBIGUOUS_LOCATOR");
             let count = worker.execute_one(id,read(Some(Locator::Css {selector:"button".into()}),Read::Count),Instant::now()+Duration::from_secs(10)).await.unwrap();
             assert_eq!(count["result"]["value"],3);

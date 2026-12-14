@@ -99,7 +99,9 @@ fn contains_element(locator: &Locator) -> bool {
     match locator {
         Locator::Element { .. } => true,
         Locator::Within { parent, child } => contains_element(parent) || contains_element(child),
-        Locator::Filter { locator, .. } | Locator::Nth { locator, .. } => contains_element(locator),
+        Locator::Filter { locator, .. }
+        | Locator::Visible { locator }
+        | Locator::Nth { locator, .. } => contains_element(locator),
         _ => false,
     }
 }

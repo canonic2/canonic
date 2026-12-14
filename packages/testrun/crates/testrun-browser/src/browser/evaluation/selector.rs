@@ -83,7 +83,9 @@ fn has_reference(locator: &crate::browser::page::Locator) -> bool {
     match locator {
         Locator::Element { .. } => true,
         Locator::Within { parent, child } => has_reference(parent) || has_reference(child),
-        Locator::Filter { locator, .. } | Locator::Nth { locator, .. } => has_reference(locator),
+        Locator::Filter { locator, .. }
+        | Locator::Visible { locator }
+        | Locator::Nth { locator, .. } => has_reference(locator),
         _ => false,
     }
 }
