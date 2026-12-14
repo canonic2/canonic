@@ -1,5 +1,22 @@
 # Shield changelog
 
+## 0.84.0
+
+### Permission rules
+
+- Use `operand_indices` in `argument_paths` to check selected positional arguments as paths. For example, a rule can check the script in `node check.mjs status` without treating `status` as a file. Each selected argument must be present. Packs using this option need `argument-path-indices-v1`.
+- Rule approvals show which argument positions Shield will check.
+- Trusted scripts now follow their rules after a directory change such as `cd tools && node check.mjs`.
+- Commands can run from an explicitly approved nested working directory while keeping the policy of the project that launched the agent.
+- Reads and writes to `.codex/config.toml` now follow ordinary project rules. Explicit denials and read exclusions still apply.
+
+### Sessions and updates
+
+- When Shield is disabled or a session uses `allow-all`, ordinary scripts and shell commands that Shield can parse pass through to the agent's permissions. Shield still protects its own files and operator commands and refuses unreadable shell syntax.
+- MCP replies no longer wait for new input or a deadline after blocked output or callbacks resume.
+- Prerelease builds can load permission packs compatible with the upcoming release.
+- Windows x64 and ARM64 downloads now include digitally signed executables.
+
 ## 0.83.0
 
 ### Permissions

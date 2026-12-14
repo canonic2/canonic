@@ -26,8 +26,8 @@ terminal and run `shield --version`.
 
 Shield has builds for x64 and ARM64. The Linux build needs a GNU system with
 glibc 2.35 or newer, such as Ubuntu 22.04; it doesn't run on musl-only
-systems. On Windows, the Claude Code and Codex integrations are verified on
-x64 only.
+systems. Both Windows archives include a digitally signed `shield.exe`.
+On Windows, the Claude Code and Codex integrations are verified on x64 only.
 
 The [checked native runner](native-run.md#supported-contract) has its own
 system requirements.
