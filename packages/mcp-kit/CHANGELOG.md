@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.30.1
 
-- Send replies that finish while the stdio output, an observer or a handler
-  callback blocks. The stdio and HTTP drivers could miss them and wait until
-  the next input or deadline.
+- Send completed replies as soon as blocked output, observers or handler callbacks resume. The stdio and HTTP drivers could previously wait for new input or a deadline.
+- Update the quick start and guides to show how to install MCP Kit from crates.io.
+- Include the development guide linked from the README in the crate.
+- Require Process Kit 0.10.3 or later in the 0.10 series for the optional `worker-process` feature.
 
 ## 0.30.0
 
