@@ -93,7 +93,7 @@ export async function setup({cache, sdk, javaHome, network = true, platform = pr
     } finally { await rm(staging, {recursive: true, force: true}); }
   }
   const buildEnv = {...env, ANDROID_HOME: sdk, JAVA_HOME: javaHome, GRADLE_USER_HOME: join(cache, 'gradle-home')};
-  const project = 'tests/fixtures/diagnostics/apps/android';
+  const project = 'crates/testrun/tests/fixtures/diagnostics/apps/android';
   const args = ['-p', project, ...(network ? [] : ['--offline']), '--no-daemon', '--console=plain', 'assembleDebug'];
   await runner(gradle, args, buildEnv);
   return {gradleVersion, cache, gradle, sdk, javaHome, network,

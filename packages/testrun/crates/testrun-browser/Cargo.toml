@@ -1,0 +1,71 @@
+[package]
+name = "canonic-testrun-browser"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+
+[dependencies]
+canonic-testrun-http = { path = "../testrun-http" }
+tempfile = { version = "3.27", optional = true }
+canonic-testrun-browser-wire = { path = "../testrun-browser-wire" }
+canonic-testrun-foundation = { path = "../testrun-foundation" }
+canonic-testrun-host = { path = "../testrun-host" }
+canonic-testrun-control = { path = "../testrun-control" }
+canonic-testrun-media = { path = "../testrun-media" }
+canonic-testrun-native = { path = "../testrun-native" }
+canonic-process-kit = { path = "../../../process-kit", version = "0.10.0" }
+canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.30.0" }
+dirs = "7.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.53.3", features = ["io-util", "io-std", "macros", "process", "rt-multi-thread", "sync", "time", "fs", "signal"] }
+uuid = { version = "1.24", features = ["v4", "serde"] }
+sha2 = "0.11"
+sha1 = "0.11"
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
+tokio-tungstenite = "0.30"
+image = {version="0.25",default-features=false,features=["png","jpeg"]}
+base64 = "0.23"
+regex = "1.13"
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "dfa-build", "dfa-search"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+webpki-roots = "1.0.10"
+openssl = { version = "0.10.82", features = ["vendored"] }
+ureq = { version = "~3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+url = "2.5"
+cookie_store = { version = "0.22", default-features = false }
+time = { version="0.3",features=["formatting","parsing"] }
+flate2 = "1.1"
+tar = { version = "0.4", default-features = false }
+zip = { version = "9.0", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+plist = "1.8"
+canonic-testrun-http = { path = "../testrun-http", features = ["test-support"] }
+tokio = { version = "1.53.3", features = ["test-util"] }
+canonic-testrun-browser-wire = { path = "../testrun-browser-wire", features = ["test-support"] }
+canonic-testrun-control = { path = "../testrun-control", features = ["test-support"] }
+tempfile = "3.27"
+
+[lints]
+workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(not(windows))'.dependencies]
+plist = "1.8"
+
+[features]
+test-support = ["dep:tempfile"]
+acceptance-browser-driver = ["canonic-testrun-browser-wire/acceptance-browser-driver"]
+acceptance-browser-lifecycle = []
+acceptance-browser-public = ["canonic-testrun-browser-wire/acceptance-browser-public", "canonic-testrun-http/acceptance-browser-public"]
+acceptance-downloads = []
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell"] }

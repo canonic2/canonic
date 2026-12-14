@@ -4,7 +4,7 @@ import {cp, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-const fixtures = fileURLToPath(new URL('../tests/fixtures/diagnostics/', import.meta.url));
+const fixtures = fileURLToPath(new URL('../crates/testrun/tests/fixtures/diagnostics/', import.meta.url));
 export async function prepare({framework, destination, tool, generatorVersion, runtimeVersion, registryCutoff = '', now = Date.now()}, run = execute) {
   if (!['expo', 'react-native', 'flutter'].includes(framework) || !isAbsolute(destination ?? '') || !isAbsolute(tool ?? '')) throw new Error('Select framework, new absolute destination and installed absolute tool');
   if (framework !== 'flutter' && !/^\d+\.\d+\.\d+$/.test(generatorVersion ?? '')) throw new Error('Select an exact generator version');

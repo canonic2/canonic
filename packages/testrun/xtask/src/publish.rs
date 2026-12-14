@@ -49,13 +49,24 @@ fn release_notes(changelog: &str, version: &str) -> Result<String> {
 }
 
 /// Whether a Cargo.toml or Cargo.lock declares `canonic-testrun` at `version`.
-fn declares(manifest: &str, version: &str) -> Result<bool> {
+fn declares(manifest: &str, version: &str, workspace_version: Option<&str>) -> Result<bool> {
     let document: toml_edit::DocumentMut = manifest
         .parse()
         .map_err(|error| format!("invalid TOML: {error}"))?;
     let matches = |table: &toml_edit::Table| {
+        let declared = table.get("version");
+        let inherited = declared
+            .and_then(toml_edit::Item::as_table_like)
+            .and_then(|table| table.get("workspace"))
+            .and_then(toml_edit::Item::as_bool)
+            == Some(true);
+        let actual = if inherited {
+            workspace_version
+        } else {
+            declared.and_then(toml_edit::Item::as_str)
+        };
         table.get("name").and_then(toml_edit::Item::as_str) == Some("canonic-testrun")
-            && table.get("version").and_then(toml_edit::Item::as_str) == Some(version)
+            && actual == Some(version)
     };
     Ok(match document.get("package") {
         Some(toml_edit::Item::Table(table)) => matches(table),
@@ -64,14 +75,30 @@ fn declares(manifest: &str, version: &str) -> Result<bool> {
     })
 }
 
-/// Checks that Cargo.toml, Cargo.lock and CHANGELOG.md in `package` are
+/// Checks the product manifest, Cargo.lock and CHANGELOG.md in `package` are
 /// prepared for `version`, and returns its release notes.
 pub fn prepared_release(package: &Path, version: &str) -> Result<String> {
     check_version(version)?;
-    for manifest in ["Cargo.toml", "Cargo.lock"] {
+    // The workspace manifest is a required release input, even when the
+    // product declares its version explicitly rather than inheriting it.
+    let text = fs::read_to_string(package.join("Cargo.toml"))
+        .map_err(|error| format!("cannot read Cargo.toml: {error}"))?;
+    let document: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|error| format!("Cargo.toml: invalid TOML: {error}"))?;
+    let workspace_version = document
+        .get("workspace")
+        .and_then(toml_edit::Item::as_table)
+        .and_then(|workspace| workspace.get("package"))
+        .and_then(toml_edit::Item::as_table)
+        .and_then(|package| package.get("version"))
+        .and_then(toml_edit::Item::as_str);
+    for manifest in ["crates/testrun/Cargo.toml", "Cargo.lock"] {
         let text = fs::read_to_string(package.join(manifest))
             .map_err(|error| format!("cannot read {manifest}: {error}"))?;
-        if !declares(&text, version).map_err(|error| format!("{manifest}: {error}"))? {
+        if !declares(&text, version, workspace_version)
+            .map_err(|error| format!("{manifest}: {error}"))?
+        {
             return Err(format!("{manifest} does not declare testrun {version}"));
         }
     }
@@ -681,16 +708,53 @@ mod tests {
 
     const VERSION: &str = "1.2.3";
 
+    #[test]
+    fn inherited_product_versions_resolve_only_the_workspace_version() {
+        let inherited = "[package]\nname = \"canonic-testrun\"\nversion.workspace = true\n";
+        assert!(declares(inherited, VERSION, Some(VERSION)).unwrap());
+        assert!(!declares(inherited, VERSION, Some("1.2.4")).unwrap());
+        assert!(!declares(inherited, VERSION, None).unwrap());
+        assert!(
+            !declares(
+                &inherited.replace("canonic-testrun", "acme"),
+                VERSION,
+                Some(VERSION)
+            )
+            .unwrap()
+        );
+    }
+
     fn commit() -> String {
         "b".repeat(40)
     }
 
     #[test]
+    fn prepared_release_requires_the_workspace_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("crates/testrun")).unwrap();
+        fs::write(
+            root.path().join("crates/testrun/Cargo.toml"),
+            "[package]\nname=\"canonic-testrun\"\nversion=\"1.2.3\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("Cargo.lock"),
+            "[[package]]\nname=\"canonic-testrun\"\nversion=\"1.2.3\"\n",
+        )
+        .unwrap();
+        fs::write(root.path().join("CHANGELOG.md"), "## 1.2.3\n- Notes\n").unwrap();
+        let error = prepared_release(root.path(), VERSION).unwrap_err();
+        assert!(error.contains("cannot read Cargo.toml"), "{error}");
+    }
+
+    #[test]
     fn a_prepared_release_needs_the_version_in_both_manifests_and_one_changelog_entry() {
         let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("Cargo.toml"), "[workspace]\n").unwrap();
         let manifest = "name = \"canonic-testrun\"\nversion = \"1.2.3\"\n";
+        fs::create_dir_all(root.path().join("crates/testrun")).unwrap();
         fs::write(
-            root.path().join("Cargo.toml"),
+            root.path().join("crates/testrun/Cargo.toml"),
             format!("[package]\n{manifest}"),
         )
         .unwrap();
@@ -707,7 +771,7 @@ mod tests {
         assert_eq!(prepared_release(root.path(), VERSION).unwrap(), "- Notes\n");
         let error = prepared_release(root.path(), "1.2.4").unwrap_err();
         assert!(
-            error.contains("Cargo.toml does not declare testrun 1.2.4"),
+            error.contains("crates/testrun/Cargo.toml does not declare testrun 1.2.4"),
             "{error}"
         );
         let error = prepared_release(root.path(), "01.2.3").unwrap_err();

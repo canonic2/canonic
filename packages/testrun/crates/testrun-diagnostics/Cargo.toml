@@ -1,0 +1,25 @@
+[package]
+name = "canonic-testrun-diagnostics"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+
+[dependencies]
+url = "2.5"
+canonic-testrun-foundation = { path = "../testrun-foundation" }
+canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.30.0" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.24", features = ["v4", "serde"] }
+sha2 = "0.11"
+quick-xml = "0.42"
+base64 = "0.23"
+time = { version="0.3",features=["formatting","parsing"] }
+flate2 = "1.1"
+
+[dev-dependencies]
+
+[lints]
+workspace = true

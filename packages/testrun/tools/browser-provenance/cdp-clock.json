@@ -11,6 +11,6 @@
     "minimum-interval-delay-1ms",
     "pause-replay-preserves-fixed-time-and-ticks"
   ],
-  "helper": "src/browser/reading/clock.js",
+  "helper": "crates/testrun-browser/src/browser/reading/clock.js",
   "helperSha256": "39a116ebf1b410b4fc356b64c8c41f3031d56406f275e797e0be25f545816fe5"
 }

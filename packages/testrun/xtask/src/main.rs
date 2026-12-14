@@ -289,7 +289,7 @@ fn install(args: &[String]) -> Result<()> {
     let installed = local_install::install(
         Command::new(cargo)
             .current_dir(&root)
-            .args(["install", "--path", ".", "--bin", "testrun"])
+            .args(["install", "--path", "crates/testrun", "--bin", "testrun"])
             .arg("--target-dir")
             .arg(target)
             .args(["--locked", "--force"]),

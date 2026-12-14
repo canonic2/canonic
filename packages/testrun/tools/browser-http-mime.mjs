@@ -60,9 +60,9 @@ async function main() {
   if (digest(core) !== coreSha256) throw new Error('Pinned fulfill MIME bundle changed');
   const fulfill = fulfillTypes(core.toString('utf8'));
   const manifest = JSON.stringify({playwrightVersion:'1.64.1',mimeVersion:'4.1.0',source:'lib/utilsBundle.js',sourceSha256,
-    data:'src/browser/http/mime-types.json',dataSha256:digest(data),license:'third-party/browser/mime-notices/LICENSE',
-    fulfillSource:'lib/coreBundle.js',fulfillSourceSha256:coreSha256,fulfillData:'src/browser/routing/fulfill-mime.json',fulfillDataSha256:digest(fulfill)}, null, 2) + '\n';
-  const files = [['src/browser/http/mime-types.json',data],['src/browser/routing/fulfill-mime.json',fulfill],['third-party/browser/mime-notices/LICENSE',license+'\n'],['tools/browser-provenance/http-mime.json',manifest]];
+    data:'crates/testrun-http/src/browser/http/mime-types.json',dataSha256:digest(data),license:'third-party/browser/mime-notices/LICENSE',
+    fulfillSource:'lib/coreBundle.js',fulfillSourceSha256:coreSha256,fulfillData:'crates/testrun-browser/src/browser/routing/fulfill-mime.json',fulfillDataSha256:digest(fulfill)}, null, 2) + '\n';
+  const files = [['crates/testrun-http/src/browser/http/mime-types.json',data],['crates/testrun-browser/src/browser/routing/fulfill-mime.json',fulfill],['third-party/browser/mime-notices/LICENSE',license+'\n'],['tools/browser-provenance/http-mime.json',manifest]];
   for (const [file, value] of files) {
     if (mode === '--check') {
       if (await readFile(resolve(root,file),'utf8') !== value) throw new Error(`Pinned MIME data drift: ${file}`);

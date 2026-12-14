@@ -6,7 +6,7 @@ import {isAbsolute, join} from 'node:path';
 export const flutterAppId = 'com.example.acme.acme_diagnostics';
 // `flutter create` derives the iOS bundle identifier in lower camel case.
 export const flutterIosAppId = 'com.example.acme.acmeDiagnostics';
-const fixtures = new URL('../tests/fixtures/diagnostics/', import.meta.url);
+const fixtures = new URL('../crates/testrun/tests/fixtures/diagnostics/', import.meta.url);
 export const activityPath = project => join(project, 'android/app/src/main/kotlin', ...flutterAppId.split('.'), 'MainActivity.kt');
 export const appDelegatePath = project => join(project, 'ios/Runner/AppDelegate.swift');
 

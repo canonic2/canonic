@@ -9,7 +9,7 @@ const prefix = '// packages/playwright-core/src/generated/injectedScriptSource.t
 const exportLine = 'module.exports = __toCommonJS(injectedScript_exports);';
 const websocketExport='module.exports = __toCommonJS(webSocketMock_exports);';
 test('native date fill sets a validated value without focusing the date picker', async () => {
-  const source = await readFile(new URL('../src/browser/cdp/session/actions.js', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../crates/testrun-browser/src/browser/cdp/session/actions.js', import.meta.url), 'utf8');
   const action = runInNewContext(`(${source})`, { Event });
   const events = [];
   const input = {
@@ -48,7 +48,7 @@ test('storage helper extraction preserves literal codec bytes and refuses change
   assert.throws(()=>storageSource(fixture('module.exports = __toCommonJS(storageScript_exports);').replace("';","'; Acme();")),/suffix/);
 });
 test('pinned storage codec preserves selected fields and sorted OPFS bytes without probing omitted collectors', async () => {
-  const source=await readFile(new URL('../src/browser/reading/storage.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/storage.js',import.meta.url),'utf8');
   const manifest=JSON.parse(await readFile(new URL('./browser-provenance/cdp-storage.json',import.meta.url),'utf8'));
   assert.equal(createHash('sha256').update(source).digest('hex'),manifest.helperSha256);
   let databaseReads=0,fileReads=0;
@@ -69,7 +69,7 @@ test('pinned storage codec preserves selected fields and sorted OPFS bytes witho
   assert.deepEqual(JSON.parse(JSON.stringify(selected)),{localStorage:[{name:'Acme',value:'private'}],indexedDB:[],opfs:[{path:'a',type:'directory'},{path:'a/Acme.txt',type:'file',base64:'QWNtZQ=='},{path:'z.bin',type:'file',base64:'AP+A'}]});
 });
 test('selector evaluation preserves first-match, strict, all-match and relative-root semantics', async () => {
-  const source = await readFile(new URL('../src/browser/reading/selector-evaluation.js', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../crates/testrun-browser/src/browser/reading/selector-evaluation.js', import.meta.url), 'utf8');
   class AcmeElement { constructor() { this.children = [{name:'Acme first'}, {name:'Acme second'}]; } }
   const select = runInNewContext('(' + source + ')', {Element:AcmeElement});
   const root = new AcmeElement();
@@ -83,7 +83,7 @@ test('selector evaluation preserves first-match, strict, all-match and relative-
   await assert.rejects(select(injected, {nodeType:1,children:root.children}, options, null), /INVALID_SCOPE/);
 });
 test('selector evaluation awaits functions, normalizes method forms and preserves expression mode', async () => {
-  const source = await readFile(new URL('../src/browser/reading/selector-evaluation.js', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../crates/testrun-browser/src/browser/reading/selector-evaluation.js', import.meta.url), 'utf8');
   const context = {calls:0};
   const select = runInNewContext('(' + source + ')', context);
   const root = {nodeType:9,children:[{value:3}]};
@@ -97,7 +97,7 @@ test('selector evaluation awaits functions, normalizes method forms and preserve
   assert.equal(context.calls,0);
 });
 test('selector attachment waits select strictly once and stop without calling user code on timeout or detached roots', async () => {
-  const source = await readFile(new URL('../src/browser/reading/selector-evaluation.js', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../crates/testrun-browser/src/browser/reading/selector-evaluation.js', import.meta.url), 'utf8');
   class AcmeElement { constructor() { this.isConnected = true; } }
   let now = 0, polls = 0;
   const context = {Element:AcmeElement, performance:{now:()=>now}, setTimeout:resolve=>{now+=10;resolve();}, calls:0};
@@ -116,8 +116,8 @@ test('selector attachment waits select strictly once and stop without calling us
 });
 test('developer result projection annotates exact elements, preserves graphs and skips ordinary accessors',async()=>{
   const [source,reader]=await Promise.all([
-    readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8'),
-    readFile(new URL('../src/browser/reading/developer-result.js',import.meta.url),'utf8'),
+    readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8'),
+    readFile(new URL('../crates/testrun-browser/src/browser/reading/developer-result.js',import.meta.url),'utf8'),
   ]);
   const execute=body=>runInNewContext(`(()=>{class HTMLElement {constructor(){this.ownerDocument=document;this.isConnected=true;}}const document={};const codec=${source};const read=(${reader});const frame={id:'Acme frame'};let retained=0,getters=0;const references={retain(element,frame){retained++;return {kind:'element',frame,id:'Acme element'};}};${body}})()`,{TextEncoder,URL,btoa,atob});
   const result=execute("const node=new HTMLElement();const value={node,again:node,big:12n,get secret(){getters++;return 'Acme secret';}};value.self=value;const result=JSON.parse(read(value,frame,references,codec));return {result,retained,getters};");
@@ -134,8 +134,8 @@ test('developer result projection annotates exact elements, preserves graphs and
 });
 test('diagnostic argument reads preserve typed values and bound explicit property inspection',async()=>{
   const [source,reader]=await Promise.all([
-    readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8'),
-    readFile(new URL('../src/browser/reading/diagnostic-arguments.js',import.meta.url),'utf8'),
+    readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8'),
+    readFile(new URL('../crates/testrun-browser/src/browser/reading/diagnostic-arguments.js',import.meta.url),'utf8'),
   ]);
   const execute=expression=>runInNewContext(`(()=>{const codec=${source};const read=(${reader})(codec);${expression}})()`,{TextEncoder,URL,btoa,atob});
   const typed=execute("return read({nested:{value:-0,big:12n}},{path:['nested'],properties:null});");
@@ -165,7 +165,7 @@ test('WebSocket extraction refuses dynamic interpolation and changed module boun
   assert.throws(()=>webSocketSource(websocketBundle(source).replace('var source13;','var changed;')),/header/);
 });
 test('pinned WebSocket mock opens without a server, preserves binary offsets and releases closed IDs',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/websocket.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/websocket.js',import.meta.url),'utf8');
   const pin=JSON.parse(await readFile(new URL('./browser-provenance/cdp-websocket.json',import.meta.url),'utf8'));
   assert.equal(createHash('sha256').update(source).digest('hex'),pin.helperSha256);
   const events=[];let nativeConnections=0,serial=0;
@@ -190,7 +190,7 @@ test('pinned WebSocket mock opens without a server, preserves binary offsets and
   assert.equal(nativeConnections,0);
 });
 test('WebSocket protocol offers are validated before allocation and snapshotted before relay',async()=>{
-  const [source,guard]=await Promise.all(['websocket.js','websocket-guard.js'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,guard]=await Promise.all(['websocket.js','websocket-guard.js'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   let serial=0;const events=[],connections=[];
   class Native {constructor(url,protocols){this.readyState=0;this.protocol='Acme.v2';this.protocols=Array.from(protocols);connections.push(this);}}
   const result=runInNewContext(`(()=>{${source}\nmodule.exports.inject()(globalThis);
@@ -218,7 +218,7 @@ test('WebSocket protocol offers are validated before allocation and snapshotted 
   assert.deepEqual(connections[0].protocols,['Acme.v1','Acme.v2']);
 });
 test('WebSocket mock protocol-error closes release their owner and validate whole command batches',async()=>{
-  const routing=await readFile(new URL('../src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
+  const routing=await readFile(new URL('../crates/testrun-browser/src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
   const result=await runInNewContext(`(async()=>{
     let emit,reply;const sent=[];
     const registry=(${routing})(callback=>{emit=callback;return {Mock:class{},dispatch:command=>sent.push(command)};},Mock=>Mock);
@@ -248,7 +248,7 @@ test('WebSocket mock protocol-error closes release their owner and validate whol
   assert.equal(result.active,0);assert.equal(result.pending,0);
 });
 test('WebSocket typed matchers retain query matching, Page precedence and private nonmatches',async()=>{
-  const routing=await readFile(new URL('../src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
+  const routing=await readFile(new URL('../crates/testrun-browser/src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
   const result=await runInNewContext(`(async()=>{
     let emit;const calls=[],sent=[];
     const registry=(${routing})(callback=>{emit=callback;return {Mock:class{},dispatch:command=>sent.push(command)};},(Mock,matches)=>class {constructor(url){this.selected=matches(new URL(url).href);}});
@@ -269,7 +269,7 @@ test('WebSocket typed matchers retain query matching, Page precedence and privat
   assert.equal(result.active,0);assert.equal(result.pending,0);
 });
 test('WebSocket compiled regex tables execute without native RegExp and validate byte and state bounds',async()=>{
-  const [source,routing,guard]=await Promise.all(['websocket-regex.js','websocket-routing.js','websocket-guard.js'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,routing,guard]=await Promise.all(['websocket-regex.js','websocket-routing.js','websocket-guard.js'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   const classes=btoa(String.fromCharCode(...Array(128).fill(0)));
   const result=await runInNewContext(`(async()=>{
     const compile=${source};let constructions=0,allocations=0,emit;const calls=[];
@@ -305,7 +305,7 @@ test('WebSocket compiled regex tables execute without native RegExp and validate
   assert.equal(result.constructions,0);assert.equal(result.active,0);
 });
 test('WebSocket native-regex policies use the installation RegExp with fresh lastIndex and URL bounds',async()=>{
-  const routing=await readFile(new URL('../src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
+  const routing=await readFile(new URL('../crates/testrun-browser/src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
   const result=await runInNewContext(`(()=>{
     const registry=(${routing})(()=>({Mock:class{},dispatch:()=>{}}),(Mock,matches)=>class {constructor(url){this.selected=matches(url);}},()=>{throw Error('No DFA');});
     registry.add('lookbehind',{nativeRegex:{source:'(?<=/)Acme(?=\\\\?)',flags:'gi'}},()=>[],false,1);
@@ -323,7 +323,7 @@ test('WebSocket native-regex policies use the installation RegExp with fresh las
   assert.equal(result.oversized,'WEBSOCKET_URL_BOUNDS');
 });
 test('WebSocket URLPattern policies match each parsed URL component against its own program',async()=>{
-  const [source,routing]=await Promise.all(['websocket-regex.js','websocket-routing.js'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,routing]=await Promise.all(['websocket-regex.js','websocket-routing.js'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   const classes=btoa(String.fromCharCode(...Array(128).fill(0)));
   const result=await runInNewContext(`(async()=>{
     const compile=${source};
@@ -346,7 +346,7 @@ test('WebSocket URLPattern policies match each parsed URL component against its 
 });
 
 test('WebSocket sibling policies retain registration precedence across installation order and removal',async()=>{
-  const routing=await readFile(new URL('../src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
+  const routing=await readFile(new URL('../crates/testrun-browser/src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
   const result=await runInNewContext(`(async()=>{
     let emit;const calls=[],sent=[];
     const registry=(${routing})(callback=>{emit=callback;return {Mock:class{},dispatch:command=>sent.push(command)};},Mock=>Mock);
@@ -386,7 +386,7 @@ test('WebSocket sibling policies retain registration precedence across installat
   assert.equal(result.active,0);assert.equal(result.pending,0);
 });
 test('WebSocket guard bounds selected messages and connecting queues while preserving passthrough',async()=>{
-  const [source,guard]=await Promise.all(['websocket.js','websocket-guard.js'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,guard]=await Promise.all(['websocket.js','websocket-guard.js'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   let serial=0;const events=[],connections=[];
   class Native {
     constructor(){this.readyState=0;this.sent=[];connections.push(this);}
@@ -421,7 +421,7 @@ test('WebSocket guard bounds selected messages and connecting queues while prese
   assert.equal(events.some(event=>event.type==='onMessageFromServer'),false);
 });
 test('WebSocket routing preserves page precedence, private binary callbacks and independent release',async()=>{
-  const [source,guard,routing]=await Promise.all(['websocket.js','websocket-guard.js','websocket-routing.js'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,guard,routing]=await Promise.all(['websocket.js','websocket-guard.js','websocket-routing.js'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   let serial=0;const calls=[];
   class Close extends Event {constructor(type,options){super(type);Object.assign(this,{code:options.code,reason:options.reason});}}
   const result=await runInNewContext(`(async()=>{
@@ -453,7 +453,7 @@ test('WebSocket routing preserves page precedence, private binary callbacks and 
   assert.equal(calls.filter(([owner,event])=>owner==='context'&&event.type==='onCreate').length,1);
 });
 test('WebSocket routing validates complete replies and closes rejected or expired callbacks',async()=>{
-  const [source,guard,routing]=await Promise.all(['websocket.js','websocket-guard.js','websocket-routing.js'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,guard,routing]=await Promise.all(['websocket.js','websocket-guard.js','websocket-routing.js'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   let serial=0;
   const result=await runInNewContext(`(async()=>{
     const install=emit=>{globalThis.__pwWebSocketBinding=emit;(()=>{const module={exports:{}};${source}\nmodule.exports.inject()(globalThis);})();return {Mock:WebSocket,dispatch:__pwWebSocketDispatch};};
@@ -469,7 +469,7 @@ test('WebSocket routing validates complete replies and closes rejected or expire
   assert.equal(result.opened,0);assert.equal(result.invalid,3);assert.equal(result.expired,3);assert.equal(result.active,0);assert.equal(result.pending,0);
 });
 test('WebSocket forwarding selects each direction, preserves message bounds and validates whole replies',async()=>{
-  const routing=await readFile(new URL('../src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
+  const routing=await readFile(new URL('../crates/testrun-browser/src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
   const result=await runInNewContext(`(async()=>{
     let emit;const calls=[],sent=[];
     const registry=(${routing})(callback=>{emit=callback;return {Mock:class {},dispatch:command=>sent.push(command)};},Mock=>Mock);
@@ -502,7 +502,7 @@ test('WebSocket forwarding selects each direction, preserves message bounds and 
   assert.equal(result.activeAfterBounds,0);assert.equal(result.active,0);assert.equal(result.pending,0);
 });
 test('WebSocket close forwarding completes both sides without duplicate callbacks or leaked owners',async()=>{
-  const [source,guard,routing]=await Promise.all(['websocket.js','websocket-guard.js','websocket-routing.js'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,guard,routing]=await Promise.all(['websocket.js','websocket-guard.js','websocket-routing.js'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   for(const mode of ['page','server','abnormal','mock','manual','one-way']) {
     let serial=0;const connections=[];
     class Native {
@@ -556,7 +556,7 @@ test('WebSocket close forwarding completes both sides without duplicate callback
   }
 });
 test('WebSocket close forwarding can be disabled and invalid settings do not dispatch earlier commands',async()=>{
-  const routing=await readFile(new URL('../src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
+  const routing=await readFile(new URL('../crates/testrun-browser/src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
   const result=await runInNewContext(`(async()=>{
     let emit;const calls=[],sent=[];
     const registry=(${routing})(callback=>{emit=callback;return {Mock:class {},dispatch:command=>sent.push(command)};},Mock=>Mock);
@@ -580,7 +580,7 @@ test('WebSocket close forwarding can be disabled and invalid settings do not dis
   assert.equal(result.active,0);assert.equal(result.pending,0);
 });
 async function socketOwnershipRealm(body) {
-  const [source,guard,routing]=await Promise.all(['websocket.js','websocket-guard.js','websocket-routing.js'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,guard,routing]=await Promise.all(['websocket.js','websocket-guard.js','websocket-routing.js'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   let serial=0;
   class Close extends Event {constructor(type,{code=0,reason='',wasClean=false}){super(type);Object.assign(this,{code,reason,wasClean});}}
   return runInNewContext(`(async()=>{
@@ -670,7 +670,7 @@ test('WebSocket connection ownership is single-use and invalid reply state canno
   }
 });
 test('React source pin and framework snapshots preserve renderer IDs, pagination and subscription cleanup',async()=>{
-  const [source,hook,pin]=await Promise.all(['framework.js','react-hook.js','react-hook-source.json'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,hook,pin]=await Promise.all(['framework.js','react-hook.js','react-hook-source.json'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   assert.equal(createHash('sha256').update(hook).digest('hex'),JSON.parse(pin).sha256);
   let listener=null,unsubscribed=0;
   const strings=[...Array.from('Acme',c=>c.codePointAt(0))];
@@ -685,7 +685,7 @@ test('React source pin and framework snapshots preserve renderer IDs, pagination
   registry.close();await assert.rejects(()=>registry.query({kind:'tree',offset:0,limit:1}),/closed/);
 });
 test('framework profiling expires, retains its report and stops on release without redoing collection',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/framework.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/framework.js',import.meta.url),'utf8');
   let started=0,stopped=0;const ri={startProfiling:()=>started++,stopProfiling:()=>stopped++,getProfilingData:()=>({dataForRoots:[{rootID:17,commitData:[{duration:2}]}]})};
   const window={__REACT_DEVTOOLS_GLOBAL_HOOK__:{rendererInterfaces:new Map([[1,ri]]),renderers:new Map([[1,{rendererPackageName:'react-dom'}]]),getFiberRoots:()=>new Set([1]),sub:()=>()=>{}}};
   const open=runInNewContext(`(${source})`,{window,TextEncoder,setTimeout,clearTimeout,performance}),registry=open(),other=open();
@@ -698,7 +698,7 @@ test('framework profiling expires, retains its report and stops on release witho
   other.close();
 });
 test('framework stop failure retains profiling ownership for cleanup retry',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/framework.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/framework.js',import.meta.url),'utf8');
   let stops=0,starts=0;const ri={startProfiling:()=>starts++,stopProfiling:()=>{if(++stops===1)throw Error('Acme stop failed');},getProfilingData:()=>({dataForRoots:[]})};
   const window={__REACT_DEVTOOLS_GLOBAL_HOOK__:{rendererInterfaces:new Map([[1,ri]]),renderers:new Map([[1,{rendererPackageName:'react-dom'}]]),getFiberRoots:()=>new Set([1]),sub:()=>()=>{}}};
   const open=runInNewContext(`(${source})`,{window,TextEncoder,setTimeout,clearTimeout,performance}),registry=open(),other=open();
@@ -708,7 +708,7 @@ test('framework stop failure retains profiling ownership for cleanup retry',asyn
   registry.close();await other.query({kind:'renders_start',durationMs:5});other.close();assert.equal(starts,2);assert.equal(stops,3);
 });
 async function frameworkProfileFixture(ri){
-  const source=await readFile(new URL('../src/browser/reading/framework.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/framework.js',import.meta.url),'utf8');
   const timers=new Map();let sequence=0,now=0;
   const window={__REACT_DEVTOOLS_GLOBAL_HOOK__:{rendererInterfaces:new Map([[1,ri]]),renderers:new Map([[1,{rendererPackageName:'react-dom'}]]),getFiberRoots:()=>new Set([1]),sub:()=>()=>{}}};
   const open=runInNewContext(`(${source})`,{window,TextEncoder,setTimeout:callback=>{const id=++sequence;timers.set(id,callback);return id;},clearTimeout:id=>timers.delete(id),performance:{now:()=>++now}});
@@ -764,7 +764,7 @@ test('framework profiling refuses a renderer without stop support before calling
   ri.stopProfiling=()=>{};const other=open();await other.query({kind:'renders_start',durationMs:30000});other.close();registry.close();assert.equal(starts,1);
 });
 test('framework Suspense filtering uses suspended/blocker evidence and preserves bounded page cursors',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/framework.js',import.meta.url),'utf8');let listener;
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/framework.js',import.meta.url),'utf8');let listener;
   const ops=[1,1,5,4,...Array.from('Acme',c=>c.codePointAt(0)),8,11,1,1,0,-1,8,12,1,1,0,-1];
   const ri={flushInitialOperations:()=>listener(ops),hasElementWithId:()=>true,inspectElement:(_renderer,id)=>({type:'full-data',value:{unknownSuspenders:id===11?2:0,owners:[]}})};
   const window={__REACT_DEVTOOLS_GLOBAL_HOOK__:{rendererInterfaces:new Map([[1,ri]]),renderers:new Map([[1,{rendererPackageName:'react-dom'}]]),getFiberRoots:()=>new Set([1]),sub:(_event,callback)=>{listener=callback;return()=>{listener=null;};}}};
@@ -773,7 +773,7 @@ test('framework Suspense filtering uses suspended/blocker evidence and preserves
   const second=JSON.parse(await registry.query({kind:'suspense',onlyDynamic:true,offset:first.nextOffset,limit:1}));assert.equal(second.items.length,0);assert.equal(second.nextOffset,2);assert.equal(second.hasMore,false);registry.close();
 });
 test('framework inspection bounds cyclic values and avoids application getters',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/framework.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/framework.js',import.meta.url),'utf8');
   const value={props:{data:{secret:'x'.repeat(8000)}}};value.props.self=value;Object.defineProperty(value.props,'getter',{enumerable:true,get(){throw Error('Getter executed');}});
   const ri={hasElementWithId:id=>id===17,inspectElement:()=>({type:'full-data',value}),getDisplayNameForElementID:()=> 'Acme'};
   const window={__REACT_DEVTOOLS_GLOBAL_HOOK__:{rendererInterfaces:new Map([[1,ri]]),renderers:new Map([[1,{rendererPackageName:'react-dom'}]]),getFiberRoots:()=>new Set([1]),sub:()=>()=>{}}};
@@ -781,15 +781,15 @@ test('framework inspection bounds cyclic values and avoids application getters',
   const report=JSON.parse(await registry.query({kind:'inspect',id:17}));assert.equal(report.truncated,true);assert.equal(report.data.props.getter,'[accessor]');assert.equal(report.data.props.self,'[reference]');registry.close();
 });
 test('bundled developer validator matches its provenance and validates local references without external retrieval',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/developer-validator.js',import.meta.url),'utf8');
-  const pin=JSON.parse(await readFile(new URL('../src/browser/reading/developer-validator-source.json',import.meta.url),'utf8'));
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/developer-validator.js',import.meta.url),'utf8');
+  const pin=JSON.parse(await readFile(new URL('../crates/testrun-browser/src/browser/reading/developer-validator-source.json',import.meta.url),'utf8'));
   assert.equal(createHash('sha256').update(source).digest('hex'),pin.outputSha256);
   const Validator=runInNewContext(source,{console});const validator=new Validator();
   const validate=validator.compile({type:'object',definitions:{amount:{type:'integer',minimum:1}},properties:{amount:{$ref:'#/definitions/amount'}},required:['amount'],additionalProperties:false});
   assert.equal(validate({amount:2}),true);assert.equal(validate({amount:'2'}),false);assert.throws(()=>validator.compile({$ref:'https://example.com/private-schema'}),/resolve reference/);
 });
 test('developer discovery captures the registered callback and schema, validates before invocation and releases its closures',async()=>{
-  const [source,validator]=await Promise.all(['developer-tools.js','developer-validator.js'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,validator]=await Promise.all(['developer-tools.js','developer-validator.js'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   let calls=0,late;const tool={name:'Acme count',description:'Acme counter',inputSchema:{type:'object',properties:{amount:{type:'integer',minimum:1}},required:['amount'],additionalProperties:false},execute:params=>{calls++;return {amount:params.amount+1};}};
   const window={dispatchEvent:event=>{assert.equal(event.type,'devtoolstooldiscovery');late=event.respondWith;event.respondWith({name:'Acme',tools:[tool]});}};
   const registry=await runInNewContext(`(${source})(${validator})`,{window,CustomEvent:class{constructor(type){this.type=type;}},TextEncoder,setTimeout,console});
@@ -801,7 +801,7 @@ test('developer discovery captures the registered callback and schema, validates
   registry.close();assert.throws(()=>registry.invoke(id,{amount:2}),/closed/);assert.equal(calls,1);
 });
 test('developer tools validate element handle placeholders and refuse detached or foreign elements before invocation',async()=>{
-  const [source,validator]=await Promise.all(['developer-tools.js','developer-validator.js'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,validator]=await Promise.all(['developer-tools.js','developer-validator.js'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   const document={},HTMLElement=class{};let calls=0;
   const tool={name:'Acme element',description:'Inspect an element',inputSchema:{type:'object',properties:{element:{'x-mcp-type':'HTMLElement'}},required:['element'],additionalProperties:false},execute:({element})=>{calls++;return element.id;}};
   const window={dispatchEvent:event=>event.respondWith({name:'Acme',tools:[tool]})};
@@ -817,7 +817,7 @@ test('developer tools validate element handle placeholders and refuse detached o
   registry.close();
 });
 test('developer tools resolve nested elements through local references, arrays and successful schema branches',async()=>{
-  const [source,validator]=await Promise.all(['developer-tools.js','developer-validator.js'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,validator]=await Promise.all(['developer-tools.js','developer-validator.js'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   const document={},HTMLElement=class{};let calls=0;
   const elementSchema={'x-mcp-type':'HTMLElement'};
   const tool={name:'Acme nested',description:'Nested DOM inputs',inputSchema:{type:'object',definitions:{node:elementSchema,tree:{type:'object',properties:{node:{$ref:'#/definitions/node'},child:{$ref:'#/definitions/tree'}},additionalProperties:false}},properties:{box:{type:'object',properties:{nodes:{type:'array',items:{$ref:'#/definitions/node'}}},required:['nodes'],additionalProperties:false},choice:{oneOf:[{type:'object',properties:{kind:{const:'dom'},node:elementSchema},required:['kind','node'],additionalProperties:false},{type:'object',properties:{kind:{const:'plain'},node:{type:'object'}},required:['kind','node'],additionalProperties:false}]},tree:{$ref:'#/definitions/tree'}},required:['box','choice'],additionalProperties:false},execute:params=>{calls++;return params;}};
@@ -839,7 +839,7 @@ test('developer tools resolve nested elements through local references, arrays a
   registry.close();
 });
 test('developer element paths respect nested schema resource IDs and escaped property names',async()=>{
-  const [source,validator]=await Promise.all(['developer-tools.js','developer-validator.js'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,validator]=await Promise.all(['developer-tools.js','developer-validator.js'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   const tool={name:'Acme resources',description:'Scoped references',inputSchema:{type:'object',definitions:{node:{type:'string'}},properties:{container:{$id:'https://example.com/acme-schema',type:'object',definitions:{node:{'x-mcp-type':'HTMLElement'}},properties:{'a/b~%':{$ref:'#/definitions/node'}},required:['a/b~%'],additionalProperties:false}},required:['container'],additionalProperties:false},execute:()=>true};
   tool.inputSchema.properties.container.$ref='#/definitions/base';
   tool.inputSchema.properties.container.definitions.base={type:'object'};
@@ -849,13 +849,13 @@ test('developer element paths respect nested schema resource IDs and escaped pro
   assert.equal(checked.valid,true,JSON.stringify(checked));assert.deepEqual(checked.elementPaths,[['container','a/b~%']]);registry.close();
 });
 test('developer discovery bounds definitions and accepts microtask registration without late mutation',async()=>{
-  const [source,validator]=await Promise.all(['developer-tools.js','developer-validator.js'].map(name=>readFile(new URL(`../src/browser/reading/${name}`,import.meta.url),'utf8')));
+  const [source,validator]=await Promise.all(['developer-tools.js','developer-validator.js'].map(name=>readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}`,import.meta.url),'utf8')));
   const window={dispatchEvent:event=>{Promise.resolve().then(()=>event.respondWith({name:'Acme',tools:Array.from({length:40},(_,index)=>({name:`Acme ${index}`,description:'Acme',inputSchema:{type:'object'},execute:()=>index}))}));}};
   const registry=await runInNewContext(`(${source})(${validator})`,{window,CustomEvent:class{},TextEncoder,setTimeout,console});
   const metadata=JSON.parse(registry.describe());assert.equal(metadata.truncated,true);assert.equal(metadata.groups[0].tools.length,32);registry.close();
 });
 test('native CSS bridge preserves cascade decisions, inherited declarations and wrappers with pagination',async()=>{
-  const source=(await readFile(new URL('../src/browser/reading/css.js',import.meta.url),'utf8')).replace("await import('devtools://devtools/bundled/core/sdk/sdk.js')",'sdk');
+  const source=(await readFile(new URL('../crates/testrun-browser/src/browser/reading/css.js',import.meta.url),'utf8')).replace("await import('devtools://devtools/bundled/core/sdk/sdk.js')",'sdk');
   const styles=[false,true].map((inherited,index)=>({type:'Regular',inherited,parentRule:{selectorText:()=>index?'body':'#Acme',resourceURL:()=> 'https://example.com/style.css?private=yes',lineNumberInSource:()=>4,origin:'regular',layers:[{text:'Acme'}],media:[{text:'screen'}]},leadingProperties:()=>[{name:'color',value:'red',state:index?'Overloaded':'Active'},{name:'--Acme',value:'value',state:'Active'}]}));
   const inheritedProperties=styles[1].leadingProperties();inheritedProperties[1].value='x'.repeat(5000);styles[1].leadingProperties=()=>inheritedProperties;
   const matched={nodeStyles:()=>styles,isInherited:style=>style.inherited,propertyState:property=>property.state};
@@ -866,12 +866,12 @@ test('native CSS bridge preserves cascade decisions, inherited declarations and 
   assert.equal(result.total,2);assert.equal(result.hasMore,false);assert.equal(result.items[0].inherited,true);assert.equal(result.items[0].declarations[0].state,'Overloaded');assert.equal(result.items[0].sourceUrl,'https://example.com/style.css');assert.equal(result.items[0].wrappers[0].kind,'layer');assert.equal(result.items[0].line,5);assert.equal(result.truncated,true);assert.equal(result.items[0].declarations[1].value.length,2048);
 });
 test('native CSS bridge refuses foreign targets',async()=>{
-  const source=(await readFile(new URL('../src/browser/reading/css.js',import.meta.url),'utf8')).replace("await import('devtools://devtools/bundled/core/sdk/sdk.js')",'sdk');
+  const source=(await readFile(new URL('../crates/testrun-browser/src/browser/reading/css.js',import.meta.url),'utf8')).replace("await import('devtools://devtools/bundled/core/sdk/sdk.js')",'sdk');
   const sdk={TargetManager:{TargetManager:{instance:()=>({targets:()=>[]})}}};
   await assert.rejects(runInNewContext(`(${source})('Acme',17,0,10)`,{sdk,URL,TextEncoder}),/CSS_TARGET_UNAVAILABLE/);
 });
 test('native trace vitals preserve high-percentile interaction selection and unavailable observations',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/performance.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/performance.js',import.meta.url),'utf8');
   for(const observed of [true,false]){
     const result=await runInNewContext(`(async()=>{const model=observed?{LCPBreakdown:{lcpEvent:{},lcpMs:42},INPBreakdown:{longestInteractionEvent:{dur:500000},highPercentileInteractionEvent:{dur:100000}},CLSCulprits:{}}:{};globalThis[Symbol.for('Acme')]={id:'analysis',trace:{insights:new Map([['NAV',{frameId:'Acme',bounds:{min:0,max:1},model}]])},module:{Insights:{Common:{getCLS:()=>({value:0.125})}}}};return (${source})('Acme','query','analysis',{kind:'vitals',insightSetId:'NAV'});})()`,{observed,TextEncoder,URL});
     assert.equal(result.data.INP.available,observed);assert.equal(result.data.INP.value,observed?100:null);assert.equal(result.data.LCP.value,observed?42:null);assert.equal(result.data.CLS.value,observed?0.125:null);assert.equal(result.data.fieldData,false);assert.equal(result.data.pageLifetime,false);
@@ -879,17 +879,17 @@ test('native trace vitals preserve high-percentile interaction selection and una
   }
 });
 test('native trace insight details bound cyclic maps without executing lazy overlays and release all model owners',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/performance.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/performance.js',import.meta.url),'utf8');
   const result=await runInNewContext(`(async()=>{const calls=[];const event={name:'Acme'};event.self=event;globalThis[Symbol.for('Acme')]={id:'analysis',parts:[],trace:{insights:new Map([['NAV',{model:{Acme:{relatedEvents:new Map([[event,['label']]]),createOverlays:()=>{throw Error('Overlay executed');}}}}]])},model:{deleteTraceByIndex:id=>calls.push(id),resetProcessor:()=>calls.push('reset')},module:{Helpers:{SyntheticEvents:{SyntheticEventsManager:{reset:()=>calls.push('synthetic-reset')}}}}};const bridge=${source};const detail=await bridge('Acme','query','analysis',{kind:'insights',insightSetId:'NAV',insight:'Acme'});let unknown=false;try{await bridge('Acme','query','analysis',{kind:'insights',insightSetId:'NAV',insight:'constructor'});}catch(error){unknown=error.message.endsWith('UNKNOWN_PERFORMANCE_INSIGHT');}await bridge('Acme','release','analysis',null);return {detail,unknown,calls,released:!globalThis[Symbol.for('Acme')]};})()`,{TextEncoder,URL});
   assert.equal(result.detail.truncated,true);assert.equal(result.detail.data.insight.relatedEvents[0][0].self,'[circular]');assert.equal(result.unknown,true);assert.equal(result.released,true);assert.deepEqual(Array.from(result.calls),[0,'reset','synthetic-reset']);
 });
 test('native trace load summaries disclose redacted navigation metadata and insight errors by name',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/performance.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/performance.js',import.meta.url),'utf8');
   const result=await runInNewContext(`(async()=>{globalThis[Symbol.for('Acme')]={id:'analysis',trace:{traceEvents:[{}],data:{Meta:{traceBounds:{min:0,max:1},mainFrameURL:'https://Acme:private@example.com/path?secret=yes#private'}},insights:new Map([['NAV',{url:new URL('https://Acme:private@example.com/path?secret=yes'),frameId:'Acme',bounds:{min:0,max:1},model:{Acme:{}},modelErrors:{AcmeFailure:new Error('Acme private')}}]])}};return (${source})('Acme','query','analysis',{kind:'summary'});})()`,{TextEncoder,URL});
   assert.equal(result.data.mainFrameUrl,'https://example.com/path');assert.equal(result.data.insightSets[0].url,'https://example.com/path');assert.deepEqual(Array.from(result.data.insightSets[0].failedInsights),['AcmeFailure']);assert.doesNotMatch(JSON.stringify(result),/private|secret/);
 });
 test('heap detailed differences preserve added and deleted snapshot identities and summary indices',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/heap.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/heap.js',import.meta.url),'utf8');
   const diffs={Acme:{name:'Acme',addedCount:2,removedCount:1,sizeDelta:20,addedIds:[17,19],addedSelfSizes:[10,30],deletedIds:[11],deletedSelfSizes:[20]},Other:{name:'Other',addedCount:1,removedCount:0,sizeDelta:40}};
   const current={loader:null,proxy:{interfaceDefinitions:async()=>({}),calculateSnapshotDiff:async(uid)=>{assert.equal(uid,7);return diffs;}}},base={uid:7,loader:null,proxy:{aggregatesForDiff:async()=>({})}};
   const invoke=argument=>runInNewContext(`(async()=>{globalThis[Symbol.for('Acme')]={items:new Map([['current',current],['base',base]])};return (${source})('Acme','compare','current',argument);})()`,{current,base,argument,TextEncoder});
@@ -901,7 +901,7 @@ test('heap detailed differences preserve added and deleted snapshot identities a
   await assert.rejects(invoke({base:'base',classIndex:2,offset:0,limit:1}),/UNKNOWN_HEAP_DIFF_CLASS/);
 });
 test('heap retention filters use native node indices for exact context attribution',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/heap.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/heap.js',import.meta.url),'utf8');
   const filters=[],proxy={nodeIndexForId:async id=>id===17?9:undefined,aggregatesWithFilter:async filter=>{filters.push(filter.filterName);return {Acme:{name:'Acme',count:1,self:10,maxRet:20}};},createNodesProviderForClass:(key,filter)=>{assert.equal(key,'Acme');filters.push(filter.filterName);return {serializeItemsRange:async()=>({items:[]}),dispose:()=>filters.push('disposed')};}};
   const entry={proxy,loader:null,module:{HeapSnapshotModel:{NodeFilter:class{}}}};
   const context={entry,TextEncoder};
@@ -915,7 +915,7 @@ test('heap retention filters use native node indices for exact context attributi
   await assert.rejects(invoke({kind:'classes',filterName:'attributedToSpecificNativeContext'}),/HEAP_QUERY_BOUNDS/);
 });
 test('heap class selectors preserve full keys and dispose instance providers',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/heap.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/heap.js',import.meta.url),'utf8');
   const key='Acme'.repeat(400),calls=[];
   const proxy={aggregatesWithFilter:async()=>({[key]:{name:'Acme',count:2,self:20,maxRet:30}}),createNodesProviderForClass:(actual)=>{assert.equal(actual,key);return {serializeItemsRange:async(start,end)=>{calls.push([start,end]);return {items:[{id:17}]};},dispose:()=>calls.push('disposed')};}};
   const entry={proxy,loader:null,module:{HeapSnapshotModel:{NodeFilter:class{}}}};
@@ -923,7 +923,7 @@ test('heap class selectors preserve full keys and dispose instance providers',as
   assert.equal(result.first.data.items[0].classKey.length,1024);assert.equal(result.first.data.items[0].classId,1);assert.equal(result.again.data.items[0].classId,1);assert.equal(result.nodes.data.items[0].id,17);assert.equal(result.unknown,true);assert.deepEqual(calls,[[2,5],'disposed']);assert.equal(entry.classKeys.length,1);
 });
 test('heap contexts filter and rank before pagination while preserving scope identities',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/heap.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/heap.js',import.meta.url),'utf8');
   const analysis={scriptsWithoutScopes:[{scriptNodeId:9}],scopes:[{scopeInfoNodeId:1,contexts:[{contextNodeId:11,deadFieldsRetainedSizeSum:10},{contextNodeId:12,deadFieldsRetainedSizeSum:30}]},{scopeInfoNodeId:2,contexts:[{contextNodeId:21,deadFieldsRetainedSizeSum:20}]}]};
   const invoke=query=>runInNewContext(`(async()=>{globalThis[Symbol.for('Acme')]={items:new Map([['snapshot',{proxy:{analyzeContexts:async()=>analysis},loader:null}]])};return (${source})('Acme','query','snapshot',query);})()`,{analysis,query,TextEncoder});
   const ranked=(await invoke({kind:'contexts',retainedSize:{min:15,max:30},offset:1,limit:1})).data;
@@ -932,7 +932,7 @@ test('heap contexts filter and rank before pagination while preserving scope ide
   assert.equal(selected.totalContexts,2);assert.equal(selected.scopes[0].contexts[0].contextNodeId,12);assert.equal(selected.hasMore,true);assert.equal(analysis.scopes[0].contexts.length,2);
 });
 test('heap query providers receive exact pagination and are disposed after success or failure',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/heap.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/heap.js',import.meta.url),'utf8');
   for(const failure of [false,true]){
     const calls=[];const provider={serializeItemsRange:async(start,end)=>{calls.push([start,end]);if(failure)throw Error('Acme provider failure');return {items:[{id:17,name:'Acme'}],totalLength:1};},dispose:()=>calls.push('disposed')};
     const proxy={queryObjects:options=>{assert.equal(options.className,'Acme');assert.equal(options.propertyName,'child');assert.equal(options.nodeType,'object');assert.equal(options.minRetainedSize,10);assert.equal(options.maxRetainedSize,20);assert.equal(options.minSelfSize,1);assert.equal(options.maxSelfSize,9);assert.equal(options.sortBy,'id');return provider;}};
@@ -942,7 +942,7 @@ test('heap query providers receive exact pagination and are disposed after succe
   }
 });
 test('heap edge options and aggregate totals preserve native ordering before pagination',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/heap.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/heap.js',import.meta.url),'utf8');
   const calls=[],proxy={nodeIndexForId:async()=>3,createEdgesProvider:(node,options)=>{calls.push([node,options]);return {serializeItemsRange:async()=>({items:[]}),dispose:()=>calls.push('disposed')};},aggregatesWithFilter:async()=>({Acme:{name:'Acme',count:2,self:100,maxRet:200},Other:{name:'Other',count:3,self:10,maxRet:300}})};
   const entry={proxy,loader:null,module:{HeapSnapshotModel:{NodeFilter:class{}}}};
   const invoke=query=>runInNewContext(`(async()=>{globalThis[Symbol.for('Acme')]={items:new Map([['snapshot',entry]])};return (${source})('Acme','query','snapshot',query);})()`,{entry,query,TextEncoder});
@@ -952,7 +952,7 @@ test('heap edge options and aggregate totals preserve native ordering before pag
   const aggregates=(await invoke({kind:'classes',limit:1})).data;assert.equal(aggregates.items[0].name,'Other');assert.equal(aggregates.objectCount,5);assert.equal(aggregates.totalSelfSize,110);assert.equal(aggregates.total,2);assert.equal(aggregates.hasMore,true);
 });
 test('heap byte-limited provider pages keep complete rows and resume without skipping',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/heap.js',import.meta.url),'utf8');let disposed=0;
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/heap.js',import.meta.url),'utf8');let disposed=0;
   const proxy={queryObjects:()=>({serializeItemsRange:async(start,end)=>({startPosition:start,endPosition:end,totalLength:200,items:Array.from({length:end-start},(_,index)=>({id:start+index+17,name:'\0'.repeat(1024),type:'object'}))}),dispose:()=>disposed++})};
   const invoke=offset=>runInNewContext(`(async()=>{globalThis[Symbol.for('Acme')]={items:new Map([['snapshot',{proxy,loader:null}]])};return (${source})('Acme','query','snapshot',{kind:'objects',offset,limit:100,maxNameLength:1024});})()`,{proxy,offset,TextEncoder});
   const first=await invoke(10),second=await invoke(first.data.nextOffset);
@@ -961,7 +961,7 @@ test('heap byte-limited provider pages keep complete rows and resume without ski
   for(const result of [first,second])assert.ok(Buffer.byteLength(JSON.stringify(result))<=65536);
 });
 test('heap grouped context pages resume at the first missing global rank after byte truncation',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/heap.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/heap.js',import.meta.url),'utf8');
   const field={name:'\0'.repeat(1024),valueName:'\0'.repeat(1024),valueNodeId:17,retainedSize:1};
   const analysis={scopes:[{scopeInfoNodeId:1,contexts:[{contextNodeId:101,deadFieldsRetainedSizeSum:300,deadFields:Array(4).fill(field)},{contextNodeId:103,deadFieldsRetainedSizeSum:100,deadFields:Array(2).fill(field)}]},{scopeInfoNodeId:2,contexts:[{contextNodeId:102,deadFieldsRetainedSizeSum:200,deadFields:[]}]}],scriptsWithoutScopes:[]};
   const invoke=offset=>runInNewContext(`(async()=>{globalThis[Symbol.for('Acme')]={items:new Map([['snapshot',{proxy:{analyzeContexts:async()=>analysis},loader:null}]])};return (${source})('Acme','query','snapshot',{kind:'contexts',offset,limit:100,maxNameLength:1024});})()`,{analysis,offset,TextEncoder});
@@ -971,7 +971,7 @@ test('heap grouped context pages resume at the first missing global rank after b
   assert.deepEqual(ids,[101,102,103]);for(const result of [first,second])assert.ok(Buffer.byteLength(JSON.stringify(result))<=65536);
 });
 test('heap query results bound strings and bytes and reject unknown object identities',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/heap.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/heap.js',import.meta.url),'utf8');
   const invoke=(proxy,maxNameLength)=>runInNewContext(`(async()=>{globalThis[Symbol.for('Acme')]={items:new Map([['snapshot',{proxy,loader:null}]])};return (${source})('Acme','query','snapshot',{kind:'object',nodeId:17,maxNameLength});})()`,{proxy,maxNameLength,TextEncoder});
   const proxy={nodeIndexForId:async()=>1,getObjectInfo:async()=>({name:'x'.repeat(2000)})};
   const bounded=await invoke(proxy);assert.equal(bounded.truncated,true);assert.equal(bounded.data.name.length,100);assert.equal((await invoke(proxy,1024)).data.name.length,1024);
@@ -982,7 +982,7 @@ test('heap query results bound strings and bytes and reject unknown object ident
   }
 });
 test('heap retaining searches forward exact limits and name projection bounds Unicode work',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/heap.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/heap.js',import.meta.url),'utf8');
   const calls=[];
   let chain={nodeName:'Acme leaf',children:[]};for(let i=0;i<8;i++)chain={nodeName:'Acme',children:[chain]};
   const proxy={nodeIndexForId:async id=>{assert.equal(id,17);return 3;},getRetainingPaths:async(...args)=>{calls.push(args);return [chain];},getObjectInfo:async()=>({name:'😀'.repeat(100000),type:'object'})};
@@ -994,27 +994,27 @@ test('heap retaining searches forward exact limits and name projection bounds Un
   assert.equal(short.result.data.name,'😀😀');assert.equal(short.result.data.type,'object');assert.equal(short.result.truncated,true);assert.equal(short.inspected,3);
 });
 test('releasing an owned heap model terminates its worker without deleting snapshot evidence',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/heap.js',import.meta.url),'utf8');let disposed=0;
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/heap.js',import.meta.url),'utf8');let disposed=0;
   const result=await runInNewContext(`(async()=>{const owner={items:new Map([['snapshot',{worker}]])};globalThis[Symbol.for('Acme')]=owner;const released=await (${source})('Acme','release','snapshot',null);return {released,count:owner.items.size};})()`,{worker:{dispose:()=>disposed++},TextEncoder});
   assert.equal(result.released,true);assert.equal(result.count,0);assert.equal(disposed,1);
 });
 test('registered binding bridge preserves argument values, resolves once and closes without deleting application replacements',async()=>{
-  const codec=await readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8');
-  const bridge=await readFile(new URL('../src/browser/reading/binding.js',import.meta.url),'utf8');
+  const codec=await readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8');
+  const bridge=await readFile(new URL('../crates/testrun-browser/src/browser/reading/binding.js',import.meta.url),'utf8');
   const result=await runInNewContext(`(async()=>{const codec=${codec};const install=${bridge};const sent=[];globalThis.acmeRaw=value=>sent.push(JSON.parse(value));install('acmeRaw','acme',codec);const pending=acme('Acme private',41);const owner=globalThis[Symbol.for('acmeRaw')];const first=owner.settle(sent[0].ticket,{n:42},false);const value=await pending;const duplicate=owner.settle(sent[0].ticket,{n:99},false);const replacement=()=>17;globalThis.acme=replacement;owner.close();return {value,first,duplicate,replacement:acme===replacement,args:sent[0].args};})()`,{TextEncoder,URL,btoa,atob});
   assert.equal(result.value,42);assert.equal(result.first,true);assert.equal(result.duplicate,false);assert.equal(result.replacement,true);assert.equal(result.args[0].s,'Acme private');assert.equal(result.args[1].n,41);
 });
 test('registered binding bridge bounds outstanding calls and bytes and rejects outstanding promises on close',async()=>{
-  const codec=await readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8');
-  const bridge=await readFile(new URL('../src/browser/reading/binding.js',import.meta.url),'utf8');
+  const codec=await readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8');
+  const bridge=await readFile(new URL('../crates/testrun-browser/src/browser/reading/binding.js',import.meta.url),'utf8');
   const result=await runInNewContext(`(async()=>{const codec=${codec};const install=${bridge};let sent=0;globalThis.acmeRaw=()=>sent++;install('acmeRaw','acme',codec);const oversized=await acme('"'.repeat(600000)).catch(error=>error.message);const pending=Array.from({length:64},()=>acme(1).catch(error=>error.message));const capacity=await acme(2).catch(error=>error.message);globalThis[Symbol.for('acmeRaw')].close();return {sent,oversized,capacity,closed:await Promise.all(pending),removed:typeof acme};})()`,{TextEncoder,URL,btoa,atob});
   // The value codec and the payload check share the 1 MiB bound; either refuses before sending.
   assert.equal(result.sent,64);assert.match(result.oversized,/bounds/i);assert.match(result.capacity,/capacity/);assert.equal(result.removed,'undefined');assert.ok(Array.from(result.closed).every(message=>message.includes('closed')));
 });
 test('registered binding bridge preserves typed success and typed thrown values once',async()=>{
-  const codec=await readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8');
-  const bridge=await readFile(new URL('../src/browser/reading/binding.js',import.meta.url),'utf8');
-  const cases=JSON.parse(await readFile(new URL('../tests/fixtures/browser-binding-values.json',import.meta.url),'utf8'));
+  const codec=await readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8');
+  const bridge=await readFile(new URL('../crates/testrun-browser/src/browser/reading/binding.js',import.meta.url),'utf8');
+  const cases=JSON.parse(await readFile(new URL('../crates/testrun/tests/fixtures/browser-binding-values.json',import.meta.url),'utf8'));
   for(const mode of [false,'value'])for(const item of cases){
     const result=await runInNewContext(`(async()=>{const codec=${codec};let sent;globalThis.acmeRaw=value=>sent=JSON.parse(value);(${bridge})('acmeRaw','acme',codec);const make=(${item.make}),check=(${item.check});const pending=acme(make()).then(value=>({outcome:'resolved',matches:check(value)}),value=>({outcome:'rejected',matches:check(value)}));const owner=globalThis[Symbol.for('acmeRaw')];const encoded=codec.encodeBinding(make());const settled=owner.settle(sent.ticket,encoded,${JSON.stringify(mode)});const duplicate=owner.settle(sent.ticket,encoded,${JSON.stringify(mode)});return {genericStack:codec.encode(make()).e?.s,result:await pending,settled,duplicate,argument:check(codec.decode(sent.args[0],[]))};})()`,{TextEncoder,URL,btoa,atob});
     assert.equal(result.result.outcome,mode===false?'resolved':'rejected',item.name);
@@ -1024,7 +1024,7 @@ test('registered binding bridge preserves typed success and typed thrown values 
   }
 });
 test('native ArrayBuffer projection matches public SDK copies without reading own properties',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8');
   const foreign=runInNewContext('Uint8Array.from([0,255,128,65]).buffer');
   const execute=body=>runInNewContext(`(()=>{const codec=${source};${body}})()`,{TextEncoder,URL,btoa,atob,structuredClone,foreign});
   const result=JSON.parse(execute("let getters=0;const buffer=Uint8Array.from([0,255,128,65]).buffer;Object.defineProperty(buffer,'secret',{enumerable:true,get(){getters++;throw Error('Acme');}});return JSON.stringify({wire:codec.encode(buffer),graph:codec.encode({a:buffer,b:buffer}),foreign:codec.encode(foreign),empty:codec.encode(new ArrayBuffer(0)),getters,bytes:Array.from(new Uint8Array(buffer))});"));
@@ -1032,7 +1032,7 @@ test('native ArrayBuffer projection matches public SDK copies without reading ow
   assert.throws(()=>execute('return codec.encode(new Uint8Array(524289));'),/VALUE_BOUNDS/);
 });
 test('native detached ArrayBuffers preserve generic-result versus strict-read semantics',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8');
   const execute=body=>runInNewContext(`(()=>{const codec=${source};const buffer=new ArrayBuffer(4);structuredClone(buffer,{transfer:[buffer]});${body}})()`,{TextEncoder,URL,btoa,atob,structuredClone});
   assert.deepEqual(JSON.parse(execute('return JSON.stringify(codec.encodeResult(buffer));')),{v:'undefined'});
   assert.deepEqual(JSON.parse(execute('return JSON.stringify(codec.encodeResult({buffer}));')),{v:'undefined'});
@@ -1042,7 +1042,7 @@ test('native detached ArrayBuffers preserve generic-result versus strict-read se
   assert.throws(()=>execute('return codec.encodeResult(Number.MAX_VALUE);'),/UNSAFE_INTEGER/);
 });
 test('native generic evaluation normalizes function and method sources without invoking caller code',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8');
   const context={calls:0,TextEncoder,URL,btoa,atob};
   for(const expression of [
     'acme(value) { calls++; return value; }',
@@ -1068,7 +1068,7 @@ test('native generic evaluation normalizes function and method sources without i
   assert.equal(context.calls,before+1);
 });
 test('native evaluation bridge preserves cycles, special values and typed-array offsets',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8');
   const encoded=runInNewContext(`(()=>{const codec=${source};const value={number:-0,big:12345678901234567890n,date:new Date('2026-10-28T00:00:00.000Z'),array:new Uint16Array([9,10,11]).subarray(1)};value.self=value;return codec.encode(value);})()`,{TextEncoder,URL,btoa,atob});
   assert.equal(encoded.o.find(entry=>entry.k==='self').v.ref,encoded.id);
   assert.equal(encoded.o.find(entry=>entry.k==='number').v.v,'-0');
@@ -1076,18 +1076,18 @@ test('native evaluation bridge preserves cycles, special values and typed-array 
   assert.equal(encoded.o.find(entry=>entry.k==='array').v.ta.b,Buffer.from(new Uint16Array([10,11]).buffer).toString('base64'));
 });
 test('native evaluation bridge resolves graph and handle arguments without prototype mutation',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8');
   const result=runInNewContext(`(()=>{const codec=${source};const value=codec.decode({id:1,o:[{k:'self',v:{ref:1}},{k:'handle',v:{h:0}},{k:'__proto__',v:{s:'Acme'}}]},[{value:42}]);return [value.self===value,value.handle,value.__proto__,Object.getPrototypeOf(value)===Object.prototype];})()`,{TextEncoder,URL,btoa,atob});
   assert.deepEqual(Array.from(result),[true,42,'Acme',true]);
 });
 test('native evaluation bridge refuses bounded graph/string overflows',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8');
   for(const expression of ["'x'.repeat(1048576)",'Array(10001).fill(1)','9007199254740992']) {
     assert.throws(()=>runInNewContext(`(${source}).encode(${expression})`,{TextEncoder,URL,btoa,atob}),/VALUE_CONVERSION_REQUIRED|VALUE_BOUNDS|UNSAFE_INTEGER/);
   }
 });
 test('native public object projection keeps enumerable data and shared collection identity',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8');
   const result=runInNewContext(`(()=>{const codec=${source};const map=Object.assign(new Map([['Acme',42]]),{own:13});const input={prototype:Object.assign(Object.create({inherited:1}),{own:42}),map,set:Object.assign(new Set([42]),{own:13}),alias:map};const value=codec.decode(codec.encode(input),[]);return JSON.stringify({value,same:value.map===value.alias});})()`,{TextEncoder,URL,btoa,atob});
   assert.deepEqual(JSON.parse(result),{value:{prototype:{own:42},map:{own:13},set:{own:13},alias:{own:13}},same:true});
   const foreign=runInNewContext("new Date('2026-11-09T00:00:00.000Z')");
@@ -1095,12 +1095,12 @@ test('native public object projection keeps enumerable data and shared collectio
   for(const kind of ['Node','Window'])assert.throws(()=>runInNewContext(`class ${kind} {}; (${source}).encode(new ${kind}())`,{TextEncoder,URL,btoa,atob}),/VALUE_CONVERSION_REQUIRED/);
 });
 test('native ordinary function and symbol results project to undefined without registering callbacks',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8');
   const result=JSON.parse(runInNewContext(`(()=>{const codec=${source};const value=codec.decode(codec.encode({fn:function Acme(){},symbol:Symbol('Acme')}),[]);return JSON.stringify({fn:codec.encode(function Acme(){}),symbol:codec.encode(Symbol('Acme')),keys:Object.keys(value),undefinedValues:Object.values(value).every(v=>v===undefined)});})()`,{TextEncoder,URL,btoa,atob}));
   assert.deepEqual(result,{fn:{v:'undefined'},symbol:{v:'undefined'},keys:['fn','symbol'],undefinedValues:true});
 });
 test('native public property projection skips throwing getters and preserves pinned toJSON results',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/evaluation.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/evaluation.js',import.meta.url),'utf8');
   const execute=body=>runInNewContext(`(()=>{const codec=${source};${body}})()`,{TextEncoder,URL,btoa,atob});
   const result=JSON.parse(execute("let reads=0;const getter={get refused(){reads++;throw Error('Acme')},own:42};const enumerable={toJSON(){throw Error('Acme')},own:42};const hidden=Object.defineProperty({},'toJSON',{value(){return {own:42}}});const throwing=Object.defineProperty({},'toJSON',{value(){throw Error('Acme')}});const self=Object.defineProperty({},'toJSON',{value(){return this}});const value=codec.decode(codec.encode({getter,enumerable,hidden,throwing,self}),[]);return JSON.stringify({value,keys:Object.keys(value),selfUndefined:value.self===undefined,reads,rootSelf:codec.encode(self)});"));
   assert.deepEqual(result,{value:{getter:{own:42},enumerable:{toJSON:{},own:42},hidden:{own:42},throwing:{}},keys:['getter','enumerable','hidden','throwing','self'],selfUndefined:true,reads:1,rootSelf:{v:'undefined'}});
@@ -1116,7 +1116,7 @@ test('Mac editing maps are extracted as JSON data without executing source',()=>
 const bundle = literal => `${prefix}var init = __esm({\n  init() {\n    source5 = '${literal}';\n  }\n});\n// next section\n`;
 
 test('clipboard origin and secure-context guards run before touching the system clipboard',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/clipboard.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/clipboard.js',import.meta.url),'utf8');
   let touched=0;
   const clipboard={readText(){++touched;throw Error('must not read')},writeText(){++touched;throw Error('must not write')}};
   for(const action of [{kind:'read'},{kind:'write',text:'Acme'}]) {
@@ -1129,7 +1129,7 @@ test('clipboard origin and secure-context guards run before touching the system 
 });
 
 test('clipboard reads and writes preserve bounded text and report permission refusal',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/clipboard.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/clipboard.js',import.meta.url),'utf8');
   let value='Acme 🙂';
   const clipboard={async readText(){return value},async writeText(text){value=text}};
   const run=runInNewContext(`(${source})`,{location:{origin:'https://example.com'},isSecureContext:true,navigator:{clipboard},TextEncoder});
@@ -1143,7 +1143,7 @@ test('clipboard reads and writes preserve bounded text and report permission ref
 });
 
 test('element registry keeps identity through shadow scopes and refuses detached or evicted nodes', async () => {
-  const source=await readFile(new URL('../src/browser/reading/references.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/references.js',import.meta.url),'utf8');
   let next=0;
   const registry=runInNewContext(source,{crypto:{getRandomValues:bytes=>{new DataView(bytes.buffer).setUint32(0,++next);return bytes;}}});
   const document={}; const host={parentNode:document}; const shadow={host};
@@ -1172,7 +1172,7 @@ test('browser helper extraction refuses changed declarations, escapes and traili
 });
 
 test('bounded ARIA output retains valid Unicode at every truncation boundary', async () => {
-  const source=await readFile(new URL('../src/browser/reading/truncate.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/truncate.js',import.meta.url),'utf8');
   const bound=runInNewContext(`(${source})`);
   const text='Acme 🙂 東京';
   for(let bytes=4;bytes<=64;bytes+=4) {
@@ -1187,7 +1187,7 @@ test('bounded ARIA output retains valid Unicode at every truncation boundary', a
 });
 
 test('DOM reads retain complete Unicode code points at text boundaries', async () => {
-  const source=await readFile(new URL('../src/browser/reading/dom.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/dom.js',import.meta.url),'utf8');
   const read=runInNewContext(`(${source})`,{TextEncoder});
   const element={innerText:'a'.repeat(84)+'🙂tail'};
   const result=JSON.parse(read(element,{read:'text',maxBytes:256}));
@@ -1197,8 +1197,8 @@ test('DOM reads retain complete Unicode code points at text boundaries', async (
 });
 
 test('direct readable content bounds Unicode metadata as well as article text',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/content.js',import.meta.url),'utf8');
-  const bound=runInNewContext(`(${await readFile(new URL('../src/browser/reading/truncate.js',import.meta.url),'utf8')})`);
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/content.js',import.meta.url),'utf8');
+  const bound=runInNewContext(`(${await readFile(new URL('../crates/testrun-browser/src/browser/reading/truncate.js',import.meta.url),'utf8')})`);
   const content={querySelector:selector=>selector==='title'?{textContent:'東'.repeat(200)}:null,querySelectorAll:()=>[]};
   const document={createElement:()=>({content}),createTreeWalker:()=>({nextNode:()=>null})};
   const read=runInNewContext(`(${source})`,{document,NodeFilter:{SHOW_TEXT:4},TextEncoder});
@@ -1208,7 +1208,7 @@ test('direct readable content bounds Unicode metadata as well as article text',a
 });
 
 test('missing elements satisfy detached and hidden conditions without calling element expectations', async () => {
-  const source=await readFile(new URL('../src/browser/reading/query.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/query.js',import.meta.url),'utf8');
   const query=runInNewContext(`(${source})`,{document:{}});
   const injected={parseSelector:value=>value,querySelectorAll:()=>[],expect(){throw Error('Missing element reached expectation');}};
   for(const [kind,satisfied] of [['detached',true],['hidden',true],['attached',false],['visible',false],['text',false]]) {
@@ -1218,7 +1218,7 @@ test('missing elements satisfy detached and hidden conditions without calling el
 });
 
 test('actionability waits refuse missing, ambiguous, hidden and covered controls before dispatch',async()=>{
-  const source=await readFile(new URL('../src/browser/reading/query.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/query.js',import.meta.url),'utf8');
   const query=runInNewContext(`(${source})`,{document:{},innerWidth:100,innerHeight:100});
   const element={scrollIntoView(){},getClientRects(){return [{left:10,top:10,right:30,bottom:30,width:20,height:20}]}};
   let elements=[element],missing=null,hit='done';
@@ -1234,8 +1234,8 @@ test('actionability waits refuse missing, ambiguous, hidden and covered controls
 });
 
 test('wrapped inline actions hit a visible fragment and still refuse an overlay',async()=>{
-  const querySource=await readFile(new URL('../src/browser/reading/query.js',import.meta.url),'utf8');
-  const actionSource=await readFile(new URL('../src/browser/cdp/session/actions.js',import.meta.url),'utf8');
+  const querySource=await readFile(new URL('../crates/testrun-browser/src/browser/reading/query.js',import.meta.url),'utf8');
+  const actionSource=await readFile(new URL('../crates/testrun-browser/src/browser/cdp/session/actions.js',import.meta.url),'utf8');
   const globals={document:{},innerWidth:100,innerHeight:100};
   const query=runInNewContext(`(${querySource})`,globals);
   const action=runInNewContext(`(${actionSource})`,globals);
@@ -1256,8 +1256,8 @@ test('wrapped inline actions hit a visible fragment and still refuse an overlay'
 });
 
 test('repeated condition probes use pinned matchers without building discarded failure snapshots', async () => {
-  const source=await readFile(new URL('../src/browser/reading/query.js',import.meta.url),'utf8');
-  const selector=await readFile(new URL('../src/browser/reading/selector.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/query.js',import.meta.url),'utf8');
+  const selector=await readFile(new URL('../crates/testrun-browser/src/browser/reading/selector.js',import.meta.url),'utf8');
   const document={body:{}};
   const query=runInNewContext(`(${source})`,{document});
   const prototype=runInNewContext(`${selector}\nmodule.exports.InjectedScript().prototype`,{module:{exports:{}}});
@@ -1281,7 +1281,7 @@ test('repeated condition probes use pinned matchers without building discarded f
 });
 
 test('checked conditions pass the pinned helper its explicit checked expectation', async () => {
-  const source=await readFile(new URL('../src/browser/reading/query.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/query.js',import.meta.url),'utf8');
   const query=runInNewContext(`(${source})`,{document:{}});
   const element={};
   const injected={parseSelector:value=>value,querySelectorAll:()=>[element],expectSingleElement(selected,options){
@@ -1295,7 +1295,7 @@ test('checked conditions pass the pinned helper its explicit checked expectation
 });
 
 test('URL conditions observe the document even before its body exists', async () => {
-  const source=await readFile(new URL('../src/browser/reading/query.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/query.js',import.meta.url),'utf8');
   const query=runInNewContext(`(${source})`,{document:{location:{href:'https://example.com/'}}});
   const injected={parseSelector:value=>value,querySelectorAll:()=>[],expect(){throw Error('URL reached element expectation');}};
   for (const [value,satisfied] of [['https://example.com/',true],['https://example.com/other',false]]) {

@@ -21,6 +21,10 @@ on:
         description: Test every workspace crate except xtask instead of the package's libraries
         type: boolean
         default: false
+      lint-workspace:
+        description: Lint every workspace crate except xtask instead of the default members
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -105,7 +109,11 @@ jobs:
         run: '& "./target/$env:TARGET/release/$env:PACKAGE.exe" --version'
       - name: Lint and type-check the library and binaries
         if: ${{ !inputs.library }}
-        run: cargo clippy --locked --lib --bins --target $env:TARGET
+        env:
+          WORKSPACE: ${{ inputs.lint-workspace }}
+        run: |
+          $workspaceArgs = @(if ($env:WORKSPACE -eq 'true') { '--workspace', '--exclude', 'xtask' })
+          cargo clippy --locked @workspaceArgs --lib --bins --target $env:TARGET
       - name: Lint and type-check every library target
         if: inputs.library
         run: cargo clippy --locked --all-targets --all-features --target $env:TARGET

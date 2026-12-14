@@ -330,13 +330,13 @@ async function main() {
   const output = await generate(packageRoot, baseline);
   const destination = resolve(root, 'specs/browser/upstream-inventory.jsonl');
   const schema = bindingSchema(output);
-  const schemaDestination = resolve(root, 'src/browser/protocol-schema.json');
+  const schemaDestination = resolve(root, 'crates/testrun-browser-wire/src/browser/protocol-schema.json');
   const header = JSON.parse(output.split('\n')[0]);
   const keys = keyboardLayout(await readFile(resolve(packageRoot, 'lib/coreBundle.js'), 'utf8'));
   if (keys.sourceSha256 !== header.provenance.filesSha256['lib/coreBundle.js']) throw new Error('Keyboard source changed during inventory');
   const keyboard = JSON.stringify({ version: header.version, license: header.provenance.license,
     copyright: header.provenance.copyright, ...keys }) + '\n';
-  const keyboardDestination = resolve(root, 'src/browser/keyboard-layout.json');
+  const keyboardDestination = resolve(root, 'crates/testrun-browser/src/browser/keyboard-layout.json');
   if (mode === '--check') {
     if (await readFile(destination, 'utf8') !== output) throw new Error('Upstream inventory drift');
     if (await readFile(schemaDestination, 'utf8') !== schema) throw new Error('Binding schema drift');

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
-const source=await readFile(new URL('../src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
+const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/websocket-routing.js',import.meta.url),'utf8');
 const one='00000000-0000-0000-0000-000000000001',two='00000000-0000-0000-0000-000000000002';
 const plain=value=>JSON.parse(JSON.stringify(value));
 function fixture(reply=()=>[]){

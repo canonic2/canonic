@@ -198,7 +198,7 @@ try{
   await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600});
   await device.start();await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600});
   const owner=JSON.parse(await readFile(join(root,'state/owner.json'),'utf8')),executable=(await run('/bin/ps',['-p',String(owner.pid),'-o','comm='])).stdout.trim();report.identity.managerSha256=sha(await readFile(executable));assert.equal(report.identity.managerSha256,report.identity.cliSha256);
-  const fixtures=new URL('../tests/fixtures/diagnostics/',import.meta.url);for(const file of ['AcmeDiagnostics.jsx','DiagnosticApp.jsx','runtime.js'])await cp(new URL(file,fixtures),join(project,'diagnostics',file));
+  const fixtures=new URL('../crates/testrun/tests/fixtures/diagnostics/',import.meta.url);for(const file of ['AcmeDiagnostics.jsx','DiagnosticApp.jsx','runtime.js'])await cp(new URL(file,fixtures),join(project,'diagnostics',file));
   await writeFile(join(project,'diagnostics/acceptance.json'),JSON.stringify({enabled:true,metadata:{appId:bundle,targetId:diagnosticTarget,buildId:report.identity.buildSha256,buildMode:'development',clientMode:profile.clientMode,projectId:'acme-diagnostics'}}));
   // Run the owned Metro process group; retain bounded output and wait on exit.
   metro=spawn(tool,profile.metroArgs(port),{cwd:project,env,detached:true,stdio:['ignore','pipe','pipe']});

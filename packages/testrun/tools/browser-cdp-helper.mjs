@@ -111,21 +111,21 @@ async function main() {
     licenseFile:'third-party/browser/upstream-notices/LICENSE',notice:'third-party/browser/upstream-notices/NOTICE',
     source:'lib/coreBundle.js#packages/playwright-core/src/generated/clockSource.ts',sourceSha256:digest(bundle),
     upstreamHelperSha256:digest(upstreamClock),corrections:['minimum-interval-delay-1ms','pause-replay-preserves-fixed-time-and-ticks'],
-    helper:'src/browser/reading/clock.js',helperSha256:digest(clock)},null,2)+'\n';
+    helper:'crates/testrun-browser/src/browser/reading/clock.js',helperSha256:digest(clock)},null,2)+'\n';
   const storageManifest=JSON.stringify({version:baseline.playwrightCore.version,license:'Apache-2.0',copyright:'Microsoft Corporation',
     licenseFile:'third-party/browser/upstream-notices/LICENSE',notice:'third-party/browser/upstream-notices/NOTICE',
     source:'lib/coreBundle.js#packages/playwright-core/src/generated/storageScriptSource.ts',sourceSha256:digest(bundle),
-    helper:'src/browser/reading/storage.js',helperSha256:digest(storage)},null,2)+'\n';
+    helper:'crates/testrun-browser/src/browser/reading/storage.js',helperSha256:digest(storage)},null,2)+'\n';
   const websocketManifest=JSON.stringify({version:baseline.playwrightCore.version,license:'Apache-2.0',copyright:'Microsoft Corporation',
     licenseFile:'third-party/browser/upstream-notices/LICENSE',notice:'third-party/browser/upstream-notices/NOTICE',
     source:'lib/coreBundle.js#packages/playwright-core/src/generated/webSocketMockSource.ts',sourceSha256:digest(bundle),
-    helper:'src/browser/reading/websocket.js',helperSha256:digest(websocket)},null,2)+'\n';
+    helper:'crates/testrun-browser/src/browser/reading/websocket.js',helperSha256:digest(websocket)},null,2)+'\n';
   const manifest = JSON.stringify({ version:baseline.playwrightCore.version, license:'Apache-2.0', copyright:'Microsoft Corporation',
     licenseFile:'third-party/browser/upstream-notices/LICENSE', notice:'third-party/browser/upstream-notices/NOTICE',
-    source:'lib/coreBundle.js#packages/playwright-core/src/generated/injectedScriptSource.ts', sourceSha256:digest(bundle), helper:'src/browser/reading/selector.js', helperSha256:digest(source),
-    adapter:'src/browser/reading/factory.js',adapterSha256:digest(await readFile(resolve(root,'src/browser/reading/factory.js'))),
-    macEditingCommands:'src/browser/cdp/mac-editing-commands.json',macEditingCommandsSha256:digest(editing) }, null, 2) + '\n';
-  for (const [file, value] of [['src/browser/reading/selector.js', source], ['src/browser/cdp/mac-editing-commands.json',editing], ['tools/browser-provenance/cdp-selector.json', manifest],['src/browser/reading/websocket.js',websocket],['tools/browser-provenance/cdp-websocket.json',websocketManifest],['src/browser/reading/storage.js',storage],['tools/browser-provenance/cdp-storage.json',storageManifest],['src/browser/reading/clock.js',clock],['tools/browser-provenance/cdp-clock.json',clockManifest]]) {
+    source:'lib/coreBundle.js#packages/playwright-core/src/generated/injectedScriptSource.ts', sourceSha256:digest(bundle), helper:'crates/testrun-browser/src/browser/reading/selector.js', helperSha256:digest(source),
+    adapter:'crates/testrun-browser/src/browser/reading/factory.js',adapterSha256:digest(await readFile(resolve(root,'crates/testrun-browser/src/browser/reading/factory.js'))),
+    macEditingCommands:'crates/testrun-browser/src/browser/cdp/mac-editing-commands.json',macEditingCommandsSha256:digest(editing) }, null, 2) + '\n';
+  for (const [file, value] of [['crates/testrun-browser/src/browser/reading/selector.js', source], ['crates/testrun-browser/src/browser/cdp/mac-editing-commands.json',editing], ['tools/browser-provenance/cdp-selector.json', manifest],['crates/testrun-browser/src/browser/reading/websocket.js',websocket],['tools/browser-provenance/cdp-websocket.json',websocketManifest],['crates/testrun-browser/src/browser/reading/storage.js',storage],['tools/browser-provenance/cdp-storage.json',storageManifest],['crates/testrun-browser/src/browser/reading/clock.js',clock],['tools/browser-provenance/cdp-clock.json',clockManifest]]) {
     if (mode === '--check') {
       if (await readFile(resolve(root, file), 'utf8') !== value) throw new Error(`Injected helper drift: ${file}`);
     } else await writeFile(resolve(root, file), value);

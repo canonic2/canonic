@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {runInNewContext} from 'node:vm';
 import test from 'node:test';
 
-const source=await readFile(new URL('../src/browser/driver/bootstrap.js',import.meta.url),'utf8').catch(error=>{if(error.code==='ENOENT')return null;throw error;});
+const source=await readFile(new URL('../crates/testrun-browser/src/browser/driver/bootstrap.js',import.meta.url),'utf8').catch(error=>{if(error.code==='ENOENT')return null;throw error;});
 function observationClock() {
   const timers=[];
   return {timers,setInterval(callback,interval){const timer={callback,interval,closed:false,unrefs:0,unref(){this.unrefs++;}};timers.push(timer);return timer;},clearInterval(timer){timer.closed=true;},tick(){for(const timer of timers)if(!timer.closed)timer.callback();}};

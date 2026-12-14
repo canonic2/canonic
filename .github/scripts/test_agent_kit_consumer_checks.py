@@ -43,7 +43,7 @@ class AgentKitConsumerChecksTests(unittest.TestCase):
             "packages/agent-kit/src/lib.rs",
             "packages/tui-kit/Cargo.toml",
             "packages/hub/Cargo.lock",
-            "packages/testrun/src/lib.rs",
+            "packages/testrun/crates/testrun/src/lib.rs",
             ".github/workflows/ci-rust.yml",
         ):
             with self.subTest(path=path):

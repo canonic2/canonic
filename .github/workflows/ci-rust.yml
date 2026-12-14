@@ -99,8 +99,8 @@ jobs:
               cargo test --doc --locked
               cargo nextest run --locked --package xtask ;;
             testrun)
-              cargo test --locked --all-targets --timings -- --test-threads=4
-              cargo test --doc --locked
+              cargo test --locked --workspace --exclude xtask --all-targets --timings -- --test-threads=4
+              cargo test --doc --locked --workspace --exclude xtask
               cargo test --locked --package xtask ;;
             *)
               cargo nextest run --locked --all-features --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
@@ -238,7 +238,7 @@ jobs:
               cargo nextest run --locked --workspace --exclude xtask --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
               cargo nextest run --locked --package xtask ;;
             testrun)
-              cargo test --locked --all-targets -- --test-threads=4
+              cargo test --locked --workspace --exclude xtask --all-targets -- --test-threads=4
               cargo test --locked --package xtask ;;
             *)
               cargo nextest run --locked --all-features --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" ;;
