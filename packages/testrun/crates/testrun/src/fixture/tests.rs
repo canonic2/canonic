@@ -6,6 +6,7 @@ fn project(root: &Path, cli: Value) -> CliProject {
         name: Some("acme".into()),
         root: root.to_owned(),
         config: decode(&cli).unwrap(),
+        goals: Default::default(),
     }
 }
 

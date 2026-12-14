@@ -49,6 +49,9 @@ pub(crate) struct Project {
     /// Command-line testing settings, decoded by `crate::program::config`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli: Option<Value>,
+    /// Goal locations and shared argument values, decoded there too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goals: Option<Value>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

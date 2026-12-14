@@ -536,7 +536,7 @@ mod tests {
     #[test]
     fn writes_pending_and_accepts() {
         let dir = tempfile::tempdir().unwrap();
-        let goal = dir.path().join("init.goal");
+        let goal = dir.path().join("init.md");
         let store = Store::for_goal(&goal, false);
         assert!(matches!(
             store.check("help", "usage\n").unwrap(),

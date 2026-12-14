@@ -147,7 +147,7 @@ pub(crate) fn branch(name: &str) -> Option<Value> {
         "disconnect" => object(
             json!({
                 "targetId":target(),
-                "saveGoal":{"type":"string","minLength":1,"description":"Write the session as a .goal file at this path (relative to the project root); never overwrites"},
+                "saveGoal":{"type":"string","minLength":1,"description":"Write the session as a Markdown goal at this .md path (relative to the project root); never overwrites"},
                 "keepRoot":{"type":"boolean","default":false,"description":"Keep the run root for inspection"},
             }),
             &["targetId"],
@@ -271,10 +271,16 @@ pub(crate) fn tools() -> Vec<Value> {
         "root":{"type":"string","minLength":1,"description":"Absolute project directory holding testrun.yml"},
         "config":{"type":"string","minLength":1},
         "project":{"type":"string","minLength":1},
-        "goals":{"type":"array","items":{"type":"string","minLength":1},"maxItems":256,"description":"Goal files or directories; default: cli.goals"},
+        "goals":{"type":"array","items":{"type":"string","minLength":1},"maxItems":256,"description":"Goal files or directories; default: goals.paths in testrun.yml, or goals/"},
     });
     let mut run = location.clone();
     for (field, schema) in [
+        (
+            "args",
+            strings_map(
+                "Values for the arguments goals declare, over those in testrun.yml; secrets come only from TESTRUN_SECRET_NAME variables",
+            ),
+        ),
         (
             "tags",
             json!({"type":"array","items":{"type":"string"},"description":"Run only goals with one of these tags"}),

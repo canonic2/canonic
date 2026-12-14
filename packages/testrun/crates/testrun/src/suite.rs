@@ -9,7 +9,7 @@ use crate::goal::run::{GoalResult, Options, Status};
 use crate::program::config::{self, CliProject};
 use serde_json::{Value, json};
 use sha2::Digest;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,6 +24,8 @@ pub(crate) struct Request {
     pub(crate) config: Option<PathBuf>,
     pub(crate) project: Option<String>,
     pub(crate) goals: Vec<String>,
+    /// Argument values that win over those in testrun.yml.
+    pub(crate) args: BTreeMap<String, String>,
     pub(crate) tags: Vec<String>,
     pub(crate) filter: Option<String>,
     pub(crate) shard: Option<(u32, u32)>,
@@ -57,6 +59,12 @@ impl Request {
             config: args["config"].as_str().map(PathBuf::from),
             project: args["project"].as_str().map(str::to_owned),
             goals: strings("goals"),
+            args: args["args"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+                .collect(),
             tags: strings("tags"),
             filter: args["filter"].as_str().map(str::to_owned),
             shard: args["shard"].as_str().map(parse_shard).transpose()?,
@@ -118,11 +126,11 @@ fn under_root(project: &CliProject, path: PathBuf) -> PathBuf {
     inside.unwrap_or(path)
 }
 
-/// Goal files of a request, filtered and sharded, spelled beneath the
-/// project root so baseline entries, shards and reports see one name.
-pub(crate) fn select(project: &CliProject, request: &Request) -> Result<Vec<PathBuf>> {
+/// Every goal file at a request's locations, spelled beneath the project
+/// root so baseline entries, shards and reports see one name.
+fn find(project: &CliProject, request: &Request) -> Result<Vec<PathBuf>> {
     let paths = if request.goals.is_empty() {
-        project.config.goals.clone()
+        project.goal_paths()
     } else {
         request.goals.clone()
     };
@@ -133,6 +141,34 @@ pub(crate) fn select(project: &CliProject, request: &Request) -> Result<Vec<Path
     // The same goal given twice, in two spellings, runs once.
     goals.sort();
     goals.dedup();
+    Ok(goals)
+}
+
+/// Refuses a requested argument none of `goals` declares, which is most
+/// likely a typo that would leave a default in place. A goal that cannot say
+/// what it declares may declare it: the suite runs and that goal fails with
+/// the real problem.
+fn require_declared(goals: &[PathBuf], args: &BTreeMap<String, String>) -> Result<()> {
+    if args.is_empty() {
+        return Ok(());
+    }
+    let mut declared = BTreeSet::new();
+    for path in goals {
+        match crate::goal::declared_arguments(path) {
+            Some(names) => declared.extend(names),
+            None => return Ok(()),
+        }
+    }
+    match args.keys().find(|name| !declared.contains(*name)) {
+        Some(name) => Err(Error::invalid(format!(
+            "No goal declares the argument `{name}`; add it to `args` in a goal's front matter or check its spelling"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The goals a request's filter, shard and tags keep.
+fn narrow(project: &CliProject, request: &Request, mut goals: Vec<PathBuf>) -> Vec<PathBuf> {
     if let Some(filter) = &request.filter {
         goals.retain(|path| relative(project, path).contains(filter.as_str()));
     }
@@ -141,11 +177,12 @@ pub(crate) fn select(project: &CliProject, request: &Request) -> Result<Vec<Path
     }
     if !request.tags.is_empty() {
         goals.retain(|path| {
-            crate::goal::load(path)
-                .is_ok_and(|goal| goal.tags.iter().any(|tag| request.tags.contains(tag)))
+            // A goal whose tags cannot be read runs, and fails saying why.
+            crate::goal::tags(path)
+                .is_none_or(|tags| tags.iter().any(|tag| request.tags.contains(tag)))
         });
     }
-    Ok(goals)
+    goals
 }
 
 /// Goals the baseline expects to fail, by relative path.
@@ -177,7 +214,7 @@ fn baseline(project: &CliProject) -> Result<BTreeSet<String>> {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Entry {
     pub(crate) goal: String,
-    /// passed, failed, skipped, flaky, quarantined, known or fixed.
+    /// passed, review, failed, skipped, flaky, quarantined, known or fixed.
     pub(crate) outcome: &'static str,
     pub(crate) result: GoalResult,
 }
@@ -203,7 +240,29 @@ fn classify(
         // A goal the baseline expects to fail now passes: update the baseline.
         Status::Passed if known => "fixed",
         Status::Passed if first_failed => "flaky",
+        // Its steps passed, and someone still has to answer its questions.
+        Status::Passed if !result.reviews.is_empty() => "review",
         Status::Passed => "passed",
+    }
+}
+
+/// What every goal of a suite runs with. Requested arguments win over the
+/// project's.
+fn goal_options(project: &CliProject, request: &Request) -> Options {
+    let mut arguments = project.goals.args.clone();
+    arguments.extend(request.args.clone());
+    Options {
+        update_snapshots: request.update_snapshots,
+        keep_failed: request.keep_failed,
+        binaries: crate::program::binary::Binaries::default(),
+        timeout: project
+            .config
+            .suite
+            .timeout_ms
+            .map_or(crate::goal::run::GOAL_TIMEOUT, Duration::from_millis),
+        build: true,
+        services: crate::fixture::service::Pool::default(),
+        inputs: Arc::new(crate::goal::arguments::Inputs::from_environment(arguments)),
     }
 }
 
@@ -215,6 +274,7 @@ pub(crate) async fn run(request: Request) -> Result<Value> {
         &request.root,
         request.config.as_deref(),
         request.project.as_deref(),
+        config::SUITES,
     )?;
     if request.update_snapshots && crate::snapshot::under_ci() {
         return Err(Error::new(
@@ -222,7 +282,9 @@ pub(crate) async fn run(request: Request) -> Result<Value> {
             "Snapshots never update under CI; accept them locally",
         ));
     }
-    let goals = select(&project, &request)?;
+    let goals = find(&project, &request)?;
+    require_declared(&goals, &request.args)?;
+    let goals = narrow(&project, &request, goals);
     let known = baseline(&project)?;
     let suite = project.config.suite.clone();
     let jobs = request
@@ -233,16 +295,7 @@ pub(crate) async fn run(request: Request) -> Result<Value> {
         })
         .max(1);
     let retries = request.retries.or(suite.retries).unwrap_or(0);
-    let options = Options {
-        update_snapshots: request.update_snapshots,
-        keep_failed: request.keep_failed,
-        binaries: crate::program::binary::Binaries::default(),
-        timeout: suite
-            .timeout_ms
-            .map_or(crate::goal::run::GOAL_TIMEOUT, Duration::from_millis),
-        build: true,
-        services: crate::fixture::service::Pool::default(),
-    };
+    let options = goal_options(&project, &request);
     let project = Arc::new(project);
     let semaphore = Arc::new(tokio::sync::Semaphore::new(jobs as usize));
     let mut tasks = tokio::task::JoinSet::new();
@@ -346,27 +399,13 @@ async fn gather(
 
 /// The result of a goal whose run ended without producing one.
 fn stopped(path: &Path, message: String) -> GoalResult {
-    GoalResult {
-        path: path.to_owned(),
-        status: Status::Failed,
-        failure: Some(crate::goal::run::Failure {
-            message,
-            ..Default::default()
-        }),
-        skip_reason: None,
-        tags: crate::goal::load(path)
-            .map(|goal| goal.tags)
-            .unwrap_or_default(),
-        duration_ms: 0,
-        kept_root: None,
-        violations: Vec::new(),
-        leftovers: Vec::new(),
-        isolation: None,
-        fixture: None,
-        snapshots: crate::goal::run::SnapshotCounts::default(),
-        attempts: 1,
-        evidence: None,
-    }
+    let failure = crate::goal::run::Failure {
+        message,
+        ..Default::default()
+    };
+    let mut result = GoalResult::new(path, Status::Failed, Some(failure));
+    result.tags = crate::goal::tags(path).unwrap_or_default();
+    result
 }
 
 /// Whether a public tool belongs to suites.
@@ -398,8 +437,9 @@ pub(crate) fn accept(request: &Request, names: &[String]) -> Result<Value> {
         &request.root,
         request.config.as_deref(),
         request.project.as_deref(),
+        config::SUITES,
     )?;
-    let goals = select(&project, request)?;
+    let goals = narrow(&project, request, find(&project, request)?);
     let accepted = crate::snapshot::accept(&goals, names)?;
     Ok(json!({
         "accepted":accepted.iter().map(|p| relative(&project, p)).collect::<Vec<_>>(),
@@ -429,29 +469,31 @@ mod tests {
     async fn runs_goals_end_to_end() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let goals = root.join("tests/goals");
+        let goals = root.join("goals");
         std::fs::create_dir_all(&goals).unwrap();
-        let write = |name: &str, text: &str| std::fs::write(goals.join(name), text).unwrap();
+        let write = |name: &str, steps: &str| {
+            std::fs::write(goals.join(name), crate::goal::document(steps)).unwrap();
+        };
         write(
-            "pass.goal",
-            "env ACME=world\nrun /bin/sh -c 'echo hello $ACME; mkdir out; echo data > out/a.txt'\nstdout matches '^hello world$'\nfile out/a.txt == want.txt\n! stderr contains error\nviolations none\n-- want.txt --\ndata\n",
+            "pass.md",
+            "env ACME=world\nrun /bin/sh -c 'echo hello $ACME; mkdir out; echo data > out/a.txt'\nstdout matches '^hello world$'\nfile out/a.txt == want.txt\n! stderr contains error\nviolations none\n```\n\n```text file=want.txt\ndata\n",
         );
         write(
-            "fail.goal",
+            "fail.md",
             "run /bin/sh -c 'echo bad >&2; touch made.txt; exit 3'\n",
         );
         write(
-            "term-fail.goal",
+            "term-fail.md",
             "terminal /bin/sh -c 'echo Hello; sleep 5'\nwait text Nope within 300ms\n",
         );
-        write("snap.goal", "snapshot as greet /bin/echo hi\n");
+        write("snap.md", "snapshot as greet /bin/echo hi\n");
         write(
-            "term.goal",
+            "term.md",
             "terminal --size 40x5 /bin/sh -c 'printf \"Name: \"; read n; echo \"Hi $n\"'\nwait text Name:\ntype Ada\npress Enter\nwait text 'Hi Ada'\nscreen contains 'Hi Ada'\nwait exit 0\n",
         );
         let leak = root.join("leak.txt");
         write(
-            "guard.goal",
+            "guard.md",
             &format!(
                 "[!guard] skip 'no write guard'\nrun /bin/sh -c 'echo x > {}'\nexit nonzero\nviolation write leak.txt\n",
                 leak.display()
@@ -469,7 +511,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|g| g["goal"] == format!("tests/goals/{goal}"))
+                .find(|g| g["goal"] == format!("goals/{goal}"))
                 .map(|g| {
                     (
                         g["outcome"].as_str().unwrap().to_owned(),
@@ -478,18 +520,18 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(outcome("pass.goal").0, "passed", "{report:#}");
-        assert_eq!(outcome("term.goal").0, "passed", "{report:#}");
-        let (failed, message) = outcome("fail.goal");
+        assert_eq!(outcome("pass.md").0, "passed", "{report:#}");
+        assert_eq!(outcome("term.md").0, "passed", "{report:#}");
+        let (failed, message) = outcome("fail.md");
         assert_eq!(failed, "failed");
         assert!(
             message.as_str().unwrap().contains("exit code 3"),
             "{message}"
         );
-        let (snap, message) = outcome("snap.goal");
+        let (snap, message) = outcome("snap.md");
         assert_eq!(snap, "failed");
         assert!(message.as_str().unwrap().contains("is new"), "{message}");
-        let guarded = outcome("guard.goal").0;
+        let guarded = outcome("guard.md").0;
         assert!(guarded == "passed" || guarded == "skipped", "{report:#}");
         if guarded == "passed" {
             assert!(!leak.exists(), "the guard blocked the write");
@@ -498,7 +540,7 @@ mod tests {
         let junit = std::fs::read_to_string(root.join("report/junit.xml")).unwrap();
         assert!(junit.contains("tests=\"6\""), "{junit}");
         assert!(root.join("report/ctrf.json").exists());
-        let evidence = root.join("report/evidence/tests_goals_fail.goal");
+        let evidence = root.join("report/evidence/goals_fail.md");
         let result: Value =
             serde_json::from_slice(&std::fs::read(evidence.join("result.json")).unwrap()).unwrap();
         assert_eq!(
@@ -512,9 +554,9 @@ mod tests {
                 .unwrap()
                 .contains("bad")
         );
-        assert_eq!(outcome("term-fail.goal").0, "failed");
+        assert_eq!(outcome("term-fail.md").0, "failed");
         let cast = std::fs::read_to_string(
-            root.join("report/evidence/tests_goals_term-fail.goal/terminal-1.cast"),
+            root.join("report/evidence/goals_term-fail.md/terminal-1.cast"),
         )
         .unwrap();
         assert!(cast.starts_with("{") && cast.contains("Hello"), "{cast}");
@@ -547,12 +589,12 @@ mod tests {
             ),
         )
         .unwrap();
-        let goals = root.join("tests/goals");
+        let goals = root.join("goals");
         std::fs::create_dir_all(&goals).unwrap();
         for name in ["a", "b", "c"] {
             std::fs::write(
-                goals.join(format!("{name}.goal")),
-                "use api\nrun /bin/sh -c 'echo $ACME_API_URL'\nstdout contains http://\n",
+                goals.join(format!("{name}.md")),
+                "---\nuse: [api]\n---\n\n```goal\nrun /bin/sh -c 'echo $ACME_API_URL'\nstdout contains http://\n```\n",
             )
             .unwrap();
         }
@@ -597,13 +639,15 @@ mod tests {
             "version: 2\nprojects:\n  acme:\n    root: .\n    kind: cli\n    cli:\n      suite:\n        baseline: tests/known-failures.txt\n",
         )
         .unwrap();
-        let goals = root.join("tests/goals");
+        let goals = root.join("goals");
         std::fs::create_dir_all(&goals).unwrap();
-        std::fs::write(goals.join("known.goal"), "run /bin/sh -c 'exit 3'\n").unwrap();
-        std::fs::write(goals.join("fixed.goal"), "run /bin/sh -c 'exit 0'\n").unwrap();
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        let exits = |code: u8| crate::goal::document(&format!("run /bin/sh -c 'exit {code}'\n"));
+        std::fs::write(goals.join("known.md"), exits(3)).unwrap();
+        std::fs::write(goals.join("fixed.md"), exits(0)).unwrap();
         std::fs::write(
             root.join("tests/known-failures.txt"),
-            "tests/goals/known.goal\ntests/goals/fixed.goal\n",
+            "goals/known.md\ngoals/fixed.md\n",
         )
         .unwrap();
         let run_goals = |goals: Vec<String>| {
@@ -614,57 +658,223 @@ mod tests {
                 ..Request::default()
             })
         };
-        let known = alias.join("tests/goals/known.goal");
+        let known = alias.join("goals/known.md");
         let report = run_goals(vec![
             known.to_string_lossy().into_owned(),
-            "tests/../tests/goals/known.goal".into(),
+            "goals/../goals/known.md".into(),
         ])
         .await
         .unwrap();
         assert_eq!(report["counts"]["total"], 1, "{report:#}");
-        assert_eq!(report["goals"][0]["goal"], "tests/goals/known.goal");
+        assert_eq!(report["goals"][0]["goal"], "goals/known.md");
         assert_eq!(report["goals"][0]["outcome"], "known", "{report:#}");
         assert_eq!(report["state"], "passed");
-        let fixed = root.join("tests/goals/fixed.goal");
+        let fixed = root.join("goals/fixed.md");
         let report = run_goals(vec![fixed.to_string_lossy().into_owned()])
             .await
             .unwrap();
-        assert_eq!(report["goals"][0]["goal"], "tests/goals/fixed.goal");
+        assert_eq!(report["goals"][0]["goal"], "goals/fixed.md");
         assert_eq!(report["goals"][0]["outcome"], "fixed", "{report:#}");
         // A goal reached through a symlinked directory inside the root keeps
         // the name it was found under.
         std::fs::create_dir_all(root.join("shared")).unwrap();
-        std::fs::write(root.join("shared/linked.goal"), "run /bin/sh -c 'exit 3'\n").unwrap();
-        std::os::unix::fs::symlink("../../shared", goals.join("shared")).unwrap();
+        std::fs::write(root.join("shared/linked.md"), exits(3)).unwrap();
+        std::os::unix::fs::symlink("../shared", goals.join("shared")).unwrap();
         std::fs::write(
             root.join("tests/known-failures.txt"),
-            "tests/goals/shared/linked.goal\n",
+            "goals/shared/linked.md\n",
         )
         .unwrap();
-        let linked = alias.join("tests/goals/shared/linked.goal");
+        let linked = alias.join("goals/shared/linked.md");
         let report = run_goals(vec![
-            "tests/goals/shared/linked.goal".into(),
+            "goals/shared/linked.md".into(),
             linked.to_string_lossy().into_owned(),
         ])
         .await
         .unwrap();
         assert_eq!(report["counts"]["total"], 1, "{report:#}");
-        assert_eq!(report["goals"][0]["goal"], "tests/goals/shared/linked.goal");
+        assert_eq!(report["goals"][0]["goal"], "goals/shared/linked.md");
         assert_eq!(report["goals"][0]["outcome"], "known", "{report:#}");
         // A goal outside the root keeps the path it was given.
         let outside = tempfile::tempdir().unwrap();
-        let elsewhere = outside.path().canonicalize().unwrap().join("other.goal");
-        std::fs::write(&elsewhere, "run /bin/sh -c 'exit 0'\n").unwrap();
+        let elsewhere = outside.path().canonicalize().unwrap().join("other.md");
+        std::fs::write(&elsewhere, exits(0)).unwrap();
         let report = run_goals(vec![elsewhere.to_string_lossy().into_owned()])
             .await
             .unwrap();
         assert_eq!(report["goals"][0]["goal"], json!(elsewhere), "{report:#}");
     }
 
+    /// Arguments come from the request, then testrun.yml, then the goal, and
+    /// a name no goal declares is refused, whatever the filter leaves out.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn arguments_reach_goals_and_unknown_ones_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(
+            root.join("testrun.yml"),
+            "version: 2\nprojects:\n  acme:\n    root: .\n    kind: cli\n    goals:\n      args:\n        team: from-config\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("goals")).unwrap();
+        std::fs::write(
+            root.join("goals/args.md"),
+            "---\nargs:\n  name: from-goal\n  team: from-goal\n  port: from-goal\n---\n# Arguments\n\n```goal\nrun /bin/echo ${{ name }} ${{ team }} ${{ port }}\nstdout contains 'a b from-config from-goal'\n```\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("goals/needs.md"),
+            "---\nargs:\n  url:\ntags: [quarantine]\n---\n```goal\nrun /bin/echo ${{ url }}\n```\n",
+        )
+        .unwrap();
+        let request = |args: &[(&str, &str)], filter: Option<&str>| Request {
+            root: root.clone(),
+            args: args
+                .iter()
+                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+                .collect(),
+            filter: filter.map(str::to_owned),
+            keep_failed: false,
+            ..Request::default()
+        };
+        let report = run(request(&[("name", "a b")], None)).await.unwrap();
+        assert_eq!(report["goals"][0]["outcome"], "passed", "{report:#}");
+        // A goal that cannot start still carries its tags.
+        let needs = &report["goals"][1];
+        assert_eq!(needs["outcome"], "quarantined", "{report:#}");
+        let message = needs["failure"]["message"].as_str().unwrap();
+        assert!(message.contains("--arg url=VALUE"), "{message}");
+
+        let error = run(request(&[("nmae", "x")], None)).await.unwrap_err();
+        assert!(error.message.contains("`nmae`"), "{error}");
+        let report = run(request(&[("url", "x")], Some("needs"))).await.unwrap();
+        assert_eq!(report["counts"]["passed"], 1, "{report:#}");
+        run(request(&[("url", "x")], Some("args"))).await.unwrap();
+
+        // A tag filter never hides a goal whose tags cannot be read.
+        std::fs::write(root.join("goals/old.goal"), "tag smoke\nrun /bin/echo\n").unwrap();
+        std::fs::write(
+            root.join("goals/typo.md"),
+            "---\ntag: [smoke]\n---\n```goal\nrun /bin/echo\n```\n",
+        )
+        .unwrap();
+        let report = run(Request {
+            tags: vec!["smoke".into()],
+            ..request(&[], None)
+        })
+        .await
+        .unwrap();
+        assert_eq!(report["counts"]["failed"], 2, "{report:#}");
+        assert_eq!(report["counts"]["total"], 2, "{report:#}");
+    }
+
+    /// A goal with questions never counts as passed, and it leaves what its
+    /// reviewer needs.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn goals_with_questions_need_a_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("goals")).unwrap();
+        std::fs::write(
+            root.join("goals/help.md"),
+            "# Help\n\n```goal\nrun /bin/echo usage text\n```\n\n## Judge it\n\n```review\nIs it clear?\n```\n",
+        )
+        .unwrap();
+        let report = run(Request {
+            root: root.clone(),
+            report_dir: Some(root.join("report")),
+            keep_failed: false,
+            ..Request::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(report["state"], "passed", "{report:#}");
+        assert_eq!(report["counts"]["passed"], 0);
+        assert_eq!(report["counts"]["review"], 1);
+        assert_eq!(
+            report["goals"][0]["reviews"],
+            json!([{"line":9,"section":"Judge it","text":"Is it clear?"}])
+        );
+        let transcript =
+            std::fs::read_to_string(root.join("report/evidence/goals_help.md/transcript.txt"))
+                .unwrap();
+        assert!(transcript.contains("usage text"), "{transcript}");
+        let junit = std::fs::read_to_string(root.join("report/junit.xml")).unwrap();
+        assert!(junit.contains("needs review"), "{junit}");
+    }
+
+    /// A secret the program prints is compared as it is and never written.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn secrets_never_reach_results_or_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("secret.md");
+        let head = "---\nsecrets: [token, key]\n---\n\n## Print it\n\n```goal\nenv TOKEN=${{ secrets.token }}\nenv KEY=${{ secrets.key }}\n";
+        let options = Options {
+            update_snapshots: false,
+            keep_failed: false,
+            binaries: crate::program::binary::Binaries::default(),
+            timeout: crate::goal::run::GOAL_TIMEOUT,
+            build: true,
+            services: crate::fixture::service::Pool::default(),
+            inputs: Arc::new(crate::goal::arguments::Inputs::fixed(
+                &[],
+                &[
+                    ("TESTRUN_SECRET_TOKEN", "hunter2"),
+                    ("TESTRUN_SECRET_KEY", "ab1\ncd2"),
+                ],
+            )),
+        };
+        let project = CliProject::unconfigured(root.clone());
+        let goal = async |steps: &str| {
+            std::fs::write(&path, format!("{head}{steps}```\n")).unwrap();
+            crate::goal::run::run(&project, &path, &options).await
+        };
+        let passed = goal("run /bin/sh -c 'echo $TOKEN'\nstdout contains ${{ secrets.token }}\n");
+        assert_eq!(passed.await.status, Status::Passed);
+        let failed = goal(
+            "run /bin/sh -c 'echo $TOKEN; echo $TOKEN >&2; echo x > $TOKEN' ${{ secrets.token }}\nstdout contains never\n",
+        )
+        .await;
+        let failure = failed.failure.as_ref().unwrap();
+        assert_eq!(failure.section.as_deref(), Some("Print it"));
+        let written = json!(failed).to_string();
+        assert!(written.contains("[SECRET]"), "{written}");
+        assert!(!written.contains("hunter2"), "{written}");
+        // The diff puts a mark before every line of the multi-line secret.
+        let failed = goal(
+            "run /bin/sh -c 'echo \"$KEY\"'\nstdout == want.txt\n```\n\n```text file=want.txt\nother\n",
+        )
+        .await;
+        let diff = failed.failure.unwrap().diff.unwrap();
+        assert!(diff.contains("[SECRET]"), "{diff}");
+        assert!(!diff.contains("ab1") && !diff.contains("cd2"), "{diff}");
+        goal("snapshot /bin/sh -c 'echo $TOKEN' ${{ secrets.token }}\n").await;
+        let mut pending = Vec::new();
+        let mut stack = vec![root.join("snapshots")];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                if entry.path().is_dir() {
+                    stack.push(entry.path());
+                } else {
+                    pending.push(entry.path());
+                }
+            }
+        }
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert!(!pending[0].to_string_lossy().contains("hunter2"));
+        let snapshot = std::fs::read_to_string(&pending[0]).unwrap();
+        assert!(snapshot.contains("[SECRET]"), "{snapshot}");
+        assert!(!snapshot.contains("hunter2"), "{snapshot}");
+    }
+
     /// A goal whose task panics stays in the report as a failure.
     #[tokio::test]
     async fn a_panicked_goal_is_reported_failed() {
-        let goals = vec![PathBuf::from("ok.goal"), PathBuf::from("boom.goal")];
+        let goals = vec![PathBuf::from("ok.md"), PathBuf::from("boom.md")];
         let mut tasks = tokio::task::JoinSet::new();
         let mut indexes = HashMap::new();
         let ok = goals[0].clone();
@@ -694,7 +904,7 @@ mod tests {
 
     #[test]
     fn shards_partition_goals() {
-        let names: Vec<String> = (0..50).map(|i| format!("tests/goals/g{i}.goal")).collect();
+        let names: Vec<String> = (0..50).map(|i| format!("goals/g{i}.md")).collect();
         let mut total = 0;
         for index in 1..=3 {
             total += names.iter().filter(|n| in_shard(n, (index, 3))).count();
@@ -707,22 +917,7 @@ mod tests {
 
     #[test]
     fn classifies_outcomes() {
-        let result = |status| GoalResult {
-            path: PathBuf::from("a.goal"),
-            status,
-            failure: None,
-            skip_reason: None,
-            tags: Vec::new(),
-            duration_ms: 0,
-            kept_root: None,
-            violations: Vec::new(),
-            leftovers: Vec::new(),
-            isolation: None,
-            fixture: None,
-            snapshots: crate::goal::run::SnapshotCounts::default(),
-            attempts: 1,
-            evidence: None,
-        };
+        let result = |status| GoalResult::new(Path::new("a.md"), status, None);
         assert_eq!(
             classify(&result(Status::Passed), true, false, false),
             "flaky"
@@ -740,7 +935,7 @@ mod tests {
             "known"
         );
         let entry = Entry {
-            goal: "a.goal".into(),
+            goal: "a.md".into(),
             outcome: "flaky",
             result: result(Status::Passed),
         };

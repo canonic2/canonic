@@ -157,7 +157,7 @@ async fn terminal_sessions_drive_a_prompt_and_save_a_goal() {
         .unwrap_err();
     assert_eq!(refused.code, "MOUSE_DISABLED");
     assert_eq!(refused.details.unwrap()["dispatched"], false);
-    let goal = dir.path().join("tests/goals/recorded.goal");
+    let goal = dir.path().join("goals/recorded.md");
     let closed = owners
         .call(
             "program_disconnect",
@@ -172,7 +172,7 @@ async fn terminal_sessions_drive_a_prompt_and_save_a_goal() {
         text.contains("wait text Name:\ntype Ada\npress Enter"),
         "{text}"
     );
-    crate::goal::syntax::parse(&text).unwrap();
+    crate::goal::markdown::parse(&text, &Default::default()).unwrap();
 }
 
 /// A refused `saveGoal` leaves the target connected and its run root in
@@ -189,7 +189,7 @@ async fn a_refused_save_goal_keeps_the_session() {
     .await;
     let id = connected["targetId"].as_str().unwrap().to_owned();
     let run_root = PathBuf::from(connected["runRoot"].as_str().unwrap());
-    let existing = dir.path().join("tests/goals/explored.goal");
+    let existing = dir.path().join("goals/explored.md");
     std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
     std::fs::write(&existing, "# kept\n").unwrap();
     let refused = owners
@@ -210,7 +210,7 @@ async fn a_refused_save_goal_keeps_the_session() {
         run_root.exists(),
         "the run root stays while the program runs"
     );
-    let other = dir.path().join("tests/goals/other.goal");
+    let other = dir.path().join("goals/other.md");
     let closed = owners
         .call(
             "program_disconnect",

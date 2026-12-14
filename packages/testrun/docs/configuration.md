@@ -194,9 +194,11 @@ support. Named native builds currently use the existing iOS/Android Xcode,
 Gradle, React Native, Expo, Flutter and custom builder paths. Other operations
 report unavailable capabilities explicitly.
 
-A project's optional `cli` block declares the binaries, fixtures, isolation
-and goal files for testing command-line programs, terminal UIs and MCP servers.
-[Test command-line programs](cli-targets.md) describes it.
+A project's optional `cli` block declares the binaries, fixtures and isolation
+for testing command-line programs, terminal UIs and MCP servers. Its optional
+`goals` block says where the project's goals live (`paths`, default `goals`)
+and gives them shared argument values (`args`).
+[Test command-line programs](cli-targets.md) describes both.
 
 ## Inspect and select
 

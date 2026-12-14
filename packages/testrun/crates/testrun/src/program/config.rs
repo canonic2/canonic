@@ -21,8 +21,8 @@ pub(crate) struct CliConfig {
     pub(crate) fixtures: BTreeMap<String, FixtureSpec>,
     #[serde(default)]
     pub(crate) environment: EnvironmentSpec,
-    #[serde(default = "default_goals")]
-    pub(crate) goals: Vec<String>,
+    /// Goal locations for projects that do not set `goals.paths`.
+    pub(crate) goals: Option<Vec<String>>,
     /// Project placeholders: `[NAME]` → regular expression.
     #[serde(default)]
     pub(crate) redact: BTreeMap<String, String>,
@@ -30,8 +30,39 @@ pub(crate) struct CliConfig {
     pub(crate) suite: SuiteSpec,
 }
 
-fn default_goals() -> Vec<String> {
-    vec!["tests/goals".to_owned()]
+/// The project's `goals` block: where its goals live, for every target, and
+/// the argument values they share.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GoalsConfig {
+    paths: Option<Vec<String>>,
+    #[serde(default)]
+    pub(crate) args: BTreeMap<String, String>,
+}
+
+/// The JSON schema of the `goals` block.
+pub(crate) fn goals_schema() -> Value {
+    object(json!({"paths":goal_paths(),"args":env()}), &[])
+}
+
+fn goal_paths() -> Value {
+    json!({"type":"array","minItems":1,"maxItems":64,"items":text()})
+}
+
+fn decode_goals(value: &Value) -> Result<GoalsConfig> {
+    let goals: GoalsConfig = serde_json::from_value(value.clone())
+        .map_err(|error| Error::new("CONFIG_INVALID", format!("Invalid goals block: {error}")))?;
+    if let Some(name) = goals
+        .args
+        .keys()
+        .find(|name| !crate::goal::arguments::valid_name(name))
+    {
+        return Err(invalid(
+            "/goals/args".into(),
+            format!("`{name}` is not an argument name; use letters, digits, `-` and `_`"),
+        ));
+    }
+    Ok(goals)
 }
 
 /// A binary under test: built by an explicit command, then recorded by path,
@@ -179,12 +210,14 @@ pub(crate) struct SuiteSpec {
     pub(crate) keep_failed_days: Option<u32>,
 }
 
-/// A project with a `cli` block, resolved against its application root.
+/// A project with a `cli` or `goals` block, resolved against its application
+/// root.
 #[derive(Clone, Debug)]
 pub(crate) struct CliProject {
     pub(crate) name: Option<String>,
     pub(crate) root: PathBuf,
     pub(crate) config: CliConfig,
+    pub(crate) goals: GoalsConfig,
 }
 
 impl CliProject {
@@ -193,11 +226,17 @@ impl CliProject {
         Self {
             name: None,
             root,
-            config: CliConfig {
-                goals: default_goals(),
-                ..CliConfig::default()
-            },
+            config: CliConfig::default(),
+            goals: GoalsConfig::default(),
         }
+    }
+    /// Where the project's goals live.
+    pub(crate) fn goal_paths(&self) -> Vec<String> {
+        self.goals
+            .paths
+            .clone()
+            .or_else(|| self.config.goals.clone())
+            .unwrap_or_else(|| vec!["goals".to_owned()])
     }
     /// The project as JSON for results.
     pub(crate) fn describe(&self) -> Value {
@@ -262,7 +301,7 @@ pub(crate) fn schema(local: bool) -> Value {
             "binaries":{"type":"object","maxProperties":32,"additionalProperties":binary},
             "fixtures":{"type":"object","maxProperties":256,"additionalProperties":fixture},
             "environment":environment,
-            "goals":{"type":"array","minItems":1,"maxItems":64,"items":text()},
+            "goals":goal_paths(),
             "redact":{"type":"object","maxProperties":64,"additionalProperties":text()},
             "suite":suite,
         }),
@@ -423,13 +462,19 @@ fn validate_redactions(config: &CliConfig) -> Result<()> {
     Ok(())
 }
 
+/// The blocks that make a project one for a program target.
+pub(crate) const PROGRAMS: &[&str] = &["cli"];
+/// The blocks that make a project one for suites.
+pub(crate) const SUITES: &[&str] = &["cli", "goals"];
+
 /// Loads the CLI project for `root`: the named project, or the only project
-/// with a `cli` block. Returns a configuration-free project when the
+/// with one of `blocks`. Returns a configuration-free project when the
 /// configuration declares none.
 pub(crate) fn load(
     root: &Path,
     config: Option<&Path>,
     project: Option<&str>,
+    blocks: &[&str],
 ) -> Result<CliProject> {
     if !root.is_absolute() {
         return Err(Error::invalid("Use an absolute project directory"));
@@ -455,7 +500,7 @@ pub(crate) fn load(
                 .as_object()
                 .into_iter()
                 .flatten()
-                .filter(|(_, project)| project.get("cli").is_some())
+                .filter(|(_, project)| blocks.iter().any(|block| project.get(block).is_some()))
                 .map(|(name, _)| name.clone())
                 .collect();
             match candidates.as_slice() {
@@ -464,7 +509,10 @@ pub(crate) fn load(
                 _ => {
                     return Err(Error::new(
                         "PROJECT_REQUIRED",
-                        "Several projects declare a cli block; select one with project",
+                        format!(
+                            "Several projects declare a {} block; select one with project",
+                            blocks.join(" or ")
+                        ),
                     )
                     .details(json!({"projects":candidates})));
                 }
@@ -472,21 +520,21 @@ pub(crate) fn load(
         }
     };
     let selected = crate::configuration::projects::select_at(root, config, &name)?;
-    let config = match &selected.project.cli {
-        Some(value) => {
-            decode(value).map_err(|error| crate::configuration::projects::argument(error, &name))?
-        }
-        None => {
-            return Err(Error::new(
-                "CLI_NOT_CONFIGURED",
-                "The selected project has no cli block; add `cli: {}` to test command-line programs",
-            ));
-        }
-    };
+    let (cli, goals) = (&selected.project.cli, &selected.project.goals);
+    if cli.is_none() && goals.is_none() {
+        return Err(Error::new(
+            "CLI_NOT_CONFIGURED",
+            "The selected project has no cli or goals block; add `cli: {}` to test command-line programs",
+        ));
+    }
+    let at = |error| crate::configuration::projects::argument(error, &name);
+    let config = cli.as_ref().map(decode).transpose().map_err(at)?;
+    let goals = goals.as_ref().map(decode_goals).transpose().map_err(at)?;
     Ok(CliProject {
-        name: Some(name),
+        config: config.unwrap_or_default(),
+        goals: goals.unwrap_or_default(),
         root: selected.root,
-        config,
+        name: Some(name),
     })
 }
 
@@ -497,7 +545,6 @@ mod tests {
     #[test]
     fn decodes_defaults_and_full_blocks() {
         let config = decode(&json!({})).unwrap();
-        assert_eq!(config.goals, ["tests/goals"]);
         assert_eq!(config.environment.isolation, IsolationMode::Auto);
         let config = decode(&json!({
             "binaries":{"acme":{"path":"target/debug/acme","build":{"command":["cargo","build"]},"version":["--version"]}},
@@ -509,6 +556,57 @@ mod tests {
         .unwrap();
         assert_eq!(config.fixtures["repo"].extends.as_deref(), Some("base"));
         assert_eq!(config.environment.home, HomeMode::Strict);
+    }
+
+    /// Goals belong to the project, not to its CLI settings; a path set in
+    /// the `cli` block still counts when `goals` names none.
+    #[test]
+    fn goals_are_a_project_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let load_with = |blocks: &str| {
+            std::fs::write(
+                dir.path().join("testrun.yml"),
+                format!("version: 2\nprojects:\n  acme:\n    root: .\n    kind: web\n{blocks}"),
+            )
+            .unwrap();
+            load(dir.path(), None, None, SUITES)
+        };
+        let project = load_with("    goals:\n      args:\n        url: http://a\n").unwrap();
+        assert_eq!(project.name.as_deref(), Some("acme"));
+        assert_eq!(project.goal_paths(), ["goals"]);
+        assert_eq!(project.goals.args["url"], "http://a");
+        let cli = "    cli:\n      goals: [README.md]\n";
+        assert_eq!(load_with(cli).unwrap().goal_paths(), ["README.md"]);
+        let both = format!("{cli}    goals:\n      paths: [qa]\n");
+        assert_eq!(load_with(&both).unwrap().goal_paths(), ["qa"]);
+        let error = load_with("    goals:\n      args:\n        a b: x\n").unwrap_err();
+        assert_eq!(error.code, "CONFIG_INVALID", "{error}");
+        // One machine's values stay in its own file.
+        std::fs::write(
+            dir.path().join("testrun.local.yml"),
+            "version: 2\nprojects:\n  acme:\n    goals:\n      args:\n        url: http://mine\n",
+        )
+        .unwrap();
+        let shared = "    goals:\n      args:\n        url: http://a\n        team: core\n";
+        let project = load_with(shared).unwrap();
+        assert_eq!(project.goals.args["url"], "http://mine");
+        assert_eq!(project.goals.args["team"], "core");
+    }
+
+    /// Goals added to a web project leave program targets on the project
+    /// with a `cli` block.
+    #[test]
+    fn programs_ignore_projects_that_only_have_goals() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("testrun.yml"),
+            "version: 2\nprojects:\n  tool:\n    root: .\n    kind: cli\n    cli: {}\n  web:\n    root: .\n    kind: web\n    goals: {}\n",
+        )
+        .unwrap();
+        let project = load(dir.path(), None, None, PROGRAMS).unwrap();
+        assert_eq!(project.name.as_deref(), Some("tool"));
+        let error = load(dir.path(), None, None, SUITES).unwrap_err();
+        assert_eq!(error.code, "PROJECT_REQUIRED");
     }
 
     #[test]

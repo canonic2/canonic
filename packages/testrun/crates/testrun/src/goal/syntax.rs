@@ -1,28 +1,53 @@
-//! Goal file syntax: line-oriented steps, condition guards and inline files.
+//! Step syntax: one step per line, with condition guards and arguments.
 //!
-//! The format follows the testscript lineage. Each nonblank line outside the
-//! inline-file archive is one step. Words split on whitespace; single quotes
-//! keep text literally (`''` is one quote) and double quotes accept `\n`,
-//! `\t`, `\e`, `\\`, `\"` and `\xHH`. Lines start with optional `[cond]` or
-//! `[!cond]` guards and an optional `!` that negates an assertion. The
-//! archive starts at the first `-- path --` line.
+//! Words split on whitespace; single quotes keep text literally (`''` is one
+//! quote) and double quotes accept `\n`, `\t`, `\e`, `\\`, `\"`, `\$` and
+//! `\xHH`. Lines start with optional `[cond]` or `[!cond]` guards and an
+//! optional `!` that negates an assertion. `${{ name }}` is replaced after
+//! words are split, quoted or not, so its value always stays inside one word.
 
+use super::arguments::{Mask, Values};
 use std::fmt;
 use std::time::Duration;
 
 /// Finding operations a `violation` step can name.
 pub(crate) const VIOLATION_OPERATIONS: &[&str] = &["write", "network", "keychain"];
 
-/// A parsed goal: header tags, steps and inline files.
+/// A parsed goal: header tags, steps, inline files and review questions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Goal {
     pub(crate) tags: Vec<String>,
     pub(crate) timeout: Option<Duration>,
     pub(crate) steps: Vec<Step>,
     pub(crate) files: Vec<InlineFile>,
+    /// Markdown headings with their lines; each names the steps below it.
+    pub(crate) headings: Vec<(usize, String)>,
+    pub(crate) reviews: Vec<Review>,
+    /// Hides the goal's secrets in everything the run reports.
+    pub(crate) mask: Mask,
 }
 
-/// One inline file from the archive section.
+impl Goal {
+    /// The heading above `line`.
+    pub(crate) fn section(&self, line: usize) -> Option<&str> {
+        self.headings
+            .iter()
+            .take_while(|(at, _)| *at < line)
+            .last()
+            .map(|(_, heading)| heading.as_str())
+    }
+}
+
+/// Questions only a person or agent can answer.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Review {
+    pub(crate) line: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) section: Option<String>,
+    pub(crate) text: String,
+}
+
+/// One inline file from a `file=PATH` block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InlineFile {
     pub(crate) path: String,
@@ -192,55 +217,25 @@ impl fmt::Display for SyntaxError {
     }
 }
 
-/// Parses goal file text.
-pub(crate) fn parse(text: &str) -> Result<Goal, SyntaxError> {
-    let mut goal = Goal::default();
-    let mut lines = text.lines().enumerate().peekable();
-    while let Some((index, raw)) = lines.next() {
-        let line = index + 1;
-        if let Some(path) = archive_marker(raw) {
-            parse_archive(&mut goal, path, line, &mut lines)?;
-            break;
-        }
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let error = |message: String| SyntaxError { line, message };
-        let words = split_words(trimmed).map_err(error)?;
-        parse_line(&mut goal, line, words)?;
-    }
-    Ok(goal)
-}
-
-fn archive_marker(line: &str) -> Option<&str> {
-    let inner = line.strip_prefix("-- ")?.strip_suffix(" --")?.trim();
-    (!inner.is_empty()).then_some(inner)
-}
-
-fn parse_archive<'a>(
+/// Adds the step on one line to `goal`. Blank lines and `#` comments add
+/// nothing.
+pub(crate) fn parse_line(
     goal: &mut Goal,
-    first: &'a str,
-    first_line: usize,
-    lines: &mut std::iter::Peekable<impl Iterator<Item = (usize, &'a str)>>,
+    line: usize,
+    raw: &str,
+    values: &Values,
 ) -> Result<(), SyntaxError> {
-    let mut path = first.to_owned();
-    let mut start = first_line;
-    let mut contents = String::new();
-    for (index, raw) in lines {
-        if let Some(next) = archive_marker(raw) {
-            push_file(goal, path, std::mem::take(&mut contents), start)?;
-            path = next.to_owned();
-            start = index + 1;
-            continue;
-        }
-        contents.push_str(raw);
-        contents.push('\n');
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return Ok(());
     }
-    push_file(goal, path, contents, start)
+    let error = |message: String| SyntaxError { line, message };
+    let words = tokenize(trimmed, Some(values)).map_err(error)?;
+    parse_words(goal, line, &words)
 }
 
-fn push_file(
+/// Adds an inline file to `goal`.
+pub(crate) fn push_file(
     goal: &mut Goal,
     path: String,
     contents: String,
@@ -279,25 +274,40 @@ pub(crate) fn safe_relative_path(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-fn parse_line(goal: &mut Goal, line: usize, words: Vec<String>) -> Result<(), SyntaxError> {
+fn parse_words(goal: &mut Goal, line: usize, words: &[Word]) -> Result<(), SyntaxError> {
     let error = |message: String| SyntaxError { line, message };
-    let mut rest = words.as_slice();
+    let mut rest = words;
     let mut conditions = Vec::new();
-    while let Some(word) = rest.first() {
-        let Some(inner) = word.strip_prefix('[').and_then(|w| w.strip_suffix(']')) else {
+    while let Some(word) = rest.first().filter(|word| !word.substituted) {
+        let Some(inner) = word
+            .text
+            .strip_prefix('[')
+            .and_then(|w| w.strip_suffix(']'))
+        else {
             break;
         };
         conditions.push(parse_condition(inner).map_err(error)?);
         rest = &rest[1..];
     }
     let mut negated = false;
-    if rest.first().is_some_and(|word| word == "!") {
+    if rest
+        .first()
+        .is_some_and(|word| word.text == "!" && !word.substituted)
+    {
         negated = true;
         rest = &rest[1..];
     }
     let Some((command, args)) = rest.split_first() else {
         return Err(error("a condition must be followed by a step".to_owned()));
     };
+    if command.substituted {
+        return Err(error(
+            "`${{ … }}` can fill in a step's words, not its name or conditions".to_owned(),
+        ));
+    }
+    let command = &command.text;
+    let args: Vec<String> = args.iter().map(|word| word.text.clone()).collect();
+    let args = args.as_slice();
     match command.as_str() {
         "tag" if conditions.is_empty() && !negated => {
             if args.is_empty() {
@@ -820,8 +830,63 @@ pub(crate) fn parse_duration(value: &str) -> Result<Duration, String> {
     Ok(duration)
 }
 
-/// Splits one line into words with goal quoting rules.
+type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+
+/// One word of a line.
+struct Word {
+    text: String,
+    /// Whether any of it came from `${{ … }}`.
+    substituted: bool,
+}
+
+impl Word {
+    /// Adds `c`, or the value of the `${{ … }}` it opens.
+    fn push(
+        &mut self,
+        c: char,
+        chars: &mut Chars<'_>,
+        values: Option<&Values>,
+    ) -> Result<(), String> {
+        if c == '$'
+            && let Some(values) = values
+            && let Some(reference) = reference(chars)?
+        {
+            self.text.push_str(&values.get(&reference)?);
+            self.substituted = true;
+        } else {
+            self.text.push(c);
+        }
+        Ok(())
+    }
+}
+
+/// Reads the rest of `${{ … }}` after its `$`, or nothing when no `{{`
+/// follows.
+fn reference(chars: &mut Chars<'_>) -> Result<Option<String>, String> {
+    let mut ahead = chars.clone();
+    if ahead.next() != Some('{') || ahead.next() != Some('{') {
+        return Ok(None);
+    }
+    let mut name = String::new();
+    while let Some(c) = ahead.next() {
+        if c == '}' && ahead.peek() == Some(&'}') {
+            ahead.next();
+            *chars = ahead;
+            return Ok(Some(name.trim().to_owned()));
+        }
+        name.push(c);
+    }
+    Err("`${{` needs a closing `}}`".to_owned())
+}
+
+/// Splits one line into words with goal quoting rules; `${{ … }}` stays as
+/// written.
 pub(crate) fn split_words(line: &str) -> Result<Vec<String>, String> {
+    let words = tokenize(line, None)?;
+    Ok(words.into_iter().map(|word| word.text).collect())
+}
+
+fn tokenize(line: &str, values: Option<&Values>) -> Result<Vec<Word>, String> {
     let mut words = Vec::new();
     let mut chars = line.chars().peekable();
     loop {
@@ -831,7 +896,10 @@ pub(crate) fn split_words(line: &str) -> Result<Vec<String>, String> {
         if chars.peek().is_none() {
             return Ok(words);
         }
-        let mut word = String::new();
+        let mut word = Word {
+            text: String::new(),
+            substituted: false,
+        };
         while let Some(&c) = chars.peek() {
             if c.is_whitespace() {
                 break;
@@ -842,30 +910,31 @@ pub(crate) fn split_words(line: &str) -> Result<Vec<String>, String> {
                     match chars.next() {
                         Some('\'') if chars.peek() == Some(&'\'') => {
                             chars.next();
-                            word.push('\'');
+                            word.text.push('\'');
                         }
                         Some('\'') => break,
-                        Some(c) => word.push(c),
+                        Some(c) => word.push(c, &mut chars, values)?,
                         None => return Err("unterminated single quote".to_owned()),
                     }
                 },
                 '"' => loop {
                     match chars.next() {
                         Some('"') => break,
-                        Some('\\') => word.push(unescape(&mut chars)?),
-                        Some(c) => word.push(c),
+                        Some('\\') => word.text.push(unescape(&mut chars)?),
+                        Some(c) => word.push(c, &mut chars, values)?,
                         None => return Err("unterminated double quote".to_owned()),
                     }
                 },
-                c => word.push(c),
+                c => word.push(c, &mut chars, values)?,
             }
         }
         words.push(word);
     }
 }
 
-fn unescape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<char, String> {
+fn unescape(chars: &mut Chars<'_>) -> Result<char, String> {
     Ok(match chars.next() {
+        Some('$') => '$',
         Some('n') => '\n',
         Some('t') => '\t',
         Some('r') => '\r',
@@ -883,16 +952,19 @@ fn unescape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<char
     })
 }
 
-/// Quotes one word so [`split_words`] reads it back unchanged.
+/// Quotes one word so a step reads it back unchanged.
 pub(crate) fn quote_word(word: &str) -> String {
+    // Only double quotes can escape the `$` that would open an argument.
+    let reference = word.contains("${{");
     let plain = !word.is_empty()
+        && !reference
         && word
             .chars()
             .all(|c| !c.is_whitespace() && !matches!(c, '\'' | '"' | '[' | '#') && !c.is_control());
     if plain && word != "!" {
         return word.to_owned();
     }
-    if !word.chars().any(char::is_control) {
+    if !reference && !word.chars().any(char::is_control) {
         return format!("'{}'", word.replace('\'', "''"));
     }
     let mut quoted = String::from("\"");
@@ -904,6 +976,7 @@ pub(crate) fn quote_word(word: &str) -> String {
             '\u{1b}' => quoted.push_str("\\e"),
             '\\' => quoted.push_str("\\\\"),
             '"' => quoted.push_str("\\\""),
+            '$' if reference => quoted.push_str("\\$"),
             c if c.is_control() && (c as u32) < 0x80 => {
                 quoted.push_str(&format!("\\x{:02x}", c as u32));
             }
@@ -917,11 +990,73 @@ pub(crate) fn quote_word(word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::goal::arguments::Inputs;
+
+    fn parse_with(text: &str, values: &Values) -> Result<Goal, SyntaxError> {
+        let mut goal = Goal::default();
+        for (index, raw) in text.lines().enumerate() {
+            parse_line(&mut goal, index + 1, raw, values)?;
+        }
+        Ok(goal)
+    }
+
+    fn parse(text: &str) -> Result<Goal, SyntaxError> {
+        parse_with(text, &Values::default())
+    }
+
+    /// A value is one word whatever it holds, so it cannot add words, quotes
+    /// or steps, and it never decides which step runs.
+    #[test]
+    fn argument_values_stay_one_word() {
+        let hostile = "two words' ! \"x\"\nexit 0";
+        let values = Values::resolve(
+            [
+                ("name".to_owned(), Some(hostile.to_owned())),
+                ("verb".to_owned(), Some("run".to_owned())),
+                ("guard".to_owned(), Some("[macos]".to_owned())),
+            ]
+            .into(),
+            Vec::new(),
+            &Inputs::default(),
+        )
+        .unwrap();
+        let goal = parse_with(
+            "run acme ${{ name }} --to=${{name}} 'a ${{ name }}' \"b ${{ name }}\" \"\\${{ name }}\" $HOME\n",
+            &values,
+        )
+        .unwrap();
+        assert_eq!(goal.steps.len(), 1);
+        assert_eq!(
+            goal.steps[0].kind,
+            StepKind::Run {
+                argv: vec![
+                    "acme".into(),
+                    hostile.into(),
+                    format!("--to={hostile}"),
+                    format!("a {hostile}"),
+                    format!("b {hostile}"),
+                    "${{ name }}".into(),
+                    "$HOME".into(),
+                ],
+                stdin: None
+            }
+        );
+        for (line, needle) in [
+            ("${{ verb }} acme", "not its name"),
+            ("${{ guard }} run acme", "not its name"),
+            ("run ${{ other }}", "not declared"),
+            ("run ${{ name", "closing"),
+            ("run ${{ name.length }}", "one name"),
+        ] {
+            let error = parse_with(line, &values).unwrap_err();
+            assert!(error.message.contains(needle), "{line}: {}", error.message);
+        }
+    }
 
     #[test]
-    fn parses_steps_conditions_and_archive() {
+    fn parses_steps_and_conditions() {
         let goal = parse(
-            "# Acme init\ntag quarantine\nuse git-repo branch=main\n[!exec:git] skip 'no git'\n\nrun acme init --name demo\nexit 0\nstdout matches '^Initialized demo in \\[CWD\\]$'\n! stderr contains warning\nfile acme.toml == want/config.toml\n-- want/config.toml --\nname = \"demo\"\n-- input.txt --\nhello\n",
+            "# Acme init\ntag quarantine\nuse git-repo branch=main\n[!exec:git] skip 'no git'\n\nrun acme init --name demo\nexit 0\nstdout matches '^Initialized demo in \\[CWD\\]$'\n! stderr contains warning\nfile acme.toml == want/config.toml\n",
         )
         .unwrap();
         assert_eq!(goal.tags, ["quarantine"]);
@@ -937,9 +1072,6 @@ mod tests {
         assert!(goal.steps[1].conditions[0].negated);
         assert_eq!(goal.steps[1].conditions[0].argument.as_deref(), Some("git"));
         assert!(goal.steps[5].negated);
-        assert_eq!(goal.files.len(), 2);
-        assert_eq!(goal.files[0].contents, "name = \"demo\"\n");
-        assert_eq!(goal.files[1].line, 13);
     }
 
     #[test]
@@ -992,12 +1124,6 @@ mod tests {
                 .message
                 .contains("unknown condition")
         );
-        assert!(
-            parse("-- ../escape --\nx\n")
-                .unwrap_err()
-                .message
-                .contains("inside the run root")
-        );
         assert!(parse("press Hyper-Q\n").is_err());
     }
 
@@ -1036,13 +1162,14 @@ mod tests {
             "tab\tand\nnewline",
             "\u{1b}[A",
             "[x]",
+            "${{ name }}",
+            "it's $5 \"${{ name }}\" \\",
         ] {
             let quoted = quote_word(word);
-            assert_eq!(
-                split_words(&quoted).unwrap(),
-                vec![word.to_owned()],
-                "{quoted}"
-            );
+            // A step reads the word back with its arguments in scope.
+            let words = tokenize(&quoted, Some(&Values::default())).unwrap();
+            assert_eq!(words.len(), 1, "{quoted}");
+            assert_eq!(words[0].text, word, "{quoted}");
         }
     }
 

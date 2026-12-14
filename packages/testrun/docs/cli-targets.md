@@ -3,7 +3,8 @@
 Testrun can test a command-line program end to end: a one-shot command, an
 interactive terminal program or an MCP server. Each run gets a fresh,
 isolated directory seeded from fixtures you declare, so tests never touch your
-home folder or each other. You write the checks as goal files, which run the
+home folder or each other. You write the checks as goals: Markdown files that
+explain what you are testing and hold the steps Testrun runs. They run the
 same way from your terminal, from CI and from a coding agent through MCP.
 
 Use it when you want to check what a user of your CLI sees: exit codes,
@@ -48,24 +49,40 @@ your MCP server publishes.
    `PATH` inside each run. The `repo` fixture starts from one file and runs
    `acme init demo` once; later runs reuse the result.
 
-2. Create `tests/goals/init.goal`:
+2. Create `goals/init.md`:
 
-   ```text
-   use repo
-   run acme --version
-   stdout matches '^acme \d+\.\d+\.\d+$'
-   file acme.toml == want.toml
-   run acme init again
-   stdout contains 'Initialized again'
+   ````markdown
+   ---
+   use: [repo]
+   ---
 
-   -- want.toml --
+   # Start a project
+
+   `acme init` writes the project's name to `acme.toml`:
+
+   ```toml file=want.toml
    name = "demo"
    ```
 
-   Each line is a step. `use repo` seeds the working directory from the
-   fixture, `run` starts the program, and the lines after it check what it
-   did. A `run` whose exit you don't check must exit 0. The section after
-   `-- want.toml --` is an inline file the goal compares against.
+   ```goal
+   run acme --version
+   stdout matches '^acme \d+\.\d+\.\d+$'
+   file acme.toml == want.toml
+   ```
+
+   ## Initialize it again
+
+   ```goal
+   run acme init again
+   stdout contains 'Initialized again'
+   ```
+   ````
+
+   Each line of a `goal` block is a step. `use: [repo]` seeds the working
+   directory from the fixture, `run` starts the program, and the lines after
+   it check what it did. A `run` whose exit you don't check must exit 0. The
+   block marked `file=want.toml` is a file the goal compares against. The
+   rest is for people and agents to read.
 
 3. Run it:
 
@@ -78,6 +95,100 @@ your MCP server publishes.
    fails. A failing goal's run root is kept for inspection; its path is in the
    result.
 
+## Write goals in Markdown
+
+A goal is any Markdown file in `goals/` with a `goal` block. Testrun reads
+these parts and ignores everything else:
+
+| Part | Purpose |
+| --- | --- |
+| Front matter | What the goal needs: `use`, `args`, `secrets` and `tags` |
+| Headings | Name the steps below them. A failure says which section it is in |
+| ` ```goal ` | Steps, one per line. A goal can have several blocks; they run in order and share the same run |
+| ` ```LANGUAGE file=PATH ` | A file placed in the working directory before the first step, exactly as written |
+| ` ```review ` | Questions for a person or agent ([below](#leave-questions-for-a-reviewer)) |
+| ` ```console ` | A transcript to check ([below](#run-readme-examples-as-tests)) |
+
+Add `,ignore` after the language, as in ` ```goal,ignore `, to show a block
+without running it. Testrun does not run `js` blocks; a goal that has one
+fails until you mark it `js,ignore`.
+
+### Pass arguments
+
+Declare a goal's arguments in front matter and use them as `${{ name }}`:
+
+````markdown
+---
+use:
+  - repo branch=${{ branch }}
+args:
+  branch: main
+  url:
+---
+
+```goal
+run acme push --to ${{ url }}
+stdout contains 'Pushed ${{ branch }} to ${{ url }}'
+```
+````
+
+`branch` has a default. `url` has none, so the goal fails before it starts
+unless you give it a value:
+
+```console
+$ testrun suite run --arg url=https://example.com
+```
+
+Values that every goal shares go in `testrun.yml`, and values for your own
+machine in `testrun.local.yml`:
+
+```yaml
+    goals:
+      args:
+        url: https://staging.example.com
+```
+
+`--arg` wins over these files, which win over the goal's default. A value
+always stays one word, even when it has spaces or quotes. It can fill in a
+step's words but not the step's name or its conditions. To write a literal
+`${{`, use `"\${{ name }}"`. Run variables such as `${WORK}` work inside a
+value as they do in a step.
+
+### Use secrets
+
+List the names of secrets, never their values:
+
+```yaml
+---
+secrets: [token]
+---
+```
+
+Set the value in the environment as `TESTRUN_SECRET_` and the name in
+capitals, with `-` written as `_`: here, `TESTRUN_SECRET_TOKEN`. When an agent
+runs the suite through MCP, set it in the environment that starts the Testrun
+MCP server; setting it in the agent's shell has no effect. Give it to the
+program with `env ACME_TOKEN=${{ secrets.token }}`. Testrun shows `[SECRET]`
+instead of the value in results, reports, evidence and snapshots, and doesn't
+keep terminal recordings of goals that use secrets. A fixture can't take a
+secret, because prepared fixtures stay on disk. If the goal fails, its kept
+run root can still hold files where the program wrote the secret; use
+`--no-keep-failed` to remove it.
+
+### Leave questions for a reviewer
+
+Some things need judgment, such as whether a message is clear:
+
+````markdown
+```review
+Does the error say how to fix the problem?
+```
+````
+
+When the steps pass, the goal reports `review` instead of `passed`, with its
+questions. That doesn't fail the suite. `--report-dir` keeps the goal's
+evidence so the reviewer can answer.
+
 ## Snapshots
 
 A snapshot keeps a command's whole result (command, exit code, stdout and
@@ -89,7 +200,7 @@ snapshot as help acme --help
 ```
 
 The first run fails because the snapshot is new, and writes
-`tests/goals/snapshots/init/help.snap.pending`. Review it, then accept it:
+`goals/snapshots/init/help.snap.pending`. Review it, then accept it:
 
 ```console
 $ testrun snapshot accept
@@ -104,7 +215,8 @@ with `[HOST_HOME]`, timestamps with
 `[TIME]` and loopback addresses with `[LOCALHOST]`. On Windows, `\`
 becomes `/` and the `.exe` suffix is dropped, so write `acme[EXE]` to match
 on every OS. In expected text, `[..]` matches any text within a line and a
-`...` line matches any number of lines. Add your own placeholders under
+`...` line matches any number of lines. `contains`, `matches` and `json` accept
+either the placeholder or the real value. Add your own placeholders under
 `cli.redact`:
 
 ```yaml
@@ -189,7 +301,7 @@ $ testrun connect --kind terminal --program acme --fixture repo -- ui
 $ testrun --target "$TARGET" wait '{"text":"Projects"}'
 $ testrun --target "$TARGET" act '{"action":"press","keys":["Down","Enter"]}'
 $ testrun --target "$TARGET" observe
-$ testrun --target "$TARGET" disconnect --save-goal tests/goals/explored.goal
+$ testrun --target "$TARGET" disconnect --save-goal goals/explored.md
 ```
 
 `connect` also returns the run's environment, the binary's digest
@@ -208,7 +320,7 @@ the results of the actions before it in `completed`, and whether the failed
 action may have sent input in `dispatched`. Refusals such as `MOUSE_DISABLED`
 or `PROGRAM_EXITED` send nothing and report `dispatched: false`.
 
-`--save-goal` writes everything you did as a goal file, with a `wait` before
+`--save-goal` writes everything you did as a Markdown goal, with a `wait` before
 each action in place of a pause, so you can replay the session. Where you
 acted on what you observed rather than on a `wait`, the saved wait is the
 terminal's cursor line, such as `wait text 'Name:'`. When the cursor line is
@@ -222,7 +334,7 @@ with its `wait exit CODE`, and each finding becomes a `violation` step, or
 
 Through MCP, agents use the `connect` tool with `kind` (`command`,
 `terminal` or `mcp`), then `act`, `observe`, `wait`, `status` and
-`disconnect`, and `suite_run` and `snapshot_accept` for goal files.
+`disconnect`, and `suite_run` and `snapshot_accept` for goals.
 
 ## Fixtures
 
@@ -336,10 +448,11 @@ $ testrun suite run --shard 1/4 --retries 1 --report-dir test-results
 | `--jobs N` | Goals at once; default: up to 8 |
 | `--retries N` | Retry failed goals, 0 to 5 times; a goal that passes on retry is reported as flaky |
 | `--tag NAME`, `--filter TEXT` | Select goals by tag or path |
-| `--report-dir DIR` | Write `junit.xml`, `ctrf.json`, `summary.json` and evidence for failed goals |
+| `--arg NAME=VALUE` | Give goals an argument; a name no goal declares is refused |
+| `--report-dir DIR` | Write `junit.xml`, `ctrf.json`, `summary.json` and evidence for goals that failed or need a review |
 | `--no-keep-failed` | Remove failed goals' run roots too |
 
-The evidence for a failed goal holds each program's arguments and
+The evidence for a goal holds each program's arguments and
 environment, the variables it did not receive, the working directory's added,
 changed and removed files, findings, leftovers, the output transcript and
 terminal recordings. Evidence is redacted like compared output, and no
@@ -348,8 +461,8 @@ evidence file or finding shows your home directory: paths under it appear as
 
 Goals are reported by their path relative to the project root, whether you
 named them relatively or with an absolute path, so the baseline matches
-either way. JUnit has no "fixed" status, so it reports a `fixed` goal as a
-failure.
+either way. JUnit has no "fixed" or "review" status, so it reports a `fixed`
+goal as a failure and a `review` goal as skipped, with its questions.
 
 `suite run` exits 1 when the suite fails. With `--json` it prints only the
 suite report; read `state` and each goal's `outcome` from it.
@@ -366,12 +479,21 @@ Suite settings in `cli.suite`:
 | `baseline` | A file listing goals expected to fail, one path per line. They report `known`; one that passes reports `fixed` and fails the suite until you remove it |
 | `keep_failed_days` | Days to keep failed run roots (default 7) |
 
-Tag a goal `tag quarantine` to run it without letting it fail the suite.
+Tag a goal with `tags: [quarantine]` to run it without letting it fail the
+suite.
+
+Goals live in `goals/` at the project root. To keep them elsewhere, or to add
+other files, set `goals.paths` in `testrun.yml`:
+
+```yaml
+    goals:
+      paths: [goals, README.md]
+```
 
 ## Run README examples as tests
 
-Markdown files with `console` blocks run as goals when they are under a goal
-directory:
+Markdown files with `console` blocks run as goals when they are in `goals/` or
+listed in `goals.paths`:
 
 ````markdown
 ```console
@@ -386,11 +508,12 @@ usage: acme init NAME
 `$` lines are commands; the lines after them are the expected output, and
 `? CODE` the expected exit code (default 0). Mark a block `console,ignore` to
 skip it, and add goal steps with comments such as `<!-- testrun: use repo -->`.
+In a page without a `goal` block, every other block is only for readers.
 
-## Goal file reference
+## Step reference
 
 Words split on spaces; quote with `'…'` (literal) or `"…"` (with `\n`, `\t`,
-`\e` and `\xHH` escapes). Start a line with conditions to run it only when
+`\e`, `\$` and `\xHH` escapes). Lines that start with `#` are comments. Start a line with conditions to run it only when
 they hold, such as `[macos]`, `[!windows]`, `[exec:git]`, `[env:CI]`,
 `[guard]`, `[net]` or `[container]`. `!` before an assertion negates it.
 
@@ -421,6 +544,9 @@ Durations use `ms`, `s` or `m`.
 
 | Problem | Fix |
 | --- | --- |
+| `GOALS_NOT_FOUND` | Testrun found no goal to run. Create `goals/` with a goal in it, name a goal file or directory, or set `goals.paths` in `testrun.yml` |
+| `GOAL_FORMAT` | The file uses the `.goal` format from Testrun 0.23. Rename it to `.md`, put its steps in a `goal` block, and turn each `-- PATH --` section into a block marked `file=PATH`. Move its snapshots if you move the file |
+| `GOAL_SYNTAX` | The message names the line. In front matter, write a `use` entry that has `${{ name }}` on its own `- ` line, because YAML doesn't allow `{` in an unquoted `[…]` list |
 | `BINARY_NOT_DECLARED` | Declare the program under `cli.binaries`, pass a path such as `./target/acme`, or set `path_lookup: true` to test the copy on `PATH` |
 | `BINARY_BUILD_FAILED` | The result holds the build command's last output; fix the build or its command |
 | A goal fails with a `write` finding | The program wrote outside its run root. Fix the program, expect it with `violation write PATH`, or allow the path with `environment.writable` |

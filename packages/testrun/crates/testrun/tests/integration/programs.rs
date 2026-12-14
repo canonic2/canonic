@@ -55,20 +55,36 @@ projects:
             - command: [acme, init, demo]
 "#;
 
-const GOAL: &str = r#"use repo
+const GOAL: &str = r#"---
+use: [repo]
+args:
+  version: 1.0.0
+---
+
+# Acme starts a project
+
+The fixture ran `acme init`, which writes this file:
+
+```toml file=want.toml
+name = "demo"
+```
+
+```goal
 run acme --version
-stdout matches '^acme 1\.0\.0$'
+stdout contains 'acme ${{ version }}'
 file acme.toml == want.toml
 file README.md exists
 snapshot as version acme --version
+```
 
+## Agents can greet through MCP
+
+```goal
 mcp acme mcp
 call greet
 result contains hi
 expect notification notifications/progress within 5s
-
--- want.toml --
-name = "demo"
+```
 "#;
 
 fn project() -> tempfile::TempDir {
@@ -78,10 +94,10 @@ fn project() -> tempfile::TempDir {
         .unwrap();
     let root = dir.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::create_dir_all(root.join("tests/goals")).unwrap();
+    std::fs::create_dir_all(root.join("goals")).unwrap();
     std::fs::write(root.join("src/acme.sh"), ACME).unwrap();
     std::fs::write(root.join("testrun.yml"), CONFIG).unwrap();
-    std::fs::write(root.join("tests/goals/acme.goal"), GOAL).unwrap();
+    std::fs::write(root.join("goals/acme.md"), GOAL).unwrap();
     dir
 }
 
@@ -146,13 +162,9 @@ fn the_same_goal_passes_through_the_cli_and_mcp_after_accepting_snapshots() {
         "SNAPSHOT_UPDATE_REFUSED",
         "{refused:?}"
     );
-    let pending = root.join("tests/goals/snapshots/acme/version.snap.pending");
+    let pending = root.join("goals/snapshots/acme/version.snap.pending");
     assert!(pending.exists(), "{first:?}");
-    assert!(
-        !root
-            .join("tests/goals/snapshots/acme/version.snap")
-            .exists()
-    );
+    assert!(!root.join("goals/snapshots/acme/version.snap").exists());
     let junit = std::fs::read_to_string(root.join("report/junit.xml")).unwrap();
     assert!(junit.contains("failures=\"1\""), "{junit}");
 
@@ -164,6 +176,17 @@ fn the_same_goal_passes_through_the_cli_and_mcp_after_accepting_snapshots() {
     assert!(passed.status.success(), "{passed:?}");
     let report = json(&passed);
     assert_eq!(outcome(&report), "passed", "{report:#}");
+
+    // Another value reaches the goal's check, from either surface.
+    let args = ["--json", "suite", "run", "--arg", "version=2.0.0"];
+    let other = testrun(root, &data, &args, true);
+    assert_eq!(other.status.code(), Some(1), "{other:?}");
+    let failure = &json(&other)["goals"][0]["failure"];
+    assert_eq!(failure["section"], "Acme starts a project", "{failure:#}");
+    assert!(
+        failure["message"].as_str().unwrap().contains("acme 2.0.0"),
+        "{failure:#}"
+    );
 
     // The same goal through the MCP server.
     let mut server = Command::new(binary())
@@ -179,7 +202,7 @@ fn the_same_goal_passes_through_the_cli_and_mcp_after_accepting_snapshots() {
     let requests = [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"acme-test","version":"1"}}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"suite_run","arguments":{"root":root}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"suite_run","arguments":{"root":root,"args":{"version":"1.0.0"}}}}),
     ];
     {
         use std::io::Write as _;
@@ -221,19 +244,17 @@ fn absolute_goal_paths_match_the_baseline_and_json_prints_one_document() {
         format!("{CONFIG}      suite:\n        baseline: tests/known-failures.txt\n"),
     )
     .unwrap();
-    std::fs::write(
-        root.join("tests/goals/known.goal"),
-        "run /bin/sh -c 'exit 3'\n",
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("tests/goals/fixed.goal"),
-        "run /bin/sh -c 'exit 0'\n",
-    )
-    .unwrap();
+    for (name, code) in [("known", 3), ("fixed", 0)] {
+        std::fs::write(
+            root.join(format!("goals/{name}.md")),
+            format!("```goal\nrun /bin/sh -c 'exit {code}'\n```\n"),
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(root.join("tests")).unwrap();
     std::fs::write(
         root.join("tests/known-failures.txt"),
-        "tests/goals/known.goal\ntests/goals/fixed.goal\n",
+        "goals/known.md\ngoals/fixed.md\n",
     )
     .unwrap();
     let data = tempfile::Builder::new()
@@ -263,22 +284,21 @@ fn absolute_goal_paths_match_the_baseline_and_json_prints_one_document() {
             .unwrap()
     };
 
-    let known = suite("tests/goals/known.goal");
+    let known = suite("goals/known.md");
     assert!(known.status.success(), "{known:?}");
     let report = json(&known);
-    assert_eq!(report["goals"][0]["goal"], "tests/goals/known.goal");
+    assert_eq!(report["goals"][0]["goal"], "goals/known.md");
     assert_eq!(outcome(&report), "known", "{report:#}");
     let evidence =
-        std::fs::read_to_string(root.join("report/evidence/tests_goals_known.goal/result.json"))
-            .unwrap();
+        std::fs::read_to_string(root.join("report/evidence/goals_known.md/result.json")).unwrap();
     let real_home = real_home.to_string_lossy();
     assert!(!evidence.contains(real_home.as_ref()), "{evidence}");
     assert!(evidence.contains("[HOST_HOME]/.acme-bin"), "{evidence}");
 
-    let fixed = suite("tests/goals/fixed.goal");
+    let fixed = suite("goals/fixed.md");
     assert_eq!(fixed.status.code(), Some(1), "{fixed:?}");
     let report = json(&fixed);
-    assert_eq!(report["goals"][0]["goal"], "tests/goals/fixed.goal");
+    assert_eq!(report["goals"][0]["goal"], "goals/fixed.md");
     assert_eq!(outcome(&report), "fixed", "{report:#}");
     // `--json` promises one document: the report, and nothing on stderr.
     assert_eq!(
