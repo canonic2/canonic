@@ -421,6 +421,117 @@ fn argument_paths_validate_declared_values_and_do_not_claim_runtime_footprints()
 }
 
 #[test]
+fn argument_path_indices_check_selected_operands_and_fail_when_absent() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let mut row = rule(json!({"kind":"any"}));
+    row["requirements"] = json!({"argument_paths":{
+        "grammar":{"kind":"options","prefix":[],"flags":[],"values":[],"operands":true,"parse":"stop_at_operand"},
+        "operand_indices":[0],"operands":{"path":{"within":{"root":"project"}}}
+    }});
+    row["on_unmet"] = json!({"decision":"deny"});
+    let source = document(std::slice::from_ref(&row)).unwrap();
+    assert!(
+        source["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("argument-path-indices-v1"))
+    );
+    // A selected but absent operand cannot pass vacuously. Without indices,
+    // every operand is checked.
+    for (indices, args, expected) in [
+        (
+            Some(json!([0])),
+            vec!["check.mjs", "../output.json", "--flag"],
+            Decision::Allow,
+        ),
+        (
+            Some(json!([0])),
+            vec!["../check.mjs", "status"],
+            Decision::Deny,
+        ),
+        (Some(json!([0])), vec![], Decision::Deny),
+        (
+            Some(json!([1])),
+            vec!["check.mjs", "../output.json"],
+            Decision::Deny,
+        ),
+        (Some(json!([1])), vec!["check.mjs"], Decision::Deny),
+        (None, vec!["check.mjs", "../output.json"], Decision::Deny),
+        (None, vec!["check.mjs"], Decision::Allow),
+    ] {
+        let mut row = row.clone();
+        let paths = row["requirements"]["argument_paths"]
+            .as_object_mut()
+            .unwrap();
+        paths.remove("operand_indices");
+        paths.extend(indices.map(|indices| ("operand_indices".into(), indices)));
+        let evaluator = prepared(vec![row.clone()]);
+        let restored = configuration::Evaluator::from_authenticated_compiled(
+            evaluator.compiled_bytes().to_vec(),
+        )
+        .unwrap();
+        let mut req = request(&args);
+        req.cwd = root.to_string_lossy().into();
+        req.project.clone_from(&req.cwd);
+        for evaluator in [&evaluator, &restored] {
+            assert_eq!(
+                evaluator.evaluate(&req).unwrap().decision,
+                expected,
+                "{args:?} {row}"
+            );
+        }
+    }
+    for indices in [
+        json!([]),
+        json!([0, 0]),
+        json!([-1]),
+        json!([256]),
+        json!(["0"]),
+    ] {
+        row["requirements"]["argument_paths"]["operand_indices"] = indices;
+        assert!(document(std::slice::from_ref(&row)).is_err());
+    }
+}
+
+#[test]
+fn argument_path_indices_cannot_leave_dynamic_execution_inputs_unchecked() {
+    let grammar = json!({"kind":"options","prefix":[],"flags":[],"values":[],"parse":"stop_at_operand",
+        "operands":{"match":{"regex":".+"},"min":1,"max":256}});
+    let mut row = rule(grammar.clone());
+    row["trust_execution"] = json!(true);
+    row["conditions"]["cwd"] = json!({"within":{"root":"project"}});
+    row["conditions"]["argument_paths"] = json!({"grammar":grammar,"operand_indices":[0],
+        "operands":{"kind":"file","path":{"within":{"root":"project"}}}});
+    assert!(document(std::slice::from_ref(&row)).is_ok());
+    let mut empty_default = row.clone();
+    empty_default["conditions"]["arguments"]["optional_values"] = json!([]);
+    assert!(document(&[empty_default]).is_ok());
+    for indices in [json!([1]), json!([0, 1])] {
+        row["conditions"]["argument_paths"]["operand_indices"] = indices;
+        assert!(document(std::slice::from_ref(&row)).is_err());
+    }
+    // A test runner prefix cannot use a first-file check to skip its other
+    // test files, and an earlier option cannot carry unverified code.
+    row["conditions"]["argument_paths"]["operand_indices"] = json!([0]);
+    for (field, value) in [
+        ("prefix", json!(["--test"])),
+        ("flags", json!(["--check"])),
+        ("values", json!(["--import"])),
+        ("optional_values", json!(["--inspect"])),
+        ("leading", json!({"flags":["--check"],"values":[]})),
+        ("parse", json!("intermixed")),
+    ] {
+        let mut grammar = grammar.clone();
+        grammar[field] = value;
+        let mut row = row.clone();
+        row["conditions"]["arguments"] = grammar.clone();
+        row["conditions"]["argument_paths"]["grammar"] = grammar;
+        assert!(document(&[row]).is_err(), "{field}");
+    }
+}
+
+#[test]
 #[cfg(unix)]
 fn argument_paths_follow_symlinks_and_preserve_native_component_order() {
     let dir = assert_fs::TempDir::new().unwrap();

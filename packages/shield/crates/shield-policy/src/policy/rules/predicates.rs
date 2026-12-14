@@ -534,13 +534,33 @@ fn argument_paths(
         }
     }
     if let Some(selection) = predicate.get("operands") {
-        for operand in &parsed.operands {
+        for operand in selected_operands(&parsed.operands, &predicate["operand_indices"]) {
+            let Some(operand) = operand else {
+                return Ok(Some("argument_mismatch"));
+            };
             if let Some(code) = check_from_final_directory(Some(operand), selection)? {
                 return Ok(Some(code));
             }
         }
     }
     Ok(unknown.then_some("evidence_unavailable"))
+}
+
+/// Every operand, or one entry per `operand_indices` index: `None` when absent.
+fn selected_operands<'a>(operands: &'a [String], indices: &Value) -> Vec<Option<&'a str>> {
+    let Some(indices) = indices.as_array() else {
+        return operands
+            .iter()
+            .map(|operand| Some(operand.as_str()))
+            .collect();
+    };
+    indices
+        .iter()
+        .map(|index| {
+            let index = usize::try_from(index.as_u64()?).ok()?;
+            operands.get(index).map(String::as_str)
+        })
+        .collect()
 }
 fn typed_codes(
     key: &str,

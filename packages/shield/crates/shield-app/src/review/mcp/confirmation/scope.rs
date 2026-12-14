@@ -399,7 +399,16 @@ fn argument_paths(value: &Value) -> String {
         parts.push("additional option path constraints not shown".into());
     }
     if let Some(selection) = value.get("operands") {
-        parts.push(format!("operand paths: {}", argument_path(selection)));
+        let scope = value.get("operand_indices").map_or_default(|indices| {
+            format!(
+                " (only operand {}, counting from 0; other operands are not checked as paths)",
+                list(indices, text)
+            )
+        });
+        parts.push(format!(
+            "operand paths{scope}: {}",
+            argument_path(selection)
+        ));
     }
     parts.join("; ")
 }

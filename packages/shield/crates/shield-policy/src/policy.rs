@@ -73,6 +73,7 @@ pub const CAPABILITIES: &[&str] = &[
     "historical-normalized-v1",
     "argument-rules-v1",
     "argument-paths-v1",
+    "argument-path-indices-v1",
     "graphql-v1",
     "graphql-mutations-v1",
     "graphql-subtree-v1",

@@ -428,6 +428,66 @@ fn trusted_execution_project_scripts_override_a_generic_pack_ask() {
 }
 
 #[test]
+fn trusted_execution_checks_only_the_script_when_it_takes_its_own_arguments() {
+    let temporary = assert_fs::TempDir::new().unwrap();
+    let project = temporary.path().join("project");
+    std::fs::create_dir_all(project.join("tools")).unwrap();
+    for file in ["tools/check.mjs", "inspect"] {
+        std::fs::write(project.join(file), "").unwrap();
+    }
+    std::fs::write(temporary.path().join("outside.mjs"), "").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../../outside.mjs", project.join("tools/escape.mjs")).unwrap();
+
+    let grammar = json!({"kind":"options","prefix":[],"flags":[],"values":[],
+        "parse":"stop_at_operand","operands":{"match":{"regex":".+"},"min":1}});
+    let rule = json!({"id":"project-tools","decision":"allow","trust_execution":true,
+        "conditions":{"domain":"argv","executable":"node",
+            "cwd":{"within":{"root":"project"}},"arguments":grammar},
+        "requirements":{"environment":{"unset_or_empty":["NODE_OPTIONS"]},
+            "argument_paths":{"grammar":grammar,"operand_indices":[0],
+                "operands":{"kind":"file","path":{"within":{"root":"project"},
+                    "match":{"regex":r"^tools/.+[.]mjs$"}}}}},
+        "on_unmet":{"decision":"ask"}});
+    let rules = crate::policy::rules::document(&[rule]).unwrap().to_string();
+    let snapshot = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+        .unwrap()
+        .capture(&[], Some(&rules))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+    let cwd = project.to_str().unwrap();
+    let empty = BTreeMap::new();
+    let absolute = format!("node '{cwd}/tools/check.mjs' ../out.json");
+    for (source, expected) in [
+        (absolute.as_str(), "allow"),
+        ("node tools/check.mjs status ../out.json", "allow"),
+        ("node tools/check.mjs --import ../outside.mjs", "allow"),
+        ("node -- tools/check.mjs -- -x", "allow"),
+        ("node ../outside.mjs tools/check.mjs", "ask"),
+        ("node --import ../outside.mjs tools/check.mjs", "ask"),
+        ("node --test tools/check.mjs ../outside.mjs", "ask"),
+        ("node inspect ../outside.mjs", "ask"),
+        ("node - tools/check.mjs", "ask"),
+        ("node tools/missing.mjs status", "ask"),
+        ("node", "ask"),
+        #[cfg(unix)]
+        ("node tools/escape.mjs status", "ask"),
+    ] {
+        let report = analyze_controlled(
+            source,
+            Dialect::Bash,
+            cwd,
+            Some(&empty),
+            cwd,
+            &evaluator,
+            &|| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(report["decision"], expected, "{source}: {report}");
+    }
+}
+
+#[test]
 fn trusted_execution_covers_only_its_own_direct_command_in_lists() {
     let project = assert_fs::TempDir::new().unwrap();
     let cwd = project.path().to_str().unwrap();

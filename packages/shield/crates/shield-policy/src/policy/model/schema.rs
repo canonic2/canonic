@@ -205,7 +205,8 @@ fn argument_paths() -> Value {
         json!({
             "grammar":reference("options_arguments"),
             "options":{"type":"object","maxProperties":256,"additionalProperties":selection},
-            "operands":selection
+            "operands":selection,
+            "operand_indices":{"type":"array","minItems":1,"maxItems":256,"uniqueItems":true,"items":{"type":"integer","minimum":0,"maximum":255}}
         }),
         &["grammar"],
     );
@@ -213,6 +214,7 @@ fn argument_paths() -> Value {
         {"required":["options"],"properties":{"options":{"minProperties":1}}},
         {"required":["operands"]}
     ]);
+    paths["dependentRequired"] = json!({"operand_indices":["operands"]});
     paths
 }
 fn domains() -> Value {
