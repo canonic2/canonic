@@ -14,7 +14,7 @@ canonic-registry-kit.workspace = true
 clap.workspace = true
 globset = "0.4.20"
 # serde-saphyr's parser, used directly for the source spans of policy file edits.
-granit-parser = { version = "2.2", default-features = false, features = ["std", "comments"] }
+granit-parser = { version = "3.0", default-features = false, features = ["std", "comments"] }
 graphql-parser = "0.4.1"
 # Offline site boundaries for reusable web permission drafts.
 psl = "=2.1.271"
