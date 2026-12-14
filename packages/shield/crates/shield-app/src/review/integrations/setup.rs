@@ -1221,7 +1221,7 @@ mod tests {
                 ("inspect", "policy-allow"),
                 ("publish", "approval-required"),
                 ("private", "policy-deny"),
-                ("unclassified", "codex-prefix-unverified"),
+                ("unclassified", "approval-required"),
             ] {
                 let source = format!("{executable} {argument}");
                 let receipt = native_receipt(&context, root, &source, false);
@@ -1229,17 +1229,14 @@ mod tests {
             }
             let unknown_home =
                 native_receipt(&context, root, &format!("{portable} inspect"), false);
-            assert_eq!(
-                unknown_home["code"], "codex-prefix-unverified",
-                "{unknown_home}"
-            );
+            assert_eq!(unknown_home["code"], "request-rewrite", "{unknown_home}");
             let unrelated =
                 native_receipt(&context, root, "/opt/acme/bin/acme-tool inspect", false);
             assert_eq!(unrelated["code"], "host-policy", "{unrelated}");
             if let Ok(old_executable) = std::env::var(PREVIOUS_EXECUTABLE) {
                 let stale = format!("{} inspect", quote(&old_executable));
                 let receipt = native_receipt(&context, root, &stale, false);
-                assert_eq!(receipt["code"], "codex-prefix-unverified", "{receipt}");
+                assert_eq!(receipt["code"], "approval-required", "{receipt}");
             }
         }
     }
@@ -1366,7 +1363,7 @@ mod tests {
                 // Unknown coverage, including a future record, refuses what
                 // policy would leave to Codex, but not a policy Allow.
                 let receipt = native_receipt(&context, root.path(), "gh pr status", false);
-                assert_eq!(receipt["code"], "codex-prefix-unverified", "{record}");
+                assert_eq!(receipt["code"], "approval-required", "{record}");
                 assert_ne!(legacy_codex_hook(root.path(), "gh pr status"), json!({}));
                 let receipt = native_receipt(&context, root.path(), "gh auth status", false);
                 assert_eq!(receipt["code"], "policy-allow", "{record}");
@@ -1463,7 +1460,7 @@ mod tests {
         assert!(receipt["setup_error"].is_null(), "{receipt}");
         assert!(!path.exists());
         for (command, code) in [
-            ("gh pr list --unknown", "codex-prefix-unverified"),
+            ("gh pr list --unknown", "approval-required"),
             ("gh pr status", "host-policy"),
             ("gh pr list -R acme/repo --limit 5", "policy-allow"),
         ] {
@@ -1501,23 +1498,18 @@ mod tests {
                 "blocked",
                 "policy-deny",
             ),
-            (
-                "gh pr list --unknown",
-                true,
-                "blocked",
-                "codex-prefix-unverified",
-            ),
+            ("gh pr list --unknown", true, "blocked", "approval-required"),
             (
                 "gh pr list --unknown && git status",
                 true,
                 "blocked",
-                "codex-prefix-unverified",
+                "approval-required",
             ),
             (
                 "gh pr list $ACME_UNKNOWN",
                 true,
                 "blocked",
-                "codex-prefix-unverified",
+                "request-rewrite",
             ),
             (
                 "gh pr list > excluded.txt",

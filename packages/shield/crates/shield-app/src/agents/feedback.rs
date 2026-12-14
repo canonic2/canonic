@@ -97,7 +97,6 @@ fn raw_deny(code: &str) -> Reply {
         "project-read-denied" => "Shield: the project's read exclusions block this content. Continue without it or narrow the request.".to_owned(),
         "project-write-denied" => "Shield: the project's write exclusions block this change. Continue without it or narrow the request.".to_owned(),
         "codex-prefix-drift" => "Shield could not verify the generated Codex prefix rules file against active policy. Use doctor to review integration repair, then restart Codex to reload its rules.".to_owned(),
-        "codex-prefix-unverified" => "Shield could not verify the full request against project policy with Codex prefix rules active. Use a literal command with an explicit working directory and options covered by an Allow rule.".to_owned(),
         "codex-prefix-project-policy-required" => "Codex prefix rules require an Allow in the saved project policy. Continue with a request already allowed there, or use policy_propose to ask the user to review a saved Allow rule.".to_owned(),
         "git-stash-paths-unverified" => "Shield cannot bind the path list Git will read from a file or stdin. Use `git stash push --all -- <literal paths>` with the same selected paths. For worktree-root paths from a Git entry folder, use `:(top,literal)` pathspecs with shell quoting. Keep each command within the host's input limits and preserve the requested snapshot scope.".to_owned(),
         "git-stash-index-unverified" => "Git records the full index even with literal stash paths. Shield could not verify that protected entries are unchanged. Preserve the user's staging and report that the stash needs operator attention.".to_owned(),
@@ -687,7 +686,6 @@ fn response(
         | "project-read-denied"
         | "project-write-denied"
         | "codex-prefix-drift"
-        | "codex-prefix-unverified"
         | "codex-prefix-project-policy-required"),
     ) = receipt["code"].as_str()
     {

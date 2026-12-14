@@ -1556,7 +1556,10 @@ Shield's hooks still check the full request, including options, destinations,
 filesystem exclusions and the winning rule. In explicit policy, Shield leaves
 unrelated requests to Codex when policy has no decision. If a prefix can let
 Codex skip its sandbox, Shield requires a complete Allow before handing the
-request back to Codex. Shield also accounts for prefixes from earlier
+request back to Codex. Otherwise Shield stops the command and explains why, and
+the agent can ask you to allow it once. For example, a prefix for
+`node check.mjs` needs a rule with `trust_execution: true`, because Shield
+doesn't inspect the script. Shield also accounts for prefixes from earlier
 publications that Codex may still have loaded. In legacy policy, a covered Ask
 is refused even under `allow-asks`. Coverage uses the submitted commands. A
 wrapper or `bash -c` does not inherit a prefix from its child.
