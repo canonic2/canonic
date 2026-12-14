@@ -373,6 +373,9 @@ pub struct Options {
     /// Opt-in process generation owner; inline Handler policy stays in this frontend.
     #[cfg(all(feature = "worker-process", any(unix, windows)))]
     pub worker: Option<Arc<crate::worker::Frontend>>,
+    /// Opt-in concurrent application generations. Mutually exclusive with `worker`.
+    #[cfg(all(feature = "worker-process", any(unix, windows)))]
+    pub generations: Option<Arc<crate::worker::generations::Frontend>>,
     /// Round bound for the separate rich legacy API.
     pub elicitation: ElicitationPolicy,
     /// Protocol limits and extension methods.
@@ -408,6 +411,8 @@ impl Default for Options {
         Self {
             #[cfg(all(feature = "worker-process", any(unix, windows)))]
             worker: None,
+            #[cfg(all(feature = "worker-process", any(unix, windows)))]
+            generations: None,
             elicitation: ElicitationPolicy::default(),
             session: SessionOptions::default(),
             lanes: vec![Lane::new("tools", 1, 8)],
@@ -549,6 +554,18 @@ impl Context {
     #[cfg(all(feature = "worker-process", any(unix, windows)))]
     pub fn worker_hold(&self) -> Result<Option<crate::worker::Hold>, crate::worker::Error> {
         self.execution.hold()
+    }
+
+    /// Retain this call's exact application generation for a product-owned
+    /// workflow or native resource that outlives its reply.
+    ///
+    /// # Errors
+    /// Refuses remote contexts, the wrong execution mode or exhausted bounds.
+    #[cfg(all(feature = "worker-process", any(unix, windows)))]
+    pub fn generation_origin(
+        &self,
+    ) -> Result<Option<crate::worker::generations::Origin>, crate::worker::Error> {
+        self.execution.origin()
     }
     /// Whether this RPC's client supports Apps. Visibility never grants authority.
     #[must_use]

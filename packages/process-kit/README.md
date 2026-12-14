@@ -51,6 +51,10 @@ To keep a host connection open across implementation updates,
 The generic supervisor handles between-call cutover and retained obligations;
 your adapters supply process control, protocol compatibility and owner-loss cleanup.
 
+For concurrent application implementations, use [draining generations](docs/draining-generations.md).
+New work selects the successor while existing calls and resource holds retain
+their source. Shared writer ownership remains a product responsibility.
+
 ## Documentation
 
 - [Quick start](docs/getting-started.md) builds a complete manager and client.

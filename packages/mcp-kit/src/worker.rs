@@ -18,6 +18,7 @@ use std::{
 };
 
 mod diagnostics;
+pub mod generations;
 pub mod installation;
 pub mod wire;
 pub use diagnostics::Diagnostics;
@@ -68,6 +69,7 @@ pub struct Contract {
     session: SessionOptions,
     lanes: Vec<stdio::Lane>,
     timeout: Duration,
+    budget_start: stdio::BudgetStart,
     disconnect_grace: Duration,
     output: usize,
     elicitation: u8,
@@ -96,6 +98,7 @@ impl Contract {
             session: options.session.clone(),
             lanes: options.lanes.clone(),
             timeout: options.timeout,
+            budget_start: options.budget_start,
             disconnect_grace: options.disconnect_grace,
             output: options.max_output_bytes,
             elicitation: options.elicitation.max_rounds,
@@ -108,6 +111,7 @@ impl Contract {
             && self.session == options.session
             && self.lanes == options.lanes
             && self.timeout == options.timeout
+            && self.budget_start == options.budget_start
             && self.disconnect_grace == options.disconnect_grace
             && self.output == options.max_output_bytes
             && self.elicitation == options.elicitation.max_rounds

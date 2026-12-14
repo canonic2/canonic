@@ -10,6 +10,8 @@ mod disconnection;
 mod docs;
 mod elicitation;
 mod fixture;
+#[cfg(all(feature = "worker-process", any(unix, windows)))]
+mod generations;
 mod http_authorization;
 mod http_exchange;
 mod lifecycle;

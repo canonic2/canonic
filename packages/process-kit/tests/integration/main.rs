@@ -8,6 +8,7 @@
 mod connections;
 mod controls;
 mod fixtures;
+mod generations;
 mod lifecycle;
 mod processes;
 mod recovery;

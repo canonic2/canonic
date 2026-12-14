@@ -51,6 +51,8 @@ See the [example source](examples/skills.rs), or follow the
   and optional Tasks.
 - **Implementation updates:** opt-in stable frontends with Process Kit cutover,
   native adapter hooks and explicit resource holds; see [worker replacement](docs/guides/worker-replacement.md).
+  [Draining generations](docs/guides/draining-generations.md) allow future calls
+  to use a successor while earlier workflows retain their original process.
 - **Transport choice:** shared stdio and HTTP drivers, or an I/O-free core for
   your own transport and scheduler.
 - **HTTP access control:** bearer-token validation hooks and an optional embedded

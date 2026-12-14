@@ -16,6 +16,7 @@ pub mod endpoint;
 #[path = "unsupported.rs"]
 pub mod endpoint;
 pub mod frame;
+pub mod generations;
 pub mod launch;
 #[cfg(any(unix, windows))]
 pub mod net;

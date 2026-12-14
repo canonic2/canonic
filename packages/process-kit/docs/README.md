@@ -11,6 +11,8 @@ when it can be released.
 
 ## Guides
 
+- [Serve draining generations](draining-generations.md) keeps new independent
+  work and origin-bound continuations on their respective processes.
 - [Build a live manager handover](live-handover.md) shows how an update can
   preserve running resources. It covers admission fences, standby copies,
   platform boundaries and application-owned commit and recovery.

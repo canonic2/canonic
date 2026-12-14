@@ -26,6 +26,8 @@ of the [Canonic repository](https://github.com/canonic2/canonic).
   optional embedded OAuth 2.1 server, its clients, users and storage.
 - [Replace implementations without reconnecting the host](guides/worker-replacement.md)
   shows how to update your server behind a stable frontend.
+- [Serve draining application generations](guides/draining-generations.md)
+  binds new calls and earlier workflows to their respective implementations.
 - [Drive the session yourself](guides/session.md) shows how to use the protocol
   core from another runtime.
 

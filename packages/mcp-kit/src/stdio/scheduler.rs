@@ -359,7 +359,8 @@ impl Scheduler {
                 Some(admission.timeout.unwrap_or(self.timeout))
             }
         };
-        let binding = match self.execution.reserve(&request) {
+        let request_context = id.as_ref().and_then(|id| session.request_context(id));
+        let binding = match self.execution.reserve(&request, request_context.as_deref()) {
             Ok(binding) => binding,
             Err(message) => {
                 refuse(
@@ -385,7 +386,7 @@ impl Scheduler {
                     _ => None,
                 },
                 rich_rounds: 0,
-                request_context: id.as_ref().and_then(|id| session.request_context(id)),
+                request_context,
                 grant,
                 id,
                 lane: admission.lane,
