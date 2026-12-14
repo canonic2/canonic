@@ -96,6 +96,13 @@ fn proposal(context: &Context, views: &mut Views, id: &str) -> Result<Value, Err
         // Use the same display budget as preparation before adding inspection links.
         super::apply::present_cached_proposal(context, row, &mut value, &arguments, &summary)?;
         value["presentation_availability"] = json!("available");
+    } else if row.presentation["kind"] == "inline-presentation-v1" {
+        // This known display format predates compact, escaped prefix reviews.
+        // Rebuild only its display from the already hydrated retained sources.
+        let arguments = row.apply_arguments();
+        let summary = super::confirmation::summary(row, &arguments);
+        super::apply::present_cached_proposal(context, row, &mut value, &arguments, &summary)?;
+        value["presentation_availability"] = json!("rebuilt");
     } else {
         value["presentation_availability"] = json!("unavailable");
         // Large pack updates can also exceed the stored presentation budget.

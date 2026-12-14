@@ -16,6 +16,9 @@ pub(crate) const CLAUDE_MCP_PERMISSIONS: &str = "claude-mcp-permissions-v1";
 /// The agent-neutral declaration, an integration's `permissions`.
 pub(crate) const MCP_TOOL_PERMISSIONS: &str = "mcp-tool-permissions-v1";
 pub(crate) const CODEX_EXECUTABLE_PREFIXES: &str = "codex-executable-prefixes-v1";
+pub(crate) const CODEX_EXECUTABLE_PREFIXES_V2: &str = "codex-executable-prefixes-v2";
+/// Most executable prefixes one pack can declare, independent of rule outputs.
+pub(in crate::policy) const MAX_PACK_PREFIXES: usize = 256;
 pub(crate) const CODEX_RULE_EXECUTABLE_PREFIXES: &str = "codex-rule-executable-prefixes-v1";
 pub(crate) const CODEX_HOME_EXECUTABLE_PREFIXES: &str = "codex-home-executable-prefixes-v1";
 
@@ -23,23 +26,27 @@ pub(in crate::policy) fn validate_executable_prefixes(
     prefixes: &[[String; 1]],
     expected: &mut BTreeSet<String>,
 ) -> Result<(), Error> {
-    if prefixes.len() > MAX_PREFIXES {
+    if prefixes.len() > MAX_PACK_PREFIXES {
         return Err(Error::Limit);
     }
     let mut seen = BTreeSet::new();
     let mut uses_home_prefix = false;
+    let mut uses_v2 = prefixes.len() > MAX_PREFIXES;
     for [executable] in prefixes {
+        let legacy_basename = matches!(executable.as_bytes(), [first, rest @ ..]
+            if first.is_ascii_alphanumeric()
+                && rest.iter().all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(byte)));
+        let home_relative = selectors::home_executable_suffix(executable).is_some();
+        uses_home_prefix |= home_relative;
+        uses_v2 |= !legacy_basename && !home_relative;
         let valid = executable.len() <= 128
-            && match executable.as_bytes() {
-                [first, rest @ ..] if first.is_ascii_alphanumeric() => rest
-                    .iter()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(byte)),
-                _ => {
-                    let home_relative = selectors::home_executable_suffix(executable).is_some();
-                    uses_home_prefix |= home_relative;
-                    home_relative
-                }
-            };
+            && (home_relative
+                || (!executable.is_empty()
+                    && !executable.starts_with(['.', '~'])
+                    && (executable == ":"
+                        || !executable.chars().any(|c| {
+                            c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | ':')
+                        }))));
         if !valid || !seen.insert(executable) {
             return Err(Error::Contract(
                 "Codex executable prefixes must be unique literal basenames or ~/ executable paths of at most 128 bytes",
@@ -48,6 +55,11 @@ pub(in crate::policy) fn validate_executable_prefixes(
     }
     if !prefixes.is_empty() {
         expected.insert(CODEX_EXECUTABLE_PREFIXES.into());
+        // v2 supplements v1: Registry candidates declare both, and the
+        // capability check requires exactly the features used.
+        if uses_v2 {
+            expected.insert(CODEX_EXECUTABLE_PREFIXES_V2.into());
+        }
     }
     if uses_home_prefix {
         expected.insert(CODEX_HOME_EXECUTABLE_PREFIXES.into());
@@ -484,8 +496,73 @@ mod tests {
         let excess = (0..=MAX_PREFIXES)
             .map(|n| [format!("~/bin/tool{n}")])
             .collect::<Vec<_>>();
-        assert!(matches!(pack(json!(excess), true), Err(Error::Limit)));
+        assert!(matches!(pack(json!(excess), true), Err(Error::Contract(_))));
         assert!(pack(json!(excess[..MAX_PREFIXES]), true).is_ok());
+    }
+
+    #[test]
+    fn pack_executable_prefixes_v2_gate_extended_names_and_pack_limit() {
+        let pack = |prefixes: Value, capabilities: Vec<&str>| {
+            crate::policy::Pack::from_yaml(
+                &json!({
+                    "schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0",
+                    "description":"Acme commands","license":"MIT","maintainers":["Acme"],
+                    "engines":{"shield":"*"},"capabilities":capabilities,
+                    "codex_executable_prefixes":prefixes,"rules":[],
+                })
+                .to_string(),
+            )
+        };
+        let v1 = vec!["structured-rules-v1", CODEX_EXECUTABLE_PREFIXES];
+        let v2 = vec![
+            "structured-rules-v1",
+            CODEX_EXECUTABLE_PREFIXES,
+            CODEX_EXECUTABLE_PREFIXES_V2,
+        ];
+        assert!(crate::policy::CAPABILITIES.contains(&CODEX_EXECUTABLE_PREFIXES_V2));
+        for token in [
+            "[", ":", "_acme", "-acme", "acme+", "é", "a\"b", "a'b", "a*b",
+        ] {
+            assert!(pack(json!([[token]]), v2.clone()).is_ok(), "{token:?}");
+            assert!(pack(json!([[token]]), v1.clone()).is_err(), "{token:?}");
+        }
+        for token in [
+            "", ".", "..", ".acme", "~acme", "a:b", "::", "a/b", "a\\b", "a b", "a\t", "a\n",
+            "a\0", "a\u{7f}", "a\u{85}", "a\u{a0}",
+        ] {
+            assert!(pack(json!([[token]]), v2.clone()).is_err(), "{token:?}");
+        }
+        assert!(pack(json!([["é".repeat(64)]]), v2.clone()).is_ok());
+        assert!(pack(json!([[format!("{}a", "é".repeat(64))]]), v2.clone()).is_err());
+        assert!(pack(json!([["["], ["["]]), v2.clone()).is_err());
+        assert!(pack(json!([["[", ":"]]), v2.clone()).is_err());
+        assert!(pack(json!([["acme"]]), v2.clone()).is_err());
+        assert!(pack(json!([]), v2.clone()).is_err());
+        assert!(
+            pack(
+                json!([["["]]),
+                vec!["structured-rules-v1", CODEX_EXECUTABLE_PREFIXES_V2]
+            )
+            .is_err()
+        );
+        let all = (0..=MAX_PACK_PREFIXES)
+            .map(|n| [format!("tool{n}")])
+            .collect::<Vec<_>>();
+        for count in [16, 17, 256, 257] {
+            assert_eq!(pack(json!(all[..count]), v1.clone()).is_ok(), count <= 16);
+            assert_eq!(
+                pack(json!(all[..count]), v2.clone()).is_ok(),
+                (17..=256).contains(&count)
+            );
+        }
+        let home = json!([["["], ["~/bin/acme"]]);
+        assert!(pack(home.clone(), v2.clone()).is_err());
+        let mut with_home = v2;
+        with_home.push(CODEX_HOME_EXECUTABLE_PREFIXES);
+        assert!(pack(home, with_home).is_ok());
+        // Pack declarations never enlarge the per-rule output contract.
+        let rule = rule(&json!(vec![vec!["acme", "logs", "filter"]; 17]));
+        assert!(rule.agents.as_ref().unwrap().validate(&rule).is_err());
     }
 
     #[test]

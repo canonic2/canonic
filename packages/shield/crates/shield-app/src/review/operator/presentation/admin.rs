@@ -435,6 +435,64 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn prefix_setup(groups: &[(&str, usize)], length: usize) -> Value {
+        let prefixes = groups
+            .iter()
+            .flat_map(|(owner, count)| {
+                (0..*count).map(move |n| {
+                    let stem = format!("{}-{n:03}", owner.rsplit('/').next().unwrap());
+                    let token = format!("{stem}{}", "x".repeat(length.saturating_sub(stem.len())));
+                    json!({"owner":owner,"rule":"codex_executable_prefixes","pattern":[[token]]})
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({"operation":"set up agent integrations","project":"/acme",
+            "prefix_files_changed":true,"codex_prefixes":prefixes})
+    }
+
+    #[test]
+    fn prefix_reviews_setup_form_keeps_all_256_names() {
+        let value = prefix_setup(&[("acme/baseline", 256)], 16);
+        let form = review(&value, "/acme")
+            .form()
+            .expect("256-prefix form fits");
+        for prefix in value["codex_prefixes"].as_array().unwrap() {
+            assert!(form.contains(prefix["pattern"][0][0].as_str().unwrap()));
+        }
+        assert!(form.contains("acme/baseline (256 executable prefixes)"));
+    }
+
+    #[test]
+    fn prefix_reviews_setup_form_keeps_both_packs_and_rule_trust() {
+        let mut value = prefix_setup(&[("acme/baseline", 160), ("acme/java", 80)], 16);
+        value["codex_prefixes"].as_array_mut().unwrap().push(json!({
+            "owner":"acme/node","rule":"scripts","pattern":[["node"],["tools/acme.mjs"]],
+            "trust_project_node_scripts":true}));
+        let form = review(&value, "/acme").form().expect("two-pack form fits");
+        assert!(form.contains("acme/baseline (160 executable prefixes)"));
+        assert!(form.contains("acme/java (80 executable prefixes)"));
+        for prefix in value["codex_prefixes"].as_array().unwrap() {
+            assert!(form.contains(prefix["pattern"][0][0].as_str().unwrap()));
+        }
+        assert!(form.contains("node tools/acme.mjs (acme/node scripts)"));
+        assert!(form.contains("trusts project Node script execution"));
+    }
+
+    #[test]
+    fn prefix_reviews_maximum_names_require_full_terminal_details() {
+        let value = prefix_setup(&[("acme/baseline", 256)], 128);
+        let review = review(&value, "/acme");
+        assert!(matches!(
+            review.form(),
+            Err(Error::Invalid(REVIEW_TOO_LARGE))
+        ));
+        assert!(review.terminal().1);
+        let details = exact_details(&value).unwrap();
+        for prefix in value["codex_prefixes"].as_array().unwrap() {
+            assert!(details.contains(prefix["pattern"][0][0].as_str().unwrap()));
+        }
+    }
+
     #[test]
     fn administrative_review_groups_native_files_and_keeps_exact_contents_for_the_operator() {
         let private = "test-private-setting".repeat(3000);

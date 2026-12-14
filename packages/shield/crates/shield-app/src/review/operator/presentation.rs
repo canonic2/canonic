@@ -20,7 +20,7 @@ mod registries;
 mod setup;
 
 /// Display text for an untrusted value, with terminal control effects escaped.
-fn label(value: &Value) -> String {
+pub(in crate::review) fn label(value: &Value) -> String {
     if value.is_null() {
         return "unknown".into();
     }
@@ -30,7 +30,12 @@ fn label(value: &Value) -> String {
             s.chars()
                 .map(|c| {
                     if c.is_control()
-                        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                        // Invisible format controls and selectors must be visible in reviews.
+                        || matches!(c, '\u{00ad}' | '\u{034f}' | '\u{061c}'
+                            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+                            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+                            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+                            | '\u{e0000}'..='\u{e0fff}')
                     {
                         c.escape_default().to_string()
                     } else {
@@ -804,6 +809,19 @@ mod tests {
         assert!(!text.contains('\u{1b}'));
         assert!(!text.contains('\u{202e}'));
         assert!(text.contains("café.txt"));
+    }
+
+    #[test]
+    fn prefix_reviews_labels_escape_invisible_characters() {
+        let source = "café\u{202e}\u{200b}\u{200c}\u{200d}\u{2060}\u{feff}";
+        let shown = label(&json!(source));
+        assert!(shown.contains("café"));
+        for c in [
+            '\u{202e}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}',
+        ] {
+            assert!(!shown.contains(c));
+            assert!(shown.contains(&c.escape_default().to_string()));
+        }
     }
 
     #[test]

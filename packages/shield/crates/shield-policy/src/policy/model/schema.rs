@@ -518,6 +518,28 @@ mod tests {
     }
 
     #[test]
+    fn pack_prefix_v2_capability_keeps_the_rule_schema_limit_at_sixteen() {
+        let schema = object(
+            json!({"capabilities":definitions()["policy_capabilities"]}),
+            &["capabilities"],
+        );
+        canonic_mcp_kit::schema::validate(
+            &schema,
+            &json!({"capabilities":["codex-executable-prefixes-v2"]}),
+        )
+        .unwrap();
+        let mut row = json!({"id":"launch","decision":"allow",
+            "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}});
+        for (count, accepted) in [(16, true), (17, false)] {
+            row["agents"] = json!({"codex":{"prefixes":vec![vec!["acme"];count]}});
+            assert_eq!(
+                canonic_mcp_kit::schema::validate(&rule_schema(), &row).is_ok(),
+                accepted
+            );
+        }
+    }
+
+    #[test]
     fn codex_rule_executable_prefix_schema_and_saved_capabilities_agree() {
         use crate::policy::{CustomRules, normalize_retained_custom, rules::document};
 

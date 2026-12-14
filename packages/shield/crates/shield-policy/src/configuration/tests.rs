@@ -205,6 +205,56 @@ fn codex_rule_executable_prefix_follows_explicit_policy_and_active_decisions_aft
 }
 
 #[test]
+fn pack_executable_prefixes_v2_survive_compilation_without_authorizing_commands() {
+    let mut source: Value = policy::parse(&pack()).unwrap();
+    let mut tokens = vec!["[".to_owned(), ":".to_owned(), "a\"b".to_owned()];
+    tokens.extend((3..256).map(|n| format!("tool{n}")));
+    source["capabilities"] = json!([
+        "structured-rules-v1",
+        "codex-executable-prefixes-v1",
+        "codex-executable-prefixes-v2"
+    ]);
+    source["codex_executable_prefixes"] = json!(tokens.iter().map(|t| [t]).collect::<Vec<_>>());
+    let mut selection = config();
+    selection["schema_version"] = json!(2);
+    for enabled in [true, false] {
+        selection["publish_codex_prefixes"] = json!(enabled);
+        let snapshot = Candidate::from_yaml(&selection.to_string())
+            .unwrap()
+            .capture(&[source.to_string()], Some(RULES))
+            .unwrap();
+        let compiled = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+        let loaded =
+            Evaluator::from_authenticated_compiled(compiled.compiled_bytes().to_vec()).unwrap();
+        for evaluator in [&compiled, &loaded] {
+            let declared = evaluator.declared_codex_prefixes();
+            assert_eq!(declared.len(), 256);
+            for token in &tokens {
+                assert!(
+                    declared
+                        .iter()
+                        .any(|p| p.pattern == vec![vec![token.clone()]])
+                );
+                let request = policy::Request {
+                    executable: token.clone(),
+                    arguments: vec![],
+                    cwd: crate::test_support::absolute("/acme").into_owned(),
+                    project: crate::test_support::absolute("/acme").into_owned(),
+                };
+                assert_eq!(
+                    evaluator.evaluate(&request).unwrap().decision,
+                    policy::Decision::Ask
+                );
+            }
+            assert_eq!(
+                evaluator.codex_prefixes().len(),
+                if enabled { 256 } else { 0 }
+            );
+        }
+    }
+}
+
+#[test]
 fn codex_prefix_publication_opt_out_is_strict_and_defaults_to_enabled() {
     for (setting, enabled) in [
         ("", true),

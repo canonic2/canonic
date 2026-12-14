@@ -30,6 +30,7 @@ struct Output {
 pub(crate) use presentation::admin::{
     form_refusal as administrative_form_refusal, review as administrative_review,
 };
+pub(in crate::review) use presentation::label;
 impl Output {
     fn independent(value: Value) -> Self {
         Self {

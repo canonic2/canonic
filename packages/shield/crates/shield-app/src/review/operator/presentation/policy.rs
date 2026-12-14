@@ -571,8 +571,8 @@ fn permissions(comparison: &Value) -> String {
 /// Codex prefixes a change adds or removes. Each added prefix lets Codex run
 /// matching commands outside its sandbox without asking.
 pub(super) fn codex_prefixes(changes: &Value) -> String {
-    let line = |prefix: &Value| {
-        let pattern: Vec<String> = prefix["pattern"]
+    let line = |prefix: &Value, pattern: &Value| {
+        let pattern: Vec<String> = pattern
             .as_array()
             .into_iter()
             .flatten()
@@ -609,11 +609,39 @@ pub(super) fn codex_prefixes(changes: &Value) -> String {
         ),
         ("removed", "Codex stops running these outside its sandbox"),
     ] {
-        let prefixes = changes[key].as_array().cloned().unwrap_or_default();
+        let prefixes = crate::review::model::approval::prefix_groups(&changes[key]);
         if !prefixes.is_empty() {
             let _ = writeln!(text, "  {heading} (.codex/rules/shield.rules):");
             for prefix in &prefixes {
-                let _ = writeln!(text, "    {}", line(prefix));
+                let patterns = crate::review::model::approval::prefix_patterns(prefix);
+                if prefix["rule"] == "codex_executable_prefixes"
+                    && prefix["trust_project_node_scripts"] != true
+                    && prefix["trust_project_node_tests"] != true
+                    && patterns.clone().all(|pattern| {
+                        pattern.as_array().is_some_and(|p| {
+                            p.len() == 1
+                                && p[0].as_array().is_some_and(|tokens| {
+                                    tokens.len() == 1 && tokens[0].is_string()
+                                })
+                        })
+                    })
+                {
+                    // Keep every literal visible, without repeating provenance 256 times.
+                    let names = patterns
+                        .map(|pattern| label(&Value::String(pattern[0][0].to_string())))
+                        .collect::<Vec<_>>();
+                    let _ = writeln!(
+                        text,
+                        "    {} ({} executable prefixes):\n      {}",
+                        label(&prefix["owner"]),
+                        names.len(),
+                        names.join(", ")
+                    );
+                } else {
+                    for pattern in patterns {
+                        let _ = writeln!(text, "    {}", line(prefix, pattern));
+                    }
+                }
             }
         }
     }

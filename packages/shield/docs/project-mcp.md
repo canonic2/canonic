@@ -741,6 +741,22 @@ Claude receives the proposal ID, digest, change list, and review summary.
 Codex receives readable `change`, optional `details`, and a short `reference`.
 Detailed evidence remains available through proposal inspection.
 
+Executable-prefix reviews group pack declarations by pack and show every name.
+Rule prefixes retain their command patterns and Node script trust notes. Invisible
+formatting characters, including bidirectional controls and zero-width characters,
+are shown as escapes so that the exact names can be reviewed.
+
+These reviews still have byte limits: setup confirmation forms allow 12,000 bytes,
+and inline proposal responses reserve about 15 KiB for the approval and its metadata.
+A valid 256-prefix pack with 128-byte names can exceed those limits; names are
+never hidden to make it fit. The user can review setup through `shield mcp setup`
+in the operator terminal, or install the pack with `shield pack add`, inspecting
+the full details before accepting. A single pack cannot be split into proposals.
+
+After an upgrade, inspect a still-live proposal with `policy_show` to get its
+current approval arguments. Known older cached summaries are rebuilt from the retained
+proposal; obsolete arguments are refused rather than accepted with a different review.
+
 The host confirmation describes pack/profile, rule, setting, or folder changes.
 It shows permissions and comparison limits, including before/after matching
 scope and removed restrictions. Supplied rule names are labeled as such;
