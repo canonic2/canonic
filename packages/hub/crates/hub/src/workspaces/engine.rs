@@ -1509,7 +1509,7 @@ impl Engine {
                     .is_none_or(|setup| setup.outcome == checkout::Outcome::Configured)
                 {
                     // Inspection observes Shield's live readiness after setup.
-                    shield::setup(path);
+                    shield::setup_unreported(path);
                 }
             }
         }

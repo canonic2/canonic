@@ -210,7 +210,8 @@ entries, Shield's hooks among them, are in place. The result reports it under
 | `shield.status` | Meaning | What to do |
 | --- | --- | --- |
 | `configured` | Shield set up the folder and enforces it | Nothing |
-| `setup_required` | Shield needs changes a person must review, or refused; `error` carries Shield's code and message | Run `next_action`: `shield setup` in a terminal, or Shield's MCP `setup` |
+| `review_required` | Shield is installed and its status reports enforcement working, but its setup stopped, usually because it has changes for you to review; `error` carries Shield's code and message | Run `next_action`: `shield setup` in a terminal, or Shield's MCP `setup` |
+| `setup_required` | Shield needs its setup in this folder before it enforces, or its setup failed; `error` carries Shield's code and message when it gave them | Run `next_action`: `shield setup` in a terminal, or Shield's MCP `setup` |
 | `disabled` | Shield is set up, but its enforcement is turned off in this folder | Run `next_action`: `shield enable` in a terminal, or Shield's MCP `enable` |
 | `unavailable` | Hub couldn't run `shield`, or it didn't answer in time | Install Shield on Hub's `PATH`, or check `shield status` in the folder, then run `hub setup` again |
 

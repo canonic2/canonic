@@ -126,8 +126,9 @@ with Hub and Shield, the first Claude Code agent Hub starts in the new
 workspace runs in auto mode, with no command in between. A Shield refusal
 doesn't stop creation. Creation, `hub operation show` for a creation you didn't
 wait for, and `hub workspace show` report `shield` beside `agent_setup`, with
-the same statuses as `hub setup`, and the readiness summary names Shield's next
-command. Hub asks Shield for this each time, so it shows `configured` once you
+the same statuses as `hub setup` except `review_required`: Shield's status
+doesn't show setup changes waiting for review, so run `hub setup` in the
+checkout to see those. The readiness summary names Shield's next command. Hub asks Shield for this each time, so it shows `configured` once you
 finish `next_action` (Shield's setup in the checkout). Until then, Claude Code
 starts in its own default permission mode. While the checkout's `agent_setup`
 still needs Hub's review, Hub ran no Shield setup there and leaves `shield`
