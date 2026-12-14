@@ -272,6 +272,7 @@ mod tests {
             root: dir.path().to_owned(),
             config: decode(&json!({"binaries":{"acme":{"path":"./acme","version":["--version"]}}}))
                 .unwrap(),
+            goals: Default::default(),
         };
         let resolved = Binaries::default()
             .resolve(&project, "acme", false)

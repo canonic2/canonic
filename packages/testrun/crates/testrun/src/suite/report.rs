@@ -26,6 +26,7 @@ pub(crate) fn summary(
         "counts":{
             "total":entries.len(),"passed":count("passed"),"failed":count("failed"),"skipped":count("skipped"),
             "flaky":count("flaky"),"quarantined":count("quarantined"),"known":count("known"),"fixed":count("fixed"),
+            "review":count("review"),
         },
         "startedAtMs":started_ms,
         "durationMs":elapsed.as_millis() as u64,
@@ -47,6 +48,9 @@ pub(crate) fn summary(
                 item["violations"] = json!(entry.result.violations);
                 host_home.apply_paths_to(&mut item["violations"]);
             }
+            if !entry.result.reviews.is_empty() {
+                item["reviews"] = json!(entry.result.reviews);
+            }
             if entry.outcome == "fixed" {
                 item["nextAction"] = json!("Remove this goal from the known-failures baseline");
             }
@@ -61,7 +65,8 @@ pub(crate) fn summary(
     summary
 }
 
-/// Writes JUnit, CTRF, the summary and failure evidence under `dir`.
+/// Writes JUnit, CTRF, the summary and the evidence of goals that failed or
+/// need a review under `dir`.
 pub(crate) fn write(dir: &Path, entries: &[Entry], summary: &Value) -> Result<()> {
     let io = |error: std::io::Error| {
         Error::new(
@@ -83,9 +88,10 @@ pub(crate) fn write(dir: &Path, entries: &[Entry], summary: &Value) -> Result<()
     .map_err(io)?;
     let host_home = crate::snapshot::Redaction::host_home();
     for entry in entries {
-        let Some(failure) = &entry.result.failure else {
+        let failure = entry.result.failure.as_ref();
+        if failure.is_none() && entry.result.evidence.is_none() {
             continue;
-        };
+        }
         let evidence = dir.join("evidence").join(slug(&entry.goal));
         std::fs::create_dir_all(&evidence).map_err(io)?;
         let mut result = json!(entry.result);
@@ -96,9 +102,9 @@ pub(crate) fn write(dir: &Path, entries: &[Entry], summary: &Value) -> Result<()
         )
         .map_err(io)?;
         for (name, content) in [
-            ("screen.txt", &failure.screen),
-            ("output.txt", &failure.output),
-            ("diff.txt", &failure.diff),
+            ("screen.txt", failure.and_then(|f| f.screen.as_ref())),
+            ("output.txt", failure.and_then(|f| f.output.as_ref())),
+            ("diff.txt", failure.and_then(|f| f.diff.as_ref())),
         ] {
             if let Some(content) = content {
                 std::fs::write(evidence.join(name), content).map_err(io)?;
@@ -151,6 +157,9 @@ fn failure_text(entry: &Entry) -> String {
         return String::new();
     };
     let mut text = format!("{}:{}: {}\n", entry.goal, failure.line, failure.message);
+    if let Some(section) = &failure.section {
+        text.push_str(&format!("section: {section}\n"));
+    }
     if !failure.step.is_empty() {
         text.push_str(&format!("step: {}\n", failure.step));
     }
@@ -166,6 +175,16 @@ fn failure_text(entry: &Entry) -> String {
     text
 }
 
+/// The questions a goal leaves for its reviewer.
+fn questions(entry: &Entry) -> String {
+    entry
+        .result
+        .reviews
+        .iter()
+        .map(|review| format!("{}:{}: {}\n", entry.goal, review.line, review.text))
+        .collect()
+}
+
 /// JUnit XML, the format most CI systems read.
 pub(crate) fn junit(entries: &[Entry], summary: &Value) -> String {
     let failures = entries
@@ -174,7 +193,7 @@ pub(crate) fn junit(entries: &[Entry], summary: &Value) -> String {
         .count();
     let skipped = entries
         .iter()
-        .filter(|e| matches!(e.outcome, "skipped" | "quarantined" | "known"))
+        .filter(|e| matches!(e.outcome, "skipped" | "quarantined" | "known" | "review"))
         .count();
     let seconds = |ms: u64| format!("{:.3}", ms as f64 / 1000.0);
     let mut xml = format!(
@@ -216,6 +235,11 @@ pub(crate) fn junit(entries: &[Entry], summary: &Value) -> String {
                 "      <skipped message=\"{} failure\"/>\n      <system-out>{}</system-out>\n",
                 entry.outcome,
                 escape(&failure_text(entry))
+            ),
+            // JUnit has no outcome for a goal nobody has judged yet.
+            "review" => format!(
+                "      <skipped message=\"needs review\"/>\n      <system-out>{}</system-out>\n",
+                escape(&questions(entry))
             ),
             "flaky" => format!(
                 "      <system-out>Passed after {} attempts</system-out>\n",
@@ -260,10 +284,11 @@ pub(crate) fn ctrf(entries: &[Entry], summary: &Value) -> Value {
             },
             "tests":entries.iter().map(|entry| {
                 let failure = entry.result.failure.as_ref();
+                let review = (entry.outcome == "review").then(|| questions(entry));
                 json!({
                     "name":entry.goal,"status":status(entry.outcome),"rawStatus":entry.outcome,
                     "duration":entry.result.duration_ms,"filePath":entry.goal,
-                    "line":failure.map(|f| f.line),"message":failure.map(|f| f.message.clone()),
+                    "line":failure.map(|f| f.line),"message":failure.map(|f| f.message.clone()).or(review),
                     "trace":failure.map(|_| failure_text(entry)),
                     "flaky":entry.outcome == "flaky","retries":entry.result.attempts.saturating_sub(1),
                     "tags":entry.result.tags,
@@ -339,7 +364,7 @@ fn annotations(summary: &Value, workspace: Option<&Path>) -> Vec<String> {
 pub(crate) fn step_summary(summary: &Value) -> String {
     let counts = &summary["counts"];
     let mut text = format!(
-        "### Testrun goals: {}\n\n| Total | Passed | Failed | Flaky | Skipped | Quarantined | Known | Fixed |\n|---|---|---|---|---|---|---|---|\n| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+        "### Testrun goals: {}\n\n| Total | Passed | Failed | Flaky | Skipped | Quarantined | Known | Fixed | Needs review |\n|---|---|---|---|---|---|---|---|---|\n| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
         summary["state"].as_str().unwrap_or_default(),
         counts["total"],
         counts["passed"],
@@ -349,11 +374,11 @@ pub(crate) fn step_summary(summary: &Value) -> String {
         counts["quarantined"],
         counts["known"],
         counts["fixed"],
+        counts["review"],
     );
-    let failing: Vec<&Value> = summary["goals"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let cell = |text: &str| text.replace('|', "\\|").replace('\n', " ");
+    let goals = || summary["goals"].as_array().into_iter().flatten();
+    let failing: Vec<&Value> = goals()
         .filter(|g| matches!(g["outcome"].as_str(), Some("failed" | "fixed" | "flaky")))
         .collect();
     if !failing.is_empty() {
@@ -367,12 +392,22 @@ pub(crate) fn step_summary(summary: &Value) -> String {
                     .as_u64()
                     .map(|l| l.to_string())
                     .unwrap_or_default(),
-                goal["failure"]["message"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .replace('|', "\\|")
-                    .replace('\n', " "),
+                cell(goal["failure"]["message"].as_str().unwrap_or_default()),
             ));
+        }
+    }
+    let judged: Vec<&Value> = goals().filter(|g| g["outcome"] == "review").collect();
+    if !judged.is_empty() {
+        text.push_str("\n| Goal | Line | Needs review |\n|---|---|---|\n");
+        for goal in judged {
+            for review in goal["reviews"].as_array().into_iter().flatten() {
+                text.push_str(&format!(
+                    "| `{}` | {} | {} |\n",
+                    goal["goal"].as_str().unwrap_or_default(),
+                    review["line"],
+                    cell(review["text"].as_str().unwrap_or_default()),
+                ));
+            }
         }
     }
     text
@@ -381,33 +416,21 @@ pub(crate) fn step_summary(summary: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::goal::run::{Failure, GoalResult, SnapshotCounts, Status};
+    use crate::goal::run::{Failure, GoalResult, Status};
     use std::path::PathBuf;
 
     fn entry(goal: &str, outcome: &'static str, failure: Option<Failure>) -> Entry {
+        let status = if failure.is_some() {
+            Status::Failed
+        } else {
+            Status::Passed
+        };
+        let mut result = GoalResult::new(Path::new(goal), status, failure);
+        result.duration_ms = 1500;
         Entry {
             goal: goal.into(),
             outcome,
-            result: GoalResult {
-                path: PathBuf::from(goal),
-                status: if failure.is_some() {
-                    Status::Failed
-                } else {
-                    Status::Passed
-                },
-                failure,
-                skip_reason: None,
-                tags: Vec::new(),
-                duration_ms: 1500,
-                kept_root: None,
-                violations: Vec::new(),
-                leftovers: Vec::new(),
-                isolation: None,
-                fixture: None,
-                snapshots: SnapshotCounts::default(),
-                attempts: 1,
-                evidence: None,
-            },
+            result,
         }
     }
 
@@ -420,8 +443,8 @@ mod tests {
             ..Failure::default()
         };
         let entries = vec![
-            entry("tests/goals/init.goal", "failed", Some(failure)),
-            entry("tests/goals/help.goal", "passed", None),
+            entry("goals/init.md", "failed", Some(failure)),
+            entry("goals/help.md", "passed", None),
         ];
         let project = CliProject::unconfigured(PathBuf::from("/acme"));
         let summary = summary(&project, &entries, 0, Duration::from_secs(2), false, None);
@@ -430,16 +453,17 @@ mod tests {
         let xml = junit(&entries, &summary);
         assert!(xml.contains("failures=\"1\""));
         assert!(xml.contains("&lt;&amp;&gt;"));
-        assert!(xml.contains("<testcase classname=\"tests/goals\" name=\"help.goal\" file=\"tests/goals/help.goal\" time=\"1.500\"/>"));
+        assert!(xml.contains(
+            "<testcase classname=\"goals\" name=\"help.md\" file=\"goals/help.md\" time=\"1.500\"/>"
+        ));
         let report = ctrf(&entries, &summary);
         assert_eq!(report["results"]["summary"]["failed"], 1);
         let annotations = annotations(&summary, None);
         assert_eq!(annotations.len(), 1);
         assert!(
-            annotations[0]
-                .starts_with("::error file=tests/goals/init.goal,line=3,title=testrun::Expected")
+            annotations[0].starts_with("::error file=goals/init.md,line=3,title=testrun::Expected")
         );
-        assert!(step_summary(&summary).contains("| `tests/goals/init.goal` | failed | 3 |"));
+        assert!(step_summary(&summary).contains("| `goals/init.md` | failed | 3 |"));
     }
 
     /// Every outcome has a step-summary column, so the columns add up to
@@ -454,10 +478,11 @@ mod tests {
             "quarantined",
             "known",
             "fixed",
+            "review",
         ];
         let entries: Vec<Entry> = outcomes
             .into_iter()
-            .map(|outcome| entry(&format!("tests/goals/{outcome}.goal"), outcome, None))
+            .map(|outcome| entry(&format!("goals/{outcome}.md"), outcome, None))
             .collect();
         let project = CliProject::unconfigured(PathBuf::from("/acme"));
         let summary = summary(&project, &entries, 0, Duration::from_secs(1), false, None);
@@ -484,7 +509,7 @@ mod tests {
             message: "Expected exit code 0".into(),
             ..Failure::default()
         };
-        let entries = vec![entry("tests/goals/init.goal", "failed", Some(failure))];
+        let entries = vec![entry("goals/init.md", "failed", Some(failure))];
         let project = CliProject::unconfigured(PathBuf::from("/work/acme/apps/cli"));
         let summary = summary(&project, &entries, 0, Duration::from_secs(1), false, None);
         let file = |workspace: Option<&str>| {
@@ -495,10 +520,10 @@ mod tests {
                 .trim_start_matches("::error file=")
                 .to_owned()
         };
-        assert_eq!(file(Some("/work/acme")), "apps/cli/tests/goals/init.goal");
-        assert_eq!(file(Some("/work/acme/apps/cli")), "tests/goals/init.goal");
-        assert_eq!(file(Some("/elsewhere")), "tests/goals/init.goal");
-        assert_eq!(file(None), "tests/goals/init.goal");
+        assert_eq!(file(Some("/work/acme")), "apps/cli/goals/init.md");
+        assert_eq!(file(Some("/work/acme/apps/cli")), "goals/init.md");
+        assert_eq!(file(Some("/elsewhere")), "goals/init.md");
+        assert_eq!(file(None), "goals/init.md");
     }
 
     #[test]
@@ -509,8 +534,8 @@ mod tests {
             message: "Violations".into(),
             ..Failure::default()
         };
-        let mut failed = entry("tests/goals/leak.goal", "failed", Some(failure));
-        failed.result.path = home.join("acme/tests/goals/leak.goal");
+        let mut failed = entry("goals/leak.md", "failed", Some(failure));
+        failed.result.path = home.join("acme/goals/leak.md");
         failed.result.violations.push(crate::isolation::Violation {
             operation: "write".into(),
             target: home.join(".acmerc").to_string_lossy().into_owned(),
@@ -534,11 +559,8 @@ mod tests {
         );
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), &entries, &summary).unwrap();
-        let result = std::fs::read_to_string(
-            dir.path()
-                .join("evidence/tests_goals_leak.goal/result.json"),
-        )
-        .unwrap();
+        let result =
+            std::fs::read_to_string(dir.path().join("evidence/goals_leak.md/result.json")).unwrap();
         assert!(
             !result.contains(home.to_string_lossy().as_ref()),
             "{result}"

@@ -192,16 +192,9 @@ impl Recorder {
     /// The goal text for `session`.
     pub(crate) fn render(&self, session: &Session) -> String {
         let state = self.lock();
-        let mut lines = vec![format!(
-            "# Recorded from {}; review before committing.",
-            match self.kind {
-                Kind::Command => "a command session",
-                Kind::Terminal => "a terminal session",
-                Kind::Mcp => "an MCP session",
-            }
-        )];
-        if let Some(fixture) = &session.context.fixture {
-            lines.push(format!("use {}", quote_word(&fixture.name)));
+        let mut lines = Vec::new();
+        if state.overflow {
+            lines.push(format!("# The recording kept the first {MAX_STEPS} steps."));
         }
         let argv: Vec<String> = self.launch.argv.iter().map(|w| quote_word(w)).collect();
         let exit = session.shared.lock().exit.clone();
@@ -228,12 +221,13 @@ impl Recorder {
                     lines.push(format!("stdout contains {}", quote_word(&line)));
                 }
                 lines.extend(violations);
-                if stdin.is_some() {
-                    lines.push(String::new());
-                    lines.push("-- stdin.txt --".into());
-                    lines.push(state.stdin.trim_end_matches('\n').to_owned());
-                }
-                return finish(lines, state.overflow);
+                let files = stdin.map(|path| (path, state.stdin.trim_end_matches('\n')));
+                return document(
+                    session,
+                    "Recorded command session",
+                    &lines,
+                    files.as_slice(),
+                );
             }
             Kind::Terminal => {
                 let size = self
@@ -258,7 +252,12 @@ impl Recorder {
         if self.kind != Kind::Mcp || self.launch.url.is_none() {
             lines.extend(violations);
         }
-        finish(lines, state.overflow)
+        let title = if self.kind == Kind::Mcp {
+            "Recorded MCP session"
+        } else {
+            "Recorded terminal session"
+        };
+        document(session, title, &lines, &[])
     }
 
     /// Writes the goal to `path` and refuses to overwrite an existing file.
@@ -269,11 +268,11 @@ impl Recorder {
         } else {
             session.context.project.root.join(target)
         };
-        if target.extension().and_then(|e| e.to_str()) != Some("goal") {
-            return Err(Error::invalid("saveGoal must name a .goal file"));
+        if target.extension().and_then(|e| e.to_str()) != Some("md") {
+            return Err(Error::invalid("saveGoal must name a Markdown (.md) file"));
         }
         let text = self.render(session);
-        crate::goal::syntax::parse(&text).map_err(|error| {
+        crate::goal::markdown::parse(&text, &Default::default()).map_err(|error| {
             Error::new(
                 "RECORDING_INVALID",
                 format!("The recording does not parse as a goal: {error}"),
@@ -306,16 +305,10 @@ impl Recorder {
     }
 }
 
-fn finish(mut lines: Vec<String>, overflow: bool) -> String {
-    if overflow {
-        lines.insert(
-            1,
-            format!("# The recording kept the first {MAX_STEPS} steps."),
-        );
-    }
-    let mut text = lines.join("\n");
-    text.push('\n');
-    text
+fn document(session: &Session, title: &str, steps: &[String], files: &[(&str, &str)]) -> String {
+    let fixture = session.context.fixture.as_ref().map(|f| f.name.as_str());
+    let intro = "Review the steps and say what they check before committing this goal.";
+    crate::goal::markdown::render(fixture, title, intro, steps, files)
 }
 
 /// Ends a terminal recording on its exit code: a recorded exit wait takes
@@ -479,7 +472,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(waited["outcome"], "settled", "{waited}");
-        let goal = root.join("tests/goals/stdin.goal");
+        let goal = root.join("goals/stdin.md");
         owners
             .call(
                 "program_disconnect",
@@ -489,7 +482,10 @@ mod tests {
             .unwrap();
         let text = std::fs::read_to_string(&goal).unwrap();
         assert!(text.contains("run --stdin stdin.txt /bin/sh"), "{text}");
-        assert!(text.contains("\n-- stdin.txt --\nAda\n"), "{text}");
+        assert!(
+            text.contains("\n```text file=stdin.txt\nAda\n```\n"),
+            "{text}"
+        );
         let report = crate::suite::run(crate::suite::Request {
             root: root.clone(),
             goals: vec![goal.to_string_lossy().into_owned()],
@@ -625,7 +621,7 @@ done"#;
             .await
             .unwrap();
         assert_eq!(waited["outcome"], "settled", "{waited}");
-        let goal = root.join("tests/goals/terminal-ui.goal");
+        let goal = root.join("goals/terminal-ui.md");
         owners
             .call(
                 "program_disconnect",
@@ -683,8 +679,12 @@ done"#;
                 "# violation mach-lookup com.example.acme: goals cannot acknowledge this operation",
             ]
         );
-        let goal = format!("run /bin/true\n{}\n", steps.join("\n"));
-        crate::goal::syntax::parse(&goal).unwrap();
+        parses(&format!("run /bin/true\n{}\n", steps.join("\n")));
+    }
+
+    fn parses(steps: &str) {
+        let text = crate::goal::document(steps);
+        crate::goal::markdown::parse(&text, &Default::default()).unwrap();
     }
 
     #[test]
@@ -751,10 +751,8 @@ done"#;
             recorder.lock().steps,
             ["wait text 'size 80x24'", "type gamma"]
         );
-        let goal = format!("terminal /bin/cat\n{}\n", recorder.lock().steps.join("\n"));
-        crate::goal::syntax::parse(&goal).unwrap();
-        let idle = format!("terminal /bin/cat\n{ANCHOR_IDLE}\n");
-        crate::goal::syntax::parse(&idle).unwrap();
+        let steps = recorder.lock().steps.join("\n");
+        parses(&format!("terminal /bin/cat\n{steps}\n{ANCHOR_IDLE}\n"));
     }
 
     #[test]

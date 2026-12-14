@@ -38,7 +38,8 @@ pub(crate) fn holds(condition: &Condition, project: &CliProject) -> bool {
 pub(crate) struct Checked {
     pub(crate) passed: bool,
     pub(crate) message: String,
-    pub(crate) diff: Option<String>,
+    /// The whole text the output differs from, for the caller's diff.
+    pub(crate) expected: Option<String>,
 }
 
 impl Checked {
@@ -46,17 +47,31 @@ impl Checked {
         Self {
             passed,
             message: message.into(),
-            diff: None,
+            expected: None,
         }
     }
 }
 
-/// Checks redacted `actual` (None: the file does not exist).
+/// Output to check, as the program wrote it and redacted.
+pub(crate) struct Actual {
+    pub(crate) raw: String,
+    pub(crate) redacted: String,
+}
+
+impl Actual {
+    /// Whether either form passes. Authors write placeholders such as
+    /// `[CWD]`, while an argument holds a real value, such as a local URL.
+    fn any(&self, passes: impl Fn(&str) -> bool) -> bool {
+        passes(&self.redacted) || passes(&self.raw)
+    }
+}
+
+/// Checks `actual` (None: the file does not exist).
 /// `read_expected` reads an expected file named in the goal.
 pub(crate) fn text(
     check: &TextCheck,
     what: &str,
-    actual: Option<&str>,
+    actual: Option<&Actual>,
     read_expected: impl Fn(&str) -> Option<String>,
 ) -> Checked {
     let Some(actual) = actual else {
@@ -64,23 +79,23 @@ pub(crate) fn text(
     };
     match check {
         TextCheck::Exists => Checked::new(true, format!("{what} exists")),
-        TextCheck::Empty => Checked::new(actual.is_empty(), format!("{what} is not empty")),
+        TextCheck::Empty => Checked::new(actual.raw.is_empty(), format!("{what} is not empty")),
         TextCheck::Contains(needle) => Checked::new(
-            actual.contains(needle.as_str()),
+            actual.any(|text| text.contains(needle.as_str())),
             format!("{what} does not contain {needle:?}"),
         ),
         TextCheck::Matches(pattern) => match regex::Regex::new(&format!("(?m){pattern}")) {
             Ok(regex) => Checked::new(
-                regex.is_match(actual),
+                actual.any(|text| regex.is_match(text)),
                 format!("{what} does not match {pattern:?}"),
             ),
             Err(error) => Checked::new(false, format!("invalid regular expression: {error}")),
         },
         TextCheck::EqualsFile(name) => match read_expected(name) {
-            Some(expected) => equal(what, &expected, actual),
+            Some(expected) => equal(what, &expected, &actual.redacted),
             None => Checked::new(false, format!("expected file {name} does not exist")),
         },
-        TextCheck::EqualsText(expected) => equal(what, expected, actual),
+        TextCheck::EqualsText(expected) => equal(what, expected, &actual.redacted),
         TextCheck::Snapshot(_) => Checked::new(false, "snapshots are checked by the runner"),
     }
 }
@@ -92,7 +107,7 @@ fn equal(what: &str, expected: &str, actual: &str) -> Checked {
         Checked {
             passed: false,
             message: format!("{what} differs from the expected text"),
-            diff: Some(snapshot::diff(expected, actual)),
+            expected: Some(expected.to_owned()),
         }
     }
 }
@@ -161,42 +176,23 @@ mod tests {
 
     #[test]
     fn checks_text() {
-        let none = |_: &str| None;
-        assert!(
-            text(
-                &TextCheck::Contains("ok".into()),
-                "stdout",
-                Some("all ok"),
-                none
-            )
-            .passed
-        );
-        assert!(
-            !text(
-                &TextCheck::Matches("^b$".into()),
-                "stdout",
-                Some("a\nc"),
-                none
-            )
-            .passed
-        );
-        assert!(
-            text(
-                &TextCheck::Matches("^c$".into()),
-                "stdout",
-                Some("a\nc"),
-                none
-            )
-            .passed
-        );
-        let differs = text(
-            &TextCheck::EqualsText("a\n".into()),
-            "stdout",
-            Some("b\n"),
-            none,
-        );
-        assert!(differs.diff.unwrap().contains("+b"));
-        assert!(!text(&TextCheck::Exists, "file x", None, none).passed);
+        let check = |check: TextCheck, raw: &str| {
+            let actual = Actual {
+                raw: raw.to_owned(),
+                redacted: raw.replace("http://localhost:1", "http://[LOCALHOST]"),
+            };
+            text(&check, "stdout", Some(&actual), |_| None)
+        };
+        assert!(check(TextCheck::Contains("ok".into()), "all ok").passed);
+        assert!(!check(TextCheck::Matches("^b$".into()), "a\nc").passed);
+        assert!(check(TextCheck::Matches("^c$".into()), "a\nc").passed);
+        // The placeholder and the value an argument holds both match.
+        for needle in ["at http://[LOCALHOST]", "at http://localhost:1"] {
+            assert!(check(TextCheck::Contains(needle.into()), "at http://localhost:1").passed);
+        }
+        let differs = check(TextCheck::EqualsText("a\n".into()), "b\n");
+        assert_eq!(differs.expected.as_deref(), Some("a\n"));
+        assert!(!text(&TextCheck::Exists, "file x", None, |_| None).passed);
     }
 
     #[test]

@@ -1137,6 +1137,7 @@ impl Owners {
             &root,
             args["config"].as_str().map(Path::new),
             args["project"].as_str(),
+            config::PROGRAMS,
         )?;
         let params: Vec<(String, String)> = args["params"]
             .as_object()

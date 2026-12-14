@@ -301,7 +301,7 @@ pub enum Action {
     },
     /// Release the --target device, or the only connected one, for every client.
     Disconnect {
-        /// Program targets: save the session as a goal file at this path; never overwrites.
+        /// Program targets: save the session as a Markdown goal at this .md path; never overwrites.
         #[arg(long, value_name = "PATH")]
         save_goal: Option<String>,
         /// Program targets: keep the run root for inspection.
@@ -994,17 +994,23 @@ pub(super) enum Command {
 /// Where goal files live.
 #[derive(Args, Clone, Debug, Default)]
 pub(super) struct GoalLocation {
-    /// Goal files or directories; default: cli.goals (tests/goals).
+    /// Goal files or directories; default: goals.paths in testrun.yml, or goals/.
     pub(super) goals: Vec<String>,
     /// Project directory holding testrun.yml.
     #[arg(long, default_value = ".")]
     pub(super) root: PathBuf,
-    /// Project in testrun.yml whose cli block applies.
+    /// Project in testrun.yml whose cli and goals blocks apply.
     #[arg(long)]
     pub(super) project: Option<String>,
     /// Configuration file to use instead of testrun.yml or .config/testrun.yml.
     #[arg(long)]
     pub(super) config: Option<PathBuf>,
+}
+
+fn goal_argument(pair: &str) -> Result<(String, String), String> {
+    pair.split_once('=')
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .ok_or_else(|| "use NAME=VALUE".to_owned())
 }
 
 #[derive(Subcommand)]
@@ -1013,6 +1019,9 @@ pub(super) enum SuiteCommand {
     Run {
         #[command(flatten)]
         location: GoalLocation,
+        /// Value of an argument goals declare; repeatable. Set secrets as TESTRUN_SECRET_NAME variables.
+        #[arg(long = "arg", value_name = "NAME=VALUE", value_parser = goal_argument)]
+        args: Vec<(String, String)>,
         /// Run only goals with this tag; repeatable.
         #[arg(long = "tag")]
         tags: Vec<String>,

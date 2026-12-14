@@ -4,10 +4,16 @@
 //! checks must exit 0; an MCP exchange no `result error` step checks must
 //! succeed; a guard violation no `violation` step names fails the goal; a
 //! goal that ran every step fails on snapshot files it never used.
+//!
+//! Checks compare what the program really printed. Secrets are masked in
+//! whatever leaves the run: results, evidence and snapshot files.
 
 mod checks;
 
-use super::syntax::{ExitExpectation, Goal, Step, StepKind, Stream, TextCheck, WaitCondition};
+use super::arguments::Mask;
+use super::syntax::{
+    ExitExpectation, Goal, Review, Step, StepKind, Stream, TextCheck, WaitCondition,
+};
 use crate::error::Error;
 use crate::isolation::Violation;
 use crate::program::config::CliProject;
@@ -41,6 +47,8 @@ pub(crate) struct Options {
     pub(crate) build: bool,
     /// The worker's service fixtures, shared by every goal it runs.
     pub(crate) services: crate::fixture::service::Pool,
+    /// Argument and secret values every goal can declare.
+    pub(crate) inputs: Arc<super::arguments::Inputs>,
 }
 
 /// A goal's status.
@@ -57,6 +65,9 @@ pub(crate) enum Status {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Failure {
     pub(crate) line: usize,
+    /// The heading above the step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) section: Option<String>,
     pub(crate) step: String,
     pub(crate) message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -92,12 +103,77 @@ pub(crate) struct GoalResult {
     pub(crate) snapshots: SnapshotCounts,
     /// Attempts a suite made; set by the suite.
     pub(crate) attempts: u32,
-    /// What a failed goal leaves behind for diagnosis.
+    /// Questions left for a person or agent; a goal that ran through holds
+    /// them instead of a plain pass.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) reviews: Vec<Review>,
+    /// What a failed goal leaves behind for diagnosis, and a goal with
+    /// questions for its reviewer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) evidence: Option<Evidence>,
 }
 
-/// Evidence kept only when a goal fails.
+impl GoalResult {
+    /// A result for the goal at `path` before any step ran.
+    pub(crate) fn new(path: &Path, status: Status, failure: Option<Failure>) -> Self {
+        Self {
+            path: path.to_owned(),
+            status,
+            failure,
+            skip_reason: None,
+            tags: Vec::new(),
+            duration_ms: 0,
+            kept_root: None,
+            violations: Vec::new(),
+            leftovers: Vec::new(),
+            isolation: None,
+            fixture: None,
+            snapshots: SnapshotCounts::default(),
+            attempts: 1,
+            reviews: Vec::new(),
+            evidence: None,
+        }
+    }
+
+    /// Masks secrets in everything a report can show.
+    fn mask(&mut self, mask: &Mask) {
+        if mask.is_empty() {
+            return;
+        }
+        if let Some(failure) = &mut self.failure {
+            mask.hide(&mut failure.message);
+            let optional = [&mut failure.diff, &mut failure.output, &mut failure.screen];
+            for text in optional.into_iter().flatten() {
+                mask.hide(text);
+            }
+        }
+        if let Some(reason) = &mut self.skip_reason {
+            mask.hide(reason);
+        }
+        for violation in &mut self.violations {
+            mask.hide(&mut violation.target);
+            mask.hide(&mut violation.detail);
+            if let Some(process) = &mut violation.process {
+                mask.hide(process);
+            }
+        }
+        for leftover in &mut self.leftovers {
+            mask.hide(&mut leftover.command);
+        }
+        if let Some(evidence) = &mut self.evidence {
+            mask.hide(&mut evidence.transcript);
+            mask.hide_value(&mut evidence.files);
+            for program in &mut evidence.programs {
+                mask.hide_value(program);
+            }
+            // A recording keeps output in the pieces it arrived in, where a
+            // secret can be split beyond recognition.
+            evidence.casts.clear();
+        }
+    }
+}
+
+/// Evidence kept when a goal fails or needs a review.
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct Evidence {
     /// Every program the goal started: its line, kind, argv and environment.
@@ -135,6 +211,7 @@ enum Latest {
 struct Runner<'a> {
     project: &'a CliProject,
     options: &'a Options,
+    goal: &'a Goal,
     source: Vec<String>,
     deadline: Instant,
     context: Option<Arc<Context>>,
@@ -190,35 +267,22 @@ fn load_failure(error: crate::error::Error) -> Failure {
 /// Runs the goal at `path`.
 pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) -> GoalResult {
     let started = Instant::now();
-    let mut result = GoalResult {
-        path: path.to_owned(),
-        status: Status::Passed,
-        failure: None,
-        skip_reason: None,
-        tags: Vec::new(),
-        duration_ms: 0,
-        kept_root: None,
-        violations: Vec::new(),
-        leftovers: Vec::new(),
-        isolation: None,
-        fixture: None,
-        snapshots: SnapshotCounts::default(),
-        attempts: 1,
-        evidence: None,
-    };
-    let goal = match super::load(path) {
+    let goal = match super::load(path, &options.inputs) {
         Ok(goal) => goal,
         Err(error) => {
-            result.status = Status::Failed;
-            result.failure = Some(load_failure(error));
+            let mut result = GoalResult::new(path, Status::Failed, Some(load_failure(error)));
+            result.tags = super::tags(path).unwrap_or_default();
             return result;
         }
     };
+    let mut result = GoalResult::new(path, Status::Passed, None);
     result.tags.clone_from(&goal.tags);
+    result.reviews.clone_from(&goal.reviews);
     let timeout = goal.timeout.unwrap_or(options.timeout);
     let mut runner = Runner {
         project,
         options,
+        goal: &goal,
         source: std::fs::read_to_string(path)
             .unwrap_or_default()
             .lines()
@@ -270,7 +334,8 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
             .fixture
             .as_ref()
             .map(crate::fixture::Prepared::describe);
-        if result.status == Status::Failed {
+        let judged = result.status == Status::Passed && !result.reviews.is_empty();
+        if result.status == Status::Failed || judged {
             let mut evidence = std::mem::take(&mut runner.evidence);
             evidence.files = runner.file_changes(&context.work());
             result.evidence = Some(evidence);
@@ -283,6 +348,7 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
     result.isolation = runner.isolation;
     result.snapshots = runner.snapshots;
     result.duration_ms = started.elapsed().as_millis() as u64;
+    result.mask(&goal.mask);
     result
 }
 
@@ -290,6 +356,7 @@ impl Runner<'_> {
     fn failure(&self, line: usize, message: impl Into<String>) -> Box<Failure> {
         let mut failure = Box::new(Failure {
             line,
+            section: self.goal.section(line).map(str::to_owned),
             step: self
                 .source
                 .get(line.wrapping_sub(1))
@@ -298,21 +365,20 @@ impl Runner<'_> {
             message: message.into(),
             ..Failure::default()
         });
-        let redact = |text: &str| self.redact(text);
         match self.latest {
             Latest::Run => {
                 if let Some((_, outcome)) = &self.last_run {
                     let mut combined = String::from_utf8_lossy(&outcome.stdout).into_owned();
                     combined.push_str(&String::from_utf8_lossy(&outcome.stderr));
-                    failure.output = Some(redact(crate::program::tail(&combined, EVIDENCE_BYTES)));
+                    self.goal.mask.hide(&mut combined);
+                    failure.output =
+                        Some(self.redact(crate::program::tail(&combined, EVIDENCE_BYTES)));
                 }
             }
             Latest::Session => {
                 if let Some(session) = &self.session {
-                    failure.output = Some(redact(
-                        &session.shared.lock().transcript.tail(EVIDENCE_BYTES),
-                    ));
-                    failure.screen = session.screen_text().map(|s| redact(&s));
+                    failure.output = Some(self.redact(&self.session_tail(session, EVIDENCE_BYTES)));
+                    failure.screen = session.screen_text().map(|s| self.shown(&s));
                 }
             }
             Latest::None => {}
@@ -325,6 +391,23 @@ impl Runner<'_> {
             Some(context) => context.redaction().apply(text),
             None => text.to_owned(),
         }
+    }
+
+    /// `text` as results, evidence and snapshots show it. Masking comes
+    /// first: redaction could replace part of a secret and expose the rest.
+    fn shown(&self, text: &str) -> String {
+        self.redact(&self.goal.mask.apply(text))
+    }
+
+    /// The last `limit` bytes of a session's output. Secrets are masked
+    /// before the cut, which could otherwise leave the end of one behind.
+    fn session_tail(&self, session: &Session, limit: usize) -> String {
+        let state = session.shared.lock();
+        if self.goal.mask.is_empty() {
+            return state.transcript.tail(limit);
+        }
+        let masked = self.goal.mask.apply(&state.transcript.tail(usize::MAX));
+        crate::program::tail(&masked, limit).to_owned()
     }
 
     fn context(&self) -> &Arc<Context> {
@@ -498,7 +581,7 @@ impl Runner<'_> {
             );
             let mut failure = self.failure(*line, message);
             failure.output =
-                Some(self.redact(&serde_json::to_string_pretty(result).unwrap_or_default()));
+                Some(self.shown(&serde_json::to_string_pretty(result).unwrap_or_default()));
             return Err(failure);
         }
         Ok(())
@@ -533,13 +616,8 @@ impl Runner<'_> {
     async fn end_session(&mut self, session: &Session) {
         session.close(false).await;
         self.collect_session(session);
-        let (tail, cast) = {
-            let state = session.shared.lock();
-            (
-                state.transcript.tail(TRANSCRIPT_BYTES),
-                state.transcript.cast(),
-            )
-        };
+        let tail = self.session_tail(session, TRANSCRIPT_BYTES);
+        let cast = session.shared.lock().transcript.cast();
         self.keep_transcript(&format!("--- {}\n{tail}\n", session.id));
         if let Some(cast) = cast {
             self.evidence.casts.push(cast);
@@ -559,13 +637,13 @@ impl Runner<'_> {
             .as_object()
             .map(|vars| {
                 vars.iter()
-                    .map(|(k, v)| (k.as_str(), self.redact(v.as_str().unwrap_or_default())))
+                    .map(|(k, v)| (k.as_str(), self.shown(v.as_str().unwrap_or_default())))
                     .collect()
             })
             .unwrap_or_default();
         let program = json!({
             "line":line,"kind":kind,
-            "argv":argv.iter().map(|w| self.redact(w)).collect::<Vec<_>>(),
+            "argv":argv.iter().map(|w| self.shown(w)).collect::<Vec<_>>(),
             "environment":environment,
             "removedEnvironment":{"names":removed.iter().take(32).collect::<Vec<_>>(),"total":removed.len()},
         });
@@ -578,7 +656,7 @@ impl Runner<'_> {
         if room == 0 {
             return;
         }
-        let text = self.redact(text);
+        let text = self.shown(text);
         self.evidence
             .transcript
             .push_str(&text[..text.floor_char_boundary(room)]);
@@ -626,7 +704,7 @@ impl Runner<'_> {
             .iter()
             .map(|&index| {
                 let v = &self.violations[index];
-                format!("{} {}", v.operation, self.redact(&v.target))
+                format!("{} {}", v.operation, self.shown(&v.target))
             })
             .collect();
         Err(self.failure(
@@ -729,7 +807,11 @@ impl Runner<'_> {
             StepKind::SnapshotRun { name, argv } => {
                 self.run_command(line, argv, None).await?;
                 self.exit_checked = true;
-                let name = name.clone().unwrap_or_else(|| default_snapshot_name(argv));
+                let name = name.clone().unwrap_or_else(|| {
+                    let masked: Vec<String> =
+                        argv.iter().map(|w| self.goal.mask.apply(w)).collect();
+                    default_snapshot_name(&masked)
+                });
                 let (_, outcome) = self.last_run.as_ref().expect("the command ran");
                 let text = format!(
                     "$ {}\n? {}\n{}\n--- stderr\n{}",
@@ -743,7 +825,6 @@ impl Runner<'_> {
                     String::from_utf8_lossy(&outcome.stdout).trim_end(),
                     String::from_utf8_lossy(&outcome.stderr).trim_end(),
                 );
-                let text = self.redact(&text);
                 self.snapshot(line, &name, &text)?;
             }
             StepKind::Exit(expectation) => {
@@ -818,9 +899,12 @@ impl Runner<'_> {
                 expected,
             } => {
                 let text = self.stream_text(line, stream)?.unwrap_or_default();
-                let value = checks::json_at(&text, pointer)
-                    .map_err(|message| self.failure(line, message))?;
-                if value != *expected {
+                let at = |text: &str| checks::json_at(text, pointer);
+                let value = at(&text).map_err(|message| self.failure(line, message))?;
+                // Like text checks, either the real value or its placeholder
+                // passes.
+                if value != *expected && at(&self.redact(&text)).as_ref() != Ok(expected) {
+                    let value = at(&self.shown(&text)).unwrap_or(value);
                     return Err(self
                         .failure(
                             line,
@@ -835,7 +919,7 @@ impl Runner<'_> {
                     let list: Vec<String> = self
                         .violations
                         .iter()
-                        .map(|v| format!("{} {}", v.operation, self.redact(&v.target)))
+                        .map(|v| format!("{} {}", v.operation, self.shown(&v.target)))
                         .collect();
                     return Err(self
                         .failure(line, format!("Violations: {}", list.join(", ")))
@@ -1137,8 +1221,7 @@ impl Runner<'_> {
             if !ok {
                 return self.settle_result();
             }
-            let text =
-                self.redact(&serde_json::to_string_pretty(&result["result"]).unwrap_or_default());
+            let text = serde_json::to_string_pretty(&result["result"]).unwrap_or_default();
             self.snapshot(line, name, &text)?;
         }
         Ok(())
@@ -1147,7 +1230,7 @@ impl Runner<'_> {
     fn snapshot(&mut self, line: usize, name: &str, text: &str) -> Step0 {
         match self
             .store
-            .check(name, text)
+            .check(name, &self.shown(text))
             .map_err(|error| self.failure(line, error.message))?
         {
             SnapshotOutcome::Matched => self.snapshots.matched += 1,
@@ -1177,14 +1260,15 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// The text a stream holds, or None for a missing file.
+    /// The text a stream holds as the program wrote it, or None for a
+    /// missing file.
     fn stream_text(&self, line: usize, stream: &Stream) -> Result<Option<String>, Box<Failure>> {
         let text = match (stream, self.latest) {
             (Stream::File(path), _) => {
                 let path = self.run_path(line, path)?;
                 return Ok(std::fs::read(&path)
                     .ok()
-                    .map(|bytes| self.redact(&String::from_utf8_lossy(&bytes))));
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()));
             }
             (Stream::Screen, _) => self
                 .session(line)?
@@ -1215,7 +1299,7 @@ impl Runner<'_> {
                 return Err(self.failure(line, "Run a program before asserting on its output"));
             }
         };
-        Ok(Some(self.redact(&text)))
+        Ok(Some(text))
     }
 
     fn text_step(
@@ -1247,7 +1331,11 @@ impl Runner<'_> {
                 .ok()
                 .and_then(|path| std::fs::read_to_string(path).ok())
         };
-        let checked = checks::text(check, &what, actual.as_deref(), read_expected);
+        let actual = actual.map(|raw| checks::Actual {
+            redacted: self.redact(&raw),
+            raw,
+        });
+        let checked = checks::text(check, &what, actual.as_ref(), read_expected);
         if checked.passed == negated {
             let message = if negated {
                 format!("Expected the opposite: {}", invert(&checked.message))
@@ -1255,7 +1343,10 @@ impl Runner<'_> {
                 checked.message
             };
             let mut failure = self.failure(line, message);
-            failure.diff = checked.diff;
+            // A diff splits lines, so secrets are masked before it is made.
+            failure.diff = checked.expected.zip(actual).map(|(expected, actual)| {
+                snapshot::diff(&self.goal.mask.apply(&expected), &self.shown(&actual.raw))
+            });
             return Err(failure);
         }
         Ok(())
@@ -1399,36 +1490,36 @@ mod tests {
     async fn unexpected_violations_fail_at_their_program_line() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let goals = root.join("tests/goals");
+        let goals = root.join("goals");
         std::fs::create_dir_all(&goals).unwrap();
+        let write = |name: &str, steps: String| {
+            std::fs::write(goals.join(name), crate::goal::document(&steps)).unwrap();
+        };
         let leak = root.join("leak.txt");
-        std::fs::write(
-            goals.join("leak.goal"),
+        write(
+            "leak.md",
             format!(
                 "[!guard] skip 'no write guard'\nenv ACME=1\nrun /bin/sh -c 'echo x > {}'\nexit nonzero\nrun /bin/echo done\n",
                 leak.display()
             ),
-        )
-        .unwrap();
+        );
         // The real path also acknowledges the finding.
-        std::fs::write(
-            goals.join("named.goal"),
+        write(
+            "named.md",
             format!(
                 "[!guard] skip 'no write guard'\nrun /bin/sh -c 'echo x > {0}'\nexit nonzero\nviolation write {0}\n",
                 leak.display()
             ),
-        )
-        .unwrap();
+        );
         // A finding of a program that is still running counts as well.
         let live = root.join("live.txt");
-        std::fs::write(
-            goals.join("live.goal"),
+        write(
+            "live.md",
             format!(
                 "[!guard] skip 'no write guard'\nterminal /bin/sh -c 'echo x > {}; echo done; sleep 30'\nwait text done\nwait idle 3s\nviolation write live.txt\n",
                 live.display()
             ),
-        )
-        .unwrap();
+        );
         let report = crate::suite::run(crate::suite::Request {
             root: root.clone(),
             keep_failed: false,
@@ -1441,20 +1532,20 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|g| g["goal"] == format!("tests/goals/{name}"))
+                .find(|g| g["goal"] == format!("goals/{name}"))
                 .unwrap()
                 .clone()
         };
-        let named = goal("named.goal");
-        let running = goal("live.goal");
-        let goal = &goal("leak.goal");
+        let named = goal("named.md");
+        let running = goal("live.md");
+        let goal = &goal("leak.md");
         if goal["outcome"] == "skipped" {
             return;
         }
         assert_eq!(named["outcome"], "passed", "{report:#}");
         assert_eq!(running["outcome"], "passed", "{report:#}");
         assert_eq!(goal["outcome"], "failed", "{report:#}");
-        assert_eq!(goal["failure"]["line"], 3, "{report:#}");
+        assert_eq!(goal["failure"]["line"], 4, "{report:#}");
         assert!(
             goal["failure"]["step"]
                 .as_str()

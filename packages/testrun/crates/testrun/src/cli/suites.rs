@@ -29,6 +29,7 @@ fn request(location: &GoalLocation) -> Result<crate::suite::Request> {
 pub(super) async fn run(command: SuiteCommand, machine: bool) -> Result<()> {
     let SuiteCommand::Run {
         location,
+        args,
         tags,
         filter,
         shard,
@@ -39,6 +40,7 @@ pub(super) async fn run(command: SuiteCommand, machine: bool) -> Result<()> {
         no_keep_failed,
     } = command;
     let mut suite = request(&location)?;
+    suite.args = args.into_iter().collect();
     suite.tags = tags;
     suite.filter = filter;
     suite.shard = shard
