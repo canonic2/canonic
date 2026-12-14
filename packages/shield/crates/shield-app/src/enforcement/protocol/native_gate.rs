@@ -236,9 +236,7 @@ pub(super) fn resolve(
                 || explicit_access && value["code"] == "policy-deny"
                 || matches!(
                     value["code"].as_str(),
-                    Some(
-                        "codex-prefix-drift" | "codex-prefix-unverified" | PROJECT_PREFIX_AUTHORITY
-                    )
+                    Some("codex-prefix-drift" | PROJECT_PREFIX_AUTHORITY)
                 )
                 || fixed(value, owner, cwd, guard, native.session_mode)
         );
@@ -613,9 +611,12 @@ fn auto_mode_approval<'a>(
     })
 }
 
+/// Whether a Codex prefix may cover the request, so only a complete Allow or a
+/// one-time approval can release it. An Allow on a partly analyzed command
+/// becomes an Ask here.
 fn explicit_codex_prefix(
     native: NativeContext<'_>,
-    value: &Value,
+    value: &mut Value,
     owner: &Path,
     source: Option<(&NativeSource, &NativeAuthority)>,
     early_approval: bool,
@@ -628,22 +629,31 @@ fn explicit_codex_prefix(
     }) else {
         return Ok(false);
     };
-    let covered = prefixes::check(
-        value,
-        owner,
-        source,
-        authority.retained_prefixes(),
-        defers_to_host(value),
-    )?;
+    if !prefixes::covered(value, owner, source, authority.retained_prefixes())? {
+        return Ok(false);
+    }
     // Commands released under retained Codex prefixes need an independent
     // Allow before a temporary batch can offer any approval route.
-    if covered
-        && source.session_evidence().is_some()
-        && value["_project_policy_decision"] != "allow"
-    {
+    if source.session_evidence().is_some() && value["_project_policy_decision"] != "allow" {
         return Err(PROJECT_PREFIX_AUTHORITY);
     }
-    Ok(covered)
+    if value["decision"] == "allow" && prefixes::incomplete(value) {
+        value["decision"] = json!("ask");
+        value["code"] = json!("approval-required");
+        // The gap applies to the project's Allow too, so history does not
+        // attribute this Ask to a session rule.
+        value["_project_policy_decision"] = json!("ask");
+        // A rule already allows this, so the Ask must not suggest another one.
+        let evaluation = &mut value["_observation"]["evaluation"];
+        let key = if evaluation.get("explanation").is_some() {
+            "explanation"
+        } else {
+            "evaluation"
+        };
+        evaluation[key]["guidance"] = json!([{"source":"shell-analysis","message":
+            "A rule allows this command, but Shield cannot check everything it runs, and a Codex prefix would let it run outside the sandbox without asking. Request one-time approval if it is needed."}]);
+    }
+    Ok(true)
 }
 
 fn defers_to_host(value: &Value) -> bool {
@@ -655,7 +665,8 @@ fn defers_to_host(value: &Value) -> bool {
 }
 
 fn resolve_explicit(native: NativeContext<'_>, value: &mut Value, covered: bool, floored: bool) {
-    let defer = defers_to_host(value);
+    // Codex would run a covered command unasked, so it is never left to Codex.
+    let defer = !covered && defers_to_host(value);
     let overrides_deny = native.session_mode.allows_denies() && value["code"] == "policy-deny";
     let mode_can_allow = || {
         native.approval != NativeApproval::ExistingPrompt

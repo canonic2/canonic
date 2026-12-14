@@ -55,13 +55,13 @@ use serde_json::{Value, json};
 use state::{FunctionBinding, State, state_effect, taint};
 use std::{collections::BTreeMap, rc::Rc};
 use structure::Node;
-use words::{assignment, literal_words};
+use words::literal_words;
 
 #[cfg(test)]
 mod tests;
 
 /// Explicit source dialect; unsupported dialects remain unclassified.
-pub use shield_shell_syntax::Dialect;
+pub use shield_shell_syntax::{Dialect, assignment};
 
 /// Preview structured literal shell operations, conservatively aggregating every branch.
 /// No source, expansion, executable, or subprocess is executed.

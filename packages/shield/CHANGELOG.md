@@ -1,5 +1,12 @@
 # Shield changelog
 
+## Unreleased
+
+### Codex
+
+- Commands that a Codex prefix rule covers but policy doesn't fully allow, such as a script whose rule lacks `trust_execution`, now explain what is missing and can be approved once. They were refused with `codex-prefix-unverified` and no way to continue.
+- A prefix for one script, such as `node release.mjs`, no longer blocks other scripts run with the same program.
+
 ## 0.84.0
 
 ### Permission rules

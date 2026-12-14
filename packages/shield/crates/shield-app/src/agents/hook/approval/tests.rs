@@ -2175,6 +2175,146 @@ fn a_policy_deny_names_its_rule_and_recovers_once() {
     }
 }
 
+/// Explicit policy whose rules publish Codex prefixes, with the generated
+/// prefix file in place as reviewed setup leaves it.
+#[cfg(not(windows))]
+fn codex_prefix_fixture() -> (assert_fs::TempDir, review::Context) {
+    let root = assert_fs::TempDir::new().unwrap();
+    let rules = crate::policy::rules::document(&[
+        json!({"id":"acme-release","decision":"allow",
+            "agents":{"codex":{"prefixes":[["node","acme-release.mjs"]]}},
+            "conditions":{"domain":"argv","executable":"node",
+                "arguments":{"kind":"prefix","values":["acme-release.mjs"]}}}),
+        json!({"id":"acme-list","decision":"allow",
+            "agents":{"codex":{"prefixes":[["just","list"]]}},
+            "conditions":{"domain":"argv","executable":"just",
+                "arguments":{"kind":"exact","values":["list"]}}}),
+        json!({"id":"acme-list-private","decision":"deny","conditions":{"domain":"argv",
+            "executable":"just","arguments":{"kind":"exact","values":["list","private"]}}}),
+        json!({"id":"acme-container","decision":"allow",
+            "agents":{"codex":{"prefixes":[["docker","exec"]]}},
+            "conditions":{"domain":"argv","executable":"docker",
+                "arguments":{"kind":"prefix","values":["exec"]}}}),
+        json!({"id":"acme-count","decision":"allow","conditions":{"domain":"argv",
+            "executable":"acme-count","arguments":{"kind":"any"}}}),
+    ])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 2\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let context = review::mcp::initialize_fixture(root.path(), &bundle);
+    enroll(root.path());
+    let snapshot = crate::runtime::Project::open(root.path())
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    let prefixes = find("codex")
+        .unwrap()
+        .prefix_rules(snapshot.codex_prefixes())
+        .unwrap();
+    fs::create_dir_all(root.path().join(".codex/rules")).unwrap();
+    fs::write(root.path().join(".codex/rules/shield.rules"), prefixes).unwrap();
+    (root, context)
+}
+
+#[cfg(not(windows))]
+#[test]
+fn codex_prefix_commands_without_a_complete_allow_can_be_approved_once() {
+    let (_root, context) = codex_prefix_fixture();
+    let root = Path::new(&context.project_root);
+    let refuse = |source: &str| {
+        let refused = shell(root, "codex", source);
+        assert_eq!(
+            refused["hookSpecificOutput"]["permissionDecision"], "deny",
+            "{source}: {refused}"
+        );
+        refused
+    };
+    let ask = |source: &str| {
+        let refused = refuse(source);
+        assert!(
+            reason(&refused).starts_with("Shield: approval required."),
+            "{source}: {refused}"
+        );
+        let id = offered_id(&refused).unwrap_or_else(|| panic!("{source}: {refused}"));
+        (refused, id)
+    };
+    assert_eq!(shell(root, "codex", "just list"), json!({}));
+
+    let script = "node acme-release.mjs 1.2.3";
+    let (refused, id) = ask(script);
+    // The agent learns what keeps the matching Allow from applying.
+    assert!(refused.to_string().contains("trust_execution"), "{refused}");
+    assert_eq!(
+        request_approve(root, "codex", &id, true)["data"]["status"],
+        "approved"
+    );
+    assert_eq!(shell(root, "codex", script), json!({}));
+    refuse(script);
+
+    let container = "docker exec acme acme-count";
+    let evaluated = review::mcp::call(
+        &mcp(root, "codex"),
+        &review::mcp::Connection::new("acme-connection".into()),
+        "policy_evaluate",
+        &json!({"input":{"kind":"shell","source":container,"dialect":"posix",
+            "original_input":{"command":container}},"context":{"cwd":root}}),
+        &|| Ok(()),
+    );
+    assert_eq!(evaluated["data"]["decision"], "allow", "{evaluated}");
+    for source in [
+        // No rule decides this variant, and Codex would run it unasked.
+        "just list --all",
+        "echo ready && node acme-release.mjs 1.2.3",
+    ] {
+        ask(source);
+    }
+    // Allowed, but the container's program is outside the analysis, so another
+    // rule would not help.
+    let (refused, id) = ask(container);
+    let text = refused.to_string();
+    assert!(text.contains("A rule allows this command"), "{refused}");
+    assert!(!text.contains("policy_propose"), "{refused}");
+    assert_eq!(
+        request_approve(root, "codex", &id, true)["data"]["status"],
+        "approved"
+    );
+    assert_eq!(shell(root, "codex", container), json!({}));
+    // Words Shield cannot resolve need a literal request before any approval.
+    for source in [
+        "just list $ACME_UNKNOWN",
+        "node $ACME_SCRIPT",
+        "echo ready && ACME_MODE=fast node $ACME_SCRIPT",
+    ] {
+        let refused = refuse(source);
+        assert!(
+            refused.to_string().contains("Use literal arguments"),
+            "{source}: {refused}"
+        );
+        assert!(offered_id(&refused).is_none(), "{source}: {refused}");
+    }
+    let denied = refuse("just list private");
+    assert!(offered_id(&denied).is_none(), "{denied}");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn codex_decides_scripts_whose_known_arguments_no_prefix_covers() {
+    let (_root, context) = codex_prefix_fixture();
+    let root = Path::new(&context.project_root);
+    for source in [
+        "node acme-other.mjs 1.2.3",
+        "echo ready && node acme-other.mjs",
+        "just build $ACME_UNKNOWN",
+    ] {
+        assert_eq!(shell(root, "codex", source), json!({}), "{source}");
+    }
+}
+
 #[test]
 fn codex_offers_its_unpromptable_ask_only_when_the_form_shows_it_whole() {
     let (_root, context) = policy_fixture();
