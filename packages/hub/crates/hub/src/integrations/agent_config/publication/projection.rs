@@ -546,31 +546,8 @@ fn trace_hook_entries(
     // The built-in command is Hub, independently of an explicitly replaced
     // MCP connection. No pathname or shell-expanded project context is stored.
     let command = format!("hub __trace-hook {host}");
-    let mut events = vec![
-        "SessionStart",
-        "SessionEnd",
-        "UserPromptSubmit",
-        "PostToolUse",
-        "SubagentStart",
-        "SubagentStop",
-        "Stop",
-        "Interrupt",
-    ];
-    if host == "claude" {
-        events.extend(["PostToolUseFailure", "PostModelSwitch"]);
-    }
-    let group = canonic_agent_kit::hooks::encode_group(
-        host,
-        "hub-trace",
-        &canonic_agent_kit::hooks::CommandHook {
-            command: &command,
-            matcher: None,
-            timeout: Some(5),
-            status_message: None,
-            description: None,
-        },
-    )
-    .map_err(|error| Error::CapabilityUnavailable(error.to_string()))?;
+    let events = trace_hook_events(host);
+    let group = trace_hook_group(host)?;
     let note =
         "Capture native agent trace metadata locally; prompts, arguments and results are excluded";
     Ok(events
@@ -588,6 +565,63 @@ fn trace_hook_entries(
             )
         })
         .collect())
+}
+
+fn trace_hook_events(host: &str) -> Vec<&'static str> {
+    let mut events = vec![
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PostToolUse",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+        "Interrupt",
+    ];
+    if host == "claude" {
+        events.extend(["PostToolUseFailure", "PostModelSwitch"]);
+    }
+    events
+}
+
+fn trace_hook_group(host: &str) -> Result<Value> {
+    let command = format!("hub __trace-hook {host}");
+    canonic_agent_kit::hooks::encode_group(
+        host,
+        "hub-trace",
+        &canonic_agent_kit::hooks::CommandHook {
+            command: &command,
+            matcher: None,
+            timeout: Some(5),
+            status_message: None,
+            description: None,
+        },
+    )
+    .map_err(|error| Error::CapabilityUnavailable(error.to_string()))
+}
+
+/// Recognize only the exact callbacks this executable emits, never a hook
+/// supplied by a definition merely named `hub`.
+pub(super) fn is_builtin_trace_hook(receipt: &super::state::Receipt) -> bool {
+    let [host] = receipt.surfaces.as_slice() else {
+        return false;
+    };
+    let destination = match host.as_str() {
+        "claude" => CLAUDE_PROJECT_SETTINGS,
+        "codex" => ".codex/hooks.json",
+        _ => return false,
+    };
+    cfg!(target_os = "macos")
+        && receipt.server == "hub"
+        && receipt.destination == destination
+        && receipt.format == Format::Json
+        && receipt.list
+        && !receipt.preexisting
+        && receipt.value == Value::Bool(true)
+        && matches!(receipt.key.as_slice(), [hooks, event] if hooks == "hooks" && trace_hook_events(host).contains(&event.as_str()))
+        && trace_hook_group(host).is_ok_and(|group| {
+            serde_json::to_string(&group).is_ok_and(|alias| receipt.alias == alias)
+        })
 }
 
 /// One native hook group as an item of its event's list.

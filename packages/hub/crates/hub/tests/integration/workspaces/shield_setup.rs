@@ -159,6 +159,7 @@ fn manager_with_fixture_tools() -> (Manager, std::ffi::OsString, PathBuf) {
 /// A project with Shield's configuration and no Hub agent configuration still
 /// gets Shield's setup at creation, so its readiness reports Shield too: in
 /// the creation result and in the operation a caller that didn't wait follows.
+/// Missing readiness evidence without a reported repair points to doctor.
 #[cfg(target_os = "macos")]
 #[test]
 fn workspace_creation_reports_shield_in_a_project_without_hub_agent_configuration() {
@@ -198,7 +199,16 @@ fn workspace_creation_reports_shield_in_a_project_without_hub_agent_configuratio
     assert!(workspace.get("agent_setup").is_none(), "{shown}");
     assert_eq!(workspace["shield"]["status"], "setup_required", "{shown}");
     assert_eq!(
-        workspace["shield"]["next_action"]["tool"], "setup",
+        workspace["shield"]["error"]["code"], "shield_not_ready",
+        "{shown}"
+    );
+    assert_eq!(
+        workspace["shield"]["next_action"]["tool"], "doctor",
+        "{shown}"
+    );
+    assert_eq!(
+        workspace["shield"]["next_action"]["project"],
+        json!(checkout),
         "{shown}"
     );
     let shown = client.call("workspace_show", json!({"workspace":"plain"}));
@@ -213,7 +223,7 @@ fn workspace_creation_reports_shield_in_a_project_without_hub_agent_configuratio
 /// publication and Shield's setup before its `after_checkout` hooks run, and
 /// only then is it ready: Shield reports no repair and the first Claude Code
 /// agent starts in auto mode. A Shield refusal leaves the workspace usable,
-/// with Shield's setup as the step its readiness names.
+/// with Shield doctor as the step when status has no specific repair action.
 #[cfg(target_os = "macos")]
 #[test]
 #[expect(
@@ -337,7 +347,8 @@ fn workspace_creation_sets_up_shield_before_hooks_and_the_first_claude_launch_is
     assert!(first.contains("--permission-mode auto"), "{first}");
 
     // Shield refuses: the workspace is still created and its hooks run, and
-    // its readiness names Shield's setup in that checkout.
+    // its live readiness names Shield doctor in that checkout: this fixture's
+    // status reports missing evidence without a specific repair action.
     fs::write(project.with_file_name("shield-refuse"), "").unwrap();
     let workspace = create(&mut client, "refused");
     let calls = calls_in("refused");
@@ -353,7 +364,13 @@ fn workspace_creation_sets_up_shield_before_hooks_and_the_first_claude_launch_is
     assert_eq!(before_hook.count(), 1, "{lines:?}");
     let shield = &workspace["shield"];
     assert_eq!(shield["status"], "setup_required", "{workspace}");
-    assert_eq!(shield["next_action"]["tool"], "setup", "{workspace}");
+    assert_eq!(shield["error"]["code"], "shield_not_ready", "{workspace}");
+    assert_eq!(shield["next_action"]["tool"], "doctor", "{workspace}");
+    assert_eq!(
+        shield["next_action"]["project"],
+        json!(project.with_file_name("refused")),
+        "{workspace}"
+    );
     assert!(
         shield["next_action"]["command"]
             .as_str()

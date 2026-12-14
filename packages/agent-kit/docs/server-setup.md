@@ -16,6 +16,10 @@ to `--check` and is appended to the trusted executable's launch arguments.
 Use `Context::local_at_root` when the consumer already selected an explicit root;
 it canonicalizes that root without replacing it with an enclosing checkout.
 
+The OS home directory must exist and be accessible. Native context creation
+reports that exact path if resolution fails. Optional agent configuration
+directories may be absent while preparing a dry run; preparation creates none.
+
 ## Run guided setup
 
 `run(context, options, machine)` handles selection, review and confirmation.

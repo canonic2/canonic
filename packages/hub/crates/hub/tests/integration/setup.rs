@@ -101,6 +101,46 @@ fn raw_command(root: &TestProject, args: &[&str]) -> Command {
     command
 }
 
+#[cfg(unix)]
+#[test]
+fn setup_missing_home_reports_the_exact_path() {
+    let root = unchosen();
+    let missing = root.home.join("missing-home");
+    let output = command(
+        &root,
+        &["setup", "--agent", "claude", "--dry-run", "--json"],
+    )
+    .env("HOME", &missing)
+    .assert()
+    .failure()
+    .get_output()
+    .clone();
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let message = value["error"]["context"]["message"].as_str().unwrap();
+    assert!(message.contains(missing.to_str().unwrap()), "{value}");
+    assert!(message.contains("home directory"), "{value}");
+    assert!(!missing.exists(), "a dry-run must not create the home");
+}
+
+#[test]
+fn setup_dry_run_tolerates_missing_optional_configuration_directories() {
+    for variable in ["XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "HUB_TEST_USER_DIR"] {
+        let root = unchosen();
+        let missing = root.home.join(format!("missing-{variable}"));
+        command(
+            &root,
+            &["setup", "--agent", "claude", "--dry-run", "--json"],
+        )
+        .env(variable, &missing)
+        .assert()
+        .success();
+        assert!(
+            !missing.exists(),
+            "{variable}: dry-run created its directory"
+        );
+    }
+}
+
 fn json(output: &std::process::Output) -> Value {
     serde_json::from_slice(&output.stdout).expect("one JSON result")
 }
