@@ -41,6 +41,10 @@ pub(super) struct CodexRelay {
 }
 
 impl CodexRelay {
+    pub(super) fn launch_arguments() -> Vec<String> {
+        vec!["app-server".into(), "--listen".into(), "stdio://".into()]
+    }
+
     pub(super) fn new(start: ProtocolStart) -> Self {
         let usage = Usage::codex(start.resume.is_some());
         Self {

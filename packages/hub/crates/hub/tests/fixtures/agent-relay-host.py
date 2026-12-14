@@ -348,7 +348,10 @@ else:
         question["request_id"] = "next-question"
         send(question)
     reply = receive()["response"]
-    assert reply["request_id"] == question["request_id"] and reply["response"]["action"] == "accept"
+    assert reply["request_id"] == question["request_id"]
+    action = reply["response"]["action"]
+    assert action in ("accept", "decline", "cancel")
+    label = reply["response"]["content"]["label"] if action == "accept" else action
     send({"type": "result", "subtype": "success", "is_error": False,
-          "session_id": "fixture-session", "result": reply["response"]["content"]["label"],
+          "session_id": "fixture-session", "result": label,
           "usage": usage, "modelUsage": model_usage})

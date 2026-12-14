@@ -282,12 +282,6 @@ impl Server {
 
     fn tool(&self, public: &ToolCall, context: &Context) -> Outcome {
         if public.name == catalog::AGENT_RUN {
-            let Some(protocol) = context.request_context() else {
-                return Outcome::Method(Err(RpcError::new(-32021, "Client lacks Tasks support")));
-            };
-            if let Err(error) = protocol.require_tasks() {
-                return Outcome::Method(Err(error));
-            }
             if context.check().is_err() {
                 return cancelled();
             }
@@ -295,7 +289,7 @@ impl Server {
             return match Self::state_root(&self.cli(&public.arguments)) {
                 Ok(root) => self
                     .relay_runs
-                    .call(&self.base, root, &public.arguments, protocol),
+                    .call(&self.base, root, &public.arguments, context),
                 Err(envelope) => Outcome::Tool(envelopes::result(envelope)),
             };
             #[cfg(not(target_os = "macos"))]

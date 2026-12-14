@@ -380,22 +380,13 @@ fn answer(id: &str, key: &str, label: &str) -> Value {
 }
 
 #[test]
-fn agent_relay_task_admission_refuses_missing_capability_and_recovers_the_same_handle() {
+fn agent_relay_task_admission_recovers_the_same_handle() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = fixture_path(&runtime);
     let mut parent = connect(&runtime, &path);
     let request_id = fresh_id();
     let expected = format!("agent-{request_id}");
     let arguments = json!({"kind":"codex","prompt":"Work until released","request_id":request_id});
-    let legacy = parent.request("agent_run", arguments.clone());
-    let reply = parent.recv();
-    assert_eq!(reply["id"], legacy, "{reply}");
-    assert_eq!(reply["error"]["code"], -32021, "{reply}");
-    let refused = parent.modern(
-        "tools/call",
-        json!({"name":"agent_run","arguments":arguments}),
-    );
-    assert_eq!(refused["error"]["code"], -32021, "{refused}");
     let unknown = parent.tasks("tasks/get", json!({"taskId":expected}));
     assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
     assert!(!runtime.manager.checkout.join("relay-turn-started").exists());
@@ -425,6 +416,150 @@ fn agent_relay_task_admission_refuses_missing_capability_and_recovers_the_same_h
     assert!(parent.close().success());
     assert_eq!(reconnect.agent_result(&id), done);
     assert!(reconnect.close().success());
+}
+
+#[test]
+fn agent_relay_ordinary_modern_runs_both_adapters_with_bound_single_use_input() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    for kind in ["codex", "claude"] {
+        let mut parent = connect(&runtime, &path);
+        let mut other = connect(&runtime, &path);
+        let arguments = json!({"kind":kind,"prompt":"Ask for the fixture label"});
+        let asked = parent.modern(
+            "tools/call",
+            json!({"name":"agent_run","arguments":arguments}),
+        );
+        assert_eq!(asked["result"]["resultType"], "input_required", "{asked}");
+        let key = asked["result"]["inputRequests"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap();
+        let retry = json!({"name":"agent_run","arguments":arguments,
+            "requestState":asked["result"]["requestState"],
+            "inputResponses":{key:{"action":"accept","content":{"label":"ordinary answer"}}}});
+        assert_eq!(
+            other.modern("tools/call", retry.clone())["error"]["code"],
+            -32602
+        );
+        let mut wrong = retry.clone();
+        wrong["arguments"]["prompt"] = json!("Different turn");
+        assert_eq!(parent.modern("tools/call", wrong)["error"]["code"], -32602);
+        let done = parent.modern("tools/call", retry.clone());
+        assert_eq!(
+            done["result"]["structuredContent"]["data"]["text"], "ordinary answer",
+            "{done}"
+        );
+        assert_eq!(parent.modern("tools/call", retry)["error"]["code"], -32602);
+        if kind == "codex" {
+            let resume = done["result"]["structuredContent"]["data"]["resume"].clone();
+            let resumed = parent.modern(
+                "tools/call",
+                json!({"name":"agent_run","arguments":{
+                "kind":"codex","prompt":"Ask again","resume":resume}}),
+            );
+            assert_eq!(
+                resumed["result"]["resultType"], "input_required",
+                "{resumed}"
+            );
+        }
+        assert!(other.close().success());
+        assert!(parent.close().success());
+    }
+}
+
+#[test]
+fn agent_relay_ordinary_legacy_relays_accept_and_decline_and_releases_on_disconnect() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    for kind in ["codex", "claude"] {
+        for action in ["accept", "decline"] {
+            let mut parent = Client::start_with_env_and_capabilities(
+                &runtime.manager.root,
+                &runtime.manager.checkout,
+                &[("PATH", &path)],
+                json!({"elicitation":{"form":{}}}),
+            );
+            let id = parent.request(
+                "agent_run",
+                json!({"kind":kind,"prompt":"Ask for the fixture label"}),
+            );
+            let question = parent.recv();
+            assert_eq!(question["method"], "elicitation/create", "{question}");
+            parent.send(&json!({"jsonrpc":"2.0","id":question["id"],"result":{
+                "action":action,"content":{"label":"legacy answer"}}}));
+            let done = parent.result(id);
+            assert_eq!(
+                done["data"]["text"],
+                if action == "accept" {
+                    "legacy answer"
+                } else {
+                    "decline"
+                },
+                "{done}"
+            );
+            parent.request("agent_run", json!({"kind":kind,"prompt":"Await approval"}));
+            assert_eq!(parent.recv()["method"], "elicitation/create");
+            assert!(parent.close().success());
+            runtime.wait(|status| status["state"] == "stopped");
+        }
+    }
+}
+
+#[test]
+fn agent_relay_ordinary_legacy_withdraws_questions_without_a_user_answer() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = Client::start_with_env_and_capabilities(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &path)],
+        json!({"elicitation":{"form":{}}}),
+    );
+    let id = parent.request(
+        "agent_run",
+        json!({"kind":"codex","prompt":"Withdraw first"}),
+    );
+    let first = parent.recv();
+    assert_eq!(first["method"], "elicitation/create", "{first}");
+    fs::write(
+        runtime.manager.checkout.join("relay-fixture-codex"),
+        "release\n",
+    )
+    .unwrap();
+    let second = loop {
+        let frame = parent.recv();
+        if frame["method"] == "elicitation/create" {
+            break frame;
+        }
+        assert!(frame["method"].is_string(), "{frame}");
+    };
+    assert_ne!(first["id"], second["id"]);
+    parent.send(&json!({"jsonrpc":"2.0","id":first["id"],"result":{"action":"accept","content":{"label":"stale"}}}));
+    parent.send(&json!({"jsonrpc":"2.0","id":second["id"],"result":{"action":"accept","content":{"label":"current"}}}));
+    let done = parent.result(id);
+    assert_eq!(done["data"]["text"], "current", "{done}");
+    assert!(parent.close().success());
+}
+
+#[test]
+fn agent_relay_ordinary_needs_input_capability_only_when_the_child_asks() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = connect(&runtime, &path);
+    let done = parent.call("agent_run", json!({"kind":"codex","prompt":"Nested child"}));
+    assert_eq!(done["data"]["outcome"], "completed", "{done}");
+    let failed = parent.call(
+        "agent_run",
+        json!({"kind":"codex","prompt":"Ask for the fixture label"}),
+    );
+    assert_eq!(
+        failed["error"]["code"], "agent_relay_unavailable",
+        "{failed}"
+    );
+    assert!(parent.close().success());
 }
 
 #[test]
@@ -799,11 +934,12 @@ fn assert_codex_follow_up(parent: &mut Client, other: &mut Client, initial: &Val
         assert_eq!(reply["error"]["code"], "agent_relay_resume", "{reply}");
     };
     rejected(other);
+    // An invalid ordinary input retry must not consume the native resume token.
     let unsupported = parent.modern(
         "tools/call",
-        json!({"name":"agent_run","arguments":follow_up}),
+        json!({"name":"agent_run","arguments":follow_up,"requestState":"unknown-round"}),
     );
-    assert_eq!(unsupported["error"]["code"], -32021, "{unsupported}");
+    assert_eq!(unsupported["error"]["code"], -32602, "{unsupported}");
     let (id, interim) = park_fixture(parent, follow_up.clone());
     rejected(parent);
     let second = finish_fixture(parent, &id, &interim);

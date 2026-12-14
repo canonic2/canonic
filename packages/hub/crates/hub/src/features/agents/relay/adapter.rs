@@ -36,26 +36,8 @@ pub(crate) enum AdapterConfig {
 impl AdapterConfig {
     pub(super) fn launch_arguments(self, model: Option<&str>) -> Vec<String> {
         match self {
-            Self::Codex => vec!["app-server".into(), "--listen".into(), "stdio://".into()],
-            Self::Claude => {
-                let mut args: Vec<String> = [
-                    "-p",
-                    "--verbose",
-                    "--input-format",
-                    "stream-json",
-                    "--output-format",
-                    "stream-json",
-                    "--permission-prompt-tool",
-                    "stdio",
-                ]
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-                if let Some(model) = model {
-                    args.extend(["--model".into(), model.into()]);
-                }
-                args
-            }
+            Self::Codex => CodexRelay::launch_arguments(),
+            Self::Claude => ClaudeRelay::launch_arguments(model),
             Self::Acp(config) => config
                 .launch_args
                 .iter()

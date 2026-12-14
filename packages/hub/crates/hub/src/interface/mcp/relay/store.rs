@@ -429,6 +429,52 @@ fn publish_change(
     Ok(())
 }
 
+/// Ordinary MCP frontends share the worker and ledger, but own their input
+/// through a legacy continuation or a connection-bound modern round instead
+/// of a public Tasks request. Validate against the current snapshot under lock.
+pub(super) fn ordinary(
+    root: &Path,
+    id: &str,
+    owner: &str,
+    responses: Option<&Value>,
+    interrupt: impl FnOnce(),
+) -> Result<Snapshot, RpcError> {
+    let _lock = lock(root, true)?;
+    let mut ledger = load(root)?;
+    let record = ledger.get_mut(id).ok_or_else(task::not_found)?;
+    if record.owner != owner {
+        return Err(task::not_found());
+    }
+    let (mut snapshot, mut changed) = record.recover(root)?;
+    snapshot
+        .ensure_live(&tasks::now()?)
+        .map_err(|_| task::not_found())?;
+    if let Some(responses) = responses
+        && !snapshot.terminal()
+        && !record.cancel
+        && let Some(questions) = record.snapshot.get("inputRequests")
+    {
+        let answers = Requests::restore(questions)?.answers(responses)?;
+        if !answers.is_empty() {
+            record.answers.extend(
+                answers
+                    .into_iter()
+                    .map(|(key, answer)| (key, answer.into())),
+            );
+            let state = remaining(record.snapshot["inputRequests"].clone(), &record.answers)?;
+            snapshot = record.apply(&snapshot, state, Some("Processing agent input"))?;
+            if serde_json::to_vec(record).map_err(|_| unavailable())?.len() > RECORD_BYTES {
+                return Err(unavailable());
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        publish_change(|| save(root, &ledger), interrupt)?;
+    }
+    Ok(snapshot)
+}
+
 /// Only the worker holding the record's slot calls these methods.
 pub(super) struct Job {
     pub(super) root: PathBuf,

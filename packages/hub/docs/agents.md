@@ -169,9 +169,17 @@ For example, send the tool these arguments:
 }
 ```
 
-Hub starts one foreground turn using the workspace's normal configuration
-and returns a Task handle, even for a short turn. Each call must declare
-`io.modelcontextprotocol/tasks` in its modern MCP client capabilities. Keep
+Hub starts one foreground turn using the workspace's normal configuration.
+Ordinary MCP clients receive the execution ID, outcome and assistant text
+when the turn settles. Legacy clients answer supported approval requests
+through native elicitation. Modern clients without Tasks support receive
+`input_required` when an answer is needed: retry the same tool and arguments
+with the returned `requestState` and the user's `inputResponses`. Only the
+starting connection can answer, and each round is consumed once. Closing
+that connection cancels its unfinished turn.
+
+When a call declares `io.modelcontextprotocol/tasks` in its modern MCP client
+capabilities, Hub returns a Task handle, even for a short turn. Keep
 the originating connection open and use the returned `taskId` with
 `tasks/get` to follow progress. A completed snapshot's `result` contains the
 execution ID, workspace ID, outcome and up to 64 KiB of assistant text. When

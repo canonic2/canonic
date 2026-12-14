@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `agent_run` works with ordinary MCP clients again. Clients declaring Tasks support keep Task handles; other clients receive the result directly and answer supported approvals through native elicitation or typed input rounds. Both paths use the same supervised agent adapters.
+
 ## 0.85.0
 
 - On macOS, where Hub publishes Codex hooks, `hub agent start`, `agent_start`, and `agent_run` now approve every enabled Codex hook for that launch, including hooks you changed or added yourself. Disable any hook you don’t want to run in Codex before launching. Folder trust still applies.

@@ -1,6 +1,7 @@
 //! Foreground agent Tasks. A background owner drives the native protocol
 //! independently of MCP calls. Only the starting connection can send input.
 
+mod ordinary;
 mod store;
 
 use super::{envelopes, input, tasks};
@@ -15,7 +16,7 @@ use crate::{
 };
 use canonic_mcp_kit::{
     RequestContext, RpcError,
-    stdio::Outcome,
+    stdio::{Context, Outcome},
     task::{State, TaskRequest, TaskResult},
 };
 use serde_json::{Value, json};
@@ -39,6 +40,7 @@ pub(super) fn owns(request: &TaskRequest) -> bool {
 
 #[derive(Default)]
 pub(super) struct Runs {
+    pending: input::Store<ordinary::Pending>,
     owner: OnceLock<String>,
     unbound_project: OnceLock<PathBuf>,
     disconnected: AtomicBool,
@@ -52,10 +54,31 @@ struct Signals {
     changed: AtomicBool,
     cancelled: AtomicBool,
     interrupted: AtomicBool,
+    watches: Mutex<Vec<(String, std::sync::Weak<AtomicBool>)>>,
+}
+
+impl Signals {
+    fn withdraw(&self, questions: Option<&canonic_mcp_kit::elicitation::Requests>) {
+        let live = questions.map(canonic_mcp_kit::elicitation::Requests::as_value);
+        self.watches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(key, weak)| {
+                let Some(flag) = weak.upgrade() else {
+                    return false;
+                };
+                if live.as_ref().is_none_or(|live| live.get(key).is_none()) {
+                    flag.store(true, Ordering::Release);
+                    return false;
+                }
+                true
+            });
+    }
 }
 
 impl Runs {
     pub(super) fn disconnect(&self) {
+        self.pending.disconnect();
         self.disconnected.store(true, Ordering::Release);
         self.resumes
             .lock()
@@ -73,10 +96,28 @@ impl Runs {
         base: &Cli,
         root: PathBuf,
         arguments: &Value,
-        protocol: &RequestContext,
+        context: &Context,
     ) -> Outcome {
+        let Some(protocol) = context
+            .request_context()
+            .filter(|protocol| protocol.require_tasks().is_ok())
+        else {
+            return self.ordinary(base, root, arguments, context);
+        };
+        if protocol.request_state.is_some() || protocol.input_responses.is_some() {
+            return Outcome::Method(Err(RpcError::new(
+                -32602,
+                "Agent Tasks accept decisions through tasks/update",
+            )));
+        }
         match RunInput::new(root, arguments) {
-            Ok(input) => Outcome::Task(self.admit(base, input, arguments, protocol)),
+            Ok(input) => Outcome::Task(self.admit(
+                base,
+                input,
+                arguments,
+                client_fingerprint(protocol),
+                Some(protocol.capabilities.clone()),
+            )),
             Err(error) => Outcome::Tool(envelopes::result(envelopes::workspace_error(&error))),
         }
     }
@@ -86,14 +127,9 @@ impl Runs {
         base: &Cli,
         input: RunInput,
         arguments: &Value,
-        protocol: &RequestContext,
+        client: Result<String, RpcError>,
+        capabilities: Option<Value>,
     ) -> Result<TaskResult, RpcError> {
-        if protocol.request_state.is_some() || protocol.input_responses.is_some() {
-            return Err(RpcError::new(
-                -32602,
-                "Agent Tasks accept decisions through tasks/update",
-            ));
-        }
         let root = self.project(
             base,
             arguments["project"].as_str().map(|_| input.root.as_path()),
@@ -120,13 +156,7 @@ impl Runs {
                 .map_err(|_| store::unavailable())?,
         );
         let mut jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
-        let (snapshot, lease) = store::reserve(
-            &root,
-            &id,
-            owner,
-            &client_fingerprint(protocol)?,
-            fingerprint,
-        )?;
+        let (snapshot, lease) = store::reserve(&root, &id, owner, &client?, fingerprint)?;
         if let Some(lease) = lease {
             let signals = Arc::<Signals>::default();
             jobs.insert(id.clone(), Arc::clone(&signals));
@@ -136,14 +166,14 @@ impl Runs {
                 _lease: lease,
             };
             let runs = Arc::clone(self);
-            let capabilities = protocol.capabilities.clone();
             if thread::Builder::new()
                 .name("hub-agent-task".into())
                 .spawn(move || {
-                    let outcome = runs.run(&job, &signals, input, &capabilities);
+                    let outcome = runs.run(&job, &signals, input, capabilities.as_ref());
                     if let Err(error) = job.finish(outcome) {
                         eprintln!("hub: agent Task could not settle: {}", error.message);
                     }
+                    signals.withdraw(None);
                     runs.jobs
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -273,7 +303,7 @@ impl Runs {
         job: &store::Job,
         signals: &Arc<Signals>,
         input: RunInput,
-        capabilities: &Value,
+        capabilities: Option<&Value>,
     ) -> State {
         let connection = Arc::clone(self);
         let state = Arc::clone(signals);
@@ -317,7 +347,7 @@ impl Runs {
         job: &store::Job,
         signals: &Signals,
         input: RunInput,
-        capabilities: &Value,
+        capabilities: Option<&Value>,
         stop: &StopCheck,
     ) -> Result<State, RpcError> {
         let (mut child, notice) = match self.launch(input, stop) {
@@ -334,7 +364,9 @@ impl Runs {
                 return Ok(state);
             }
             let questions = child.questions();
+            signals.withdraw(questions.as_ref());
             if let Some(questions) = &questions
+                && let Some(capabilities) = capabilities
                 && let Err(error) = questions.require_capabilities(capabilities)
             {
                 let error = child.reject_input(&error.message);

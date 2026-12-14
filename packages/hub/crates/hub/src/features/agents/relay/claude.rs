@@ -34,6 +34,26 @@ pub(super) struct ClaudeRelay {
 }
 
 impl ClaudeRelay {
+    pub(super) fn launch_arguments(model: Option<&str>) -> Vec<String> {
+        let mut args: Vec<String> = [
+            "-p",
+            "--verbose",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--permission-prompt-tool",
+            "stdio",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        if let Some(model) = model {
+            args.extend(["--model".into(), model.into()]);
+        }
+        args
+    }
+
     pub(super) fn new(start: ProtocolStart) -> Self {
         Self {
             phase: Phase::Initialize,

@@ -203,6 +203,20 @@ impl Client {
         Self::start_command(root, cwd, command)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(in crate::workspaces) fn start_with_env_and_capabilities(
+        root: &Path,
+        cwd: &Path,
+        environment: &[(&str, &str)],
+        capabilities: Value,
+    ) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hub"));
+        command.envs(environment.iter().copied());
+        let mut client = Self::launch_command(root, cwd, command);
+        client.initialize("2025-11-25", capabilities);
+        client
+    }
+
     /// Starts an MCP client using the caller's prepared Hub command.
     pub(super) fn start_command(root: &Path, cwd: &Path, command: Command) -> Self {
         let mut client = Self::launch_command(root, cwd, command);
