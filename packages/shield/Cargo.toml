@@ -33,7 +33,7 @@ rustix = "1.1.6"
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
-serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize", "serialize"] }
+serde-saphyr = { version = "3.0", default-features = false, features = ["deserialize", "serialize"] }
 signal-hook = "0.4"
 shield-app = { path = "crates/shield-app" }
 shield-json = { path = "crates/shield-json" }
