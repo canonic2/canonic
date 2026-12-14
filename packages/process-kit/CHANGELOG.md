@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.10.3
 
-- On macOS and Linux, a manager started through `Spawn` keeps only its standard streams. It previously inherited any other descriptor open in the client without close-on-exec, so a caller reading the client's output could wait until the manager exited.
+- On macOS and Linux, `Spawn` now closes inherited file descriptors beyond the standard streams when starting a detached manager. This fixes a hang where a caller reading the client's output could wait until the manager exited. On Linux before 5.11 and on macOS with at least 1,024 open descriptors, the fallback scan stops at the lower of the open-file limit and 65,536.
+- The quick start now walks through installing the crate, building a manager and sending it a request from a client.
 
 ## 0.10.2
 

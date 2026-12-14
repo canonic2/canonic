@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-process-kit"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "getrandom 0.4.3",
  "nix 0.32.0",
