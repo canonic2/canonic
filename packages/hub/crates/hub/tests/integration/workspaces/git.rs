@@ -870,10 +870,50 @@ fn workspace_base_cli_mcp_and_direct_creation_share_remote_and_copy_defaults() {
     );
     drop(client);
     manager.stop();
-    direct_creation_observes_base(&manager, &base);
+    direct_creation_observes_base(&mut manager, &base);
 }
 
-fn direct_creation_observes_base(manager: &Manager, base: &str) {
+#[test]
+fn terminal_creations_prepare_side_by_side_from_an_absent_manager() {
+    let mut manager = Manager::new();
+    // Each hook finishes only once the other's has started, so creations that
+    // took turns would fail when the script stops waiting.
+    let script = "touch \"../started-$(basename \"$PWD\")\"; \
+        for _ in $(seq 200); do \
+        [ -e ../started-first ] && [ -e ../started-second ] && exit 0; \
+        sleep 0.1; done; exit 1";
+    approved_checkout_command(&manager, script);
+    manager.stop();
+    let parent = manager.project.parent().unwrap();
+    let clients = ["first", "second"].map(|name| {
+        scoped(&manager.root, &["workspace", "create", name, "--path"])
+            .arg(parent.join(name))
+            .args(["--from", "HEAD"])
+            .current_dir(&manager.project)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+    for client in clients {
+        let output = client.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    for name in ["first", "second"] {
+        let view = call(&manager.root, &["workspace", "show", "-w", name]);
+        assert_eq!(
+            view["data"]["hooks"]["after_checkout"][0]["status"], "completed",
+            "{view}"
+        );
+    }
+}
+
+fn direct_creation_observes_base(manager: &mut Manager, base: &str) {
     let trace_path = manager
         .project
         .parent()
@@ -899,6 +939,8 @@ fn direct_creation_observes_base(manager: &Manager, base: &str) {
         fs::read_to_string(direct.join(".env")).expect("fixture direct creation observes base"),
         "MAIN=fixture"
     );
+    // The next creation starts its own traced manager.
+    manager.stop();
     let local_trace = manager
         .project
         .parent()
@@ -917,18 +959,30 @@ fn direct_creation_observes_base(manager: &Manager, base: &str) {
         "{}",
         String::from_utf8_lossy(&local_output.stderr)
     );
-    let report = |path: &Path| -> Value {
-        fs::read_to_string(path)
-            .expect("fixture direct creation observes base")
-            .lines()
-            .map(|line| {
-                serde_json::from_str::<Value>(line).expect("fixture direct creation observes base")
-            })
-            .find(|value| value["command"] == json!(["workspace", "create"]))
-            .expect("fixture direct creation observes base")
+    manager.stop();
+    // The manager a creation starts prepares the checkout and appends its own
+    // report to the same file when it exits.
+    let report = |path: &Path, command: &Value| -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let found = fs::read_to_string(path)
+                .expect("fixture direct creation observes base")
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|value| value["command"] == *command);
+            if let Some(found) = found {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "no {command} trace report");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     };
-    let remote_report = report(&trace_path);
-    let local_report = report(&local_trace);
+    let creation = json!(["workspace", "create"]);
+    let serving = json!(["manager", "start"]);
+    let remote_us = report(&trace_path, &creation)["us"].clone();
+    let local_us = report(&local_trace, &creation)["us"].clone();
+    let remote_report = report(&trace_path, &serving);
+    let local_report = report(&local_trace, &serving);
     let calls = |report: &Value, name: &str| -> u64 {
         report["phases"]
             .as_array()
@@ -954,9 +1008,9 @@ fn direct_creation_observes_base(manager: &Manager, base: &str) {
     assert_eq!(calls(&remote_report, "create.base.resolve"), 1);
     eprintln!(
         "workspace base fresh-process fixture (warm host cache, local bare remote): fetched {} us / {} Git calls; local {} us / {} Git calls",
-        remote_report["us"],
+        remote_us,
         calls(&remote_report, "spawn git"),
-        local_report["us"],
+        local_us,
         calls(&local_report, "spawn git")
     );
 }
