@@ -6,6 +6,9 @@ pub(crate) fn fingerprint() -> Result<(), Box<dyn std::error::Error>> {
         "src/lib.rs",
         "src/integrations",
         "src/integrations.rs",
+        // The skill compiler was part of integrations before extraction.
+        "../hub-skills/src",
+        "../hub-skills/Cargo.toml",
         "src/features/agents.rs",
         "src/features/agents",
         // The active worker serves documentation; its content can change

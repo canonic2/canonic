@@ -11,6 +11,8 @@ shared package settings, shared dependencies, lints and profiles.
 | Crate | Folder | Owns |
 | --- | --- | --- |
 | `canonic-hub` | `crates/hub/` | The `hub` and `hub-proxy-connector` executables, the library, build scripts, unit tests and the `tests/` integration binary with its fixtures |
+| `canonic-hub-configuration` | `crates/hub-configuration/` | Project configuration parsing, overlays, legacy conversion, provenance, schemas, static graph selection, hook/secret declarations and bounded tag/path/token values |
+| `canonic-hub-skills` | `crates/hub-skills/` | Skill manifests, resolution, bounded HCL evaluation, native metadata/argument encoding and bundle-relative file admission |
 | `canonic-hub-proxy-protocol` | `crates/hub-proxy-protocol/` | The connector wire format |
 | `xtask` | `xtask/` | Development tasks listed by `cargo xtask --help` |
 
@@ -57,6 +59,9 @@ From this package directory:
 
 ```sh
 cargo build --locked
+cargo nextest run --locked -p canonic-hub-configuration --lib
+cargo nextest run --locked -p canonic-hub-skills --lib
+# Configuration filesystem/runtime adapter tests remain in Hub:
 cargo nextest run --locked --lib 'configuration::'
 # Select integration tests explicitly when needed:
 cargo nextest run --locked --test integration 'selected_test_name'
@@ -98,7 +103,7 @@ Opt-in acceptance campaigns, each run on its own from this package:
 | Format 19 to current handover and MCP reconnect | `node scripts/check-mcp-updates.mjs --state-upgrade-from-19` |
 | Format 18 to current handover and MCP reconnect | `node scripts/check-mcp-updates.mjs --state-upgrade` |
 | Format 17 to current handover and MCP reconnect | `node scripts/check-mcp-updates.mjs --state-upgrade-from-17` |
-| Coverage | `cargo llvm-cov nextest --locked --run-ignored all --test-threads 1 --fail-under-lines 90 --html -E 'all() - test(hub_proxy_connector_delivers_) - test(hub_proxy_reuses_) - test(hub_proxy_relays_) - test(workspaces::runtime::compose::proxy::managed::) - test(=workspaces::agent_parity::live::workspace_agent_tool_parity_real_hosts)'` |
+| Coverage | `cargo llvm-cov nextest --locked --workspace --exclude xtask --run-ignored all --test-threads 1 --fail-under-lines 90 --html -E 'all() - test(hub_proxy_connector_delivers_) - test(hub_proxy_reuses_) - test(hub_proxy_relays_) - test(workspaces::runtime::compose::proxy::managed::) - test(=workspaces::agent_parity::live::workspace_agent_tool_parity_real_hosts)'` |
 
 Coverage requires at least 90% line coverage and writes the HTML report under
 `target/llvm-cov/html/`.
@@ -219,8 +224,8 @@ Individual checks, run from `packages/hub/`:
 ```sh
 cargo fmt --check
 cargo clippy --locked --workspace --all-targets
-cargo nextest run --locked
-cargo test --doc --locked
+cargo nextest run --locked --workspace --exclude xtask
+cargo test --doc --locked --workspace --exclude xtask
 cargo doc --locked --no-deps --document-private-items
 cargo deny check
 ```
@@ -252,8 +257,11 @@ library to exercise confirmation, installation, repeat setup and removal in
 disposable agent settings. It requires native host access for PTYs and child
 processes.
 
-The configuration capability lives under src/features/configuration.rs and
-src/features/configuration/. Typed models generate editor schemas. From this package,
+The configuration language lives in `crates/hub-configuration/src/`; its typed
+models generate editor schemas. `src/features/configuration/files.rs` in the
+product crate retains loading, starter writes and ignored-file approval checks.
+Language tests and their configuration fixtures belong to the language crate;
+filesystem/runtime adapter tests remain in Hub. From this package,
 refresh artifacts after model/schema changes:
 
 ```sh
@@ -393,8 +401,8 @@ reference pages. Keep Cargo caches between runs.
 | Apply formatting | `cargo fmt` |
 | Verify formatting | `cargo fmt --check` |
 | Strict Clippy and type checking | `cargo clippy --locked --workspace --all-targets` |
-| Tests | `cargo nextest run --locked` |
-| Documentation examples | `cargo test --doc --locked` |
+| Tests | `cargo nextest run --locked --workspace --exclude xtask` |
+| Documentation examples | `cargo test --doc --locked --workspace --exclude xtask` |
 | API reference HTML | `cargo doc --locked --no-deps --document-private-items` |
 | Dependency audit | `cargo deny check` |
 | Free disk space | `cargo sweep --time 3` (from cargo-sweep), while no build or test uses `target/` |

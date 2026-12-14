@@ -6,31 +6,31 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Values {
+pub struct Values {
     #[serde(default)]
-    pub(crate) values: BTreeMap<String, Value>,
+    pub values: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Settings {
+pub struct Settings {
     #[serde(default)]
-    pub(crate) values: BTreeMap<String, Value>,
-    pub(crate) enabled: Option<bool>,
-    pub(crate) agents: Option<Vec<String>>,
-    pub(crate) packages: Option<Vec<String>>,
-    pub(crate) description: Option<String>,
-    pub(crate) license: Option<String>,
-    pub(crate) compatibility: Option<String>,
-    pub(crate) metadata: Option<BTreeMap<String, String>>,
-    pub(crate) invocation: Option<InvocationOverride>,
+    pub values: BTreeMap<String, Value>,
+    pub enabled: Option<bool>,
+    pub agents: Option<Vec<String>>,
+    pub packages: Option<Vec<String>>,
+    pub description: Option<String>,
+    pub license: Option<String>,
+    pub compatibility: Option<String>,
+    pub metadata: Option<BTreeMap<String, String>>,
+    pub invocation: Option<InvocationOverride>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct InvocationOverride {
-    pub(crate) automatic: Option<bool>,
-    pub(crate) user: Option<bool>,
+pub struct InvocationOverride {
+    pub automatic: Option<bool>,
+    pub user: Option<bool>,
 }
 
 fn yes() -> bool {
@@ -39,11 +39,11 @@ fn yes() -> bool {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Invocation {
+pub struct Invocation {
     #[serde(default = "yes")]
-    pub(crate) automatic: bool,
+    pub automatic: bool,
     #[serde(default = "yes")]
-    pub(crate) user: bool,
+    pub user: bool,
 }
 
 impl Default for Invocation {
@@ -57,11 +57,11 @@ impl Default for Invocation {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Variable {
+pub struct Variable {
     #[serde(rename = "type")]
-    pub(crate) kind: String,
-    pub(crate) description: Option<String>,
-    pub(crate) default: Option<Value>,
+    pub kind: String,
+    pub description: Option<String>,
+    pub default: Option<Value>,
 }
 
 impl Variable {
@@ -89,7 +89,7 @@ impl Variable {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum ArgumentMode {
+pub enum ArgumentMode {
     #[default]
     Native,
     Context,
@@ -97,78 +97,78 @@ pub(crate) enum ArgumentMode {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Arguments {
+pub struct Arguments {
     #[serde(default)]
-    pub(crate) mode: ArgumentMode,
+    pub mode: ArgumentMode,
     #[serde(default)]
-    pub(crate) items: Vec<Argument>,
+    pub items: Vec<Argument>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Argument {
-    pub(crate) name: String,
-    pub(crate) description: String,
+pub struct Argument {
+    pub name: String,
+    pub description: String,
     #[serde(default)]
-    pub(crate) required: bool,
+    pub required: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Extension {
+pub struct Extension {
     #[serde(default = "yes")]
-    pub(crate) required: bool,
-    pub(crate) metadata: BTreeMap<String, Value>,
+    pub required: bool,
+    pub metadata: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct FilePlan {
-    pub(crate) source: String,
-    pub(crate) destination: Option<String>,
-    pub(crate) when: Option<String>,
+pub struct FilePlan {
+    pub source: String,
+    pub destination: Option<String>,
+    pub when: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
-pub(crate) enum Copy {
+pub enum Copy {
     Path(String),
     Plan(FilePlan),
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Files {
+pub struct Files {
     #[serde(default)]
-    pub(crate) copy: Vec<Copy>,
+    pub copy: Vec<Copy>,
     #[serde(default)]
-    pub(crate) render: Vec<FilePlan>,
+    pub render: Vec<FilePlan>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Manifest {
-    pub(crate) schema_version: u32,
-    pub(crate) name: String,
-    pub(crate) description: String,
-    pub(crate) license: Option<String>,
-    pub(crate) compatibility: Option<String>,
+pub struct Manifest {
+    pub schema_version: u32,
+    pub name: String,
+    pub description: String,
+    pub license: Option<String>,
+    pub compatibility: Option<String>,
     #[serde(default)]
-    pub(crate) metadata: BTreeMap<String, String>,
+    pub metadata: BTreeMap<String, String>,
     #[serde(default = "yes")]
-    pub(crate) enabled: bool,
-    pub(crate) agents: Option<Vec<String>>,
-    pub(crate) packages: Option<Vec<String>>,
+    pub enabled: bool,
+    pub agents: Option<Vec<String>>,
+    pub packages: Option<Vec<String>>,
     #[serde(default)]
-    pub(crate) invocation: Invocation,
+    pub invocation: Invocation,
     #[serde(default)]
-    pub(crate) variables: BTreeMap<String, Variable>,
+    pub variables: BTreeMap<String, Variable>,
     #[serde(default)]
-    pub(crate) arguments: Arguments,
+    pub arguments: Arguments,
     #[serde(default)]
-    pub(crate) files: Files,
+    pub files: Files,
     #[serde(default)]
-    pub(crate) extensions: BTreeMap<String, Extension>,
+    pub extensions: BTreeMap<String, Extension>,
 }
 
 impl Manifest {

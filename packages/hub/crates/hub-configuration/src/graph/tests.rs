@@ -150,9 +150,7 @@ fn serialized_selection_contains_no_launch_arguments_or_environment_values() {
 fn version_two_configuration_merges_explicit_edges_and_rejects_legacy_fields() {
     let base = recipe().to_string();
     let local = json!({"version":2,"commands":{"lint":{"depends_on":{"api":"ready"}}}}).to_string();
-    let config =
-        crate::features::configuration::Configuration::parse(&base, Some(&local), &BTreeMap::new())
-            .unwrap();
+    let config = crate::Configuration::parse(&base, Some(&local), &BTreeMap::new()).unwrap();
     assert_eq!(config.recipe.commands["lint"].depends_on.len(), 2);
     for (section, name, field, value) in [
         ("commands", "lint", "requires", json!([])),
@@ -161,13 +159,9 @@ fn version_two_configuration_merges_explicit_edges_and_rejects_legacy_fields() {
     ] {
         let mut invalid = recipe();
         invalid[section][name][field] = value;
-        let error = crate::features::configuration::Configuration::parse(
-            &invalid.to_string(),
-            None,
-            &BTreeMap::new(),
-        )
-        .err()
-        .unwrap();
+        let error = crate::Configuration::parse(&invalid.to_string(), None, &BTreeMap::new())
+            .err()
+            .unwrap();
         assert_eq!(error.field, format!("/{section}/{name}/{field}"));
     }
 }

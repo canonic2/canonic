@@ -706,7 +706,7 @@ impl Server {
                         prompt: get.text("prompt"),
                         request_id: get.text("request_id"),
                         config: None,
-                        tags: crate::features::tracing::Tags::from_json(arguments)?,
+                        tags: crate::features::tracing::tags_from_json(arguments)?,
                     },
                     || context.check().is_err(),
                 );

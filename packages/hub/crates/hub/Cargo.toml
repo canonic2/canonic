@@ -17,17 +17,16 @@ name = "hub-proxy-connector"
 path = "src/bin/hub-proxy-connector.rs"
 
 [dependencies]
+canonic-hub-configuration = { path = "../hub-configuration" }
+canonic-hub-skills = { path = "../hub-skills" }
 canonic-agent-kit = { path = "../../../agent-kit", version = "0.11.0" }
 pulldown-cmark = { version = "0.13.6", default-features = false }
-hcl = { package = "hcl-rs", version = "0.19.10" }
 regex.workspace = true
-unicode-segmentation = "1.13"
 unicode-normalization = "0.1"
 percent-encoding = "2.3"
 serde_path_to_error = "0.1"
 dirs = "7.0"
 toml_edit.workspace = true
-schemars = "1.2"
 canonic-tui-kit = { path = "../../../tui-kit", version = "0.6.1" }
 canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.30.0", features = ["worker-process"] }
 canonic-process-kit = { path = "../../../process-kit", version = "0.10.2" }
@@ -78,6 +77,7 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Networ
 dbus-secret-service = { version = "4.1", features = ["crypto-rust", "vendored"] }
 
 [dev-dependencies]
+canonic-hub-configuration = { path = "../hub-configuration", features = ["test-support"] }
 canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.30.0", features = ["http-server"] }
 jsonschema = { version = "0.64.1", default-features = false }
 assert_cmd = "2.2"

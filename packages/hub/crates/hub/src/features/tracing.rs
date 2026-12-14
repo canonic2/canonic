@@ -18,7 +18,7 @@ pub(crate) use query::{Command, Filters};
 use crate::{
     features::{
         configuration::{self, model::Tracing},
-        reporting::{Coverage, Outcome, Tokens, label},
+        reporting::{Coverage, Outcome, Tokens},
     },
     workspaces::{Error, Result, model, project},
 };
@@ -31,83 +31,37 @@ pub(crate) use native_hooks::{Host, observe};
 pub(crate) use storage::{Capture, Launch, terminal_identity};
 
 const VERSION: u32 = 2;
-const MAX_TAGS: usize = 16;
+pub(crate) use canonic_hub_configuration::tags::Tags;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(try_from = "BTreeMap<String, String>")]
-pub(crate) struct Tags(BTreeMap<String, String>);
-
-impl Tags {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn from_json(value: &serde_json::Value) -> Result<Self> {
-        value.get("tags").map_or_else(
-            || Ok(Self::default()),
-            |tags| {
-                serde_json::from_value(tags.clone()).map_err(|_| {
-                    Error::new(
-                        "invalid_arguments",
-                        "Trace tags require up to 16 short identifier keys and values",
-                    )
-                })
-            },
-        )
-    }
-
-    pub(crate) fn from_flags(flags: &[String]) -> Result<Self> {
-        let mut tags = BTreeMap::new();
-        for flag in flags {
-            let (key, value) = flag
-                .split_once('=')
-                .ok_or_else(|| Error::new("invalid_arguments", "Use KEY=VALUE for a trace tag"))?;
-            if tags.insert(key.to_owned(), value.to_owned()).is_some() {
-                return Err(Error::new(
+#[cfg(target_os = "macos")]
+pub(crate) fn tags_from_json(value: &serde_json::Value) -> Result<Tags> {
+    value.get("tags").map_or_else(
+        || Ok(Tags::default()),
+        |tags| {
+            serde_json::from_value(tags.clone()).map_err(|_| {
+                Error::new(
                     "invalid_arguments",
-                    "A trace tag key may only be supplied once",
-                ));
-            }
-        }
-        Self::try_from(tags).map_err(|message| Error::new("invalid_arguments", message))
-    }
-
-    #[cfg(any(target_os = "macos", test))]
-    fn with_fallbacks(
-        mut self,
-        inherited: Option<&Self>,
-        defaults: Option<&Self>,
-    ) -> (Self, usize) {
-        let mut omitted = std::collections::BTreeSet::new();
-        for (key, value) in inherited
-            .into_iter()
-            .chain(defaults)
-            .flat_map(|tags| &tags.0)
-        {
-            if self.0.contains_key(key) {
-                continue;
-            }
-            if self.0.len() == MAX_TAGS {
-                omitted.insert(key);
-            } else {
-                self.0.insert(key.clone(), value.clone());
-            }
-        }
-        (self, omitted.len())
-    }
+                    "Trace tags require up to 16 short identifier keys and values",
+                )
+            })
+        },
+    )
 }
 
-impl TryFrom<BTreeMap<String, String>> for Tags {
-    type Error = &'static str;
-
-    fn try_from(values: BTreeMap<String, String>) -> std::result::Result<Self, Self::Error> {
-        if values.len() > MAX_TAGS || !values.iter().all(|(key, value)| label(key) && label(value))
-        {
-            return Err("Trace tags require at most 16 keys with short identifier keys and values");
+pub(crate) fn tags_from_flags(flags: &[String]) -> Result<Tags> {
+    let mut tags = BTreeMap::new();
+    for flag in flags {
+        let (key, value) = flag
+            .split_once('=')
+            .ok_or_else(|| Error::new("invalid_arguments", "Use KEY=VALUE for a trace tag"))?;
+        if tags.insert(key.to_owned(), value.to_owned()).is_some() {
+            return Err(Error::new(
+                "invalid_arguments",
+                "A trace tag key may only be supplied once",
+            ));
         }
-        Ok(Self(values))
     }
+    Tags::try_from(tags).map_err(|message| Error::new("invalid_arguments", message))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

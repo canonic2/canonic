@@ -480,7 +480,9 @@ dependencies = [
  "assert_fs",
  "base64",
  "canonic-agent-kit",
+ "canonic-hub-configuration",
  "canonic-hub-proxy-protocol",
+ "canonic-hub-skills",
  "canonic-mcp-kit",
  "canonic-process-kit",
  "canonic-tui-kit",
@@ -490,7 +492,6 @@ dependencies = [
  "dirs",
  "fs2",
  "getrandom 0.4.3",
- "hcl-rs",
  "imbl",
  "jsonschema 0.64.1",
  "keyring",
@@ -505,7 +506,6 @@ dependencies = [
  "ring",
  "rustix",
  "rustls",
- "schemars",
  "security-framework 3.7.0",
  "security-framework-sys",
  "serde",
@@ -518,12 +518,28 @@ dependencies = [
  "thiserror 2.0.21",
  "toml_edit",
  "unicode-normalization",
- "unicode-segmentation",
  "ureq",
  "url",
  "webpki-roots",
  "windows-sys 0.101.0",
  "zeroize",
+]
+
+[[package]]
+name = "canonic-hub-configuration"
+version = "0.1.0"
+dependencies = [
+ "canonic-agent-kit",
+ "jsonschema 0.64.1",
+ "proptest",
+ "schemars",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -533,6 +549,23 @@ dependencies = [
  "base64",
  "http",
  "serde",
+]
+
+[[package]]
+name = "canonic-hub-skills"
+version = "0.1.0"
+dependencies = [
+ "hcl-rs",
+ "percent-encoding",
+ "pulldown-cmark",
+ "regex",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "url",
 ]
 
 [[package]]

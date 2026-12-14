@@ -531,7 +531,7 @@ impl RunInput {
             resume,
             measure: arguments["measure"].as_bool(),
             evidence: Evidence::from_input(arguments)?,
-            tags: Tags::from_json(arguments)?,
+            tags: crate::features::tracing::tags_from_json(arguments)?,
         })
     }
 }

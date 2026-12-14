@@ -275,7 +275,7 @@ fn execute_cli(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
                 prompt: input.prompt,
                 request_id: input.request_id,
                 config: cli.config.clone(),
-                tags: features::tracing::Tags::from_flags(tags)?,
+                tags: features::tracing::tags_from_flags(tags)?,
             },
         )?;
         return Ok((result, None));

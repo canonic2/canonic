@@ -699,8 +699,8 @@ mod tests {
         let child = admit(&root, child).expect("grandchild session");
         assert_eq!(child.session.parent_span_id.as_deref(), Some(TURN));
         assert_eq!(child.session.trace_id, FIRST);
-        assert_eq!(child.session.tags.0["library"], "serena");
-        assert_eq!(child.session.tags.0["experiment"], "code-tool");
+        assert_eq!(child.session.tags.as_map()["library"], "serena");
+        assert_eq!(child.session.tags.as_map()["experiment"], "code-tool");
 
         let tokens = Tokens {
             input: Some(20),
@@ -893,8 +893,8 @@ mod tests {
         child.tags = Tags::try_from(BTreeMap::from([("library".into(), "serena".into())]))
             .expect("valid child assignment");
         let child = admit(&root, child).expect("capture child despite tag overflow");
-        assert_eq!(child.session.tags.0.len(), 16);
-        assert_eq!(child.session.tags.0["library"], "serena");
+        assert_eq!(child.session.tags.as_map().len(), 16);
+        assert_eq!(child.session.tags.as_map()["library"], "serena");
         assert_eq!(child.session.omitted_tags, 1);
         assert_eq!(child.session.trace_id, parent.session.trace_id);
     }

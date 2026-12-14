@@ -7,7 +7,7 @@ use super::{
     render::{self, Budget, Variables},
     safe_path,
 };
-use crate::integrations::agent_config::Result;
+use crate::Result;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -142,7 +142,7 @@ pub(super) fn bundle(
         || output
             .files
             .values()
-            .any(|f| f.bytes.len() > super::capture::FILE_LIMIT)
+            .any(|f| f.bytes.len() > crate::FILE_LIMIT)
     {
         return Err(invalid(id, "output", "native bundle size limit exceeded"));
     }

@@ -1611,8 +1611,8 @@ fn prepare(
         notes.push(ReviewNote::publication(format!("Skipped {skip}")));
     }
     for (id, skill) in &effective.skills {
-        if skill.manifest.enabled
-            && skill.manifest.agents.as_ref().is_some_and(|agents| {
+        if skill.manifest().enabled
+            && skill.manifest().agents.as_ref().is_some_and(|agents| {
                 !effective
                     .snapshot
                     .agents

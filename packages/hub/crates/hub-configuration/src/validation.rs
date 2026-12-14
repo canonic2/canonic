@@ -27,7 +27,7 @@ pub(crate) fn validate(recipe: &Recipe) -> Result<Option<super::graph::Graph>> {
         compose_project_prefix(&compose.project_prefix)?;
     }
     for pattern in recipe.checkout.copy.keys() {
-        if let Some(reason) = crate::checkout::copy::patterns::invalid(pattern) {
+        if let Some(reason) = crate::copy_patterns::invalid(pattern) {
             return Err((
                 format!("/checkout/copy/{}", super::pointer(pattern)),
                 format!("copy pattern {reason}"),
@@ -211,7 +211,7 @@ fn named_commands(recipe: &Recipe, ports: &BTreeSet<String>) -> Result<()> {
 }
 
 /// Configured argv can reference host-side Hub values. Ad hoc argv is literal.
-pub(crate) fn validate_compose_command(
+pub fn validate_compose_command(
     value: &super::model::ComposeCommand,
     field: &str,
     ports: Option<&BTreeSet<String>>,
@@ -239,7 +239,7 @@ pub(crate) fn validate_compose_command(
     Ok(())
 }
 
-pub(crate) fn validate_compose_service(service: &str, field: &str) -> Result<()> {
+pub fn validate_compose_service(service: &str, field: &str) -> Result<()> {
     require(
         !service.is_empty()
             && service.len() <= 128
@@ -251,7 +251,7 @@ pub(crate) fn validate_compose_service(service: &str, field: &str) -> Result<()>
     )
 }
 
-pub(crate) fn validate_compose_argv(argv: &[String], field: &str) -> Result<()> {
+pub fn validate_compose_argv(argv: &[String], field: &str) -> Result<()> {
     bounds(argv, field)?;
     require(
         argv.iter().all(|arg| !arg.contains('\0')),
@@ -269,7 +269,8 @@ fn identifier(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-pub(crate) fn variable(name: &str) -> bool {
+#[must_use]
+pub fn variable(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && name.as_bytes()[0].is_ascii_uppercase()
@@ -278,7 +279,8 @@ pub(crate) fn variable(name: &str) -> bool {
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-pub(crate) fn reserved(name: &str) -> bool {
+#[must_use]
+pub fn reserved(name: &str) -> bool {
     name.starts_with("HUB_")
         || matches!(
             name,
@@ -327,7 +329,7 @@ fn environment(
     }
     let mut unique = BTreeSet::new();
     let inherit_path = format!("{field}/inherit_env");
-    for key in inherit.iter() {
+    for key in inherit {
         require(
             env_variable(key) && !reserved(key) && unique.insert(key),
             &inherit_path,
@@ -738,7 +740,8 @@ fn docker_listeners(service: &Service, field: &str, ports: &BTreeSet<String>) ->
     Ok(())
 }
 
-pub(crate) fn docker_label(label: &str) -> bool {
+#[must_use]
+pub fn docker_label(label: &str) -> bool {
     label.len() <= 512
         && label.split_once('=').is_some_and(|(key, value)| {
             !key.is_empty()
@@ -944,9 +947,9 @@ fn declared_ports(recipe: &Recipe) -> Result<BTreeSet<String>> {
             // replaces one, XDG directories included.
             require(
                 !reserved(port)
-                    && !crate::execution::process::plan::BASELINE
+                    && !crate::environment::BASELINE
                         .iter()
-                        .chain(crate::execution::process::plan::TERMINAL)
+                        .chain(crate::environment::TERMINAL)
                         .any(|key| key == port),
                 &format!("/services/{name}/ports/{port}"),
                 "port name collides with a managed environment key",

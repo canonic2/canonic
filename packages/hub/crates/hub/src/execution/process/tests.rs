@@ -325,7 +325,7 @@ fn explicit_node_plan_resolves_only_its_target_and_keeps_borrowed_ports_out_of_c
         checkout: storage::binding(temp.path()).unwrap(),
         data: temp.path().join("data"),
     };
-    let validations = crate::features::configuration::graph::VALIDATIONS.with(std::cell::Cell::get);
+    let validations = crate::features::configuration::graph::validation_count();
     let plan = plan::build_node(
         context(),
         &config.recipe,
@@ -420,7 +420,7 @@ fn explicit_node_plan_resolves_only_its_target_and_keeps_borrowed_ports_out_of_c
         "execution"
     );
     assert_eq!(
-        crate::features::configuration::graph::VALIDATIONS.with(std::cell::Cell::get),
+        crate::features::configuration::graph::validation_count(),
         validations
     );
     let mut cancelled = command;

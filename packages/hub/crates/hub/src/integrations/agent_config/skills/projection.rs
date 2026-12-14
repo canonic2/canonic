@@ -1,12 +1,5 @@
 //! Per-host and per-package skill projection into the shared publisher.
-use super::{
-    Skill,
-    adapters::Adapter,
-    invalid,
-    model::ArgumentMode,
-    plan::bundle,
-    render::{self, Budget, Variables},
-};
+use super::{Skill, adapters, invalid, model::ArgumentMode};
 use crate::integrations::agent_config::layout::Scope;
 use crate::integrations::agent_config::model::Package;
 use crate::integrations::agent_config::publication::files;
@@ -14,6 +7,7 @@ use crate::integrations::agent_config::publication::projection::{Desired, EntryK
 use crate::integrations::agent_config::resolve::Effective;
 use crate::integrations::agent_config::{Error, Result};
 use crate::integrations::hosts::Format;
+use canonic_hub_skills::{Adapter, Budget, Compilation, compile};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -58,14 +52,18 @@ fn selected(
     let mut bundle_files: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
     for (id, skill) in &effective.skills {
         if only.is_some_and(|only| only != id)
-            || !skill.manifest.enabled
-            || skill.manifest.packages.as_ref().is_some_and(Vec::is_empty)
+            || !skill.manifest().enabled
+            || skill
+                .manifest()
+                .packages
+                .as_ref()
+                .is_some_and(Vec::is_empty)
         {
             continue;
         }
         for host in &effective.snapshot.agents {
             if skill
-                .manifest
+                .manifest()
                 .agents
                 .as_ref()
                 .is_some_and(|v| !v.contains(host))
@@ -75,7 +73,7 @@ fn selected(
             if !include_shared_readers && !selection.agent(host) {
                 continue;
             }
-            let adapter = match Adapter::get(host) {
+            let adapter = match Adapter::get(host).map_err(Error::from) {
                 Ok(adapter) => adapter,
                 Err(Error::CapabilityUnavailable(reason)) if selection.agent(host) => {
                     return Err(Error::CapabilityUnavailable(format!(
@@ -85,7 +83,7 @@ fn selected(
                 Err(error) if selection.agent(host) => return Err(error),
                 Err(_) => continue,
             };
-            let readers = adapter.readers(root, homes)?;
+            let readers = adapters::readers(adapter, root, homes)?;
             if !selection.agent(host)
                 && (!include_shared_readers
                     || !selection.agents.iter().any(|h| readers.contains(h)))
@@ -95,7 +93,7 @@ fn selected(
             if let Some(excluded) = effective.snapshot.agents.iter().find(|reader| {
                 readers.contains(reader)
                     && skill
-                        .manifest
+                        .manifest()
                         .agents
                         .as_ref()
                         .is_some_and(|agents| !agents.contains(reader))
@@ -137,7 +135,7 @@ fn skill_bindings<'a>(
     skill: &Skill,
     id: &str,
 ) -> Result<Vec<Option<&'a Package>>> {
-    let Some(names) = &skill.manifest.packages else {
+    let Some(names) = &skill.manifest().packages else {
         return Ok(vec![None]);
     };
     if effective.snapshot.root.scope == Scope::User && !names.is_empty() {
@@ -222,24 +220,21 @@ fn instance(
 ) -> Result<Vec<Desired>> {
     let (budget, total_native_bytes) = limits;
     let root = &effective.snapshot.root;
-    let id = &skill.manifest.name;
-    let mut vars = Variables::new();
-    for (key, v) in [
-        ("values", json!(skill.values)),
-        ("skill", json!({"id":id,"name":id})),
+    let id = &skill.manifest().name;
+    let mut vars = BTreeMap::from([
+        ("values".into(), json!(skill.values())),
+        ("skill".into(), json!({"id":id,"name":id})),
         (
-            "host",
+            "host".into(),
             json!({"id":host,"capabilities":adapter.capabilities()}),
         ),
-        ("project", json!({"packages":effective.packages})),
-    ] {
-        vars.insert(key.into(), render::value(&v));
-    }
+        ("project".into(), json!({"packages":effective.packages})),
+    ]);
     if let Some(p) = binding {
-        vars.insert("package".into(), render::value(&json!(p)));
+        vars.insert("package".into(), json!(p));
     }
-    let (output, mut notes) = bundle(skill, adapter, host, &vars, budget)?;
-    let readers = adapter.readers(root, homes)?;
+    let Compilation { files, mut notes } = compile(skill, host, &vars, budget)?;
+    let readers = adapters::readers(adapter, root, homes)?;
     if readers.len() == 1 && readers[0] == host {
         notes.push(format!("Reload {host} to load changes."));
     } else {
@@ -248,11 +243,11 @@ fn instance(
             readers.join(", ")
         ));
     }
-    if !skill.manifest.arguments.items.is_empty() {
-        notes.push(format!("Skill {id} on {host}: {} argument handling; missing required inputs rely on agent behavior",if skill.manifest.arguments.mode==ArgumentMode::Context {"prompt-level"}else{"native substitution with prompt-level presence checks"}));
+    if !skill.manifest().arguments.items.is_empty() {
+        notes.push(format!("Skill {id} on {host}: {} argument handling; missing required inputs rely on agent behavior",if skill.manifest().arguments.mode==ArgumentMode::Context {"prompt-level"}else{"native substitution with prompt-level presence checks"}));
     }
-    let base = adapter.destination(root, host, homes, binding)?.join(id);
-    output
+    let base = adapters::destination(adapter, root, host, homes, binding)?.join(id);
+    files
         .into_iter()
         .map(|(path, file)| {
             *total_native_bytes = total_native_bytes.saturating_add(file.bytes.len());
@@ -289,13 +284,13 @@ fn instance(
                 surfaces: readers.clone(),
                 value: files::value(
                     &file.bytes,
-                    if skill.private {
+                    if skill.private() {
                         file.execute_bits & 0o100
                     } else {
                         file.execute_bits
                     },
                 ),
-                review: skill.private.then(|| json!({"content":"<private>"})),
+                review: skill.private().then(|| json!({"content":"<private>"})),
                 identity: crate::interface::hash::digest(
                     format!("skill:{id}:{}", binding.map_or("", |p| p.name.as_str())).as_bytes(),
                 ),
@@ -307,17 +302,17 @@ fn instance(
 
 /// Each inspected target uses a fresh publication render/admission budget,
 /// without retaining native bytes in its display result.
-pub(super) fn outcomes(effective: &Effective) -> Value {
+pub(crate) fn outcomes(effective: &Effective) -> Value {
     let homes = crate::integrations::agent_setup::agent_homes();
     effective.skills.iter().map(|(id,skill)| {
         let targets:Vec<_>=effective.snapshot.agents.iter().map(|host| {
-            if !skill.manifest.enabled || skill.manifest.agents.as_ref().is_some_and(|v|!v.contains(host)) || skill.manifest.packages.as_ref().is_some_and(Vec::is_empty) {
+            if !skill.manifest().enabled || skill.manifest().agents.as_ref().is_some_and(|v|!v.contains(host)) || skill.manifest().packages.as_ref().is_some_and(Vec::is_empty) {
                 return json!({"host":host,"status":"excluded"});
             }
             let selection=Selection{agents:vec![host.clone()],servers:Vec::new()};
             let mut total = 0;
             match selected(effective,&selection,&homes,Some(id),false,&mut total) {
-                Ok(files)=>json!({"host":host,"status":"rendered","files":files.len(),"private":skill.private}),
+                Ok(files)=>json!({"host":host,"status":"rendered","files":files.len(),"private":skill.private()}),
                 Err(error)=>json!({"host":host,"status":if matches!(error,Error::CapabilityUnavailable(_)){"unsupported"}else{"invalid"},"code":error.code(),"message":error.to_string()}),
             }
         }).collect();

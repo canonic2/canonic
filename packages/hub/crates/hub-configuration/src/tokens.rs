@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) fn expand(
+pub fn expand(
     text: &str,
     ports: &BTreeSet<String>,
     values: Option<&BTreeMap<String, String>>,
