@@ -743,6 +743,41 @@ impl Host {
         }
         Ok(reference)
     }
+    /// Indexes the pages that pages opened, such as a link with
+    /// `target="_blank"` or `window.open`: the driver creates them without
+    /// `newPage`. A page that closed before it was indexed is left out.
+    async fn adopt_pages(&self) -> Result<(), Error> {
+        let connection = self.connection()?;
+        let contexts: Vec<_> = {
+            let state = self.state.lock().expect("Browser owner");
+            state
+                .resources
+                .values()
+                .filter(|resource| resource.kind == Kind::Context)
+                .map(|resource| (resource.reference, resource.wire.clone()))
+                .collect()
+        };
+        for (context, wire) in contexts {
+            for page in connection.children(&wire, "Page").await? {
+                let known = self
+                    .state
+                    .lock()
+                    .expect("Browser owner")
+                    .by_wire(&page)
+                    .is_some();
+                if known {
+                    continue;
+                }
+                match self.index_page(&connection, page, context).await {
+                    Err(error) if error.code == "PAGE_CLOSED" => {}
+                    result => {
+                        result?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
     pub(super) async fn index_page(
         &self,
         connection: &Connection,
@@ -1318,6 +1353,7 @@ impl Host {
                 let kind = if matches!(request, Request::ContextList {}) {
                     Kind::Context
                 } else {
+                    self.adopt_pages().await?;
                     Kind::Page
                 };
                 let state = self.state.lock().expect("Browser owner");

@@ -17,6 +17,7 @@
 //! keep whatever front matter their own tools read.
 
 use super::arguments::{Inputs, Values};
+use super::page::PageStep;
 use super::syntax::{
     ExitExpectation, Goal, Review, Step, StepKind, Stream, SyntaxError, TextCheck, parse_line,
     push_file, quote_word, split_words,
@@ -72,7 +73,8 @@ impl Fence {
 enum Purpose {
     Goal,
     Console,
-    Review,
+    /// A question, with the screenshot it is about.
+    Review(Option<String>),
     Script,
     File(String),
     /// Text for readers.
@@ -92,7 +94,14 @@ impl Purpose {
         // Other attributes, such as a title, never turn a goal into text.
         match language {
             "goal" => return Self::Goal,
-            "review" => return Self::Review,
+            "review" => {
+                let screenshot = split_words(attributes)
+                    .unwrap_or_default()
+                    .iter()
+                    .find_map(|word| word.strip_prefix("screenshot="))
+                    .map(str::to_owned);
+                return Self::Review(screenshot);
+            }
             _ => {}
         }
         // Other tools' info strings need not follow goal quoting.
@@ -367,12 +376,13 @@ fn read(
                     block.require_closed()?;
                     push_file(goal, path.clone(), block.text(), block.line)?;
                 }
-                Purpose::Review => {
+                Purpose::Review(screenshot) => {
                     block.require_closed()?;
                     let review = Review {
                         line: block.line,
                         section: goal.section(block.line).map(str::to_owned),
                         text: block.text().trim().to_owned(),
+                        screenshot: screenshot.clone(),
                     };
                     goal.reviews.push(review);
                 }
@@ -403,6 +413,22 @@ fn read(
             line: 1,
             message: "this file has no steps; add a `goal` block".into(),
         });
+    }
+    for review in &goal.reviews {
+        let Some(name) = &review.screenshot else {
+            continue;
+        };
+        let taken = goal.steps.iter().any(|step| {
+            matches!(&step.kind, StepKind::Page(PageStep::Screenshot(shot)) if shot.eq_ignore_ascii_case(name))
+        });
+        if !taken {
+            return Err(SyntaxError {
+                line: review.line,
+                message: format!(
+                    "this review asks about screenshot `{name}`, but no step takes it; add `screenshot {name}`"
+                ),
+            });
+        }
     }
     Ok(())
 }
@@ -575,6 +601,25 @@ run never
 Does the help say what to do next?
 ```
 ";
+
+    #[test]
+    fn a_review_names_the_screenshot_it_is_about() {
+        let goal = |review: &str| {
+            format!(
+                "```goal\nopen browser.chrome http://127.0.0.1:4317\nscreenshot members\n```\n\n```{review}\nIs every row aligned?\n```\n"
+            )
+        };
+        let parsed = super::parse(&goal("review screenshot=Members"), &Inputs::default()).unwrap();
+        assert_eq!(parsed.reviews[0].screenshot.as_deref(), Some("Members"));
+        let error =
+            super::parse(&goal("review screenshot=billing"), &Inputs::default()).unwrap_err();
+        assert_eq!(error.line, 6);
+        assert!(
+            error.message.contains("add `screenshot billing`"),
+            "{}",
+            error.message
+        );
+    }
 
     #[test]
     fn parses_a_goal_document() {

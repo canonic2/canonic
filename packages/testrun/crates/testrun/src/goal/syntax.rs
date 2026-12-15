@@ -47,6 +47,9 @@ pub(crate) struct Review {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) section: Option<String>,
     pub(crate) text: String,
+    /// The `screenshot` step the question is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) screenshot: Option<String>,
 }
 
 /// One inline file from a `file=PATH` block.
@@ -581,6 +584,7 @@ fn parse_step(command: &str, args: &[String]) -> Result<StepKind, String> {
                 // Which one the step addresses is known when it runs.
                 if let Err(error) = crate::program::keys::encode(key, false)
                     && page::browser_key(key).is_err()
+                    && page::mobile_key(key).is_err()
                 {
                     return Err(error);
                 }

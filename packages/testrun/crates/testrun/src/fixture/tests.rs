@@ -1,6 +1,33 @@
 use super::*;
 use crate::program::config::{CliProject, decode};
 
+#[test]
+fn fixture_preparation_leaves_a_fresh_data_root_private_for_goals() {
+    let temporary = tempfile::tempdir().unwrap();
+    let data = temporary.path().join("data");
+    let cache = cache_root_at(&data).unwrap();
+    fs::create_dir_all(&cache).unwrap();
+    crate::artifacts::check_private_directory(&data).unwrap();
+    canonic_process_kit::endpoint::prepare_directory(&data).unwrap();
+    assert_eq!(cache_root_at(&data).unwrap(), cache);
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_preparation_refuses_an_existing_public_data_root() {
+    use std::os::unix::fs::PermissionsExt;
+    let temporary = tempfile::tempdir().unwrap();
+    let data = temporary.path().join("data");
+    fs::create_dir(&data).unwrap();
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(cache_root_at(&data).unwrap_err().code, "UNAUTHORIZED");
+    assert_eq!(
+        fs::metadata(&data).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert!(!data.join("cli").exists());
+}
+
 fn project(root: &Path, cli: Value) -> CliProject {
     CliProject {
         name: Some("acme".into()),

@@ -127,6 +127,30 @@ pub(crate) fn write(dir: &Path, entries: &[Entry], summary: &Value) -> Result<()
     Ok(())
 }
 
+/// Points each review that asks about a screenshot at the file `write` puts
+/// it in. A goal that stopped before taking it leaves the review without one.
+pub(crate) fn link_screenshots(summary: &mut Value, dir: &Path, entries: &[Entry]) {
+    let goals = summary["goals"].as_array_mut().into_iter().flatten();
+    for (item, entry) in goals.zip(entries) {
+        let Some(kept) = &entry.result.evidence else {
+            continue;
+        };
+        let evidence = dir.join("evidence").join(slug(&entry.goal));
+        for review in item["reviews"].as_array_mut().into_iter().flatten() {
+            let Some(name) = review["screenshot"].as_str() else {
+                continue;
+            };
+            let shot = kept
+                .screenshots
+                .iter()
+                .find(|shot| shot.name.eq_ignore_ascii_case(name));
+            if let Some(shot) = shot {
+                review["screenshotPath"] = json!(evidence.join(format!("{}.png", shot.name)));
+            }
+        }
+    }
+}
+
 fn slug(goal: &str) -> String {
     goal.chars()
         .map(|c| {
@@ -540,10 +564,30 @@ mod tests {
                 png: b"png".to_vec(),
             });
         passed.result.evidence = Some(kept);
+        let review = |screenshot: &str| crate::goal::syntax::Review {
+            line: 4,
+            section: None,
+            text: "Does the page look right?".into(),
+            screenshot: Some(screenshot.into()),
+        };
+        passed.result.reviews = vec![review("Saved"), review("never-taken")];
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), &[passed], &json!({})).unwrap();
+        let entries = [passed];
+        let mut summary = json!({"goals":[{"reviews":entries[0].result.reviews}]});
+        link_screenshots(&mut summary, dir.path(), &entries);
+        write(dir.path(), &entries, &summary).unwrap();
         let file = dir.path().join("evidence/goals_page.md/saved.png");
-        assert_eq!(std::fs::read(file).unwrap(), b"png");
+        assert_eq!(std::fs::read(&file).unwrap(), b"png");
+        // The question points at the picture it is about, by the step's name.
+        assert_eq!(
+            summary["goals"][0]["reviews"][0]["screenshotPath"],
+            json!(file)
+        );
+        assert!(
+            summary["goals"][0]["reviews"][1]
+                .get("screenshotPath")
+                .is_none()
+        );
     }
 
     #[test]

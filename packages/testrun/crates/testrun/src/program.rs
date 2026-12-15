@@ -256,7 +256,15 @@ pub(crate) struct Context {
 
 /// The run-root parent under the data root.
 pub(crate) fn runs_root() -> Result<PathBuf> {
-    Ok(crate::managed::data_root()?.join("cli").join("runs"))
+    runs_root_at(&crate::managed::data_root()?)
+}
+
+fn runs_root_at(root: &Path) -> Result<PathBuf> {
+    // RunRoot creates its parents too. Prepare the shared manager root first,
+    // or the suite makes it public and its first device connection refuses it.
+    let root = canonic_process_kit::endpoint::prepare_directory(root)
+        .map_err(|error| canonic_testrun_host::runtime_error::failure(&error))?;
+    Ok(root.join("cli").join("runs"))
 }
 
 impl Context {

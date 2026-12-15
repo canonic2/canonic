@@ -7,6 +7,7 @@ use tokio::{
 };
 
 mod connections;
+mod goals;
 mod investigation;
 mod journeys;
 

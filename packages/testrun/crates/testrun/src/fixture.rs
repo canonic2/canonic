@@ -50,7 +50,15 @@ impl Prepared {
 
 /// The fixture cache directory under the data root.
 pub(crate) fn cache_root() -> Result<PathBuf> {
-    Ok(crate::managed::data_root()?.join("cli").join("fixtures"))
+    cache_root_at(&crate::managed::data_root()?)
+}
+
+fn cache_root_at(root: &Path) -> Result<PathBuf> {
+    // Fixtures can run before any goal or manager. Create their shared data
+    // root privately so later connections do not refuse state we created.
+    let root = canonic_process_kit::endpoint::prepare_directory(root)
+        .map_err(|error| canonic_testrun_host::runtime_error::failure(&error))?;
+    Ok(root.join("cli").join("fixtures"))
 }
 
 /// The resolved chain, base first, with effective parameters.

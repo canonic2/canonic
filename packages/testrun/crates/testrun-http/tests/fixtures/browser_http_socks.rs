@@ -187,7 +187,10 @@ async fn start_proxy(
     (proxy, task)
 }
 fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
+    // Through tokio-rustls, because the Testrun crate's integration tests also
+    // include this fixture and depend on rustls only through it.
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+    use tokio_rustls::rustls;
     let certificate = CertificateDer::from_pem_slice(include_bytes!(
         "../../src/browser/http/fixtures/server.pem"
     ))

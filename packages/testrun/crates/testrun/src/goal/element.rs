@@ -6,9 +6,14 @@
 //! the contents that name a `row` or `listitem`, match any part. Elements a
 //! person cannot see never match. `in`, `nth` and kinds are keywords only when
 //! they are written without quotes, so an argument's value is always a name.
+//!
+//! On a phone the same names become accessibility queries (see
+//! [`Element::mobile`]): a role is the platform's role, a name its label and
+//! a container an element whose frame holds the target's.
 
 use super::syntax::{Word, quote_word};
 use crate::browser::page::{Locator, valid_regex};
+use serde_json::{Value, json};
 use std::fmt;
 
 /// Roles a step can name; a typo fails when the goal loads.
@@ -89,6 +94,34 @@ const ROLES: &[&str] = &[
 /// Containers one step can name, which keeps its locator within the engine's
 /// nesting limit.
 const MAX_CONTAINERS: usize = 4;
+/// Mobile roles a person can type into.
+const EDITABLE: &[&str] = &["text_field", "text_area", "secure_text_field"];
+
+/// The mobile roles an ARIA role names. Other roles are passed on as they
+/// are, so a platform's own role still matches.
+fn mobile_roles(role: &str) -> &[&str] {
+    match role {
+        "textbox" | "searchbox" => EDITABLE,
+        // iOS reports a switch as a check box, which Testrun calls a switch.
+        "checkbox" => &["checkbox", "switch"],
+        "radio" => &["radio_button"],
+        "img" => &["image"],
+        "alert" | "alertdialog" | "dialog" => &["alert"],
+        // Table cells hold a list's rows on iOS.
+        "row" | "listitem" => &["Cell"],
+        _ => std::slice::from_ref(ROLES.iter().find(|known| **known == role).unwrap_or(&"")),
+    }
+}
+
+/// An element as a phone finds it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MobileElement {
+    /// Queries whose matches are the element; any of them may match.
+    pub(crate) target: Vec<Value>,
+    /// Queries for what holds it, the nearest first, by frame.
+    pub(crate) containers: Vec<Vec<Value>>,
+    pub(crate) nth: Option<u32>,
+}
 
 /// What a name is compared with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,12 +250,38 @@ impl Element {
         }
     }
 
+    /// The element whether or not it is visible, such as a file input a page
+    /// hides behind its own button.
+    pub(crate) fn locator_any(&self) -> Locator {
+        match self.nth {
+            Some(nth) => Self::pick(self.any(), nth - 1),
+            None => self.any(),
+        }
+    }
+
     /// Match `index` of `matches`, from 0.
     pub(crate) fn pick(matches: Locator, index: u32) -> Locator {
         Locator::Nth {
             locator: Box::new(matches),
             index,
         }
+    }
+
+    /// How a phone finds this element: queries for the target and for each
+    /// container, the nearest first. A phone's screen has no frames.
+    pub(crate) fn mobile(&self) -> Result<MobileElement, String> {
+        if self.frame.is_some() {
+            return Err("a phone's screen has no frames; leave out `in frame`".to_owned());
+        }
+        Ok(MobileElement {
+            target: self.target.mobile_queries(false),
+            containers: self
+                .containers
+                .iter()
+                .map(|container| container.mobile_queries(true))
+                .collect(),
+            nth: self.nth,
+        })
     }
 
     /// The frame element itself, by its title, name or label.
@@ -271,6 +330,45 @@ impl Part {
                 "an element is a kind and a name, such as `button 'Save changes'`; quote a name that contains spaces"
                     .to_owned(),
             ),
+        }
+    }
+
+    /// `ui_find` queries whose matches are this part: one per mobile role it
+    /// can be. A container's row or list item is named by any part of it.
+    fn mobile_queries(&self, container: bool) -> Vec<Value> {
+        let label = |contains: bool| {
+            self.name.as_ref().map(|name| {
+                let (mode, case) = if name.pattern {
+                    ("regex", true)
+                } else if contains {
+                    ("substring", false)
+                } else {
+                    ("exact", true)
+                };
+                json!({"text":name.value(),"mode":mode,"caseSensitive":case})
+            })
+        };
+        let with_roles = |roles: &[&str], label: Option<Value>| {
+            roles
+                .iter()
+                .map(|role| {
+                    let mut query = json!({"role":role});
+                    if let Some(label) = &label {
+                        query["label"] = label.clone();
+                    }
+                    query
+                })
+                .collect()
+        };
+        match &self.kind {
+            Kind::Role(role) => {
+                let contents = container && matches!(role.as_str(), "row" | "listitem");
+                with_roles(mobile_roles(role), label(contents))
+            }
+            Kind::Field => with_roles(EDITABLE, label(false)),
+            Kind::Text => vec![json!({"label":label(true)})],
+            Kind::Own => vec![json!({"label":label(false)})],
+            Kind::TestId => vec![json!({"identifier":self.name.as_ref().map(Name::value)})],
         }
     }
 

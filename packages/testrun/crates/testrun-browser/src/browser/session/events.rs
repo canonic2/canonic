@@ -4,6 +4,18 @@ use super::*;
 use crate::browser::activity::Event as Activity;
 use crate::browser::{dispatcher::Event, events::Item, objects::ObjectRef};
 
+fn dialog_details(init: &Value) -> Value {
+    let text = |field: &str| {
+        init[field]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(1024)
+            .collect::<String>()
+    };
+    json!({"type":init["type"],"message":text("message"),"defaultPrompt":text("defaultValue")})
+}
+
 impl Host {
     pub(super) async fn start_events(self: &Arc<Self>, mut events: Events) {
         self.start_input_expiry();
@@ -563,6 +575,10 @@ impl Host {
             return Ok(());
         }
         if kind == Kind::Dialog {
+            self.dialogs
+                .lock()
+                .expect("Dialog details")
+                .insert(reference, dialog_details(&init));
             let page = self
                 .state
                 .lock()

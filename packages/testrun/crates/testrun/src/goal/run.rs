@@ -10,6 +10,7 @@
 
 pub(crate) mod browser;
 mod checks;
+mod mobile;
 
 use super::arguments::Mask;
 use super::syntax::{
@@ -41,6 +42,9 @@ const FILE_CHANGES: usize = 500;
 /// How to run goals.
 #[derive(Clone)]
 pub(crate) struct Options {
+    /// The suite configuration stays at --root even when the app is nested.
+    pub(crate) signing_root: PathBuf,
+    pub(crate) signing_config: Option<PathBuf>,
     pub(crate) update_snapshots: bool,
     pub(crate) keep_failed: bool,
     pub(crate) binaries: Binaries,
@@ -222,6 +226,7 @@ struct Runner<'a> {
     context: Option<Arc<Context>>,
     session: Option<Arc<Session>>,
     browsers: browser::Browsers,
+    devices: mobile::Devices,
     /// Whether the step that is running uses a page.
     using_page: bool,
     latest: Latest,
@@ -300,6 +305,10 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
         context: None,
         session: None,
         browsers: browser::Browsers::default(),
+        devices: mobile::Devices::in_project(
+            &options.signing_root,
+            options.signing_config.as_deref(),
+        ),
         using_page: false,
         latest: Latest::None,
         last_run: None,
@@ -333,6 +342,7 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
     // A goal that stopped early still has its browsers, and already says why
     // it stopped.
     let _ = runner.browsers.close().await;
+    runner.devices.close().await;
     if let Some(session) = runner.session.take() {
         runner.end_session(&session).await;
     }
@@ -475,7 +485,9 @@ impl Runner<'_> {
         self.using_page = false;
         self.settle_exit()?;
         self.settle_result()?;
-        // Pages close before the program, which may be the server they use.
+        // Pages and apps close before the program, which may be the server
+        // they use.
+        self.devices.close().await;
         if let Err(message) = self.browsers.close().await {
             return Err(self
                 .failure(self.line, format!("The browser did not close: {message}"))
@@ -802,7 +814,9 @@ impl Runner<'_> {
         let line = step.line;
         self.using_page = match &step.kind {
             StepKind::Page(_) => true,
-            StepKind::Click(_) | StepKind::Press(_) | StepKind::Close => self.browsers.on_page(),
+            StepKind::Click(_) | StepKind::Press(_) | StepKind::Close => {
+                self.browsers.on_page() || self.devices.on_device()
+            }
             _ => false,
         };
         match &step.kind {
@@ -1218,6 +1232,7 @@ impl Runner<'_> {
         self.session = Some(session);
         self.session_line = line;
         self.browsers.select_program();
+        self.devices.current = None;
         self.latest = Latest::Session;
         Ok(())
     }

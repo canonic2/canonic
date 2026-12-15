@@ -523,7 +523,16 @@ Requests include `context_create/list/select/close`, `page_create/list/select/cl
 `handle_create/dispose` and `callback_resolve`. Use the exact resource reference
 from a prior result. Closing a selected page/context clears selection. Document
 navigation invalidates its handles. Evaluation expressions can change page state;
-only run expressions authorized for the task.
+only run expressions authorized for the task. `page_list` includes pages that
+pages opened, such as a `target="_blank"` link or `window.open`, on every engine.
+
+A click or key that opens a JavaScript dialog stays pending until the dialog is
+answered, because the page waits for the answer. A pending JavaScript dialog appears in `browser status --include-details`: on
+Chrome under `callbacks`, on Firefox and WebKit under `resources` with
+`kind: "dialog"`. Both carry `details` with the dialog's `type`, `message` and
+`defaultPrompt`, each at most 1024 characters. Answer it with `callback_resolve`
+and `{"kind":"dialog","accept":true,"promptText":"…"}`, or `accept: false`.
+A dialog nobody answers is dismissed after 30 seconds.
 
 ## Read and control a page
 

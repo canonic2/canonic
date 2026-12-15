@@ -1,6 +1,10 @@
 //! Own debugger-start pauses until target setup completes or owned teardown wins.
 use super::*;
 
+/// How long a paused page's `Page.enable` can go unanswered before the page is
+/// resumed so it can answer.
+const STALLED_START: Duration = Duration::from_millis(500);
+
 #[derive(Default)]
 pub(super) struct Startup {
     pub enabled: bool,
@@ -212,6 +216,53 @@ impl Worker {
             }
         }
         Ok(())
+    }
+    /// Enables the Page domain. A page that starts in a new renderer, such as
+    /// a link with `target="_blank"`, answers only once it runs, so a paused
+    /// one whose reply doesn't come promptly is resumed meanwhile, as
+    /// Playwright pipelines its setup. Chrome handles a session's commands in
+    /// order, so `Page.enable` still applies before the page runs; the rest
+    /// of setup applies to the page as it starts.
+    pub(super) async fn enable_page(
+        &mut self,
+        id: Uuid,
+        kind: Kind,
+        session: &str,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if !self.startup.paused.contains_key(session) {
+            return self
+                .call(id, Some(session), "Page.enable", json!({}), deadline)
+                .await
+                .map(|_| ());
+        }
+        let connection = self.connection.clone().ok_or("BACKEND_LOST")?;
+        let enable = connection.call(
+            Some(session),
+            "Page.enable",
+            json!({}),
+            Lane::Ordinary,
+            deadline,
+        );
+        tokio::pin!(enable);
+        tokio::select! {
+            reply = &mut enable => return reply.map(|_| ()).map_err(protocol_error),
+            () = tokio::time::sleep(STALLED_START) => {}
+        }
+        self.cleanup_call(
+            Some(session),
+            "Runtime.runIfWaitingForDebugger",
+            json!({}),
+            deadline,
+        )
+        .await?;
+        self.startup.paused.remove(session);
+        if kind == Kind::Page {
+            self.startup.resumed_pages = self.startup.resumed_pages.saturating_add(1);
+        } else {
+            self.startup.resumed_frames = self.startup.resumed_frames.saturating_add(1);
+        }
+        enable.await.map(|_| ()).map_err(protocol_error)
     }
     pub(super) async fn startup_attachment(
         &mut self,

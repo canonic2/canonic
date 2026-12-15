@@ -189,6 +189,18 @@ When the steps pass, the goal reports `review` instead of `passed`, with its
 questions. That doesn't fail the suite. `--report-dir` keeps the goal's
 evidence so the reviewer can answer.
 
+To ask about a picture, name a screenshot the goal takes:
+
+````markdown
+```review screenshot=members
+Is every row aligned with its heading?
+```
+````
+
+The goal fails to load if no `screenshot members` step takes it. With
+`--report-dir`, the question's `screenshotPath` in the summary is the picture's
+file.
+
 ## Snapshots
 
 A snapshot keeps a command's whole result (command, exit code, stdout and
@@ -362,6 +374,70 @@ A page without `as` is called `browser`. `on terminal` and `on mcp` return to
 the program. `click`, `press` and `close` act on whichever you used last; steps
 such as `wait`, `type` and `screen` always use the program.
 
+### Follow a new tab or popup
+
+`popup` switches to the page the current page just opened, such as a link with
+`target="_blank"`, and calls it `popup`. Name it with `as`, and switch back with
+`on`:
+
+```text
+click link Receipt
+popup as receipt
+expect heading Receipt
+on browser
+```
+
+It waits up to 5 seconds, or `within`. It fails if the page opened no page, or
+more than one: then follow each one right after the step that opens it.
+
+### Answer a dialog
+
+A JavaScript `alert`, `confirm` or `prompt` waits for its answer:
+
+```text
+click button Delete
+dialog 'Delete Acme?' accept
+click button Rename
+dialog '/^Rename/' accept 'Acme 2'
+click button Leave
+dialog dismiss
+```
+
+The step that opens a dialog finishes as soon as the dialog shows. The text
+after `dialog` is optional. It matches any part of the dialog's message,
+ignoring capitals, or a `/…/` pattern. Text after `accept` is what
+a `prompt` gets. The step waits up to 5 seconds for a dialog, or `within`. A
+dialog nobody answers is dismissed after 30 seconds.
+
+### Upload and download files
+
+```text
+upload Avatar file avatar.png
+upload Attachments files a.txt b.pdf
+download link Export to out/members.csv
+file out/members.csv contains 'Sam Rivera'
+```
+
+`upload` attaches files from the working directory to the file input with that
+label, even one the page hides behind its own button. Each file can be up to
+4 MiB. `download` clicks the element, waits up to 30 seconds for the file and
+writes it to a path in the working directory, where the file checks read it.
+
+### Keep a value for later steps
+
+`save` keeps what an element shows, or the page's address, for later steps to
+read as `${NAME}`:
+
+```text
+save field 'Order number' as ORDER
+save url as RECEIPT
+run acme order show ${ORDER}
+goto ${RECEIPT}
+```
+
+A field gives its value; anything else gives its text. Programs started after
+`save` see the value in their environment too.
+
 ### Keep a screenshot
 
 `screenshot NAME` saves the page as `NAME.png` in the goal's evidence, also when
@@ -369,8 +445,69 @@ the goal passes. A step that fails on a page keeps the page's text and a
 `failure.png`. Testrun can't hide a secret in an image, so a goal with secrets
 doesn't keep `failure.png`. Don't use `screenshot` while a secret shows.
 
-Browser steps can't follow a link into a new tab, answer a JavaScript dialog,
-or upload a file yet.
+## Test an app on a phone
+
+`open` with a device's target ID and an app ID starts the app on that iPhone,
+iPad, simulator, Android device or emulator. The same steps as on a page then
+use what a person sees:
+
+````markdown
+---
+args:
+  device:
+  app: com.acme.app
+---
+
+```goal
+open ${{ device }} ${{ app }} install build/Acme.app
+click switch 'Corrected mode'
+expect switch 'Corrected mode' is on
+relaunch
+expect text 'Launch 2' within 20s
+```
+````
+
+Pass the device with `--arg device=simulator:UDID`. Find target IDs with
+`testrun target list`; Testrun never picks a device for you. The target has to
+be written in the goal or come from `${{ … }}`, because Testrun tells a device
+from a browser when it reads the goal.
+
+- `install PATH` removes the app and its data, then installs the `.app` or
+  `.apk` at that path, relative to the project, so each run starts fresh.
+  Without it, the app installed on the device starts with its own data.
+- `open` boots a simulator or an emulator listed as `android:avd:NAME` that
+  isn't running, and stops it when the goal ends. A physical iPhone connects
+  through its XCTest runner, which [iOS](ios.md) sets up. Signing comes from
+  the suite's selected `--root` and `--config`, including its local overlay,
+  before the host default.
+- `relaunch` quits the app and starts it again. `goto URL` opens a link in the
+  app, such as a deep link.
+- `click` taps, `fill` taps a field and replaces its text, and `press` sends a
+  key: `Enter`, `Escape`, the arrows, `back` and `home_screen` on Android, or a
+  letter with `Meta-`, `Ctrl-`, `Alt-` or `Shift-`.
+- `swipe up|down|left|right` moves a finger across the screen. `scroll to
+  ELEMENT` swipes until the element shows, up to 12 times; add a direction to
+  scroll the other way, as in `scroll up to text 'Today'`.
+- `expect`, `save`, `screenshot` and `close` work as on a page.
+
+The target's capabilities still apply. Physical iOS has no key chords or URL
+opening through its XCTest runner; those steps report the platform's refusal.
+
+Elements use the app's accessibility labels. A role names what the platform
+reports: `button`, `switch`, `checkbox` (which also finds a switch), `textbox`
+(any text field), `img`, `alert`, and `row` or `listitem` for a list's cells.
+`text` finds any element whose label contains the text, and `testid` its
+accessibility identifier. When a label repeats a smaller element's, such as a
+row that repeats its title, the smaller one is found. A phone has no frames.
+Elements off the screen don't match, so scroll to them first.
+Physical iOS reads the opened app's tree; other mobile targets read the
+display's frontmost app. Text an app does not expose to accessibility cannot
+be found by these steps.
+
+A goal holds each device it opens until it ends, so two goals never use one
+device at the same time; the second waits. A goal disconnects only a device it
+connected. A step that fails in an app keeps the screen's labels and a
+`failure.png`.
 
 ## Drive a program from an agent or the CLI
 
@@ -625,12 +762,19 @@ they hold, such as `[macos]`, `[!windows]`, `[exec:git]`, `[env:CI]`,
 | `list tools\|resources\|templates\|prompts`, `call TOOL [JSON]`, `request METHOD [JSON]` | MCP requests; add `-> snapshot NAME` to snapshot the result |
 | `result error [CLASS]`, `expect notification METHOD`, `answer …` | MCP assertions and elicitation answers |
 | `open browser.chrome\|firefox\|webkit URL [as NAME]` | Start a browser and load a page |
-| `on NAME` | Switch to an open page, or to `terminal` or `mcp` |
-| `goto URL`, `reload` | Load another page, or this one again |
-| `click ELEMENT`, `fill FIELD VALUE`, `press KEY…`, `close` | Use the page, or close its browser |
+| `open TARGET APP [install PATH] [as NAME]` | Start an app on a phone, tablet, simulator or emulator |
+| `on NAME` | Switch to an open page or app, or to `terminal` or `mcp` |
+| `goto URL`, `reload` | Load another page, or this one again; in an app, `goto` opens a link |
+| `relaunch` | Quit the app and start it again |
+| `click ELEMENT`, `fill FIELD VALUE`, `press KEY…`, `close` | Use the page or app, or close it |
+| `swipe up\|down\|left\|right`, `scroll [DIRECTION] to ELEMENT` | Move an app's screen |
 | `expect ELEMENT [is visible\|gone\|enabled\|disabled\|on\|off] [within DURATION]`, `expect FIELD has VALUE` | Wait for an element's state |
 | `expect url URL\|/PATTERN/ [within DURATION]` | Wait for the page's address |
-| `screenshot NAME` | Keep a picture of the page |
+| `popup [as NAME] [within DURATION]` | Switch to the page the page opened |
+| `dialog [MESSAGE] accept [TEXT]\|dismiss [within DURATION]` | Answer the page's JavaScript dialog |
+| `upload FIELD file\|files PATH…`, `download ELEMENT to PATH` | Attach files to a file input, or keep a downloaded file |
+| `save ELEMENT\|url as NAME` | Keep a value for later steps as `${NAME}` |
+| `screenshot NAME` | Keep a picture of the page or app |
 
 `ELEMENT` is `[KIND] NAME [in KIND NAME]… [in frame NAME] [nth N]`, described in
 [Name an element](#name-an-element).
@@ -653,6 +797,9 @@ Durations use `ms`, `s` or `m`.
 | A step says an element `matches 2 elements` | Say what holds the one you mean, such as `in row 'Sam Rivera'` or `in dialog Member`, or add `nth N` |
 | `The page shows no …`, or an element `is on the page but hidden` | Check the name and its capital letters in the failure's page text. If something hides the element, do what reveals it first, such as opening its menu |
 | `Cannot start chrome: Browser launch requires …` | Browser steps don't run on this host. Put a condition such as `[!linux]` before them, or `[linux] skip` at the top of the goal |
+| `The page showed no dialog …` or `The page opened no new page …` | Put `dialog` or `popup` right after the step that opens it, and add `within` if the page takes longer |
+| `The screen shows no …` in an app | The element may be off the screen: add `scroll to ELEMENT` first. Compare its name with the labels the failure lists |
+| `another goal used DEVICE until the goal's time ran out` | Another goal held the device the whole time. Give each goal its own device, or run them with `--jobs 1` |
 
 Related: [Configure several projects](configuration.md),
 [CLI output](cli.md), [AI agents (MCP)](mcp.md).
