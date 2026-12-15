@@ -92,6 +92,7 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
             setup,
             prepare_support,
             runner_team_id,
+            runner_bundle_id,
             program: _,
         } => {
             if let Some(engine) = engine {
@@ -104,6 +105,7 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
                     || control_path.is_some()
                     || app_id.is_some()
                     || runner_team_id.is_some()
+                    || runner_bundle_id.is_some()
                 {
                     return Some(Err(Error::invalid(
                         "Browser connect takes --engine and --mode; device options are not accepted",
@@ -138,6 +140,7 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
                 ("controlPath", control_path),
                 ("appId", app_id),
                 ("runnerTeamId", runner_team_id),
+                ("runnerBundleId", runner_bundle_id),
             ] {
                 if let Some(value) = value {
                     args[field] = json!(value);

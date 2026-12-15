@@ -81,9 +81,20 @@ pub(crate) fn project(local: bool) -> Value {
         if local { &[] } else { &["root", "kind"] },
     )
 }
+/// Signing for physical iPhones, shared by everyone using the project.
+fn ios() -> Value {
+    let signing = object(
+        json!({
+            "team_id":{"type":"string","pattern":"^[A-Z0-9]{10}$"},
+            "runner_bundle_id":{"type":"string","maxLength":128,"pattern":"^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$","not":{"pattern":"\\.xctrunner$"}}
+        }),
+        &[],
+    );
+    object(json!({ "signing": signing }), &[])
+}
 pub(crate) fn document(local: bool) -> Value {
     object(
-        json!({"version":{"const":2},"projects":map(project(local),128),"services":map(service(local),128),"resources":map(object(json!({"path":text()}),if local {&[]} else {&["path"]}),128),"compatibility":object(json!({"v1":object(json!({"project":text(),"profiles":map(text(),128)}),&["project","profiles"])}),&[])}),
+        json!({"version":{"const":2},"ios":ios(),"projects":map(project(local),128),"services":map(service(local),128),"resources":map(object(json!({"path":text()}),if local {&[]} else {&["path"]}),128),"compatibility":object(json!({"v1":object(json!({"project":text(),"profiles":map(text(),128)}),&["project","profiles"])}),&[])}),
         &["version"],
     )
 }

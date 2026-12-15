@@ -493,6 +493,6 @@ impl Caller {
         directory: &Path,
         connection: &Connection,
     ) -> Result<Value> {
-        self.connect_retry(directory,json!({"targetId":connection.target,"androidCapture":connection.android_capture,"runnerTeamId":connection.runner_team_id,"controlPath":connection.control_path,"appId":connection.bundle_id,"setup":connection.setup,"boot":connection.boot,"window":connection.window})).await
+        self.connect_retry(directory,json!({"targetId":connection.target,"androidCapture":connection.android_capture,"runnerTeamId":connection.runner_team_id,"runnerBundleId":connection.runner_bundle_id,"controlPath":connection.control_path,"appId":connection.bundle_id,"setup":connection.setup,"boot":connection.boot,"window":connection.window})).await
     }
 }

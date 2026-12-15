@@ -25,6 +25,7 @@ pub(super) struct BeginGoal {
 pub(super) struct OpenSession {
     pub(super) android_capture: Option<Value>,
     pub(super) runner_team_id: Option<String>,
+    pub(super) runner_bundle_id: Option<String>,
     pub(super) control_path: Option<String>,
     pub(super) run_id: String,
     pub(super) goal_id: String,

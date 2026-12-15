@@ -32,8 +32,11 @@ impl Drop for PreparedRunner {
     }
 }
 const XCRUN: &str = "/usr/bin/xcrun";
-/// The runner app's bundle ID; Testrun owns this app and may replace it.
-pub(super) const RUNNER_BUNDLE: &str = "com.canonic.testrun.RunnerTests.xctrunner";
+/// The installed runner app's bundle ID for the ID it is built with. Testrun
+/// owns this app and may replace it.
+pub(super) fn runner_app(bundle: &str) -> String {
+    format!("{bundle}.xctrunner")
+}
 
 /// Private per-step logs of one preparation. They are deleted after success
 /// and kept after a failure, whose error names the step and the log.
@@ -124,13 +127,15 @@ impl PreparedRunner {
         serial: &str,
         device_id: u32,
         team: &str,
+        bundle: &str,
         source: &Path,
     ) -> Result<Self> {
         let directory = std::env::temp_dir().join(format!("testrun-device-{}", Uuid::new_v4()));
         artifacts::directory(&directory)?;
         let mut guard = PreparationGuard(Some(directory.clone()));
         let logs = StepLogs::new()?;
-        let products = super::cache::acquire(source, serial, team, &logs).await?;
+        let installed = runner_app(bundle);
+        let products = super::cache::acquire(source, serial, team, bundle, &logs).await?;
         let runner_app = products.app;
         let xctestrun = products.descriptor;
         let install = [
@@ -157,7 +162,7 @@ impl PreparedRunner {
                         "app",
                         "--device",
                         serial,
-                        RUNNER_BUNDLE,
+                        &installed,
                     ],
                     timeout,
                 )
@@ -198,7 +203,7 @@ impl PreparedRunner {
                 "--domain-type",
                 "appDataContainer",
                 "--domain-identifier",
-                RUNNER_BUNDLE,
+                &installed,
             ],
             Duration::from_secs(30),
         )

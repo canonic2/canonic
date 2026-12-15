@@ -311,6 +311,7 @@ fn label(key: &str) -> String {
     }
     match key {
         "runnerTeamId" => "Signing team ID".into(),
+        "runnerBundleId" => "Runner bundle ID".into(),
         "targetId" => "Target ID".into(),
         "appId" => "App ID".into(),
         "nextAction" => "Next action".into(),

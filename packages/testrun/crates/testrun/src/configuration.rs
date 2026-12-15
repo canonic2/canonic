@@ -34,6 +34,8 @@ pub(crate) struct Document {
     pub resources: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatibility: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ios: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

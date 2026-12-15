@@ -143,6 +143,8 @@ pub(crate) struct Connection {
     task: String,
     target: String,
     runner_team_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runner_bundle_id: Option<String>,
     control_path: Option<String>,
     #[serde(default)]
     android_capture: Option<crate::android::streaming::Mode>,
@@ -240,6 +242,7 @@ impl Connection {
             && self.task == other.task
             && self.target == other.target
             && self.runner_team_id == other.runner_team_id
+            && self.runner_bundle_id == other.runner_bundle_id
             && self.control_path == other.control_path
             && self.android_capture.unwrap_or_default() == other.android_capture.unwrap_or_default()
             && self.bundle_id == other.bundle_id

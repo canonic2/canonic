@@ -129,9 +129,15 @@ default, then reconnect. Simulator and HID-only use do not trigger signing setup
 Device trust, Developer Mode, runner installation and profile renewal are
 separate from choosing the host's default team.
 
-Use `runnerTeamId` on `connect`, or `--setup --runner-team-id TEAM_ID` with CLI
-`connect`, to override the team for that connection only. Overrides do not change
-or establish a host default. A saved team with no valid identity returns
+To give everyone on a project the same team, set it in `testrun.yml`, as
+[Sign iPhone runners for the whole project](configuration.md#sign-iphone-runners-for-the-whole-project)
+describes. A connection made from that folder uses the project's team instead of
+the saved default.
+
+Use `runnerTeamId` and `runnerBundleId` on `connect`, or `--setup --runner-team-id
+TEAM_ID` and `--runner-bundle-id ID` with CLI `connect`, to override the project
+and host settings for that connection only. Overrides do not change or establish
+a host default. A saved team with no valid identity returns
 `SIGNING_IDENTITY_REQUIRED`; repair signing in Xcode or intentionally change the
 default with `testrun signing setup`. Testrun never selects another team silently.
 Team discovery reads certificate team metadata, which can differ from the suffix
@@ -173,6 +179,20 @@ Apple account signed in to Xcode. Setup reports
 Free Personal Team provisioning profiles expire seven days after issuance;
 renew signing in Xcode and run setup again when they expire.
 [Apple describes Personal Team limits here](https://developer.apple.com/help/account/basics/about-your-developer-account).
+
+An App ID can belong to only one team, so each team builds the runner under its
+own bundle ID, `com.canonic.testrun.RunnerTests.TEAM_ID`; Xcode registers it
+with the team during setup. If your team must use an App ID it registered
+itself, such as one covered by a wildcard profile, save it with the default team:
+
+```sh
+testrun signing setup --runner-bundle-id com.example.testrun.RunnerTests --non-interactive
+```
+
+Leave off Xcode's `.xctrunner` suffix. `--default-runner-bundle-id` goes back to
+the default, and choosing another default team does too. A connection's
+`runnerTeamId` uses that team's default ID. `testrun signing setup` reports the
+ID in `runnerBundleId`.
 
 Preparation installs the bundled runner and starts its XCTest host. Private
 session tokens are passed through a temporary configuration, not process
@@ -961,9 +981,15 @@ then disconnect and connect again with setup.
 
 ### Runner setup failures
 
-If the phone already has a Testrun runner signed by another team, iOS refuses to
-replace it in place; Testrun then uninstalls its own runner app and installs the
-new one. It removes no other app. A failed preparation returns `RUNNER_BUILD_FAILED`,
+If the phone already has a Testrun runner with the same bundle ID signed by
+another team, iOS refuses to replace it in place; Testrun then uninstalls its own
+runner app and installs the new one. It removes no other app. A runner built
+under an earlier bundle ID stays on the phone until you delete it.
+
+A diagnostic with "Failed Registering Bundle Identifier" means another team holds
+the runner's App ID. This happens only with a saved `--runner-bundle-id`: choose
+an ID your team owns, or go back to the default with
+`testrun signing setup --default-runner-bundle-id`. A failed preparation returns `RUNNER_BUILD_FAILED`,
 `RUNNER_INSTALL_FAILED` or `RUNNER_CONFIGURE_FAILED`; its details name the `step`,
 include a short `diagnostic` from the Xcode or `devicectl` output, and give the
 `log` path of the full private output, which is kept for failed preparations.

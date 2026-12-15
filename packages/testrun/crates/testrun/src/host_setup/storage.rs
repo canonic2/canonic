@@ -1,6 +1,8 @@
 //! Private, locked settings transactions in the native configuration directory.
 mod upgrades;
-use super::{Selection, Teams, choose, validate_team};
+use super::{
+    BundleChange, Selection, Teams, choose, default_bundle, validate_bundle, validate_team,
+};
 use crate::{
     artifacts,
     error::{Error, Result},
@@ -108,6 +110,7 @@ impl Store {
         // reloads the file under this lock, including in an already running owner.
         let mut settings = read(&self.path)?.unwrap_or_else(|| json!({}));
         team(&settings)?;
+        bundle(&settings)?;
         action(&mut settings)
     }
 
@@ -115,10 +118,16 @@ impl Store {
         self.transaction(|settings| team(settings))
     }
 
+    pub fn saved_bundle(&self) -> Result<Option<String>> {
+        self.transaction(|settings| bundle(settings))
+    }
+
     pub fn connection(&self, teams: &Teams, requested: Option<&str>) -> Result<Selection> {
         if requested.is_some() {
+            let team = choose(requested, teams)?;
             return Ok(Selection {
-                runner_team_id: choose(requested, teams)?,
+                runner_bundle_id: default_bundle(&team),
+                runner_team_id: team,
                 source: "override",
             });
         }
@@ -126,6 +135,17 @@ impl Store {
     }
 
     pub fn resolve(&self, teams: &Teams, requested: Option<&str>) -> Result<Selection> {
+        self.resolve_with(teams, requested, BundleChange::Keep)
+    }
+
+    /// Selects the team and the runner bundle ID saved with it. A saved bundle
+    /// ID belongs to its team, so choosing another team drops it.
+    pub fn resolve_with(
+        &self,
+        teams: &Teams,
+        requested: Option<&str>,
+        change: BundleChange,
+    ) -> Result<Selection> {
         self.transaction(|settings| {
             let saved = team(settings)?;
             let selected = choose(requested.or(saved.as_deref()), teams)?;
@@ -137,11 +157,27 @@ impl Store {
             } else {
                 "automatic"
             };
-            if !unchanged {
+            let saved_bundle = bundle(settings)?;
+            let kept = match change {
+                BundleChange::Set(id) => Some(id),
+                BundleChange::Reset => None,
+                BundleChange::Keep if unchanged => saved_bundle.clone(),
+                BundleChange::Keep => None,
+            };
+            if !unchanged || kept != saved_bundle {
                 set_team(settings, &selected)?;
+                match &kept {
+                    Some(id) => settings["ios"]["runnerBundleId"] = json!(id),
+                    None => {
+                        if let Some(ios) = settings["ios"].as_object_mut() {
+                            ios.remove("runnerBundleId");
+                        }
+                    }
+                }
                 self.write(settings)?;
             }
             Ok(Selection {
+                runner_bundle_id: kept.unwrap_or_else(|| default_bundle(&selected)),
                 runner_team_id: selected,
                 source,
             })
@@ -248,6 +284,20 @@ fn team(settings: &Value) -> Result<Option<String>> {
         .ok_or_else(|| invalid("The saved signing team must be a string"))?;
     validate_team(team).map_err(|_| invalid("The saved signing team is invalid"))?;
     Ok(Some(team.into()))
+}
+
+fn bundle(settings: &Value) -> Result<Option<String>> {
+    let Some(value) = settings
+        .get("ios")
+        .and_then(|ios| ios.get("runnerBundleId"))
+    else {
+        return Ok(None);
+    };
+    let id = value
+        .as_str()
+        .ok_or_else(|| invalid("The saved runner bundle ID must be a string"))?;
+    validate_bundle(id).map_err(|_| invalid("The saved runner bundle ID is invalid"))?;
+    Ok(Some(id.into()))
 }
 
 fn set_team(settings: &mut Value, selected: &str) -> Result<()> {

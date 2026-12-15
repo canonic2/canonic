@@ -298,6 +298,9 @@ pub enum Action {
         /// Apple signing team for this connection only; does not change the host default.
         #[arg(long)]
         runner_team_id: Option<String>,
+        /// Runner bundle ID for this connection only; Xcode adds .xctrunner.
+        #[arg(long)]
+        runner_bundle_id: Option<String>,
     },
     /// Release the --target device, or the only connected one, for every client.
     Disconnect {
@@ -493,6 +496,8 @@ pub enum Action {
         window: bool,
         #[arg(long)]
         runner_team_id: Option<String>,
+        #[arg(long)]
+        runner_bundle_id: Option<String>,
         #[arg(long, value_parser = ["hid", "xctest"])]
         control_path: Option<String>,
         #[arg(long)]
@@ -1113,6 +1118,13 @@ pub(super) enum SigningCommand {
         /// Save this eligible team as the host default.
         #[arg(long)]
         runner_team_id: Option<String>,
+        /// Build the runner under this bundle ID instead of com.canonic.testrun.RunnerTests.TEAM,
+        /// for a team that must use an App ID it registered itself.
+        #[arg(long, conflicts_with = "default_runner_bundle_id")]
+        runner_bundle_id: Option<String>,
+        /// Go back to the runner's default bundle ID for the saved team.
+        #[arg(long)]
+        default_runner_bundle_id: bool,
         /// Return structured choices instead of prompting, even in a terminal.
         #[arg(long)]
         non_interactive: bool,
@@ -1549,6 +1561,8 @@ mod tests {
             command:
                 Command::Signing(SigningCommand::Setup {
                     runner_team_id,
+                    runner_bundle_id,
+                    default_runner_bundle_id,
                     non_interactive,
                 }),
             ..
@@ -1557,6 +1571,8 @@ mod tests {
             "setup",
             "--runner-team-id",
             "ACME000001",
+            "--runner-bundle-id",
+            "com.example.acme.RunnerTests",
             "--non-interactive",
         ])
         else {
@@ -1564,8 +1580,25 @@ mod tests {
         };
         assert!(target.is_none());
         assert_eq!(runner_team_id.as_deref(), Some("ACME000001"));
+        assert_eq!(
+            runner_bundle_id.as_deref(),
+            Some("com.example.acme.RunnerTests")
+        );
+        assert!(!default_runner_bundle_id);
         assert!(non_interactive);
         parse(&["signing", "setup"]);
+        parse(&["signing", "setup", "--default-runner-bundle-id"]);
+        assert!(
+            CommandLine::try_parse_from([
+                "testrun",
+                "signing",
+                "setup",
+                "--runner-bundle-id",
+                "com.example.acme.RunnerTests",
+                "--default-runner-bundle-id",
+            ])
+            .is_err()
+        );
         for args in [["setup", "ios"], ["signing", "android"]] {
             assert!(CommandLine::try_parse_from(std::iter::once("testrun").chain(args)).is_err());
         }

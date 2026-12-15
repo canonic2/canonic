@@ -120,8 +120,17 @@ pub async fn run(input: CommandLine) -> Result<()> {
         }
         Command::Signing(SigningCommand::Setup {
             runner_team_id,
+            runner_bundle_id,
+            default_runner_bundle_id,
             non_interactive,
-        }) => super::setup::run_signing(runner_team_id, non_interactive, machine).await,
+        }) => {
+            let bundle = match runner_bundle_id {
+                Some(id) => crate::host_setup::BundleChange::Set(id),
+                None if default_runner_bundle_id => crate::host_setup::BundleChange::Reset,
+                None => crate::host_setup::BundleChange::Keep,
+            };
+            super::setup::run_signing(runner_team_id, bundle, non_interactive, machine).await
+        }
         Command::Mobile(command) => {
             run_mobile(
                 Mobile {
