@@ -1978,6 +1978,62 @@ mod tests {
     }
 
     #[test]
+    fn git_diff_output_needs_one_operand_that_cannot_be_a_file() {
+        let root = assert_fs::TempDir::new().unwrap();
+        std::fs::write(root.join("README.md"), "acme").unwrap();
+        std::fs::write(root.join("NOTES.md"), "acme").unwrap();
+        let complete =
+            |args: &[&str]| targets::collect(&git_input(args), &root, true, true).complete;
+        // A revision with an existing or `:/` pathspec cannot be a direct
+        // comparison: Git refuses it before reading when one file is missing.
+        for args in [
+            &[
+                "diff",
+                "HEAD~1...HEAD",
+                "--output=review.diff",
+                "--unified=3",
+                "--",
+                ":/packages/acme",
+                ":/README.md",
+            ][..],
+            &["diff", "main", "--output=review.diff", "--", "README.md"],
+            &["diff", "README.md", "main", "--output", "review.diff"],
+            &["diff", "main", "feature", "--output=review.diff"],
+            // The output already exists, so opening it creates nothing.
+            &["diff", "README.md", "main", "--output=NOTES.md"],
+        ] {
+            assert!(complete(args), "{args:?}");
+        }
+        for args in [
+            // Both operands can open as files.
+            &["diff", "README.md", "NOTES.md", "--output=review.diff"][..],
+            &["diff", ":/README.md", "NOTES.md", "--output=review.diff"],
+            // Opening the output creates the operand Git then checks.
+            &["diff", "review.diff", "README.md", "--output=review.diff"],
+            &["diff", "Review.DIFF", "README.md", "--output=review.diff"],
+            &[
+                "diff",
+                "alias/review.diff",
+                "README.md",
+                "--output=review.diff",
+            ],
+            &["diff", "README.md", "main", "--output=revi\u{0435}w.diff"],
+        ] {
+            assert!(!complete(args), "{args:?}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("target.diff", root.join("link.diff")).unwrap();
+            assert!(!complete(&[
+                "diff",
+                "main",
+                "README.md",
+                "--output=link.diff"
+            ]));
+        }
+    }
+
+    #[test]
     fn git_output_requires_a_destination_for_write_evidence() {
         let cwd = crate::test_support::absolute("/acme/worktree");
         let input = git_input(&["diff", "HEAD"]);

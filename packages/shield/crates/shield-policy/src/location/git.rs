@@ -109,14 +109,72 @@ pub(super) fn output(arguments: &[String], cwd: &Path, stable: bool) -> Targets 
             }
         }
     }
-    // No-index can be implicit even with a valid output option. Two operands
-    // can require file reads, including outside the repository. Keep the
-    // revision-only case when neither can name existing input. Opening a new
-    // output can only create an empty file before Git reads the inputs.
+    // No-index can be implicit even with a valid output option, and two
+    // operands can then name files outside the repository. Git checks that
+    // both paths exist before reading either, so one operand that names no
+    // file rules the comparison out, as with a revision and a pathspec. Git
+    // opens each output first, so an output that can create that operand
+    // proves nothing.
     if targets.complete && !targets.items.is_empty() && operands.len() == 2 {
-        targets.complete = operands.iter().all(|word| missing_file(cwd, word));
+        targets.complete = operands.iter().any(|word| {
+            missing_file(cwd, word)
+                && !targets
+                    .items
+                    .iter()
+                    .any(|output| may_create(&output.path, word))
+        });
     }
     targets
+}
+
+/// Whether opening `output` can create the missing operand `word`. Opening
+/// creates the output's own name, or any name through a dangling link.
+fn may_create(output: &Path, word: &str) -> bool {
+    if fs::metadata(output).is_ok() {
+        return false;
+    }
+    let (Some(created), Some(operand)) = (
+        output.file_name().and_then(|name| name.to_str()),
+        Path::new(word).file_name().and_then(|name| name.to_str()),
+    ) else {
+        return true;
+    };
+    // Case-insensitive volumes fold more than ASCII. Windows also strips
+    // trailing dots and can give a long name an 8.3 short name.
+    let fold = |name: &str| {
+        let name = if cfg!(windows) {
+            name.trim_end_matches('.')
+        } else {
+            name
+        };
+        name.to_ascii_lowercase()
+    };
+    output.is_symlink()
+        || !created.is_ascii()
+        || fold(created) == fold(operand)
+        || (cfg!(windows) && short_name(created, operand))
+}
+
+/// Whether `operand` can be the 8.3 short name Windows gives `created`, such
+/// as `REVIEW~1.DIF` for `review-notes.diff`. The short name starts with up to
+/// six characters of the long name, without spaces and dots and with
+/// characters 8.3 names forbid replaced by `_`.
+fn short_name(created: &str, operand: &str) -> bool {
+    let Some((prefix, _)) = operand.split_once('~') else {
+        return false;
+    };
+    let long: String = created
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '.'))
+        .map(|c| {
+            if "+,;=[]".contains(c) {
+                '_'
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    (1..=6).contains(&prefix.len()) && long.starts_with(&prefix.to_ascii_lowercase())
 }
 
 fn working_tree_mutation(command: &str, words: &[String], cwd: &Path) -> Option<Targets> {
@@ -343,7 +401,24 @@ fn ordinary_component(part: Component<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::working_tree_mutation;
+    use super::{short_name, working_tree_mutation};
+
+    #[test]
+    fn short_names_match_the_long_names_they_abbreviate_only() {
+        assert!(short_name("review-notes.diff", "REVIEW~1.DIF"));
+        assert!(short_name("a b.c.diff", "abc~1"));
+        assert!(short_name("acme+x.diff", "ACME_X~2.DIF"));
+        assert!(short_name("head-review.diff", "HEAD~1"));
+        for (created, operand) in [
+            ("review.diff", "HEAD~1"),
+            ("review.diff", "HEAD~1...HEAD"),
+            ("review.diff", "~1"),
+            ("review-notes.diff", "REVIEWN~1"),
+            ("review.diff", "review.diff"),
+        ] {
+            assert!(!short_name(created, operand), "{created} {operand}");
+        }
+    }
 
     #[test]
     fn only_supported_worktree_resets_and_restores_name_write_targets() {

@@ -599,7 +599,11 @@ Unknown option syntax, missing or empty output values, apparent output options
 after `--`, and earlier shell operations that may change the filesystem leave
 the write footprint unverified. A direct file comparison can read outside the
 repository even without `--no-index`. When `git diff` can compare files directly,
-a writable output alone supplies insufficient coverage.
+a writable output alone supplies insufficient coverage. One of the first two
+operands that names no file, such as the revision in
+`git diff main --output=review.diff -- src` or `HEAD~1...HEAD`, rules the
+comparison out, because Git refuses it before reading either file. That
+operand must not share the output's name, since Git creates the output first.
 Commands without `--output` supply no write evidence. In a pack, use a
 precondition that matches the output option so Git commands that print
 to standard output continue through the pack's ordinary rules.
