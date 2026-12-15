@@ -1567,9 +1567,9 @@ fn tagged(input: &str) -> bool {
         };
         if matches!(
             event,
-            Event::Scalar(_, _, _, Some(_))
-                | Event::SequenceStart(_, _, Some(_))
-                | Event::MappingStart(_, _, Some(_))
+            Event::Scalar { tag: Some(_), .. }
+                | Event::SequenceStart { tag: Some(_), .. }
+                | Event::MappingStart { tag: Some(_), .. }
         ) {
             return true;
         }
