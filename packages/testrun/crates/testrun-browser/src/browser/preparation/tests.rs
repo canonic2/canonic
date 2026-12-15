@@ -8,31 +8,56 @@ fn macos_browser_availability_uses_the_pinned_host() {
         ("aarch64", "darwin-arm64-macos15"),
         ("x86_64", "darwin-x64-macos15"),
     ] {
-        let host = Host::macos(arch, 24).unwrap();
-        for engine in [Engine::Chrome, Engine::Firefox, Engine::Webkit] {
-            let capabilities = capabilities_for_host(Some(host), engine);
-            assert_eq!(capabilities["host"], label);
-            assert_eq!(capabilities["lifecycle"]["available"], true);
-            if arch == "aarch64" {
-                assert_eq!(
-                    capabilities["lifecycle"]["acceptance"],
-                    "pending-native-arm64"
-                );
+        for kernel_major in [24, 25, 26, 27] {
+            let host = Host::macos(arch, kernel_major).unwrap();
+            for engine in [Engine::Chrome, Engine::Firefox, Engine::Webkit] {
+                let capabilities = capabilities_for_host(Some(host), engine);
+                assert_eq!(capabilities["host"], label);
+                assert_eq!(capabilities["lifecycle"]["available"], true);
+                if arch == "aarch64" {
+                    assert_eq!(
+                        capabilities["lifecycle"]["acceptance"],
+                        "pending-native-arm64"
+                    );
+                }
             }
         }
     }
     for host in [
         Host::macos("aarch64", 23),
-        Host::macos("aarch64", 25),
         Host::macos("x86_64", 23),
-        Host::macos("x86_64", 25),
         Host::macos("powerpc", 24),
+        Host::macos("powerpc", 27),
     ] {
         assert!(host.is_none());
         let capabilities = capabilities_for_host(host, Engine::Webkit);
         assert!(capabilities["host"].is_null());
         assert_eq!(capabilities["lifecycle"]["available"], false);
     }
+}
+
+#[test]
+fn newer_macos_doctor_reports_missing_native_bundles_without_preparing() {
+    let temporary = tempfile::tempdir().unwrap();
+    for arch in ["aarch64", "x86_64"] {
+        let baseline = Host::macos(arch, 24).unwrap();
+        for kernel_major in [25, 26, 27] {
+            let host = Host::macos(arch, kernel_major).unwrap();
+            for engine in [Engine::Chrome, Engine::Firefox, Engine::Webkit] {
+                let pinned = manifest::selected(baseline, engine).unwrap();
+                let report = doctor_at(Some(host), temporary.path(), engine, true).unwrap();
+                assert_eq!(report["hostSupported"], true);
+                assert_eq!(report["state"], "not_prepared");
+                assert_eq!(report["capabilities"]["host"], baseline.label());
+                assert_eq!(report["missing"].as_array().unwrap().len(), pinned.len());
+                assert_eq!(
+                    report["downloadBytes"],
+                    pinned.iter().map(|artifact| artifact.bytes).sum::<u64>()
+                );
+            }
+        }
+    }
+    assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 0);
 }
 
 #[test]
