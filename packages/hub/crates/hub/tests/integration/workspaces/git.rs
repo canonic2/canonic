@@ -895,20 +895,38 @@ fn terminal_creations_prepare_side_by_side_from_an_absent_manager() {
             .spawn()
             .unwrap()
     });
-    for client in clients {
-        let output = client.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    for name in ["first", "second"] {
-        let view = call(&manager.root, &["workspace", "show", "-w", name]);
+    // Collect both outcomes before asserting: when one hook gives up, the
+    // other creation's output and record show where that creation stood.
+    let outputs = clients.map(|client| client.wait_with_output().unwrap());
+    let views = ["first", "second"].map(|name| {
+        command(&manager.root)
+            .args(["workspace", "show", "-w", name])
+            .output()
+            .unwrap()
+    });
+    let report = || {
+        use std::fmt::Write as _;
+        let mut report = String::new();
+        for (name, (output, view)) in ["first", "second"].iter().zip(outputs.iter().zip(&views)) {
+            let _ = write!(
+                report,
+                "--- {name}: {}\n{}{}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+                String::from_utf8_lossy(&view.stdout)
+            );
+        }
+        report
+    };
+    for (output, view) in outputs.iter().zip(&views) {
+        assert!(output.status.success(), "{}", report());
+        let view: Value = serde_json::from_slice(&view.stdout).unwrap_or_default();
         assert_eq!(
-            view["data"]["hooks"]["after_checkout"][0]["status"], "completed",
-            "{view}"
+            view["data"]["hooks"]["after_checkout"][0]["status"],
+            "completed",
+            "{}",
+            report()
         );
     }
 }

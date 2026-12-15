@@ -76,6 +76,63 @@ impl Fixture {
     }
 }
 
+/// Checkouts of one repository prepared at once add their worktrees in turn:
+/// Git refuses an add while another add holds the repository's config lock.
+#[cfg(unix)]
+#[test]
+fn concurrent_preparations_add_worktrees_in_turn() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture = Fixture::new();
+    let log = fixture.path("adds.log");
+    let wrapper = fixture.path("git-wrapper");
+    let installed = fixture.intent("probe").executable;
+    // An add waits for the other add to start, so adds that may overlap always
+    // do. Taking turns, the other cannot start; the 3 s bound only ends that
+    // wait. Hub's own options come before the subcommand.
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n\
+             case \" $* \" in *' worktree add '*)\n\
+             echo start >> '{log}'\n\
+             i=0\n\
+             while [ \"$(grep -c start '{log}')\" -lt 2 ] && [ $i -lt 30 ]; do\n\
+             sleep 0.1; i=$((i + 1))\n\
+             done\n\
+             '{git}' \"$@\"; status=$?\n\
+             echo end >> '{log}'\n\
+             exit $status;;\n\
+             esac\n\
+             exec '{git}' \"$@\"\n",
+            log = log.display(),
+            git = installed.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let intents = ["one", "two"].map(|name| {
+        let mut intent = fixture.intent(name);
+        intent.executable.clone_from(&wrapper);
+        fs::create_dir(&intent.destination).unwrap();
+        intent
+    });
+    let start = std::sync::Barrier::new(intents.len());
+    std::thread::scope(|scope| {
+        for intent in &intents {
+            let start = &start;
+            scope.spawn(move || {
+                let directory = storage::binding(&intent.destination).unwrap();
+                start.wait();
+                prepare(intent, &directory, false).unwrap();
+            });
+        }
+    });
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "start\nend\nstart\nend\n"
+    );
+}
+
 #[test]
 fn failed_git_commands_report_the_operation_directory_and_stderr() {
     let fixture = Fixture::new();

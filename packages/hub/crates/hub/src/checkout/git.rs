@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -495,6 +496,14 @@ pub(crate) fn prepare(intent: &Intent, directory: &Binding, recover: bool) -> Re
             "unregistered destination is not empty; preserved for inspection",
         ));
     }
+    // A relative add (Git 2.48+) can write extensions.relativeWorktrees to the
+    // repository's config, and Git fails at once, instead of waiting, while
+    // another add holds that config lock. The manager prepares checkouts side
+    // by side, so their adds take turns per repository. Only the branch check
+    // and the add wait; fetching, copying and hooks still overlap. Git run by
+    // another process can still hold the lock.
+    let turn = worktree_turn(&intent.common.path);
+    let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
     branch_available(intent)?;
     let git = Git::for_intent(intent);
     let path = directory
@@ -514,6 +523,13 @@ pub(crate) fn prepare(intent: &Intent, directory: &Binding, recover: bool) -> Re
     }
     git.run(&intent.source.path, &args)?;
     receipt(intent, directory, true)
+}
+
+/// The turn every worktree addition to one repository, named by its
+/// canonical common Git directory, takes in this process.
+fn worktree_turn(common: &Path) -> Arc<Mutex<()>> {
+    static TURNS: crate::checkout::Turns = OnceLock::new();
+    crate::checkout::turn(&TURNS, common)
 }
 
 /// Whether `git version X.Y...` supports `git worktree add --relative-paths` (2.48).

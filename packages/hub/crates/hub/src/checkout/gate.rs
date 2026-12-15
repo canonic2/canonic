@@ -1016,12 +1016,8 @@ impl Removal {
 /// so one call per main worktree runs at a time. Concurrent workspace closures
 /// queue here instead of spending their Gate time bounds waiting on each other.
 fn removal_turn(source: &Path) -> Arc<Mutex<()>> {
-    static TURNS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-    let mut turns = TURNS
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    Arc::clone(turns.entry(source.to_owned()).or_default())
+    static TURNS: super::Turns = OnceLock::new();
+    super::turn(&TURNS, source)
 }
 
 /// A confirmed removal waits its turn; a preview, which a caller is waiting on,
