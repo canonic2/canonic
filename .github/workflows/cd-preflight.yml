@@ -3,6 +3,9 @@ name: Release Preflight
 on:
   workflow_call:
     inputs:
+      ci_run:
+        description: Required Testrun qualification run
+        type: string
       product:
         description: Package folder name, such as shield or process-kit
         required: true
@@ -23,6 +26,7 @@ jobs:
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
+      CI_RUN: ${{ inputs.ci_run }}
       PRODUCT: ${{ inputs.product }}
       RELEASE_COMMIT: ${{ inputs.commit }}
     steps:
@@ -41,6 +45,22 @@ jobs:
           fi
 
           workflow="ci-$PRODUCT.yml"
+          if [[ "$PRODUCT" == testrun ]]; then
+            [[ "$CI_RUN" =~ ^[1-9][0-9]*$ ]] || exit 1
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" |
+              jq -e --arg sha "$RELEASE_COMMIT" '
+                (.path | split("@")[0]) == ".github/workflows/ci-testrun.yml" and
+                .head_repository.full_name == "canonic2/canonic" and .head_branch == "main" and
+                .head_sha == $sha and .event == "workflow_dispatch" and
+                .status == "completed" and .conclusion == "success"'
+            gh run view "$CI_RUN" -R "$GITHUB_REPOSITORY" --json jobs |
+              jq -e '["Test / Linux", "Test / macOS", "Test / Windows x64", "Test / Windows ARM64",
+                      "Release scripts / Test", "Release qualification"] as $required |
+                [.jobs[] | select(.conclusion == "success") | .name] as $passed |
+                ($required - $passed) == []'
+            exit 0
+          fi
+
           run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
             -f branch=main -f head_sha="$RELEASE_COMMIT" --paginate \
             --jq '.workflow_runs[]

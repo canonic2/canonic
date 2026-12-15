@@ -14,3 +14,6 @@ rustflags = ["-Zthreads=8"]
 # An exported RUST_MIN_STACK still takes precedence.
 [env]
 RUST_MIN_STACK = "16777216"
+# With the Intel Rust default (10.12), Xcode 27 binds CoreMedia C symbols
+# to the Swift overlay. Use the same deployment target as Apple Silicon.
+MACOSX_DEPLOYMENT_TARGET = "11.0"

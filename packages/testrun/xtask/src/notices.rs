@@ -370,7 +370,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the locked dependencies for the native release target in Cargo's cache"]
     fn stages_notices_from_the_locked_native_testrun_build() {
         let package = crate::package_root();
         let host = output(Command::new("rustc").arg("-vV").current_dir(&package)).unwrap();

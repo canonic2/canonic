@@ -1,5 +1,5 @@
 name: Testrun Release
-run-name: Testrun ${{ inputs.version }} • ${{ inputs.candidate_run && 'publish' || 'candidate' }}
+run-name: Testrun ${{ inputs.version }} • CI ${{ inputs.ci_run }}
 
 on:
   workflow_dispatch:
@@ -12,9 +12,9 @@ on:
         description: Full SHA of the prepared public main commit
         required: true
         type: string
-      candidate_run:
-        description: Candidate run to publish; leave empty to build a new candidate
-        default: ''
+      ci_run:
+        description: Successful Testrun Full CI run ID on main
+        required: true
         type: string
 
 permissions: {}
@@ -34,4 +34,31 @@ jobs:
       product: testrun
       version: ${{ inputs.version }}
       commit: ${{ inputs.commit }}
-      candidate_run: ${{ inputs.candidate_run }}
+      ci_run: ${{ inputs.ci_run }}
+
+  website:
+    needs: release
+    if: github.repository == 'canonic2/canonic' && github.ref == 'refs/heads/main'
+    name: Deploy and verify Testrun install page
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: website-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Require publication and deploy the exact tag
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_COMMIT: ${{ inputs.commit }}
+          WEBSITE_REPOSITORY: ${{ secrets.WEBSITE_REPOSITORY }}
+          WEBSITE_WORKFLOW: ${{ secrets.WEBSITE_WORKFLOW }}
+          WEBSITE_TOKEN: ${{ secrets.WEBSITE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/testrun-website.mjs

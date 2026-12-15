@@ -4,7 +4,9 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - '.github/scripts/cli_release_workflow.test.mjs'
+      - '.github/scripts/*.mjs'
+      - '.github/workflows/ci-testrun.yml'
+      - '.github/workflows/cd-testrun.yml'
       - '.github/workflows/cd-cli-release.yml'
       - '.github/workflows/ci-rust.yml'
       - '.github/workflows/ci-hub.yml'
@@ -13,12 +15,13 @@ on:
       - 'tools/release/**'
       - 'packages/*/release.json'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-release-scripts-${{ github.event.pull_request.number || github.ref }}
+  group: ci-release-scripts-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -39,4 +42,4 @@ jobs:
           node --test release/macos/signing.test.mjs release/macos/archive.test.mjs release/linux/sign.test.mjs
           release/windows/signing.test.mjs release/windows/archive.test.mjs
           tools/release/candidate.test.mjs tools/release/install.test.mjs tools/release/cli.test.mjs
-          .github/scripts/cli_release_workflow.test.mjs
+          .github/scripts/cli_release_workflow.test.mjs .github/scripts/testrun-qualification.test.mjs

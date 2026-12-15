@@ -74,6 +74,9 @@ export async function main(argv, { root = ROOT, github = defaultGithub, env = pr
   }
   if (!spec) throw new Error(`${command} needs a package.\n\n${USAGE}`);
   const product = loadProduct(root, spec, values);
+  if (product.name === 'testrun' && ['candidate', 'publish'].includes(command)) {
+    throw new Error('Dispatch ci-testrun.yml, then cd-testrun.yml with version, commit and ci_run.');
+  }
   switch (command) {
     case 'candidate':
       await fetchCandidate({
@@ -109,7 +112,8 @@ export function publish({ product, version, github, log }) {
   const repo = product.repository;
   const id = github.dispatch(product.workflow, { version, commit: state.commit, candidate_run: String(state.run) }, repo);
   log(`Publishing candidate run ${state.run} as ${product.title} ${version} in run ${id}.`);
-  github.watch(id, repo);
+  const result = github.watch(id, repo);
+  if (result?.conclusion && result.conclusion !== 'success') throw new Error('Publication failed in run ' + id);
   const release = github.api(`releases/tags/${product.name}/v${version}`, repo);
   if (release.draft || release.prerelease || release.target_commitish !== state.commit) {
     throw new Error(`${product.name}/v${version} is not a published release of ${state.commit}.`);

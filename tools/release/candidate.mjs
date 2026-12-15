@@ -102,7 +102,7 @@ export function testedCommit({ product, commit, github, log = console.log }) {
     log(`Dispatched ${product.ci} run ${id} on main.`);
   }
   log(`Waiting for ${product.ci} run ${id}`);
-  try { github.watch(id, repo); } catch { /* The run's conclusion below decides. */ }
+  github.watch(id, repo);
   const run = github.api(`actions/runs/${id}`, repo);
   if (run.status !== 'completed' || run.conclusion !== 'success') {
     throw new Error(`${product.ci} run ${id} did not pass. Fix it or rerun its failed jobs at ${run.html_url}, then run this again.`);
@@ -167,7 +167,7 @@ export async function fetchCandidate({ product, version, runId, commit, github, 
   }
   if (run.status !== 'completed') {
     log(`Waiting for ${run.html_url}`);
-    try { github.watch(id, repo); } catch { /* The run's conclusion below decides. */ }
+    github.watch(id, repo);
     run = github.api(`actions/runs/${id}`, repo);
   }
   const problem = candidateProblem(run, { product, version });
