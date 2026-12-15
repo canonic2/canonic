@@ -138,6 +138,12 @@ to supervise other running targets. `after_stop` runs after cleanup and delays
 completion of the stop until its actions finish or time out. Reissuing stop
 leaves the cleanup hook running.
 
+Scripts receive `PATH`, `HOME` and `TMPDIR` from the Hub process that runs them.
+For `after_checkout` that is the project's manager, which keeps the environment
+of the command that started it. If a hook can't find a tool that your terminal
+can, use the tool's absolute path, or run `hub manager stop` while nothing is
+running and create the workspace from that terminal.
+
 Scripts receive `HUB_CHECKOUT` and `HUB_HOOK_EVENT`. Target hooks also
 receive `HUB_HOOK_TARGET`. Target hooks and `before_remove` receive
 `HUB_DATA_DIR`. The target's port variables are available to `before_launch`,

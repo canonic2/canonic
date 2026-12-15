@@ -1117,9 +1117,10 @@ start a manager wait for readiness for up to 35 seconds. A startup timeout
 names the project, confirms that no workspace request was sent, and gives retry and
 doctor guidance.
 
-Execution starts a manager: every `process run`, `process exec` and `shell`,
+Execution and checkout preparation start a manager: every `process run`, `process exec` and `shell`,
+`workspace create` and `workspace prepare`,
 plus `process gateway enable` and `--no-wait`. Portless sessions start no configured services. Without a running
-manager, inspection reads saved records, and `workspace create`, `workspace attach`, `workspace remove`, `workspace data-reset`, `operation cancel`,
+manager, inspection reads saved records, and `workspace attach`, `workspace remove`, `workspace data-reset`, `operation cancel`,
 `process stop -w WORKSPACE` and `process gateway disable` run inside the `hub` command
 itself and finish before it exits. Such a command first settles interrupted
 work, as described in [After a crash or interruption](#after-a-crash-or-interruption).

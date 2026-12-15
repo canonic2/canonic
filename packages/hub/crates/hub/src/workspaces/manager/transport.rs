@@ -557,12 +557,13 @@ impl Drop for Local {
 
 /// Requests that need no process after the command ends. Without a manager
 /// they run in-process; runs, execs, shells and the gateway need a manager.
+/// So do creation and preparation: they fetch, copy files and run setup hooks,
+/// possibly for minutes, and an in-process owner would hold the project's only
+/// writer lease throughout. A manager prepares several checkouts at once.
 fn in_process(action: &Action) -> bool {
     matches!(
         action,
-        Action::Create { .. }
-            | Action::Prepare { .. }
-            | Action::Planning { .. }
+        Action::Planning { .. }
             | Action::Attach { .. }
             | Action::Forget { .. }
             | Action::Remove { .. }

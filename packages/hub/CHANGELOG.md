@@ -4,6 +4,7 @@
 
 - `agent_run` works with ordinary MCP clients again. Clients declaring Tasks support keep Task handles; other clients receive the result directly and answer supported approvals through native elicitation or typed input rounds. Both paths use the same supervised agent adapters.
 - `hub setup` reports `review_required` instead of `setup_required` when Shield already works in the folder and its setup stopped, usually for changes you need to review. The setup summary also shows Shield's error code and message.
+- Creating several workspaces at once from terminals no longer fails with `project_busy`. `hub workspace create` and `hub workspace prepare` now always use the project's manager, which prepares up to eight checkouts side by side. Ctrl+C stops waiting and leaves the creation running.
 
 ## 0.85.0
 

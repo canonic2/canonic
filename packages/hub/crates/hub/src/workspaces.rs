@@ -737,25 +737,16 @@ pub(crate) fn command_waiting(
         }
     ) || (root.join("format.json").exists()
         && !matches!(cli.command, Command::Manager { .. }));
-    // Agent/script creation needs a manager so its bounded wait can return a
-    // pending handle. Explicit --no-wait also needs an owner after client exit.
-    let background = (cli.json
-        && matches!(
-            cli.command,
-            Command::Workspace {
-                command: WorkspaceCommand::Create { .. } | WorkspaceCommand::Prepare { .. }
-            }
-        ))
-        || matches!(
-            cli.command,
-            Command::Workspace {
-                command: WorkspaceCommand::Attach { no_wait: true, .. }
-                    | WorkspaceCommand::Create { no_wait: true, .. }
-                    | WorkspaceCommand::Prepare { no_wait: true, .. }
-                    | WorkspaceCommand::Remove { no_wait: true, .. }
-                    | WorkspaceCommand::DataReset { no_wait: true, .. }
-            }
-        );
+    // Explicit --no-wait needs an owner after client exit. Creation and
+    // preparation always use a manager.
+    let background = matches!(
+        cli.command,
+        Command::Workspace {
+            command: WorkspaceCommand::Attach { no_wait: true, .. }
+                | WorkspaceCommand::Remove { no_wait: true, .. }
+                | WorkspaceCommand::DataReset { no_wait: true, .. }
+        }
+    );
     let mut result = request_with(&root, action, launch, !background)?;
     // An in-process operation ends with this command, so it is always followed
     // to its outcome and Ctrl+C ends it like any interrupted owner.

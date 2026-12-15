@@ -125,13 +125,13 @@ Creation resolves and pins its base before acceptance. Fresh remote transport
 shares a 30-second budget, with provider observations admitted under the
 125-second reply deadline. After acceptance, CLI JSON creation waits up to five
 seconds for preparation; MCP can observe it for up to ten minutes. If that wait
-ends first, the reply returns the durable handle. When the
-manager prepares a checkout, Ctrl+C stops waiting, not the creation. Without a
-manager, interactive `hub workspace create` prepares the checkout itself and starts no background
-process: it always waits for the outcome, and Ctrl+C interrupts the creation.
-The next Hub command that changes something resumes the interrupted creation
-from its saved checkpoint; see [after an interruption](#after-an-interruption).
-`--no-wait` starts a manager and returns after base admission without waiting for
+ends first, the reply returns the durable handle. In a terminal, the command
+waits for the outcome. Ctrl+C stops waiting, not the creation.
+
+The project's background manager prepares every checkout, and creation starts it
+when none is running. You can create several workspaces at once, from any mix of
+terminals and agents: up to eight are prepared side by side, and later ones wait
+their turn. `--no-wait` returns after base admission without waiting for
 checkout preparation. Use
 `hub operation show ID` to poll; `recovery_required` is an operation outcome,
 meaning Hub could not finish the creation safely, even when the request itself
@@ -315,8 +315,8 @@ provisioned separately before publishing success.
 
 ### After an interruption
 
-If the manager or the creating command stops during preparation, for example
-after a crash, Ctrl+C or a host restart, you do not need to do anything. The
+If the manager stops during preparation, for example after a crash or a host
+restart, you do not need to do anything. The
 next owner to start (the manager, or the `hub` command that changes something
 when no manager runs) compares the checkout with its journaled checkpoint and
 settles it: it publishes a verified complete checkout, and continues an accepted
