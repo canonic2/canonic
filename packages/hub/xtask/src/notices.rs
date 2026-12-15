@@ -15,7 +15,9 @@ use crate::{Result, cargo};
 const FIRST_PARTY: &[&str] = &[
     "canonic-agent-kit",
     "canonic-hub",
+    "canonic-hub-checkout",
     "canonic-hub-configuration",
+    "canonic-hub-foundation",
     "canonic-hub-proxy-protocol",
     "canonic-hub-skills",
     "canonic-mcp-kit",
@@ -252,7 +254,9 @@ mod tests {
         fs::write(rust_notices.join("COPYRIGHT-library.html"), "Rust notices").unwrap();
         let stage = folder.path().join("stage");
         let crates = [
+            json!({"name":"canonic-hub-checkout", "version":"0.1.0", "source":null}),
             json!({"name":"canonic-hub-configuration", "version":"0.1.0", "source":null}),
+            json!({"name":"canonic-hub-foundation", "version":"0.1.0", "source":null}),
             json!({"name":"canonic-hub-skills", "version":"0.1.0", "source":null}),
         ];
         let (record, count) = stage_notices(folder.path(), &stage, &crates, &sysroot).unwrap();
@@ -260,7 +264,9 @@ mod tests {
         assert_eq!(
             record["first_party"],
             json!([
+                "canonic-hub-checkout 0.1.0",
                 "canonic-hub-configuration 0.1.0",
+                "canonic-hub-foundation 0.1.0",
                 "canonic-hub-skills 0.1.0"
             ])
         );

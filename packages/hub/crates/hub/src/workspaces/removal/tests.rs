@@ -666,7 +666,7 @@ mod identity {
 
 mod git {
     use super::*;
-    use crate::checkout::git::tests::{Fixture as Repository, git};
+    use canonic_hub_checkout::test_support::{Fixture as Repository, git};
 
     #[test]
     fn forgetting_deleted_history_preserves_a_reused_checkout_path() {

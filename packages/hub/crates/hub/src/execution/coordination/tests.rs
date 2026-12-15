@@ -1473,7 +1473,7 @@ fn admission_requires_exact_identity_state_and_private_storage() {
 
 #[test]
 fn target_preflight_refuses_replaced_git_registration_before_any_effect() {
-    let git = crate::checkout::git::tests::Fixture::new();
+    let git = canonic_hub_checkout::test_support::Fixture::new();
     let engine = Arc::new(Engine::open(&git.path("state")).expect("runtime fixture invariant"));
     let destination = git.path("managed");
     let operation = engine

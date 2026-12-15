@@ -1,43 +1,12 @@
 //! Creation inputs and resolved provenance, independent of provider and copy data.
-use crate::features::configuration::model::Base;
 use crate::workspaces::{
     model::{Binding, Error, Registry, Result},
     storage,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, path::Path};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Request {
-    pub(crate) base: Base,
-    pub(crate) bases: BTreeMap<String, Base>,
-    pub(crate) no_fetch: bool,
-    /// Caller directory, never the manager's working directory.
-    pub(crate) caller: PathBuf,
-    pub(crate) source: Option<String>,
-    pub(crate) copy_source: Option<String>,
-    pub(crate) default_copy_source: Option<String>,
-}
-
-impl Request {
-    /// Project defaults may change after acceptance; explicit invocation changes
-    /// still conflict. Resolved defaults remain those in the saved operation.
-    pub(crate) fn same_invocation(&self, other: &Self) -> bool {
-        self.no_fetch == other.no_fetch
-            && self.caller == other.caller
-            && self.source == other.source
-            && self.copy_source == other.copy_source
-    }
-    pub(crate) fn copy_selector(&self) -> Option<&str> {
-        self.copy_source
-            .as_deref()
-            .or(self.default_copy_source.as_deref())
-    }
-}
+pub(crate) use canonic_hub_checkout::base::{Request, Resolved};
 
 /// Legacy accepted operations predate selection provenance. Newly resolved
 /// defaults cannot conflict with them, but newly explicit choices still do.
@@ -50,15 +19,6 @@ pub(crate) fn same_request(saved: Option<&Selection>, request: Option<&Request>)
         (None, None) => true,
         (Some(_), None) => false,
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Resolved {
-    pub(crate) reference: String,
-    pub(crate) commit: String,
-    pub(crate) freshness: String,
-    pub(crate) reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

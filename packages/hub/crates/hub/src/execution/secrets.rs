@@ -6,7 +6,7 @@ mod files;
 mod providers;
 mod snapshot;
 
-use crate::checkout::git::process::Git;
+use crate::checkout::git::Git;
 use crate::features::configuration::{
     self,
     secrets::{DEVELOPMENT, Destination as GrantDestination, Source, Suggestions, Target},

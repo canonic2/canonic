@@ -87,12 +87,6 @@ pub(crate) fn collect_with_limits<T>(
     Ok(builder.finish(more).render(Casing::Snake))
 }
 
-impl From<page::Error> for Error {
-    fn from(error: page::Error) -> Self {
-        Self::new(error.code(), error.to_string())
-    }
-}
-
 /// Preserves the literal invocation and filters, replacing only its cursor.
 pub(crate) fn next_command(arguments: impl IntoIterator<Item = String>, cursor: &str) -> String {
     let mut output = vec!["hub".to_owned()];
