@@ -1,0 +1,49 @@
+name: Testrun macOS linkage
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Intel CoreMedia startup
+    runs-on: nomac
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/testrun
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust-macos
+        with:
+          working-directory: packages/testrun
+      - name: Compare legacy and current deployment targets
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --show-sdk-version
+          sw_vers
+          if ! /usr/bin/arch -x86_64 /usr/bin/true; then
+            sudo -n /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+          fi
+          toolchain="$(rustup show active-toolchain | awk '{print $1}')"
+          toolchain="${toolchain%-aarch64-apple-darwin}-x86_64-apple-darwin"
+          rustup toolchain install "$toolchain" --force-non-host --profile minimal
+          for deployment in 10.12 13.0 15.0; do
+            binary="$RUNNER_TEMP/coremedia-$deployment"
+            MACOSX_DEPLOYMENT_TARGET="$deployment" rustup run "$toolchain" rustc \
+              --edition 2024 tools/coremedia-linkage.rs \
+              -C link-arg=-Wl,-rpath,/usr/lib/swift -o "$binary"
+            otool -L "$binary"
+            if "$binary"; then
+              echo "CoreMedia startup passed for deployment $deployment"
+            else
+              echo "CoreMedia startup failed for deployment $deployment"
+              [[ "$deployment" != 15.0 ]] || exit 1
+            fi
+          done
