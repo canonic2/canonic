@@ -1176,7 +1176,23 @@ fn codex_status_screen(status: &codex::terminal::Status, observed: &[u8]) -> Scr
         codex::terminal::Status::Idle => Screen::Idle { interrupted: false },
         codex::terminal::Status::Blocked { kind, id } => Screen::Attention {
             kind,
-            excerpt: codex::terminal::excerpt(observed, id.as_deref()),
+            excerpt: {
+                let text = codex::terminal::excerpt(observed, id.as_deref());
+                if *kind == "approval"
+                    && (text.is_empty()
+                        || Some(text.as_str()) == id.as_deref()
+                        || !text.lines().any(|line| {
+                            line.contains('?')
+                                || line.trim_start().starts_with("1.")
+                                || line.trim_start().starts_with('$')
+                        }))
+                {
+                    "Approval prompt unknown. Attach to the terminal to inspect and answer it."
+                        .into()
+                } else {
+                    text
+                }
+            },
         },
     }
 }
@@ -2423,7 +2439,12 @@ mod tests {
             ]
         );
         assert_eq!(events[0].fields["kind"], "approval");
-        assert_eq!(events[0].fields["excerpt"], "First prompt");
+        assert!(
+            events[0].fields["excerpt"]
+                .as_str()
+                .unwrap()
+                .contains("Approval prompt unknown")
+        );
         assert_eq!(events[2].fields["kind"], "question");
         assert_eq!(events[2].fields["excerpt"], "First prompt\nSecond prompt");
     }

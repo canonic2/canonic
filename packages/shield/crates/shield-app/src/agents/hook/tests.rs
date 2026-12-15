@@ -7957,6 +7957,8 @@ fn unknown_git_subcommands_and_execution_overrides_keep_settings_protected() {
         "git --version",
         "git fetch origin",
         "git branch --list",
+        "git -C . show-ref --verify refs/remotes/origin/feature-branch",
+        "git show-ref --verify refs/heads/main",
     ] {
         assert_permitted(&call(root.path(), "codex", source), "codex");
     }

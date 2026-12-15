@@ -863,6 +863,38 @@ fn idempotency_scope_validation_and_foreign_revocation_are_enforced() {
 }
 
 #[test]
+fn pinned_build_requires_matching_bytes_arguments_and_cwd() {
+    let (root, context, _) = fixture();
+    let path = root.path().canonicalize().unwrap().join("acme");
+    std::fs::write(&path, "approved").unwrap();
+    let mut request = crate::policy::Request {
+        executable: path.to_str().unwrap().into(),
+        arguments: vec!["disconnect".into(), "device-1".into(), "/tmp/run-1".into()],
+        cwd: context.project_root.clone(),
+        project: context.project_root.clone(),
+    };
+    let selectors = json!([{
+        "executable_blake3":blake3::hash(b"approved").to_hex().to_string(),
+        "conditions":{"domain":"argv","executable":request.executable,
+            "arguments":{"kind":"exact","values":request.arguments},
+            "cwd":{"exact":{"root":"project"}}}
+    }]);
+    let prepared = scope::prepare(&selectors).unwrap();
+    let matches = |r: &crate::policy::Request| scope::matches(&prepared, r).unwrap();
+    assert!(matches(&request));
+    for index in 0..3 {
+        let old = std::mem::replace(&mut request.arguments[index], "changed".into());
+        assert!(!matches(&request));
+        request.arguments[index] = old;
+    }
+    request.cwd.push_str("/other");
+    assert!(!matches(&request));
+    request.cwd = context.project_root;
+    std::fs::write(&path, "replaced").unwrap();
+    assert!(!matches(&request));
+}
+
+#[test]
 fn scope_alternatives_are_independent_and_long_option_abbreviations_are_refused() {
     let (_root, context, _reference) = fixture();
     let mut alternatives = scope();

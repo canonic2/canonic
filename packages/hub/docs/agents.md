@@ -673,7 +673,7 @@ It works from any process of the same user.
 
 | Milestone | When |
 | --- | --- |
-| `agent.needs_input` | The agent is waiting for a person: `kind` is `approval`, `question` or `unknown`, with an `excerpt` of the prompt |
+| `agent.needs_input` | The agent needs an approval or answer. Attach if the prompt is unknown. A replay with `resolved: true` no longer needs attention. |
 | `agent.input_resolved` | That prompt went away |
 | `agent.turn_settled` | A turn ended: `outcome` is `completed`, `failed`, `interrupted` or `unknown` |
 | `agent.report` | The agent sent `agent_report` (`kind`, `text`) |

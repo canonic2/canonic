@@ -247,6 +247,14 @@ the project, tool and arguments or the scoped operator command when one is
 available. Configured hooks leave host loading and live interception unverified.
 Use `history_list` for retained interception evidence.
 
+Use `request_list({"approvable_only":true,"limit":10})` for recent requests
+this connection can submit for review. Add an exact `session_id` to limit
+results to one conversation. Keep the filters when following a cursor.
+`history_show` reports the approval route for a linked hook refusal. A
+`verification` record identifies unavailable evidence. `full_evaluation` in
+`missing` means history shortened the record. A successful integration repair
+does not verify the operation's inputs.
+
 `request_list` and `request_show` include native hook requests as well as read
 and execution requests. `request_deny` asks the user to deny a pending request
 or revoke its unused grant; consumption and revocation are mutually exclusive.

@@ -161,6 +161,26 @@ pub(super) fn page(context: &Context, name: &str, args: &Value) -> Result<Value,
         if args.get("cursor").is_some() {
             return Err(Error::InvalidCursor);
         }
+        if data["denied"] == true || data["native_request"].is_string() {
+            data["approval_route"] = match data["native_request"].as_str() {
+                Some(request) if args.get("project").is_none() => {
+                    match super::approvals::request_view(context, request) {
+                        Ok((_, view))
+                            if view["status"] == "pending" && view["approvable"] != false =>
+                        {
+                            json!({"tool":"request_approve","request_id":request})
+                        }
+                        Ok((_, view)) if view["approval_route"].is_string() => {
+                            view["approval_route"].clone()
+                        }
+                        Ok(_) | Err(Error::Missing) => json!("No pending approval remains."),
+                        Err(_) => json!("Approval status unavailable. Inspect request_show."),
+                    }
+                }
+                Some(_) => json!("Inspect request_show in the originating project."),
+                None => json!("No one-call approval was recorded for this decision."),
+            };
+        }
         preview(&mut data);
         return Ok(data);
     }
@@ -209,6 +229,7 @@ fn request_entries(events: &[Value]) -> Result<BTreeMap<String, Value>, Error> {
             || kind == "handoff_refusal"
             || kind == "completion"
             || kind == "native_allowance"
+            || kind == "native_offer"
             || kind.starts_with("read_grant_")
             || kind.starts_with("run_grant_"))
         {
@@ -217,7 +238,11 @@ fn request_entries(events: &[Value]) -> Result<BTreeMap<String, Value>, Error> {
         let Some(id) = event["links"]["request_id"].as_str() else {
             continue;
         };
-        if matches!(kind, "native_allowance" | "handoff_refusal") && !entries.contains_key(id) {
+        if matches!(
+            kind,
+            "native_allowance" | "native_offer" | "handoff_refusal"
+        ) && !entries.contains_key(id)
+        {
             continue;
         }
         let entry=entries.entry(id.into()).or_insert_with(||json!({"entry_id":id,"requested_at":event["recorded_at"],"provenance":event["provenance"],"observations":[],"approved":false,"denied":false,"outcome":"unobserved","_order":order}));
@@ -261,6 +286,9 @@ fn request_entries(events: &[Value]) -> Result<BTreeMap<String, Value>, Error> {
                 entry["delivery_conflict"] = json!(true);
             }
         }
+        if kind == "native_offer" {
+            entry["native_request"] = event["links"]["source_entry_id"].clone();
+        }
         if kind == "native_allowance" {
             entry["approved"] = json!(true);
             entry["denied"] = json!(false);
@@ -302,6 +330,9 @@ fn retain_decision(entry: &mut Value, details: &Value) {
     }
     if let Some(refusal) = details.get("refusal") {
         entry["refusal"] = refusal.clone();
+    }
+    if let Some(verification) = details.get("verification") {
+        entry["verification"] = verification.clone();
     }
     // Entries earlier releases wrote name the mode as `session_mode`, or as the
     // Ask fallback a host that could not prompt applied.
@@ -410,6 +441,22 @@ mod tests {
                 "session_id":"acme-session","host_event_name":host,"tool_use_id":tool},
             "details":{"operation":{"kind":"shell","source":"npm run dev"},
                 "evaluation":{"decision":outcome}}})
+    }
+
+    #[test]
+    fn compact_history_keeps_verification_and_exact_offer_link() {
+        let mut event = decision("copy", "PreToolUse", &json!("call"), "deny");
+        event["details"]["verification"] = json!({"predicate_path":"requirements.files"});
+        event["details"]["evaluation"]["large"] = json!("x".repeat(9000));
+        let event = super::super::storage::history::bound_event(event);
+        let offer = json!({"kind":"native_offer",
+            "links":{"request_id":"copy","source_entry_id":"hook-1"}});
+        let entries = request_entries(&[event, offer]).unwrap();
+        assert_eq!(
+            entries["copy"]["verification"]["predicate_path"],
+            "requirements.files"
+        );
+        assert_eq!(entries["copy"]["native_request"], "hook-1");
     }
 
     #[test]

@@ -1364,6 +1364,35 @@ mod git {
     }
 
     #[test]
+    fn selected_cleanup_recognizes_remote_default_squash() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = squash_merged(&f, &repository);
+        let source = &repository.source;
+        git(source, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(
+            source,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        git(source, &["switch", "-c", "unrelated", "HEAD^"]);
+        fs::write(source.join("local"), "keep").unwrap();
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        assert!(
+            plan["targets"]["branches"][0]["retained_reason"].is_null(),
+            "{plan}"
+        );
+        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert_eq!(git(source, &["branch", "--list", "alpha"]), "");
+        assert_eq!(fs::read_to_string(source.join("local")).unwrap(), "keep");
+    }
+
+    #[test]
     fn selected_cleanup_deletes_a_squash_merged_branch() {
         let f = Fixture::new();
         let repository = Repository::new();

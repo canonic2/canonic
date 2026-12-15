@@ -31,7 +31,7 @@ struct Origin {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadRequest {
     request_id: String,
-    created_at_ms: u64,
+    pub(super) created_at_ms: u64,
     /// Bound into stored bindings; a pending request has no deadline.
     pending_expires_at_ms: u64,
     project_id: String,
@@ -66,6 +66,15 @@ struct Grant {
 }
 
 impl ReadRequest {
+    pub(super) fn approvable(&self, context: &Context) -> bool {
+        self.awaits_decision()
+            && self.grant.is_none()
+            && self.origin.agent.is_some()
+            && context.agent.as_deref()
+                == super::approvals::read_operator_agent(self.origin.agent.as_deref())
+            && context.session_id == self.origin.session_id
+    }
+
     pub(super) fn list_view(&self) -> Value {
         json!({"request_id":self.request_id,"status":self.status,"request":self.request,"created_at_ms":self.created_at_ms,"provenance":self.provenance,"policy":self.policy,"grant_expires_at_ms":self.grant.as_ref().map(|grant|grant.expires_at_ms)})
     }

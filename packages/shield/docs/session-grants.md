@@ -82,6 +82,15 @@ options, opaque shell requests, and non-shell tools cannot use a grant.
 Requests whose policy analysis remaps argv to another directory or a file
 consumer also retain their ordinary approval route.
 
+For a verified local build, add `executable_blake3` beside `conditions` on
+each alternative. Supply the reviewed binary's 64-character hexadecimal BLAKE3
+digest, its canonical absolute path inside the project, an exact project cwd
+and exact arguments. List each authorized operation separately, including
+cleanup, with the temporary state path and device ID wherever applicable.
+Shield checks the file at hook decision time. A changed digest, unreadable file
+or file over 512 MiB fails that alternative. The host opens the executable
+after the decision. Keep the build and temporary directory under your control.
+
 This example permits two exact commands from the project root:
 
 ```json
