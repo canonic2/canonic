@@ -165,6 +165,14 @@ pub(super) fn validate_native_publication(
     finished: bool,
 ) -> Result<(), Error> {
     use super::claude_permissions::{SETTINGS, same_settings};
+    if plan
+        .files
+        .iter()
+        .any(|change| change.path == super::codex_permissions::CONFIG)
+    {
+        let current = read_with(root, super::codex_permissions::CONFIG, true)?;
+        super::codex_roots::validate_publication(plan, current.as_deref(), finished)?;
+    }
     if let Some(change) = plan.files.iter().find(|change| change.path == SETTINGS) {
         let current = read_with(root, SETTINGS, true)?;
         let before = !finished && same_settings(current.as_deref(), change.before.as_deref())?;
@@ -278,7 +286,7 @@ fn restrict_private(path: &Path) -> Result<(), Error> {
 }
 
 pub(in crate::review) fn publish(root: &Path, files: &[Change]) -> Result<(), Error> {
-    publish_with(root, files, false, false)
+    publish_with(root, files, false, false, None)
 }
 
 pub(super) fn publish_plan(root: &Path, plan: &super::Plan) -> Result<(), Error> {
@@ -288,13 +296,27 @@ pub(super) fn publish_plan(root: &Path, plan: &super::Plan) -> Result<(), Error>
         &plan.files,
         true,
         super::claude_permissions::publishes_permissions(plan),
+        Some(plan),
     )
 }
 
-fn publish_with(root: &Path, files: &[Change], legacy: bool, native: bool) -> Result<(), Error> {
+fn publish_with(
+    root: &Path,
+    files: &[Change],
+    legacy: bool,
+    native: bool,
+    roots_plan: Option<&super::Plan>,
+) -> Result<(), Error> {
     validate_recovery_with(root, files, legacy)?;
     for f in files {
         let current = read_with(root, &f.path, legacy)?;
+        if f.path == super::codex_permissions::CONFIG
+            && let Some(plan) = roots_plan
+        {
+            // Check the snapshot used for this write too: an independent root
+            // added since admission must not become Shield-owned at publish.
+            super::codex_roots::validate_publication(plan, current.as_deref(), false)?;
+        }
         if native
             && f.path == super::claude_permissions::SETTINGS
             && !super::claude_permissions::same_settings(current.as_deref(), f.before.as_deref())?

@@ -106,6 +106,30 @@ applies even when a matching command rule allows the request. `gate explain
 selected path. For effects Shield cannot verify or find in a declared scope,
 explicit rules still apply and the host handles the remaining permissions.
 
+For a native Codex setup, Shield publishes effective `access_paths.write`
+grants from both configuration files to the project's
+`.codex/config.toml`, under `sandbox_workspace_write.writable_roots`. A `.`
+grant resolves to the project folder. Read-only grants are not published.
+Setup, policy activation and local upkeep reconcile this list; restart Codex
+to load changed sandbox settings. Shield's hooks still enforce exclusions
+and policy rules. This list does not change Codex's sandbox mode or approvals.
+
+Shield preserves existing roots and other Codex settings, including entries
+inside an older generated table. It records ownership only of roots it adds.
+Revoking a grant, disabling Shield or disconnecting Codex removes only those
+owned roots. Roots that existed before Shield connected remain yours to review
+and remove. Invalid TOML or a malformed root list requires repair before Shield
+can publish; it is never replaced with an empty configuration.
+The resulting file contains machine-local paths, including local grants.
+Keep it out of version control when using this projection; check existing
+tracked Codex settings before sharing them with another checkout or developer.
+Shield does not change your Git index or ignore rules.
+If publication is interrupted after adding roots, Shield refuses to infer
+ownership from matching entries. Recovery lists potentially unmanaged roots.
+Review those entries; keep user-owned roots. To return an intended grant to
+Shield management, remove that entry manually and run `shield mcp setup` so
+Shield can add and record it again. Repair malformed settings before retrying.
+
 ## Migrate a legacy project
 
 `shield status` and `shield doctor` identify legacy project policy. Run

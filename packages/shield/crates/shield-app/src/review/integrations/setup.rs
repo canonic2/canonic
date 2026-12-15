@@ -92,6 +92,7 @@ pub(in crate::review) fn desired(root: &Path) -> Result<Registration, Error> {
         connections: std::collections::BTreeMap::new(),
         claude_mcp_permissions: std::collections::BTreeMap::new(),
         codex_mcp_permissions: std::collections::BTreeMap::new(),
+        codex_write_roots: std::collections::BTreeSet::new(),
         definition: None,
     })
 }

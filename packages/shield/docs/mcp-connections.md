@@ -245,6 +245,9 @@ owned launcher with a fresh token when the reviewed binary and connector setting
 still match. This needs no new permission review. Edited or missing entries stay
 untouched and unavailable until resolved; other matching entries can recover.
 Connector settings you supply can still contain machine-specific paths.
+Native Codex setup also publishes [workspace write roots](policy-files.md#declare-project-access)
+into `.codex/config.toml`. Those entries contain effective local paths, so keep
+that file machine-local when using write-root publication.
 Review the host-file diff before committing or sharing it; Shield does
 not inspect Git tracking or alter it. Local HTTP overrides work when
 an existing native entry matches exactly; generating a new private HTTP entry is

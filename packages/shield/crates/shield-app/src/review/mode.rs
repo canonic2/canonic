@@ -57,6 +57,7 @@ pub(super) struct Prepared {
     enabled: bool,
     metadata: Value,
     files: Vec<integrations::files::Change>,
+    codex_write_roots: Option<std::collections::BTreeSet<String>>,
     codex_prefixes: Vec<crate::policy::rules::agent_outputs::CodexPrefix>,
     home_prefix_destination: Option<&'static str>,
     /// The policy files this change was reviewed against, which hold the mode.
@@ -70,6 +71,7 @@ impl Prepared {
         let root = Path::new(&context.project_root);
         let mut codex_prefixes = Vec::new();
         let mut home_prefix_destination = None;
+        let mut codex_write_roots = None;
         let files = if enabled == state.settings.enabled() {
             Vec::new()
         } else {
@@ -85,7 +87,37 @@ impl Prepared {
             let prefixes = snapshot
                 .as_ref()
                 .map_or(&[][..], crate::runtime::Snapshot::codex_prefixes);
-            let files = integrations::prefix_rules::plan(root, &metadata, prefixes)?;
+            let mut files = integrations::prefix_rules::plan(root, &metadata, prefixes)?;
+            if let Some(registered) = integrations::registration(&metadata)? {
+                let roots = if enabled {
+                    integrations::codex_roots::for_enabled(
+                        root,
+                        Some(&registered),
+                        &super::files::load(root)?.evaluator,
+                    )?
+                } else {
+                    std::collections::BTreeSet::new()
+                };
+                let mut desired = registered.clone();
+                integrations::codex_roots::prepare(
+                    root,
+                    &mut files,
+                    Some(&registered),
+                    Some(&mut desired),
+                    &roots,
+                )?;
+                codex_write_roots = Some(desired.codex_write_roots);
+                if integrations::pending(&metadata)?.is_some()
+                    && (codex_write_roots.as_ref() != Some(&registered.codex_write_roots)
+                        || files.iter().any(|file| {
+                            file.path == ".codex/config.toml" && file.before != file.after
+                        }))
+                {
+                    return Err(Error::Invalid(
+                        "agent setup is pending; continue, review or cancel it with shield mcp setup before changing enforcement",
+                    ));
+                }
+            }
             let codex_path = integrations::prefix_rules::codex_path().filter(|path| {
                 files
                     .iter()
@@ -112,6 +144,7 @@ impl Prepared {
             enabled,
             metadata,
             files,
+            codex_write_roots,
             codex_prefixes,
             home_prefix_destination,
             policy_files: super::files::digest(root).ok(),
@@ -191,6 +224,9 @@ impl Prepared {
                     .values()
                     .enforcement;
             }
+            if !self.enabled {
+                return self.record_roots(state);
+            }
             Ok(false)
         })?;
         let mut receipt = json!({"schema_version":1,"enforcement":Enforcement::from(self.enabled),"changed":changed,
@@ -198,37 +234,161 @@ impl Prepared {
         if self.enabled && !self.files.is_empty() {
             // Enable checks before restoring derived grants. Failure remains
             // restrictive, and a competing toggle cannot restore these files.
-            let repair = (|| {
-                let state = store.read_checkpoint()?;
-                state.check(context)?;
-                if state.settings.enabled() != self.enabled
-                    || project::metadata(&state) != self.metadata
-                {
-                    return Err(Error::StaleSnapshot);
-                }
-                // Git can stage the destination while confirmation is open
-                // without changing the reviewed worktree bytes.
-                if let Some(path) = self.home_prefix_destination {
-                    integrations::prefix_rules::require_untracked(root, path)?;
-                }
-                if super::uses_explicit_policy(root) {
-                    integrations::prefix_rules::retain(context, &self.files, None)?;
-                }
-                integrations::files::publish(root, &self.files)
-            })();
+            let repair = self.publish_enabled(context, &store);
             if let Err(error) = repair {
                 receipt["repair_needed"] = json!(true);
                 receipt["setup_error"] = json!(error.to_string());
                 receipt["repair_route"] = json!("shield mcp setup");
+                if self
+                    .codex_write_roots
+                    .as_ref()
+                    .is_some_and(|roots| !roots.is_empty())
+                {
+                    receipt["potential_unmanaged_write_roots"] = json!(self.codex_write_roots);
+                    receipt["setup_error"] = json!(format!(
+                        "{error}. Review possible unowned Codex write roots in the listed candidates. Keep user-owned entries; to return an intended grant to Shield management, remove that entry manually before running shield mcp setup."
+                    ));
+                }
             }
         }
         Ok(receipt)
+    }
+
+    fn publish_enabled(&self, context: &Context, store: &Store) -> Result<(), Error> {
+        let root = Path::new(&self.root);
+        let state = store.read_checkpoint()?;
+        state.check(context)?;
+        if state.settings.enabled() != self.enabled || project::metadata(&state) != self.metadata {
+            return Err(Error::StaleSnapshot);
+        }
+        integrations::files::validate_before(root, &self.files)?;
+        // Git can stage the destination while confirmation is open without
+        // changing the reviewed worktree bytes.
+        if let Some(path) = self.home_prefix_destination {
+            integrations::prefix_rules::require_untracked(root, path)?;
+        }
+        if super::uses_explicit_policy(root) {
+            integrations::prefix_rules::retain(context, &self.files, None)?;
+        }
+        integrations::files::publish(root, &self.files)?;
+        // Claim only the exact reviewed additions after publication. An
+        // interrupted write leaves no new ownership to remove user roots.
+        store.update_checkpoint_if_changed(context, &|| Ok(()), |state| {
+            if state.settings.enabled() != self.enabled || project::metadata(state) != self.metadata
+            {
+                return Err(Error::StaleSnapshot);
+            }
+            let published: Vec<_> = self
+                .files
+                .iter()
+                .cloned()
+                .map(|mut file| {
+                    file.before.clone_from(&file.after);
+                    file
+                })
+                .collect();
+            integrations::files::validate_before(root, &published)?;
+            self.record_roots(state)
+        })
+    }
+
+    fn record_roots(&self, state: &mut super::model::State) -> Result<bool, Error> {
+        let Some(roots) = &self.codex_write_roots else {
+            return Ok(false);
+        };
+        let Some(mut registered) = integrations::registration(&state.operator)? else {
+            return Err(Error::StaleSnapshot);
+        };
+        if &registered.codex_write_roots == roots {
+            return Ok(false);
+        }
+        registered.codex_write_roots.clone_from(roots);
+        state.operator["integration"] = json!(registered);
+        Ok(true)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_write_roots_enable_reviews_outputs_and_requires_restart() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let bundle = crate::configuration::Bundle::capture(
+            "schema_version: 2\npacks: []\naccess_paths: {write: [.] }\n",
+            &[],
+            None,
+        )
+        .unwrap();
+        let context = super::super::mcp::initialize_fixture(root.path(), &bundle);
+        let metadata = project::metadata(&project::checkpoint(&context).unwrap());
+        let setup = integrations::setup::prepare(
+            root.path(),
+            &metadata,
+            integrations::IntegrationChoice::agent("codex"),
+        )
+        .unwrap()
+        .unwrap();
+        integrations::apply(&context, &metadata, &setup).unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let committed = project::metadata(&project::checkpoint(&context).unwrap());
+        let mut pending = setup.clone();
+        pending.previous = integrations::registration(&committed).unwrap();
+        pending.desired.clone_from(&pending.previous);
+        store
+            .update_checkpoint(&context, &|| Ok(()), |state| {
+                state.operator["integration_pending"] = json!(pending);
+                Ok(json!({}))
+            })
+            .unwrap();
+        let before = std::fs::read(root.path().join(".codex/config.toml")).unwrap();
+        assert!(
+            matches!(Prepared::new(&context, false), Err(Error::Invalid(message)) if message.contains("setup is pending"))
+        );
+        assert_eq!(
+            std::fs::read(root.path().join(".codex/config.toml")).unwrap(),
+            before
+        );
+        store
+            .update_checkpoint(&context, &|| Ok(()), |state| {
+                state.operator["integration_pending"] = Value::Null;
+                Ok(json!({}))
+            })
+            .unwrap();
+        Prepared::new(&context, false)
+            .unwrap()
+            .commit(&context, &|| Ok(()))
+            .unwrap();
+
+        let enable = Prepared::new(&context, true).unwrap();
+        let review = enable.review();
+        assert!(
+            review["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|file| file["path"] == ".codex/config.toml"
+                    && file["after"].as_str().unwrap().contains("writable_roots"))
+        );
+        let receipt = enable.commit(&context, &|| Ok(())).unwrap();
+        assert_eq!(receipt["restart_required"], true, "{receipt}");
+        assert!(receipt["repair_needed"].is_null(), "{receipt}");
+        let metadata = project::metadata(&project::checkpoint(&context).unwrap());
+        assert!(
+            !integrations::registration(&metadata)
+                .unwrap()
+                .unwrap()
+                .codex_write_roots
+                .is_empty()
+        );
+        Prepared::new(&context, false)
+            .unwrap()
+            .commit(&context, &|| Ok(()))
+            .unwrap();
+        let config = std::fs::read_to_string(root.path().join(".codex/config.toml")).unwrap();
+        assert!(config.contains("writable_roots = []"), "{config}");
+    }
 
     fn fixture() -> (assert_fs::TempDir, Context) {
         let root = assert_fs::TempDir::new().unwrap();

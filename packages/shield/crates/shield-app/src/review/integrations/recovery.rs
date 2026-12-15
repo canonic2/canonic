@@ -75,6 +75,8 @@ pub(in crate::review) fn prepare(
     let mut registered = committed.clone();
     if plan.is_none() {
         drop_affected(&mut registered, &preserved);
+        retain_proven_roots(root, committed.as_ref(), &mut registered);
+        drop_affected(&mut registered, &[]);
     }
     let mut prepared = Prepared {
         metadata: metadata.clone(),
@@ -87,8 +89,12 @@ pub(in crate::review) fn prepare(
     if action == Action::Cancel
         && let Some(plan) = prepared.plan.as_mut()
     {
+        let roots = plan.desired.as_ref().map(|r| r.codex_write_roots.clone());
         plan.previous.clone_from(&committed);
         plan.desired.clone_from(&committed);
+        if let (Some(desired), Some(roots)) = (plan.desired.as_mut(), roots) {
+            desired.codex_write_roots = roots;
+        }
     }
     let invalid_legacy = prepared
         .plan
@@ -115,8 +121,10 @@ pub(in crate::review) fn prepare(
     {
         prepared.plan = None;
         prepared.preserved = affected_paths(&prepared.original);
-        prepared.registration = committed;
+        prepared.registration.clone_from(&committed);
         drop_affected(&mut prepared.registration, &prepared.preserved);
+        retain_proven_roots(root, committed.as_ref(), &mut prepared.registration);
+        drop_affected(&mut prepared.registration, &[]);
     }
     Ok(prepared)
 }
@@ -172,6 +180,14 @@ impl Prepared {
                 "Publish the originally approved integration fragments against the exact current files shown in this new review. Unrelated settings stay intact."
             )
         };
+        let unproven = super::codex_roots::unproven(&self.original).unwrap_or_default();
+        if !unproven.is_empty() {
+            review["potential_unmanaged_write_roots"] = json!(unproven);
+            review["effect"] = json!(format!(
+                "{} Pending Codex write-root additions may already be present without proven ownership. Review the listed candidates and keep user-owned entries. To return an intended grant to Shield management, remove that entry manually before running shield mcp setup.",
+                review["effect"].as_str().unwrap_or_default()
+            ));
+        }
         review
     }
 
@@ -314,7 +330,19 @@ fn rebase(
     } else {
         vec![]
     };
-    let changes = rebase_files(root, original, action, mode, native_started, &mut preserved)?;
+    let mut desired = if action == Action::Review {
+        original.desired.clone()
+    } else {
+        original.previous.clone()
+    };
+    let changes = rebase_files(
+        root,
+        original,
+        action,
+        native_started,
+        &mut preserved,
+        &mut desired,
+    )?;
     let after = merged.unwrap_or_else(|| {
         if current.is_some() {
             "{}\n".into()
@@ -335,11 +363,7 @@ fn rebase(
             before: current,
             after,
             previous: original.previous.clone(),
-            desired: if action == Action::Review {
-                original.desired.clone()
-            } else {
-                original.previous.clone()
-            },
+            desired,
             files: changes,
             handed_over: if action == Action::Review {
                 original.handed_over.clone()
@@ -365,10 +389,15 @@ fn rebase_files(
     root: &Path,
     original: &Plan,
     action: Action,
-    mode: reconcile::Conflict,
     native_started: Option<bool>,
     preserved: &mut Vec<String>,
+    desired: &mut Option<Registration>,
 ) -> Result<Vec<files::Change>, Error> {
+    let mode = if action == Action::Review {
+        reconcile::Conflict::ReplaceOwned
+    } else {
+        reconcile::Conflict::KeepCurrent
+    };
     let mut changes = vec![];
     for file in &original.files {
         let current = if legacy::asset_path(&file.path) {
@@ -376,6 +405,31 @@ fn rebase_files(
         } else {
             files::read(root, &file.path)?
         };
+        if file.path == codex_permissions::CONFIG {
+            let (mut after, roots, conflict) = super::codex_roots::recover(
+                original,
+                file,
+                current.as_deref(),
+                action == Action::Review,
+            )?;
+            if action == Action::Cancel {
+                after = codex_permissions::cancel_settings(original, after.as_deref())?;
+            }
+            if let Some(desired) = desired.as_mut() {
+                desired.codex_write_roots = roots;
+            }
+            if conflict {
+                preserved.push(file.path.clone());
+            }
+            if current != after {
+                changes.push(files::Change {
+                    path: file.path.clone(),
+                    before: current,
+                    after,
+                });
+            }
+            continue;
+        }
         if let Some(started) = native_started.filter(|_| file.path == claude_permissions::SETTINGS)
         {
             let at_before =
@@ -418,11 +472,8 @@ fn rebase_files(
         } else {
             (file.after.as_deref(), file.before.as_deref())
         };
-        let (mut after, conflict) =
+        let (after, conflict) =
             reconcile::resolve(&file.path, before, after, current.as_deref(), mode)?;
-        if action == Action::Cancel && file.path == codex_permissions::CONFIG {
-            after = codex_permissions::cancel_settings(original, after.as_deref())?;
-        }
         if conflict {
             preserved.push(file.path.clone());
         }
@@ -450,10 +501,39 @@ fn affected_paths(plan: &Plan) -> Vec<String> {
     paths.into_iter().collect()
 }
 
+fn retain_proven_roots(
+    root: &Path,
+    committed: Option<&Registration>,
+    registered: &mut Option<Registration>,
+) {
+    let Some(registered) = registered else { return };
+    let Ok(previous) = super::codex_roots::owned(committed) else {
+        return;
+    };
+    // Unreadable settings are not evidence that proven ownership vanished.
+    registered.codex_write_roots.clone_from(&previous);
+    let Ok(current) = files::read(root, codex_permissions::CONFIG) else {
+        return;
+    };
+    if super::codex_roots::holds(current.as_deref(), &previous).is_err() {
+        return;
+    }
+    // State-only cancellation cannot prove a pending write, but must retain
+    // committed ownership of surviving occurrences so later upkeep can revoke.
+    registered.codex_write_roots = previous
+        .into_iter()
+        .filter(|root| {
+            super::codex_roots::holds(current.as_deref(), &BTreeSet::from([root.clone()]))
+                .unwrap_or(false)
+        })
+        .collect();
+}
+
 fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
     let Some(registered) = registration else {
         return;
     };
+    let proven_roots = registered.codex_write_roots.clone();
     for adapter in crate::agents::ADAPTERS {
         let spec = adapter.spec();
         if paths.iter().any(|path| {
@@ -470,6 +550,7 @@ fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
             }
             if spec.id == "codex" {
                 registered.codex_mcp_permissions.clear();
+                registered.codex_write_roots.clear();
             }
         }
     }
@@ -507,9 +588,14 @@ fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
         }
         if !registered.native_covers("codex") {
             registered.codex_mcp_permissions.clear();
+            registered.codex_write_roots.clear();
         }
     }
-    if registered.agents.is_empty()
+    // Native connection authority may be dropped while committed root
+    // ownership remains useful for a later safe withdrawal.
+    registered.codex_write_roots = proven_roots;
+    if registered.codex_write_roots.is_empty()
+        && registered.agents.is_empty()
         && registered.mcp_surfaces.is_empty()
         && registered.interceptor.is_none()
         && registered.definition.is_none()

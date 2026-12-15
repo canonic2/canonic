@@ -214,6 +214,20 @@ fn status(root: &Path) -> Value {
     crate::review::project::status(&crate::review::open_diagnostics(root).unwrap()).unwrap()
 }
 
+/// Each folder publishes its own resolved `.`; every other setting agrees.
+fn codex_without_workspace_roots(root: &Path) -> String {
+    let mut document: toml_edit::DocumentMut = read(root, CODEX).parse().unwrap();
+    let sandbox = document.remove("sandbox_workspace_write").unwrap();
+    assert_eq!(sandbox.as_table_like().unwrap().len(), 1);
+    let roots = sandbox["writable_roots"].as_array().unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(
+        roots.get(0).unwrap().as_str(),
+        root.canonicalize().unwrap().to_str()
+    );
+    document.to_string()
+}
+
 #[test]
 fn a_fresh_worktree_gets_the_agent_outputs_of_its_main_checkout() {
     if !isolated(concat!(
@@ -274,7 +288,10 @@ fn a_fresh_worktree_gets_the_agent_outputs_of_its_main_checkout() {
         claude_permissions(worktree.path()),
         claude_permissions(main.path())
     );
-    assert_eq!(read(worktree.path(), CODEX), read(main.path(), CODEX));
+    assert_eq!(
+        codex_without_workspace_roots(worktree.path()),
+        codex_without_workspace_roots(main.path())
+    );
     // Explicit policy's sandbox-skipping prefixes wait for a reviewed setup:
     // the missing file is advice, not a repair.
     assert!(!worktree.path().join(PREFIX_RULES).exists());
@@ -375,6 +392,7 @@ fn a_registered_folder_with_unpublished_entries_gets_them_on_first_use() {
         let record_object = record.as_object_mut().unwrap();
         record_object.remove("claude_mcp_permissions");
         record_object.remove("codex_mcp_permissions");
+        record_object.remove("codex_write_roots");
         operator["integration"] = record;
     })
     .unwrap();
@@ -391,7 +409,10 @@ fn a_registered_folder_with_unpublished_entries_gets_them_on_first_use() {
         claude_permissions(worktree.path()),
         claude_permissions(main.path())
     );
-    assert_eq!(read(worktree.path(), CODEX), read(main.path(), CODEX));
+    assert_eq!(
+        codex_without_workspace_roots(worktree.path()),
+        codex_without_workspace_roots(main.path())
+    );
 }
 
 #[test]

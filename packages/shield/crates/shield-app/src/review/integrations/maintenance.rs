@@ -119,6 +119,7 @@ pub(super) fn validate(plan: &Plan) -> Result<(), Error> {
         let old = plan.previous.as_ref();
         let new = plan.desired.as_ref();
         if old.and_then(|r| r.agents.get(id)) != new.and_then(|r| r.agents.get(id))
+            || (id == "codex" && super::codex_roots::owned(old)? != super::codex_roots::owned(new)?)
             || old.and_then(|r| r.connections.get(id)) != new.and_then(|r| r.connections.get(id))
             || old.and_then(|r| r.default_mode.get(id)) != new.and_then(|r| r.default_mode.get(id))
             || (id == "claude"

@@ -37,7 +37,9 @@ pub(in crate::review) fn prepare(
     let reconcile_claude = claude_connections || rules.rules != owned;
     let codex_connections = connection_targets.iter().any(|agent| agent == "codex");
     let codex_owned = codex_permissions::owned(Some(&previous))?;
+    let roots = super::codex_roots::selected(root, Some(&previous), evaluator)?;
     let reconcile_codex = codex_connections
+        || roots != super::codex_roots::owned(Some(&previous))?
         || codex_permissions::selected(root, Some(&previous), Some(&previous), evaluator)?.tools
             != codex_owned;
     let mut targets = connection_targets.clone();
@@ -50,14 +52,12 @@ pub(in crate::review) fn prepare(
     if targets.is_empty() {
         return Ok(None);
     }
-    let shared = targets
+    let before = targets
         .iter()
-        .any(|id| agents::find(id).is_some_and(|a| a.spec().mcp_path.is_none()));
-    let before = if shared {
-        super::read_file(root)?
-    } else {
-        None
-    };
+        .any(|id| agents::find(id).is_some_and(|a| a.spec().mcp_path.is_none()))
+        .then(|| super::read_file(root))
+        .transpose()?
+        .flatten();
     let mut desired = previous.clone();
     let mut files = Vec::new();
     let after = setup::prepare_configured(
@@ -75,15 +75,14 @@ pub(in crate::review) fn prepare(
         claude_permissions::Bindings::new()
     };
     let codex_mcp_bindings = if reconcile_codex {
-        // Reprojection can add or withdraw the tables Shield owns.
-        let codex_tools =
-            codex_permissions::selected(root, Some(&previous), Some(&desired), evaluator)?;
-        codex_permissions::prepare(
+        prepare_codex(
             root,
             &mut files,
+            &previous,
+            &mut desired,
+            &roots,
             &codex_owned,
-            Some(&mut desired),
-            &codex_tools,
+            evaluator,
         )?
     } else {
         codex_permissions::Bindings::new()
@@ -117,6 +116,21 @@ pub(in crate::review) fn prepare(
     super::privacy::validate(root, &plan)?;
     files::validate_plan_before(root, &plan)?;
     Ok(Some(plan))
+}
+
+fn prepare_codex(
+    root: &Path,
+    files: &mut Vec<files::Change>,
+    previous: &super::Registration,
+    desired: &mut super::Registration,
+    roots: &std::collections::BTreeSet<String>,
+    owned: &crate::agents::codex_permissions::Tools,
+    evaluator: &Evaluator,
+) -> Result<codex_permissions::Bindings, Error> {
+    super::codex_roots::prepare(root, files, Some(previous), Some(&mut *desired), roots)?;
+    // Reprojection can add or withdraw the tables Shield owns.
+    let tools = codex_permissions::selected(root, Some(previous), Some(desired), evaluator)?;
+    codex_permissions::prepare(root, files, owned, Some(desired), &tools)
 }
 
 fn affected(before: &Connections, after: &Connections, agent: &str) -> bool {

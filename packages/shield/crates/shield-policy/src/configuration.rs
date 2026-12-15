@@ -286,6 +286,12 @@ impl AccessPathsDocument {
 }
 
 impl AccessPaths {
+    /// Effective write grants, including the local configuration layer.
+    #[must_use]
+    pub fn write_roots(&self) -> &[String] {
+        &self.write
+    }
+
     fn is_empty(&self) -> bool {
         self.read.is_empty()
             && self.write.is_empty()
