@@ -1,10 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.86.0
 
+- Breaking change: on macOS, Claude Code launches now stop with a setup or repair action when the checkout requires Shield but its hooks or enforcement are not ready. Hub tries routine Shield setup once when hooks are in place; disabled enforcement stays disabled. Finish the reported action before retrying.
+- Breaking change: `hub workspace create` and `hub workspace prepare` now always use the project's background manager. Ctrl+C stops waiting and leaves creation running. Checkout hooks use the manager's environment; use absolute tool paths or restart an idle manager from the desired terminal if a hook cannot find a tool.
 - `agent_run` works with ordinary MCP clients again. Clients declaring Tasks support keep Task handles; other clients receive the result directly and answer supported approvals through native elicitation or typed input rounds. Both paths use the same supervised agent adapters.
 - `hub setup` reports `review_required` instead of `setup_required` when Shield already works in the folder and its setup stopped, usually for changes you need to review. The setup summary also shows Shield's error code and message.
-- Creating several workspaces at once from terminals no longer fails with `project_busy`. `hub workspace create` and `hub workspace prepare` now always use the project's manager, which prepares up to eight checkouts side by side. Ctrl+C stops waiting and leaves the creation running.
+- Creating several workspaces at once from terminals no longer fails with `project_busy`. Hub prepares up to eight checkouts side by side and serializes Git worktree additions within each repository to avoid configuration lock conflicts between its own creations.
+- New managed checkouts inherit Hub's built-in trace callbacks when the project's approved Hub registration is unchanged, and receive Shield setup after agent configuration is published.
+- Shield readiness reports preserve the policy failure and project-bound repair action. A setup preview with no Hub changes also shows any unfinished Shield step.
+- Setup errors now identify an inaccessible OS home directory. Dry runs treat missing optional agent and configuration folders as empty without creating them.
 
 ## 0.85.0
 
