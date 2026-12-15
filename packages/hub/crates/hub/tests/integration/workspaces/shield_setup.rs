@@ -346,6 +346,32 @@ fn workspace_creation_sets_up_shield_before_hooks_and_the_first_claude_launch_is
     };
     assert!(first.contains("--permission-mode auto"), "{first}");
 
+    // An existing checkout whose routine setup is incomplete is repaired at
+    // launch, without asking the caller to initialize it manually.
+    let recoverable = create(&mut client, "recoverable");
+    let checkout = PathBuf::from(recoverable["checkout"]["path"].as_str().unwrap());
+    fs::remove_file(checkout.join(".shield-fixture-ready")).unwrap();
+    let recovered = client.call(
+        "agent_start",
+        json!({"kind":"claude","workspace":"recoverable"}),
+    );
+    assert_eq!(recovered["data"]["permission_mode"], "auto", "{recovered}");
+    assert_eq!(
+        calls_in("recoverable")
+            .iter()
+            .filter(|line| line.ends_with(" setup"))
+            .count(),
+        2
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(&launches).unwrap().lines().count() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "recovered fixture Claude never launched"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
     // Shield refuses: the workspace is still created and its hooks run, and
     // its live readiness names Shield doctor in that checkout: this fixture's
     // status reports missing evidence without a specific repair action.
@@ -378,17 +404,28 @@ fn workspace_creation_sets_up_shield_before_hooks_and_the_first_claude_launch_is
             .contains("refused"),
         "{workspace}"
     );
-    let fallback = client.call(
+    let refused = client.call(
         "agent_start",
         json!({"kind":"claude","workspace":"refused"}),
     );
     assert_eq!(
-        fallback["data"]["permission_mode"], "host_default",
-        "{fallback}"
+        refused["error"]["code"], "agent_shield_not_ready",
+        "{refused}"
     );
     assert_eq!(
-        fallback["data"]["permission_mode_reason"], "shield_not_working",
-        "{fallback}"
+        refused["error"]["context"]["shield"]["error"]["code"], "invalid",
+        "{refused}"
     );
+    // Foreground relay turns use the same admission, before Claude starts.
+    let launches_before = fs::read_to_string(&launches).unwrap();
+    let refused = client.call(
+        "agent_run",
+        json!({"kind":"claude","workspace":"refused","prompt":"Do not start"}),
+    );
+    assert_eq!(
+        refused["error"]["code"], "agent_shield_not_ready",
+        "{refused}"
+    );
+    assert_eq!(fs::read_to_string(&launches).unwrap(), launches_before);
     assert!(client.close().success());
 }
