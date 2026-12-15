@@ -59,6 +59,7 @@ jobs:
     timeout-minutes: 150
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -68,6 +69,7 @@ jobs:
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_TARGET: ${{ matrix.target }}
+      REUSE_INPUTS: ${{ inputs.product == 'testrun' && inputs.version == '0.24.0' && inputs.commit == 'f6363e52dcd8b329dc87d74ddc2f580428370e0f' }}
     defaults:
       run:
         working-directory: packages/${{ inputs.product }}
@@ -77,9 +79,19 @@ jobs:
         with:
           ref: ${{ inputs.commit }}
           persist-credentials: false
+      - name: Restore identical-source Testrun 0.24.0 Linux inputs
+        if: env.REUSE_INPUTS == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-input-${{ inputs.product }}-${{ matrix.target }}
+          path: release-output
+          run-id: 49651380638
+          github-token: ${{ github.token }}
       - name: Build and verify Linux archive
+        if: env.REUSE_INPUTS != 'true'
         run: cargo xtask release-build "$RELEASE_VERSION" "$RELEASE_TARGET" --output ../../release-output
       - name: Upload Linux Cargo timings
+        if: env.REUSE_INPUTS != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cargo-timings-${{ inputs.product }}-${{ matrix.target }}-${{ github.run_attempt }}
@@ -102,6 +114,7 @@ jobs:
     timeout-minutes: 150
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -112,9 +125,19 @@ jobs:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_TARGET: ${{ matrix.target }}
       RELEASE_ARCH: ${{ matrix.arch }}
+      REUSE_INPUTS: ${{ inputs.product == 'testrun' && inputs.version == '0.24.0' && inputs.commit == 'f6363e52dcd8b329dc87d74ddc2f580428370e0f' }}
     steps:
       - *checkout
+      - name: Restore identical-source Testrun 0.24.0 Windows inputs
+        if: env.REUSE_INPUTS == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-input-${{ inputs.product }}-${{ matrix.target }}
+          path: release-output
+          run-id: 49651380638
+          github-token: ${{ github.token }}
       - name: Build and verify Windows archive
+        if: env.REUSE_INPUTS != 'true'
         shell: powershell
         working-directory: packages/${{ inputs.product }}
         run: |
@@ -142,6 +165,7 @@ jobs:
     timeout-minutes: ${{ matrix.timeout }}
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -155,9 +179,19 @@ jobs:
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_TARGET: ${{ matrix.target }}
+      REUSE_INPUTS: ${{ inputs.product == 'testrun' && inputs.version == '0.24.0' && inputs.commit == 'f6363e52dcd8b329dc87d74ddc2f580428370e0f' && matrix.target == 'aarch64-apple-darwin' }}
     steps:
       - *checkout
+      - name: Restore identical-source Testrun 0.24.0 macOS ARM64 inputs
+        if: env.REUSE_INPUTS == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-input-${{ inputs.product }}-${{ matrix.target }}
+          path: release-output
+          run-id: 49651380638
+          github-token: ${{ github.token }}
       - name: Ensure Rust toolchain is installed
+        if: env.REUSE_INPUTS != 'true'
         run: |
           set -euo pipefail
           cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
@@ -183,13 +217,15 @@ jobs:
             # Bindgen's Intel build process needs an Intel libclang, while the
             # runner's Xcode contains only ARM64. Download the pinned wheel;
             # Python only extracts it and need not run under Rosetta.
-            python3 -m pip download libclang==18.1.1 --platform macosx_10_9_x86_64 --only-binary=:all: --no-deps --dest "$RUNNER_TEMP/intel-libclang"
+            mkdir -p "$RUNNER_TEMP/intel-libclang"
+            curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -fsSL https://files.pythonhosted.org/packages/e2/e5/fc61bbded91a8830ccce94c5294ecd6e88e496cc85f6704bf350c0634b70/libclang-18.1.1-py2.py3-none-macosx_10_9_x86_64.whl -o "$RUNNER_TEMP/intel-libclang/libclang-18.1.1-py2.py3-none-macosx_10_9_x86_64.whl"
+            printf '6f14c3f194704e5d09769108f03185fce7acaf1d1ae4bbb2f30a72c2400cb7c5  %s/intel-libclang/libclang-18.1.1-py2.py3-none-macosx_10_9_x86_64.whl\n' "$RUNNER_TEMP" | shasum -a 256 --check
             unzip -q "$RUNNER_TEMP/intel-libclang/libclang-18.1.1-py2.py3-none-macosx_10_9_x86_64.whl" -d "$RUNNER_TEMP/intel-libclang/unpacked"
             printf 'LIBCLANG_PATH=%s/intel-libclang/unpacked/clang/native\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           fi
           echo "$cargo_bin" >> "$GITHUB_PATH"
       - name: Ensure JDK 17 is installed
-        if: inputs.product == 'testrun'
+        if: inputs.product == 'testrun' && env.REUSE_INPUTS != 'true'
         run: |
           set -euo pipefail
           if ! javac -version >/dev/null 2>&1; then
@@ -204,6 +240,7 @@ jobs:
             printf '%s/bin\n' "$java_home" >> "$GITHUB_PATH"
           fi
       - name: Build and smoke-test macOS archive (Intel runs under Rosetta)
+        if: env.REUSE_INPUTS != 'true'
         run: cargo xtask release-build "$RELEASE_VERSION" "$RELEASE_TARGET" --output ../../release-output
       - name: Transfer verified macOS inputs to the signing runner
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
