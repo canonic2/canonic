@@ -158,11 +158,9 @@ jobs:
     needs: macos-scope
     if: ${{ !cancelled() && inputs.macos && needs.macos-scope.result != 'failure' && (github.event_name != 'pull_request' || needs.macos-scope.outputs.run == 'true') }}
     name: macOS
-    # Route trusted canonic2/canonic runs to NoMac CI to avoid GitHub's
-    # macos-15 arm64 queue; fork PR protection relies on repo approval policy.
-    # NoMac has only macOS 26, where Testrun's browser worker test skips, so
-    # manual Testrun runs stay on macOS 15 to cover it.
-    runs-on: ${{ github.repository == 'canonic2/canonic' && ((github.event_name == 'workflow_dispatch' && inputs.package != 'testrun') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'canonic2/canonic')) && 'nomac' || 'macos-15' }}
+    # NoMac CI gives every job a fresh VM, including fork pull requests.
+    # Use the clean label rather than the persistent nomac-cache variant.
+    runs-on: nomac
     timeout-minutes: 45
     defaults:
       run:

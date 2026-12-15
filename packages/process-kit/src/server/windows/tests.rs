@@ -10,9 +10,11 @@ use crate::{
     protocol::{Code, Control, Identity, ProductError, Reply, Request},
     server::{Context, Options},
 };
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use serde_json::Value;
 use std::{
     io::Read,
+    os::fd::AsFd,
     sync::{Mutex, atomic::AtomicUsize},
     time::Duration,
 };
@@ -139,6 +141,13 @@ fn unread_accepts_are_bounded_and_controls_progress_while_driver_is_paused() {
     for _ in 0..32 {
         let stream = Stream::connect(root.socket(false)).unwrap();
         stream.set_read_timeout(Some(WAIT)).unwrap();
+        // Wait for acceptance without consuming the refusal. Otherwise this
+        // burst can fill the Unix listener backlog before its thread runs.
+        let mut descriptors = [PollFd::new(stream.as_fd(), PollFlags::POLLIN)];
+        assert_eq!(
+            poll(&mut descriptors, PollTimeout::try_from(WAIT).unwrap()).unwrap(),
+            1
+        );
         excess.push(stream);
     }
     let status = client::control(

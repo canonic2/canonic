@@ -7,6 +7,35 @@ const workflow = fs.readFileSync(new URL('../workflows/cd-cli-release.yml', impo
 const publish = workflow.slice(workflow.indexOf('\n  publish:\n'));
 const beforePublish = workflow.slice(0, workflow.indexOf('\n  publish:\n'));
 
+test('macOS release jobs use clean NoMac VMs and retain Intel execution and protected signing', () => {
+  const build = workflow.slice(workflow.indexOf('\n  build-macos:\n'), workflow.indexOf('\n  sign-linux:\n'));
+  assert.match(build, /runner: nomac, target: x86_64-apple-darwin/);
+  assert.match(build, /runner: nomac, target: aarch64-apple-darwin/);
+  assert.match(build, /arch -x86_64/);
+  assert.match(build, /rustup toolchain install "\$toolchain"/);
+  assert.match(build, /toolchain="\$\{toolchain%-aarch64-apple-darwin\}-x86_64-apple-darwin"/);
+  assert.match(build, /RUSTUP_TOOLCHAIN=%s/);
+  assert.match(build, /cargo xtask release-build "\$RELEASE_VERSION" "\$RELEASE_TARGET"/);
+  const sign = workflow.slice(workflow.indexOf('\n  sign-macos:\n'), workflow.indexOf('\n  notarize-wait:\n'));
+  assert.match(sign, /needs: build-macos\n\s+if: \*trusted-release/);
+  assert.match(sign, /runs-on: nomac/);
+  assert.match(sign, /environment: macos-release/);
+  assert.match(sign, /arch -x86_64/);
+  assert.doesNotMatch(workflow, /macos-(?:latest|\d)|nomac-cache/);
+});
+
+test('macOS CI retains fork and manual Testrun coverage on clean NoMac VMs', () => {
+  for (const name of ['ci-rust', 'ci-hub']) {
+    const ci = fs.readFileSync(new URL(`../workflows/${name}.yml`, import.meta.url), 'utf8');
+    const macos = ci.slice(ci.indexOf('\n  macos:\n'));
+    assert.match(macos, /runs-on: nomac\n/);
+    assert.doesNotMatch(macos, /macos-(?:latest|\d)|runs-on:.*head\.repo|runs-on:.*inputs\.package|runs-on: nomac-cache/);
+    assert.match(macos, /uses: \.\/\.github\/actions\/setup-rust-macos/);
+    assert.match(ci, /persist-credentials: false/);
+    assert.doesNotMatch(ci, /pull_request_target|secrets\./);
+  }
+});
+
 test('release writes use a repository-scoped App token with workflow permission', () => {
   const tokenStep = publish.slice(publish.indexOf('      - name: Create a release token'),
     publish.indexOf('      - name: Verify signed candidates and publish GitHub release'));

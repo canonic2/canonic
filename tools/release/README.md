@@ -62,8 +62,12 @@ with its `.sha256` and `candidate.json` in each.
    `--commit SHA` builds an older `main` commit instead, so commits that land
    after it never hold up a release; SHA must already have passing CI on
    `main`, because a dispatch tests only the tip. That run checks that SHA is on
-   `main` with successful CI, builds every target natively from SHA, signs
-   and notarizes the macOS executables, signs the
+   `main` with successful CI and builds every target from SHA. macOS uses fresh
+   NoMac CI VMs on Apple Silicon with the target's pinned Rust host toolchain:
+   ARM64 runs natively; the Intel compiler, build task and smoke checks run
+   under Rosetta. This does not qualify native Intel hardware or the oldest
+   supported macOS. Separate clean NoMac CI VMs sign and notarize the macOS
+   executables. The run signs the
    [Windows executables](../../release/windows/README.md), signs the Linux
    archives with Cosign and attests every artifact. The command waits for the run, then
    downloads and checks every target's artifact. Pass `--run ID` to adopt a

@@ -29,9 +29,11 @@ trusted copy of the Developer ID Application certificate, for example with
 hexadecimal digits without the separators. Coordinate rotation of the PKCS#12,
 this fingerprint, and candidate runs before changing the release identity.
 
-Native builds run on separate, uncredentialed runners. A single protected
-`macos-15` signing job fetches both same-run staging inputs from the verified
-build jobs. These transfers expire after one day. The signer removes secrets
+Builds run on separate, uncredentialed runners. A single protected
+`nomac` signing job on a fresh NoMac CI VM fetches both same-run staging inputs
+from the verified build jobs. Intel execution requires Rosetta; jobs install
+it with noninteractive sudo when absent. These transfers expire after one day.
+The signer removes secrets
 from its child process environment, imports the identity into a disposable
 Keychain, and signs both architectures with hardened runtime and Apple's secure
 timestamp. It removes the temporary input files after import and notarization
@@ -47,6 +49,9 @@ artifact digest, and signing fingerprint. Installed standalone tools and their
 tarballs do not support stapling. Apple publishes their tickets for online
 assessment. Stapleable app bundles carry the ticket in the shipped artifact.
 [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+CI qualifies NoMac's macOS image. It does not exercise the oldest supported
+macOS version or native Intel hardware.
 
 Every release starts as a candidate run, built with
 `node tools/release/cli.mjs candidate PRODUCT VERSION` (see the
