@@ -52,7 +52,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_millis(500);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const ATTACHED: u8 = 16;
 const ATTACH: u8 = 17;
-const RESUME_CAPTURE: u8 = 18;
+pub(super) const RESUME_CAPTURE: u8 = 18;
 const REPLAY: u8 = 19;
 /// A follower's request for the terminal's state and milestones, answered
 /// with one JSON frame.
@@ -599,6 +599,7 @@ struct State {
     closed: bool,
     operator: Option<Arc<UnixStream>>,
     capture_paused: bool,
+    attached_size: Option<[u8; 4]>,
     delivering: bool,
     /// When output, or a delivered message, last reached the terminal.
     changed: Option<Instant>,
@@ -1117,7 +1118,11 @@ impl Sessions {
         let cursor = position.map(|offset| terminal.cursor(offset)).transpose()?;
         page["next_cursor"] = json!(cursor);
         if page["closed"] == false {
-            page["attach_command"] = json!(crate::features::agents::attach_command(root, id));
+            let attach = crate::features::agents::attach_command(root, id);
+            if page["capture_paused"] == true && page["operator_attached"] == false {
+                page["resume_capture_command"] = json!(format!("{attach} --resume-capture"));
+            }
+            page["attach_command"] = json!(attach);
         } else if let Some(status) = execution_exit_status(root, id) {
             page["exit_status"] = json!(status);
         }
@@ -1529,8 +1534,13 @@ fn handshake(
     }
     write_frame(stream.as_ref(), ATTACHED, &[])?;
     if mode == RESUME_CAPTURE {
-        state.capture_paused = false;
-        state.reset_codex_observation(true);
+        if state.capture_paused {
+            state.capture_paused = false;
+            state.reset_codex_observation(true);
+            let size = state.attached_size.take();
+            drop(state);
+            refresh_screen(terminal, size)?;
+        }
         return Ok(None);
     }
     // Only the MCP connection keeps capture paused after a private attachment.
@@ -1553,6 +1563,13 @@ fn handshake(
 /// Relays an attachment's keyboard and resize frames until it detaches.
 fn relay_input(terminal: &Terminal, stream: &UnixStream) {
     while let Ok(Some((kind, bytes))) = read_frame(stream) {
+        if kind == RESUME_CAPTURE && bytes.is_empty() {
+            terminal.state().capture_paused = false;
+            break;
+        }
+        if kind == RESIZE {
+            terminal.state().attached_size = bytes.as_slice().try_into().ok();
+        }
         if !matches!(kind, DATA | RESIZE) || terminal.send(kind, &bytes).is_err() {
             break;
         }
@@ -1560,11 +1577,30 @@ fn relay_input(terminal: &Terminal, stream: &UnixStream) {
     end_attachment(terminal, stream);
 }
 
+// Trigger a fresh Claude frame without typing into an unknown prompt. The
+// final size is the operator's, even if the application coalesces SIGWINCH.
+fn refresh_screen(terminal: &Terminal, size: Option<[u8; 4]>) -> Result<()> {
+    if terminal.kind == "claude"
+        && let Some([a, b, c, d]) = size
+    {
+        let rows = u16::from_be_bytes([a, b]);
+        let cols = u16::from_be_bytes([c, d]);
+        let alternate = if rows > 1 { rows - 1 } else { 2 };
+        terminal.send(RESIZE, &resize(alternate, cols))?;
+        terminal.send(RESIZE, &resize(rows, cols))?;
+    }
+    Ok(())
+}
+
 fn end_attachment(terminal: &Terminal, stream: &UnixStream) {
     let _ = stream.shutdown(Shutdown::Both);
     let mut state = terminal.state();
     state.operator = None;
-    if !state.capture_paused && terminal.kind == "codex" {
+    if !state.capture_paused && terminal.kind == "claude" {
+        let size = state.attached_size.take();
+        drop(state);
+        let _ = refresh_screen(terminal, size);
+    } else if !state.capture_paused && terminal.kind == "codex" {
         state.codex_grace_until = Some(Instant::now() + QUIET);
     }
 }
@@ -1707,6 +1743,12 @@ fn attach_mode(root: &Path, id: &str, mode: u8) -> Result<u8> {
         .set_read_timeout(None)
         .map_err(|error| attach_error("clear attachment deadline", &error))?;
     let raw = RawMode::enter();
+    if raw.0.is_none() {
+        return Err(Error::new(
+            "terminal_attach",
+            "could not enable keyboard input in raw mode; attach from an interactive terminal",
+        ));
+    }
     let (focus, pending, late) = focus::Mode::capture(raw.0.is_some())
         .map_err(|error| attach_error("capture terminal focus mode", &error))?;
     let signals = relay::Signals::register()?;

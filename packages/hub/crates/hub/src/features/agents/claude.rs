@@ -210,7 +210,8 @@ const IDLE_MARKERS: &[&str] = &["? for shortcuts", "shift+tab to cycle"];
 /// one runs. It never makes a screen count as idle.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn input_ready(output: &[u8], running: bool) -> Result<(), Busy> {
-    let text = visible_text(&output[frame_start(output)..]).to_lowercase();
+    let frame = &output[frame_start(output)..];
+    let text = visible_text(frame).to_lowercase();
     if PROMPT_MARKERS.iter().any(|marker| text.contains(marker)) {
         return Err(Busy::Prompt);
     }
@@ -219,7 +220,18 @@ pub(crate) fn input_ready(output: &[u8], running: bool) -> Result<(), Busy> {
     }
     if IDLE_MARKERS.iter().any(|marker| text.contains(marker)) {
         Ok(())
-    } else if running {
+    } else if running
+        || (text
+            .trim_start()
+            .starts_with(['✶', '✻', '✽', '✢', '✳', '·'])
+            && text
+                .trim()
+                .chars()
+                .skip(1)
+                .all(|c| c.is_ascii_digit() || c.is_whitespace())
+            // A completed turn can leave its last spinner on screen.
+            && progress(frame) != Some(false))
+    {
         Err(Busy::Running)
     } else {
         Err(Busy::Unknown)
@@ -454,8 +466,8 @@ mod tests {
         let tick = "\x1b[?2026h\x1b[?25l\x1b[2D\x1b[4B\r\x1b[7A\x1b[38;2;215;119;87m\u{2736}\x1b[25G\x1b[38;2;153;153;153m7\x1b[39m\r\r\n\r\n\r\n\x1b[2C\x1b[4A\x1b[?25h\x1b[?2026l";
         let running = format!("{footer}{start}{}", tick.repeat(3));
         assert_eq!(progress(running.as_bytes()), Some(true));
-        // The latest update alone shows no marker; the report decides.
-        assert_eq!(input_ready(running.as_bytes(), false), Err(Busy::Unknown));
+        // The spinner itself is enough even if capture missed the report.
+        assert_eq!(input_ready(running.as_bytes(), false), Err(Busy::Running));
         assert_eq!(input_ready(running.as_bytes(), true), Err(Busy::Running));
         // The turn ends with a summary line and a cleared report. This screen
         // shows no idle marker, so it stays unrecognized, never idle.

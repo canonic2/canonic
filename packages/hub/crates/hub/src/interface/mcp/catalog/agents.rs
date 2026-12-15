@@ -68,7 +68,7 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         "agent_stop",
-        "End a host-thread agent and archive its thread where supported, or get the process_stop action for a live agent terminal.",
+        "Stop a terminal this connection started, return a process_stop action for other terminals, or end a host thread and archive it where supported.",
         &["workspace", "agent", "if_operation_sequence", "request_id"],
         &["agent"],
     ),
@@ -128,9 +128,7 @@ fn schema(tool: &str, field: &str) -> Value {
             "Agent ID, or the execution ID agent_start returned for a terminal this connection started.",
         ),
         "agent" if tool == "agent_show" => text("Agent ID or terminal execution ID."),
-        "agent" if tool == "agent_stop" => {
-            text("Agent ID, or terminal execution ID for stop instructions.")
-        }
+        "agent" if tool == "agent_stop" => text("Agent ID or terminal execution ID."),
         "agent" => text("Agent ID."),
         "execution" if tool == "agent_wait" => text(
             "Execution ID returned by agent_start or hub agent start; any same-user terminal of this project.",

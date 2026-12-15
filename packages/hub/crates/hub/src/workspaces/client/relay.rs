@@ -227,6 +227,7 @@ fn input(
     pipe: bool,
     detach_key: Option<u8>,
 ) -> Result<()> {
+    const SHARE: u8 = 0x1e; // Ctrl+^ shares future output on detach.
     let mut relayed = move |bytes: &[u8]| match late.as_mut() {
         Some(late) => late.filter(bytes),
         None => bytes.to_vec(),
@@ -251,9 +252,14 @@ fn input(
         let mut buffer = vec![0; 16 * 1024];
         loop {
             match std::io::stdin().lock().read(&mut buffer) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Ok(0) | Err(_) => {
-                    if pipe && let Some(stream) = writer.upgrade() {
-                        let _ = write_frame(&*stream, INPUT_END, &[]);
+                    if let Some(stream) = writer.upgrade() {
+                        if pipe {
+                            let _ = write_frame(&*stream, INPUT_END, &[]);
+                        } else if detach_key.is_some() {
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                        }
                     }
                     return;
                 }
@@ -261,13 +267,21 @@ fn input(
                     let Some(stream) = writer.upgrade() else {
                         return;
                     };
-                    let detach = detach_key
-                        .and_then(|key| buffer[..count].iter().position(|byte| *byte == key));
+                    let detach = detach_key.and_then(|key| {
+                        buffer[..count]
+                            .iter()
+                            .position(|b| *b == key || *b == SHARE)
+                    });
                     let bytes = relayed(&buffer[..detach.unwrap_or(count)]);
                     if !bytes.is_empty() && write_frame(&*stream, DATA, &bytes).is_err() {
                         return;
                     }
                     if detach.is_some() {
+                        #[cfg(target_os = "macos")]
+                        if detach.is_some_and(|index| buffer[index] == SHARE) {
+                            let _ =
+                                write_frame(&*stream, super::agent_terminal::RESUME_CAPTURE, &[]);
+                        }
                         let _ = stream.shutdown(std::net::Shutdown::Both);
                         return;
                     }

@@ -254,7 +254,7 @@ pub(in crate::features::agents) fn terminal_view(root: &Path, execution: &Execut
         view["observation_hint"] = json!(super::TERMINAL_OBSERVATION_HINT);
     }
     #[cfg(target_os = "macos")]
-    if execution.agent_kind.as_deref() == Some("claude") {
+    if turn_observable || execution.agent_kind.as_deref() == Some("claude") {
         crate::workspaces::client::agent_terminal::report_permission_mode(
             root,
             &execution.id,

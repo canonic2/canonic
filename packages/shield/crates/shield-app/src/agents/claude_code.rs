@@ -427,16 +427,19 @@ fn operation(host: &Value) -> Option<Value> {
             let query = text(input.get("query")?, 8192)?;
             Some(json!({"kind":"web","action":"search","query":query,"url":null}))
         }
-        "WebFetch" => {
-            if input
-                .keys()
-                .any(|k| !["url", "prompt"].contains(&k.as_str()))
-            {
-                return None;
-            }
-            let url = text(&host["tool_input"]["url"], 8192)?;
-            Some(json!({"kind":"web","action":"fetch","query":null,"url":url}))
-        }
+        "WebFetch" => web_fetch(input),
         _ => Some(json!({"kind":"unsupported","name":tool})),
     }
+}
+
+fn web_fetch(input: &serde_json::Map<String, Value>) -> Option<Value> {
+    if input.iter().any(|(key, value)| match key.as_str() {
+        "url" | "prompt" => false,
+        "offset" => !value.is_u64(),
+        _ => true,
+    }) {
+        return None;
+    }
+    let url = text(input.get("url")?, 8192)?;
+    Some(json!({"kind":"web","action":"fetch","query":null,"url":url}))
 }
