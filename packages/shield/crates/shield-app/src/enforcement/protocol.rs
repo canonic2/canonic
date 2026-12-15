@@ -995,8 +995,9 @@ fn evaluate_inner(
     let Ok(cwd) = fs::canonicalize(&input.cwd) else {
         return (failure(id, "invalid-context"), 2);
     };
-    // Claude reports the same persistent cwd for shell, file and web tools.
-    // Keep the active launch policy when that cwd is an enrolled descendant.
+    // Claude reports the same persistent cwd for shell, file, web and MCP
+    // tools, and binds MCP servers to the session project. Keep the active
+    // launch policy when that cwd is an enrolled descendant.
     let valid_scope = match (native, &input.operation) {
         (
             Some(NativeContext {
@@ -1008,7 +1009,8 @@ fn evaluate_inner(
                 ..
             }
             | Operation::File { .. }
-            | Operation::Web { .. },
+            | Operation::Web { .. }
+            | Operation::Mcp { .. },
         ) => cwd.starts_with(root),
         _ => owns_context(root, &cwd),
     };

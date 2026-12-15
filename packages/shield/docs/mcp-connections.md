@@ -15,7 +15,10 @@ need to match the pack. Detection neither starts the server nor edits its settin
 
 Claude discovery uses the stable project root's `.mcp.json` and the exact
 project entry in the user's `.claude.json`; changing the tool's working directory
-does not load descendant MCP or settings files. Project-file servers need an
+does not load descendant MCP or settings files. The same holds for connections
+Shield set up, and Claude MCP calls made from a nested Shield project inside the
+session project, such as a worktree, follow the session project's policy.
+Project-file servers need an
 applicable `enabledMcpjsonServers` entry or `enableAllProjectMcpServers: true`.
 User settings can supply approval directly. Repository settings contribute
 approval only with recorded workspace trust in the user's project state;

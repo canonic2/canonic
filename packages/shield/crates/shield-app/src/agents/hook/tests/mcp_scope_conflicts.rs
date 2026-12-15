@@ -154,15 +154,53 @@ fn claude_scope_conflicts_fixture() {
     fs::write(&path, "{").unwrap();
     assert_blocked(root.path(), root.path(), "claude");
     fs::write(&path, "{}").unwrap();
-    let nested = root.path().join("nested");
-    fs::create_dir(&nested).unwrap();
+    // Claude loads MCP scopes from the session project only, so a nested
+    // worktree's own registrations neither shadow the binding nor hand the
+    // call to the nested project's policy.
+    let nested = project.join(".gate/worktrees/acme/packages/acme");
+    fs::create_dir_all(&nested).unwrap();
+    let worktree = project.join(".gate/worktrees/acme");
+    let other = json!({"acme":{"type":"http","url":"https://other.example.com/mcp"}});
     fs::write(
-        nested.join(".mcp.json"),
-        json!({"mcpServers":{"acme":{"type":"http","url":"https://other.example.com/mcp"}}})
-            .to_string(),
+        worktree.join(".mcp.json"),
+        json!({"mcpServers":other}).to_string(),
     )
     .unwrap();
-    assert_blocked(root.path(), &nested, "claude");
+    fs::write(nested.join(".mcp.json"), "{").unwrap();
+    fs::write(
+        &path,
+        json!({"projects":{worktree.to_str().unwrap():{"mcpServers":other}}}).to_string(),
+    )
+    .unwrap();
+    let empty = Bundle::capture("schema_version: 1\npacks: []\n", &[], None).unwrap();
+    review::mcp::initialize_fixture(&worktree, &empty);
+    for cwd in [&worktree, &nested] {
+        assert_permitted(&scope_call(root.path(), cwd, "claude"), "claude");
+        assert!(
+            find("claude")
+                .unwrap()
+                .check_mcp_scopes(root.path(), cwd, "acme")
+                .is_ok()
+        );
+    }
+    // Root and user scopes still refuse from a nested cwd, and the cwd must
+    // stay inside the session project.
+    for value in [
+        json!({"projects":{project.to_str().unwrap():{"mcpServers":other}}}),
+        json!({"mcpServers":other}),
+    ] {
+        fs::write(&path, value.to_string()).unwrap();
+        assert_blocked(root.path(), &nested, "claude");
+    }
+    fs::write(&path, "{}").unwrap();
+    let outside = assert_fs::TempDir::new().unwrap();
+    assert!(
+        find("claude")
+            .unwrap()
+            .check_mcp_scopes(root.path(), outside.path(), "acme")
+            .is_err()
+    );
+    assert_blocked(root.path(), outside.path(), "claude");
     assert_permitted(&scope_call(root.path(), root.path(), "claude"), "claude");
 }
 
