@@ -146,7 +146,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS x64, runner: macos-15-intel, target: x86_64-apple-darwin, timeout: 150 }
+          - { name: macOS x64 (Rosetta), runner: nomac, target: x86_64-apple-darwin, timeout: 150 }
           - { name: macOS ARM64, runner: nomac, target: aarch64-apple-darwin, timeout: 55 }
     defaults:
       run:
@@ -170,6 +170,17 @@ jobs:
           if ! rustup default >/dev/null 2>&1; then
             rustup default "$(rustup show active-toolchain | awk '{print $1}')"
           fi
+          if [[ "$RELEASE_TARGET" == x86_64-apple-darwin ]]; then
+            if ! /usr/bin/arch -x86_64 /usr/bin/true; then
+              sudo -n /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+            fi
+            # Keep the builders' host/target admission: run the pinned Intel
+            # compiler and xtask under Rosetta rather than weakening the guard.
+            toolchain="$(rustup show active-toolchain | awk '{print $1}')"
+            toolchain="${toolchain%-aarch64-apple-darwin}-x86_64-apple-darwin"
+            rustup toolchain install "$toolchain" --profile minimal --component llvm-tools
+            printf 'RUSTUP_TOOLCHAIN=%s\n' "$toolchain" >> "$GITHUB_ENV"
+          fi
           echo "$cargo_bin" >> "$GITHUB_PATH"
       - name: Ensure JDK 17 is installed
         if: inputs.product == 'testrun'
@@ -186,7 +197,7 @@ jobs:
             printf 'JAVA_HOME=%s\n' "$java_home" >> "$GITHUB_ENV"
             printf '%s/bin\n' "$java_home" >> "$GITHUB_PATH"
           fi
-      - name: Build and smoke-test native macOS archive
+      - name: Build and smoke-test macOS archive (Intel runs under Rosetta)
         run: cargo xtask release-build "$RELEASE_VERSION" "$RELEASE_TARGET" --output ../../release-output
       - name: Transfer verified macOS inputs to the signing runner
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -384,7 +395,8 @@ jobs:
     needs: build-macos
     if: *trusted-release
     name: Sign macOS
-    runs-on: macos-15
+    # Clean NoMac CI VM; release identities never enter a persistent build pool.
+    runs-on: nomac
     timeout-minutes: 20
     environment: macos-release
     permissions:
@@ -395,6 +407,11 @@ jobs:
     steps:
       - *main-checkout
       - *node
+      - name: Ensure Rosetta is available for Intel smoke tests
+        run: |
+          if ! /usr/bin/arch -x86_64 /usr/bin/true; then
+            sudo -n /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-input-${{ inputs.product }}-aarch64-apple-darwin

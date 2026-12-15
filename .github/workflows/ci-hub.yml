@@ -107,9 +107,8 @@ jobs:
     needs: [changes, macos-scope]
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' && needs.macos-scope.result != 'failure' && (github.event_name != 'pull_request' || needs.macos-scope.outputs.run == 'true') }}
     name: Test / macOS
-    # Route trusted canonic2/canonic runs to NoMac CI to avoid GitHub's
-    # macos-15 arm64 queue; fork PR protection relies on repo approval policy.
-    runs-on: ${{ github.repository == 'canonic2/canonic' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'canonic2/canonic')) && 'nomac' || 'macos-15' }}
+    # NoMac CI gives every job a fresh VM, including fork pull requests.
+    runs-on: nomac
     timeout-minutes: 45
     defaults:
       run:

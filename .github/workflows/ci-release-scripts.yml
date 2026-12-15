@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/scripts/cli_release_workflow.test.mjs'
       - '.github/workflows/cd-cli-release.yml'
+      - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/ci-hub.yml'
       - '.github/workflows/ci-release-scripts.yml'
       - 'release/**'
       - 'tools/release/**'

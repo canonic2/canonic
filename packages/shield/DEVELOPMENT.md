@@ -158,12 +158,16 @@ directly.
 
 ### Release candidates
 
-The release workflow builds each target on its native runner with
+The release workflow builds each target with its matching Rust host toolchain using
 `cargo xtask release-build VERSION TARGET --output DIR`. It checks that
 `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md` are prepared for the version,
 builds and smoke-tests the archive, and writes it with its `.sha256` and a
 `candidate.json` naming the commit. `cargo nextest run --locked --package xtask`
 runs the packaging tests.
+
+macOS jobs use fresh NoMac CI VMs. The Intel compiler, build task and archive
+smoke checks run under Rosetta on Apple Silicon; this is not native Intel
+hardware qualification. The ARM64 package builds and runs natively.
 
 ## Native Windows development
 
