@@ -40,17 +40,9 @@ jobs:
             exit 1
           fi
 
-          ci_commit="$RELEASE_COMMIT"
-          # Operator-approved, exact-source recovery of the 0.24.0 candidate.
-          if [[ "$PRODUCT" == testrun && "$RELEASE_COMMIT" == f6363e52dcd8b329dc87d74ddc2f580428370e0f ]]; then
-            ci_commit=3cb242b02c847f70e02c98c77d9fec42ba073f68
-            gh api "repos/$GITHUB_REPOSITORY/compare/$ci_commit...$RELEASE_COMMIT" |
-              jq -e '.status == "ahead" and all(.files[]; (.filename | startswith("packages/hub/")) or .filename == "packages/testrun/xtask/src/notices.rs" or .filename == ".github/workflows/cd-cli-release.yml")' > /dev/null
-            echo "::notice::Additional CI waived for this exact packaging hotfix; reusing passed runtime CI at $ci_commit."
-          fi
           workflow="ci-$PRODUCT.yml"
           run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
-            -f branch=main -f head_sha="$ci_commit" --paginate \
+            -f branch=main -f head_sha="$RELEASE_COMMIT" --paginate \
             --jq '.workflow_runs[]
               | select((.event == "push" or .event == "workflow_dispatch") and .conclusion == "success")
               | .id' |
