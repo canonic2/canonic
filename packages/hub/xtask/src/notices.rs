@@ -107,9 +107,13 @@ fn reviewed_license(package: &Path, item: &Value, crates: &[Value]) -> Option<Pa
             published_commit(item).as_deref() == Some("d74c030d9dc4f3cae02146d1f497ff62726ef09a");
         return reviewed.then(|| package.join("../shield/third-party/simd-0.8.0.LICENSE"));
     }
-    if matches!(name, "jsonschema-regex" | "jsonschema-value")
-        && version == "0.63.2"
-        && repository == "https://github.com/Stranger6667/jsonschema"
+    // These reviewed split-crate releases omit the license bundled by their
+    // matching jsonschema release. Keep unknown versions fail-closed.
+    if matches!(
+        (name, version),
+        ("jsonschema-regex" | "jsonschema-value", "0.63.2" | "0.65.0")
+            | ("jsonschema-graph", "0.65.0")
+    ) && repository == "https://github.com/Stranger6667/jsonschema"
     {
         return crates
             .iter()
@@ -244,6 +248,33 @@ pub fn stage_notices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jsonschema_split_crates_use_only_the_matching_release_license() {
+        let package = Path::new("/acme/hub");
+        let parent = json!({"name":"jsonschema", "version":"0.65.0", "license":"MIT",
+            "source":"registry+https://github.com/rust-lang/crates.io-index",
+            "repository":"https://github.com/Stranger6667/jsonschema",
+            "manifest_path":"/registry/jsonschema/Cargo.toml"});
+        for name in ["jsonschema-graph", "jsonschema-regex", "jsonschema-value"] {
+            let mut child = parent.clone();
+            child["name"] = json!(name);
+            assert_eq!(
+                reviewed_license(package, &child, std::slice::from_ref(&parent)),
+                Some(PathBuf::from("/registry/jsonschema/LICENSE"))
+            );
+            assert_eq!(reviewed_license(package, &child, &[]), None);
+            for field in ["version", "source", "repository", "license"] {
+                let mut different = parent.clone();
+                different[field] = json!("different");
+                assert_eq!(reviewed_license(package, &child, &[different]), None);
+            }
+            child["version"] = json!("0.65.1");
+            let mut newer = parent.clone();
+            newer["version"] = child["version"].clone();
+            assert_eq!(reviewed_license(package, &child, &[newer]), None);
+        }
+    }
 
     #[test]
     fn internal_language_crates_stage_as_first_party() {
