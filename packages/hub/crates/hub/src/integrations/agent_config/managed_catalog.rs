@@ -188,8 +188,9 @@ impl Route {
     }
 }
 
+/// Whether a published entry, an HTTP entry or a relay entry, reaches `target`.
 pub(crate) fn accepts_target(value: &Value, target: &str) -> bool {
-    value["url"].as_str().is_some_and(|url| {
+    crate::integrations::mcp_config::bridge::BridgeArgs::entry_address(value).is_some_and(|url| {
         url::Url::parse(url).is_ok_and(|url| &url[url::Position::BeforePath..] == target)
     })
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `hub setup` now publishes MCP servers with Hub-owned logins to every agent, not only Claude Code and Codex. Agents without a headers helper, such as Antigravity CLI, Gemini CLI and Copilot CLI, get a stdio entry, `hub mcp auth relay`, that starts Hub's credential manager and reuses a login made once from Claude Code or Codex. Claude Code and Copilot CLI can't both use a Hub-owned server in one project, because they share `.mcp.json`; select one.
+
 ## 0.86.0
 
 - Breaking change: on macOS, Claude Code launches now stop with a setup or repair action when the checkout requires Shield but its hooks or enforcement are not ready. Hub tries routine Shield setup once when hooks are in place; disabled enforcement stays disabled. Finish the reported action before retrying.

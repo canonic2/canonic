@@ -1508,12 +1508,14 @@ fn prepare(
     );
     let bridge_servers: BTreeSet<_> = desired
         .values()
-        .filter(|item| BridgeArgs::from_entry(&item.value).is_some())
+        .filter(|item| {
+            BridgeArgs::from_entry(&item.value).is_some() || BridgeArgs::is_relay_entry(&item.value)
+        })
         .map(|item| item.server.clone())
         .collect();
     if !bridge_servers.is_empty() {
         notes.push(ReviewNote::entries(
-            "Hub-owned logins: log in through one agent (`codex mcp login SERVER`, or /mcp in Claude Code); other same-user agents reuse the project's login by default; native mode requires a local login per agent"
+            "Hub-owned logins: log in once from Claude Code (/mcp) or Codex (`codex mcp login SERVER`); other same-user agents reuse that login by default; native mode requires a local login per agent"
                 .into(),
             bridge_servers,
         ));

@@ -1,8 +1,9 @@
 //! Passthrough entries: the native HTTP entry that reaches a remote server
 //! through Hub's loopback passthrough and names `hub mcp auth headers` as its
-//! headers helper, how to read one back from a native entry, and the project
-//! credential IDs carried by passthrough entries. Earlier stdio bridge
-//! entries are still recognized so setup can rewrite them.
+//! headers helper, the arguments of the stdio relay entry for agents without
+//! a headers helper, how to read a passthrough entry back, and the project
+//! credential IDs passthrough entries carry. Earlier stdio bridge entries are
+//! still recognized so setup can rewrite them.
 
 use super::Client;
 use crate::integrations::mcp_auth::passthrough::Address;
@@ -33,6 +34,8 @@ pub(crate) struct Legacy {
 }
 
 const PREFIX: [&str; 3] = ["mcp", "auth", "bridge"];
+/// The arguments after `hub` of the relay, before its passthrough address.
+const RELAY: [&str; 3] = ["mcp", "auth", "relay"];
 /// The arguments after `hub` of the headers helper.
 const HELPER: &str = "mcp auth headers";
 
@@ -52,13 +55,62 @@ impl BridgeArgs {
     /// headers helper runs `command`: `hub` or an absolute path to it. The
     /// entry carries no OAuth client settings; the agent registers with Hub.
     pub(crate) fn entry_running(&self, client: Client, command: &str) -> Value {
-        let url = self
-            .address()
-            .map_or_else(|_| self.url.clone(), |address| address.url(PORT));
+        let url = self.passthrough_url();
         let helper = format!("{command} {HELPER}");
         match client {
             Client::Claude => json!({"type": "http", "url": url, "headersHelper": helper}),
             Client::Codex => json!({"url": url, "http_headers_helper": helper}),
+        }
+    }
+
+    fn passthrough_url(&self) -> String {
+        self.address()
+            .map_or_else(|_| self.url.clone(), |address| address.url(PORT))
+    }
+
+    /// The arguments after `hub` of the stdio relay entry that reaches this
+    /// server through the passthrough, for agents without a headers helper.
+    pub(crate) fn relay_args(&self) -> Vec<String> {
+        RELAY
+            .iter()
+            .map(|part| (*part).to_owned())
+            .chain([self.passthrough_url()])
+            .collect()
+    }
+
+    /// Whether a native entry, in any agent's format, runs the relay.
+    pub(crate) fn is_relay_entry(entry: &Value) -> bool {
+        let runs_hub = entry
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(is_hub);
+        let args = entry.get("args").and_then(Value::as_array);
+        runs_hub
+            && args.is_some_and(|args| {
+                args.len() == RELAY.len() + 1
+                    && args.iter().zip(RELAY).all(|(arg, part)| arg == part)
+            })
+    }
+
+    /// The passthrough address a native entry reaches: its `url`, or a relay
+    /// entry's last argument. Managed routes read and rewrite it in both.
+    pub(crate) fn entry_address(entry: &Value) -> Option<&str> {
+        if Self::is_relay_entry(entry) {
+            return entry["args"].as_array()?.last()?.as_str();
+        }
+        entry.get("url")?.as_str()
+    }
+
+    /// Replace the address [`Self::entry_address`] reads.
+    pub(crate) fn set_entry_address(entry: &mut Value, address: String) {
+        if Self::is_relay_entry(entry)
+            && let Some(last) = entry["args"]
+                .as_array_mut()
+                .and_then(|args| args.last_mut())
+        {
+            *last = Value::String(address);
+        } else {
+            entry["url"] = Value::String(address);
         }
     }
 
@@ -452,6 +504,42 @@ mod tests {
         assert_eq!(BridgeArgs::from_entry(&direct), None);
         let stdio = json!({"type": "stdio", "command": "hub", "args": ["mcp", "serve"]});
         assert_eq!(BridgeArgs::from_entry(&stdio), None);
+    }
+
+    #[test]
+    fn relay_entries_carry_the_passthrough_address_and_run_hub() {
+        let relay = args().relay_args();
+        assert_eq!(
+            relay,
+            [
+                "mcp",
+                "auth",
+                "relay",
+                "http://127.0.0.1:4850/p/3f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913/c/1234.5678/https/mcp.example.com/mcp"
+            ]
+        );
+        let mut entry = json!({"command": "hub", "args": relay});
+        assert!(BridgeArgs::is_relay_entry(&entry));
+        assert_eq!(BridgeArgs::from_legacy_entry(&entry), None);
+        entry["command"] = json!("acme");
+        assert!(!BridgeArgs::is_relay_entry(&entry));
+        let serve = json!({"command": "hub", "args": ["mcp", "serve"]});
+        assert!(!BridgeArgs::is_relay_entry(&serve));
+
+        // Managed routes read and rewrite the address in either entry form.
+        entry["command"] = json!("hub");
+        BridgeArgs::set_entry_address(&mut entry, "http://127.0.0.1:4850/x".into());
+        assert_eq!(
+            BridgeArgs::entry_address(&entry),
+            Some("http://127.0.0.1:4850/x")
+        );
+        assert_eq!(entry["args"][2], "relay");
+        let mut http = args().entry_running(Client::Claude, "hub");
+        BridgeArgs::set_entry_address(&mut http, "http://127.0.0.1:4850/y".into());
+        assert_eq!(
+            BridgeArgs::entry_address(&http),
+            Some("http://127.0.0.1:4850/y")
+        );
     }
 
     #[test]

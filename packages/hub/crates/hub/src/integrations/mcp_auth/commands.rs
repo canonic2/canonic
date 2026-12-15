@@ -50,7 +50,9 @@ pub(crate) fn headers() -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn ensure_headers_listener(expected: Option<u16>, catalog: bool) -> Result<()> {
+/// Start the manager when needed and confirm its passthrough holds the
+/// configured port, which it returns.
+pub(crate) fn ensure_headers_listener(expected: Option<u16>, catalog: bool) -> Result<u16> {
     let until = std::time::Instant::now() + Duration::from_secs(10);
     let env = environment()?;
     let settings = env.home.settings();
@@ -69,7 +71,7 @@ pub(crate) fn ensure_headers_listener(expected: Option<u16>, catalog: bool) -> R
         if super::transport::committed_port(&env.home, until, expected.is_some(), catalog)?
             == Some(port)
         {
-            return Ok(());
+            return Ok(port);
         }
         let (root, identity) = client::ensure(&env.home, &env.overrides, until)?;
         let remaining = until.saturating_duration_since(std::time::Instant::now());
@@ -132,7 +134,7 @@ pub(crate) fn ensure_headers_listener(expected: Option<u16>, catalog: bool) -> R
             std::time::Instant::now() < until,
             "Auth headers deadline expired"
         );
-        return Ok(());
+        return Ok(port);
     }
 }
 

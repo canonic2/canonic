@@ -16,7 +16,7 @@ mod mcp_auth;
 mod mcp_fixtures;
 #[cfg(any(unix, windows))]
 mod mcp_updates;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod owned_child;
 #[cfg(unix)]
 mod plugins;
