@@ -29,7 +29,14 @@ jobs:
             status="$(gh api repos/canonic2/canonic/actions/runs/49655850157 --jq '.status')"
             if [[ "$status" == completed ]]; then
               conclusion="$(gh api repos/canonic2/canonic/actions/runs/49655850157 --jq '.conclusion')"
-              [[ "$conclusion" == success ]] || { echo "Candidate ended: $conclusion" >&2; exit 1; }
+              if [[ "$conclusion" != success ]]; then
+                gh api repos/canonic2/canonic/actions/jobs/152948416508/logs --allow-escape-sequences \
+                  | grep -E 'error:|Error:|Error|failed|Failed' \
+                  | tail -12 \
+                  | while IFS= read -r line; do printf '::error::%s\n' "$line"; done
+                echo "Candidate ended: $conclusion" >&2
+                exit 1
+              fi
               gh api repos/canonic2/canonic/actions/workflows/cd-hub.yml/dispatches \
                 --method POST -H 'X-GitHub-Api-Version: 2026-03-10' \
                 -f ref=main -f 'inputs[version]=0.86.0' \
