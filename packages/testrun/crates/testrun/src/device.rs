@@ -64,18 +64,26 @@ impl Runners {
         serial: &str,
         device_id: u32,
         team: Option<&str>,
+        bundle: Option<&str>,
         source: &Path,
     ) -> Result<Value> {
-        let selection = crate::host_setup::select(team).await?;
+        let selection = crate::host_setup::select(team, bundle).await?;
         if self.runners.contains_key(serial) {
             return Err(Error::new(
                 "TARGET_BUSY",
                 "This physical target already has an owned runner",
             ));
         }
-        let mut prepared =
-            PreparedRunner::start(serial, device_id, &selection.runner_team_id, source).await?;
+        let mut prepared = PreparedRunner::start(
+            serial,
+            device_id,
+            &selection.runner_team_id,
+            &selection.runner_bundle_id,
+            source,
+        )
+        .await?;
         prepared.signing["source"] = json!(selection.source);
+        prepared.signing["runnerBundleId"] = json!(selection.runner_bundle_id);
         let runner = prepared.runner.clone();
         let directory = prepared.configuration_dir.clone();
         self.publish_when_ready(serial, prepared, async move {

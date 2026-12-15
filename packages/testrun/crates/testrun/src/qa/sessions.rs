@@ -194,6 +194,7 @@ impl Server {
                             Error::new("USB_UNAVAILABLE", "Physical target has no USB connection")
                         })?,
                         input.runner_team_id.as_deref(),
+                        input.runner_bundle_id.as_deref(),
                         &source,
                     )
                     .await?;

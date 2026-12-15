@@ -296,6 +296,52 @@ builds refuse `--prepare` and unsupported build extension options rather than
 ignoring them. Version-1 [Expo workflows](projects.md) continue to provide their
 existing preparation, server, check, readiness and opening operations.
 
+## Sign iPhone runners for the whole project
+
+Testrun inspects a physical iPhone through an XCTest runner that it builds and
+signs with an Apple development team. `ios.signing` and each of its fields are
+optional: leave them out if the project never uses XCTest on a phone. HID
+connections, simulators, Android devices and browsers never read them. To have
+everyone on the project sign the runner with the same team, commit that team in
+`testrun.yml`:
+
+```yaml
+version: 2
+ios:
+  signing:
+    team_id: ACME000001
+```
+
+Each team builds the runner under its own bundle ID,
+`com.canonic.testrun.RunnerTests.TEAM_ID`. If the team must use an App ID it
+registered itself, such as one covered by a wildcard profile, add it without
+Xcode's `.xctrunner` suffix:
+
+```yaml
+version: 2
+ios:
+  signing:
+    team_id: ACME000001
+    runner_bundle_id: com.example.acme.RunnerTests
+```
+
+A runner `connect` with setup made from the project folder uses these values.
+Testrun reads `testrun.yml` or `.config/testrun.yml` in the current directory,
+merged with `testrun.local.yml`. Values set on the connection itself come first,
+then the project's, then the host default from `testrun signing setup`.
+Everyone still needs an Apple Development certificate for the team in Xcode:
+without one, setup returns `SIGNING_IDENTITY_REQUIRED`, and Testrun never signs
+with another team instead. Team and bundle IDs are not secrets.
+
+To use another team on your own Mac, override it in `testrun.local.yml`:
+
+```yaml
+version: 2
+ios:
+  signing:
+    team_id: ACME000002
+```
+
 ## Local settings and existing files
 
 An ignored `testrun.local.yml` beside the selected base file uses the same version and may specialize

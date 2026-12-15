@@ -1,6 +1,6 @@
 //! Verified signed XCTest products, serialized per build key and retained across sessions.
 use super::{
-    preparation::{RUNNER_BUNDLE, StepLogs, utf8},
+    preparation::{StepLogs, runner_app, utf8},
     signing,
 };
 use crate::{
@@ -110,8 +110,15 @@ fn products(entry: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((app, descriptors.remove(0)))
 }
 
-async fn verify(entry: &Path, team: &str, serial: &str, logs: &StepLogs) -> Result<Value> {
+async fn verify(
+    entry: &Path,
+    team: &str,
+    serial: &str,
+    bundle: &str,
+    logs: &StepLogs,
+) -> Result<Value> {
     let (app, _) = products(entry)?;
+    let installed = runner_app(bundle);
     let info: plist::Value = plist::from_file(app.join("Info.plist")).map_err(|_| {
         Error::new(
             "RUNNER_CACHE_INVALID",
@@ -122,7 +129,7 @@ async fn verify(entry: &Path, team: &str, serial: &str, logs: &StepLogs) -> Resu
         .as_dictionary()
         .and_then(|info| info.get("CFBundleIdentifier"))
         .and_then(plist::Value::as_string)
-        != Some(RUNNER_BUNDLE)
+        != Some(installed.as_str())
     {
         return Err(Error::new(
             "RUNNER_CACHE_INVALID",
@@ -155,7 +162,7 @@ async fn verify(entry: &Path, team: &str, serial: &str, logs: &StepLogs) -> Resu
             "Runner provisioning profile is malformed",
         )
     })?;
-    let report = signing::profile(&profile, team, serial, RUNNER_BUNDLE, SystemTime::now())?;
+    let report = signing::profile(&profile, team, serial, &installed, SystemTime::now())?;
     let certificate = entry.join(format!("certificate-{}-", uuid::Uuid::new_v4()));
     logs.run(
         "verify",
@@ -197,6 +204,7 @@ pub(super) async fn acquire(
     source: &Path,
     serial: &str,
     team: &str,
+    bundle: &str,
     logs: &StepLogs,
 ) -> Result<Products> {
     let xcode = process::run(
@@ -231,6 +239,7 @@ pub(super) async fn acquire(
         &digest(source)?,
         serial,
         team,
+        bundle,
         &[&xcode.bytes, &sdk.bytes, &sdk_build.bytes, &identity.bytes],
     );
     let home = std::env::var_os("HOME")
@@ -240,8 +249,8 @@ pub(super) async fn acquire(
         &root,
         &key,
         team,
-        async |entry: &Path| build(entry, source, serial, team, logs).await,
-        async |entry: &Path| verify(entry, team, serial, logs).await,
+        async |entry: &Path| build(entry, source, serial, team, bundle, logs).await,
+        async |entry: &Path| verify(entry, team, serial, bundle, logs).await,
     )
     .await
 }
@@ -332,6 +341,7 @@ async fn build(
     source: &Path,
     serial: &str,
     team: &str,
+    bundle: &str,
     logs: &StepLogs,
 ) -> Result<()> {
     let arguments = build_arguments(
@@ -339,6 +349,7 @@ async fn build(
         utf8(&entry.join("build"))?,
         serial,
         team,
+        bundle,
     );
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     logs.run(
@@ -351,7 +362,13 @@ async fn build(
 }
 
 /// `xcodebuild` arguments for one signed runner build.
-fn build_arguments(project: &str, derived_data: &str, serial: &str, team: &str) -> Vec<String> {
+fn build_arguments(
+    project: &str,
+    derived_data: &str,
+    serial: &str,
+    team: &str,
+    bundle: &str,
+) -> Vec<String> {
     [
         "build-for-testing",
         "-project",
@@ -372,18 +389,21 @@ fn build_arguments(project: &str, derived_data: &str, serial: &str, team: &str) 
         "-allowProvisioningUpdates",
         "-allowProvisioningDeviceRegistration",
         &format!("DEVELOPMENT_TEAM={team}"),
+        // An App ID belongs to one team, so the project's own ID is replaced.
+        &format!("PRODUCT_BUNDLE_IDENTIFIER={bundle}"),
     ]
     .map(str::to_owned)
     .to_vec()
 }
 
-fn key(source: &str, serial: &str, team: &str, toolchain: &[&[u8]]) -> String {
+fn key(source: &str, serial: &str, team: &str, bundle: &str, toolchain: &[&[u8]]) -> String {
     let mut hash = Sha256::new();
     for input in [
         b"testrun-signed-runner-v1:Release:iphoneos".as_slice(),
         source.as_bytes(),
         serial.as_bytes(),
         team.as_bytes(),
+        bundle.as_bytes(),
     ]
     .into_iter()
     .chain(toolchain.iter().copied())
@@ -399,25 +419,33 @@ mod tests {
     use super::*;
     #[test]
     fn runner_build_lets_xcode_register_the_phone_with_the_team() {
-        let arguments = build_arguments("Acme.xcodeproj", "build", "acme-phone", "ACMETEAM");
+        let arguments = build_arguments(
+            "Acme.xcodeproj",
+            "build",
+            "acme-phone",
+            "ACMETEAM",
+            "com.example.acme.RunnerTests",
+        );
         for expected in [
             "-allowProvisioningUpdates",
             "-allowProvisioningDeviceRegistration",
             "id=acme-phone",
             "DEVELOPMENT_TEAM=ACMETEAM",
+            "PRODUCT_BUNDLE_IDENTIFIER=com.example.acme.RunnerTests",
         ] {
             assert!(arguments.iter().any(|a| a == expected), "{expected}");
         }
     }
 
     #[test]
-    fn cache_identity_changes_with_source_device_team_or_toolchain() {
-        let baseline = key("source", "phone", "team", &[b"xcode", b"sdk"]);
+    fn cache_identity_changes_with_source_device_team_bundle_or_toolchain() {
+        let baseline = key("source", "phone", "team", "bundle", &[b"xcode", b"sdk"]);
         for other in [
-            key("new", "phone", "team", &[b"xcode", b"sdk"]),
-            key("source", "other", "team", &[b"xcode", b"sdk"]),
-            key("source", "phone", "other", &[b"xcode", b"sdk"]),
-            key("source", "phone", "team", &[b"new", b"sdk"]),
+            key("new", "phone", "team", "bundle", &[b"xcode", b"sdk"]),
+            key("source", "other", "team", "bundle", &[b"xcode", b"sdk"]),
+            key("source", "phone", "other", "bundle", &[b"xcode", b"sdk"]),
+            key("source", "phone", "team", "other", &[b"xcode", b"sdk"]),
+            key("source", "phone", "team", "bundle", &[b"new", b"sdk"]),
         ] {
             assert_ne!(baseline, other);
         }

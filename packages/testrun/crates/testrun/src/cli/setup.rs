@@ -109,6 +109,7 @@ fn mcp_setup_context_at(
 
 pub(super) async fn run_signing(
     runner_team_id: Option<String>,
+    bundle: host_setup::BundleChange,
     non_interactive: bool,
     machine: bool,
 ) -> Result<()> {
@@ -116,7 +117,7 @@ pub(super) async fn run_signing(
         runner_team_id,
         !machine && !non_interactive && interactive(),
         host_setup::inspect,
-        |requested| async move { host_setup::setup(requested.as_deref()).await },
+        |requested| async move { host_setup::setup(requested.as_deref(), bundle).await },
         prompt,
     )
     .await?;
@@ -225,7 +226,7 @@ pub(super) async fn execute(input: &Mobile, machine: bool) -> Result<Value> {
         || super::application::execute_ref(input),
         |report| async move {
             let selected = prompt(report).await?;
-            host_setup::setup(Some(&selected)).await?;
+            host_setup::setup(Some(&selected), host_setup::BundleChange::Keep).await?;
             Ok(())
         },
     )

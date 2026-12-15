@@ -36,6 +36,7 @@ pub(crate) async fn serve_with_owner(
         boot,
         window,
         runner_team_id,
+        runner_bundle_id,
         control_path,
         directory,
         app_id: bundle_id,
@@ -124,6 +125,7 @@ pub(crate) async fn serve_with_owner(
         let run = server.call("run.begin", json!({"goalIds":["cli"]})).await?;
         let mut open=json!({"runId":run["runId"],"goalId":"cli","target":{"targetId":target["targetId"],"generation":target["generation"]},"mode":"control","setup":setup,"boot":boot,"window":window});
         if let Some(team)=runner_team_id {open["runnerTeamId"]=json!(team);}
+        if let Some(bundle)=runner_bundle_id {open["runnerBundleId"]=json!(bundle);}
         if let Some(path)=control_path {open["controlPath"]=json!(path);}
         if let Some(mode)=android_capture {open["androidCapture"]=json!(mode);}
         let opened = server.call("session_open",open).await?;

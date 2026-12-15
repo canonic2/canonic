@@ -183,6 +183,13 @@ fn requires_large_browser_fixtures(request: &Value) -> bool {
     }
 }
 
+/// Resolves what only the client knows before a request leaves it: host
+/// paths, and the signing of the project in its working directory.
+fn prepare_on_host(name: &str, args: &mut Value) -> Result<()> {
+    crate::browser::api::prepare_host_paths(name, args)?;
+    crate::host_setup::working_project_signing(name, args)
+}
+
 #[derive(Clone)]
 pub(crate) struct Client {
     identity: Option<identity::Identity>,
@@ -312,7 +319,7 @@ impl Client {
         if name == "connect" {
             return Err(crate::interactive::unsupported_mobile_host());
         }
-        crate::browser::api::prepare_host_paths(name, &mut args)?;
+        prepare_on_host(name, &mut args)?;
         let identity = self.identity()?.clone();
         let request_id = self
             .request_id

@@ -229,7 +229,7 @@ pub(crate) fn internal_tools() -> Vec<Value> {
             "session_open",
             "Open an explicit target for a run goal",
             schema(
-                json!({"runId":string(),"goalId":string(),"target":schema(json!({"targetId":string(),"generation":string()}),vec!["targetId","generation"]),"mode":{"enum":["control","observe"]},"androidCapture":{"enum":["screenshot","stream"]},"controlPath":{"enum":["hid","xctest"]},"requireCapabilities":{"type":"array","items":string()},"boot":{"type":"boolean","default":false},"window":{"type":"boolean","default":false},"setup":{"type":"boolean","default":false},"runnerTeamId":string(),"timeoutMs":{"type":"integer","minimum":1,"maximum":900000}}),
+                json!({"runId":string(),"goalId":string(),"target":schema(json!({"targetId":string(),"generation":string()}),vec!["targetId","generation"]),"mode":{"enum":["control","observe"]},"androidCapture":{"enum":["screenshot","stream"]},"controlPath":{"enum":["hid","xctest"]},"requireCapabilities":{"type":"array","items":string()},"boot":{"type":"boolean","default":false},"window":{"type":"boolean","default":false},"setup":{"type":"boolean","default":false},"runnerTeamId":string(),"runnerBundleId":string(),"timeoutMs":{"type":"integer","minimum":1,"maximum":900000}}),
                 vec!["runId", "goalId", "target", "mode"],
             ),
             false,

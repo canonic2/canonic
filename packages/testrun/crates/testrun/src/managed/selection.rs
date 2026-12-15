@@ -293,6 +293,7 @@ impl Caller {
             "controlPath",
             "appId",
             "runnerTeamId",
+            "runnerBundleId",
             "setup",
             "prepareSupport",
         ]
@@ -302,6 +303,9 @@ impl Caller {
             return Err(Error::invalid(format!(
                 "{field} applies to physical iPhones only"
             )));
+        }
+        if let Some(id) = args["runnerBundleId"].as_str() {
+            crate::host_setup::validate_bundle(id)?;
         }
         if physical && (args["appId"].is_string() != (control_path.as_deref() == Some("xctest"))) {
             return Err(Error::invalid(
@@ -314,6 +318,7 @@ impl Caller {
             task: hash(POOL),
             target: target.into(),
             runner_team_id: args["runnerTeamId"].as_str().map(String::from),
+            runner_bundle_id: args["runnerBundleId"].as_str().map(String::from),
             control_path,
             android_capture: crate::android::streaming::Mode::parse(
                 args.get("androidCapture"),

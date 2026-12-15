@@ -272,6 +272,128 @@ fn connection_overrides_never_read_or_change_the_default() {
 }
 
 #[test]
+fn each_team_builds_the_runner_under_its_own_bundle_id_unless_one_is_saved_with_it() {
+    let root = tempfile::tempdir().unwrap();
+    let store = storage::Store::at(root.path().join("Testrun/settings.json"));
+    let candidates = teams(&["ACME000001", "ACME000002"]);
+    let first = store.resolve(&candidates, Some("ACME000001")).unwrap();
+    assert_eq!(
+        first.runner_bundle_id,
+        "com.canonic.testrun.RunnerTests.ACME000001"
+    );
+    let custom = "com.example.acme.RunnerTests";
+    let saved = store
+        .resolve_with(&candidates, None, BundleChange::Set(custom.into()))
+        .unwrap();
+    assert_eq!(saved.runner_bundle_id, custom);
+    assert_eq!(
+        store.resolve(&candidates, None).unwrap().runner_bundle_id,
+        custom
+    );
+    assert_eq!(store.saved_bundle().unwrap().as_deref(), Some(custom));
+    // A connection that overrides the team uses that team's own default.
+    assert_eq!(
+        store
+            .connection(&candidates, Some("ACME000002"))
+            .unwrap()
+            .runner_bundle_id,
+        "com.canonic.testrun.RunnerTests.ACME000002"
+    );
+    // The saved ID belongs to the team it was saved with.
+    let other = store.resolve(&candidates, Some("ACME000002")).unwrap();
+    assert_eq!(
+        other.runner_bundle_id,
+        "com.canonic.testrun.RunnerTests.ACME000002"
+    );
+    assert!(store.saved_bundle().unwrap().is_none());
+    store
+        .resolve_with(&candidates, None, BundleChange::Set(custom.into()))
+        .unwrap();
+    let reset = store
+        .resolve_with(&candidates, None, BundleChange::Reset)
+        .unwrap();
+    assert_eq!(
+        reset.runner_bundle_id,
+        "com.canonic.testrun.RunnerTests.ACME000002"
+    );
+    assert!(store.saved_bundle().unwrap().is_none());
+}
+
+#[test]
+fn a_project_signs_its_iphone_connections_and_a_local_overlay_overrides_it() {
+    let root = tempfile::tempdir().unwrap();
+    let connect = || json!({"targetId":"device:acme-phone","setup":true});
+    // Without configuration, the host default applies.
+    let mut args = connect();
+    project_signing(root.path(), &mut args).unwrap();
+    assert_eq!(args, connect());
+    fs::write(
+        root.path().join("testrun.yml"),
+        "version: 2\nios:\n  signing:\n    team_id: ACME000001\n    runner_bundle_id: com.example.acme.RunnerTests\n",
+    )
+    .unwrap();
+    let mut args = connect();
+    project_signing(root.path(), &mut args).unwrap();
+    assert_eq!(args["runnerTeamId"], "ACME000001");
+    assert_eq!(args["runnerBundleId"], "com.example.acme.RunnerTests");
+    fs::write(
+        root.path().join("testrun.local.yml"),
+        "version: 2\nios:\n  signing:\n    team_id: ACME000002\n",
+    )
+    .unwrap();
+    let mut args = connect();
+    project_signing(root.path(), &mut args).unwrap();
+    assert_eq!(args["runnerTeamId"], "ACME000002");
+    assert_eq!(args["runnerBundleId"], "com.example.acme.RunnerTests");
+    // A request's own signing wins.
+    let mut args = json!({"targetId":"device:acme-phone","setup":true,"runnerTeamId":"ACME000003"});
+    project_signing(root.path(), &mut args).unwrap();
+    assert_eq!(args["runnerTeamId"], "ACME000003");
+    // Only physical iPhone runner setup is signed.
+    for other in [
+        json!({"targetId":"simulator:ACME","setup":true}),
+        json!({"targetId":"device:acme-phone","setup":false}),
+        json!({"engine":"chrome"}),
+    ] {
+        let mut args = other.clone();
+        project_signing(root.path(), &mut args).unwrap();
+        assert_eq!(args, other);
+    }
+    // Invalid project signing refuses instead of signing with another team.
+    fs::write(
+        root.path().join("testrun.local.yml"),
+        "version: 2\nios:\n  signing:\n    runner_bundle_id: com.example.RunnerTests.xctrunner\n",
+    )
+    .unwrap();
+    assert_eq!(
+        project_signing(root.path(), &mut connect())
+            .unwrap_err()
+            .code,
+        "CONFIG_INVALID"
+    );
+}
+
+#[test]
+fn runner_bundle_ids_are_reverse_dns_without_the_runner_suffix() {
+    for valid in ["com.example.RunnerTests", "com.example-acme.Runner2"] {
+        validate_bundle(valid).unwrap();
+    }
+    for invalid in [
+        "",
+        "RunnerTests",
+        "com..example",
+        "com.example.",
+        "com.example_acme.Runner",
+        "com.example.RunnerTests.xctrunner",
+    ] {
+        assert_eq!(
+            validate_bundle(invalid).unwrap_err().code,
+            "INVALID_ARGUMENT"
+        );
+    }
+}
+
+#[test]
 fn old_signing_files_do_not_affect_native_reads_or_default_selection() {
     for bytes in [b"broken".as_slice(), br#"{"runnerTeamId":"ACME000003"}"#] {
         let root = tempfile::tempdir().unwrap();

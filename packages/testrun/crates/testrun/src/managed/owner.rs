@@ -118,6 +118,7 @@ pub(super) async fn run(owner: &Owner, server: &mut crate::qa::Server) -> Result
                 .into()
             }),
             runner_team_id: connection.runner_team_id.clone(),
+            runner_bundle_id: connection.runner_bundle_id.clone(),
             control_path: connection.control_path.clone(),
             directory: Some(connection.directory.join("s")),
             app_id: connection.bundle_id.clone(),
