@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-mod records;
+use canonic_hub_foundation::records;
 #[cfg(debug_assertions)]
 pub(crate) use records::unscanned;
 pub(crate) use records::{Indexed, Records, Tag};
@@ -521,7 +521,7 @@ pub(crate) struct ExecutionHost {
 impl Indexed for Project {}
 impl Indexed for Workspace {}
 impl Indexed for crate::features::task::storage::Reference {}
-impl Indexed for Arc<crate::execution::process::model::Plan> {}
+impl Indexed for crate::execution::process::model::Plan {}
 
 /// An unsettled operation is live: commits reserve its outcome and the
 /// manager that owns it stays running.
@@ -553,11 +553,9 @@ impl Indexed for crate::execution::process::model::Run {
 }
 
 /// A caller host refers to its enclosing executions.
-impl Indexed for Vec<ExecutionHost> {
+impl Indexed for ExecutionHost {
     fn entries(&self, add: &mut dyn FnMut(Tag, &str)) {
-        for host in self {
-            add(Tag::Target, &host.execution_id);
-        }
+        add(Tag::Target, &self.execution_id);
     }
 }
 

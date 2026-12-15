@@ -4,6 +4,7 @@
 //! core (`workspaces`), checkout providers (`checkout`), execution
 //! (`execution`), project-level features (`features`) and agent configuration
 //! with MCP integrations (`integrations`). This file dispatches commands.
+//! The execution crate supplies graph state and native process effects.
 
 mod checkout;
 mod execution;

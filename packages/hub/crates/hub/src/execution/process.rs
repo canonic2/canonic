@@ -3,20 +3,20 @@
 #[cfg(unix)]
 pub(crate) mod controller;
 pub(crate) mod model;
-pub(crate) mod native;
+pub(crate) use canonic_hub_execution::process::native;
 #[cfg(target_os = "macos")]
 pub(crate) mod ownership;
 pub(crate) mod plan;
 #[cfg(unix)]
-pub(crate) mod probes;
-pub(crate) mod sandbox;
+pub(crate) use canonic_hub_execution::process::probes;
+pub(crate) use canonic_hub_execution::process::sandbox;
 #[cfg(unix)]
 mod supervisor;
 pub(crate) mod temporary;
 #[cfg(unix)]
 pub(crate) use crate::execution::process::supervisor::guard_elsewhere;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) use crate::execution::process::supervisor::process as command;
+pub(crate) use canonic_hub_execution::process::process as command;
 pub(crate) mod terminal;
 #[cfg(test)]
 #[cfg(unix)]

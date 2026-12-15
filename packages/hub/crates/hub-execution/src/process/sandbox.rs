@@ -6,10 +6,10 @@
 //! with the planned executable, keeping its PID, birth identity and `argv[0]`.
 
 use super::model::{Sandbox, Writable};
-use crate::features::configuration::model::Sandbox as Declared;
+use canonic_hub_configuration::model::Sandbox as Declared;
 #[cfg(unix)]
-use crate::features::configuration::model::SandboxMode;
-use crate::workspaces::model::{Error, Result};
+use canonic_hub_configuration::model::SandboxMode;
+use canonic_hub_foundation::{Error, Result};
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
@@ -37,15 +37,15 @@ fn user_folder() -> Option<PathBuf> {
 }
 
 /// Where a command runs, for the writable roots every sandbox includes.
-pub(crate) struct Roots<'a> {
-    pub(crate) checkout: &'a Path,
-    pub(crate) git_entries: &'a [PathBuf],
+pub struct Roots<'a> {
+    pub checkout: &'a Path,
+    pub git_entries: &'a [PathBuf],
     /// The workspace data root; only its managed `config`, `data` and `cache`
     /// folders are writable, never Hub's plans, receipts, reports or logs.
-    pub(crate) data: &'a Path,
+    pub data: &'a Path,
     /// The command's own generation temporary folder.
-    pub(crate) tmp: &'a Path,
-    pub(crate) home: Option<&'a str>,
+    pub tmp: &'a Path,
+    pub home: Option<&'a str>,
 }
 
 /// Freezes a declared sandbox into canonical writable roots.
@@ -53,7 +53,7 @@ pub(crate) struct Roots<'a> {
 /// Every sandbox may write to the checkout, the workspace's managed config, data,
 /// cache and temporary paths, the checkout's Git objects and references, and
 /// the user's own system temporary folder, besides the declared paths.
-pub(crate) fn resolve(
+pub fn resolve(
     declared: &Declared,
     roots: &Roots<'_>,
     expand: &impl Fn(&str) -> Result<String>,
@@ -99,7 +99,7 @@ pub(crate) fn resolve(
 /// against `home`. Entries with `${hub.*}` tokens are skipped, because those
 /// paths exist only once a launch is planned.
 #[cfg(target_os = "macos")]
-pub(crate) fn declares_writable(declared: &Declared, home: &str, path: &Path) -> Result<bool> {
+pub fn declares_writable(declared: &Declared, home: &str, path: &Path) -> Result<bool> {
     let path = lenient(path)?;
     let literal = |text: &str| {
         if text.contains("${") {
@@ -239,7 +239,8 @@ fn git_metadata(checkout: &Path, provider_entries: &[PathBuf]) -> Vec<Writable> 
 /// The Seatbelt profile for a frozen sandbox. Later rules win, so the denial of
 /// every write comes first and the allowed roots follow.
 #[cfg(unix)]
-pub(crate) fn profile(sandbox: &Sandbox) -> String {
+#[must_use]
+pub fn profile(sandbox: &Sandbox) -> String {
     use std::fmt::Write;
     let SandboxMode::WriteGuard = sandbox.mode;
     let mut text = String::from(
@@ -282,7 +283,7 @@ fn regex(text: &str) -> String {
 }
 
 /// Whether this process already runs inside a sandbox, where macOS refuses another.
-pub(crate) fn confined() -> bool {
+fn confined() -> bool {
     #[cfg(target_os = "macos")]
     return seatbelt::confined();
     #[cfg(not(target_os = "macos"))]
@@ -292,7 +293,7 @@ pub(crate) fn confined() -> bool {
 /// Applies `profile` to this process, then executes `command` with `program`
 /// as `argv[0]`. Returns only on failure.
 #[cfg(unix)]
-pub(crate) fn child(profile: &str, program: Option<&str>, command: &[String]) -> Result<()> {
+pub fn child(profile: &str, program: Option<&str>, command: &[String]) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let (path, arguments) = command
         .split_first()
@@ -306,12 +307,12 @@ pub(crate) fn child(profile: &str, program: Option<&str>, command: &[String]) ->
 }
 
 #[cfg(not(unix))]
-pub(crate) fn child(_profile: &str, _program: Option<&str>, _command: &[String]) -> Result<()> {
+pub fn child(_profile: &str, _program: Option<&str>, _command: &[String]) -> Result<()> {
     apply("")
 }
 
 /// Confines this process and every descendant it starts.
-pub(crate) fn apply(profile: &str) -> Result<()> {
+pub fn apply(profile: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     return seatbelt::apply(profile)
         .map_err(|reason| Error::new("sandbox_unavailable", format!("sandbox_init: {reason}")));

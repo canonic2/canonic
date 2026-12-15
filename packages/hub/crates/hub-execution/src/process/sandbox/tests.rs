@@ -1,11 +1,11 @@
 //! Writable-root resolution, profile text and recipe rules for the write guard.
 
 use super::{declared_path, git_metadata, lenient, profile};
-use crate::execution::process::model::{Sandbox, Writable};
-use crate::features::configuration::Configuration;
-use crate::features::configuration::model::{Sandbox as Declared, SandboxMode};
-use crate::workspaces::model::Result;
+use crate::process::model::{Sandbox, Writable};
 use assert_fs::TempDir;
+use canonic_hub_configuration::Configuration;
+use canonic_hub_configuration::model::{Sandbox as Declared, SandboxMode};
+use canonic_hub_foundation::Result;
 use serde_json::json;
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
@@ -146,7 +146,7 @@ fn entries_add_paths_to_the_recipe_sandbox_or_bring_their_own() {
         mode: SandboxMode::WriteGuard,
         writable: Vec::new(),
     };
-    let mut unconfined = crate::features::configuration::model::Recipe::clone(recipe);
+    let mut unconfined = canonic_hub_configuration::model::Recipe::clone(recipe);
     unconfined.sandbox = None;
     assert_eq!(unconfined.sandbox_for(None), None);
     assert_eq!(unconfined.sandbox_for(Some(&own)), Some(own));
