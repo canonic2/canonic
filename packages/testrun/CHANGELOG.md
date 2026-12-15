@@ -14,6 +14,11 @@
 - Browser locators support visible-only matching and regular expressions for roles, text, labels and filters. Page waits can check that a control is unchecked.
 - Managed browsers work on macOS 15 and later, reusing the pinned browser bundle for the host architecture.
 
+### iPhone runner signing
+
+- Each Apple development team gets its own XCTest runner bundle ID, avoiding registration conflicts between teams. Set `ios.signing.team_id` and optional `runner_bundle_id` in `testrun.yml` to share signing settings across a project; connection overrides and `testrun.local.yml` can specialize them.
+- Override the runner ID with `--runner-bundle-id` on `connect` or `testrun signing setup`. Use `--default-runner-bundle-id` with signing setup to restore the team's default ID.
+
 ## 0.23.1
 
 ### Fixes
