@@ -52,7 +52,9 @@ pub(super) fn server() -> io::Result<(
     }
     let (certificate, key) = material().map_err(|_| invalid())?;
     let certificate = rustls::pki_types::CertificateDer::from(certificate);
-    let config = rustls::ServerConfig::builder()
+    let config = rustls::ServerConfig::builder_with_provider(crate::tls::provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|_| invalid())?
         .with_no_client_auth()
         .with_single_cert(
             vec![certificate.clone()],
@@ -63,6 +65,17 @@ pub(super) fn server() -> io::Result<(
 }
 pub(super) fn name(host: &str) -> io::Result<rustls::pki_types::ServerName<'static>> {
     rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| invalid())
+}
+/// A client configuration on the shared provider, trusting only `roots`.
+pub(super) fn client(
+    roots: impl Into<Arc<rustls::RootCertStore>>,
+) -> io::Result<rustls::ConfigBuilder<rustls::ClientConfig, rustls::client::WantsClientCert>> {
+    Ok(
+        rustls::ClientConfig::builder_with_provider(crate::tls::provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|_| invalid())?
+            .with_root_certificates(roots),
+    )
 }
 pub(super) async fn relay(
     browser: TcpStream,
@@ -78,9 +91,7 @@ pub(super) async fn relay(
         .alpn()
         .map(|values| values.map(Vec::from).collect())
         .unwrap_or_else(|| vec![b"http/1.1".to_vec()]);
-    let mut client = rustls::ClientConfig::builder()
-        .with_root_certificates(settings.roots.clone())
-        .with_client_cert_resolver(identity);
+    let mut client = client(settings.roots.clone())?.with_client_cert_resolver(identity);
     client.alpn_protocols = protocols;
     let connected = tokio_rustls::TlsConnector::from(Arc::new(client))
         .connect(name(host)?, upstream)

@@ -338,14 +338,15 @@ impl<'a> Source<'a> {
             let (event, span) = next.ok()?;
             let range = span.byte_range()?;
             match event {
-                Event::Comment(..) => comments.push(range.start),
-                Event::DocumentStart(..) => {
+                Event::Comment { .. } => comments.push(range.start),
+                Event::DocumentStart { .. } => {
                     documents += 1;
                     if documents > 1 {
                         return None;
                     }
                 }
-                Event::StreamStart | Event::StreamEnd | Event::DocumentEnd => {}
+                Event::StreamStart { .. } | Event::StreamEnd { .. } | Event::DocumentEnd { .. } => {
+                }
                 event => events.push((event, range)),
             }
         }
@@ -412,8 +413,14 @@ impl Builder<'_, '_> {
         let (event, range) = events.get(self.next)?;
         self.next += 1;
         match event {
-            Event::Scalar(value, style, anchor, tag) => {
-                if *anchor != 0 || tag.is_some() {
+            Event::Scalar {
+                value,
+                style,
+                anchor_id,
+                tag,
+                ..
+            } => {
+                if *anchor_id != 0 || tag.is_some() {
                     return None;
                 }
                 Some(Node {
@@ -426,13 +433,18 @@ impl Builder<'_, '_> {
                     range: range.clone(),
                 })
             }
-            Event::SequenceStart(style, anchor, tag) => {
-                if *anchor != 0 || tag.is_some() {
+            Event::SequenceStart {
+                style,
+                anchor_id,
+                tag,
+                ..
+            } => {
+                if *anchor_id != 0 || tag.is_some() {
                     return None;
                 }
                 let mut items = Vec::new();
                 loop {
-                    if let (Event::SequenceEnd, end) = events.get(self.next)? {
+                    if let (Event::SequenceEnd { .. }, end) = events.get(self.next)? {
                         self.next += 1;
                         return Some(collection(
                             *style,
@@ -445,13 +457,18 @@ impl Builder<'_, '_> {
                     items.push(self.node()?);
                 }
             }
-            Event::MappingStart(style, anchor, tag) => {
-                if *anchor != 0 || tag.is_some() {
+            Event::MappingStart {
+                style,
+                anchor_id,
+                tag,
+                ..
+            } => {
+                if *anchor_id != 0 || tag.is_some() {
                     return None;
                 }
                 let mut entries = Vec::new();
                 loop {
-                    if let (Event::MappingEnd, end) = events.get(self.next)? {
+                    if let (Event::MappingEnd { .. }, end) = events.get(self.next)? {
                         self.next += 1;
                         let last = entries
                             .last()
@@ -665,7 +682,9 @@ impl Editor<'_, '_> {
             (
                 Kind::Scalar {
                     style:
-                        ScalarStyle::Plain | ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted,
+                        ScalarStyle::Plain { .. }
+                        | ScalarStyle::SingleQuoted { .. }
+                        | ScalarStyle::DoubleQuoted { .. },
                     empty: false,
                     ..
                 },

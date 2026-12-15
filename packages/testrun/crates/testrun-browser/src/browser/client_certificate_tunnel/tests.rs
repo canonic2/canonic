@@ -44,9 +44,7 @@ async fn fetch(tunnel: &Tunnel, url: &str) -> String {
     let stream = socks(tunnel, "localhost", url.port().unwrap()).await;
     let mut trust = roots();
     trust.add(tunnel.browser_certificate.clone()).unwrap();
-    let mut config = rustls::ClientConfig::builder()
-        .with_root_certificates(trust)
-        .with_no_client_auth();
+    let mut config = tls::client(trust).unwrap().with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let mut stream = tokio_rustls::TlsConnector::from(Arc::new(config))
         .connect(tls::name("localhost").unwrap(), stream)
@@ -124,9 +122,7 @@ async fn certificate_tunnel_distinct_origins_and_duplicate_formats_select_exact_
     let b = fixture::Site::start(&keys).await;
     // Same key type listed PFX-first: pinned grouping keeps PFX after PEM.
     let c = fixture::Site::start(&keys).await;
-    let fixture_config = rustls::ClientConfig::builder()
-        .with_root_certificates(roots())
-        .with_no_client_auth();
+    let fixture_config = tls::client(roots()).unwrap().with_no_client_auth();
     let direct = TcpStream::connect((
         "localhost",
         url::Url::parse(&a.url).unwrap().port().unwrap(),
@@ -183,7 +179,10 @@ async fn certificate_tunnel_default_roots_refuse_private_upstream_without_http_o
 
 fn peer_config(keys: &fixture::Identities, ask_identity: bool) -> rustls::ServerConfig {
     use rustls::pki_types::PrivateKeyDer;
-    let builder = rustls::ServerConfig::builder();
+    let provider = crate::tls::provider();
+    let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .unwrap();
     let builder = if ask_identity {
         let mut clients = rustls::RootCertStore::empty();
         for pem in &keys.certs {
@@ -192,10 +191,13 @@ fn peer_config(keys: &fixture::Identities, ask_identity: bool) -> rustls::Server
                 .unwrap();
         }
         builder.with_client_cert_verifier(
-            rustls::server::WebPkiClientVerifier::builder(Arc::new(clients))
-                .allow_unauthenticated()
-                .build()
-                .unwrap(),
+            rustls::server::WebPkiClientVerifier::builder_with_provider(
+                Arc::new(clients),
+                provider,
+            )
+            .allow_unauthenticated()
+            .build()
+            .unwrap(),
         )
     } else {
         builder.with_no_client_auth()
@@ -330,9 +332,7 @@ async fn certificate_tunnel_alpn_and_non_http_bytes_survive_the_verified_tls_rel
     let raw = socks(&tunnel, "localhost", port).await;
     let mut trust = roots();
     trust.add(tunnel.browser_certificate.clone()).unwrap();
-    let mut client = rustls::ClientConfig::builder()
-        .with_root_certificates(trust)
-        .with_no_client_auth();
+    let mut client = tls::client(trust).unwrap().with_no_client_auth();
     client.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let mut browser = tokio_rustls::TlsConnector::from(Arc::new(client))
         .connect(tls::name("localhost").unwrap(), raw)

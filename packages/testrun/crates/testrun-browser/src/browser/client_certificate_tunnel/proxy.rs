@@ -27,9 +27,7 @@ pub(super) async fn connect(host: &str, port: u16, settings: &Settings) -> io::R
             });
     let socket = TcpStream::connect((endpoint_host, endpoint_port)).await?;
     let mut socket: Socket = if endpoint.scheme() == "https" {
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(settings.roots.clone())
-            .with_no_client_auth();
+        let config = tls::client(settings.roots.clone())?.with_no_client_auth();
         Box::new(
             tokio_rustls::TlsConnector::from(Arc::new(config))
                 .connect(tls::name(endpoint_host)?, socket)
