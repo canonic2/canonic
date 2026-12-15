@@ -255,19 +255,7 @@ pub(super) fn resolve_paths(project: &Path, state: &mut Registry) -> Result<()> 
 }
 
 /// `project` joined with an admissible relative location, lexically.
-pub(crate) fn join(project: &Path, relative: &Path) -> PathBuf {
-    let mut path = project.to_owned();
-    for part in relative.components() {
-        match part {
-            Component::ParentDir => {
-                path.pop();
-            }
-            Component::Normal(name) => path.push(name),
-            _ => {}
-        }
-    }
-    path
-}
+pub(crate) use canonic_hub_foundation::filesystem::join_relative as join;
 
 /// Reject malformed relative locations before a writer appends any durable
 /// journal entry.

@@ -59,7 +59,7 @@ pub(crate) struct Engine {
     pub(crate) blocked_retry: Mutex<super::reconciliation::Retry>,
     /// Each creating operation's current copy, by operation ID. Kept in memory
     /// only, so live progress adds no registry commits.
-    pub(crate) copying: Mutex<BTreeMap<String, crate::checkout::copy::coordination::Copying>>,
+    pub(crate) copying: Mutex<BTreeMap<String, crate::checkout::copy_coordination::Copying>>,
     /// Accepted registrations waiting for one of [`PREPARATION_WORKERS`].
     preparations: Mutex<Preparations>,
     /// Workspaces whose agent recovery failed when this manager opened the

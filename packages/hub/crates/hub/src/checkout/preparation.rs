@@ -265,7 +265,7 @@ impl Engine {
                 let revised =
                     git::reselect_with(intent, from, workspace.git_directory.as_ref(), || {
                         git::base::require_repository(
-                            &git::process::Git::for_intent(intent),
+                            &git::Git::for_intent(intent),
                             &source.path,
                             &intent.common.path,
                         )?;

@@ -23,8 +23,6 @@ pub(crate) use writer::Pending;
 pub(crate) mod history;
 mod upgrades;
 pub(crate) const STATE_VERSION: u32 = 22;
-#[cfg(target_os = "macos")]
-mod volume;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::{
@@ -37,86 +35,9 @@ use std::{
 #[cfg(unix)]
 pub(super) const STARTUP_LOG: &str = "manager-start.log";
 
-pub(crate) fn identity(path: &Path) -> Result<Identity> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(Error::new(
-            "path_identity",
-            "expected a directory, not a symlink",
-        ));
-    }
-    #[cfg(unix)]
-    return Ok(Identity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-        #[cfg(target_os = "macos")]
-        volume: persistent_volume(path)?,
-        #[cfg(not(target_os = "macos"))]
-        volume: None,
-        birth: None,
-    });
-    #[cfg(not(unix))]
-    Err(Error::new(
-        "unsupported_platform",
-        "native directory identity is unavailable",
-    ))
-}
-
-/// Native identity of any entry, including files and symlinks, without following it.
-/// The birth time comes from the same observation as the inode: on Linux with
-/// glibc, `symlink_metadata` is one `statx` call that requests `STATX_BTIME`,
-/// and the time is present only when the file system reports it.
-pub(crate) fn entry_identity(path: &Path) -> Result<(Identity, bool)> {
-    let metadata = fs::symlink_metadata(path)?;
-    #[cfg(unix)]
-    return Ok((
-        Identity {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            #[cfg(target_os = "macos")]
-            volume: persistent_volume(path)?,
-            #[cfg(not(target_os = "macos"))]
-            volume: None,
-            birth: metadata.created().ok().and_then(Identity::birth_of),
-        },
-        metadata.is_dir(),
-    ));
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-        Err(Error::new(
-            "unsupported_platform",
-            "native entry identity is unavailable",
-        ))
-    }
-}
-
-/// The volume UUID that identities record; only macOS reports one.
-#[cfg(target_os = "macos")]
-fn persistent_volume(path: &Path) -> Result<Option<[u8; 16]>> {
-    volume::uuid(path).map(Some)
-}
-
-pub(crate) fn binding(path: &Path) -> Result<Binding> {
-    let path = path.canonicalize()?;
-    let identity = identity(&path)?;
-    Ok(Binding { path, identity })
-}
-
-pub(crate) fn verify(binding: &Binding) -> Result<()> {
-    if !identity(&binding.path)?.matches(&binding.identity) {
-        return Err(Error::new(
-            "path_replaced",
-            "directory identity changed; explicit reconciliation is required",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn matches_identity(path: &Path, expected: Option<&Identity>) -> Result<bool> {
-    let observed = identity(path)?;
-    Ok(expected.is_some_and(|expected| observed.matches(expected)))
-}
+pub(crate) use canonic_hub_foundation::filesystem::{
+    binding, entry_identity, identity, matches_identity, verify,
+};
 
 /// Flushes a file, or a directory opened as one, through the filesystem to the
 /// drive before a later rename or commit depends on it. Every durable write in

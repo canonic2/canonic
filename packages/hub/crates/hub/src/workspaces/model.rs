@@ -16,71 +16,7 @@ pub(crate) const IPC_VERSION: u32 = 23;
 /// Existing receipt bytes retain an independent codec across registry revisions.
 pub(crate) const RECEIPT_VERSION: u32 = 3;
 pub(crate) const MAX_STATE: usize = 64 * 1024 * 1024;
-/// Retain bounded diagnostic context plus a 1,024-character Git stderr excerpt.
-/// Provider wrapping and operation persistence use the same character limit.
-pub(crate) const MAX_FAILURE_MESSAGE_CHARS: usize = 8 * 1024;
-pub(crate) type Result<T> = std::result::Result<T, Error>;
-
-#[derive(Debug, Clone, thiserror::Error, Serialize, Deserialize, PartialEq, Eq)]
-#[error("{code}: {message}")]
-pub(crate) struct Error {
-    pub(crate) code: String,
-    pub(crate) message: String,
-    #[serde(default, flatten)]
-    pub(crate) context: BTreeMap<String, serde_json::Value>,
-    /// A local manager exchange failed with an OS permission denial before delivery.
-    #[serde(skip)]
-    pub(crate) manager_access_denied: bool,
-}
-
-impl Error {
-    /// 2 for arguments the caller must change; 1 for every other failure,
-    /// including an invalid recipe.
-    pub(crate) fn exit_code(&self) -> u8 {
-        if matches!(
-            self.code.as_str(),
-            "invocation"
-                | "invalid_arguments"
-                | "invalid_cursor"
-                | "agent_setup_confirmation_required"
-                | "agent_setup_invalid_selection"
-                | "request_id"
-                | "workspace_name"
-                | "target_graph"
-                | "runtime_environment"
-                | "command_timeout"
-                | "creation_arguments"
-                | "preparation_arguments"
-                | "cleanup_selection"
-                | "target_missing"
-        ) {
-            2
-        } else {
-            1
-        }
-    }
-
-    pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            context: BTreeMap::new(),
-            manager_access_denied: false,
-        }
-    }
-}
-
-impl From<std::io::Error> for Error {
-    fn from(error: std::io::Error) -> Self {
-        Self::new("io_error", error.to_string())
-    }
-}
-
-impl From<serde_json::Error> for Error {
-    fn from(error: serde_json::Error) -> Self {
-        Self::new("content_invalid", error.to_string())
-    }
-}
+pub(crate) use canonic_hub_foundation::{Error, MAX_FAILURE_MESSAGE_CHARS, Result};
 
 pub(crate) fn id() -> Result<String> {
     use std::fmt::Write;
@@ -141,15 +77,7 @@ pub(crate) fn workspace_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// `text` on one line, control characters replaced by spaces, cut to `limit` characters.
-pub(crate) fn one_line(text: &str, limit: usize) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(limit)
-        .collect::<String>()
-        .trim()
-        .to_owned()
-}
+pub(crate) use canonic_hub_foundation::one_line;
 
 pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
@@ -158,74 +86,7 @@ pub(crate) fn now() -> u64 {
         .as_secs()
 }
 
-/// A native filesystem identity. Directory identities are observed at runtime
-/// to guard one operation against a concurrent swap; persisted records carry
-/// none: state format 10 stores bindings as paths, and older records'
-/// identities are cleared when their state is converted. An unset identity
-/// constrains nothing. The one exception is a confirmed cleanup inventory,
-/// whose entry identities persist from confirmation to effect and must both be
-/// [`Identity::verifiable`] before they are matched.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Identity {
-    pub(crate) device: u64,
-    pub(crate) inode: u64,
-    /// Persistent macOS volume identity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) volume: Option<[u8; 16]>,
-    /// When the file system created this inode, in nanoseconds since the Unix
-    /// epoch, where it reports one. It tells a recreated entry apart from the
-    /// original even when the file system hands it the same inode number.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) birth: Option<std::num::NonZeroU64>,
-}
-
-impl Identity {
-    /// A reported creation time; zero, pre-epoch or unrepresentable values,
-    /// which some file systems report for an unknown time, are unavailable.
-    /// Only Unix hosts observe entry identities; elsewhere this would be dead
-    /// code, which Hub's `warnings = "deny"` build rejects.
-    #[cfg(unix)]
-    pub(crate) fn birth_of(time: std::time::SystemTime) -> Option<std::num::NonZeroU64> {
-        let since = time.duration_since(std::time::UNIX_EPOCH).ok()?;
-        u64::try_from(since.as_nanos())
-            .ok()
-            .and_then(std::num::NonZeroU64::new)
-    }
-
-    pub(crate) fn is_unset(&self) -> bool {
-        self.device == 0 && self.inode == 0 && self.volume.is_none() && self.birth.is_none()
-    }
-
-    /// Whether both observations name the same entry. An unset side,
-    /// such as one read from persisted state, constrains nothing. Birth times
-    /// are compared when both sides have one.
-    pub(crate) fn matches(&self, other: &Self) -> bool {
-        if self.is_unset() || other.is_unset() {
-            return true;
-        }
-        self.inode == other.inode
-            && match (self.volume, other.volume) {
-                (Some(left), Some(right)) => left == right,
-                (None, None) => self.device == other.device,
-                _ => false,
-            }
-            && match (self.birth, other.birth) {
-                (Some(left), Some(right)) => left == right,
-                _ => true,
-            }
-    }
-
-    /// Whether this identity can be persisted as evidence that a later
-    /// observation is the same entry and not one created at a reused inode.
-    /// A birth time is required on every host: a macOS volume UUID names the
-    /// volume, not the entry, and volumes other than APFS (NFS, exFAT) can
-    /// give a freed inode number to the next file. Without this requirement a
-    /// recreated entry is deleted as the confirmed one (issue #76).
-    pub(crate) fn verifiable(&self) -> bool {
-        !self.is_unset() && self.birth.is_some()
-    }
-}
+pub(crate) use canonic_hub_foundation::filesystem::Identity;
 
 /// The state a manager opened and the random capability it wrote for this
 /// start, so a client never reaches another manager at a reused socket.
@@ -243,41 +104,7 @@ impl StateBinding {
     }
 }
 
-/// A directory named by its path. The identity is a runtime observation for
-/// race guards; persisted bindings omit it (see [`Identity`]), so equality
-/// compares paths only.
-#[derive(Debug, Clone, Serialize, Deserialize, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Binding {
-    pub(crate) path: PathBuf,
-    #[serde(default, skip_serializing_if = "Identity::is_unset")]
-    pub(crate) identity: Identity,
-}
-
-impl PartialEq for Binding {
-    fn eq(&self, other: &Self) -> bool {
-        self.path == other.path
-    }
-}
-
-impl Binding {
-    /// The same location; identity guards belong to the operation using it.
-    pub(crate) fn same(&self, other: &Self) -> bool {
-        self.path == other.path && self.identity.matches(&other.identity)
-    }
-
-    /// The path alone, as persisted state records it.
-    pub(crate) fn stored(&mut self) {
-        self.identity = Identity::default();
-    }
-
-    pub(crate) fn same_map(left: &BTreeMap<String, Self>, right: &BTreeMap<String, Self>) -> bool {
-        left.len() == right.len()
-            && left
-                .iter()
-                .all(|(key, binding)| right.get(key).is_some_and(|other| binding.same(other)))
-    }
-}
+pub(crate) use canonic_hub_foundation::filesystem::Binding;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -393,7 +220,7 @@ pub(crate) struct Workspace {
     pub(crate) released_volumes: Vec<crate::execution::compose::Released>,
     /// Copied checkout paths and their outcomes, checkpointed during creation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) copies: Option<Vec<crate::checkout::copy::run::Copy>>,
+    pub(crate) copies: Option<Vec<crate::checkout::copy::Copy>>,
 }
 
 /// A retired registration. Retained resources stay bound to the old workspace ID.

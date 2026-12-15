@@ -1563,7 +1563,7 @@ impl Engine {
             .ok_or_else(|| Error::new("recovery_required", "provider receipt missing"))?;
         let check = git::removal_check(&intent, &receipt)?;
         if check.dirty && !discard_changes {
-            return Err(git::blockers::refusal(check.blockers));
+            return Err(git::removal_refusal(check.blockers));
         }
         if check.locked {
             return Err(Error::new(

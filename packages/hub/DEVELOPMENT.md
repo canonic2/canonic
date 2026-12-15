@@ -11,6 +11,8 @@ shared package settings, shared dependencies, lints and profiles.
 | Crate | Folder | Owns |
 | --- | --- | --- |
 | `canonic-hub` | `crates/hub/` | The `hub` and `hub-proxy-connector` executables, the library, build scripts, unit tests and the `tests/` integration binary with its fixtures |
+| `canonic-hub-checkout` | `crates/hub-checkout/` | Installed Git and Gate providers, revision/base selection, native receipts and continuity, branch/discard operations, checkout copy effects and provider tests |
+| `canonic-hub-foundation` | `crates/hub-foundation/` | Shared error and filesystem identity contracts, lexical path joining, SHA-256 identifiers and the process-wide trace recorder |
 | `canonic-hub-configuration` | `crates/hub-configuration/` | Project configuration parsing, overlays, legacy conversion, provenance, schemas, static graph selection, hook/secret declarations and bounded tag/path/token values |
 | `canonic-hub-skills` | `crates/hub-skills/` | Skill manifests, resolution, bounded HCL evaluation, native metadata/argument encoding and bundle-relative file admission |
 | `canonic-hub-proxy-protocol` | `crates/hub-proxy-protocol/` | The connector wire format |
@@ -22,6 +24,23 @@ Plain Cargo commands from this folder select `canonic-hub` alone. Add
 `crates/hub/`. The guides in
 `docs/`, the bundled skills in `skills/` and the editor schemas in `config/`
 stay at the package root.
+
+Checkout providers depend on configuration and foundation, never on Hub's
+registry, manager, CLI or MCP server. Hub's `src/checkout/` owns registry source
+selection, preparation retries, hooks and the `git_coordination.rs`,
+`gate_coordination.rs` and `copy_coordination.rs` transactions. Provider APIs
+take owned intents, receipts and filesystem observations; they neither admit
+workspace requests nor write the registry. Receipt serde attributes and native
+effect checks are part of the boundary.
+
+Foundation's recorder is shared by Hub and providers, including nested spans.
+`src/interface/trace.rs` supplies command names and native process-birth metadata
+when writing the report. The optional `mcp-errors` feature implements MCP Kit
+pagination-error conversion for Hub; checkout alone does not enable it.
+The checkout `test-support` feature shares disposable Git fixtures and the
+thread-local Gate executable override with Hub's coordination unit tests. It
+is enabled only as a development dependency. The provider pipe fixture lives
+in `crates/hub-checkout/tests/fixtures/`; manager fixtures stay in Hub.
 
 `cargo generate-lockfile` regenerates the package lockfile when dependency
 changes require resolution; `cargo update --offline --package canonic-hub`
