@@ -12,11 +12,24 @@ use crate::Result;
 use crate::archive::{entries, slash_path};
 use crate::process::output;
 
+// Keep exact names so unrelated local and Git dependencies still fail admission.
 const FIRST_PARTY: &[&str] = &[
     "canonic-agent-kit",
     "canonic-mcp-kit",
     "canonic-process-kit",
     "canonic-testrun",
+    "canonic-testrun-android",
+    "canonic-testrun-browser",
+    "canonic-testrun-browser-wire",
+    "canonic-testrun-build",
+    "canonic-testrun-control",
+    "canonic-testrun-diagnostics",
+    "canonic-testrun-foundation",
+    "canonic-testrun-host",
+    "canonic-testrun-http",
+    "canonic-testrun-media",
+    "canonic-testrun-native",
+    "canonic-testrun-simulator",
     "canonic-tui-kit",
 ];
 const MAX_NOTICE_BYTES: u64 = 8_388_608;
@@ -106,8 +119,14 @@ fn reviewed_license(package: &Path, item: &Value, crates: &[Value]) -> Option<Pa
         return reviewed.then(|| package.join("../shield/third-party/simd-0.8.0.LICENSE"));
     }
     if license == "MIT"
-        && matches!(name, "jsonschema-regex" | "jsonschema-value")
-        && version == "0.64.1"
+        && matches!(
+            (name, version),
+            ("jsonschema-regex" | "jsonschema-value", "0.64.1")
+                | (
+                    "jsonschema-graph" | "jsonschema-regex" | "jsonschema-value",
+                    "0.65.0",
+                )
+        )
         && repository == "https://github.com/Stranger6667/jsonschema"
     {
         return crates
@@ -266,6 +285,85 @@ mod tests {
         let selected = dependencies(&build, packages).unwrap();
         let names: Vec<_> = selected.iter().map(|item| text(item, "name")).collect();
         assert_eq!(names, ["acme-runtime", "canonic-testrun"]);
+    }
+
+    #[test]
+    fn stages_every_declared_product_crate_as_first_party() {
+        let package = crate::package_root();
+        let workspace = fs::read_to_string(package.join("Cargo.toml"))
+            .unwrap()
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        let version = workspace["workspace"]["package"]["version"]
+            .as_str()
+            .unwrap();
+        let names: Vec<String> = workspace["workspace"]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|member| member.as_str().unwrap())
+            .filter(|member| *member != "xtask")
+            .map(|member| {
+                let manifest = fs::read_to_string(package.join(member).join("Cargo.toml"))
+                    .unwrap()
+                    .parse::<toml_edit::DocumentMut>()
+                    .unwrap();
+                manifest["package"]["name"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert!(names.len() > 1);
+        let crates: Vec<_> = names
+            .iter()
+            .map(|name| json!({"name": name, "version": version, "source": null}))
+            .collect();
+        let stage = tempfile::tempdir().unwrap();
+        let record = stage_notices(&package, stage.path(), &crates).unwrap();
+        let expected: Vec<_> = names.iter().map(|name| format!("{name} {version}")).collect();
+        assert_eq!(record, json!({"first_party": expected, "dependencies": []}));
+    }
+
+    #[test]
+    fn rejects_unknown_local_and_git_sources() {
+        let stage = tempfile::tempdir().unwrap();
+        for (name, source) in [
+            ("canonic-testrun-unreviewed", Value::Null),
+            ("acme-runtime", Value::Null),
+            (
+                "canonic-testrun-android",
+                json!("git+https://example.com/runtime#unreviewed"),
+            ),
+        ] {
+            let crates = [json!({"name": name, "version": "0.24.0", "source": source})];
+            assert_eq!(
+                stage_notices(Path::new("."), stage.path(), &crates).unwrap_err(),
+                format!("Unreviewed dependency source: {name}")
+            );
+        }
+    }
+
+    #[test]
+    fn jsonschema_split_licenses_require_a_matching_reviewed_parent() {
+        let parent = json!({
+            "name": "jsonschema", "version": "0.65.0", "license": "MIT",
+            "repository": "https://github.com/Stranger6667/jsonschema",
+            "source": "registry+https://github.com/rust-lang/crates.io-index",
+            "manifest_path": "/cache/jsonschema-0.65.0/Cargo.toml"
+        });
+        for name in ["jsonschema-graph", "jsonschema-regex", "jsonschema-value"] {
+            let mut split = parent.clone();
+            split["name"] = json!(name);
+            assert_eq!(
+                reviewed_license(Path::new("."), &split, std::slice::from_ref(&parent)),
+                Some(PathBuf::from("/cache/jsonschema-0.65.0/LICENSE"))
+            );
+            let mut mismatched = parent.clone();
+            mismatched["source"] = json!("git+https://example.com/unreviewed");
+            assert!(reviewed_license(Path::new("."), &split, &[mismatched]).is_none());
+            let mut unreviewed = parent.clone();
+            unreviewed["version"] = json!("0.66.0");
+            split["version"] = json!("0.66.0");
+            assert!(reviewed_license(Path::new("."), &split, &[unreviewed]).is_none());
+        }
     }
 
     #[test]
