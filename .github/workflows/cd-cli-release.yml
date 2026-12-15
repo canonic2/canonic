@@ -36,7 +36,7 @@ env:
   RUSTUP_MAX_RETRIES: 10
 
 concurrency:
-  group: cli-release-${{ inputs.product }}-${{ inputs.version }}
+  group: cli-release-${{ inputs.product }}-${{ inputs.version }}${{ inputs.product == 'testrun' && inputs.commit == 'f6363e52dcd8b329dc87d74ddc2f580428370e0f' && '-recovery' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -70,6 +70,7 @@ jobs:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_TARGET: ${{ matrix.target }}
       REUSE_INPUTS: ${{ inputs.product == 'testrun' && inputs.version == '0.24.0' && inputs.commit == 'f6363e52dcd8b329dc87d74ddc2f580428370e0f' }}
+      INPUT_PLATFORM: linux
     defaults:
       run:
         working-directory: packages/${{ inputs.product }}
@@ -79,6 +80,21 @@ jobs:
         with:
           ref: ${{ inputs.commit }}
           persist-credentials: false
+      - &wait-inputs
+        name: Wait for the original build inputs
+        if: env.REUSE_INPUTS == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..180}; do
+            if gh api repos/canonic2/canonic/actions/runs/49651380638/artifacts --paginate --jq '.artifacts[].name' | grep -Fx -- "${INPUT_PLATFORM}-input-testrun-${RELEASE_TARGET}"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo 'Original build artifact is unavailable.' >&2
+          exit 1
       - name: Restore identical-source Testrun 0.24.0 Linux inputs
         if: env.REUSE_INPUTS == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -126,8 +142,10 @@ jobs:
       RELEASE_TARGET: ${{ matrix.target }}
       RELEASE_ARCH: ${{ matrix.arch }}
       REUSE_INPUTS: ${{ inputs.product == 'testrun' && inputs.version == '0.24.0' && inputs.commit == 'f6363e52dcd8b329dc87d74ddc2f580428370e0f' }}
+      INPUT_PLATFORM: windows
     steps:
       - *checkout
+      - *wait-inputs
       - name: Restore identical-source Testrun 0.24.0 Windows inputs
         if: env.REUSE_INPUTS == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -180,8 +198,10 @@ jobs:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_TARGET: ${{ matrix.target }}
       REUSE_INPUTS: ${{ inputs.product == 'testrun' && inputs.version == '0.24.0' && inputs.commit == 'f6363e52dcd8b329dc87d74ddc2f580428370e0f' && matrix.target == 'aarch64-apple-darwin' }}
+      INPUT_PLATFORM: macos
     steps:
       - *checkout
+      - *wait-inputs
       - name: Restore identical-source Testrun 0.24.0 macOS ARM64 inputs
         if: env.REUSE_INPUTS == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -215,8 +235,8 @@ jobs:
             rustup toolchain install "$toolchain" --force-non-host --profile minimal --component llvm-tools
             printf 'RUSTUP_TOOLCHAIN=%s\n' "$toolchain" >> "$GITHUB_ENV"
             # Bindgen's Intel build process needs an Intel libclang, while the
-            # runner's Xcode contains only ARM64. Download the pinned wheel;
-            # Python only extracts it and need not run under Rosetta.
+            # runner's Xcode contains only ARM64. Extract the checksum-pinned
+            # Intel wheel without installing Python packages or Intel Homebrew.
             mkdir -p "$RUNNER_TEMP/intel-libclang"
             curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -fsSL https://files.pythonhosted.org/packages/e2/e5/fc61bbded91a8830ccce94c5294ecd6e88e496cc85f6704bf350c0634b70/libclang-18.1.1-py2.py3-none-macosx_10_9_x86_64.whl -o "$RUNNER_TEMP/intel-libclang/libclang-18.1.1-py2.py3-none-macosx_10_9_x86_64.whl"
             printf '6f14c3f194704e5d09769108f03185fce7acaf1d1ae4bbb2f30a72c2400cb7c5  %s/intel-libclang/libclang-18.1.1-py2.py3-none-macosx_10_9_x86_64.whl\n' "$RUNNER_TEMP" | shasum -a 256 --check
