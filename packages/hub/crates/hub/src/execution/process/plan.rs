@@ -1,6 +1,6 @@
 //! Recipe resolution into a private executable plan without running project code.
 
-use super::model::{Command, Executable, GenerationReceipt, Plan};
+use super::model::{Command, GenerationReceipt, Plan};
 #[cfg(unix)]
 use super::model::{Inputs, PortLease, Probe, Service};
 #[cfg(unix)]
@@ -20,6 +20,7 @@ use std::{
 
 #[cfg(unix)]
 pub(crate) use canonic_hub_configuration::environment::{BASELINE, TERMINAL};
+pub(crate) use canonic_hub_execution::process::executable_receipt;
 
 #[cfg(unix)]
 pub(crate) struct Context {
@@ -1170,34 +1171,4 @@ pub(crate) fn command(
         program: Some(args[0].clone()),
         sandbox: None,
     })
-}
-
-pub(crate) fn executable_receipt(path: &Path) -> Result<Executable> {
-    let path: PathBuf = path
-        .canonicalize()
-        .map_err(|_| Error::new("runtime_executable", "executable does not exist"))?;
-    let metadata = std::fs::metadata(&path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
-            return Err(Error::new(
-                "runtime_executable",
-                "executable is not a runnable regular file",
-            ));
-        }
-        Ok(Executable {
-            path,
-            device: metadata.dev(),
-            inode: metadata.ino(),
-        })
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-        Err(Error::new(
-            "runtime_platform",
-            "executable identity is unavailable",
-        ))
-    }
 }

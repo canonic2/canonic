@@ -3,18 +3,18 @@
 use super::{
     model::{Command, Probe, Report},
     native,
-    plan::executable_receipt,
 };
 use crate::workspaces::{
     model::{Error, Result},
     storage,
 };
+use canonic_hub_execution::process::{process, verify_executable};
 use std::{
     fs::{self, File},
     io::{BufRead, Read, Write},
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
-    process::{Child, Command as Process, Stdio},
+    process::{Child, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -735,49 +735,6 @@ fn startup_fixture(name: &str) -> Result<()> {
         _ => {}
     }
     Ok(())
-}
-
-/// Refuses an executable whose device or inode changed since the plan froze
-/// it. Every launch path, PTY terminals included, checks this before starting.
-fn verify_executable(command: &Command) -> Result<()> {
-    let observed = executable_receipt(&command.executable.path)?;
-    if observed.device != command.executable.device || observed.inode != command.executable.inode {
-        return Err(Error::new(
-            "runtime_executable",
-            "executable identity changed after planning",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn process(command: &Command) -> Result<Process> {
-    storage::verify(&command.cwd)?;
-    verify_executable(command)?;
-    crate::interface::trace::spawned(command.executable.path.as_os_str());
-    let mut process = if let Some(sandbox) = &command.sandbox {
-        // The helper confines itself, then executes the verified path with the
-        // same PID, so the application's birth receipt is unchanged.
-        let mut helper = Process::new(std::env::current_exe()?);
-        helper
-            .arg("sandbox-child")
-            .arg("--profile")
-            .arg(super::sandbox::profile(sandbox))
-            .arg("--program")
-            .arg(command.program())
-            .arg("--")
-            .arg(&command.executable.path);
-        helper
-    } else {
-        let mut process = Process::new(&command.executable.path);
-        std::os::unix::process::CommandExt::arg0(&mut process, command.program());
-        process
-    };
-    process
-        .args(&command.arguments)
-        .current_dir(&command.cwd.path)
-        .env_clear()
-        .envs(&command.environment);
-    Ok(process)
 }
 
 fn spawn(command: &Command) -> Result<Child> {

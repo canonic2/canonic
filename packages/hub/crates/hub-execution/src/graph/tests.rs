@@ -1,8 +1,8 @@
 //! Ownership and dependency behavior without processes or a user profile.
 
 use super::*;
-use crate::features::configuration::graph::Graph;
-use crate::features::configuration::model::Recipe;
+use canonic_hub_configuration::graph::Graph;
+use canonic_hub_configuration::model::Recipe;
 use serde_json::json;
 
 fn selection(roots: &[&str]) -> Selection {

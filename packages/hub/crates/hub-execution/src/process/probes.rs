@@ -1,7 +1,7 @@
 //! Bounded local HTTP/TCP health observations associated with owned process groups.
 
 use super::{model::Native, native};
-use crate::workspaces::model::{Error, Result};
+use canonic_hub_foundation::{Error, Result};
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
@@ -14,15 +14,12 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// One owned in-flight answer; the coordinator only polls completed work.
 #[derive(Default)]
-pub(crate) struct Answer(Option<std::thread::JoinHandle<Result<()>>>);
+pub struct Answer(Option<std::thread::JoinHandle<Result<()>>>);
 
 impl Answer {
-    pub(crate) fn poll(
-        &mut self,
-        port: u16,
-        path: Option<&str>,
-        timeout: Duration,
-    ) -> Option<Result<()>> {
+    /// # Panics
+    /// Panics if the owned probe is absent after scheduling it.
+    pub fn poll(&mut self, port: u16, path: Option<&str>, timeout: Duration) -> Option<Result<()>> {
         if self.0.is_none() {
             let path = path.map(str::to_owned);
             let deadline = Instant::now() + timeout.min(IO_TIMEOUT);
@@ -53,7 +50,7 @@ impl Drop for Answer {
     }
 }
 
-pub(crate) fn http_target(url: &str) -> Result<(u16, String)> {
+pub fn http_target(url: &str) -> Result<(u16, String)> {
     let rest = url.strip_prefix("http://").ok_or_else(|| {
         Error::new(
             "runtime_probe",
@@ -78,13 +75,13 @@ pub(crate) fn http_target(url: &str) -> Result<(u16, String)> {
 
 /// Returns `None` when the application answered but listener ownership could not
 /// be observed within its budget.
-pub(crate) fn network(port: u16, path: Option<&str>, guard: &Native) -> Result<Option<bool>> {
+pub fn network(port: u16, path: Option<&str>, guard: &Native) -> Result<Option<bool>> {
     answer(port, path)?;
     network_health(ownership(port, guard)?)
 }
 
 /// Interpret fresh listener evidence obtained after the network answer.
-pub(crate) fn network_health(status: &str) -> Result<Option<bool>> {
+pub fn network_health(status: &str) -> Result<Option<bool>> {
     Ok(match status {
         "unobserved" => None,
         "verified" | "verified_ipv6" => Some(true),
@@ -100,11 +97,11 @@ pub(crate) fn network_health(status: &str) -> Result<Option<bool>> {
 /// Checks a loopback connection and, for HTTP, a 2xx status. This proves
 /// nothing about which process listens. Bodies, compression and transfer framing do not
 /// affect acceptance. Rejections contain transport/status evidence, never bodies.
-pub(crate) fn answer(port: u16, path: Option<&str>) -> Result<()> {
+pub fn answer(port: u16, path: Option<&str>) -> Result<()> {
     answer_until(port, path, Instant::now() + IO_TIMEOUT)
 }
 
-pub(crate) fn answer_until(port: u16, path: Option<&str>, deadline: Instant) -> Result<()> {
+pub fn answer_until(port: u16, path: Option<&str>, deadline: Instant) -> Result<()> {
     let remaining = || {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -185,11 +182,11 @@ pub(crate) fn answer_until(port: u16, path: Option<&str>, deadline: Instant) -> 
 }
 
 /// Association requires exact native births from the still-owned anchor group.
-pub(crate) fn ownership(port: u16, guard: &Native) -> Result<&'static str> {
+pub fn ownership(port: u16, guard: &Native) -> Result<&'static str> {
     ownership_with_members(port, guard, &[])
 }
 
-pub(crate) fn ownership_with_members(
+pub fn ownership_with_members(
     port: u16,
     guard: &Native,
     followed: &[Native],
@@ -260,7 +257,8 @@ fn listener_status(port: u16, output: &[u8], members: &[Native]) -> Result<&'sta
 }
 
 /// Listener PIDs are diagnostic evidence only and confer no signaling authority.
-pub(crate) fn holders(port: u16) -> Vec<u32> {
+#[must_use]
+pub fn holders(port: u16) -> Vec<u32> {
     let output = listener_pids(port).ok().flatten().unwrap_or_default();
     String::from_utf8_lossy(&output)
         .lines()
@@ -299,7 +297,7 @@ fn listener_pids(port: u16) -> Result<Option<Vec<u8>>> {
 #[cfg(any(not(target_os = "macos"), test))]
 fn inspect(mut command: std::process::Command) -> Result<Option<Vec<u8>>> {
     use std::process::Stdio;
-    let _traced = crate::interface::trace::spawn(command.get_program());
+    let _traced = canonic_hub_foundation::trace::spawn(command.get_program());
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

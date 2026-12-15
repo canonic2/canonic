@@ -12,6 +12,9 @@ pub(crate) fn fingerprint() -> Result<(), Box<dyn std::error::Error>> {
         // Shared identities, errors, hashes and trace recording are resident inputs.
         "../hub-foundation/src",
         "../hub-foundation/Cargo.toml",
+        // Execution contracts and native effects used by agent terminals.
+        "../hub-execution/src",
+        "../hub-execution/Cargo.toml",
         "src/features/agents.rs",
         "src/features/agents",
         // The active worker serves documentation; its content can change

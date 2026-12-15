@@ -17,6 +17,7 @@ const FIRST_PARTY: &[&str] = &[
     "canonic-hub",
     "canonic-hub-checkout",
     "canonic-hub-configuration",
+    "canonic-hub-execution",
     "canonic-hub-foundation",
     "canonic-hub-proxy-protocol",
     "canonic-hub-skills",
@@ -287,6 +288,7 @@ mod tests {
         let crates = [
             json!({"name":"canonic-hub-checkout", "version":"0.1.0", "source":null}),
             json!({"name":"canonic-hub-configuration", "version":"0.1.0", "source":null}),
+            json!({"name":"canonic-hub-execution", "version":"0.1.0", "source":null}),
             json!({"name":"canonic-hub-foundation", "version":"0.1.0", "source":null}),
             json!({"name":"canonic-hub-skills", "version":"0.1.0", "source":null}),
         ];
@@ -297,6 +299,7 @@ mod tests {
             json!([
                 "canonic-hub-checkout 0.1.0",
                 "canonic-hub-configuration 0.1.0",
+                "canonic-hub-execution 0.1.0",
                 "canonic-hub-foundation 0.1.0",
                 "canonic-hub-skills 0.1.0"
             ])

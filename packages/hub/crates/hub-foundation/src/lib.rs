@@ -1,8 +1,9 @@
-//! Shared Hub error, filesystem observation, hashing and process trace contracts.
+//! Shared Hub errors, filesystem observations, record families, hashing and tracing.
 //! No workspace registry, lifecycle admission or manager authority lives here.
 mod error;
 pub mod filesystem;
 pub mod hash;
+pub mod records;
 pub mod trace;
 pub use error::{Error, MAX_FAILURE_MESSAGE_CHARS, Result};
 

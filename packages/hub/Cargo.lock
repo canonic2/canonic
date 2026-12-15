@@ -482,6 +482,7 @@ dependencies = [
  "canonic-agent-kit",
  "canonic-hub-checkout",
  "canonic-hub-configuration",
+ "canonic-hub-execution",
  "canonic-hub-foundation",
  "canonic-hub-proxy-protocol",
  "canonic-hub-skills",
@@ -494,7 +495,6 @@ dependencies = [
  "dirs",
  "fs2",
  "getrandom 0.4.4",
- "imbl",
  "jsonschema",
  "keyring",
  "libproc",
@@ -561,10 +561,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "canonic-hub-execution"
+version = "0.1.0"
+dependencies = [
+ "assert_fs",
+ "canonic-hub-configuration",
+ "canonic-hub-foundation",
+ "libproc",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "canonic-hub-foundation"
 version = "0.1.0"
 dependencies = [
  "canonic-mcp-kit",
+ "imbl",
  "nix 0.32.0",
  "serde",
  "serde_json",

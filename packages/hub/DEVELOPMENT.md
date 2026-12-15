@@ -12,7 +12,8 @@ shared package settings, shared dependencies, lints and profiles.
 | --- | --- | --- |
 | `canonic-hub` | `crates/hub/` | The `hub` and `hub-proxy-connector` executables, the library, build scripts, unit tests and the `tests/` integration binary with its fixtures |
 | `canonic-hub-checkout` | `crates/hub-checkout/` | Installed Git and Gate providers, revision/base selection, native receipts and continuity, branch/discard operations, checkout copy effects and provider tests |
-| `canonic-hub-foundation` | `crates/hub-foundation/` | Shared error and filesystem identity contracts, lexical path joining, SHA-256 identifiers and the process-wide trace recorder |
+| `canonic-hub-execution` | `crates/hub-execution/` | Execution graph, references and scheduling, native launch inputs and checked command construction, process identity and observation, readiness probes and sandbox effects |
+| `canonic-hub-foundation` | `crates/hub-foundation/` | Shared error and filesystem identity contracts, indexed persistent record families, lexical path joining, SHA-256 identifiers and the process-wide trace recorder |
 | `canonic-hub-configuration` | `crates/hub-configuration/` | Project configuration parsing, overlays, legacy conversion, provenance, schemas, static graph selection, hook/secret declarations and bounded tag/path/token values |
 | `canonic-hub-skills` | `crates/hub-skills/` | Skill manifests, resolution, bounded HCL evaluation, native metadata/argument encoding and bundle-relative file admission |
 | `canonic-hub-proxy-protocol` | `crates/hub-proxy-protocol/` | The connector wire format |
@@ -32,6 +33,20 @@ selection, preparation retries, hooks and the `git_coordination.rs`,
 take owned intents, receipts and filesystem observations; they neither admit
 workspace requests nor write the registry. Receipt serde attributes and native
 effect checks are part of the boundary.
+
+Execution depends only on configuration and foundation. It owns the graph's
+`Book`, `Execution` and `Instance` values and their transitions, plus frozen
+native command inputs and effects. Hub retains registry admission and
+transactions, generation plan/report publication, guard coordination, Compose,
+secrets, hooks and CLI/MCP adapters. No `Engine` or full registry crosses this
+boundary. Native command construction verifies the saved working directory and
+executable identity before returning the child command.
+
+Foundation's `records` module owns `Records`, `Indexed` and `Tag`, including
+ordered serialization, first-touch tracking and lookup indexes. Hub and
+execution implement classification for the record values they own. The
+`test-support` feature shares scan counters and test-only helpers; execution's
+same-named feature also exposes its native process fixtures to Hub's tests.
 
 Foundation's recorder is shared by Hub and providers, including nested spans.
 `src/interface/trace.rs` supplies command names and native process-birth metadata

@@ -22,7 +22,7 @@ use std::{borrow::Borrow, collections::BTreeMap, ops::Bound, sync::Arc};
 /// What an index entry says about a record. Each entry pairs a tag with a
 /// name; [`Tag::Live`] uses the empty name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Tag {
+pub enum Tag {
     /// The record is unsettled work that commits and scheduler passes act on.
     Live,
     /// The workspace's live execution, instance or generation.
@@ -41,16 +41,16 @@ pub(crate) enum Tag {
 }
 
 /// The index entries of a record family's values.
-pub(crate) trait Indexed {
+pub trait Indexed {
     /// Calls `add` with each of this record's index entries. A record that
     /// names none is in no index.
     fn entries(&self, _add: &mut dyn FnMut(Tag, &str)) {}
 }
 
 impl Indexed for u64 {}
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Indexed for u32 {}
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Indexed for serde_json::Value {}
 
 /// A request alias refers to its operation.
@@ -60,12 +60,18 @@ impl Indexed for String {
     }
 }
 
-/// A workspace-wide stop refers to each execution it stops.
-impl Indexed for Vec<String> {
+/// A record group contributes each contained record's index entries.
+impl<T: Indexed> Indexed for Vec<T> {
     fn entries(&self, add: &mut dyn FnMut(Tag, &str)) {
-        for execution in self {
-            add(Tag::Target, execution);
+        for record in self {
+            record.entries(add);
         }
+    }
+}
+
+impl<T: Indexed> Indexed for Arc<T> {
+    fn entries(&self, add: &mut dyn FnMut(Tag, &str)) {
+        (**self).entries(add);
     }
 }
 
@@ -162,41 +168,43 @@ fn has<V: Indexed>(value: &V, tag: Tag, name: &str) -> bool {
     found
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static SCANNED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(Some(0)) };
     static INDEX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[cfg(unix)]
-pub(crate) fn index_reads() -> usize {
+#[must_use]
+pub fn index_reads() -> usize {
     INDEX_READS.get()
 }
 
 /// Records this thread read through whole-family iteration, for tests that
 /// guard against scans of retained history.
-#[cfg(test)]
-pub(crate) fn scanned() -> u64 {
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn scanned() -> u64 {
     SCANNED.get().unwrap_or_default()
 }
 
 /// Runs `check` without counting its scans, for debug-only validation.
-#[cfg(test)]
-pub(crate) fn unscanned<T>(check: impl FnOnce() -> T) -> T {
+#[cfg(any(test, feature = "test-support"))]
+pub fn unscanned<T>(check: impl FnOnce() -> T) -> T {
     let saved = SCANNED.replace(None);
     let value = check();
     SCANNED.set(saved);
     value
 }
 
-#[cfg(all(not(test), debug_assertions))]
-pub(crate) fn unscanned<T>(check: impl FnOnce() -> T) -> T {
+#[cfg(all(not(any(test, feature = "test-support")), debug_assertions))]
+pub fn unscanned<T>(check: impl FnOnce() -> T) -> T {
     check()
 }
 
 /// Every key and record of a family, in key order.
-pub(crate) struct Iter<'a, V>(imbl::ordmap::Iter<'a, String, Arc<V>, DefaultSharedPtr>);
+pub struct Iter<'a, V>(imbl::ordmap::Iter<'a, String, Arc<V>, DefaultSharedPtr>);
 
 impl<'a, V> Iterator for Iter<'a, V> {
     type Item = (&'a String, &'a V);
@@ -223,7 +231,7 @@ impl<V> Clone for Iter<'_, V> {
 }
 
 #[derive(Debug)]
-pub(crate) struct Records<V> {
+pub struct Records<V> {
     map: Map<V>,
     index: Index,
     /// Original values of the keys changed since tracking began; `None` for a
@@ -232,7 +240,8 @@ pub(crate) struct Records<V> {
 }
 
 impl<V> Records<V> {
-    pub(crate) fn new() -> Self {
+    #[must_use]
+    pub fn new() -> Self {
         Self {
             map: OrdMap::new(),
             index: Index::default(),
@@ -240,15 +249,17 @@ impl<V> Records<V> {
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
 
-    pub(crate) fn len(&self) -> usize {
+    #[must_use]
+    pub fn len(&self) -> usize {
         self.map.len()
     }
 
-    pub(crate) fn get<Q>(&self, key: &Q) -> Option<&V>
+    pub fn get<Q>(&self, key: &Q) -> Option<&V>
     where
         String: Borrow<Q>,
         Q: Ord + ?Sized,
@@ -256,7 +267,7 @@ impl<V> Records<V> {
         self.map.get(key).map(|value| &**value)
     }
 
-    pub(crate) fn get_key_value<Q>(&self, key: &Q) -> Option<(&String, &V)>
+    pub fn get_key_value<Q>(&self, key: &Q) -> Option<(&String, &V)>
     where
         String: Borrow<Q>,
         Q: Ord + ?Sized,
@@ -266,7 +277,8 @@ impl<V> Records<V> {
             .map(|(key, value)| (key, &**value))
     }
 
-    pub(crate) fn contains_key<Q>(&self, key: &Q) -> bool
+    #[must_use]
+    pub fn contains_key<Q>(&self, key: &Q) -> bool
     where
         String: Borrow<Q>,
         Q: Ord + ?Sized,
@@ -276,33 +288,35 @@ impl<V> Records<V> {
 
     /// Whether `self` and `other` are the same version: equal without
     /// comparing records.
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
         self.map.ptr_eq(&other.map)
     }
 
     /// Counts a whole-family read: `records.scanned` in traces.
     fn scan(&self) {
         let len = self.map.len() as u64;
-        crate::interface::trace::count("records.scanned", len);
-        #[cfg(test)]
+        crate::trace::count("records.scanned", len);
+        #[cfg(any(test, feature = "test-support"))]
         SCANNED.set(SCANNED.get().map(|count| count + len));
     }
 
     /// Every record; a scan, counted as one. Commit paths read live work and
     /// references through [`Records::find`] instead.
-    pub(crate) fn values(&self) -> impl DoubleEndedIterator<Item = &V> + ExactSizeIterator + Clone {
+    pub fn values(&self) -> impl DoubleEndedIterator<Item = &V> + ExactSizeIterator + Clone {
         self.iter().map(|(_, value)| value)
     }
 
     /// Every key and record; a scan, counted as one.
-    pub(crate) fn iter(&self) -> Iter<'_, V> {
+    #[must_use]
+    pub fn iter(&self) -> Iter<'_, V> {
         self.scan();
         Iter(self.map.iter())
     }
 
     /// The records whose keys are in `range`, in key order; reads only those.
-    pub(crate) fn range<Q, R>(
+    pub fn range<Q, R>(
         &self,
         range: R,
     ) -> impl DoubleEndedIterator<Item = (&String, &V)> + use<'_, Q, R, V>
@@ -315,9 +329,7 @@ impl<V> Records<V> {
     }
 
     /// Every key; a scan, counted as one.
-    pub(crate) fn keys(
-        &self,
-    ) -> impl DoubleEndedIterator<Item = &String> + ExactSizeIterator + Clone {
+    pub fn keys(&self) -> impl DoubleEndedIterator<Item = &String> + ExactSizeIterator + Clone {
         self.iter().map(|(key, _)| key)
     }
 }
@@ -325,7 +337,7 @@ impl<V> Records<V> {
 impl<V: Indexed> Records<V> {
     /// The records with the index entry `(tag, name)`, in key order. Reads
     /// only those records, whatever else the family retains.
-    pub(crate) fn find<'a>(
+    pub fn find<'a>(
         &'a self,
         tag: Tag,
         name: &str,
@@ -336,7 +348,7 @@ impl<V: Indexed> Records<V> {
     }
 
     /// Seek to an indexed record key and read only as far as the consumer needs.
-    pub(crate) fn find_from<'a>(
+    pub fn find_from<'a>(
         &'a self,
         tag: Tag,
         name: &str,
@@ -355,7 +367,7 @@ impl<V: Indexed> Records<V> {
             .index
             .members(tag, name, start)
             .filter(move |(_, _, key)| {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 INDEX_READS.set(INDEX_READS.get() + 1);
                 Some(&**key) != pending
             })
@@ -374,7 +386,8 @@ impl<V: Indexed> Records<V> {
     /// Whether the index, with its pending key reclassified, matches a
     /// rebuild from the records.
     #[cfg(debug_assertions)]
-    pub(crate) fn index_exact(&self) -> bool {
+    #[must_use]
+    pub fn index_exact(&self) -> bool {
         let mut current = self.index.clone();
         if let Some(key) = current.pending.take() {
             current.classify(&self.map, &key);
@@ -384,7 +397,7 @@ impl<V: Indexed> Records<V> {
     }
 
     /// The live records; see [`Tag::Live`].
-    pub(crate) fn live(&self) -> impl Iterator<Item = (&String, &V)> + Clone {
+    pub fn live(&self) -> impl Iterator<Item = (&String, &V)> + Clone {
         self.find(Tag::Live, "")
     }
 
@@ -406,7 +419,7 @@ impl<V: Clone + Indexed> Records<V> {
         }
     }
 
-    pub(crate) fn insert(&mut self, key: String, value: V) -> Option<V> {
+    pub fn insert(&mut self, key: String, value: V) -> Option<V> {
         self.settle();
         self.touch(&key);
         self.index.reclassify(&key, Some(&value));
@@ -416,7 +429,7 @@ impl<V: Clone + Indexed> Records<V> {
     }
 
     /// The record at `key`, copied first when an earlier version shares it.
-    pub(crate) fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
     where
         String: Borrow<Q>,
         Q: Ord + AsRef<str> + ?Sized,
@@ -429,7 +442,7 @@ impl<V: Clone + Indexed> Records<V> {
         self.map.get_mut(key).map(Arc::make_mut)
     }
 
-    pub(crate) fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    pub fn remove<Q>(&mut self, key: &Q) -> Option<V>
     where
         String: Borrow<Q>,
         Q: Ord + AsRef<str> + ?Sized,
@@ -446,8 +459,8 @@ impl<V: Clone + Indexed> Records<V> {
 
     /// Keeps the records `keep` accepts; only removed records count as
     /// touched. A scan: commit paths remove records by key instead.
-    #[cfg(any(unix, test))]
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&String, &V) -> bool) {
+    #[cfg(any(unix, test, feature = "test-support"))]
+    pub fn retain(&mut self, mut keep: impl FnMut(&String, &V) -> bool) {
         self.settle();
         let removed: Vec<String> = self
             .iter()
@@ -461,7 +474,7 @@ impl<V: Clone + Indexed> Records<V> {
 
     /// Changes every record. While tracking this saves every record, so
     /// commit paths change records by key instead.
-    pub(crate) fn for_each_mut(&mut self, mut change: impl FnMut(&mut V)) {
+    pub fn for_each_mut(&mut self, mut change: impl FnMut(&mut V)) {
         let changed: Result<(), std::convert::Infallible> = self.try_for_each_mut(|value| {
             change(value);
             Ok(())
@@ -472,7 +485,10 @@ impl<V: Clone + Indexed> Records<V> {
     /// [`Records::try_for_each_mut`] for a change that leaves every index
     /// entry as it was, such as converting locations: the index is kept, and
     /// debug builds check it still matches a rebuild.
-    pub(crate) fn try_for_each_mut_keeping_index<E>(
+    ///
+    /// # Panics
+    /// Panics in debug builds if the change alters an index entry.
+    pub fn try_for_each_mut_keeping_index<E>(
         &mut self,
         mut change: impl FnMut(&mut V) -> Result<(), E>,
     ) -> Result<(), E> {
@@ -490,15 +506,15 @@ impl<V: Clone + Indexed> Records<V> {
     }
 
     /// The record with the smallest key.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[cfg(unix)]
-    pub(crate) fn first_mut(&mut self) -> Option<&mut V> {
+    pub fn first_mut(&mut self) -> Option<&mut V> {
         let key = self.map.get_min()?.0.clone();
         self.get_mut(&key)
     }
 
     /// [`Records::for_each_mut`] that stops at the first error.
-    pub(crate) fn try_for_each_mut<E>(
+    pub fn try_for_each_mut<E>(
         &mut self,
         mut change: impl FnMut(&mut V) -> Result<(), E>,
     ) -> Result<(), E> {
@@ -518,23 +534,23 @@ impl<V: Clone + Indexed> Records<V> {
         changed
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[cfg(unix)]
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.touch_all();
         self.map = OrdMap::new();
         self.index = Index::default();
     }
 
     #[cfg(unix)]
-    pub(crate) fn extend(&mut self, records: impl IntoIterator<Item = (String, V)>) {
+    pub fn extend(&mut self, records: impl IntoIterator<Item = (String, V)>) {
         for (key, value) in records {
             self.insert(key, value);
         }
     }
 
     /// The record at `key`, inserting `make()` first when it is absent.
-    pub(crate) fn get_or_insert_with(&mut self, key: &str, make: impl FnOnce() -> V) -> &mut V {
+    pub fn get_or_insert_with(&mut self, key: &str, make: impl FnOnce() -> V) -> &mut V {
         self.settle();
         self.touch(key);
         self.index.pending = Some(key.to_owned());
@@ -547,7 +563,7 @@ impl<V: Clone + Indexed> Records<V> {
 
     fn touch_all(&mut self) {
         if let Some(originals) = &mut self.originals {
-            crate::interface::trace::count("records.touch_all", 1);
+            crate::trace::count("records.touch_all", 1);
             for (key, value) in &self.map {
                 originals
                     .entry(key.clone())
@@ -557,22 +573,23 @@ impl<V: Clone + Indexed> Records<V> {
     }
 
     /// Starts recording original values; a no-op while already tracking.
-    pub(crate) fn track(&mut self) {
+    pub fn track(&mut self) {
         self.originals.get_or_insert_with(BTreeMap::new);
     }
 
     /// Ends tracking and returns the originals of the touched keys.
-    pub(crate) fn take_originals(&mut self) -> BTreeMap<String, Option<V>> {
+    pub fn take_originals(&mut self) -> BTreeMap<String, Option<V>> {
         self.originals.take().unwrap_or_default()
     }
 
     /// The originals recorded so far, while tracking.
-    pub(crate) fn originals(&self) -> Option<&BTreeMap<String, Option<V>>> {
+    #[must_use]
+    pub fn originals(&self) -> Option<&BTreeMap<String, Option<V>>> {
         self.originals.as_ref()
     }
 
     /// Puts back `originals` that [`Self::take_originals`] returned.
-    pub(crate) fn revert(&mut self, originals: BTreeMap<String, Option<V>>) {
+    pub fn revert(&mut self, originals: BTreeMap<String, Option<V>>) {
         self.settle();
         for (key, original) in originals {
             match original {
@@ -588,7 +605,8 @@ impl<V: Clone + Indexed> Records<V> {
     }
 
     /// The records by value, for code that needs a plain map.
-    pub(crate) fn into_map(self) -> BTreeMap<String, V> {
+    #[must_use]
+    pub fn into_map(self) -> BTreeMap<String, V> {
         self.into_iter().collect()
     }
 }
@@ -785,6 +803,30 @@ mod tests {
             }
             add(Tag::Target, &(self.0 % 3).to_string());
         }
+    }
+
+    #[test]
+    fn shared_and_grouped_values_preserve_lookup_after_mutation() {
+        let mut shared: Records<Arc<Work>> =
+            [("shared".into(), Arc::new(Work(1)))].into_iter().collect();
+        assert_eq!(shared.find(Tag::Live, "").count(), 1);
+        Arc::make_mut(shared.get_mut("shared").unwrap()).0 = 2;
+        assert_eq!(shared.find(Tag::Live, "").count(), 0);
+        assert_eq!(shared.find(Tag::Target, "2").count(), 1);
+
+        let mut grouped: Records<Vec<Work>> = [("group".into(), vec![Work(1), Work(2)])]
+            .into_iter()
+            .collect();
+        assert_eq!(grouped.find(Tag::Target, "1").count(), 1);
+        grouped.get_mut("group").unwrap()[0].0 = 2;
+        assert_eq!(grouped.find(Tag::Live, "").count(), 0);
+        assert_eq!(grouped.find(Tag::Target, "1").count(), 0);
+        assert_eq!(grouped.find(Tag::Target, "2").count(), 1);
+
+        let stops: Records<Vec<String>> = [("stop".into(), vec!["execution".into()])]
+            .into_iter()
+            .collect();
+        assert_eq!(stops.find(Tag::Target, "execution").count(), 1);
     }
 
     fn live(records: &Records<Work>) -> Vec<&str> {

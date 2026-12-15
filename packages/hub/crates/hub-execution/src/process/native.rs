@@ -1,14 +1,18 @@
 //! macOS native process birth, group membership and guarded signaling.
 
 use super::model::Native;
-use crate::workspaces::model::{Error, Result};
+use canonic_hub_foundation::{Error, Result};
 
 /// Returns when any of `pids` exits, or after `interval`. Waking is only a
 /// hint: callers observe each process again, so a reused or vanished ID, or a
 /// kernel queue that cannot be created, costs at most the interval.
 /// Returns whether an exit, rather than the interval, ended the wait.
 #[cfg(unix)]
-pub(crate) fn wait_exit(pids: &[u32], interval: std::time::Duration) -> bool {
+#[expect(
+    clippy::must_use_candidate,
+    reason = "waiting is useful even when the caller ignores the exit hint"
+)]
+pub fn wait_exit(pids: &[u32], interval: std::time::Duration) -> bool {
     #[cfg(not(target_os = "macos"))]
     let _ = pids;
     #[cfg(target_os = "macos")]
@@ -74,19 +78,20 @@ fn exit_events(pids: &[u32], interval: std::time::Duration) -> nix::Result<bool>
 /// renamed into it. Register it before reading what it watches; a change
 /// after registration is never missed.
 #[cfg(target_os = "macos")]
-pub(crate) struct DirectoryWatch {
+pub struct DirectoryWatch {
     queue: nix::sys::event::Kqueue,
     _directory: std::fs::File,
 }
 
 /// Other hosts have no directory watch, so callers always poll there.
 #[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) enum DirectoryWatch {}
+pub enum DirectoryWatch {}
 
 #[cfg(unix)]
 impl DirectoryWatch {
     /// `None` when the directory cannot be watched; callers then poll.
-    pub(crate) fn new(directory: &std::path::Path) -> Option<Self> {
+    #[must_use]
+    pub fn new(directory: &std::path::Path) -> Option<Self> {
         #[cfg(target_os = "macos")]
         {
             use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
@@ -123,7 +128,11 @@ impl DirectoryWatch {
     /// Returns when the directory's entries changed since the last wait, or
     /// after `interval`, and whether a change ended it.
     #[cfg(target_os = "macos")]
-    pub(crate) fn wait(&self, interval: std::time::Duration) -> bool {
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "waiting is useful even when the caller ignores the change hint"
+    )]
+    pub fn wait(&self, interval: std::time::Duration) -> bool {
         use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent};
         let mut events = [KEvent::new(
             0,
@@ -144,7 +153,8 @@ impl DirectoryWatch {
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub(crate) fn wait(&self, _interval: std::time::Duration) -> bool {
+    #[must_use]
+    pub fn wait(&self, _interval: std::time::Duration) -> bool {
         match *self {}
     }
 }
@@ -157,7 +167,7 @@ fn timespec(time: std::time::Duration) -> nix::libc::timespec {
     }
 }
 
-pub(crate) fn supported() -> Result<()> {
+pub fn supported() -> Result<()> {
     if cfg!(target_os = "macos") {
         Ok(())
     } else {
@@ -228,7 +238,8 @@ fn member_info(pid: u32) -> Result<Option<libproc::bsd_info::BSDInfo>> {
 
 /// `pid N (program)` for diagnostics; the name is omitted when unavailable.
 #[cfg(unix)]
-pub(crate) fn describe(pid: u32) -> String {
+#[must_use]
+pub fn describe(pid: u32) -> String {
     #[cfg(target_os = "macos")]
     if let Ok(raw) = i32::try_from(pid)
         && let Ok(name) = libproc::proc_pid::name(raw)
@@ -241,17 +252,17 @@ pub(crate) fn describe(pid: u32) -> String {
 
 /// What `ps` shows about a verified live process, for diagnostics only.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Seen {
-    pub(crate) parent: u32,
-    pub(crate) command: String,
+pub struct Seen {
+    pub parent: u32,
+    pub command: String,
     /// The controlling terminal's device name, such as `ttys004`.
-    pub(crate) terminal: Option<String>,
+    pub terminal: Option<String>,
 }
 
 /// The parent, program name and terminal of `saved` while it runs under its
 /// saved birth. `None` once it exited, including an exited process its parent
 /// has not reaped (`<defunct>` in `ps`), or when macOS refuses to describe it.
-pub(crate) fn seen(saved: &Native) -> Result<Option<Seen>> {
+pub fn seen(saved: &Native) -> Result<Option<Seen>> {
     #[cfg(target_os = "macos")]
     {
         let Some(i) = living(saved, member_info(saved.pid)?) else {
@@ -298,7 +309,7 @@ fn terminal_name(device: u32) -> Option<String> {
     })
 }
 
-pub(crate) fn identity(pid: u32) -> Result<Option<Native>> {
+pub fn identity(pid: u32) -> Result<Option<Native>> {
     #[cfg(target_os = "macos")]
     return Ok(info(pid)?.map(|i| Native {
         pid,
@@ -313,26 +324,27 @@ pub(crate) fn identity(pid: u32) -> Result<Option<Native>> {
     }
 }
 
-pub(crate) fn matches(saved: &Native) -> Result<bool> {
+pub fn matches(saved: &Native) -> Result<bool> {
     Ok(identity(saved.pid)?.as_ref() == Some(saved))
 }
 
 /// A caller's birth-checked ancestry, nearest first.
 #[cfg(unix)]
-pub(crate) struct Ancestry {
+pub struct Ancestry {
     /// Every process verified so far; each is an ancestor of the start.
-    pub(crate) processes: Vec<Native>,
+    pub processes: Vec<Native>,
     /// Why the walk ended before reaching launchd, such as an ancestor that
     /// runs as another user (`/usr/bin/login` above a Terminal session) and
     /// cannot be read. `None` when the chain is complete.
-    pub(crate) stopped: Option<Error>,
+    pub stopped: Option<Error>,
 }
 
 /// Birth-checked ancestry, nearest first, bounded independently of the process
 /// table. A walk that cannot continue keeps the processes it already verified:
 /// they remain ancestors whatever lies above them.
 #[cfg(unix)]
-pub(crate) fn ancestry(start: &Native) -> Ancestry {
+#[must_use]
+pub fn ancestry(start: &Native) -> Ancestry {
     let mut processes = Vec::new();
     let stopped = walk(start, &mut processes).err();
     Ancestry { processes, stopped }
@@ -401,7 +413,7 @@ fn living(
     })
 }
 
-pub(crate) fn running(saved: &Native) -> Result<bool> {
+pub fn running(saved: &Native) -> Result<bool> {
     #[cfg(target_os = "macos")]
     return Ok(living(saved, info(saved.pid)?).is_some());
     #[cfg(not(target_os = "macos"))]
@@ -410,7 +422,7 @@ pub(crate) fn running(saved: &Native) -> Result<bool> {
 
 /// What one probe shows about a supervised process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Observation {
+pub enum Observation {
     /// Alive under its saved birth.
     Running,
     /// Exited, reaped, or its PID now belongs to a later process.
@@ -423,7 +435,7 @@ pub(crate) enum Observation {
 }
 
 /// Observes a supervised process, distinguishing unreadable macOS processes from exits.
-pub(crate) fn observe(saved: &Native) -> Result<Observation> {
+pub fn observe(saved: &Native) -> Result<Observation> {
     #[cfg(target_os = "macos")]
     {
         nix::errno::Errno::set_raw(0);
@@ -459,7 +471,7 @@ pub(crate) fn observe(saved: &Native) -> Result<Observation> {
 /// a setuid program, is not; callers that must not lose sight of it use
 /// [`observe`]. Use [`running`] where an unreadable process must remain an error.
 #[cfg(unix)]
-pub(crate) fn member_running(saved: &Native) -> Result<bool> {
+pub fn member_running(saved: &Native) -> Result<bool> {
     Ok(observe(saved)? == Observation::Running)
 }
 
@@ -467,7 +479,7 @@ pub(crate) fn member_running(saved: &Native) -> Result<bool> {
 /// birth cannot be checked, so a reused PID could list a stranger's
 /// children: callers keep them as observations, never as signal authority.
 #[cfg(target_os = "macos")]
-pub(crate) fn unverified_children(parent: &Native) -> Result<Vec<Native>> {
+pub fn unverified_children(parent: &Native) -> Result<Vec<Native>> {
     nix::errno::Errno::set_raw(0);
     let pids =
         match libproc::processes::pids_by_type(libproc::processes::ProcFilter::ByParentProcess {
@@ -495,7 +507,7 @@ pub(crate) fn unverified_children(parent: &Native) -> Result<Vec<Native>> {
 
 /// One native snapshot distinguishes live membership from exit/PID reuse.
 #[cfg(unix)]
-pub(crate) fn group_membership(saved: &Native, group: u32) -> Result<Option<bool>> {
+pub fn group_membership(saved: &Native, group: u32) -> Result<Option<bool>> {
     #[cfg(target_os = "macos")]
     return Ok(living(saved, info(saved.pid)?).map(|i| i.pbi_pgid == group));
     #[cfg(not(target_os = "macos"))]
@@ -509,7 +521,7 @@ pub(crate) fn group_membership(saved: &Native, group: u32) -> Result<Option<bool
 /// [`group_membership`] for a supervised member, with `None` when macOS now
 /// refuses to describe it, as for [`member_running`].
 #[cfg(unix)]
-pub(crate) fn member_group_membership(saved: &Native, group: u32) -> Result<Option<bool>> {
+pub fn member_group_membership(saved: &Native, group: u32) -> Result<Option<bool>> {
     #[cfg(target_os = "macos")]
     return Ok(living(saved, member_info(saved.pid)?).map(|i| i.pbi_pgid == group));
     #[cfg(not(target_os = "macos"))]
@@ -517,7 +529,7 @@ pub(crate) fn member_group_membership(saved: &Native, group: u32) -> Result<Opti
 }
 
 #[cfg(unix)]
-pub(crate) fn group(pid: u32) -> Result<Vec<Native>> {
+pub fn group(pid: u32) -> Result<Vec<Native>> {
     #[cfg(target_os = "macos")]
     {
         // libproc consults errno on valid empty results; previous probes must
@@ -565,7 +577,7 @@ pub(crate) fn group(pid: u32) -> Result<Vec<Native>> {
 /// A shell's background jobs keep their terminal after the shell exits and they
 /// are reparented, so a private PTY's device attributes them to that shell.
 #[cfg(unix)]
-pub(crate) fn on_terminal(device: u32) -> Result<Vec<Native>> {
+pub fn on_terminal(device: u32) -> Result<Vec<Native>> {
     #[cfg(target_os = "macos")]
     {
         nix::errno::Errno::set_raw(0);
@@ -611,7 +623,7 @@ pub(crate) fn on_terminal(device: u32) -> Result<Vec<Native>> {
 /// background jobs are reparented, but they keep their session ID, which is not
 /// reused while the session has members.
 #[cfg(unix)]
-pub(crate) fn session(leader: u32) -> Result<Vec<Native>> {
+pub fn session(leader: u32) -> Result<Vec<Native>> {
     #[cfg(target_os = "macos")]
     {
         nix::errno::Errno::set_raw(0);
@@ -656,7 +668,7 @@ pub(crate) fn session(leader: u32) -> Result<Vec<Native>> {
 
 /// Live children of a supervised member; none once the member has exited or
 /// become unreadable, as for [`member_running`].
-pub(crate) fn children(parent: &Native) -> Result<Vec<Native>> {
+pub fn children(parent: &Native) -> Result<Vec<Native>> {
     #[cfg(target_os = "macos")]
     {
         if !member_running(parent)? {
@@ -704,7 +716,7 @@ enum Delivery {
     Hangup,
 }
 
-pub(crate) fn signal(saved: &Native, force: bool, whole_group: bool) -> Result<()> {
+pub fn signal(saved: &Native, force: bool, whole_group: bool) -> Result<()> {
     deliver(
         saved,
         if force {
@@ -720,7 +732,7 @@ pub(crate) fn signal(saved: &Native, force: bool, whole_group: bool) -> Result<(
 /// its own session and group and holds a controlling terminal, as the shell
 /// Hub's terminal helper starts does. A guard's ordinary service never does.
 #[cfg(unix)]
-pub(crate) fn leads_terminal_session(saved: &Native) -> Result<bool> {
+pub fn leads_terminal_session(saved: &Native) -> Result<bool> {
     #[cfg(target_os = "macos")]
     {
         let raw = nix::unistd::Pid::from_raw(
@@ -740,7 +752,7 @@ pub(crate) fn leads_terminal_session(saved: &Native) -> Result<bool> {
 
 /// Hangs up a verified terminal session leader's process group, as a closed terminal does.
 #[cfg(unix)]
-pub(crate) fn hangup(saved: &Native) -> Result<()> {
+pub fn hangup(saved: &Native) -> Result<()> {
     deliver(saved, Delivery::Hangup, true)
 }
 
@@ -796,8 +808,8 @@ fn deliver(saved: &Native, delivery: Delivery, whole_group: bool) -> Result<()> 
 }
 
 /// Test fixtures for processes macOS refuses to describe.
-#[cfg(all(test, target_os = "macos"))]
-pub(crate) mod fixtures {
+#[cfg(all(any(test, feature = "test-support"), target_os = "macos"))]
+pub mod fixtures {
     use super::{Native, identity, running};
     use std::{
         process::{Child, Command, Stdio},
@@ -807,13 +819,17 @@ pub(crate) mod fixtures {
     /// A shell child captured while readable that then execs setuid `top`,
     /// as a shell does for `ps`: same PID and birth, no longer readable.
     /// Dropping it kills and reaps the child, also when an assertion fails.
-    pub(crate) struct SetuidMember {
+    pub struct SetuidMember {
         child: Child,
-        pub(crate) identity: Native,
+        pub identity: Native,
     }
 
     impl SetuidMember {
-        pub(crate) fn start() -> Self {
+        /// # Panics
+        /// Panics if the shell cannot start or be identified, or `top` does
+        /// not become unreadable within ten seconds.
+        #[must_use]
+        pub fn start() -> Self {
             // `read` holds the shell until its identity is captured; closing
             // stdin releases it to exec `top`.
             let mut child = Command::new("/bin/sh")

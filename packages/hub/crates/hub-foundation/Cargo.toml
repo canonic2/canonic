@@ -8,8 +8,10 @@ license-file = "../../../../LICENSE"
 
 [features]
 mcp-errors = ["dep:canonic-mcp-kit"]
+test-support = []
 
 [dependencies]
+imbl = { version = "7.0.2", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json.workspace = true
 thiserror = "2.0"
