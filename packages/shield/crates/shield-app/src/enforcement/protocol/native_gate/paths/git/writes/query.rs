@@ -22,6 +22,31 @@ pub(in crate::enforcement::protocol::native_gate::paths::git) fn worktree_root(
     root.is_absolute().then_some(root)
 }
 
+/// Whether every object name resolves to a commit, in one bounded
+/// `cat-file --batch-check` query. A blob, tree, tag, missing object or failed
+/// query answers false.
+pub(in crate::enforcement::protocol::native_gate::paths::git) fn all_commits(
+    base: &Path,
+    names: &[&str],
+) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let Some(mut check) = command(base) else {
+        return false;
+    };
+    check.args(["cat-file", "--batch-check=%(objecttype)"]);
+    let input: String = names.iter().flat_map(|name| [*name, "\n"]).collect();
+    let Some((status, bytes, total)) = execute_with(check, Some(input.into_bytes()), deadline)
+    else {
+        return false;
+    };
+    status.success()
+        && total == bytes.len() as u64
+        && std::str::from_utf8(&bytes).is_ok_and(|text| {
+            let types: Vec<_> = text.lines().collect();
+            types.len() == names.len() && types.iter().all(|kind| *kind == "commit")
+        })
+}
+
 /// The inspection Git, running in `base`; None when the host has none.
 #[cfg(not(windows))]
 #[expect(

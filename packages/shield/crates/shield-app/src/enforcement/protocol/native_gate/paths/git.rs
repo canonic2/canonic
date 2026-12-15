@@ -607,8 +607,15 @@ fn show_content(reach: &Reach<'_>, rest: &[&str], patch_or_filter: bool) -> Find
     let revisions: Vec<&str> = before_separator(rest)
         .filter(|word| !word.starts_with('-'))
         .collect();
-    // A literal object ID can name a blob, whatever the options.
-    if revisions.iter().copied().any(object_id)
+    // A literal object ID can name a blob, whatever the options and pathspecs.
+    // IDs Git resolves to commits print commit patches, checked below.
+    let ids: Vec<&str> = revisions
+        .iter()
+        .copied()
+        .filter(|word| object_id(word))
+        .collect();
+    let commits = ids.is_empty() || (reach.known && writes::all_commits(&reach.base, &ids));
+    if !commits
         || (reach.guard.denies_reads()
             && revisions
                 .iter()
@@ -1884,6 +1891,59 @@ mod tests {
             // `-o` names an output folder here, never a pathspec.
             &["format-patch", "-o", "src", "HEAD~1"],
             &["log", "-g", "-r", "-p"],
+        ] {
+            assert!(level(arguments) == Protection::Sensitive, "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn show_narrows_commit_ids_but_not_other_objects() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        std::fs::write(root.join(".mcp.json"), "{}").unwrap();
+        std::fs::write(root.join("CHANGELOG.md"), "# Acme\n").unwrap();
+        let git = |args: &[&str]| {
+            let output = crate::test_support::git()
+                .current_dir(&root)
+                .args(["-c", "user.name=Acme", "-c", "user.email=acme@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "Acme"]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        let short = &commit[..8];
+        let blob = git(&["rev-parse", "HEAD:.mcp.json"]);
+        let tree = format!("{short}^{{tree}}");
+        let guard = Guard {
+            cache: None,
+            allow: crate::review::path_access::PathAccess::default(),
+            working_files: None,
+            project_reads: None,
+        };
+        let level = |arguments: &[&str]| content(arguments, &root, &root, true, guard).0;
+        for arguments in [
+            &["show", "--stat", short, "--", "CHANGELOG.md"][..],
+            &["show", short, "--", "CHANGELOG.md"],
+            &["show", "--stat", &commit],
+            &["show", "--name-only", &format!("{short}^0")],
+        ] {
+            assert!(level(arguments) == Protection::None, "{arguments:?}");
+        }
+        for arguments in [
+            // A pathspec never narrows a blob or tree.
+            &["show", &blob, "--", "CHANGELOG.md"][..],
+            &["show", "--stat", &blob],
+            &["show", &tree, "--", "CHANGELOG.md"],
+            &["show", "--stat", "deadbeef", "--", "CHANGELOG.md"],
+            &["show", short, &blob, "--", "CHANGELOG.md"],
+            // Commit patches still check what they print.
+            &["show", short],
+            &["show", short, "--", ".mcp.json"],
         ] {
             assert!(level(arguments) == Protection::Sensitive, "{arguments:?}");
         }

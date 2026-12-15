@@ -2231,7 +2231,15 @@ fn find_walks_check_present_exclusions_and_fail_actions() {
             ),
             (&["src", "-delete"], Decision::Deny),
             (&["src", "-fprint", "list"], Decision::Deny),
-            (&["-L", "src"], Decision::Deny),
+            // Following links lists more names but reads no contents.
+            (&["-L", "src", "-name", "*.pro"], Decision::Allow),
+            (&["-H", "src"], Decision::Allow),
+            (
+                &["src", "-maxdepth", "4", "-name", "*.pro", "-follow"],
+                Decision::Allow,
+            ),
+            (&["-L", "escape"], Decision::Deny),
+            (&["-L", "src", "-delete"], Decision::Deny),
             (&["src", "-name"], Decision::Deny),
             (&["src", "-newer", "item"], Decision::Deny),
             (&["escape"], Decision::Deny),
