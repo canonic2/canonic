@@ -180,6 +180,15 @@ jobs:
             toolchain="${toolchain%-aarch64-apple-darwin}-x86_64-apple-darwin"
             rustup toolchain install "$toolchain" --force-non-host --profile minimal --component llvm-tools
             printf 'RUSTUP_TOOLCHAIN=%s\n' "$toolchain" >> "$GITHUB_ENV"
+            # Bindgen runs inside the Intel build process and cannot load the
+            # runner's ARM-only Xcode libclang. Use Intel Homebrew's LLVM.
+            if [[ ! -x /usr/local/bin/brew ]]; then
+              curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$RUNNER_TEMP/homebrew-intel-install.sh"
+              /usr/bin/arch -x86_64 /usr/bin/env NONINTERACTIVE=1 /bin/bash "$RUNNER_TEMP/homebrew-intel-install.sh"
+            fi
+            /usr/bin/arch -x86_64 /usr/local/bin/brew install llvm
+            llvm_prefix="$(/usr/bin/arch -x86_64 /usr/local/bin/brew --prefix llvm)"
+            printf 'LIBCLANG_PATH=%s/lib\n' "$llvm_prefix" >> "$GITHUB_ENV"
           fi
           echo "$cargo_bin" >> "$GITHUB_PATH"
       - name: Ensure JDK 17 is installed
