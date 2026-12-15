@@ -178,7 +178,7 @@ jobs:
             # compiler and xtask under Rosetta rather than weakening the guard.
             toolchain="$(rustup show active-toolchain | awk '{print $1}')"
             toolchain="${toolchain%-aarch64-apple-darwin}-x86_64-apple-darwin"
-            rustup toolchain install "$toolchain" --profile minimal --component llvm-tools
+            rustup toolchain install "$toolchain" --force-non-host --profile minimal --component llvm-tools
             printf 'RUSTUP_TOOLCHAIN=%s\n' "$toolchain" >> "$GITHUB_ENV"
           fi
           echo "$cargo_bin" >> "$GITHUB_PATH"
