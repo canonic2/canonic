@@ -20,7 +20,7 @@ use crate::enforcement::protocol::native_gate::paths::{Finding, Protection};
 use crate::review::path_access::Change;
 use std::path::{Path, PathBuf};
 mod query;
-pub(super) use query::worktree_root;
+pub(super) use query::{all_commits, worktree_root};
 #[cfg(test)]
 mod tests;
 mod tree;

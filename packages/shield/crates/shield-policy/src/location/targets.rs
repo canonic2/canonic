@@ -1149,10 +1149,11 @@ pub(super) fn metadata_issue(metadata: &std::io::Result<fs::Metadata>) -> Option
     }
 }
 
-// find's default physical walk lists existing entries without following
-// descendant links. Start points follow their own links, which can only widen
-// the checked footprint. Actions, output files, link-following options and
-// reference-file tests are unmodeled.
+// A find walk lists the names of existing entries below each start point.
+// Start points follow their own links, which can only widen the checked
+// footprint. Link-following walks (-H, -L, -follow) may list names below a
+// linked folder, but read no contents, so they stay listings. Actions, output
+// files and reference-file tests are unmodeled.
 fn find_argv(arguments: &[String], cwd: &Path) -> Targets {
     let syntax = find_syntax(arguments.iter().map(String::as_str));
     let mut complete = syntax.listing && cfg!(any(unix, windows));
@@ -1191,21 +1192,22 @@ struct FindSyntax<'a> {
 fn find_syntax<'a>(arguments: impl Iterator<Item = &'a str>) -> FindSyntax<'a> {
     const NULLARY: &str = "! ( ) , -a -and -o -or -not -print -print0 -prune -empty -true -false -depth \
         -xdev -mount -quit -nouser -nogroup -readable -writable -executable -ls -noleaf -daystart \
-        -nowarn -warn";
+        -nowarn -warn -follow";
     const VALUED: &str = "-name -iname -path -ipath -wholename -iwholename -regex -iregex -lname -ilname \
         -type -maxdepth -mindepth -size -mtime -mmin -atime -amin -ctime -cmin -Btime -Bmin -perm \
         -user -group -uid -gid -links -inum -regextype -fstype -printf -flags";
     let mut complete = true;
     let mut launches = false;
     let mut rest = arguments.peekable();
-    while let Some(argument) = rest.next_if(|a| {
-        *a == "--"
-            || (a.len() > 1
-                && a.starts_with('-')
-                && a[1..].bytes().all(|b| b"EHLPXdsx".contains(&b)))
-    }) {
-        complete &= !argument.contains(['H', 'L']);
-    }
+    while rest
+        .next_if(|a| {
+            *a == "--"
+                || (a.len() > 1
+                    && a.starts_with('-')
+                    && a[1..].bytes().all(|b| b"EHLPXdsx".contains(&b)))
+        })
+        .is_some()
+    {}
     let mut starts = Vec::new();
     while let Some(start) =
         rest.next_if(|a| !a.starts_with('-') && !["!", "(", ")", ","].contains(a))
