@@ -1,5 +1,19 @@
 # Testrun changelog
 
+## 0.24.0
+
+### Goals
+
+- Write goals as Markdown with executable `goal` blocks, inline files, named arguments, secrets and questions for a reviewer. Reports retain evidence for goals that need review and mark them as skipped in JUnit.
+- Migrate existing `.goal` files to Markdown in `goals/`: put steps in fenced `goal` blocks, fixtures and tags in front matter, and inline files in fenced blocks marked `file=PATH`. Use `goals.paths` in `testrun.yml` for other locations. Recorded sessions now save Markdown goals.
+- Pass goal arguments with `testrun suite run --arg NAME=VALUE`, configuration or front-matter defaults. Declared secrets come from `TESTRUN_SECRET_` environment variables and are redacted from textual results and evidence.
+
+### Browser testing
+
+- Test pages from goals in isolated Chrome, Firefox or WebKit sessions: navigate, click, fill fields, press keys, check visible elements and URLs, and keep screenshots. Goals can switch between named pages and terminal or MCP sessions.
+- Browser locators support visible-only matching and regular expressions for roles, text, labels and filters. Page waits can check that a control is unchecked.
+- Managed browsers work on macOS 15 and later, reusing the pinned browser bundle for the host architecture.
+
 ## 0.23.1
 
 ### Fixes
