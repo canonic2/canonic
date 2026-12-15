@@ -295,6 +295,12 @@ elif kind == "codex":
         send(question)
     reply = receive()
     assert reply["id"] == question["id"]
+    if prompt == "Nine questions":
+        for index in range(2, 10):
+            question["id"] = f"question-{index}"
+            send(question)
+            reply = receive()
+            assert reply["id"] == question["id"]
     if native_approval:
         label = reply["result"]["decision"]
     else:

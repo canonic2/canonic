@@ -10,6 +10,14 @@ pub(super) const TIMEOUT: Duration = Duration::from_millis(200);
 
 pub(super) fn read(path: &Path, timeout: Duration, report: &mut Value) {
     if let Ok(observed) = observe_at(path, &json!({"permission_mode": true}), timeout) {
+        if report["source"] == "terminal"
+            && let Some(screen) = observed["screen"].as_str()
+        {
+            report["turn_state"] = json!(screen);
+            if let Some(reason) = observed["reason"].as_str() {
+                report["turn_state_reason"] = json!(reason);
+            }
+        }
         for field in ["permission_mode", "permission_mode_reason"] {
             if let Some(value) = observed.get(field) {
                 report[field] = value.clone();

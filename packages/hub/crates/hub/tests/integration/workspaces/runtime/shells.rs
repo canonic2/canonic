@@ -575,15 +575,9 @@ fn terminal_stop_action_keeps_another_projects_foreground_owner_with_the_same_id
         json!({"project":agent_project,"execution":execution}),
     );
     assert_eq!(missing["error"]["code"], "terminal_missing", "{missing}");
-    let refused = client.call(
+    let stopped = client.call(
         "agent_stop",
         json!({"project":agent_project,"workspace":"agent","agent":execution}),
-    );
-    assert_eq!(refused["error"]["code"], "agent_terminal_stop", "{refused}");
-    let action = &refused["error"]["context"]["stop_tool"];
-    let stopped = client.call(
-        action["tool"].as_str().unwrap(),
-        action["arguments"].clone(),
     );
     assert_eq!(stopped["ok"], true, "{stopped}");
     let exited = client.call(
@@ -1164,6 +1158,17 @@ fn assert_agent_terminal_attachment(runtime: &Runtime, client: &mut Client, exec
     let page = await_agent_terminal_page(client, execution, |page| page["capture_paused"] == false);
     assert!(!terminal_output_contains(&page, "operator-only"), "{page}");
 
+    let mut operator = Terminal::spawn(
+        runtime,
+        &["agent", "attach", execution],
+        &runtime.manager.checkout,
+    );
+    operator.expect_bytes("argument: --help; touch escaped");
+    operator.send("\u{1e}");
+    assert_eq!(operator.wait(), Some(0));
+    await_agent_terminal_page(client, execution, |page| {
+        page["operator_attached"] == false && page["capture_paused"] == false
+    });
     let mut operator = Terminal::spawn(
         runtime,
         &["agent", "attach", execution],

@@ -176,6 +176,8 @@ pub(crate) fn options(
             Lane::new("waits", MAX_AGENT_WAITS, MAX_AGENT_WAITS),
             Lane::new("agent_relay", 4, 4),
         ],
+        // Legacy agent_run relays one native question per elicitation.
+        elicitation: canonic_mcp_kit::stdio::ElicitationPolicy { max_rounds: 64 },
         budget_start: BudgetStart::Never,
         release_key_while_waiting: true,
         ..Options::default()
@@ -672,6 +674,20 @@ impl Server {
                 }
             }
         };
+        // Agent resolution checks workspace membership and host-thread precedence.
+        // Only the launching connection can turn its diagnostic into a stop.
+        #[cfg(target_os = "macos")]
+        if name == "agent_stop"
+            && envelope["error"]["code"] == "agent_terminal_stop"
+            && arguments["if_operation_sequence"].is_null()
+            && arguments["request_id"].is_null()
+            && let Some(id) = envelope["error"]["context"]["execution"].as_str()
+            && let Ok(root) = Self::state_root(&self.cli(arguments))
+            && self.agent_terminals.owns(&root, id)
+        {
+            let stop = &envelope["error"]["context"]["stop_tool"]["arguments"];
+            return self.stop(self.cli(stop), root, stop, public, context);
+        }
         if name == "workspace_show" && context.supports_apps() {
             apps::augment(&self.cli(arguments), &mut envelope);
         }

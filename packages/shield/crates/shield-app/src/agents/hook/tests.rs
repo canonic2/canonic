@@ -3569,7 +3569,17 @@ fn web_searches_and_fetches_follow_web_rules() {
     }
     let docs = json!({"url":"https://docs.example.com/guide","prompt":"Summarize"});
     assert_permitted(&tool(root, "claude", "WebFetch", &docs), "claude");
-    let other = json!({"url":"https://other.example.com/","prompt":"Summarize"});
+    let mut page = docs.clone();
+    for offset in [json!(0), json!(4096)] {
+        page["offset"] = offset;
+        assert_permitted(&tool(root, "claude", "WebFetch", &page), "claude");
+    }
+    for offset in [json!(-1), json!("4096"), json!(1.5), Value::Null] {
+        page["offset"] = offset;
+        let reply = tool(root, "claude", "WebFetch", &page);
+        assert!(reason(&reply).contains("invalid request"), "{reply}");
+    }
+    let other = json!({"url":"https://other.example.com/","prompt":"Summarize","offset":4096});
     let value = tool(root, "claude", "WebFetch", &other);
     assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(
