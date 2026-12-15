@@ -318,7 +318,10 @@ mod tests {
             .collect();
         let stage = tempfile::tempdir().unwrap();
         let record = stage_notices(&package, stage.path(), &crates).unwrap();
-        let expected: Vec<_> = names.iter().map(|name| format!("{name} {version}")).collect();
+        let expected: Vec<_> = names
+            .iter()
+            .map(|name| format!("{name} {version}"))
+            .collect();
         assert_eq!(record, json!({"first_party": expected, "dependencies": []}));
     }
 
