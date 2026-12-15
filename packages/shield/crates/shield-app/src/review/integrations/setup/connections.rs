@@ -72,6 +72,20 @@ pub(super) fn prepare_connections(
             })
             .transpose()?
             .unwrap_or_default();
+        let roots = policy
+            .as_ref()
+            .map(|policy| {
+                super::super::codex_roots::selected(root, desired.as_deref(), &policy.evaluator)
+            })
+            .transpose()?
+            .unwrap_or_default();
+        super::super::codex_roots::prepare(
+            root,
+            changes,
+            previous,
+            desired.as_deref_mut(),
+            &roots,
+        )?;
         codex_permissions::prepare(root, changes, &owned, desired, &tools)?
     } else {
         codex_permissions::Bindings::new()

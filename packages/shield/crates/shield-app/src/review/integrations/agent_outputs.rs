@@ -172,9 +172,13 @@ fn check_owned(
         }
     }
     let codex = codex_permissions::owned(Some(owned))?;
-    if !codex.is_empty() {
+    let roots = super::codex_roots::owned(Some(owned))?;
+    if !codex.is_empty() || !roots.is_empty() {
         let source = files::read(root, codex_permissions::CONFIG)?;
-        if !crate::agents::codex_permissions::holds_all(source.as_deref(), &codex)? {
+        if (!roots.is_empty() && !super::codex_roots::holds(source.as_deref(), &roots)?)
+            || (!codex.is_empty()
+                && !crate::agents::codex_permissions::holds_all(source.as_deref(), &codex)?)
+        {
             return Err(edited());
         }
     }

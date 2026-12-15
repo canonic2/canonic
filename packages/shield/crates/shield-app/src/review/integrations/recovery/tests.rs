@@ -43,6 +43,116 @@ fn shared(root: &Path) -> Value {
 }
 
 #[test]
+fn cancelled_codex_root_withdrawal_keeps_receipt_in_step_for_upkeep() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let bundle = Bundle::capture("schema_version: 1\npacks: []\n", &[], None).unwrap();
+    let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
+    let original = metadata(&context);
+    let mut plan = setup::prepare(root.path(), &original, IntegrationChoice::agent("codex"))
+        .unwrap()
+        .unwrap();
+    integrations::apply(&context, &original, &plan).unwrap();
+    let grant = crate::test_support::absolute("/acme/withdrawn").into_owned();
+    let source = format!(
+        "{}\n[sandbox_workspace_write]\nwritable_roots = [{grant:?}]\n",
+        files::read(root.path(), codex_permissions::CONFIG)
+            .unwrap()
+            .unwrap()
+    );
+    fs::write(root.path().join(codex_permissions::CONFIG), source).unwrap();
+    let mut committed = registration(&metadata(&context)).unwrap().unwrap();
+    committed.codex_write_roots.insert(grant.clone());
+    plan.previous = Some(committed.clone());
+    plan.desired = Some(committed.clone());
+    plan.files.clear();
+    super::super::codex_roots::prepare(
+        root.path(),
+        &mut plan.files,
+        plan.previous.as_ref(),
+        plan.desired.as_mut(),
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    Store::open(root.path())
+        .unwrap()
+        .update(&context, &|| Ok(()), |state| {
+            state.operator["integration"] = json!(committed);
+            state.operator["integration_pending"] = json!(plan);
+            Ok(json!({}))
+        })
+        .unwrap();
+    prepare(root.path(), &metadata(&context), Action::Cancel)
+        .unwrap()
+        .commit(&context, &|| Ok(()))
+        .unwrap();
+    assert!(
+        registration(&metadata(&context))
+            .unwrap()
+            .unwrap()
+            .codex_write_roots
+            .is_empty()
+    );
+    assert!(
+        !super::super::codex_roots::holds(
+            files::read(root.path(), codex_permissions::CONFIG)
+                .unwrap()
+                .as_deref(),
+            &BTreeSet::from([grant]),
+        )
+        .unwrap()
+    );
+    integrations::agent_outputs::resume(&context, None).unwrap();
+    assert!(pending(&metadata(&context)).unwrap().is_none());
+}
+
+#[test]
+fn state_only_cancel_keeps_only_present_committed_codex_root_ownership() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let proven = crate::test_support::absolute("/acme/proven").into_owned();
+    let absent = crate::test_support::absolute("/acme/absent").into_owned();
+    let unproven = crate::test_support::absolute("/acme/unproven");
+    fs::create_dir(root.path().join(".codex")).unwrap();
+    fs::write(
+        root.path().join(codex_permissions::CONFIG),
+        format!("[sandbox_workspace_write]\nwritable_roots = [{proven:?}, {unproven:?}]\n"),
+    )
+    .unwrap();
+    let mut committed = setup::desired(root.path()).unwrap();
+    committed.codex_write_roots = BTreeSet::from([proven.clone(), absent]);
+    let mut registered = Some(committed.clone());
+    drop_affected(&mut registered, &[codex_permissions::CONFIG.into()]);
+    retain_proven_roots(root.path(), Some(&committed), &mut registered);
+    assert_eq!(
+        registered.unwrap().codex_write_roots,
+        BTreeSet::from([proven])
+    );
+    assert!(
+        files::read(root.path(), codex_permissions::CONFIG)
+            .unwrap()
+            .unwrap()
+            .contains("writable_roots")
+    );
+    fs::write(root.path().join(codex_permissions::CONFIG), "invalid = [").unwrap();
+    let mut registered = Some(committed.clone());
+    drop_affected(&mut registered, &[codex_permissions::CONFIG.into()]);
+    retain_proven_roots(root.path(), Some(&committed), &mut registered);
+    assert_eq!(
+        registered.unwrap().codex_write_roots,
+        committed.codex_write_roots
+    );
+
+    fs::write(
+        root.path().join(codex_permissions::CONFIG),
+        "[sandbox_workspace_write]\nwritable_roots = []\n",
+    )
+    .unwrap();
+    let mut registered = Some(committed.clone());
+    retain_proven_roots(root.path(), Some(&committed), &mut registered);
+    drop_affected(&mut registered, &[]);
+    assert!(registered.is_none());
+}
+
+#[test]
 fn reviewed_cancel_reverses_partial_setup_and_preserves_unrelated_entries() {
     for written in [false, true] {
         let (root, context, plan) = fixture();
