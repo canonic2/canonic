@@ -19,6 +19,10 @@ fn main() {
     build_skills::embed().expect("Embed Testrun MCP skills");
     // Relative names keep the identity independent of the checkout location.
     runtime_identity(guides.iter().map(|guide| guide.file.clone()).collect());
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Intel framework overlays use @rpath for the system Swift runtime.
+        println!("cargo:rustc-link-arg-bin=testrun=-Wl,-rpath,/usr/lib/swift");
+    }
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         // Unoptimized CLI requests exceed the default Windows main-thread stack.
         println!("cargo:rustc-link-arg-bin=testrun=/STACK:16777216");
