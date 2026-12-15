@@ -687,8 +687,14 @@ fn request_inventory() -> Vec<Definition> {
     vec![
         (
             "request_list",
-            "List or show pending action requests; only the user can grant them",
-            || selectable("request_id", json!({}), id()),
+            "List recent requests first. Filter by exact session_id or set approvable_only for pending requests this connection can submit for user review.",
+            || {
+                selectable(
+                    "request_id",
+                    json!({"session_id":id(),"approvable_only":{"type":"boolean"}}),
+                    id(),
+                )
+            },
         ),
         request_approve(),
         (
@@ -887,7 +893,8 @@ fn session_grant_propose() -> Definition {
             let conditions = definitions["conditions"].clone();
             let requirements = definitions["rule_custom"]["properties"]["requirements"].clone();
             let selector = object(
-                json!({"conditions":{"allOf":[conditions,{"type":"object","properties":{"domain":{"const":"argv"}}}]},"requirements":requirements}),
+                json!({"conditions":{"allOf":[conditions,{"type":"object","properties":{"domain":{"const":"argv"}}}]},"requirements":requirements,
+                    "executable_blake3":{"type":"string","pattern":"^[0-9a-fA-F]{64}$","description":"For verified local builds, pin the absolute project binary and exact cwd. Use one exact argv per authorized action including target and temporary state root."}}),
                 &["conditions"],
             );
             let mut schema = object(

@@ -1843,7 +1843,16 @@ fn inspection_tool(
             inspection::policy(context, views, args)
         }
         "request_list" | "request_show" => {
-            fields(args, &["request_id", "cursor", "limit"])?;
+            fields(
+                args,
+                &[
+                    "request_id",
+                    "cursor",
+                    "limit",
+                    "session_id",
+                    "approvable_only",
+                ],
+            )?;
             if name == "request_show" {
                 fields(args, &["request_id"])?;
                 required(args, "request_id")?;

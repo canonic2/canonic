@@ -254,7 +254,7 @@ pub(in crate::features::agents) fn terminal_view(root: &Path, execution: &Execut
         view["observation_hint"] = json!(super::TERMINAL_OBSERVATION_HINT);
     }
     #[cfg(target_os = "macos")]
-    if execution.agent_kind.as_deref() == Some("claude") {
+    if turn_observable || execution.agent_kind.as_deref() == Some("claude") {
         crate::workspaces::client::agent_terminal::report_permission_mode(
             root,
             &execution.id,
@@ -268,6 +268,36 @@ pub(in crate::features::agents) fn terminal_view(root: &Path, execution: &Execut
 /// most two hosts and saves what they report in the observation cache.
 pub(crate) fn inspect(root: &Path, name: &str, input: &Input) -> Result<Value> {
     inspect_registry(root, &Store::snapshot(root)?, name, input)
+}
+
+fn selected_entry<'a>(
+    state: &'a Registry,
+    document: &'a Document,
+    workspace: &Workspace,
+    id: Option<&str>,
+) -> Result<Entry<'a>> {
+    let error = match state::selected(document, id) {
+        Ok(agent) => return Ok(Entry::Record(agent)),
+        Err(error) => error,
+    };
+    let execution = id
+        .and_then(|id| state.executions.executions.get(id))
+        .filter(|e| e.workspace_id == workspace.id && e.agent_kind.is_some())
+        .ok_or(error)?;
+    if !execution.phase.finished() {
+        return Ok(Entry::Terminal(execution));
+    }
+    let mut ended = Error::new(
+        "agent_not_found",
+        "This terminal execution has ended. Use agent_terminal_read on the starting connection to inspect retained output and exit status.",
+    );
+    ended.context.insert("agent_id".into(), json!(execution.id));
+    ended.context.insert("state".into(), json!(execution.phase));
+    ended.context.insert(
+        "terminal_lookup".into(),
+        json!({"tool":"agent_terminal_read","execution":execution.id}),
+    );
+    Err(ended)
 }
 
 /// `inspect` over `state`, which tests can hold executions in that only a
@@ -291,17 +321,12 @@ pub(in crate::features::agents) fn inspect_registry(
     )?;
     let limit = usize::try_from(request.limit.get()).expect("validated item limit");
     let mut entries: Vec<_> = if name == "agent_show" {
-        let selected = state::selected(&document, input.id.as_deref());
-        vec![match selected {
-            Ok(agent) => Entry::Record(agent),
-            Err(error) => input
-                .id
-                .as_deref()
-                .and_then(|id| live_terminal(state, id))
-                .filter(|execution| execution.workspace_id == workspace.id)
-                .map(Entry::Terminal)
-                .ok_or(error)?,
-        }]
+        vec![selected_entry(
+            state,
+            &document,
+            workspace,
+            input.id.as_deref(),
+        )?]
     } else {
         records(&document, resume.as_deref())
             .map(Entry::Record)

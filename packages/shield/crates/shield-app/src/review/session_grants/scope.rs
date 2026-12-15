@@ -51,8 +51,13 @@ pub(super) fn check_git(context: &super::Context, scope: &Value) -> Result<Vec<V
     Ok(checks)
 }
 
+pub(super) struct Selector {
+    rules: CustomRules,
+    executable_blake3: Option<blake3::Hash>,
+}
+
 /// A scope is an OR of closed, individually validated positive argv selectors.
-pub(super) fn prepare(value: &Value) -> Result<Vec<CustomRules>, Error> {
+pub(super) fn prepare(value: &Value) -> Result<Vec<Selector>, Error> {
     let selectors = value
         .as_array()
         .filter(|s| !s.is_empty() && s.len() <= 32)
@@ -66,10 +71,10 @@ pub(super) fn prepare(value: &Value) -> Result<Vec<CustomRules>, Error> {
             .ok_or(Error::Invalid("invalid scope selector"))?;
         if fields
             .keys()
-            .any(|k| !["conditions", "requirements"].contains(&k.as_str()))
+            .any(|k| !["conditions", "requirements", "executable_blake3"].contains(&k.as_str()))
         {
             return Err(Error::Invalid(
-                "unsupported_scope: only conditions and requirements are accepted",
+                "unsupported_scope: expected conditions, requirements or executable_blake3",
             ));
         }
         let c = &selector["conditions"];
@@ -122,14 +127,61 @@ pub(super) fn prepare(value: &Value) -> Result<Vec<CustomRules>, Error> {
             rule["requirements"] = requirements.clone();
             rule["on_unmet"] = json!({"decision":"deny"});
         }
-        rules.push(CustomRules::from_rule_values(&[rule])?);
+        let executable_blake3 = if let Some(pin) = fields.get("executable_blake3") {
+            if !executable
+                .as_str()
+                .is_some_and(|s| Path::new(s).is_absolute())
+                || arguments["kind"] != "exact"
+                || cwd["exact"]["root"] != "project"
+            {
+                return Err(Error::Invalid(
+                    "executable_blake3 needs an absolute executable, exact argv and exact project cwd",
+                ));
+            }
+            Some(
+                pin.as_str()
+                    .and_then(|s| blake3::Hash::from_hex(s).ok())
+                    .ok_or(Error::Invalid("expected a BLAKE3 digest"))?,
+            )
+        } else {
+            None
+        };
+        rules.push(Selector {
+            rules: CustomRules::from_rule_values(&[rule])?,
+            executable_blake3,
+        });
     }
     Ok(rules)
 }
 
-pub(super) fn matches(prepared: &[CustomRules], request: &Request) -> Result<bool, Error> {
+// A hook verifies the file at decision time. It cannot hold the host's
+// executable open through exec. Never follow a redirected build path.
+fn build_digest(request: &Request) -> Option<blake3::Hash> {
+    use std::io::Read as _;
+    const LIMIT: u64 = 512 * 1024 * 1024;
+    let path = Path::new(&request.executable);
+    let root = Path::new(&request.project).canonicalize().ok()?;
+    if !path.starts_with(root) || path.canonicalize().ok()? != path {
+        return None;
+    }
+    let metadata = path.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?.take(LIMIT + 1);
+    let mut hash = blake3::Hasher::new();
+    let bytes = std::io::copy(&mut file, &mut hash).ok()?;
+    (bytes == metadata.len()).then(|| hash.finalize())
+}
+
+pub(super) fn matches(prepared: &[Selector], request: &Request) -> Result<bool, Error> {
+    let digest = std::cell::OnceCell::new();
     for selector in prepared {
-        if selector.evaluate_observed(request)?.decision == Decision::Allow {
+        if selector.rules.evaluate_observed(request)?.decision == Decision::Allow
+            && selector.executable_blake3.is_none_or(|expected| {
+                *digest.get_or_init(|| build_digest(request)) == Some(expected)
+            })
+        {
             return Ok(true);
         }
     }

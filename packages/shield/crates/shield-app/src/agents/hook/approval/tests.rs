@@ -2014,6 +2014,31 @@ fn patch_review_limit_uses_the_exact_form_and_never_offers_oversized_approval() 
 }
 
 #[test]
+fn pending_request_filters_preserve_agent_ownership() {
+    let (_root, context) = fixture();
+    let root = Path::new(&context.project_root);
+    let refused = shell(root, "codex", "git checkout -- .codex/hooks.json");
+    let id = offered_id(&refused).unwrap();
+    let list = |agent, session| {
+        review::mcp::call_with_confirmation(
+            &mcp(root, agent),
+            &review::mcp::Connection::new("acme-connection".into()),
+            "request_list",
+            &json!({"session_id":session,"approvable_only":true}),
+            &|| Ok(()),
+            false,
+        )["data"]
+            .clone()
+    };
+    assert_eq!(
+        list("codex", "acme-session")["requests"][0]["request_id"],
+        id
+    );
+    assert_eq!(list("codex", "other")["total"], 0);
+    assert_eq!(list("claude", "acme-session")["total"], 0);
+}
+
+#[test]
 fn grouping_guidance_keeps_the_single_request_route_and_pending_id() {
     let (_root, context) = fixture();
     let root = Path::new(&context.project_root);

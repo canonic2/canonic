@@ -263,25 +263,43 @@ pub(super) fn inspect(context: &Context, id: Option<&str>) -> Result<Value, Erro
 pub(super) fn list_page(context: &Context, args: &Value) -> Result<Value, Error> {
     let state = super::project::authorization(context)?;
     let time = super::clock::now_ms()?;
-    let query = super::page::query(context, "request_list", args);
+    let session = super::mcp::text(args, "session_id")?;
+    let approvable = super::mcp::boolean(args, "approvable_only")?;
+    let mut query = super::page::query(context, "request_list", args);
+    query["ordering"] = json!("recent");
+    if approvable {
+        query["owner"] = json!([context.agent, context.session_id]);
+    }
+    let key = |created: u64, id: &str| {
+        super::page::key(&json!([format!("{:020}", u64::MAX - created), id]))
+    };
     let request =
         canonic_mcp_kit::page::Request::from_mcp(args, canonic_mcp_kit::page::Limits::STANDARD)
             .map_err(super::page::error)?;
     let after = super::page::after(&super::page::scope("request_list", &query), &request)?;
     let mut records = Vec::new();
     for row in &state.read_requests {
-        if let Some(id) = row.live_id(time) {
-            records.push((super::page::key(&json!(id)), "read", id));
+        if let Some(id) = row.live_id(time)
+            && session.is_none_or(|s| row.session_id() == Some(s))
+            && (!approvable || row.approvable(context))
+        {
+            records.push((key(row.created_at_ms, id), "read", id));
         }
     }
     for row in &state.run_requests {
-        if let Some(id) = row.live_id(time) {
-            records.push((super::page::key(&json!(id)), "execution", id));
+        if let Some(id) = row.live_id(time)
+            && session.is_none_or(|s| row.session_id() == Some(s))
+            && (!approvable || row.approvable(context))
+        {
+            records.push((key(row.created_at_ms, id), "execution", id));
         }
     }
     for row in &state.hook_requests {
-        if let Some(id) = row.listed_id(&state, time) {
-            records.push((super::page::key(&json!(id)), "hook", id));
+        if let Some(id) = row.listed_id(&state, time)
+            && session.is_none_or(|s| row.session_id() == s)
+            && (!approvable || row.approvable(context))
+        {
+            records.push((key(row.created_at_ms, id), "hook", id));
         }
     }
     records.sort_by(|a, b| a.0.cmp(&b.0));

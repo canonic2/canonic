@@ -471,6 +471,31 @@ fn agent_relay_ordinary_modern_runs_both_adapters_with_bound_single_use_input() 
 }
 
 #[test]
+fn agent_relay_legacy_continues_past_eight_questions() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = Client::start_with_env_and_capabilities(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &path)],
+        json!({"elicitation":{"form":{}}}),
+    );
+    let id = parent.request(
+        "agent_run",
+        json!({"kind":"codex","prompt":"Nine questions"}),
+    );
+    for index in 1..=9 {
+        let question = parent.recv();
+        assert_eq!(question["method"], "elicitation/create", "{question}");
+        parent.send(&json!({"jsonrpc":"2.0","id":question["id"],"result":{
+            "action":"accept","content":{"label":index.to_string()}}}));
+    }
+    let done = parent.result(id);
+    assert_eq!(done["data"]["text"], "9", "{done}");
+    assert!(parent.close().success());
+}
+
+#[test]
 fn agent_relay_ordinary_legacy_relays_accept_and_decline_and_releases_on_disconnect() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = fixture_path(&runtime);

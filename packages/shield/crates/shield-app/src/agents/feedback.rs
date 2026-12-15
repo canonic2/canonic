@@ -775,7 +775,7 @@ fn policy_denial(
         // narrow, adding that folder is offered as a complete proposal.
         let unavailable = checks
             .iter()
-            .any(|check| check["code"] == "evidence_unavailable");
+            .find(|check| check["code"] == "evidence_unavailable");
         let outside = receipt["outside_path"]["path"].as_str();
         let folder = outside.and_then(|_| {
             draft(
@@ -794,24 +794,28 @@ fn policy_denial(
             };
             return Some(value);
         }
-        value.reason = match (outside, folder) {
-            (Some(path), Some(offer)) => format!(
+        value.reason = match (outside, folder, unavailable) {
+            (Some(path), Some(offer), _) => format!(
                 "Shield: refused because `{path}` is outside the folders agents may use. {offer}"
             ),
-            (Some(path), None) => format!(
+            (Some(path), None, _) => format!(
                 "Shield: refused because `{path}` is outside the folders agents may use. {}{BROAD_FOLDER}",
                 guidance["message"]
                     .as_str()
                     .map_or_else(String::new, |message| format!("{message} "))
             ),
-            (None, _) if crate::agent_message::container_filesystem_unavailable(diagnostics) => {
+            (None, _, _) if crate::agent_message::container_filesystem_unavailable(diagnostics) => {
                 format!(
                     "Shield: refused. {detail} If a rewrite would change the intended operation and no exact approval is offered, ask the user."
                 )
             }
-            (None, _) if unavailable => {
+            (None, _, Some(check)) => {
                 let detail = crate::agent_message::resource_failure(diagnostics)
-                    .unwrap_or_else(|| "Shield could not complete a required verification.".into());
+                    .unwrap_or_else(|| {
+                        let predicate = check["predicate_path"].as_str().unwrap_or("unknown requirement");
+                        let operation = check["operation_ref"].as_str().unwrap_or("this operation");
+                        format!("Shield could not verify {predicate} for {operation}. No one-call approval is available for missing evidence.")
+                    });
                 let inspect = entry.map_or_else(
                     || "Inspect the failed requirement in the recorded evaluation".into(),
                     |id| {
@@ -824,10 +828,10 @@ fn policy_denial(
                     "{detail} {inspect} before retrying. Another folder approval cannot resolve missing evidence."
                 )
             }
-            (None, _) if unmet => {
+            (None, _, _) if unmet => {
                 format!("Shield: refused in this form; a revised request can pass. {detail}")
             }
-            (None, _) => {
+            (None, _, _) => {
                 let rule = crate::agent_message::denial_detail(diagnostics).unwrap_or_default();
                 approved_folder_denial(&receipt["approved_folder"], detail, &rule)
                     .unwrap_or_else(|| format!("Shield: denied. {detail} {rule} {PROPOSE}"))
@@ -1030,7 +1034,7 @@ mod tests {
             "diagnostics":{
                 "message":"Use approved paths.",
                 "guidance":[{"message":"Use approved paths."}],
-                "requirement_checks":[{"code":"evidence_unavailable","status":"unknown"}]
+                "requirement_checks":[{"code":"evidence_unavailable","status":"unknown","predicate_path":"requirements.locations","operation_ref":"shell:0"}]
             }
         });
         let reply = respond(
@@ -1043,6 +1047,7 @@ mod tests {
         )
         .unwrap();
         let context = reply.agent_context.unwrap();
+        assert!(context.contains("requirements.locations for shell:0"));
         assert!(
             context.contains("Another folder approval cannot resolve missing evidence"),
             "{context}"

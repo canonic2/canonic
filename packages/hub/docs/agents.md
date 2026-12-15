@@ -52,7 +52,7 @@ For a supervised launch, promptly [follow the execution](#follow-an-agent).
 For fire-and-forget work, skip continuous watching. If you need a final result
 or blocker, ask the child to record it in the [task messages](#hear-from-an-agent).
 Keep the originating MCP connection open while you need the terminal. Closing
-it stops the execution. Use `process_stop` to stop the execution explicitly.
+it stops the execution. The starting connection can call `agent_stop` with the execution ID.
 
 Use `agent_terminal_read` with the execution ID to check whether the agent got
 past startup or to diagnose raw output. Reuse its opaque `next_cursor` to read
@@ -150,7 +150,11 @@ If the agent needs login, workspace trust or approval, run the returned
 are attached, new output goes to your terminal. Press Ctrl+] to detach and leave
 the agent running with MCP capture paused. Once the private interaction finishes,
 run `hub agent attach EXECUTION --resume-capture` in an interactive terminal to
-share new output. Output received while capture was paused stays private. The
+share new output. A paused `agent_terminal_read` includes `resume_capture_command`
+after detach. To detach and share future output in one step, press Ctrl+^
+(Ctrl+Shift+6 on a US keyboard). Resume only when the screen is safe to share.
+Hub requests a fresh Claude Code redraw, which can include text still on screen.
+Hub never replays bytes received during the private interaction to MCP. The
 agent's own permissions and prompts apply throughout.
 
 ### Run a turn with input relayed to this client
@@ -238,6 +242,7 @@ The relay also handles Codex command and network approvals, ordinary Claude
 Code tool permission prompts, ACP `session/request_permission` (once-only) for
 `gemini`, `agy`, `copilot-cli` and `opencode`, and ACP `elicitation/create`
 form prompts for `copilot-cli`.
+Legacy clients can answer up to 64 questions per call.
 Each acceptance applies to the displayed request
 once. Codex file-change approvals and permission grants, and Claude Code's
 `AskUserQuestion`, require an attended terminal. An unsupported native request
@@ -550,6 +555,8 @@ and includes `permission_mode_reason` for a `host_default` launch. The fields
 are available while the session's owner can report them. Other agent kinds omit
 both fields.
 `state` is the execution phase, such as `running` or `stopping`.
+When the owner can observe the screen, `turn_state` reports `idle`, `working`,
+`attention` or `unknown`. `turn_state_reason` explains gaps such as paused capture.
 `turn_observable` says whether Hub can observe the agent's terminal state
 (true for interactive Claude Code and Codex terminals). For other terminal
 kinds, `observation_hint` gives the available ways to check progress. Use
@@ -673,7 +680,7 @@ It works from any process of the same user.
 
 | Milestone | When |
 | --- | --- |
-| `agent.needs_input` | The agent is waiting for a person: `kind` is `approval`, `question` or `unknown`, with an `excerpt` of the prompt |
+| `agent.needs_input` | The agent needs an approval or answer. Attach if the prompt is unknown. A replay with `resolved: true` no longer needs attention. |
 | `agent.input_resolved` | That prompt went away |
 | `agent.turn_settled` | A turn ended: `outcome` is `completed`, `failed`, `interrupted` or `unknown` |
 | `agent.report` | The agent sent `agent_report` (`kind`, `text`) |
@@ -785,8 +792,10 @@ For a live terminal listed by `agent list`, stop its exact execution:
 hub process stop --execution EXECUTION
 ```
 
-If you pass that execution ID to `hub agent stop` or `agent_stop`, Hub
-returns `agent_terminal_stop` with the project-scoped `stop_command` and
+The launching MCP connection can call `agent_stop` with just the execution ID
+as `agent` and any workspace and project selectors. Hub runs the same process
+stop. Other connections, calls with host request controls and `hub agent stop`
+return `agent_terminal_stop` with the project-scoped `stop_command` and
 `stop_tool` for `process_stop`. Follow the process stop confirmation if
 Hub requests one. If stop returns a pending operation, use `hub operation
 show` or `operation_show` to wait for cleanup.

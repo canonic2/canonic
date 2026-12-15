@@ -302,7 +302,8 @@ not resolve an unchanged refusal.
    that target. Later commits need separate evidence; squash/rebase merges may
    need hosting or content evidence. Check every repository in a Gate checkout.
    Removal itself deletes a created branch that the source checkout's current
-   HEAD contains or already holds through a squash or rebase merge, and keeps
+   HEAD contains or whose changes the source HEAD or a fetched remote default
+   already holds through a squash or rebase merge, and keeps
    a branch Git's reflog shows was renamed from it as `branch_renamed` for the
    user to delete.
    Preserve candidates whose completion is unknown.
@@ -605,7 +606,9 @@ revisions. `agent_list` and `agent_show` report host-thread agent capabilities.
 connection or CLI started them, as entries with `source: "terminal"`, `kind`,
 `execution`, execution `state`, `turn_observable` and `attach_command`.
 Pass the execution ID as `agent` to `agent_show` in the same workspace to
-inspect the terminal. For Claude Code started by `agent_start` or `agent_run`,
+inspect the terminal. For a finished execution still in the workspace registry,
+`agent_not_found` includes its state and a lookup for `agent_terminal_read`
+on the original connection. For Claude Code started by `agent_start` or `agent_run`,
 both tools report the launch selection while the session's owner can report it.
 `permission_mode` is `auto` or `host_default`; `permission_mode_reason` is
 present for `host_default`. Other agent kinds omit both fields. A terminal started through a

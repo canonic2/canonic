@@ -139,7 +139,7 @@ impl Journal {
         let milestone = self.envelope(event, self.end);
         match kind {
             "agent.needs_input" => self.pending = Some(milestone.clone()),
-            "agent.input_resolved" | "agent.turn_settled" => self.pending = None,
+            "agent.input_resolved" | "agent.turn_settled" | "agent.exited" => self.pending = None,
             _ => {}
         }
         self.entries.push_back((self.end, milestone));
@@ -192,7 +192,11 @@ impl Journal {
                 break;
             }
             bytes += size;
-            milestones.push(milestone.clone());
+            let mut item = milestone.clone();
+            if item["type"] == "agent.needs_input" && self.pending.as_ref() != Some(milestone) {
+                item["resolved"] = json!(true);
+            }
+            milestones.push(item);
             next = *seq;
         }
         json!({
@@ -462,6 +466,7 @@ mod tests {
             json!({}),
         ));
         assert!(journal.pending().is_none());
+        assert_eq!(journal.page(0)["milestones"][0]["resolved"], true);
     }
 
     #[test]

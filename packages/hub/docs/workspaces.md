@@ -452,7 +452,7 @@ Type the workspace's address to confirm. By default it deletes:
 | Resource | Deleted when |
 | --- | --- |
 | Managed checkout folder | Hub can verify ownership and the checkout has no worktree lock, tracked edits, or untracked files outside Git's ignore rules. Ignored files such as a workspace `.env` are deleted along with the folder. |
-| Branches the workspace created | A branch is integrated into the source checkout's current HEAD or its tip is on a local remote-tracking ref, and it will no longer be checked out after removal. |
+| Branches the workspace created | The source HEAD or a fetched remote default includes the changes, or a remote-tracking branch contains the tip. No worktree will have it checked out after removal. |
 | Data, temporary files, named volumes and finished command history | They belong to this workspace's receipts |
 
 It keeps the removed-workspace record: the goal, plan, notes, results and
@@ -679,9 +679,9 @@ host. Choose `--keep branches` to keep a local branch for work you plan to
 resume. Hub uses the remote-tracking refs from your last fetch.
 
 A branch counts as integrated when the source HEAD contains it, or when merging
-it into the source HEAD would change nothing, which is the case after a squash
-or rebase merge. Hub checks this with local Git (2.38 or later; older Git checks
-containment only), so update the source checkout to the merged target first. If
+it into the source HEAD or a remote default identified by a symbolic ref such
+as `origin/HEAD` would change nothing. Fetch the merged default branch first.
+Hub uses local Git 2.38 or later for this test. Older Git checks containment only. If
 the target changed the same lines again after the merge, the branch is kept as
 `branch_unmerged` for you to judge. A branch whose commits change no content,
 such as one holding only empty commits, also changes nothing when merged, so

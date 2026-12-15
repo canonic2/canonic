@@ -72,7 +72,7 @@ pub(crate) struct Summary {
 #[serde(deny_unknown_fields)]
 pub(crate) struct HookRequest {
     request_id: String,
-    created_at_ms: u64,
+    pub(super) created_at_ms: u64,
     pending_expires_at_ms: u64,
     agent: String,
     session_id: String,
@@ -111,6 +111,10 @@ pub(crate) enum Outcome {
 }
 
 impl HookRequest {
+    pub(super) fn approvable(&self, context: &Context) -> bool {
+        self.status == "pending" && agent_matches(context, self)
+    }
+
     pub(super) fn listed_id(&self, state: &State, time: u64) -> Option<&str> {
         (matches!(self.status.as_str(), "pending" | "approved") && self.current(state))
             .then(|| self.live_id(time))
@@ -421,8 +425,7 @@ fn lookup(state: &State, key: &Key<'_>, time: u64) -> Result<Option<Found>, Erro
 }
 
 /// Consume a live grant for this exact request, or store the refusal for the
-/// person to answer. A repeated refusal reuses its pending request without
-/// writing; consuming or storing is one writer transaction.
+/// person to answer. A repeated refusal reuses its pending request.
 #[cfg(test)]
 pub(crate) fn refused(
     root: &Path,
@@ -455,7 +458,9 @@ pub(crate) fn refused_observed(
             _ => None,
         })
     })?;
-    if let Some(outcome) = found {
+    if let Some(outcome) = found
+        && decision_requests.is_empty()
+    {
         return Ok(outcome);
     }
     let value = store.update_authorization(&context, |state| {
@@ -479,6 +484,7 @@ pub(crate) fn refused_observed(
             }
             Some(Found::Pending(id)) => {
                 let others = others_pending(state, key, &id);
+                record_offer(state, &context, &id, decision_requests);
                 return Ok(json!({"request_id":id,"others":others}));
             }
             None => {}
@@ -526,6 +532,7 @@ pub(crate) fn refused_observed(
         row.binding = row.binding();
         let id = row.request_id.clone();
         state.hook_requests.push(row);
+        record_offer(state, &context, &id, decision_requests);
         let others = others_pending(state, key, &id);
         Ok(json!({"request_id":id,"others":others}))
     })?;
@@ -533,6 +540,19 @@ pub(crate) fn refused_observed(
         Some(id) => Outcome::Pending(id.to_owned(), value["others"] == true),
         None => Outcome::Allowed,
     })
+}
+
+fn record_offer(state: &mut State, context: &Context, request: &str, decisions: &[&str]) {
+    for id in decisions {
+        let event = state.event(
+            "native_offer",
+            context,
+            json!({"request_id":id,"source_entry_id":request}),
+            json!({}),
+            json!({}),
+        );
+        state.record(event);
+    }
 }
 
 /// Whether the session holds another pending request that could still be

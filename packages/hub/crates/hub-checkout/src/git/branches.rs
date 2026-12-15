@@ -233,7 +233,7 @@ impl Target {
         if !self.integrated(git)? && !self.pushed(git)? {
             return Err(Error::new(
                 "branch_unmerged",
-                "workspace branch is neither integrated into the source HEAD nor on a remote-tracking branch; merge or push it, or keep it",
+                "could not confirm preservation in source HEAD, a fetched remote default or remote ancestry. Keep the branch and review it with Gate branch removal for a Gate checkout, or merge or push it",
             ));
         }
         Ok(())
@@ -279,16 +279,40 @@ impl Target {
                 "objects",
             ],
         )?;
-        let Some(merged) = git.merged_tree(
-            &self.repository.path,
-            Path::new(&objects),
-            "HEAD",
-            &self.reference(),
-        )?
-        else {
-            return Ok(false);
+        let path = &self.repository.path;
+        let unchanged = |commit: &str, tree: &str| -> Result<bool> {
+            Ok(git
+                .merged_tree(path, Path::new(&objects), commit, &self.reference())?
+                .is_some_and(|merged| merged == tree))
         };
-        Ok(merged == git.text(&self.repository.path, &["rev-parse", "HEAD^{tree}"])?)
+        if unchanged("HEAD", &git.text(path, &["rev-parse", "HEAD^{tree}"])?)? {
+            return Ok(true);
+        }
+        // Use the commit and tree from the same snapshot. A remote HEAD
+        // must point into that remote, never back to the branch being removed.
+        let defaults = git.text(
+            path,
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(symref) %(objectname) %(tree)",
+                "refs/remotes/*/HEAD",
+            ],
+        )?;
+        for line in defaults.lines() {
+            let mut fields = line.split(' ');
+            if let (Some(name), Some(target), Some(commit), Some(tree)) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+                && let Some(prefix) = name.strip_suffix("/HEAD")
+                && target
+                    .strip_prefix(prefix)
+                    .is_some_and(|s| s.starts_with('/'))
+                && !tree.is_empty()
+                && unchanged(commit, tree)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Returns false for verified absence. Occupancy and merge status are rechecked
