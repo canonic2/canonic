@@ -180,15 +180,12 @@ jobs:
             toolchain="${toolchain%-aarch64-apple-darwin}-x86_64-apple-darwin"
             rustup toolchain install "$toolchain" --force-non-host --profile minimal --component llvm-tools
             printf 'RUSTUP_TOOLCHAIN=%s\n' "$toolchain" >> "$GITHUB_ENV"
-            # Bindgen runs inside the Intel build process and cannot load the
-            # runner's ARM-only Xcode libclang. Use Intel Homebrew's LLVM.
-            if [[ ! -x /usr/local/bin/brew ]]; then
-              curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$RUNNER_TEMP/homebrew-intel-install.sh"
-              /usr/bin/arch -x86_64 /usr/bin/env NONINTERACTIVE=1 /bin/bash "$RUNNER_TEMP/homebrew-intel-install.sh"
-            fi
-            /usr/bin/arch -x86_64 /usr/local/bin/brew install llvm
-            llvm_prefix="$(/usr/bin/arch -x86_64 /usr/local/bin/brew --prefix llvm)"
-            printf 'LIBCLANG_PATH=%s/lib\n' "$llvm_prefix" >> "$GITHUB_ENV"
+            # Bindgen's Intel build process needs an Intel libclang, while the
+            # runner's Xcode contains only ARM64. Download the pinned wheel;
+            # Python only extracts it and need not run under Rosetta.
+            python3 -m pip download libclang==18.1.1 --platform macosx_10_9_x86_64 --only-binary=:all: --no-deps --dest "$RUNNER_TEMP/intel-libclang"
+            unzip -q "$RUNNER_TEMP/intel-libclang/libclang-18.1.1-py2.py3-none-macosx_10_9_x86_64.whl" -d "$RUNNER_TEMP/intel-libclang/unpacked"
+            printf 'LIBCLANG_PATH=%s/intel-libclang/unpacked/clang/native\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           fi
           echo "$cargo_bin" >> "$GITHUB_PATH"
       - name: Ensure JDK 17 is installed
