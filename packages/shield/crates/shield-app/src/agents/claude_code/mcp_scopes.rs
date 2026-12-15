@@ -251,8 +251,12 @@ fn document(path: &Path) -> Result<Option<Value>, Error> {
         .transpose()
 }
 
+/// Claude loads project and local MCP scopes once, from the session project.
+/// A tool cwd in a descendant, such as a nested worktree with its own
+/// `.mcp.json` or `.claude.json` project entry, adds no scope to check.
 pub(super) fn check(root: &Path, cwd: &Path, alias: &str) -> Result<(), Error> {
-    let layers = mcp_scopes::project_layers(root, cwd)?;
+    mcp_scopes::project_layers(root, cwd)?;
+    let root = root.canonicalize()?;
     let path = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|value| !value.is_empty()) {
         Some(directory) => PathBuf::from(directory).join(".claude.json"),
         None => std::env::home_dir()
@@ -271,19 +275,14 @@ pub(super) fn check(root: &Path, cwd: &Path, alias: &str) -> Result<(), Error> {
                 .as_object()
                 .ok_or(Error::Invalid("invalid Claude project scopes"))?;
             for (project, settings) in projects {
-                if layers.iter().any(|layer| layer == Path::new(project))
+                if Path::new(project) == root
                     || Path::new(project)
                         .canonicalize()
-                        .is_ok_and(|project| layers.contains(&project))
+                        .is_ok_and(|project| project == root)
                 {
                     servers(settings, alias)?;
                 }
             }
-        }
-    }
-    for directory in layers.iter().skip(1) {
-        if let Some(value) = document(&directory.join(".mcp.json"))? {
-            servers(&value, alias)?;
         }
     }
     Ok(())
