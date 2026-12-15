@@ -1498,7 +1498,7 @@ impl Engine {
             // configuration, as a copied folder would; attached folders are
             // the user's own and are left as they are.
             if managed {
-                use crate::integrations::{agent_config::publication::checkout, shield};
+                use crate::integrations::agent_config::{directory_access, publication::checkout};
 
                 let path = &workspace.checkout.path;
                 agent_setup = checkout::seed(&project.root, path)
@@ -1508,8 +1508,19 @@ impl Engine {
                     .as_ref()
                     .is_none_or(|setup| setup.outcome == checkout::Outcome::Configured)
                 {
-                    // Inspection observes Shield's live readiness after setup.
-                    shield::setup_unreported(path);
+                    // The record can list this checkout, and start the
+                    // background reconciliation, before the publication above
+                    // chose its agents; that run then grants nothing here.
+                    // Reconciling now covers it; if the record doesn't list
+                    // the checkout yet, its next write does. Before Shield's
+                    // setup, so a handover withdraws Hub's entries first.
+                    // Shield's setup also publishes its hooks and reads the
+                    // current membership; inspection observes Shield's live
+                    // readiness after it.
+                    directory_access::reconcile(&project.root, path);
+                    if crate::integrations::shield::setup_unreported(path) {
+                        directory_access::record_handover(&project.root, path);
+                    }
                 }
             }
         }

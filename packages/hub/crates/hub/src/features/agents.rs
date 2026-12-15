@@ -336,6 +336,15 @@ pub(crate) fn require_published(root: &Path, checkout: &Path, kind: &str) -> Res
     }
     let project = crate::workspaces::project::root_of(root);
     let Some(reason) = readiness(project, checkout, kind) else {
+        // The agent starts with directory access to the project's current
+        // workspaces, from Hub or from Shield's setup; a setting that can't
+        // be updated leaves the agent asking.
+        let report = crate::integrations::agent_config::directory_access::reconcile_and_hand_over(
+            project, checkout,
+        );
+        for (agent, error) in &report.errors {
+            eprintln!("hub: directory access for {agent} was not updated: {error}");
+        }
         return Ok(());
     };
     let mut error = Error::new(

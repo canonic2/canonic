@@ -7,10 +7,35 @@ use crate::{
     },
 };
 use serde_json::json;
-use std::collections::BTreeMap;
+
+const CONFIG: &str = super::super::codex_permissions::CONFIG;
 
 fn roots(names: &[&str]) -> Roots {
     names.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// The Codex merge, returning the new file and the roots Shield owns.
+fn merge(
+    source: Option<&str>,
+    previous: &Roots,
+    selected: &Roots,
+) -> Result<(Option<String>, Roots), Error> {
+    let merged = access::merge(destination("codex")?, source, previous, selected)
+        .map_err(|_| malformed("codex"))?;
+    Ok((merged.source, merged.owned))
+}
+
+/// Whether the Codex file holds `owned`; shadows the module's agent form.
+fn holds(source: Option<&str>, owned: &Roots) -> Result<bool, Error> {
+    super::holds("codex", source, owned)
+}
+
+fn holds_codex(source: Option<&str>, owned: &Roots) -> bool {
+    holds(source, owned).unwrap()
+}
+
+fn listed(source: Option<&str>) -> Vec<String> {
+    access::present(destination("codex").unwrap(), source).unwrap()
 }
 
 #[test]
@@ -31,8 +56,8 @@ fn codex_write_roots_preserve_host_entries_and_legacy_markers() {
     assert!(empty.is_empty());
     assert!(removed.contains("network_access = false") && removed.contains("setting = true"));
     assert!(removed.contains("canonic:begin") && removed.contains("canonic:end"));
-    assert!(holds(Some(&removed), &roots(&[&host])).unwrap());
-    assert!(!holds(Some(&removed), &roots(&[&shield])).unwrap());
+    assert!(holds_codex(Some(&removed), &roots(&[&host])));
+    assert!(!holds_codex(Some(&removed), &roots(&[&shield])));
 }
 
 #[test]
@@ -60,9 +85,8 @@ fn codex_write_roots_preserve_duplicate_and_inline_host_entries() {
     );
     let (removed, owned) = merge(Some(&source), &roots(&[&shield]), &Roots::new()).unwrap();
     assert!(owned.is_empty());
-    let doc = document(removed.as_deref()).unwrap();
-    assert_eq!(list(&doc).unwrap().unwrap().len(), 1);
-    assert_eq!(doc[TABLE]["network_access"].as_bool(), Some(false));
+    assert_eq!(listed(removed.as_deref()), [shield]);
+    assert!(removed.unwrap().contains("network_access = false"));
 }
 
 #[test]
@@ -84,17 +108,12 @@ fn codex_write_roots_cancel_cannot_restore_withdrawn_grants() {
         previous: Some(previous),
         files: vec![],
         handed_over: vec![],
-        claude_mcp_bindings: BTreeMap::new(),
-        codex_mcp_bindings: BTreeMap::new(),
+        claude_mcp_bindings: std::collections::BTreeMap::new(),
+        codex_mcp_bindings: std::collections::BTreeMap::new(),
     };
     let source = format!("[sandbox_workspace_write]\nwritable_roots = [{shield:?}]\n");
-    let file = files::Change {
-        path: CONFIG.into(),
-        before: Some(source.clone()),
-        after: None,
-    };
-    let (cancelled, remaining, _) = recover(&plan, &file, Some(&source), false).unwrap();
-    assert!(!holds(cancelled.as_deref(), &roots(&[&shield])).unwrap());
+    let (cancelled, remaining) = recover(&plan, "codex", Some(&source), false).unwrap();
+    assert!(!holds_codex(cancelled.as_deref(), &roots(&[&shield])));
     assert!(remaining.is_empty());
 }
 
@@ -108,11 +127,8 @@ fn codex_write_roots_add_to_inline_table_without_array_and_read_old_receipt() {
     )
     .unwrap();
     assert_eq!(owned, roots(&[&root]));
-    assert!(holds(source.as_deref(), &owned).unwrap());
-    assert_eq!(
-        document(source.as_deref()).unwrap()[TABLE]["network_access"].as_bool(),
-        Some(false)
-    );
+    assert!(holds_codex(source.as_deref(), &owned));
+    assert!(source.unwrap().contains("network_access = false"));
     let project = assert_fs::TempDir::new().unwrap();
     let mut old = json!({"integration": setup::desired(project.path()).unwrap()});
     old["integration"]
@@ -149,8 +165,8 @@ fn root_plan(project: &Path, before: &str, previous: &Roots, desired: &Roots) ->
             after,
         }],
         handed_over: vec![],
-        claude_mcp_bindings: BTreeMap::new(),
-        codex_mcp_bindings: BTreeMap::new(),
+        claude_mcp_bindings: std::collections::BTreeMap::new(),
+        codex_mcp_bindings: std::collections::BTreeMap::new(),
     }
 }
 
@@ -186,7 +202,7 @@ fn codex_write_roots_retry_refuses_unproven_additions_with_either_marker() {
     for started in [false, true] {
         assert!(files::validate_native_publication(project.path(), &plan, started, false).is_err());
     }
-    let (reviewed, ownership, _) = recover(&plan, &plan.files[0], Some(&edited), true).unwrap();
+    let (reviewed, ownership) = recover(&plan, "codex", Some(&edited), true).unwrap();
     assert!(ownership.is_empty());
     assert!(holds(reviewed.as_deref(), &roots(&[&added])).unwrap());
     assert!(reviewed.unwrap().contains("model = 'user'"));
@@ -215,7 +231,7 @@ fn codex_write_roots_recovery_preserves_current_user_roots_and_settings() {
         "model = 'user'\n[sandbox_workspace_write]\nnetwork_access = false\nwritable_roots = [{user:?}, {added:?}, {withdrawn:?}]\n"
     );
     for review in [false, true] {
-        let (after, ownership, _) = recover(&plan, &plan.files[0], Some(&current), review).unwrap();
+        let (after, ownership) = recover(&plan, "codex", Some(&current), review).unwrap();
         assert!(holds(after.as_deref(), &roots(&[&user, &added])).unwrap());
         assert!(!holds(after.as_deref(), &roots(&[&host])).unwrap());
         assert!(!holds(after.as_deref(), &roots(&[&withdrawn])).unwrap());
@@ -400,4 +416,162 @@ fn codex_write_roots_follow_shared_local_activation_upkeep_disable_and_detach() 
     assert!(holds(Some(&read()), &roots(&[&host])).unwrap());
     assert!(read().contains("network_access = false"));
     assert!(read().contains("model = 'acme'"));
+}
+
+#[test]
+fn claude_and_gemini_get_write_grants_without_the_project_root_or_read_grants() {
+    for agent in ["claude", "gemini"] {
+        let project = assert_fs::TempDir::new().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let shared = crate::test_support::absolute("/acme/shared").into_owned();
+        let local = crate::test_support::absolute("/acme/local").into_owned();
+        let inner = crate::test_support::absolute("/acme/shared/inner");
+        let user = crate::test_support::absolute("/acme/user");
+        let context = review::mcp::initialize_fixture(&root, &bundle(&shared, &local));
+        let destination = access::destination(agent).unwrap();
+        let path = root.join(destination.file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // A user's own entry, and one inside a granted folder, stay theirs.
+        let (seeded, _) = access::merge(destination, None, &Roots::new(), &roots(&[&user, &inner]))
+            .map(|merged| (merged.source.unwrap(), merged.owned))
+            .unwrap();
+        std::fs::write(&path, &seeded).unwrap();
+        let store = review::storage::Store::open(&root).unwrap();
+        let state = store.read_following_files().unwrap();
+        let plan = setup::prepare(&root, &state.operator, IntegrationChoice::agent(agent))
+            .unwrap()
+            .unwrap();
+        integrations::apply(&context, &state.operator, &plan).unwrap();
+        let read = || std::fs::read_to_string(&path).ok();
+        let present = access::present(destination, read().as_deref()).unwrap();
+        // Windows writes native separators; compare paths, not spellings.
+        let slashed = |path: &str| path.replace('\\', "/");
+        let written: Vec<String> = present.iter().map(|entry| slashed(entry)).collect();
+        assert!(
+            written.contains(&slashed(&shared)) && written.contains(&slashed(&local)),
+            "{agent}: {present:?}"
+        );
+        assert!(
+            !present.contains(&root.to_str().unwrap().to_owned()),
+            "{agent}"
+        );
+        assert!(
+            !present.iter().any(|entry| entry.contains("/acme/read")),
+            "{agent}"
+        );
+        let registered = integrations::registration(&store.read_checkpoint().unwrap().operator)
+            .unwrap()
+            .unwrap();
+        let recorded: Vec<String> = owned(Some(&registered)).unwrap()[agent]
+            .iter()
+            .map(|entry| slashed(entry))
+            .collect();
+        assert_eq!(recorded, [slashed(&local), slashed(&shared)], "{agent}");
+        // Detaching withdraws only Shield's entries.
+        let state = store.read_following_files().unwrap();
+        let detach = setup::prepare(
+            &root,
+            &state.operator,
+            IntegrationChoice::RemoveAgents(IntegrationChoice::bits(&[agent]).unwrap()),
+        )
+        .unwrap()
+        .unwrap();
+        integrations::apply(&context, &state.operator, &detach).unwrap();
+        let present = access::present(destination, read().as_deref()).unwrap();
+        // The seeded order (a sorted set) stays as it was.
+        assert_eq!(present, [inner.clone(), user.clone()], "{agent}");
+    }
+}
+
+#[test]
+fn ownership_reads_both_fields_and_refuses_unknown_agents() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let shared = crate::test_support::absolute("/acme/shared").into_owned();
+    let mut registered = setup::desired(project.path()).unwrap();
+    record(
+        &mut registered,
+        Ownership::from([
+            ("codex".to_owned(), roots(&[&shared])),
+            ("claude".to_owned(), roots(&[&shared])),
+        ]),
+    );
+    // Codex stays in the field earlier releases read.
+    assert_eq!(registered.codex_write_roots, roots(&[&shared]));
+    assert!(!registered.access_roots.contains_key("codex"));
+    let mut metadata = json!({"integration": registered});
+    let read = integrations::registration(&metadata).unwrap().unwrap();
+    assert_eq!(owned(Some(&read)).unwrap().len(), 2);
+    for agent in ["copilot-cli", "codex"] {
+        metadata["integration"]["access_roots"][agent] = json!([shared]);
+        let read = integrations::registration(&metadata).unwrap().unwrap();
+        assert!(owned(Some(&read)).is_err(), "{agent}");
+        metadata["integration"]["access_roots"]
+            .as_object_mut()
+            .unwrap()
+            .remove(agent);
+    }
+}
+
+/// Hub's workspace folders are machine paths: they go only into a settings
+/// file Git ignores, while the policy's own write grants are unchanged.
+#[test]
+fn hub_members_go_only_into_settings_files_git_ignores() {
+    let project = PathBuf::from(crate::test_support::absolute("/acme/main").into_owned());
+    let granted = PathBuf::from(crate::test_support::absolute("/acme/cache").into_owned());
+    let member = PathBuf::from(crate::test_support::absolute("/acme/feature").into_owned());
+    let agents: Vec<&Destination> = ["claude", "codex"]
+        .into_iter()
+        .map(|agent| destination(agent).unwrap())
+        .collect();
+    let path = |path: &PathBuf| path.to_str().unwrap().to_owned();
+    let ignored = roots(&[".claude/settings.local.json"]);
+    let ownership = by_agent(
+        &agents,
+        &project,
+        vec![project.clone(), granted.clone()],
+        std::slice::from_ref(&member),
+        &ignored,
+    )
+    .unwrap();
+    assert_eq!(
+        ownership["claude"],
+        roots(&[&path(&granted), &path(&member)])
+    );
+    assert_eq!(
+        ownership["codex"],
+        roots(&[&path(&project), &path(&granted)])
+    );
+}
+
+#[cfg(unix)]
+fn git(root: &Path, arguments: &[&str]) {
+    let status = std::process::Command::new(shield_native::GIT_EXECUTABLE)
+        .args(arguments)
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {arguments:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn git_decides_which_settings_files_are_ignored() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let root = project.path();
+    git(root, &["init", "--quiet"]);
+    std::fs::write(root.join(".gitignore"), ".claude/settings.local.json\n").unwrap();
+    let claude = ".claude/settings.local.json";
+    let files = [claude, ".codex/config.toml"];
+    let ignored = super::super::prefix_rules::ignored;
+    assert_eq!(ignored(root, &files), roots(&[claude]));
+    // A tracked file is committed even where an ignore pattern matches it.
+    std::fs::create_dir(root.join(".claude")).unwrap();
+    std::fs::write(root.join(claude), "{}").unwrap();
+    git(root, &["add", "--force", claude]);
+    assert!(ignored(root, &files).is_empty());
+    // From a folder inside the work tree, paths stay relative to that folder.
+    let nested = root.join("acme");
+    std::fs::create_dir_all(nested.join(".claude")).unwrap();
+    std::fs::write(root.join(".gitignore"), "settings.local.json\n").unwrap();
+    assert_eq!(ignored(&nested, &files), roots(&[claude]));
 }

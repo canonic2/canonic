@@ -41,6 +41,21 @@ pub(super) fn prepare_connections(
         targets,
         configured,
     )?;
+    let roots = policy
+        .as_ref()
+        .map(|policy| {
+            super::super::access_roots::selected(root, desired.as_deref(), &policy.evaluator)
+        })
+        .transpose()?
+        .unwrap_or_default();
+    super::super::access_roots::prepare_for(
+        root,
+        changes,
+        previous,
+        desired.as_deref_mut(),
+        &roots,
+        &|agent| agents::find(agent).is_some_and(|adapter| selected(targets, adapter)),
+    )?;
     let claude = agents::find("claude").expect("Claude adapter");
     let bindings = if selected(targets, claude) {
         let owned = permissions::owned(previous)?;
@@ -72,20 +87,6 @@ pub(super) fn prepare_connections(
             })
             .transpose()?
             .unwrap_or_default();
-        let roots = policy
-            .as_ref()
-            .map(|policy| {
-                super::super::codex_roots::selected(root, desired.as_deref(), &policy.evaluator)
-            })
-            .transpose()?
-            .unwrap_or_default();
-        super::super::codex_roots::prepare(
-            root,
-            changes,
-            previous,
-            desired.as_deref_mut(),
-            &roots,
-        )?;
         codex_permissions::prepare(root, changes, &owned, desired, &tools)?
     } else {
         codex_permissions::Bindings::new()

@@ -253,7 +253,7 @@ pub(super) fn publishes_permissions(plan: &Plan) -> bool {
         || !plan.claude_mcp_bindings.is_empty()
         || owned(plan.previous.as_ref()).ok() != owned(plan.desired.as_ref()).ok()
         || super::codex_permissions::publishes(plan)
-        || super::codex_roots::publishes(plan)
+        || super::access_roots::publishes(plan)
 }
 
 pub(super) const SETTINGS: &str = ".claude/settings.local.json";

@@ -131,6 +131,22 @@ pub(crate) fn try_lease(root: &Path, relative: &Path) -> Result<Option<Lease>> {
     }
 }
 
+/// The lease at `relative` in `root`, waiting while another process holds
+/// it. Only for leases held across short file work, never across a person's
+/// answer or a subprocess.
+pub(crate) fn wait_lease(root: &Path, relative: &Path) -> Result<Lease> {
+    prepare_local(root)?;
+    let path = checked(root, relative)?;
+    let file = private_options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    file.lock_exclusive()?;
+    Ok(Lease(file))
+}
+
 /// Creates `.hub/local/` in `root`, owner-private and ignored by Git, refusing a
 /// conflicting ignore file. It holds runtime state, leases and publication
 /// records wherever the authoring sources are.

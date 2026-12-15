@@ -215,7 +215,29 @@ pub(crate) fn publish(root: &Path, root_id: &str, state: &Registry) {
     }
     if let Err(error) = write(root, &current) {
         eprintln!("hub: the per-user workspace record was not updated: {error}");
+        return;
     }
+    // Membership changed: bring each member's directory access up to date,
+    // and withdraw Hub's grants from checkouts the record no longer lists.
+    let listed = |record: &Record| -> Vec<PathBuf> {
+        record
+            .workspaces
+            .iter()
+            .map(|l| l.checkout.clone())
+            .collect()
+    };
+    let mut members = vec![current.project.clone()];
+    members.extend(listed(&current));
+    for checkout in stored.as_ref().map_or_default(listed) {
+        if !members.contains(&checkout) {
+            members.push(checkout);
+        }
+    }
+    // Off the caller's store lock: Shield's setup in a member can take a while.
+    crate::integrations::agent_config::directory_access::reconcile_in_background(
+        current.project,
+        members,
+    );
 }
 
 /// Hub keeps no endpoint folder, and so no record, on other platforms.
@@ -267,6 +289,76 @@ pub(crate) fn listed(project: &Path, checkout: &Path) -> bool {
 #[cfg(not(unix))]
 pub(crate) fn listed(_: &Path, _: &Path) -> bool {
     false
+}
+
+/// The folders an agent working in `checkout` may use beside it: the project
+/// root and the project's other checkouts this user's record lists whose
+/// live folder still matches its recorded identity. The checkout itself,
+/// folders inside it and folders holding it (other than the project root)
+/// are left out; folders inside another listed folder are covered by it.
+#[cfg(unix)]
+pub(crate) fn members(project: &Path, checkout: &Path) -> Vec<PathBuf> {
+    let (Ok(project), Ok(checkout)) = (project.canonicalize(), checkout.canonicalize()) else {
+        return Vec::new();
+    };
+    stored(&project.join(project::STATE))
+        .map_or_default(|record| members_of(&record, &project, &checkout))
+}
+
+/// [`members`] from `record`, for canonical `project` and `checkout`.
+#[cfg(unix)]
+fn members_of(record: &Record, project: &Path, checkout: &Path) -> Vec<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    if record.version != VERSION || record.project != project {
+        return Vec::new();
+    }
+    // A listed checkout counts only while it is the directory Hub recorded
+    // (device, inode and birth time) and its workspace link still names this
+    // project (by its root id) and this workspace. The caller is held to the
+    // same check as every member, so a folder that replaced a listed checkout
+    // gets no grants either. The grant names folders, so the folder's
+    // identity is what counts; Git metadata inside it is not checked.
+    let live = |listed: &&ListedCheckout| {
+        listed.binding.as_ref().is_some_and(|binding| {
+            listed.checkout.symlink_metadata().is_ok_and(|metadata| {
+                metadata.is_dir()
+                    && (metadata.dev(), metadata.ino()) == (binding.device, binding.inode)
+                    && metadata
+                        .created()
+                        .ok()
+                        .and_then(super::model::Identity::birth_of)
+                        == Some(binding.birth)
+            })
+        }) && project::follow(&listed.checkout).is_ok_and(|location| {
+            location.root == project
+                && location
+                    .linked_checkout
+                    .is_some_and(|link| link.workspace_id == listed.id)
+        })
+    };
+    if checkout != project
+        && !record
+            .workspaces
+            .iter()
+            .any(|listed| listed.checkout == checkout && live(&listed))
+    {
+        return Vec::new();
+    }
+    let folders = record
+        .workspaces
+        .iter()
+        .filter(live)
+        .map(|listed| listed.checkout.clone())
+        .chain(std::iter::once(project.to_path_buf()))
+        .filter(|folder| {
+            !folder.starts_with(checkout) && (*folder == project || !checkout.starts_with(folder))
+        });
+    canonic_agent_kit::access::collapse(folders)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn members(_: &Path, _: &Path) -> Vec<std::path::PathBuf> {
+    Vec::new()
 }
 
 /// The previously registered project paths and root IDs visible to this user.
@@ -351,6 +443,130 @@ mod tests {
                 .unwrap()
                 .workspaces,
             Vec::<ListedCheckout>::new()
+        );
+    }
+
+    /// A listed checkout at `path`, linked to `project` with its root ID.
+    fn listed_at(project: &Path, root_id: &str, path: &Path) -> ListedCheckout {
+        use std::os::unix::fs::MetadataExt;
+        let name = path.file_name().expect("a named checkout").len();
+        let id = format!("{name:032x}");
+        project::link(
+            path,
+            &project::Location::at(project.to_path_buf()),
+            root_id,
+            &id,
+        )
+        .expect("link the checkout");
+        let metadata = path.symlink_metadata().expect("checkout metadata");
+        ListedCheckout {
+            id,
+            checkout: path.to_path_buf(),
+            binding: Some(Binding {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                birth: super::super::model::Identity::birth_of(
+                    metadata.created().expect("a creation time"),
+                )
+                .expect("a birth identity"),
+                gitfiles: vec![PathBuf::from(".git")],
+            }),
+        }
+    }
+
+    #[test]
+    fn members_are_the_project_and_live_siblings_collapsed_under_parents() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let project = base.join("acme");
+        let feature = base.join("acme-feature");
+        let review = base.join("acme-review");
+        // A checkout inside the project, and one inside another checkout.
+        let nested = project.join(".worktrees/nested");
+        let inner = review.join("inner");
+        let replaced = base.join("acme-replaced");
+        let unlisted = base.join("acme-attached");
+        let reborn = base.join("acme-reborn");
+        let unlinked = base.join("acme-unlinked");
+        let relinked = base.join("acme-relinked");
+        for folder in [
+            &nested, &feature, &inner, &replaced, &unlisted, &reborn, &unlinked, &relinked,
+        ] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let root_id = super::super::storage::test_root_id(&project.join(project::STATE)).unwrap();
+        let listed = |path: &Path| listed_at(&project, &root_id, path);
+        let mut stale = listed(&replaced);
+        stale.binding.as_mut().unwrap().inode += 1;
+        let mut born_again = listed(&reborn);
+        born_again.binding.as_mut().unwrap().birth =
+            std::num::NonZeroU64::new(born_again.binding.as_ref().unwrap().birth.get() + 1)
+                .unwrap();
+        let link_gone = listed(&unlinked);
+        std::fs::remove_file(unlinked.join(".hub/local/workspace.json")).unwrap();
+        // The folder is the recorded directory, but its link now names
+        // another workspace of the project.
+        let claimed_elsewhere = listed(&relinked);
+        project::unlink(&relinked, &claimed_elsewhere.id).unwrap();
+        project::link(
+            &relinked,
+            &project::Location::at(project.clone()),
+            &root_id,
+            &"f".repeat(32),
+        )
+        .unwrap();
+        let record = Record {
+            version: VERSION,
+            project: project.clone(),
+            root_id: root_id.clone(),
+            workspaces: vec![
+                listed(&feature),
+                listed(&review),
+                listed(&inner),
+                listed(&nested),
+                stale,
+                born_again,
+                link_gone,
+                claimed_elsewhere,
+            ],
+            retained_bindings: Vec::new(),
+        };
+        // From the project: its checkouts, nested ones covered by it, and a
+        // folder whose identity changed left out.
+        assert_eq!(
+            members_of(&record, &project, &project),
+            [feature.clone(), review.clone()]
+        );
+        // From a workspace: the project root and the siblings.
+        assert_eq!(
+            members_of(&record, &project, &feature),
+            [project.clone(), review.clone()]
+        );
+        // From a checkout inside the project: the root holding it, kept.
+        assert_eq!(
+            members_of(&record, &project, &nested),
+            [project.clone(), feature.clone(), review.clone()]
+        );
+        // From a checkout inside another: never the checkout holding it.
+        assert_eq!(
+            members_of(&record, &project, &inner),
+            [project.clone(), feature.clone()]
+        );
+        // A folder the record doesn't list has no members, and neither does
+        // a listed one that no longer is the recorded directory or whose
+        // workspace link is gone or names another workspace: the caller is
+        // verified like any member.
+        for caller in [&unlisted, &replaced, &reborn, &unlinked, &relinked] {
+            assert_eq!(
+                members_of(&record, &project, caller),
+                Vec::<PathBuf>::new(),
+                "{caller:?}"
+            );
+        }
+        // Nor does a record for another project.
+        assert_eq!(
+            members_of(&record, &feature, &feature),
+            Vec::<PathBuf>::new()
         );
     }
 }

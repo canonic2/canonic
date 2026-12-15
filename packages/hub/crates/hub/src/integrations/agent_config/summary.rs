@@ -265,7 +265,35 @@ pub(crate) fn compact(review: &Value) -> Value {
     if let Some(shield) = review.get("shield") {
         compact["shield"] = shield.clone();
     }
+    if let Some(access) = review.get("directory_access") {
+        compact["directory_access"] = access.clone();
+    }
     compact
+}
+
+/// The lines for workspace directory access, when setup changed or couldn't
+/// change it.
+fn directory_access_lines(access: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    let names = |field: &str| strings(&access[field]).collect::<Vec<_>>().join(", ");
+    let changed = names("changed");
+    if !changed.is_empty() {
+        lines.push(format!(
+            "Updated access to the project's other workspaces for {changed}."
+        ));
+    }
+    let restart = names("restart");
+    if !restart.is_empty() {
+        lines.push(format!("Restart {restart} to load it."));
+    }
+    if let Some(errors) = access["errors"].as_object() {
+        lines.extend(errors.iter().filter_map(|(agent, error)| {
+            error
+                .as_str()
+                .map(|error| format!("Workspace access for {agent} not updated: {error}"))
+        }));
+    }
+    lines
 }
 
 /// The line for Shield's part of setup, when the folder uses Shield.
@@ -353,6 +381,7 @@ pub(crate) fn human(review: &Value) -> String {
         if value["reload_required"] == true {
             lines.push(format!("Reload {agents} to load the integrations."));
         }
+        lines.extend(directory_access_lines(&value["directory_access"]));
         lines.extend(shield_line(&value["shield"]));
     } else {
         lines.extend(strings(&value["changes"]).map(|change| format!("  {change}")));

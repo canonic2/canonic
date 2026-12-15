@@ -15,7 +15,7 @@ use crate::integrations::mcp_auth::{Home, Overrides};
 use crate::workspaces::model::{Error, Result};
 #[cfg(unix)]
 use crate::workspaces::{model::Binding, storage};
-pub(crate) use dotenv::ignored as ignored_project_path;
+pub(crate) use dotenv::{ignored as ignored_project_path, ignored_paths as ignored_project_paths};
 pub(crate) use providers::{
     ADAPTERS as PROVIDER_PLUGINS, Adapter as ProviderPlugin, adapter as provider_plugin,
 };
