@@ -68,9 +68,11 @@ impl Host {
     }
 
     pub(super) fn macos(arch: &str, kernel_major: u32) -> Option<Self> {
+        // Darwin 24 is the macOS 15 baseline of these pinned bundles.
+        // A newer host can use the same architecture-specific distribution.
         match (arch, kernel_major) {
-            ("aarch64", 24) => Some(Self::Macos15Arm64),
-            ("x86_64", 24) => Some(Self::Macos15X64),
+            ("aarch64", 24..) => Some(Self::Macos15Arm64),
+            ("x86_64", 24..) => Some(Self::Macos15X64),
             _ => None,
         }
     }

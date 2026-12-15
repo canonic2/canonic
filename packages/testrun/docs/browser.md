@@ -1,6 +1,6 @@
 # Browsers
 
-Testrun provides isolated Chrome, Firefox and WebKit sessions on **macOS 15**
+Testrun provides isolated Chrome, Firefox and WebKit sessions on **macOS 15 or later**
 with a native Testrun build for Apple Silicon or Intel.
 
 The installed CLI and stdio MCP can launch managed Chrome for Testing, Firefox
@@ -73,7 +73,7 @@ ownership rather than repeating uncertain setup or silently running that target.
 
 ## Select a profile, installed channel or running browser
 
-These modes are available on macOS 15. On supported Windows hosts, managed Chrome for
+These modes are available on macOS 15 or later. On supported Windows hosts, managed Chrome for
 Testing supports `--disposable-profile` in either available launch mode.
 Windows installed-channel launches require the active console session, even
 with `--mode headless`.
@@ -315,9 +315,12 @@ access. The default cache depends on the Testrun build.
 
 | Testrun build | Cache directory |
 | --- | --- |
-| Apple Silicon macOS 15 | `~/.local/share/testrun/browser-bundles/v1-darwin-arm64-macos15/` |
-| Intel macOS 15 | `~/.local/share/testrun/browser-bundles/v1-darwin-x64-macos15/` |
+| Apple Silicon macOS 15 or later | `~/.local/share/testrun/browser-bundles/v1-darwin-arm64-macos15/` |
+| Intel macOS 15 or later | `~/.local/share/testrun/browser-bundles/v1-darwin-x64-macos15/` |
 | Windows x64 and Windows 11 ARM64 | `%LOCALAPPDATA%\Testrun\browser-bundles\v1-win32-x64\` |
+
+The `macos15` cache suffix identifies the pinned bundle's minimum macOS version.
+Newer macOS hosts reuse the same bundle for their architecture.
 
 The advanced host variable `TESTRUN_BROWSER_ROOT` selects an absolute private
 cache root, including for isolated development fixtures. Give each archive family
