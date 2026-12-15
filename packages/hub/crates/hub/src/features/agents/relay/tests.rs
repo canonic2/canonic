@@ -609,11 +609,11 @@ fn a_finished_turn_reports_the_permission_mode_hub_launched_claude_with() {
     let result = claude.result(Outcome::Completed);
     assert_eq!(result["permission_mode"], "auto", "{result}");
     assert_eq!(result["outcome"], "completed", "{result}");
-    claude.permission_mode = Some(Selection::HostDefault(Reason::NotWorking));
+    claude.permission_mode = Some(Selection::HostDefault(Reason::NotAuthority));
     let result = claude.result(Outcome::Failed);
     assert_eq!(result["permission_mode"], "host_default", "{result}");
     assert_eq!(
-        result["permission_mode_reason"], "shield_not_working",
+        result["permission_mode_reason"], "shield_not_authority",
         "{result}"
     );
 }

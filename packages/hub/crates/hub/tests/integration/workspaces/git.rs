@@ -1899,6 +1899,8 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
     )
     .unwrap();
     fs::write(project.join("hub.yml"), "version: 2\n").unwrap();
+    fs::create_dir_all(project.join(".shield")).unwrap();
+    fs::write(project.join(".shield/config.yml"), "schema_version: 1\n").unwrap();
     initialize(&manager);
     let path = format!("{}:/usr/bin:/bin", tools.display());
     let hub = || isolated_command(env!("CARGO_BIN_EXE_hub"), home, path.as_ref());
@@ -2029,34 +2031,33 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
         status["policy_files"] = json!({"error":"rule acme is invalid","code":"invalid_rule"});
         status
     });
-    for (launch, reply, reason) in [
-        (3, shield("enabled", true), "shield_not_working"),
-        (5, shield("disabled", false), "shield_not_working"),
-        (6, broken_rule, "shield_not_working"),
-        (7, None, "shield_unavailable"),
+    for reply in [
+        shield("enabled", true),
+        shield("disabled", false),
+        broken_rule,
+        None,
     ] {
         set_shield(reply);
-        let fallback = start(&mut client);
-        assert_eq!(fallback["permission_mode"], "host_default", "{fallback}");
-        assert_eq!(fallback["permission_mode_reason"], reason, "{fallback}");
-        let arguments = arguments_of(launch);
-        assert!(!arguments.contains("--permission-mode"), "{arguments}");
-        if launch == 3 {
-            inspect_relay(
-                &mut client,
-                &mut inspection,
-                4,
-                "host_default",
-                Some(reason),
+        for (tool, arguments) in [
+            (
+                "agent_start",
+                json!({"kind":"claude","workspace":"shielded"}),
+            ),
+            (
+                "agent_run",
+                json!({"kind":"claude","workspace":"shielded","prompt":"Do not start"}),
+            ),
+        ] {
+            let refused = client.call(tool, arguments);
+            assert_eq!(
+                refused["error"]["code"], "agent_shield_not_ready",
+                "{refused}"
             );
         }
-        assert_modes(
-            &mut inspection,
-            &fallback["execution"],
-            "host_default",
-            Some(reason),
-        );
+        // Failed fresh launches don't change an existing agent's recorded mode.
+        assert_modes(&mut inspection, &working["execution"], "auto", None);
     }
+    assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 2);
     assert!(inspection.close().success());
     assert!(client.close().success());
 }

@@ -487,20 +487,25 @@ without asking you. This applies to `agent_start`, `hub agent start` and
 - `shield --json status`, run there, reports enforcement enabled, no repair
   needed and policy files without errors, within five seconds.
 
-Otherwise Hub passes no mode, and Claude Code starts in the default mode from
-your own settings. The start result says which mode Hub chose:
+New managed workspaces run Shield's setup after Hub publishes the project's
+reviewed agent configuration. At launch, if Shield's hooks are in place but
+enforcement isn't ready, Hub tries Shield's routine setup once and checks
+readiness again. Shield keeps control of any review it requires. Disabled
+enforcement is left disabled.
+
+If required hooks are missing or enforcement still isn't ready, Hub returns
+the setup or repair action and starts no agent. Enforcement readiness failures
+use `agent_shield_not_ready`; publication failures use `workspace_not_ready`.
+This applies to both terminal launches and foreground turns. Follow that
+action in the checkout, then retry the launch.
+
+When the checkout doesn't select Shield as its permission authority, Claude
+Code starts in the default mode from your settings. The start result shows:
 
 ```json
 {"outcome": "terminal_started", "permission_mode": "host_default",
- "permission_mode_reason": "shield_not_working"}
+ "permission_mode_reason": "shield_not_authority"}
 ```
-
-| `permission_mode_reason` | What to check |
-| --- | --- |
-| `shield_not_authority` | The checkout's agent configuration doesn't select Shield, or Hub can't read it; `hub setup --dry-run` shows why. |
-| `shield_hooks_missing` | Run `hub setup` in the checkout to publish Shield's hooks again. |
-| `shield_unavailable` | Install Shield, or put it on the `PATH` Hub runs with. |
-| `shield_not_working` | Run `shield doctor` in the checkout and follow its repair. |
 
 With auto mode on, the result has `"permission_mode": "auto"` and no reason.
 Repeating a start with the same request ID reports the mode the running

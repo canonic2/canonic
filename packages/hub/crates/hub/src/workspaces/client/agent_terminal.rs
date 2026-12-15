@@ -216,7 +216,7 @@ impl<'a> Launch<'a> {
         let program = installed_program(&self.argv[0])?;
         let adapter = adapter(self.kind)?;
         let mut setup = adapter.prepare_terminal(self.root, state, registered, program)?;
-        let mode = Selection::for_launch(self.kind, &checkout);
+        let mode = Selection::for_launch(self.kind, &checkout)?;
         setup
             .arguments
             .extend(mode.into_iter().flat_map(Selection::arguments));

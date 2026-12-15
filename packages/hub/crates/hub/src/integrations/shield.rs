@@ -254,11 +254,44 @@ pub(crate) fn readiness(root: &Path) -> Option<Report> {
     })
 }
 
-/// Whether Shield reports working enforcement in `checkout`. `None` when
-/// the status command is missing, fails, times out or gives no usable JSON.
+/// Finish routine Shield setup before launching an agent that requires it.
+/// Shield owns all reviews; a refusal is returned without starting the agent.
 #[cfg(target_os = "macos")]
-pub(crate) fn enforcing(checkout: &Path) -> Option<bool> {
-    run_status(&program()?, checkout).map(|status| working(&status))
+pub(crate) fn prepare_agent(checkout: &Path) -> crate::workspaces::Result<()> {
+    let report = prepare_agent_report(|| readiness(checkout), || setup(checkout));
+    if report.outcome == Outcome::Configured {
+        return Ok(());
+    }
+    let view = report.view(checkout);
+    let mut error = crate::workspaces::Error::new(
+        "agent_shield_not_ready",
+        "Shield enforcement is not ready in this checkout; finish the reported repair before starting the agent",
+    );
+    error
+        .context
+        .insert("next".into(), view["next_action"].clone());
+    error.context.insert("shield".into(), view);
+    Err(error)
+}
+
+#[cfg(any(all(test, unix), target_os = "macos"))]
+fn prepare_agent_report(
+    mut readiness: impl FnMut() -> Option<Report>,
+    setup: impl FnOnce() -> Option<Report>,
+) -> Report {
+    let or_unavailable =
+        |report: Option<Report>| report.unwrap_or_else(|| Report::new(Outcome::Unavailable));
+    let current = or_unavailable(readiness());
+    // Never change an explicit disable, or republish healthy configuration.
+    if matches!(current.outcome, Outcome::Configured | Outcome::Disabled) {
+        return current;
+    }
+    let applied = or_unavailable(setup());
+    if applied.outcome != Outcome::Configured {
+        return applied;
+    }
+    // A successful setup exit alone does not establish policy/hook readiness.
+    or_unavailable(readiness())
 }
 
 /// `shield --json status` in `checkout`, when it succeeds with JSON.
@@ -461,6 +494,66 @@ fn run(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn agent_preparation_preserves_ready_disabled_and_review_required_setups() {
+        for outcome in [Outcome::Configured, Outcome::Disabled] {
+            let report = prepare_agent_report(
+                || Some(Report::new(outcome)),
+                || panic!("healthy or disabled policy must not be republished"),
+            );
+            assert_eq!(report.outcome, outcome);
+        }
+        let calls = std::cell::Cell::new(0);
+        let report = prepare_agent_report(
+            || {
+                calls.set(calls.get() + 1);
+                Some(Report::new(Outcome::SetupRequired))
+            },
+            || {
+                Some(Report {
+                    outcome: Outcome::ReviewRequired,
+                    error: Some((
+                        "review_needed".into(),
+                        "Review the new configuration".into(),
+                    )),
+                    recovery: None,
+                })
+            },
+        );
+        assert_eq!(report.outcome, Outcome::ReviewRequired);
+        assert_eq!(report.error.unwrap().0, "review_needed");
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn agent_preparation_requires_fresh_readiness_after_setup() {
+        for after in [
+            Outcome::Configured,
+            Outcome::SetupRequired,
+            Outcome::Unavailable,
+        ] {
+            let reads = std::cell::Cell::new(0);
+            let setups = std::cell::Cell::new(0);
+            let report = prepare_agent_report(
+                || {
+                    reads.set(reads.get() + 1);
+                    Some(Report::new(if reads.get() == 1 {
+                        Outcome::SetupRequired
+                    } else {
+                        after
+                    }))
+                },
+                || {
+                    setups.set(setups.get() + 1);
+                    Some(Report::new(Outcome::Configured))
+                },
+            );
+            assert_eq!(report.outcome, after);
+            assert_eq!(reads.get(), 2);
+            assert_eq!(setups.get(), 1);
+        }
+    }
 
     fn script(folder: &Path, name: &str, body: &str) -> PathBuf {
         let path = folder.join(name);
