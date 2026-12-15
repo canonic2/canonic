@@ -252,6 +252,8 @@ fn goal_options(project: &CliProject, request: &Request) -> Options {
     let mut arguments = project.goals.args.clone();
     arguments.extend(request.args.clone());
     Options {
+        signing_root: request.root.clone(),
+        signing_config: request.config.clone(),
         update_snapshots: request.update_snapshots,
         keep_failed: request.keep_failed,
         binaries: crate::program::binary::Binaries::default(),
@@ -342,7 +344,7 @@ pub(crate) async fn run(request: Request) -> Result<Value> {
             }
         })
         .collect();
-    let report = report::summary(
+    let mut report = report::summary(
         &project,
         &entries,
         started_ms,
@@ -356,6 +358,7 @@ pub(crate) async fn run(request: Request) -> Result<Value> {
         } else {
             project.root.join(dir)
         };
+        report::link_screenshots(&mut report, &dir, &entries);
         report::write(&dir, &entries, &report)?;
     }
     Ok(report)
@@ -814,6 +817,8 @@ mod tests {
         let path = root.join("secret.md");
         let head = "---\nsecrets: [token, key]\n---\n\n## Print it\n\n```goal\nenv TOKEN=${{ secrets.token }}\nenv KEY=${{ secrets.key }}\n";
         let options = Options {
+            signing_root: root.clone(),
+            signing_config: None,
             update_snapshots: false,
             keep_failed: false,
             binaries: crate::program::binary::Binaries::default(),

@@ -183,13 +183,6 @@ fn requires_large_browser_fixtures(request: &Value) -> bool {
     }
 }
 
-/// Resolves what only the client knows before a request leaves it: host
-/// paths, and the signing of the project in its working directory.
-fn prepare_on_host(name: &str, args: &mut Value) -> Result<()> {
-    crate::browser::api::prepare_host_paths(name, args)?;
-    crate::host_setup::working_project_signing(name, args)
-}
-
 #[derive(Clone)]
 pub(crate) struct Client {
     identity: Option<identity::Identity>,
@@ -199,6 +192,9 @@ pub(crate) struct Client {
     connection_id: Option<String>,
     root: PathBuf,
     root_error: Option<Error>,
+    /// The suite's selected project, which can differ from the client's cwd.
+    project_root: Option<PathBuf>,
+    project_config: Option<PathBuf>,
     pub(crate) request_id: Option<String>,
     pub(crate) media_deadline: Option<tokio::time::Instant>,
     /// When the MCP server received the current request.
@@ -236,6 +232,17 @@ pub(super) fn inspects(name: &str) -> bool {
 }
 
 impl Client {
+    /// Resolve host paths and the client's selected project before dispatch.
+    fn prepare_on_host(&self, name: &str, args: &mut Value) -> Result<()> {
+        crate::browser::api::prepare_host_paths(name, args)?;
+        crate::host_setup::working_project_signing(
+            name,
+            args,
+            self.project_root.as_deref(),
+            self.project_config.as_deref(),
+        )
+    }
+
     /// A client with the identity of this process's environment.
     pub(crate) fn new() -> Self {
         let (identity, refusal) = match identity::Identity::from_environment() {
@@ -253,12 +260,21 @@ impl Client {
             connection_id: None,
             root,
             root_error,
+            project_root: None,
+            project_config: None,
             request_id: None,
             media_deadline: None,
             received: None,
             task_ended: Arc::default(),
             attachment: Arc::default(),
             start: true,
+        }
+    }
+    pub(crate) fn for_project(root: &Path, config: Option<&Path>) -> Self {
+        Self {
+            project_root: Some(root.to_owned()),
+            project_config: config.map(Path::to_owned),
+            ..Self::new()
         }
     }
     #[cfg(test)]
@@ -270,6 +286,8 @@ impl Client {
             connection_id: None,
             root: root.to_owned(),
             root_error: None,
+            project_root: None,
+            project_config: None,
             request_id: None,
             media_deadline: None,
             received: None,
@@ -319,7 +337,7 @@ impl Client {
         if name == "connect" {
             return Err(crate::interactive::unsupported_mobile_host());
         }
-        prepare_on_host(name, &mut args)?;
+        self.prepare_on_host(name, &mut args)?;
         let identity = self.identity()?.clone();
         let request_id = self
             .request_id

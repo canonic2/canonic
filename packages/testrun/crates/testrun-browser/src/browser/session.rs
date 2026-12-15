@@ -105,6 +105,8 @@ struct Host {
     stopping: AtomicBool,
     cancelling: Mutex<BTreeSet<Uuid>>,
     callbacks: Mutex<BTreeMap<Reference, Instant>>,
+    /// A pending dialog's type, message and default prompt, as Chrome reports them.
+    dialogs: Mutex<BTreeMap<Reference, Value>>,
     responding: Mutex<BTreeSet<Reference>>,
     events: AsyncMutex<Option<JoinHandle<()>>>,
     cleanup: AsyncMutex<()>,
@@ -254,15 +256,24 @@ impl Session {
         if let Some(resources) = status["resources"].as_array_mut() {
             let rules = recovered(&self.0.host.routing.rules);
             let owners = recovered(&self.0.host.routing.owners);
+            let mut dialogs = recovered(&self.0.host.dialogs);
+            let mut live = BTreeSet::new();
             for resource in resources {
-                if let Ok(reference) =
+                let Ok(reference) =
                     serde_json::from_value::<Reference>(resource["reference"].clone())
-                    && let Some(scope) = owners.get(&reference)
-                {
+                else {
+                    continue;
+                };
+                if let Some(scope) = owners.get(&reference) {
                     resource["policyScope"] = json!(scope);
                     resource["handlerId"] = json!(rules.handlers.current(reference));
                 }
+                if let Some(details) = dialogs.get(&reference) {
+                    resource["details"] = details.clone();
+                    live.insert(reference);
+                }
             }
+            dialogs.retain(|reference, _| live.contains(reference));
         }
         status["transfers"] = recovered(&self.0.host.transfers).snapshot();
         status["input"] = recovered(&self.0.host.inputs).snapshot();
@@ -471,6 +482,7 @@ impl Host {
             stopping: AtomicBool::new(false),
             cancelling: Mutex::new(BTreeSet::new()),
             callbacks: Mutex::new(BTreeMap::new()),
+            dialogs: Mutex::default(),
             responding: Mutex::new(BTreeSet::new()),
             events: AsyncMutex::new(None),
             cleanup: AsyncMutex::new(()),

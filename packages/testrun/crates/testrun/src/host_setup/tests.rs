@@ -374,6 +374,26 @@ fn a_project_signs_its_iphone_connections_and_a_local_overlay_overrides_it() {
 }
 
 #[test]
+fn a_suite_uses_its_selected_root_and_configuration_for_signing() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("acme.yml");
+    fs::write(&config, "version: 2\nios:\n  signing:\n    team_id: ACME000001\n    runner_bundle_id: com.example.acme.RunnerTests\n").unwrap();
+    fs::write(
+        root.path().join("testrun.local.yml"),
+        "version: 2\nios:\n  signing:\n    team_id: ACME000002\n",
+    )
+    .unwrap();
+    let mut args = json!({"targetId":"device:acme-phone","setup":true});
+    // This root is independent of the process cwd and the app's directory.
+    working_project_signing("connect", &mut args, Some(root.path()), Some(&config)).unwrap();
+    assert_eq!(args["runnerTeamId"], "ACME000002");
+    assert_eq!(args["runnerBundleId"], "com.example.acme.RunnerTests");
+    let mut other = json!({"targetId":"device:acme-phone"});
+    working_project_signing("disconnect", &mut other, Some(root.path()), Some(&config)).unwrap();
+    assert!(other["runnerTeamId"].is_null());
+}
+
+#[test]
 fn runner_bundle_ids_are_reverse_dns_without_the_runner_suffix() {
     for valid in ["com.example.RunnerTests", "com.example-acme.Runner2"] {
         validate_bundle(valid).unwrap();

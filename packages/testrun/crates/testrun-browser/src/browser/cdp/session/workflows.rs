@@ -638,8 +638,7 @@ impl Worker {
             return Ok(());
         }
         if matches!(kind, Kind::Page | Kind::Frame) {
-            self.call(id, Some(session), "Page.enable", json!({}), deadline)
-                .await?;
+            self.enable_page(id, kind, session, deadline).await?;
             let tree = self
                 .call(id, Some(session), "Page.getFrameTree", json!({}), deadline)
                 .await?;
@@ -1335,14 +1334,25 @@ impl Worker {
             | Request::PageSelect { .. }
             | Request::PageClose { .. }) => self.execute_lifecycle(id, request, deadline).await,
             request @ Request::PageRead { .. } => self.page_read(id, request, deadline).await,
-            request @ Request::PageAction { .. } => self.page_action(id, request, deadline).await,
+            // Input can open a page, such as a link with `target="_blank"`,
+            // so it lends its deadline to that page's setup as creation does.
+            request @ Request::PageAction { .. } => {
+                let previous = self.begin_startup_owner(deadline);
+                let result = self.page_action(id, request, deadline).await;
+                self.end_startup_owner(previous);
+                result
+            }
             Request::PageInput {
                 page,
                 observation,
                 actions,
             } => {
-                self.page_input(id, page, observation, actions, deadline)
-                    .await
+                let previous = self.begin_startup_owner(deadline);
+                let result = self
+                    .page_input(id, page, observation, actions, deadline)
+                    .await;
+                self.end_startup_owner(previous);
+                result
             }
             Request::InputRelease {} => self.release_inputs().await,
             Request::ChooserResolve { chooser, fixtures } => {

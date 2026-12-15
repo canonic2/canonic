@@ -107,9 +107,17 @@ pub(crate) async fn select(requested: Option<&str>, bundle: Option<&str>) -> Res
 
 /// Applies the working directory's project signing to a `connect` request. The
 /// manager serves every project, so each client supplies its own.
-pub(crate) fn working_project_signing(name: &str, args: &mut Value) -> Result<()> {
+pub(crate) fn working_project_signing(
+    name: &str,
+    args: &mut Value,
+    project: Option<&std::path::Path>,
+    config: Option<&std::path::Path>,
+) -> Result<()> {
     if name != "connect" {
         return Ok(());
+    }
+    if let Some(root) = project {
+        return project_signing_at(root, config, args);
     }
     let root = std::env::current_dir()
         .map_err(|_| Error::new("HOST_IO", "Cannot read the working directory"))?;
@@ -120,15 +128,25 @@ pub(crate) fn working_project_signing(name: &str, args: &mut Value) -> Result<()
 /// `ios.signing`, after `testrun.local.yml` is merged, unless the request
 /// names its own. A folder without configuration adds nothing.
 pub(crate) fn project_signing(root: &std::path::Path, args: &mut Value) -> Result<()> {
+    project_signing_at(root, None, args)
+}
+
+fn project_signing_at(
+    root: &std::path::Path,
+    config: Option<&std::path::Path>,
+    args: &mut Value,
+) -> Result<()> {
     let device = args["targetId"]
         .as_str()
         .is_some_and(|target| target.starts_with("device:"));
     if !device || args["setup"] != true {
         return Ok(());
     }
-    let loaded = match crate::configuration::load_at(root, None) {
+    let loaded = match crate::configuration::load_at(root, config) {
         Ok(loaded) => loaded,
-        Err(error) if error.code == "CONFIG_IO" && !has_configuration(root) => return Ok(()),
+        Err(error) if config.is_none() && error.code == "CONFIG_IO" && !has_configuration(root) => {
+            return Ok(());
+        }
         Err(error) => return Err(error),
     };
     let signing = &loaded.value["ios"]["signing"];

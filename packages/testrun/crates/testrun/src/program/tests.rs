@@ -1,5 +1,15 @@
 use super::*;
 
+#[test]
+fn a_goal_run_leaves_its_new_data_root_private_for_the_manager() {
+    let temporary = tempfile::tempdir().unwrap();
+    let data = temporary.path().join("data");
+    let base = runs_root_at(&data).unwrap();
+    let _run = RunRoot::create(&base, "acme").unwrap();
+    crate::artifacts::check_private_directory(&data).unwrap();
+    assert_eq!(runs_root_at(&data).unwrap(), base);
+}
+
 /// A minimal stdio MCP server: answers initialize, tools/list and
 /// tools/call by method, echoing the request id.
 #[cfg(unix)]
