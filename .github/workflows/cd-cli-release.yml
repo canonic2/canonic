@@ -180,16 +180,16 @@ jobs:
       RELEASE_TARGET: ${{ matrix.target }}
     steps:
       - *checkout
-      - name: Restore identical-source Hub macOS ARM64 inputs
-        if: env.HUB_RECOVERY == 'true' && matrix.target == 'aarch64-apple-darwin'
+      - name: Restore identical-source Hub macOS inputs
+        if: env.HUB_RECOVERY == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-input-${{ inputs.product }}-${{ matrix.target }}
           path: release-output
-          run-id: 49645692669
+          run-id: 49655850157
           github-token: ${{ github.token }}
       - name: Ensure Rust toolchain is installed
-        if: env.HUB_RECOVERY != 'true' || matrix.target != 'aarch64-apple-darwin'
+        if: env.HUB_RECOVERY != 'true'
         run: |
           set -euo pipefail
           cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
@@ -241,7 +241,7 @@ jobs:
             printf '%s/bin\n' "$java_home" >> "$GITHUB_PATH"
           fi
       - name: Build and smoke-test macOS archive (Intel runs under Rosetta)
-        if: env.HUB_RECOVERY != 'true' || matrix.target != 'aarch64-apple-darwin'
+        if: env.HUB_RECOVERY != 'true'
         run: cargo xtask release-build "$RELEASE_VERSION" "$RELEASE_TARGET" --output ../../release-output
       - name: Transfer verified macOS inputs to the signing runner
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -464,6 +464,12 @@ jobs:
         with:
           name: macos-input-${{ inputs.product }}-x86_64-apple-darwin
           path: ${{ runner.temp }}/macos-input/x86_64-apple-darwin
+      - name: Install Apple Developer ID intermediate certificates
+        run: |
+          for certificate in DeveloperIDCA DeveloperIDG2CA; do
+            curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -fsSL "https://www.apple.com/certificateauthority/$certificate.cer" -o "$RUNNER_TEMP/$certificate.cer"
+            sudo -n /usr/bin/security add-certificates -k /Library/Keychains/System.keychain "$RUNNER_TEMP/$certificate.cer"
+          done
       - name: Sign and submit both macOS archives for notarization
         env:
           CANONIC_MACOS_SIGNING_P12_BASE64: ${{ secrets.CANONIC_MACOS_SIGNING_P12_BASE64 }}

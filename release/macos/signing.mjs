@@ -205,7 +205,9 @@ async function withKeychain(directory, config, run, callback) {
     const { stdout } = requiredCommand(run, security, ['find-identity', '-v', '-p', 'codesigning', keychain], 'Cannot inspect the release keychain.');
     const identities = stdout.matchAll(/^\s*\d+\) ([0-9A-Fa-f]{40}) "Developer ID Application: Canonic Inc\. \([A-Z0-9]{10}\)"\s*$/gm);
     if (!identities.some(([, fingerprint]) => fingerprint.toUpperCase() === config.fingerprint)) {
-      throw new Error('The release keychain lacks the pinned Canonic Developer ID Application identity.');
+      const imported = run(security, ['find-identity', '-p', 'codesigning', keychain]);
+      const pinPresent = imported.ok && imported.stdout.toUpperCase().includes(config.fingerprint);
+      throw new Error(`The release keychain lacks the pinned Canonic Developer ID Application identity (pin present in imported identities: ${pinPresent ? 'yes' : 'no'}).`);
     }
     keychainInput(['set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', keychainPassword, keychain], 'Cannot authorize codesign in the release keychain.', run);
     const sign = (file, entitlements) => {
