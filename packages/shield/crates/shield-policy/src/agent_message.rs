@@ -15,6 +15,17 @@ pub fn cache_repair(project: &str) -> Option<String> {
     ))
 }
 
+/// The requirement checks that contributed to the decision. A check the
+/// decision did not apply, such as one from a rule that yielded to the
+/// fallback, does not explain it.
+pub fn applied_checks(explanation: &Value) -> impl Iterator<Item = &Value> {
+    explanation["requirement_checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|check| check["applied"] != false)
+}
+
 pub fn failure(explanation: &Value) -> Option<String> {
     if let Some(message) = resource_failure(explanation) {
         return Some(message);
@@ -22,7 +33,7 @@ pub fn failure(explanation: &Value) -> Option<String> {
     if let Some(message) = location_failure(explanation) {
         return Some(message);
     }
-    let check = explanation["requirement_checks"].as_array()?.first()?;
+    let check = applied_checks(explanation).next()?;
     if let Some(field) = check["evidence"]["fields"]
         .as_array()
         .and_then(|fields| fields.iter().find(|field| field["code"] == check["code"]))
@@ -130,8 +141,7 @@ pub(crate) fn display_location_path(path: &str, limit: usize) -> Option<&str> {
 /// or an unverified requirement takes precedence.
 #[must_use]
 pub fn location_check(explanation: &Value) -> Option<&Value> {
-    let checks = explanation["requirement_checks"].as_array()?;
-    if checks.iter().any(|check| {
+    if applied_checks(explanation).any(|check| {
         matches!(
             check["code"].as_str(),
             Some("location_excluded" | "evidence_unavailable")
@@ -141,9 +151,7 @@ pub fn location_check(explanation: &Value) -> Option<&Value> {
     }) {
         return None;
     }
-    checks
-        .iter()
-        .find(|check| check["code"] == "location_outside")
+    applied_checks(explanation).find(|check| check["code"] == "location_outside")
 }
 
 /// Render only the operand and root evidence observed for that requirement.
@@ -202,9 +210,7 @@ pub fn location_failure(explanation: &Value) -> Option<String> {
 }
 
 fn unavailable_resource(explanation: &Value) -> Option<&Value> {
-    explanation["requirement_checks"]
-        .as_array()?
-        .iter()
+    applied_checks(explanation)
         .find(|check| {
             check["code"] == "evidence_unavailable" && check["evidence"]["resource"].is_object()
         })
@@ -588,6 +594,33 @@ mod tests {
             "Rule `npm-config` requires approval for this request: Configuration changes require explicit operator control. Re-evaluate any revised request."
         );
         assert_eq!(guidance_detail(&explanation), None);
+    }
+
+    #[test]
+    fn checks_the_decision_did_not_apply_leave_the_deciding_rule_to_explain_it() {
+        let mut explanation = json!({"decision":"deny","guidance":[],
+            "requirement_checks":[{"code":"unverified-path-effects","status":"failed",
+                "applied":false,"predicate_path":"access_paths.scope"}],
+            "matches":[{"rule_id":"unclassified-argv","decision":"deny","applied":true,
+                "fallback":true,"reason":"No installed rule classifies this command form."}]});
+        assert_eq!(failure(&explanation), None);
+        let message = detail(&explanation).unwrap();
+        assert!(
+            message.starts_with("Rule `unclassified-argv` denies this request"),
+            "{message}"
+        );
+        // An applied check still explains the decision, after any that did not.
+        explanation["requirement_checks"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"code":"required_option_missing","status":"failed","applied":true,
+                "evidence":{"missing_options":["--read-only"]}}),
+            );
+        assert_eq!(
+            failure(&explanation).as_deref(),
+            Some("Missing required option: --read-only.")
+        );
     }
 
     #[test]
