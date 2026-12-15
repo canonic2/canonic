@@ -186,6 +186,7 @@ fn invalid(message: impl Into<String>) -> Error {
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn state(milestone: &Value) -> Option<&'static str> {
     match (milestone["type"].as_str()?, milestone["kind"].as_str()) {
+        ("agent.needs_input", _) if milestone["resolved"] == true => None,
         ("agent.needs_input", _) | ("agent.report", Some("question" | "blocked")) => {
             Some("attention")
         }
@@ -438,6 +439,11 @@ mod tests {
     #[test]
     fn states_map_onto_milestones_and_exited_ends_every_follow() {
         let asked = milestone("agent.needs_input", json!({"kind":"approval"}));
+        let resolved = milestone(
+            "agent.needs_input",
+            json!({"kind":"approval","resolved":true}),
+        );
+        assert!(!wait(&[], &[]).ends(&resolved));
         let question = milestone("agent.report", json!({"kind":"question"}));
         let progress = milestone("agent.report", json!({"kind":"progress"}));
         let done = milestone("agent.report", json!({"kind":"done"}));

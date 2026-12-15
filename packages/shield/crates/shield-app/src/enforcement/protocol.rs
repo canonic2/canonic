@@ -853,6 +853,27 @@ fn decision_details(
         "evaluation":observed["evaluation"],"policy_revision":value["identity"]["policy_revision"],
         "activation_id":value["identity"]["activation_id"],"candidate_digest":value["identity"]["candidate_digest"],
         "decision":policy,"host_decision":host_decision,"disposition":value["disposition"],"mode":value["mode"],"mode_reason":value["mode_reason"],"integration":value["integration"],"mcp_match":value["mcp_match"],"host_context_complete":value["host_context_complete"],"code":value["code"],"approval":value["approval"],"authorization":value["authorization"],"execution":"unobserved"});
+    if value["code"] == "policy-deny"
+        && value["outside_path"]["path"].is_null()
+        && let Some(check) = value["diagnostics"]["requirement_checks"]
+            .as_array()
+            .and_then(|checks| checks.iter().find(|c| c["code"] == "evidence_unavailable"))
+    {
+        // Keep the decisive predicate even if storage drops the full evaluation.
+        details["verification"] = json!({
+            "code":check["code"], "predicate_path":check["predicate_path"],
+            "operation_ref":check["operation_ref"], "rule_ref":check["rule_ref"],
+            "resource_code":check["evidence"]["resource"]["code"],
+            "recovery":crate::agent_message::resource_failure(&value["diagnostics"]),
+            "approval_route":"No one-call or folder approval can supply missing evidence."
+        });
+        let evaluation = &mut details["evaluation"];
+        for key in ["explanation", "evaluation"] {
+            if let Some(fields) = evaluation.get_mut(key).and_then(Value::as_object_mut) {
+                fields.remove("guidance");
+            }
+        }
+    }
     if failed {
         details["disposition"] = json!("blocked");
     }

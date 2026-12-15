@@ -125,7 +125,7 @@ pub(crate) fn excerpt(output: &[u8], id: Option<&str>) -> String {
         .lines()
         .rev()
         .map(str::trim_end)
-        .filter(|line| !line.is_empty())
+        .filter(|line| line.chars().filter(|c| c.is_alphabetic()).take(2).count() >= 2)
         .take(EXCERPT_LINES)
         .collect();
     if lines.is_empty() {
@@ -305,6 +305,14 @@ mod tests {
                 "{invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn redraw_fragments_do_not_displace_an_approval() {
+        let noise = "m\n2\n◦\n•\n3\n◦\n".repeat(6);
+        assert_eq!(excerpt(noise.as_bytes(), None), "");
+        let prompt = format!("Run cargo build?\n{noise}");
+        assert_eq!(excerpt(prompt.as_bytes(), None), "Run cargo build?");
     }
 
     #[test]

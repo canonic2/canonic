@@ -71,6 +71,7 @@ const OTHER_BUILTINS: &[&str] = &[
     "version",
     "help",
     "rev-parse",
+    "show-ref",
     "rev-list",
     "for-each-ref",
     "ls-tree",
@@ -1926,6 +1927,10 @@ mod tests {
             project_reads: None,
         };
         let level = |arguments: &[&str]| content(arguments, &root, &root, true, guard).0;
+        git(&["update-ref", "refs/remotes/origin/present", "HEAD"]);
+        for name in ["refs/remotes/origin/present", "refs/remotes/origin/absent"] {
+            assert_eq!(level(&["show-ref", "--verify", name]), Protection::None);
+        }
         for arguments in [
             &["show", "--stat", short, "--", "CHANGELOG.md"][..],
             &["show", short, "--", "CHANGELOG.md"],

@@ -6,6 +6,29 @@ mod deferred;
 use assert_fs::prelude::*;
 
 #[test]
+fn unavailable_copy_evidence_keeps_predicate_without_folder_advice() {
+    let input: Input = serde_json::from_value(json!({
+        "protocol_version":1,"request_id":"acme","cwd":"/acme",
+        "operation":{"kind":"shell","dialect":"bash","source":"cp -R ios /tmp/run/ios"}
+    }))
+    .unwrap();
+    let diagnostics = json!({
+        "requirement_checks":[{"code":"evidence_unavailable","predicate_path":"requirements.files",
+            "operation_ref":"shell:0","rule_ref":{"rule_id":"copy-cp"}}],
+        "guidance":[{"alternatives":["access_path_add"]}]
+    });
+    let value = json!({"code":"policy-deny","disposition":"blocked","diagnostics":diagnostics});
+    let observed = json!({"evaluation":{"decision":"deny","explanation":diagnostics}});
+    let details = decision_details(&input, &value, &observed, None, false);
+    assert_eq!(
+        details["verification"]["predicate_path"],
+        "requirements.files"
+    );
+    assert_eq!(details["host_decision"], "deny");
+    assert!(!details.to_string().contains("access_path_add"));
+}
+
+#[test]
 fn legacy_receipt_requires_retained_interceptor_evidence_not_a_caller_label() {
     let root = assert_fs::TempDir::new().unwrap();
     let bundle =

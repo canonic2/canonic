@@ -115,12 +115,13 @@ fn agent_list_pages_live_agent_terminals_after_host_thread_records() {
     for execution in &unlisted {
         let mut input = fixture.input();
         input.id = Some(execution.id.clone());
-        assert_eq!(
-            read::inspect_registry(&root, &state, "agent_show", &input)
-                .unwrap_err()
-                .code,
-            "agent_not_found"
-        );
+        let error = read::inspect_registry(&root, &state, "agent_show", &input).unwrap_err();
+        assert_eq!(error.code, "agent_not_found");
+        if execution.phase.finished() {
+            assert_eq!(error.context["terminal_lookup"]["execution"], execution.id);
+        } else {
+            assert!(!error.context.contains_key("terminal_lookup"));
+        }
     }
     let mut expected: Vec<_> = listed.iter().collect();
     expected.sort_by(|a, b| a.id.cmp(&b.id));
