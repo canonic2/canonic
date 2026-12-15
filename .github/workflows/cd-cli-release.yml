@@ -34,10 +34,9 @@ env:
   RELEASE_COMMIT: ${{ inputs.commit }}
   CARGO_NET_RETRY: 10
   RUSTUP_MAX_RETRIES: 10
-  HUB_RECOVERY: ${{ inputs.product == 'hub' && inputs.version == '0.86.0' && inputs.commit == '13495d27e5453342d13ef677431ac383a5e6b264' }}
 
 concurrency:
-  group: cli-release-${{ inputs.product }}-${{ inputs.version }}${{ inputs.product == 'hub' && inputs.commit == '13495d27e5453342d13ef677431ac383a5e6b264' && '-recovery' || '' }}
+  group: cli-release-${{ inputs.product }}-${{ inputs.version }}
   cancel-in-progress: false
 
 jobs:
@@ -59,7 +58,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     permissions:
-      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -79,19 +77,9 @@ jobs:
         with:
           ref: ${{ inputs.commit }}
           persist-credentials: false
-      - name: Restore identical-source Hub Linux inputs
-        if: env.HUB_RECOVERY == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: linux-input-${{ inputs.product }}-${{ matrix.target }}
-          path: release-output
-          run-id: 49645692669
-          github-token: ${{ github.token }}
       - name: Build and verify Linux archive
-        if: env.HUB_RECOVERY != 'true'
         run: cargo xtask release-build "$RELEASE_VERSION" "$RELEASE_TARGET" --output ../../release-output
       - name: Upload Linux Cargo timings
-        if: env.HUB_RECOVERY != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cargo-timings-${{ inputs.product }}-${{ matrix.target }}-${{ github.run_attempt }}
@@ -113,7 +101,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     permissions:
-      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -127,16 +114,7 @@ jobs:
       RELEASE_ARCH: ${{ matrix.arch }}
     steps:
       - *checkout
-      - name: Restore identical-source Hub Windows inputs
-        if: env.HUB_RECOVERY == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-input-${{ inputs.product }}-${{ matrix.target }}
-          path: release-output
-          run-id: 49645692669
-          github-token: ${{ github.token }}
       - name: Build and verify Windows archive
-        if: env.HUB_RECOVERY != 'true'
         shell: powershell
         working-directory: packages/${{ inputs.product }}
         run: |
@@ -163,7 +141,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     permissions:
-      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -180,16 +157,7 @@ jobs:
       RELEASE_TARGET: ${{ matrix.target }}
     steps:
       - *checkout
-      - name: Restore identical-source Hub macOS inputs
-        if: env.HUB_RECOVERY == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: macos-input-${{ inputs.product }}-${{ matrix.target }}
-          path: release-output
-          run-id: 49655850157
-          github-token: ${{ github.token }}
       - name: Ensure Rust toolchain is installed
-        if: env.HUB_RECOVERY != 'true'
         run: |
           set -euo pipefail
           cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
@@ -241,7 +209,6 @@ jobs:
             printf '%s/bin\n' "$java_home" >> "$GITHUB_PATH"
           fi
       - name: Build and smoke-test macOS archive (Intel runs under Rosetta)
-        if: env.HUB_RECOVERY != 'true'
         run: cargo xtask release-build "$RELEASE_VERSION" "$RELEASE_TARGET" --output ../../release-output
       - name: Transfer verified macOS inputs to the signing runner
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
