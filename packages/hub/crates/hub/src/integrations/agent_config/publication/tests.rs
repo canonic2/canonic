@@ -5036,6 +5036,59 @@ fn edits_disablement_and_external_changes_follow_the_ownership_table() {
 }
 
 #[test]
+fn setup_repair_reviews_lost_agent_settings_and_hooks_together() {
+    let server = format!(
+        "{STDIO_SERVER}hooks:
+  - agents: [claude, codex]
+    events: [pre_tool_use, post_tool_use]
+    command: '{{command}} check'
+  - agents: [agy]
+    name: acme-enforcement
+    events: [pre_tool_use, post_tool_use]
+    matcher: '*'
+    command: '{{command}} check'
+    timeout: 10
+"
+    );
+    let project = Project::new(&[NO_ATTRIBUTION, (".hub/mcp/acme.yml", &server)])
+        .choosing(&["claude", "codex", "agy"]);
+    project.sync().unwrap();
+    let files = [
+        ".agents/hooks.json",
+        ".agents/mcp_config.json",
+        CLAUDE_LOCAL,
+        ".codex/config.toml",
+        ".codex/hooks.json",
+        ".mcp.json",
+    ];
+    let before = files.map(|file| project.read(file));
+    assert_eq!(project.json(CLAUDE_LOCAL)["attribution"]["commit"], "");
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme"])
+    );
+    for file in files {
+        fs::remove_file(project.root().path.join(file)).unwrap();
+    }
+    let repair = project.plan(&Selection::default(), false).unwrap();
+    assert!(repair.requires_confirmation());
+    assert_eq!(repair.review()["restored_files"], json!(files));
+    assert!(
+        files
+            .iter()
+            .all(|file| !project.root().path.join(file).exists())
+    );
+    repair.apply(&project.environment()).unwrap();
+    assert_eq!(files.map(|file| project.read(file)), before);
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
+}
+
+#[test]
 fn setup_repair_reviews_missing_project_files_and_preserves_intentional_removals() {
     use crate::integrations::agent_config::summary;
     let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", STDIO_SERVER)]);

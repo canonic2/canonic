@@ -1157,13 +1157,14 @@ fn prepare(
             }
             (Some(_), None) => match owned {
                 None => Action::Add,
-                // Review a lost project file in this setup. A missing key
-                // in a surviving file may be a deliberate removal.
+                // Review all owned settings in a lost project document together.
+                // A deleted standalone artifact or a missing key in a surviving
+                // document can be an intentional removal and still needs adoption.
                 Some(_)
                     if purpose == Purpose::Setup
                         && root.scope == Scope::Project
                         && document.before.is_none()
-                        && item.is_some_and(|item| is_server_entry(item, &root)) =>
+                        && !document.whole =>
                 {
                     restored_files.insert(key.destination.clone());
                     requires_confirmation = true;

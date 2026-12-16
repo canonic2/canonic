@@ -384,10 +384,10 @@ trace opt-out makes the callbacks return without recording events.
 
 Hub preserves unrelated native settings. An edited owned entry or a conflicting
 unowned entry stops setup with its location. `--yes` preserves that refusal.
-If an entire project MCP file such as `.mcp.json` or `.codex/config.toml`
-is missing, run `hub setup`. Review the files Hub will recreate with its
-selected server entries. Hub cannot recover other settings from a deleted file.
-Missing hooks and connection approvals still need their own review.
+If an entire project settings, hooks or MCP configuration file is missing,
+run `hub setup`. Review each file once, including the hooks, connection
+approvals and attribution settings Hub will restore for your selected agents.
+Hub cannot recover other settings from a deleted file.
 Use `--adopt` to take ownership of entries already holding the desired
 value or to restore individual entries you removed from an existing file.
 If the only conflict is missing Hub-published hooks, setup names the affected

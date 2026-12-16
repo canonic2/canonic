@@ -218,7 +218,7 @@ pub(crate) fn compact(review: &Value) -> Value {
     }
     changes.extend(onboarding_change(&review["onboarding"]).map(str::to_owned));
     for path in strings(&review["restored_files"]) {
-        changes.push(format!("Recreate {path} with Hub's MCP entries"));
+        changes.push(format!("Recreate {path} with Hub's entries"));
     }
     append_integration_changes(&integrations, &mut changes);
     // The scope follows the configuration it applies to.
