@@ -77,7 +77,11 @@ pub(super) fn run(options: Options, machine: bool) -> Result<()> {
                 "Use testrun init --dry-run --json to inspect; create with --yes or run in a terminal",
             ));
         }
-        select(&discovery)?
+        if discovery.candidates.len() == 1 && !discovery.truncated {
+            discovery.candidates.clone()
+        } else {
+            select(&discovery)?
+        }
     };
     let configuration = model::configuration(&candidates)?;
     if !options.yes {

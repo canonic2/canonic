@@ -1,5 +1,15 @@
 # Set up Hub and your agents
 
+For a short MCP check use `setup_preview` with `compact: true`. A quiet repeat
+returns `state: unchanged`. Use `details: true` for the inventory. Hub
+verifies Shield’s OpenCode V1 reference against its packaged SHA-256 digest
+offline. Upgrade Hub before publishing a referenced adapter.
+
+An unchanged setup keeps optional native login skips in the detailed review.
+Use `hub setup --dry-run --details` to inspect them. If you need a server on
+an agent that cannot use its native login, review
+[sharing a login through Hub](mcp-sessions.md).
+
 Use Hub to publish your project’s MCP servers, hooks, and skills to the
 coding agents you use. From the project directory, start with the guided
 setup.

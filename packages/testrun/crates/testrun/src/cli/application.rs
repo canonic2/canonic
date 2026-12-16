@@ -115,8 +115,9 @@ pub async fn run(input: CommandLine) -> Result<()> {
         Command::Suite(command) => super::suites::run(command, machine).await,
         Command::Snapshot(command) => super::suites::snapshot(command, machine),
         Command::Build(command) => run_build_command(command, input.target, machine).await,
-        Command::Setup(options) | Command::Mcp(McpCommand::Setup(options)) => {
-            super::setup::run_mcp(options, machine).await
+        Command::Setup(options) => super::setup::run_mcp(options, machine, true).await,
+        Command::Mcp(McpCommand::Setup(options)) => {
+            super::setup::run_mcp(options, machine, false).await
         }
         Command::Signing(SigningCommand::Setup {
             runner_team_id,

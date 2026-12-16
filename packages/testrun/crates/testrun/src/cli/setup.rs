@@ -58,7 +58,8 @@ fn resolve_setup_context(
     }
 }
 
-pub(super) async fn run_mcp(setup: SetupOptions, machine: bool) -> Result<()> {
+pub(super) async fn run_mcp(setup: SetupOptions, machine: bool, project_setup: bool) -> Result<()> {
+    let offer = project_setup && !machine && setup.options.agents.is_empty();
     let context = resolve_setup_context(setup.project)?;
     let options = setup.options;
     let result = tokio::task::spawn_blocking(move || {
@@ -67,6 +68,9 @@ pub(super) async fn run_mcp(setup: SetupOptions, machine: bool) -> Result<()> {
     .await
     .map_err(|e| Error::new("HOST_IO", e.to_string()))?;
     let value = mcp_setup_result(result)?;
+    if offer && canonic_agent_kit::offer_hub_publication(&value).map_err(mcp_setup_error)? {
+        return Ok(());
+    }
     if machine {
         return super::presentation::print_result(value, true, "MCP setup");
     }

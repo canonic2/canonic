@@ -349,13 +349,60 @@ pub(crate) struct Hook {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) command: Option<String>,
     /// A portable JavaScript module written for plugin-hook hosts (`OpenCode` V1).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "plugin_source",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(crate) plugin: Option<String>,
     /// Seconds before the host stops waiting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) timeout: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) status_message: Option<String>,
+}
+
+// The only artifact resolver is this binary's offline, versioned copy. Legacy
+// source still goes through the same validation and publication review.
+fn plugin_source<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    use sha2::{Digest, Sha256};
+    let plugin = Option::<Value>::deserialize(deserializer)?;
+    let Some(value) = plugin else {
+        return Ok(None);
+    };
+    if let Value::String(source) = value {
+        return Ok(Some(source));
+    }
+    let source = include_str!("shield-opencode-v1.mjs");
+    use std::fmt::Write;
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(source.as_bytes()) {
+        write!(digest, "{byte:02x}").map_err(serde::de::Error::custom)?;
+    }
+    if value != json!({"adapter":"shield-opencode-v1","sha256":digest}) {
+        return Err(serde::de::Error::custom(
+            "unknown plugin or digest mismatch, check the publisher version",
+        ));
+    }
+    Ok(Some(source.to_owned()))
+}
+
+#[cfg(test)]
+#[test]
+fn shield_adapter_requires_the_bundled_digest() {
+    let mut hook = json!({"events":["pre_tool_use"], "plugin":{
+        "adapter":"shield-opencode-v1",
+        "sha256":"53dbf512adbf8c2dcd26ece837b7c4d50008cef0bbf02fcfde56656f359b031d"
+    }});
+    let parsed: Hook = serde_json::from_value(hook.clone()).unwrap();
+    assert_eq!(
+        parsed.plugin.as_deref(),
+        Some(include_str!("shield-opencode-v1.mjs"))
+    );
+    hook["plugin"]["sha256"] = json!("wrong");
+    assert!(serde_json::from_value::<Hook>(hook).is_err());
 }
 
 /// Most hooks one server can declare.

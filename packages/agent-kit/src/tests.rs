@@ -506,16 +506,23 @@ fn config_host_definition_round_trip(agent: &str, init: &str) {
     prepare(&context, &removal).unwrap().apply().unwrap();
     assert!(!path.exists());
 
-    // An unowned file is taken over only when it is exactly what setup writes.
+    // Exact shared bytes can be used, but never grant removal rights.
     fs::write(&path, "schema_version: 1\n").unwrap();
     assert!(matches!(
         prepare(&context, &options),
         Err(Error::Conflict(_))
     ));
     fs::write(&path, &text).unwrap();
-    prepare(&context, &options).unwrap().apply().unwrap();
-    prepare(&context, &removal).unwrap().apply().unwrap();
-    assert!(!path.exists());
+    assert_eq!(
+        prepare(&context, &options).unwrap().apply().unwrap()["status"],
+        "unchanged"
+    );
+    assert!(matches!(
+        prepare(&context, &removal),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    fs::remove_file(&path).unwrap();
 
     // A personal definition is published by the host's user-scope commands,
     // since they default to the project.
@@ -2602,7 +2609,31 @@ fn approves_act(context: &Context, agent: &str) -> bool {
 }
 
 #[test]
-fn unowned_definitions_are_adopted_only_in_an_exact_generated_form() {
+fn shared_connection_only_definition_keeps_approvals_empty() {
+    let (_temp, mut context) = fixture();
+    context.tools = vec![Tool::new("observe", "Inspect", true)];
+    let folder = context.root.join(".hub");
+    fs::create_dir_all(folder.join("mcp")).unwrap();
+    fs::write(folder.join("config.yml"), "schema_version: 1\n").unwrap();
+    let path = folder.join("mcp/acme.yml");
+    let source = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme\n  args: [mcp, serve]\n";
+    fs::write(&path, source).unwrap();
+    let selected = options(&["hub"]);
+    let plan = prepare(&context, &selected).unwrap();
+    assert!(plan.approvals()["hub"].is_empty());
+    let result = plan.apply().unwrap();
+    assert_eq!(result["status"], "unchanged");
+    assert_eq!(human(&result), "Agent registration unchanged.");
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    fs::write(&path, source.replace("command: acme", "command: other")).unwrap();
+    assert!(matches!(
+        prepare(&context, &selected),
+        Err(Error::Conflict(_))
+    ));
+}
+
+#[test]
+fn matching_shared_definitions_are_used_without_ownership() {
     let agent = "hub";
     let (_temp, mut context) = fixture();
     let folder = context.root.join(format!(".{agent}"));
@@ -2622,7 +2653,7 @@ fn unowned_definitions_are_adopted_only_in_an_exact_generated_form() {
     fs::write(&path, &legacy).unwrap();
     let selected = options(&[agent]);
     prepare(&context, &selected).unwrap().apply().unwrap();
-    // Adopted in its existing shape, and settled on the next run.
+    // Settled without a receipt, including on the next run.
     assert_eq!(fs::read_to_string(&path).unwrap(), legacy, "{agent}");
     let repeat = prepare(&context, &selected).unwrap();
     assert!(!repeat.requires_confirmation(), "{agent}");
@@ -2633,8 +2664,11 @@ fn unowned_definitions_are_adopted_only_in_an_exact_generated_form() {
         remove: true,
         ..selected.clone()
     };
-    prepare(&context, &removal).unwrap().apply().unwrap();
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    assert!(matches!(
+        prepare(&context, &removal),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
     fs::write(&path, format!("{legacy}# mine\n")).unwrap();
     assert!(
         matches!(prepare(&context, &selected), Err(Error::Conflict(_))),

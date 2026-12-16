@@ -19,6 +19,8 @@ struct Init {
     projects: Option<Vec<Selection>>,
     #[serde(default)]
     dry_run: bool,
+    #[serde(default)]
+    compact: bool,
     plan_digest: Option<String>,
 }
 #[derive(Deserialize)]
@@ -81,6 +83,7 @@ pub(crate) fn tools() -> Vec<Value> {
         .as_object_mut()
         .expect("initialization properties")
         .remove("planDigest");
+    preview.input_schema["properties"]["compact"] = json!({"type":"boolean","description":"Show writes, selection and review digest without the discovery inventory."});
     tools.push(serde_json::to_value(preview).expect("preview schema"));
     tools
 }
@@ -211,7 +214,18 @@ pub(crate) fn call(name: &str, args: &Value) -> Result<Value> {
         }
         discovery.candidates = candidates;
     }
-    let plan = review(&discovery, &discovery.candidates, request.config.as_deref())?;
+    let mut plan = review(&discovery, &discovery.candidates, request.config.as_deref())?;
+    if request.dry_run && request.compact {
+        if let Some(fields) = plan.as_object_mut() {
+            fields.remove("discovery");
+            fields.retain(|_, value| {
+                !value.is_null() && !value.as_array().is_some_and(Vec::is_empty)
+            });
+        }
+        if discovery.candidates.is_empty() || discovery.truncated {
+            plan["nextAction"] = json!("project_discover");
+        }
+    }
     if request.dry_run {
         return Ok(plan);
     }

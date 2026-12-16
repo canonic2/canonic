@@ -16,6 +16,63 @@ mod portability;
 mod tests;
 pub use portability::relocate_project;
 
+/// Offer interactive publication of one completed project definition through
+/// a co-installed Hub. Explicit registration-only and machine calls skip this.
+///
+/// # Errors
+/// Reports a failed terminal prompt or publisher without rolling back registration.
+pub fn offer_hub_publication(result: &Value) -> Result<bool> {
+    if result["scope"] != "project"
+        || result["applied"] != true
+        || result["configuration_written"] != true
+        || result["operation"] != "install or repair"
+        || !io::stdin().is_terminal()
+        || !io::stdout().is_terminal()
+        || !result["registrations"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["agents"] == json!(["hub"])))
+    {
+        return Ok(false);
+    }
+    let product = result["product"]
+        .as_str()
+        .ok_or_else(|| Error::invalid("Missing product"))?;
+    let root = PathBuf::from(
+        result["root"]
+            .as_str()
+            .ok_or_else(|| Error::invalid("Missing project"))?,
+    )
+    .canonicalize()?;
+    let candidate =
+        std::env::current_exe()?.with_file_name(format!("hub{}", std::env::consts::EXE_SUFFIX));
+    let Ok(hub) = candidate.canonicalize() else {
+        return Ok(false);
+    };
+    if !hub.is_file() || hub.starts_with(&root) || hub != candidate {
+        return Ok(false);
+    }
+    writeln!(
+        io::stdout().lock(),
+        "Review publication of {product:?} in {root:?} with {hub:?}."
+    )?;
+    if !canonic_tui_kit::runtime::prompts::setup::confirm("Continue to Hub setup for this server?")?
+    {
+        return Ok(false);
+    }
+    let status = std::process::Command::new(hub)
+        .arg("--project")
+        .arg(&root)
+        .args(["setup", "--server", product])
+        .current_dir(&root)
+        .status()?;
+    if !status.success() {
+        return Err(Error::Conflict(format!(
+            "Definition kept. Review publication with hub setup --server {product} in {root:?}"
+        )));
+    }
+    Ok(true)
+}
+
 /// What a change owns in its file: the product's server entry, or the
 /// permission rules setup added for its tools.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -137,6 +194,17 @@ impl<'a> PreparationSession<'a> {
             return Err(Error::selection(
                 "--yes requires explicit --agent selections",
             ));
+        }
+        if interactive
+            && options.agents.is_empty()
+            && !options.remove
+            && options.scope == Scope::Project
+            && self.policy.exclusive_routes
+            && !options.tool_permissions
+            && !options.reset_tool_permissions
+            && super::detection::defaults(context, &options) == ["hub"]
+        {
+            options.agents.push("hub".into());
         }
         if options.agents.is_empty() {
             if !interactive {
@@ -569,7 +637,7 @@ pub(crate) fn prepare_inputs(
             plan.version_requirements.push(requirement);
         }
         if let Some(host) = agents::config_host(id) {
-            plan.changes.extend(definition_change(
+            let change = definition_change(
                 host,
                 context,
                 options,
@@ -578,7 +646,16 @@ pub(crate) fn prepare_inputs(
                 plan.approvals.contains_key(id) || !remembered(id).is_empty(),
                 inputs,
                 policy.project_ledger_dir,
-            )?);
+            )?;
+            if let Some(change) = &change
+                && change.before == change.after
+                && let Some(source) = &change.after
+                && let Some(approved) = plan.approvals.get_mut(id)
+            {
+                // A shared connection may deliberately grant no tool approvals.
+                *approved = agents::definition_approvals(source).0;
+            }
+            plan.changes.extend(change);
             continue;
         }
         let mut destination = agents::destination(context, id, options.scope)?;
@@ -895,10 +972,8 @@ fn server_change(
     }))
 }
 
-/// The change to the product's Hub definition: a whole file setup owns,
-/// or `None` when removing one that is absent and unowned. An unowned file with
-/// exactly the desired text, or exactly what an older release wrote, is taken
-/// over; any other unowned file refuses.
+/// Keep exact shared definitions unowned. Legacy upgrades remain material
+/// changes and require review. Absent unowned removals are no-ops.
 #[expect(
     clippy::too_many_arguments,
     reason = "composes host definition rendering with ownership and ledger relocation"
@@ -923,7 +998,24 @@ fn definition_change(
         .as_deref()
         .map(|text| agents::definition_in_current_form(context, text))
         .transpose()?;
-    let after = if options.remove {
+    let connection_only = !options.remove
+        && !chooses_approvals(options)
+        && !options.tool_permissions
+        && options.scope == Scope::Project
+        && context.prompt_hook.is_none()
+        && ledger.record.is_none()
+        && before.as_deref().is_some_and(|source| {
+            serde_saphyr::from_str::<Value>(source).is_ok_and(|value| {
+                value
+                    == json!({"schema_version":1,"connection":{
+                        "transport":"stdio","command":context.product,"args":context.arguments
+                    }})
+            })
+        })
+        && agents::launch_command(context, options.scope)? == context.product;
+    let after = if connection_only {
+        before.clone()
+    } else if options.remove {
         None
     } else {
         let render = |record_offered| {
@@ -936,10 +1028,7 @@ fn definition_change(
                 record_offered,
             )
         };
-        // Keep a legacy definition's shape until the user chooses approvals
-        // again. Without a ledger, a file byte-identical to the legacy
-        // rendering (a teammate's shared checkout) is adopted as it is rather
-        // than refused as unowned; any other unowned text still refuses below.
+        // Preserve the legacy shape until the user chooses approvals again.
         let legacy = match &ledger.record {
             Some(record) => record
                 .desired
@@ -952,17 +1041,20 @@ fn definition_change(
             write_approvals && (chooses_approvals(options) || !legacy),
         )?)
     };
+    // Keep matching shared bytes in the reviewed input set. A fresh checkout
+    // can use them without acquiring permission to update or remove them.
+    let borrowed = ledger.record.is_none() && before.is_some() && before == after;
     let desired = after.clone().map(Value::String);
     match &ledger.record {
         Some(record) if edited(record, current.as_ref()) => {
             return Err(Error::Conflict(format!(
-                "{} was edited after setup wrote it; restore or delete it, then run setup again",
+                "Kept edited definition {}. Review connection, hooks and permissions before updating registration",
                 path.display()
             )));
         }
         None if current.is_some() && generated != after => {
             return Err(Error::Conflict(format!(
-                "{} exists and was not written by setup; delete it or keep it instead of running setup",
+                "Kept unowned definition {}. Review connection, hooks and permissions with the publisher before changing registration",
                 path.display()
             )));
         }
@@ -997,7 +1089,11 @@ fn definition_change(
         ledger: ledger.path,
         ledger_before: ledger.before,
         legacy_ledger: ledger.legacy,
-        ownership,
+        ownership: if borrowed {
+            OwnershipChange::Unchanged
+        } else {
+            ownership
+        },
     }))
 }
 
@@ -1715,6 +1811,18 @@ fn setting_rules(value: Option<&Value>) -> Vec<String> {
 pub fn human(value: &Value) -> String {
     if value["cancelled_by_user"] == true {
         return "Setup cancelled".into();
+    }
+    if value["applied"] == true
+        && value["status"] == "unchanged"
+        && value["operation"] == "install or repair"
+        && value["version_requirements"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+        && value["other_scopes"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(|row| row["status"] == "no registration"))
+    {
+        return "Agent registration unchanged.".into();
     }
     let mut lines = vec![format!(
         "{} MCP setup · {} · {} scope",

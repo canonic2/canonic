@@ -1,5 +1,10 @@
 # Your first Workbench page
 
+For a first page in a new folder run `workbench setup --starter`. Add
+`--no-agents` to skip registration.
+Open the folder in VS Code and choose **Workbench → Pages → Welcome**. Edit
+`welcome.html` to change the page. Existing manifests are preserved.
+
 Open your first page on the Workbench canvas, switch its scenario and try an
 annotation. The last two steps cover local files and adding a component preview.
 
