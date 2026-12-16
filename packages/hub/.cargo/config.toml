@@ -21,6 +21,7 @@ rustflags = ["-Zthreads=8"]
 # HUB_TEST_USER_DIR; a short absolute path keeps Unix socket paths in bounds.
 # Tests that need their own per-user directory set it on the child process.
 [env]
+MACOSX_DEPLOYMENT_TARGET = "15.0"
 HUB_TEST_USER_DIR = { value = "/tmp/canonic-hub-tests", force = true }
 XDG_CONFIG_HOME = { value = "crates/hub/tests/xdg", relative = true, force = true }
 GIT_CONFIG_GLOBAL = { value = "crates/hub/tests/xdg/git/config", relative = true, force = true }

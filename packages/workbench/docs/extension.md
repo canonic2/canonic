@@ -7,6 +7,8 @@ commands and processes.
 
 ## Verify a VSIX download
 
+macOS packages require macOS 15 or later on Intel and Apple Silicon.
+
 Linux packages target Ubuntu 22.04 LTS or later (glibc 2.35 baseline) on x64
 and ARM64. In a remote workspace, choose the package for the host that runs
 the extension.

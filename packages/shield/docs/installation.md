@@ -2,6 +2,8 @@
 
 Put the `shield` CLI on your `PATH`, then set up a project.
 
+macOS requires version 15 or later on Intel and Apple Silicon.
+
 ## Install Shield
 
 On macOS or Linux, run:
