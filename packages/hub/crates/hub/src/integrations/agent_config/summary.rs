@@ -217,6 +217,9 @@ pub(crate) fn compact(review: &Value) -> Value {
         changes.push("Create Hub's agent configuration".to_owned());
     }
     changes.extend(onboarding_change(&review["onboarding"]).map(str::to_owned));
+    for path in strings(&review["restored_files"]) {
+        changes.push(format!("Recreate {path} with Hub's MCP entries"));
+    }
     append_integration_changes(&integrations, &mut changes);
     // The scope follows the configuration it applies to.
     if review["approve_managed_workspaces"] == true {
@@ -296,8 +299,40 @@ fn directory_access_lines(access: &Value) -> Vec<String> {
     lines
 }
 
+/// Shield cannot collect interactive approval from Hub's JSON invocation.
+/// Keep the original diagnostic for structured clients.
+fn needs_shield_review(shield: &Value) -> bool {
+    matches!(
+        shield["status"].as_str(),
+        Some("setup_required" | "review_required")
+    ) && shield["next_action"]["tool"] == "setup"
+        && shield["next_action"]["server"] == "shield"
+        && matches!(
+            shield["error"]["code"].as_str(),
+            Some("invalid-review" | "invalid")
+        )
+        && shield["error"]["message"].as_str().is_some_and(|message| {
+            let message = message.trim_end_matches('.');
+            message
+                .strip_prefix("invalid review input or state: ")
+                .unwrap_or(message)
+                == "JSON is read-only; run this command interactively"
+        })
+}
+
 /// The line for Shield's part of setup, when the folder uses Shield.
 fn shield_line(shield: &Value) -> Option<String> {
+    if needs_shield_review(shield) {
+        let command = shield["next_action"]["command"]
+            .as_str()
+            .unwrap_or("shield setup");
+        let status = if shield["status"] == "review_required" {
+            "Shield is active and needs your review."
+        } else {
+            "Shield needs your review. Enforcement is unverified."
+        };
+        return Some(format!("{status} Run `{command}` in a terminal."));
+    }
     Some(match shield["status"].as_str() {
         Some("configured") => "Shield set up.".to_owned(),
         Some(_) => format!(
@@ -369,9 +404,12 @@ pub(crate) fn human(review: &Value) -> String {
         "Hub setup for {agents} in {}",
         value["root"].as_str().unwrap_or("this project")
     )];
+    let pending_review = value["applied"] == true && needs_shield_review(&value["shield"]);
     if value["applied"] == true {
         lines.push(
-            if value["changed"] == true {
+            if pending_review {
+                "Hub integrations are configured."
+            } else if value["changed"] == true {
                 "Setup complete."
             } else {
                 "Already configured."
@@ -393,7 +431,13 @@ pub(crate) fn human(review: &Value) -> String {
         let inspection = value["inspection"].as_str().unwrap_or(INSPECTION);
         lines.push(format!("Details: {inspection}"));
     }
-    lines.extend(strings(&value["enforcement_notices"]).map(str::to_owned));
+    lines.extend(
+        strings(&value["enforcement_notices"])
+            .filter(|notice| {
+                !pending_review || *notice != super::publication::SHIELD_AUTHORITY_NOTICE
+            })
+            .map(str::to_owned),
+    );
     lines.extend(strings(&value["permission_notices"]).map(str::to_owned));
     let notices_shown = value["permission_notices"].as_array().map_or(0, Vec::len) as u64;
     let more_notices = value["permission_notices_total"]
@@ -562,6 +606,37 @@ mod tests {
             json!(["Turn off Claude Code attribution: commit, pr"])
         );
         assert_eq!(added["reload_required"], true);
+    }
+
+    #[test]
+    fn setup_repair_gives_one_scoped_shield_review_step() {
+        let mut review = json!({
+            "applied": true, "changed": true, "agents":["claude","codex"],
+            "enforcement_notices":[super::super::publication::SHIELD_AUTHORITY_NOTICE, "Other notice"],
+            "shield": {"status":"setup_required", "next_action":{"command":"shield --project '/acme project' setup", "tool":"setup", "server":"shield"},
+                "error":{"code":"invalid-review","message":"invalid review input or state: JSON is read-only; run this command interactively"}}
+        });
+        let text = human(&review);
+        assert_eq!(
+            text.matches("shield --project '/acme project' setup")
+                .count(),
+            1
+        );
+        assert!(
+            text.contains("unverified") && text.contains("Other notice"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("JSON")
+                && !text.contains("Setup complete")
+                && !text.contains("shield doctor"),
+            "{text}"
+        );
+        assert_eq!(compact(&review)["shield"], review["shield"]);
+        review["shield"]["status"] = json!("review_required");
+        assert!(human(&review).contains("Shield is active"));
+        review["shield"]["error"]["message"] = json!("Invalid policy");
+        assert!(human(&review).contains("Invalid policy"));
     }
 
     #[test]
