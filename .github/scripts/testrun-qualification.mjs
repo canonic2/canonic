@@ -16,11 +16,13 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
 const output = (name, value) => fs.appendFileSync(process.env.GITHUB_OUTPUT, name + '=' + value + '\n');
 
-function identity(commit, version) {
+export function identity(commit, version, git = execFileSync) {
   assert.match(commit, /^[0-9a-f]{40}$/);
   assert.match(version, /^\d+\.\d+\.\d+$/);
   // Git object IDs are independent of checkout paths and Windows line endings.
-  const revision = (...paths) => hash(execFileSync('git', ['ls-tree', '-r', 'HEAD', '--', ...paths]));
+  // Promotion may run newer orchestration on main; the archived build's
+  // identity always belongs to the exact source commit that Full CI tested.
+  const revision = (...paths) => hash(git('git', ['ls-tree', '-r', commit, '--', ...paths]));
   return {
     schema: 1, product: 'testrun', version, commit,
     builder: revision('packages/testrun/xtask', 'packages/testrun/rust-toolchain.toml',

@@ -5,10 +5,26 @@ import path from 'node:path';
 import test from 'node:test';
 import { temporary } from '../../tools/release/fixtures.test-helper.mjs';
 import { pollDelay } from '../../tools/release/github.mjs';
-import { inventory, manifest, targets, validateRun, verify } from './testrun-qualification.mjs';
+import { identity as sourceIdentity, inventory, manifest, targets, validateRun, verify } from './testrun-qualification.mjs';
 
 const identity = { schema: 1, product: 'testrun', version: '1.2.3', commit: 'a'.repeat(40),
   builder: 'b'.repeat(64), tooling: 'c'.repeat(64) };
+
+test('promotion binds the qualified source when orchestration on main has advanced', () => {
+  const commit = 'd'.repeat(40);
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  const git = (program, args) => {
+    assert.equal(program, 'git');
+    const tree = args[2] === commit
+      ? (args.includes('packages/testrun/xtask') ? 'qualified builder' : 'qualified tooling')
+      : 'different current main';
+    return Buffer.from(tree);
+  };
+  assert.deepEqual(sourceIdentity(commit, '1.2.3', git), {
+    schema: 1, product: 'testrun', version: '1.2.3', commit,
+    builder: digest('qualified builder'), tooling: digest('qualified tooling'),
+  });
+});
 
 function build(root, target, run = '10') {
   const folder = path.join(root, 'qualified-' + target);

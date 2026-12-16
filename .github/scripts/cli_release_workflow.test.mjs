@@ -7,6 +7,32 @@ const workflow = fs.readFileSync(new URL('../workflows/cd-cli-release.yml', impo
 const publish = workflow.slice(workflow.indexOf('\n  publish:\n'));
 const beforePublish = workflow.slice(0, workflow.indexOf('\n  publish:\n'));
 
+test('signed checks run after promotion skips the build jobs', () => {
+  for (const [job, next, prerequisite] of [
+    ['smoke-windows', 'sign-macos', 'sign-windows'],
+    ['notarize-wait', 'admit-candidate', 'sign-macos'],
+  ]) {
+    const section = workflow.slice(workflow.indexOf('\n  ' + job + ':\n'), workflow.indexOf('\n  ' + next + ':\n'));
+    assert.match(section, /!cancelled\(\)/);
+    assert.ok(section.includes("needs." + prerequisite + ".result == 'success'"));
+    assert.match(section, /github\.ref == 'refs\/heads\/main'/);
+  }
+});
+
+test('promotion fetches the qualified source before checking its identity', () => {
+  const promote = workflow.slice(workflow.indexOf('\n  promote:\n'), workflow.indexOf('\n  build-linux:\n'));
+  const fetch = promote.indexOf('git fetch --no-tags --depth=1 origin "$RELEASE_COMMIT"');
+  const verify = promote.indexOf('node .github/scripts/testrun-qualification.mjs promote');
+  assert.ok(fetch >= 0 && fetch < verify);
+});
+
+test('website continuation requires a successful release without implicit skip propagation', () => {
+  const release = fs.readFileSync(new URL('../workflows/cd-testrun.yml', import.meta.url), 'utf8');
+  const website = release.slice(release.indexOf('\n  website:\n'));
+  assert.match(website, /!cancelled\(\)/);
+  assert.match(website, /needs\.release\.result == 'success'/);
+});
+
 test('macOS release jobs use clean NoMac VMs and retain Intel execution and protected signing', () => {
   const build = workflow.slice(workflow.indexOf('\n  build-macos:\n'), workflow.indexOf('\n  sign-linux:\n'));
   assert.match(build, /runner: nomac, target: x86_64-apple-darwin/);

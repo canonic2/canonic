@@ -38,7 +38,9 @@ jobs:
 
   website:
     needs: release
-    if: github.repository == 'canonic2/canonic' && github.ref == 'refs/heads/main'
+    if: >-
+      !cancelled() && needs.release.result == 'success' &&
+      github.repository == 'canonic2/canonic' && github.ref == 'refs/heads/main'
     name: Deploy and verify Testrun install page
     runs-on: ubuntu-24.04
     timeout-minutes: 45
