@@ -121,11 +121,12 @@ fn connect_or_start_retries_dropped_and_timed_out_identity_probes_before_replace
         assert_eq!(retry.action, "identity");
         assert_eq!(probe.request_id, retry.request_id);
         assert!(launch.children.lock().unwrap().is_empty());
-        // The old endpoint stops serving; only lease release permits activation.
-        drop(first);
-        drop(second);
+        // Unpublish the old socket before EOF wakes the client. Otherwise its
+        // next probe can race Windows deleting the socket path.
         drop(endpoint);
         drop(lease);
+        drop(first);
+        drop(second);
         let identity = caller.join().unwrap().unwrap();
         assert_ne!(identity.manager_id, super::fixtures::identity().manager_id);
         assert_eq!(launch.children.lock().unwrap().len(), 1);

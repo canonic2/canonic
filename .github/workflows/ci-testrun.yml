@@ -11,7 +11,12 @@ on:
       - '.github/workflows/ci-windows.yml'
       - '.github/workflows/ci-rust.yml'
       - '.github/workflows/ci-agent-kit-consumers.yml'
-      - '.github/scripts/agent_kit_consumer_checks.py'
+      - '.github/actions/**'
+      - '.github/scripts/**'
+      - '.github/workflows/ci-release-scripts.yml'
+      - 'release/**'
+      - 'tools/release/**'
+      - 'packages/shield/third-party/**'
       - 'LICENSE'
       - 'packages/testrun/**'
       - 'packages/agent-kit/**'
@@ -21,9 +26,14 @@ on:
       - 'packages/shield/scripts/**'
       - 'tools/docker/linux-release/**'
   workflow_dispatch:
+    inputs:
+      resume_run:
+        description: Prior completed main CI run at this SHA to reuse verified targets from
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ci-testrun-${{ github.event.pull_request.number || github.ref }}
@@ -51,3 +61,164 @@ jobs:
       tests: test(browser::profiles::windows::tests::)
       workspace: true
       lint-workspace: true
+
+  scripts:
+    name: Release scripts
+    uses: ./.github/workflows/ci-release-scripts.yml
+
+  prepare:
+    name: Release inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: version
+        env:
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: node .github/scripts/testrun-qualification.mjs version
+      - name: Admit same-source recovery
+        if: github.event_name == 'workflow_dispatch' && inputs.resume_run != ''
+        env:
+          CI_RUN: ${{ inputs.resume_run }}
+          RELEASE_COMMIT: ${{ github.sha }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$CI_RUN" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" > run.json
+          node .github/scripts/testrun-qualification.mjs resume
+
+  archives:
+    name: Archive ${{ matrix.target }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc, arch: amd64 }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64 }
+          - { runner: nomac, target: x86_64-apple-darwin }
+          - { runner: nomac, target: aarch64-apple-darwin }
+    env:
+      RELEASE_COMMIT: ${{ github.sha }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_TARGET: ${{ matrix.target }}
+      CARGO_NET_RETRY: 10
+      RUSTUP_MAX_RETRIES: 10
+    steps:
+      - *checkout
+      - *node
+      - name: Look for previously verified target
+        id: previous
+        if: inputs.resume_run != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: qualified-${{ matrix.target }}
+          run-id: ${{ inputs.resume_run }}
+          github-token: ${{ github.token }}
+          path: previous
+      - id: restore
+        if: steps.previous.outcome == 'success'
+        run: node .github/scripts/testrun-qualification.mjs reuse
+      - uses: ./.github/actions/setup-rust-macos
+        if: runner.os == 'macOS' && steps.restore.outputs.reused != 'true'
+        with:
+          working-directory: packages/testrun
+      - name: Check macOS native tools
+        if: runner.os == 'macOS' && steps.restore.outputs.reused != 'true'
+        working-directory: packages/testrun
+        run: bash ../../.github/scripts/testrun-macos.sh
+      - name: Cache locked dependency downloads only
+        if: steps.restore.outputs.reused != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: testrun-source-${{ matrix.target }}-${{ hashFiles('packages/testrun/Cargo.lock', 'packages/testrun/rust-toolchain.toml', 'tools/docker/linux-release/**') }}
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cache/testrun-release/*/cargo/registry/cache
+            ~/.cache/testrun-release/*/cargo/registry/index
+      - name: Build and verify native archive
+        if: runner.os != 'Windows' && steps.restore.outputs.reused != 'true'
+        working-directory: packages/testrun
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc -vV | grep -Fx "host: $RELEASE_TARGET"
+          javac -version
+          cargo xtask release-build "$RELEASE_VERSION" "$RELEASE_TARGET" --output ../../bundle/output
+          cd ../..
+          node .github/scripts/testrun-qualification.mjs record
+      - name: Build and verify native Windows archive
+        if: runner.os == 'Windows' && steps.restore.outputs.reused != 'true'
+        shell: powershell
+        working-directory: packages/testrun
+        env:
+          RELEASE_ARCH: ${{ matrix.arch }}
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $install = & $vswhere -latest -products * -property installationPath
+          if (!$install) { throw 'Visual Studio is missing on the release runner.' }
+          $devShell = Join-Path $install 'Common7\Tools\Launch-VsDevShell.ps1'
+          & $devShell -Arch $env:RELEASE_ARCH -HostArch $env:RELEASE_ARCH -SkipAutomaticLocation
+          if ("host: $env:RELEASE_TARGET" -notin (rustc -vV)) { throw 'Wrong Rust host' }
+          javac -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo xtask release-build $env:RELEASE_VERSION $env:RELEASE_TARGET --output ..\..\bundle\output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location ../..
+          node .github/scripts/testrun-qualification.mjs record
+      - name: Retain Linux Cargo timings
+        if: runner.os == 'Linux' && steps.restore.outputs.reused != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-timings-testrun-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ~/.cache/testrun-release/*/target/cargo-timings/cargo-timing.html
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qualified-${{ matrix.target }}
+          path: bundle
+          compression-level: 0
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
+
+  qualification:
+    name: Release qualification
+    needs: [prepare, archives, check, windows, scripts]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *node
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: qualified-*
+          path: inputs
+      - env:
+          RELEASE_COMMIT: ${{ github.sha }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: node .github/scripts/testrun-qualification.mjs collect
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qualification
+          path: qualification.json
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error

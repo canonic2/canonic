@@ -60,11 +60,13 @@ async function fixture(t, product, binaryPath, additional = []) {
   const run = (program, args, options) => {
     if (program === '/usr/bin/lipo') return 'arm64\n';
     if (args[0] === '--version') {
+      if (product === 'testrun') assert.deepEqual(Object.keys(options.env).sort(), ['HOME', 'PATH']);
       steps.push('smoke final');
       return `${product} ${version}\n`;
     }
     if (args[0] === '--json') {
       steps.push('smoke catalog');
+      assert.deepEqual(Object.keys(options.env).sort(), ['HOME', 'PATH', 'TESTRUN_DATA_ROOT']);
       assert.ok(fs.statSync(options.env.TESTRUN_DATA_ROOT).isDirectory());
       return '{"ok":true,"server":"canonic-testrun"}';
     }

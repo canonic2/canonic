@@ -17,7 +17,8 @@ test('macOS release jobs use clean NoMac VMs and retain Intel execution and prot
   assert.match(build, /RUSTUP_TOOLCHAIN=%s/);
   assert.match(build, /cargo xtask release-build "\$RELEASE_VERSION" "\$RELEASE_TARGET"/);
   const sign = workflow.slice(workflow.indexOf('\n  sign-macos:\n'), workflow.indexOf('\n  notarize-wait:\n'));
-  assert.match(sign, /needs: build-macos\n\s+if: \*trusted-release/);
+  assert.match(sign, /needs: \[build-macos, promote\]/);
+  assert.match(sign, /needs\.build-macos\.result == 'success' \|\| needs\.promote\.result == 'success'/);
   assert.match(sign, /runs-on: nomac/);
   assert.match(sign, /environment: macos-release/);
   assert.match(sign, /arch -x86_64/);
@@ -50,11 +51,13 @@ test('release writes use a repository-scoped App token with workflow permission'
 });
 
 test('App credentials are confined to admitted publication in its protected environment', () => {
-  assert.match(publish, /needs: admit-candidate\n\s+if: \*trusted-publish/);
+  assert.match(publish, /needs\.admit-candidate\.result == 'success'/);
+  assert.match(publish, /inputs\.product == 'testrun' && needs\.sign-linux\.result == 'success'/);
+  assert.match(publish, /needs\.smoke-windows\.result == 'success' && needs\.notarize-wait\.result == 'success'/);
   assert.match(publish, /environment: github-release/);
   assert.match(publish, /permissions:\n\s+actions: read\n\s+contents: read/);
   assert.doesNotMatch(beforePublish, /RELEASE_APP_|release-token\.outputs\.token/);
-  assert.match(beforePublish, /if: &trusted-publish .*github\.repository == 'canonic2\/canonic'.*github\.event_name == 'workflow_dispatch'.*github\.ref == 'refs\/heads\/main'/);
+  assert.match(beforePublish, /if: inputs\.candidate_run != '' .*github\.repository == 'canonic2\/canonic'.*github\.event_name == 'workflow_dispatch'.*github\.ref == 'refs\/heads\/main'/);
 });
 
 test('configuration fails early and artifact downloads retain the built-in read token', () => {
@@ -66,7 +69,7 @@ test('configuration fails early and artifact downloads retain the built-in read 
   assert.match(publish, /\$\{RELEASE_APP_CLIENT_ID:\?Set RELEASE_APP_CLIENT_ID/);
   assert.match(publish, /\$\{RELEASE_APP_PRIVATE_KEY:\?Set RELEASE_APP_PRIVATE_KEY/);
   assert.match(publish.slice(build, mint), /cargo build --locked --package xtask/);
-  assert.match(publish.slice(download, mint), /run-id: \$\{\{ inputs\.candidate_run \}\}/);
+  assert.match(publish.slice(download, mint), /run-id: \$\{\{ inputs\.candidate_run \|\| github\.run_id \}\}/);
   assert.match(publish.slice(download, mint), /github-token: \$\{\{ github\.token \}\}/);
   assert.match(publish, /cargo xtask release "\$RELEASE_VERSION" --artifacts .* --commit "\$RELEASE_COMMIT"/);
 });

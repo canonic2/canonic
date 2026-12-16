@@ -1,7 +1,6 @@
 //! `cargo xtask release VERSION`: check the prepared version, and, in the
 //! Testrun Release workflow's publish job, verify the admitted candidate's
-//! artifacts and publish the GitHub release. Candidates are built, installed
-//! and published with `node tools/release/cli.mjs`.
+//! artifacts and publish the GitHub release from qualified CI archives.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -113,8 +112,8 @@ pub const USAGE: &str = "\
   release VERSION --artifacts DIR --commit SHA
       Check the prepared VERSION's manifests and changelog, or, in the
       release workflow, verify the candidate artifacts in DIR against SHA
-      and publish the GitHub release. Build, install and publish candidates
-      with node tools/release/cli.mjs.";
+      and publish the GitHub release. Dispatch ci-testrun.yml first,
+      then cd-testrun.yml with version, commit and ci_run.";
 
 fn gh() -> Command {
     let mut command = Command::new("gh");
@@ -694,8 +693,7 @@ pub fn main(options: &Options) -> Result<()> {
             hosted_publish(version, commit, Path::new(artifacts))
         }
         _ => Err(format!(
-            "Build, install and publish Testrun candidates with \
-             node tools/release/cli.mjs candidate|install|publish testrun\n\n{USAGE}"
+            "Dispatch ci-testrun.yml then cd-testrun.yml with version, commit and ci_run\n\n{USAGE}"
         )),
     }
 }
@@ -948,17 +946,11 @@ mod tests {
     }
 
     #[test]
-    fn local_release_modes_point_to_the_candidate_tooling_before_remote_access() {
+    fn local_release_modes_point_to_the_workflow_before_remote_access() {
         for (args, error) in [
-            (&["1.2.3"][..], "node tools/release/cli.mjs"),
-            (
-                &["1.2.3", "--only", "build"][..],
-                "node tools/release/cli.mjs",
-            ),
-            (
-                &["1.2.3", "--artifacts", "acme"][..],
-                "node tools/release/cli.mjs",
-            ),
+            (&["1.2.3"][..], "cd-testrun.yml"),
+            (&["1.2.3", "--only", "build"][..], "cd-testrun.yml"),
+            (&["1.2.3", "--artifacts", "acme"][..], "cd-testrun.yml"),
             (
                 &[
                     "1.2.3",
@@ -969,7 +961,7 @@ mod tests {
                     "--only",
                     "check",
                 ][..],
-                "node tools/release/cli.mjs",
+                "cd-testrun.yml",
             ),
             (
                 &["1.2.3\n", "--only", "check"][..],
