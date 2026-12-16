@@ -124,6 +124,13 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
         ),
         Error::Cancelled => Report::new("Cancelled", "The pending change was not confirmed.", &[]),
         Error::Invalid(reason) | Error::HookOwnership(reason) => invalid(command, reason),
+        Error::McpAliasConflict { .. } => Report::detailed(
+            "MCP server conflict",
+            "Shield cannot replace this MCP server.",
+            &[
+                "Restore an edited Shield entry, rename a different server, or remove only an obsolete entry. Then retry shield setup.",
+            ],
+        ),
         Error::CommandCoverage { .. } | Error::Superseded { .. } => {
             invalid(command, &error.to_string())
         }
@@ -716,6 +723,24 @@ mod tests {
             },
         })
     }
+    #[test]
+    fn mcp_connections_conflict_points_to_the_server_instead_of_policy() {
+        let error = Error::McpAliasConflict {
+            alias: "acme".into(),
+            path: ".mcp.json",
+        };
+        let output = compact(&report(&init(), &error), false, false);
+        assert!(output.contains("acme") && output.contains(".mcp.json"));
+        assert!(output.contains("rename") && !output.contains("config.yml"));
+        assert!(!output.contains("Project configuration needs correction"));
+        assert!(
+            recovery(&init(), &error)["details"]
+                .as_str()
+                .unwrap()
+                .contains(".mcp.json")
+        );
+    }
+
     #[test]
     fn terminal_prerequisites_explain_recovery_without_plain_input() {
         let command = init();

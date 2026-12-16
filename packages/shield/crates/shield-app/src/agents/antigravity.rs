@@ -82,7 +82,7 @@ impl AgentAdapter for Antigravity {
         previous: &Value,
         desired: &std::collections::BTreeMap<String, crate::mcp_connections::Transport>,
     ) -> Result<super::SettingsUpdate, Error> {
-        super::json_mcp::connections(source, previous, desired, HTTP)
+        super::json_mcp::connections(&SPEC, source, previous, desired, HTTP)
     }
     fn connection(
         &self,

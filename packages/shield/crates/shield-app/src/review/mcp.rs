@@ -1394,6 +1394,9 @@ fn capacity_message(kind: CapacityKind, pending: usize, retained: usize, limit: 
 fn invalid_input_message(error: &Error) -> String {
     match error {
         Error::HookOwnership(reason) => (*reason).to_owned(),
+        Error::McpAliasConflict { .. } => format!(
+            "{error}. Ask the user to restore an edited Shield entry, rename a different server, or remove only an obsolete entry. Then retry setup."
+        ),
         // A Shield-issued proposal ID and a fixed next step.
         Error::Superseded { .. } => format!("Invalid input: {error}"),
         Error::CommandCoverage { .. } | Error::StateFormat { .. } | Error::StateCorrupt { .. } => {

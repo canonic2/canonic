@@ -9,6 +9,7 @@ pub(super) fn merge(
     desired: &BTreeMap<String, Transport>,
 ) -> Result<SettingsUpdate, Error> {
     super::super::json_mcp::connections_with(
+        &super::SPEC,
         source,
         previous,
         desired,
@@ -24,7 +25,7 @@ pub(super) fn merge(
 
 pub(super) fn decode(entry: &Value) -> Result<Transport, Error> {
     let mut entry = entry.clone();
-    if entry.get("type").is_none() {
+    if entry.is_object() && entry.get("type").is_none() {
         entry["type"] = json!("stdio");
     }
     serde_json::from_value(entry).map_err(|_| Error::Invalid("unsupported MCP connection settings"))

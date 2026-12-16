@@ -140,12 +140,14 @@ fn encode(transport: &Transport, http: Http) -> Result<Value, Error> {
 }
 
 pub(super) fn connections(
+    spec: &super::AgentSpec,
     source: &str,
     previous: &Value,
     desired: &BTreeMap<String, Transport>,
     http: Http,
 ) -> Result<SettingsUpdate, Error> {
     connections_with(
+        spec,
         source,
         previous,
         desired,
@@ -157,6 +159,7 @@ pub(super) fn connections(
 
 /// Shared exact ownership; codecs and alias identity remain adapter-owned.
 pub(super) fn connections_with(
+    spec: &super::AgentSpec,
     source: &str,
     previous: &Value,
     desired: &BTreeMap<String, Transport>,
@@ -174,9 +177,7 @@ pub(super) fn connections_with(
         .expect("server map");
     for (alias, entry) in previous.as_object().into_iter().flatten() {
         if servers.get(alias).is_some_and(|actual| actual != entry) {
-            return Err(Error::Invalid(
-                "owned MCP connection was changed; resolve before setup",
-            ));
+            return Err(spec.alias_conflict(alias));
         }
         servers.remove(alias);
     }
@@ -185,9 +186,7 @@ pub(super) fn connections_with(
         check_alias(alias, servers)?;
         if let Some(existing) = servers.get(alias) {
             if &decode(existing)? != transport {
-                return Err(Error::Invalid(
-                    "MCP alias is already configured differently; resolve before setup",
-                ));
+                return Err(spec.alias_conflict(alias));
             }
         } else {
             let entry = encode(transport)?;

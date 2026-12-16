@@ -78,7 +78,7 @@ pub(in crate::review) fn prepare(
         Some(&mut desired),
         &mut files,
         &connection_targets,
-        after,
+        setup::Projection::Activation(after),
     )?;
     if !root_agents.is_empty() {
         access_roots::prepare(root, &mut files, prev, Some(&mut desired), &roots)?;

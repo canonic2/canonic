@@ -25,9 +25,7 @@ pub(super) fn merge(
             .get(alias)
             .is_some_and(|actual| entry.as_str() != Some(connection_text(actual).as_str()))
         {
-            return Err(Error::Invalid(
-                "owned Codex MCP connection changed; resolve before setup",
-            ));
+            return Err(super::SPEC.alias_conflict(alias));
         }
         if let Some(mut table) = servers.remove(alias) {
             carried.insert(alias.clone(), take_settings(&mut table));
@@ -80,9 +78,7 @@ pub(super) fn merge(
     // Existing manual aliases may be bound, but never silently adopted.
     for (alias, transport) in desired {
         if super::setup::connection(&output, alias)?.as_ref() != Some(transport) {
-            return Err(Error::Invalid(
-                "Codex MCP alias is configured differently; resolve before setup",
-            ));
+            return Err(super::SPEC.alias_conflict(alias));
         }
     }
     Ok(SettingsUpdate {

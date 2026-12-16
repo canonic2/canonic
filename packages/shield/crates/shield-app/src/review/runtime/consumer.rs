@@ -87,6 +87,9 @@ impl From<Error> for RuntimeError {
             Error::CommandCoverage { .. } => {
                 Self::Invalid("proposed command coverage did not match")
             }
+            Error::McpAliasConflict { .. } => {
+                Self::Invalid("MCP alias conflict. Run shield setup to identify the entry")
+            }
             Error::Superseded { .. } => Self::Invalid("a newer proposal replaced this one"),
             Error::ApprovalFormTooLong { .. } => Self::Invalid("approval form is too long"),
             Error::StateFormat { .. } => {
