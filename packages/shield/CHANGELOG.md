@@ -1,5 +1,32 @@
 # Shield changelog
 
+## 0.86.0
+
+### Agent folder access
+
+- Shield tells connected agents which folders they may write in, so they don't ask before writing where your policy already allows it. It publishes your effective `access_paths.write` grants to Codex (`sandbox_workspace_write.writable_roots` in `.codex/config.toml`), Claude Code (`permissions.additionalDirectories` in `.claude/settings.local.json`), Gemini CLI (`context.includeDirectories`) and OpenCode's older permission map. Shield's hooks still enforce exclusions and rules inside every listed folder.
+- In a Hub project, agents can also reach the project's other checkouts that Hub created. These folders go only into agent settings files that Git ignores.
+- Shield adds its entries beside yours and removes only the ones it added, when a grant is revoked, a workspace is removed, Shield is disabled or an agent is disconnected.
+
+### Decisions and feedback
+
+- A policy Deny that can be allowed once now says "Shield: denied" and names its deciding rule, instead of "refused" or "A rule requirement is unmet."
+- When Shield can't verify a requirement, its message names the requirement and the operation and says that no one-call approval covers missing evidence.
+- Claude MCP calls made from a nested project folder, such as a Gate worktree inside the session project, follow the session's policy instead of being refused as shadowed or `invalid-context`.
+- `git diff <rev> --output=FILE -- <paths>` writes to an approved destination without asking.
+- `find -L`, `find -H` and `find ... -follow` are checked against read rules like a plain listing.
+- `git show` with commit IDs is checked like `git show` of a named revision, so `--stat` or a pathspec narrows it.
+- Claude Code `WebFetch` calls with an `offset` are checked against URL policy instead of being refused.
+
+### Approvals
+
+- `request_list` lists recent requests first and accepts `session_id` and `approvable_only` filters. `history_show` shows the approval route for a linked hook refusal.
+- Session grant alternatives can pin a verified local build with `executable_blake3`.
+
+### Platforms
+
+- macOS downloads require macOS 15 or later on Intel and Apple Silicon.
+
 ## 0.85.0
 
 ### Codex
