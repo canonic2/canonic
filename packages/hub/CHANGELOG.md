@@ -1,8 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.87.0
 
+- Breaking change: the macOS downloads require macOS 15 or later.
+- Agents working in one checkout can now reach the project's other checkouts that Hub created. Hub lists the project root and its live sibling workspaces in each agent's directory-access setting (Claude Code, Codex, Gemini CLI and OpenCode), or hands them to Shield when Shield manages the checkout. It keeps the list current through setup, workspace creation and removal, and before an agent starts or resumes. Hub writes these folders only into settings files Git ignores, and reports an agent as skipped, with the step to take, when the file would be committed.
 - `hub setup` now publishes MCP servers with Hub-owned logins to every agent, not only Claude Code and Codex. Agents without a headers helper, such as Antigravity CLI, Gemini CLI and Copilot CLI, get a stdio entry, `hub mcp auth relay`, that starts Hub's credential manager and reuses a login made once from Claude Code or Codex. Claude Code and Copilot CLI can't both use a Hub-owned server in one project, because they share `.mcp.json`; select one.
+- `agent_run` relays up to 64 approvals and questions per call to clients without Tasks support, instead of stopping after eight.
+- The MCP connection that started an agent terminal can stop it with `agent_stop` and the execution ID.
+- `agent_show` reports `turn_state` (`idle`, `working`, `attention` or `unknown`) when Hub can observe the screen, with `turn_state_reason` for gaps such as paused capture.
+- In an attached agent terminal, press Ctrl+^ (Ctrl+Shift+6 on a US keyboard) to detach and share future output in one step. After a plain detach, `agent_terminal_read` includes the `resume_capture_command`.
+- Replayed `agent.needs_input` milestones carry `resolved: true` once the prompt no longer needs attention. For a finished execution, `agent_not_found` includes its state and how to read its terminal from the original connection.
+- `hub workspace remove` also deletes a created branch whose changes a fetched remote default, such as `origin/HEAD`, already holds through a squash or rebase merge.
 
 ## 0.86.0
 
