@@ -220,9 +220,9 @@ console.log('{}');\n`);
     assert.doesNotMatch(toolOutputs, /Shield: protected path\.|treated as an edit|Never read or change|request_approve/);
   } else if (['deny', 'policy-deny', 'exact-deny', 'required-option', 'permission-ask', 'permission-deny'].includes(mode)) {
     await assert.rejects(access(marker));
-    const deniedReason = mode === 'permission-deny' ? /Shield: refused\. The active policy does not allow this request/ : mode.startsWith('permission-') ? /approval|approv|reject/i : mode === 'deny' ? /Codex cannot request approval here/
-      : mode === 'required-option' ? /Shield: refused\. Missing required option: -c/
-        : /Shield: refused\. The active policy does not allow this request/;
+    const deniedReason = mode === 'permission-deny' ? /Shield: denied\. The active policy does not allow this request/ : mode.startsWith('permission-') ? /approval|approv|reject/i : mode === 'deny' ? /Codex cannot request approval here/
+      : mode === 'required-option' ? /Shield: denied\. Missing required option: -c/
+        : /Shield: denied\. The active policy does not allow this request/;
     assert.match(toolOutputs, deniedReason, `Acme Codex tool outputs: ${toolOutputs.slice(-2500)}`);
     const events = await f.events();
     assert.ok(events.some(e => e.kind === 'decision' && e.provenance.agent === 'codex' && e.details.operation.kind === 'shell'

@@ -6731,7 +6731,7 @@ fn unmet_requirements_ask_for_a_revised_request_not_a_rule() {
     let value = tool(root, "claude", "WebFetch", &input);
     let text = reason(&value);
     assert!(
-        text.starts_with("Shield: refused in this form; a revised request can pass."),
+        text.starts_with("Shield: denied in this form; a revised request can pass."),
         "{text}"
     );
     assert!(

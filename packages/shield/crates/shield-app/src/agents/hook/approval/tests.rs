@@ -2148,7 +2148,7 @@ fn docker_exec_with_unavailable_filesystem_evidence_offers_exact_approval() {
     );
     let advice = agent_context(&refused);
     assert!(
-        advice.starts_with("Shield: refused.")
+        advice.starts_with("Shield: denied.")
             && advice.contains("Docker container's filesystem targets")
             && advice.contains("one reviewed `--context`, no exec options")
             && advice.contains("explicit absolute file paths"),

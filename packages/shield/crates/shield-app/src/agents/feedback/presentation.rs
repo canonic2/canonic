@@ -14,16 +14,15 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         _ if code == "request-rewrite" || crate::agent_message::rewrite_detail(diagnostics).is_some() =>
             "The command could not be checked in this form. The agent has instructions to revise it.".into(),
         "policy-deny" => {
-            let checks = diagnostics["requirement_checks"].as_array().map_or(&[][..], Vec::as_slice);
             if let Some(detail) = crate::agent_message::location_failure(diagnostics) {
                 detail
             } else if let Some(path) = receipt["outside_path"]["path"].as_str() {
                 format!("`{path}` is outside the approved folders. Additional folder access requires your approval.")
             } else if let Some(detail) = crate::agent_message::resource_failure(diagnostics) {
                 detail
-            } else if checks.iter().any(|check| check["code"] == "evidence_unavailable") {
+            } else if crate::agent_message::applied_checks(diagnostics).any(|check| check["code"] == "evidence_unavailable") {
                 "A required check could not be completed. The agent must diagnose the failure before requesting more permission.".into()
-            } else if checks.first().is_some_and(|check| check["status"] != "met") {
+            } else if crate::agent_message::applied_checks(diagnostics).next().is_some_and(|check| check["status"] != "met") {
                 format!("{} The agent has instructions to revise the request.", crate::agent_message::failure(diagnostics).unwrap_or_default())
             } else {
                 crate::agent_message::denial_detail(diagnostics).unwrap_or_else(|| "The active policy does not allow this request. Inspect the matching rule before proposing a policy change.".into())
@@ -79,8 +78,23 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         || reply.reason.clone(),
         |context| format!("{} {context}", reply.reason),
     ));
-    reply.reason = format!("Shield: refused. {explanation}");
+    reply.reason = format!("{} {explanation}", outcome(receipt));
     reply
+}
+
+/// A policy Deny reads "denied" in both channels: a rule decided it, and the
+/// hook may offer the person a one-time override. Every other refusal, which
+/// no policy rule decided, reads "refused", including a request Shield could
+/// not check in its submitted form.
+fn outcome(receipt: &Value) -> &'static str {
+    if receipt["code"] == "policy-deny"
+        && !(receipt["policy_unavailable"] == true && receipt["fixed_protection"] == false)
+        && crate::agent_message::rewrite_detail(&receipt["diagnostics"]).is_none()
+    {
+        "Shield: denied."
+    } else {
+        "Shield: refused."
+    }
 }
 
 /// `text` when it is nonempty, bounded plain text fit to show.
@@ -131,7 +145,7 @@ mod tests {
             let user = wire["hookSpecificOutput"]["permissionDecisionReason"]
                 .as_str()
                 .unwrap();
-            assert!(user.starts_with("Shield: refused."));
+            assert!(user.starts_with("Shield: denied."));
             assert!(user.contains("/srv/acme/tasks/job.output"));
             for private in [
                 "{",
@@ -168,12 +182,34 @@ mod tests {
             "protection-failure",
         ] {
             let reply = super::super::deny(code);
-            assert!(reply.reason.starts_with("Shield: refused."));
+            let outcome = if code == "policy-deny" {
+                "Shield: denied."
+            } else {
+                "Shield: refused."
+            };
+            assert!(reply.reason.starts_with(outcome), "{}", reply.reason);
             assert!(!reply.reason.contains("policy_propose"));
             assert!(!reply.reason.contains("policy_apply"));
             assert!(!reply.reason.contains("{\""));
             assert!(reply.agent_context.is_some());
         }
+    }
+
+    #[test]
+    fn a_policy_deny_shield_could_not_check_reads_as_refused() {
+        let receipt = json!({"code":"policy-deny","diagnostics":{
+            "message":"Quote the glob.","guidance":[{"source":"shield","message":"Quote the glob."}]}});
+        let reply = denial(super::super::raw_deny("policy-deny"), &receipt);
+        assert!(
+            reply.reason.starts_with("Shield: refused."),
+            "{}",
+            reply.reason
+        );
+        assert!(
+            reply.reason.contains("could not be checked"),
+            "{}",
+            reply.reason
+        );
     }
 
     #[test]

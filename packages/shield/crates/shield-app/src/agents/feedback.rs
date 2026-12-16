@@ -767,15 +767,12 @@ fn policy_denial(
         && let Some(detail) = diagnostics["message"].as_str()
     {
         // An unmet requirement is fixed in the request, not by a new rule.
-        let checks = diagnostics["requirement_checks"]
-            .as_array()
-            .map_or_default(Vec::as_slice);
-        let unmet = checks.iter().any(|check| check["status"] != "met");
+        let unmet =
+            crate::agent_message::applied_checks(diagnostics).any(|check| check["status"] != "met");
+        let unavailable = crate::agent_message::applied_checks(diagnostics)
+            .find(|check| check["code"] == "evidence_unavailable");
         // A path outside the approved folders is named; when its folder is
         // narrow, adding that folder is offered as a complete proposal.
-        let unavailable = checks
-            .iter()
-            .find(|check| check["code"] == "evidence_unavailable");
         let outside = receipt["outside_path"]["path"].as_str();
         let folder = outside.and_then(|_| {
             draft(
@@ -789,24 +786,24 @@ fn policy_denial(
         });
         if crate::agent_message::location_check(diagnostics).is_some() {
             value.reason = match folder.or_else(|| outside.map(|_| BROAD_FOLDER.into())) {
-                Some(next) => format!("Shield: refused. {detail} {next}"),
-                None => format!("Shield: refused. {detail}"),
+                Some(next) => format!("Shield: denied. {detail} {next}"),
+                None => format!("Shield: denied. {detail}"),
             };
             return Some(value);
         }
         value.reason = match (outside, folder, unavailable) {
             (Some(path), Some(offer), _) => format!(
-                "Shield: refused because `{path}` is outside the folders agents may use. {offer}"
+                "Shield: denied because `{path}` is outside the folders agents may use. {offer}"
             ),
             (Some(path), None, _) => format!(
-                "Shield: refused because `{path}` is outside the folders agents may use. {}{BROAD_FOLDER}",
+                "Shield: denied because `{path}` is outside the folders agents may use. {}{BROAD_FOLDER}",
                 guidance["message"]
                     .as_str()
                     .map_or_else(String::new, |message| format!("{message} "))
             ),
             (None, _, _) if crate::agent_message::container_filesystem_unavailable(diagnostics) => {
                 format!(
-                    "Shield: refused. {detail} If a rewrite would change the intended operation and no exact approval is offered, ask the user."
+                    "Shield: denied. {detail} If a rewrite would change the intended operation and no exact approval is offered, ask the user."
                 )
             }
             (None, _, Some(check)) => {
@@ -829,7 +826,7 @@ fn policy_denial(
                 )
             }
             (None, _, _) if unmet => {
-                format!("Shield: refused in this form; a revised request can pass. {detail}")
+                format!("Shield: denied in this form; a revised request can pass. {detail}")
             }
             (None, _, _) => {
                 let rule = crate::agent_message::denial_detail(diagnostics).unwrap_or_default();
@@ -1058,6 +1055,60 @@ mod tests {
         );
         assert!(!context.contains("access_path_add"), "{context}");
         assert!(!context.contains("a revised request can pass"), "{context}");
+    }
+
+    #[test]
+    fn a_fallback_deny_names_its_rule_as_denied_in_both_channels() {
+        let root = assert_fs::TempDir::new().unwrap();
+        // The only requirement check came from a rule that did not apply.
+        let explanation = json!({"decision":"deny","guidance":[],
+            "requirement_checks":[{"code":"unverified-path-effects","status":"failed",
+                "applied":false,"predicate_path":"access_paths.scope"}],
+            "matches":[{"rule_id":"unclassified-argv","decision":"deny","applied":true,
+                "fallback":true,"executable":"corepack",
+                "reason":"No installed rule classifies this command form."}]});
+        let receipt = json!({"decision":"deny","code":"policy-deny","fixed_protection":false,
+            "diagnostics":crate::agent_message::receipt_diagnostics(&explanation, false)});
+        for agent in ["claude", "codex"] {
+            let adapter = crate::agents::find(agent).unwrap();
+            let reply = respond(
+                root.path(),
+                adapter,
+                adapter.approval(Event::Before),
+                &receipt,
+                &json!({"kind":"shell"}),
+                "acme-session",
+            )
+            .unwrap();
+            let wire = adapter.reply(Event::Before, &reply);
+            let output = &wire["hookSpecificOutput"];
+            assert_eq!(output["permissionDecision"], "deny", "{wire}");
+            for text in [
+                output["permissionDecisionReason"].as_str().unwrap(),
+                output["additionalContext"].as_str().unwrap(),
+            ] {
+                assert!(text.starts_with("Shield: denied"), "{agent}: {text}");
+                assert!(text.contains("`unclassified-argv`"), "{agent}: {text}");
+                for wrong in ["refused", "requirement is unmet", "revise the request"] {
+                    assert!(!text.contains(wrong), "{agent} {wrong}: {text}");
+                }
+            }
+        }
+        // A non-policy refusal keeps its own outcome word.
+        let busy = respond(
+            root.path(),
+            crate::agents::find("claude").unwrap(),
+            NativeApproval::Prompt,
+            &json!({"decision":"deny","code":"runtime-busy"}),
+            &json!({"kind":"shell"}),
+            "acme-session",
+        )
+        .unwrap();
+        assert!(
+            busy.reason.starts_with("Shield: refused."),
+            "{}",
+            busy.reason
+        );
     }
 
     #[test]
