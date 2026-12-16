@@ -16,6 +16,8 @@ fn fixture_tools(project: &Path) -> (std::ffi::OsString, PathBuf) {
     let shield = format!(
         r#"#!/bin/sh
 echo "shield $* in $PWD" >> '{log}'
+# Like Shield, reject discovery under a different Claude session project.
+if [ -n "$CLAUDE_PROJECT_DIR" ] && [ "$CLAUDE_PROJECT_DIR" != "$PWD" ]; then exit 1; fi
 case "$*" in
   *" setup")
     if [ -f '{refuse}' ]; then
@@ -267,8 +269,9 @@ fn workspace_creation_sets_up_shield_before_hooks_and_the_first_claude_launch_is
     )
     .unwrap();
 
-    let hub = || isolated_command(env!("CARGO_BIN_EXE_hub"), home, path.as_ref());
-    let mut client = super::mcp::Client::start_command(&manager.root, project, hub());
+    let mut hub = isolated_command(env!("CARGO_BIN_EXE_hub"), home, path.as_ref());
+    hub.env("CLAUDE_PROJECT_DIR", project);
+    let mut client = super::mcp::Client::start_command(&manager.root, project, hub);
     let create = |client: &mut super::mcp::Client, name: &str| {
         let checkout = project.with_file_name(name);
         let created = client.call(
