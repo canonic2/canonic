@@ -206,6 +206,7 @@ pub(super) fn project_setup(value: &Value) -> String {
         Some("initialized") => "Shield set up",
         Some("resumed") => "Shield setup resumed",
         Some("configured") => "Shield integrations configured",
+        Some("rules_published") => "Codex command rules published",
         _ => return configured(value),
     };
     let mut output = format!("{outcome} for {}.\n", label(&value["project"]));
@@ -305,9 +306,7 @@ fn integrations(output: &mut String, value: &Value) {
         agent_row(output, agent, &value["default_modes"]);
     }
     tool_permissions(output, value);
-    output.push_str(&super::policy::codex_prefixes(
-        &serde_json::json!({"added":value["codex_prefixes"]}),
-    ));
+    super::admin::prefix_summary(output, value);
     for connection in value["connections"].as_array().into_iter().flatten() {
         let _ = writeln!(
             output,

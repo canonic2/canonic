@@ -5297,6 +5297,45 @@ fn shared_project_file_refuses_when_one_surface_would_skip_and_the_other_writes(
 }
 
 #[test]
+fn checkout_preserves_the_reviewed_login_scope_before_relay_support() {
+    let files = [
+        CONFIG,
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: http, url: 'https://mcp.example.com/mcp', auth: {owner: hub, method: oauth}}\n",
+        ),
+    ];
+    let project = Project::new(&files).choosing(&["claude", "codex", "agy"]);
+    setup_root(&project, true);
+    let (_, mut approved) = state::receipts(&project.root()).unwrap();
+    approved
+        .entries
+        .retain(|_, entry| !BridgeArgs::is_relay_entry(&entry.value));
+    approved.workspace_approval = Some(approved.workspace_digest().unwrap());
+    state::save_receipts(&project.root(), &approved).unwrap();
+
+    let checkout = Project::new(&files);
+    checkout.link_to(&project);
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(checkout::Outcome::Configured)
+    );
+    assert_eq!(
+        checkout.json(".mcp.json")["mcpServers"]["acme"]["headersHelper"],
+        "hub mcp auth headers"
+    );
+    assert!(checkout.json(".agents/mcp_config.json")["mcpServers"]["acme"].is_null());
+
+    let changed = files[1].1.replace("mcp.example.com", "other.example.com");
+    let other = Project::new(&[CONFIG, (files[1].0, &changed)]);
+    other.link_to(&project);
+    assert_eq!(
+        create_checkout(&project, &other),
+        Some(checkout::Outcome::CheckoutReviewRequired)
+    );
+}
+
+#[test]
 fn hub_owned_logins_reach_agents_without_a_headers_helper_through_the_relay() {
     let source = (
         ".hub/mcp/acme.yml",

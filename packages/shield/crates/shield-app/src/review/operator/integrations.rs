@@ -122,6 +122,12 @@ pub(super) fn project_setup(root: &Path, options: ProjectSetup<'_>) -> Result<Va
     if let Some(receipt) = plan.committed_result() {
         return Ok(receipt);
     }
+    if json_mode && agents.is_empty() && plan.optional_prefix_setup() {
+        let status = review::project::status(&context)?;
+        let mut receipt = review::setup::receipt(root, status, "unchanged");
+        receipt["advisories"] = json!([review::integrations::prefix_rules::UNPUBLISHED]);
+        return Ok(receipt);
+    }
     Terminal::required(json_mode)?.confirm_admin(plan.review_ref(), &context.project_root)?;
     plan.commit(&context, checkpoint)
 }
@@ -260,5 +266,20 @@ pub(crate) fn configure_fixture(root: &Path, choice: IntegrationChoice, setting:
 
 #[cfg(test)]
 mod publisher_tests;
+#[cfg(test)]
+pub(in crate::review) fn json_setup(root: &Path, agents: &[String]) -> Result<Value, Error> {
+    project_setup(
+        root,
+        ProjectSetup {
+            agents,
+            profile: None,
+            remove: false,
+            dry_run: false,
+            json_mode: true,
+            cache_dir: None,
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests;

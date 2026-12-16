@@ -49,6 +49,12 @@ filters and review the publication there. In an agent session, call Hub `setup`
 with only the project path. Shield supplies the definition and Hub publishes
 it. With a direct agent setup, Shield installs the registrations.
 Run `shield setup` again to reuse your saved choices and repair the registration.
+
+When only Codex's optional rules file is missing under explicit policy,
+automatic setup leaves Codex's own prompts in place. Run `shield setup` in
+a terminal to publish the rules. The review shows how many command prefixes
+can run outside the sandbox. Choose **Inspect details** to see the patterns.
+
 Use an explicit selection to add an agent later:
 
 ```sh
