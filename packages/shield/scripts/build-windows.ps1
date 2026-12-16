@@ -44,12 +44,16 @@ foreach ($mapping in @(
 }
 $configuration = "[target.$triple]`nrustflags = $(ConvertTo-Json -Compress -InputObject $flags)`n"
 # Rust remapping does not reach C compiled by build scripts, such as aws-lc's
-# __FILE__ error locations. MSVC trims these prefixes; the cache goes last so it
-# wins if the compiler keeps only one. cc splits the value on whitespace.
+# __FILE__ error locations. On x64 that C goes to MSVC, which trims these
+# prefixes; the cache goes last so it wins if the compiler keeps only one.
+# ARM64 C goes to clang, where aws-lc maps its own paths and /d1trimfile
+# would be read as a file. cc splits the value on whitespace.
 $trimmed = @()
-foreach ($prefix in @($sourceDirectory, $cargoDirectory)) {
-    if ($prefix -match '\s') { throw 'Build from a source and Cargo folder without spaces.' }
-    $trimmed += "/d1trimfile:$($prefix.TrimEnd('\'))\"
+if ($Architecture -eq 'x64') {
+    foreach ($prefix in @($sourceDirectory, $cargoDirectory)) {
+        if ($prefix -match '\s') { throw 'Build from a source and Cargo folder without spaces.' }
+        $trimmed += "/d1trimfile:$($prefix.TrimEnd('\'))\"
+    }
 }
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ("shield-release-" + [Guid]::NewGuid().ToString('N'))
 $security = [Security.AccessControl.DirectorySecurity]::new()
