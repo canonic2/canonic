@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
 
 - Added the `access` module for agents' native directory-access settings: per-agent destinations (Claude Code `permissions.additionalDirectories`, Codex `writable_roots`, Gemini CLI `context.includeDirectories`, OpenCode version 1 `permission.external_directory`), root validation, parent collapse, and an owned merge that adds only missing entries, withdraws one occurrence of each owned root and preserves user entries, duplicates and surrounding settings. OpenCode allow maps keep their pattern order, and roots that would widen access there are not granted. A withdrawal that empties the setting removes it, and its parent object when nothing else is left.
+- `native_state` names the home directory and how to fix it when the directory cannot be resolved.
+- Requires serde-saphyr 3.0.
 
 ## 0.11.0
 
