@@ -58,7 +58,8 @@ ENV XDG_CACHE_HOME=/tmp/cache XDG_CONFIG_HOME=/tmp/config XDG_DATA_HOME=/tmp/dat
 
 FROM verifier AS builder
 ARG TARGETARCH
-RUN apt-install build-essential ca-certificates curl pkg-config perl \
+# CMake and Ninja build the CEF wrapper of Workbench's browser runtime.
+RUN apt-install build-essential ca-certificates curl pkg-config perl cmake ninja-build \
         gcc-x86-64-linux-gnu g++-x86-64-linux-gnu gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
         openjdk-17-jdk-headless \
     && case "${TARGETARCH}" in amd64) rust_host=x86_64 ;; arm64) rust_host=aarch64 ;; *) exit 1 ;; esac \

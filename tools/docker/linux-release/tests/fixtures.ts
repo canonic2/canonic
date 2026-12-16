@@ -49,7 +49,7 @@ export function paxRecord(key: string, value: string): string {
 
 export interface ZipEntry {
   name: string;
-  data?: string;
+  data?: string | Uint8Array;
   /** Unix mode stored in the external attributes, including its file type. */
   mode?: number;
   deflate?: boolean;
