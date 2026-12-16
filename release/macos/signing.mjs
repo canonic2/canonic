@@ -219,7 +219,7 @@ async function withKeychain(directory, config, run, callback) {
         throw new Error(`The bundled Apple intermediate ${name} does not match its pinned digest.`);
       }
       const added = run(sudo, ['-n', security, 'add-certificates', '-k', systemKeychain, file.pathname]);
-      if (!added.ok && !/already exists/i.test(added.stderr ?? '')) {
+      if (!added.ok && !/already (?:exists|in )/i.test(added.stderr ?? '')) {
         throw new Error(`Cannot add the Apple intermediate ${name} to the System keychain with noninteractive sudo. (${(added.stderr ?? '').trim().slice(0, 500)})`);
       }
     }

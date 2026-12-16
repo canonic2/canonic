@@ -124,7 +124,8 @@ test('the signer imports private temporary files with credentials removed from c
 });
 
 test('both Apple Developer ID intermediates enter the System keychain before the identity check', async () => {
-  for (const intermediateResult of [undefined, { ok: false, stderr: 'The specified item already exists in the keychain.' }]) {
+  for (const intermediateResult of [undefined, { ok: false, stderr: 'The specified item already exists in the keychain.' },
+    { ok: false, stderr: 'security: /fixture/DeveloperIDCA.cer: already in /Library/Keychains/System.keychain\n' }]) {
     const f = fixture({ intermediateResult });
     await f.release(async signer => signer.withKeychain(sign => sign('/fixture/app')));
     const check = f.events.indexOf('security find-identity');
