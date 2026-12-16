@@ -177,7 +177,9 @@ fn integration(value: &Value) -> (String, bool) {
             let _ = writeln!(out, "{}", label(field));
         }
     }
-    for agent in rows(&value["agents"]) {
+    let rules_only = crate::review::admin::only_creates_codex_rules(&value["files"])
+        && rows(&value["agents"]).all(|agent| agent["change"] == "unchanged");
+    for agent in rows(&value["agents"]).filter(|_| !rules_only) {
         let id = label(&agent["agent"]);
         let hooks = names(&agent["hooks"]);
         let _ = write!(
@@ -204,7 +206,7 @@ fn integration(value: &Value) -> (String, bool) {
     if rows(&value["agents"]).any(|agent| agent["change"] == "added" && agent["mcp_only"] != true) {
         out.push_str("Registered agents gain the adapter's scoped access to skill, temporary, and supported session files.\n");
     }
-    if value["binary"].is_string() {
+    if value["binary"].is_string() && (!rules_only || value["binary_changed"] == true) {
         let _ = writeln!(out, "Shield executable {}.", label(&value["binary"]));
     }
     if value["binary_changed"] == true {
@@ -219,7 +221,7 @@ fn integration(value: &Value) -> (String, bool) {
     if value["adopt_existing_entries"] == true {
         out.push_str("Adopt ownership of the existing matching Shield entries.\n");
     }
-    if value["host"]["publish"].is_string() {
+    if value["host"]["publish"].is_string() && !rules_only {
         let _ = writeln!(
             out,
             "{} publishes the native entries through {}.",
@@ -395,18 +397,56 @@ fn access(out: &mut String, value: &Value) {
             );
         }
     }
-    if value["prefix_files_changed"] == true {
-        let prefixes = &value["codex_prefixes"];
-        out.push_str("Change Shield's Codex command rules. Matching allowed commands can run outside Codex's sandbox.\n");
-        out.push_str(&super::policy::codex_prefixes(
-            &serde_json::json!({"added":prefixes}),
-        ));
+    prefix_summary(out, value);
+}
+
+pub(super) fn prefix_summary(out: &mut String, value: &Value) {
+    if value["prefix_files_changed"] != true {
+        return;
+    }
+    let prefixes = &value["codex_prefixes"];
+    let count = rows(prefixes).count();
+    if count == 0 {
+        out.push_str("Remove Shield's Codex command rules.\n");
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "Publish {}. Matching allowed commands can run outside Codex's sandbox.",
+        super::plural(count, "Codex command prefix", "Codex command prefixes")
+    );
+    if count > 3 {
+        let mut sources = std::collections::BTreeMap::new();
+        for prefix in rows(prefixes) {
+            *sources.entry(label(&prefix["owner"])).or_insert(0usize) += 1;
+        }
+        let mut shown = Vec::new();
+        for (owner, count) in sources.iter().take(4) {
+            if owner.len() <= 64 {
+                shown.push(format!("{owner} ({count})"));
+            }
+        }
+        if shown.len() < sources.len() {
+            shown.push(format!("{} more sources", sources.len() - shown.len()));
+        }
+        let _ = writeln!(out, "From {}", shown.join(", "));
+    }
+    if rows(prefixes)
+        .any(|p| p["trust_project_node_scripts"] == true || p["trust_project_node_tests"] == true)
+    {
+        out.push_str("This trusts project Node code and its child processes.\n");
+    }
+    if count <= 3 {
+        let details = super::policy::codex_prefixes(&serde_json::json!({"added":prefixes}));
+        if details.len() <= 400 {
+            out.push_str(&details);
+        }
     }
 }
 
 fn file_counts(value: &Value) -> [(&str, usize); 3] {
     let mut counts = [("Create", 0), ("Update", 0), ("Remove", 0)];
-    for file in rows(&value["files"]).filter(|file| file["before"] != file["after"]) {
+    for file in crate::review::admin::changed_files(&value["files"]) {
         let index = if file["before"].is_null() {
             0
         } else if file["after"].is_null() {
@@ -421,6 +461,27 @@ fn file_counts(value: &Value) -> [(&str, usize); 3] {
 
 /// This output is written only to the controlling terminal on explicit request.
 pub(in crate::review::operator) fn exact_details(value: &Value) -> Result<String, Error> {
+    let mut filtered;
+    let value = if value["operation"] == "set up agent integrations" {
+        if value["prefix_files_changed"] == true
+            && crate::review::admin::only_creates_codex_rules(&value["files"])
+            && rows(&value["agents"]).all(|agent| agent["change"] == "unchanged")
+            && value["binary_changed"] == false
+            && value["private_definition_access"].is_null()
+            && !integration(value).1
+        {
+            return Ok(super::policy::codex_prefixes(
+                &serde_json::json!({"added":value["codex_prefixes"]}),
+            ));
+        }
+        filtered = value.clone();
+        if let Some(files) = filtered["files"].as_array_mut() {
+            files.retain(|file| file["before"] != file["after"]);
+        }
+        &filtered
+    } else {
+        value
+    };
     let detail = serde_json::to_string_pretty(value)
         .map_err(|_| Error::Invalid("review detail encoding"))?;
     Ok(detail
@@ -451,15 +512,14 @@ mod tests {
     }
 
     #[test]
-    fn prefix_reviews_setup_form_keeps_all_256_names() {
+    fn prefix_reviews_setup_form_summarizes_large_sets() {
         let value = prefix_setup(&[("acme/baseline", 256)], 16);
         let form = review(&value, "/acme")
             .form()
             .expect("256-prefix form fits");
-        for prefix in value["codex_prefixes"].as_array().unwrap() {
-            assert!(form.contains(prefix["pattern"][0][0].as_str().unwrap()));
-        }
-        assert!(form.contains("acme/baseline (256 executable prefixes)"));
+        assert!(form.contains("256 Codex command prefixes"));
+        assert!(form.contains("outside Codex's sandbox"));
+        assert!(form.len() < 512);
     }
 
     #[test]
@@ -469,27 +529,38 @@ mod tests {
             "owner":"acme/node","rule":"scripts","pattern":[["node"],["tools/acme.mjs"]],
             "trust_project_node_scripts":true}));
         let form = review(&value, "/acme").form().expect("two-pack form fits");
-        assert!(form.contains("acme/baseline (160 executable prefixes)"));
-        assert!(form.contains("acme/java (80 executable prefixes)"));
-        for prefix in value["codex_prefixes"].as_array().unwrap() {
-            assert!(form.contains(prefix["pattern"][0][0].as_str().unwrap()));
-        }
-        assert!(form.contains("node tools/acme.mjs (acme/node scripts)"));
-        assert!(form.contains("trusts project Node script execution"));
+        assert!(form.contains("241 Codex command prefixes"));
+        assert!(form.contains("acme/baseline (160)") && form.contains("acme/java (80)"));
+        assert!(form.contains("trusts project Node code"));
+        assert!(exact_details(&value).unwrap().contains("tools/acme.mjs"));
     }
 
     #[test]
-    fn prefix_reviews_maximum_names_require_full_terminal_details() {
-        let value = prefix_setup(&[("acme/baseline", 256)], 128);
+    fn prefix_reviews_maximum_names_are_optional_without_native_file_dumps() {
+        let mut value = prefix_setup(&[("acme/baseline", 256)], 128);
+        value["binary_changed"] = json!(false);
+        value["files"] = json!([
+            {"path":".mcp.json","before":"private","after":"private"},
+            {"path":".codex/rules/shield.rules","before":null,"after":"generated"}
+        ]);
         let review = review(&value, "/acme");
-        assert!(matches!(
-            review.form(),
-            Err(Error::Invalid(REVIEW_TOO_LARGE))
-        ));
-        assert!(review.terminal().1);
+        assert!(review.form().unwrap().len() < 512);
+        assert!(!review.terminal().1);
         let details = exact_details(&value).unwrap();
+        assert!(!details.contains("private") && !details.contains("generated"));
         for prefix in value["codex_prefixes"].as_array().unwrap() {
             assert!(details.contains(prefix["pattern"][0][0].as_str().unwrap()));
+        }
+    }
+
+    #[test]
+    fn missing_native_hooks_still_name_the_registered_agent() {
+        let value = json!({"operation":"set up agent integrations",
+            "agents":[{"agent":"claude","change":"unchanged","hooks":["PreToolUse"]}],
+            "files":[{"path":".claude/settings.local.json","before":null,"after":"hooks"}]});
+        let review = review(&value, "/acme");
+        for summary in [review.form().unwrap(), review.terminal().0] {
+            assert!(summary.contains("Claude") && summary.contains("PreToolUse"));
         }
     }
 

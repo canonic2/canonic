@@ -108,6 +108,26 @@ enum Operation {
     Recovery(Box<integrations::recovery::Prepared>),
 }
 
+pub(super) fn changed_files(files: &Value) -> impl Iterator<Item = &Value> {
+    files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|file| file["before"] != file["after"])
+}
+
+/// Whether a setup review's only changed file creates the Codex prefix rules
+/// file. An ignore entry beside it counts as another change.
+pub(super) fn only_creates_codex_rules(files: &Value) -> bool {
+    let Some(path) = integrations::prefix_rules::codex_path() else {
+        return false;
+    };
+    let mut changed = changed_files(files);
+    changed.next().is_some_and(|file| {
+        file["path"] == path && file["before"].is_null() && file["after"].is_string()
+    }) && changed.next().is_none()
+}
+
 /// A server-owned exact review. It contains no client-provided confirmation.
 pub(super) struct Prepared {
     project_id: String,
@@ -121,6 +141,24 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    /// A missing explicit-policy projection is optional. A noninteractive
+    /// caller can leave it unpublished, never grant the access itself.
+    pub(super) fn optional_prefix_setup(&self) -> bool {
+        let Operation::Setup {
+            plan: Some(plan),
+            project_setup: true,
+            ..
+        } = &self.operation
+        else {
+            return false;
+        };
+        plan.previous.is_some()
+            && plan.previous == plan.desired
+            && self.review["private_definition_access"].is_null()
+            && only_creates_codex_rules(&self.review["files"])
+            && super::uses_explicit_policy(Path::new(&self.root))
+    }
+
     pub(super) fn committed_result(&self) -> Option<Value> {
         match &self.operation {
             Operation::Registry(plan, _) => plan.committed_result(),
@@ -165,7 +203,7 @@ impl Prepared {
             "binary",
             "agents",
             "default_modes",
-            "tool_approvals",
+            "approval_changes",
             "host",
             "adopt_existing_entries",
             "dry_run",
@@ -180,17 +218,13 @@ impl Prepared {
                 value.insert(field.into(), shown.clone());
             }
         }
-        let files = self.review["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let files = changed_files(&self.review["files"])
             .map(|file| {
                 let before = file["before"].as_str();
                 let after = file["after"].as_str();
                 let change = match (before, after) {
                     (None, Some(_)) => "added",
                     (Some(_), None) => "removed",
-                    (before, after) if before == after => "unchanged",
                     _ => "updated",
                 };
                 json!({"path":file["path"],"change":change,
@@ -199,6 +233,18 @@ impl Prepared {
             })
             .collect::<Vec<_>>();
         value.insert("files".into(), json!(files));
+        if self.review["initial_tool_approvals"] == true {
+            value.insert(
+                "tool_approvals".into(),
+                self.review["tool_approvals"].clone(),
+            );
+        }
+        if self.review["prefix_files_changed"] == true {
+            value.insert(
+                "codex_prefix_count".into(),
+                json!(self.review["codex_prefixes"].as_array().map_or(0, Vec::len)),
+            );
+        }
         value.insert(
             "protected_contents".into(),
             json!("Exact settings are available through Inspect details in the operator terminal review."),
@@ -230,6 +276,7 @@ impl Prepared {
             target.project_id != context.project_id || target.project_root != context.project_root
         });
         let context = self.target.as_ref().unwrap_or(context);
+        let prefix_only = self.optional_prefix_setup();
         let mut receipt = match self.operation {
             Operation::RegistryTrust(plan) => (*plan).commit(context, checkpoint),
             Operation::Mode(plan) => plan.commit(context, checkpoint),
@@ -252,7 +299,12 @@ impl Prepared {
                     checkpoint,
                 )?;
                 Ok(if project_setup {
-                    super::setup::receipt(Path::new(&context.project_root), receipt, "configured")
+                    let outcome = if prefix_only {
+                        "rules_published"
+                    } else {
+                        "configured"
+                    };
+                    super::setup::receipt(Path::new(&context.project_root), receipt, outcome)
                 } else {
                     receipt
                 })

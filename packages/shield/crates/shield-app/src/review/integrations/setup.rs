@@ -1103,6 +1103,28 @@ mod tests {
                     "{file}"
                 );
                 check_pack_prefix_native_boundary(&context, root.path());
+                std::fs::remove_file(&path).unwrap();
+                let repeat =
+                    review::admin::prepare(&context, "setup", &json!({}), &|| Ok(())).unwrap();
+                assert!(repeat.optional_prefix_setup());
+                let preview = repeat.public_review();
+                assert_eq!(preview["codex_prefix_count"], 1);
+                assert_eq!(preview["files"].as_array().unwrap().len(), 1);
+                let run = review::operator::integrations::json_setup;
+                let result = run(root.path(), &[]).unwrap();
+                assert_eq!(result["setup_status"], "unchanged");
+                assert!(
+                    result["advisories"][0]
+                        .as_str()
+                        .unwrap()
+                        .contains("shield setup")
+                );
+                assert!(run(root.path(), &["codex".into()]).is_err());
+                assert!(!path.exists());
+                std::fs::write(&path, "foreign").unwrap();
+                let conflict =
+                    review::admin::prepare(&context, "setup", &json!({}), &|| Ok(())).unwrap();
+                assert!(!conflict.optional_prefix_setup());
             } else {
                 assert!(!path.exists());
             }

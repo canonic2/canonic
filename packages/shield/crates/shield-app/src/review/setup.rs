@@ -119,7 +119,7 @@ pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {
     let changed = outcome != "unchanged";
     let project = json!(root);
     let hub_notice = project::hub_notice(&status, &project, false).or_else(|| {
-        (host == "hub" && changed).then(|| {
+        (host == "hub" && changed && outcome != "rules_published").then(|| {
             project::hub_publication(&project, "Shield's Hub definition is ready to publish.")
         })
     });

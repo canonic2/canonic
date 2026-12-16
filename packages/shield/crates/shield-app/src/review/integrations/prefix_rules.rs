@@ -308,7 +308,7 @@ pub(crate) fn drifted(root: &Path, prefixes: &[CodexPrefix]) -> bool {
 
 /// The advisory for an explicit policy's unpublished Codex prefix rules.
 pub(in crate::review) const UNPUBLISHED: &str =
-    "Codex prefix rules are not published; review them with shield mcp setup";
+    "Codex prefix rules are not published. Review them with shield setup.";
 
 /// Report prefix rules repairs and return any advisory for a missing file
 /// under explicit policy.

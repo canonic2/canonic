@@ -32,6 +32,10 @@ publishes new native files and ownership records in the checkout. If the
 checkout's configuration differs or its native files conflict, Hub reports the
 `hub setup` command for that checkout so you can review it there.
 
+If you approved a Hub login before Hub supported the relay, new
+workspaces keep the original set of connections. Run `hub setup` in the
+main project to review adding the relay for future workspaces.
+
 - [Choose agents](#choose-agents) or [preview what Hub will write](#inspect-details-when-needed).
 - [Define an MCP server](#define-a-server), including
   [servers that follow the current workspace](#connect-servers-to-the-current-workspace).

@@ -888,8 +888,23 @@ fn prepare(
         // here: Hub-owned ones, and preexisting ones setup found already
         // satisfied for a registration Hub owns. Any other native approval
         // in the project stays local to it.
-        desired.retain(|key, _| {
-            !key.is_claude_connection_approval() || approved.entries.contains_key(&key.id())
+        desired.retain(|key, item| {
+            if approved.entries.contains_key(&key.id()) {
+                return true;
+            }
+            if key.is_claude_connection_approval() {
+                return false;
+            }
+            // Older setups skipped hosts without a headers helper. Keep that
+            // scope until the project reviews the new relay. The original
+            // HTTP registration still has to match in full at publication.
+            !(BridgeArgs::is_relay_entry(&item.value)
+                && approved.entries.values().any(|entry| {
+                    entry.server == item.server
+                        && BridgeArgs::from_entry(&entry.value).is_some()
+                        && BridgeArgs::entry_address(&entry.value)
+                            == BridgeArgs::entry_address(&item.value)
+                }))
         });
     }
     if desired.keys().any(EntryKey::is_claude_connection_approval) {
