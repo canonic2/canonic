@@ -68,7 +68,7 @@ The verifier:
 
 1. checks that it runs on the requested architecture with glibc 2.35;
 2. extracts the archive into `/tmp`, admitting only regular files and folders,
-   at most 20,000 members and 512 MiB, with no absolute, `..`, backslash or
+   at most 20,000 members and 2 GiB, with no absolute, `..`, backslash or
    repeated names; for Workbench it also checks and extracts the bundled Node
    runtime against `runtime.json`;
 3. reads every ELF file with `readelf`, refusing another architecture, another

@@ -18,7 +18,7 @@ export interface Limits {
   bytes: number;
 }
 
-const DEFAULT_LIMITS: Limits = { entries: 20_000, bytes: 512 * 1024 * 1024 };
+const DEFAULT_LIMITS: Limits = { entries: 20_000, bytes: 2 * 1024 * 1024 * 1024 };
 
 /**
  * Archive member admission: each name must be a new relative path without
