@@ -638,6 +638,14 @@ fn setup_confirms_through_legacy_and_modern_hosts_without_a_workspace() {
         assert_eq!(unchanged["ok"], true, "{unchanged}");
         assert_eq!(unchanged["data"]["changed"], false, "{unchanged}");
         assert_eq!(unchanged["data"]["changes"], json!([]), "{unchanged}");
+        assert_eq!(unchanged["data"]["state"], "unchanged");
+        let minimal = client.call("setup_preview", json!({"compact":true}));
+        assert_eq!(minimal["data"], json!({"state":"unchanged"}));
+        let applied = client.call("setup", json!({"compact":true}));
+        assert_eq!(applied["data"], minimal["data"]);
+        let full = client.call("setup_preview", json!({"compact":false}));
+        assert_eq!(full["data"]["root"], json!(project));
+        assert!(unchanged.to_string().len() < full.to_string().len());
         assert!(client.close().success());
         assert!(project.join(".hub/local/state").exists());
         assert!(project.join("hub.yml").exists());

@@ -989,6 +989,9 @@ pub struct SecretApproval {
     reason = "Each field is one independent `hub setup` flag"
 )]
 pub struct SetupArgs {
+    /// Reopen the agent picker with this checkout's selection marked.
+    #[arg(long, conflicts_with_all = ["agents", "servers", "remove", "yes", "dry_run", "adopt", "repair_hooks"])]
+    pub select: bool,
     /// Set up this checkout, or your personal configuration in the home folder.
     #[arg(long, value_enum, default_value = "project")]
     pub scope: crate::integrations::agent_setup::Scope,

@@ -10,13 +10,11 @@ use crate::integrations::agent_config::publication::Environment;
 use crate::integrations::agent_config::publication::unfinished::Unfinished;
 use crate::integrations::agent_config::summary;
 use crate::integrations::agent_setup::Scope;
-use crate::interface::{
-    cli::{Cli, SetupArgs},
-    output::shell_quote,
-};
+use crate::interface::cli::{Cli, SetupArgs};
 use canonic_mcp_kit::Decision;
+use commands::terminal_command;
 use serde_json::{Value, json};
-use std::{fmt::Write as _, path::Path};
+use std::path::Path;
 
 const INSPECTION: &str = "Call setup_preview with details: true and the same setup options.";
 
@@ -136,6 +134,7 @@ impl CatalogProbe {
 
 fn args(arguments: &Value) -> SetupArgs {
     SetupArgs {
+        select: false, // MCP selection happens before preparation.
         scope: scope(arguments),
         agents: Arguments(arguments).strings("agents"),
         servers: Arguments(arguments).strings("servers"),
@@ -209,14 +208,20 @@ pub(super) fn setup(cli: &Cli, arguments: &Value, selected: bool) -> Step {
         ),
         Err(error) => Step::Done(result(Err(error))),
     };
-    if arguments["compact"] == true
-        && arguments["dry_run"] == true
+    if arguments["compact"] != false
         && arguments["details"] != true
         && let Step::Done(value) = &step
         && value["ok"] == true
         && summary::quiet(&value["data"])
     {
-        return Step::Done(envelopes::success(2, json!({"state":"unchanged"})));
+        let data = &value["data"];
+        let brief = if arguments["compact"] == true {
+            json!({"state":"unchanged"})
+        } else {
+            json!({"state":"unchanged","changed":false,"changes":[],
+                "agents":data["agents"],"applied":data["applied"],"permission_notices":data["permission_notices"]})
+        };
+        return Step::Done(envelopes::success(2, brief));
     }
     step
 }
@@ -283,44 +288,6 @@ fn setup_failure(cli: &Cli, args: &SetupArgs, error: agent_config::Error) -> Val
     failure
 }
 
-/// Repeat the selection in a terminal for a fresh review. The command carries
-/// no approval and never uses --yes on behalf of the unavailable form.
-fn terminal_command(cli: &Cli, args: &SetupArgs, root: &Path, agents: &[String]) -> String {
-    let mut command = if args.scope == Scope::User {
-        "hub setup --scope user".to_owned()
-    } else {
-        format!(
-            "hub --project {} setup",
-            shell_quote(&root.to_string_lossy())
-        )
-    };
-    for (flag, path) in [
-        ("--agent-config", &cli.agent_config),
-        ("--config", &cli.config),
-    ] {
-        if let Some(path) = path {
-            let _ = write!(command, " {flag} {}", shell_quote(&path.to_string_lossy()));
-        }
-    }
-    if args.remove {
-        command.push_str(" --remove");
-    } else {
-        for agent in agents {
-            let _ = write!(command, " --agent {}", shell_quote(agent));
-        }
-        for server in &args.servers {
-            let _ = write!(command, " --server {}", shell_quote(server));
-        }
-        if args.adopt {
-            command.push_str(" --adopt");
-        }
-        if args.repair_hooks {
-            command.push_str(" --repair-hooks");
-        }
-    }
-    command
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -342,7 +309,7 @@ impl Setup {
                         &json!({"unfinished_publication": unfinished.review(), "inspection": INSPECTION})
                     )
                 ),
-                terminal_command(cli, args, &unfinished.root().path, &args.agents),
+                terminal_command(cli, args, &unfinished.root().path, None),
             ),
             Pending::Publish(publication) => {
                 let review = publication.review();
@@ -358,11 +325,7 @@ impl Setup {
                     cli,
                     args,
                     Path::new(review["root"].as_str().expect("review has a resolved root")),
-                    &if args.servers.is_empty() {
-                        Arguments(&review).strings("agents")
-                    } else {
-                        args.agents.clone()
-                    },
+                    Some(&review),
                 );
                 (
                     format!(
@@ -402,14 +365,18 @@ impl Setup {
     }
 
     fn needs_review(&self, code: &str, reason: &str) -> Value {
-        envelopes::failure(
+        let mut failure = envelopes::failure(
             2,
             code,
             &format!(
                 "{reason} Run `{}` in a terminal to review the requested setup, or use a session with MCP confirmation prompts. {INSPECTION}",
                 self.terminal_command
             ),
-        )
+        );
+        failure["error"]["context"]["next"] = json!({
+            "actor":"operator","command":self.terminal_command
+        });
+        failure
     }
 
     pub(super) fn decide(self, decision: Decision) -> Value {

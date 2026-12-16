@@ -137,6 +137,11 @@ impl Report {
         if let Some(recovery) = &self.recovery {
             value["next_action"] = recovery.clone();
         }
+        if value["next_action"]["server"] == "shield" {
+            // Shield's normal tools are bound to their connection's project.
+            value["next_action"]["actor"] = json!("operator");
+            value["next_action"]["requires_matching_project"] = json!(true);
+        }
         value
     }
 }
@@ -177,6 +182,24 @@ fn with_program(root: &Path, _: impl FnOnce(&Path, &Path) -> Report) -> Option<R
 /// already works and `setup_required` elsewhere.
 pub(crate) fn setup(root: &Path) -> Option<Report> {
     with_program(root, run_reported_setup)
+}
+
+/// A quiet repeat observes the same evidence as preview and agent startup.
+/// New publication still needs Shield to reconcile its own settings.
+pub(crate) fn after_publication(root: &Path, changed: bool) -> Option<(Report, bool)> {
+    if !changed {
+        let current = readiness(root)?;
+        if matches!(current.outcome, Outcome::Configured | Outcome::Disabled) {
+            return Some((current, false));
+        }
+    }
+    let report = setup(root)?;
+    if report.outcome == Outcome::Configured {
+        let verified = readiness(root).unwrap_or_else(|| Report::new(Outcome::Unavailable));
+        let repaired = !changed && verified.outcome == Outcome::Configured;
+        return Some((verified, repaired));
+    }
+    Some((report, false))
 }
 
 /// Runs Shield's setup as [`setup`] does, for a caller that reports Shield's

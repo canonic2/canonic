@@ -1,7 +1,8 @@
 # Set up Hub and your agents
 
-For a short MCP check use `setup_preview` with `compact: true`. A quiet repeat
-returns `state: unchanged`. Use `details: true` for the inventory. Hub
+MCP `setup` and `setup_preview` return a short result on quiet repeats.
+Use `compact: true` for just `state: unchanged` or `compact: false` for
+the standard summary. Use `setup_preview` with `details: true` for the inventory. Hub
 verifies Shield’s OpenCode V1 reference against its packaged SHA-256 digest
 offline. Upgrade Hub before publishing a referenced adapter.
 
@@ -73,9 +74,9 @@ reloaded agent, check for Hub's `workspace_list` tool. See
 ## Choose agents
 
 Hub keeps the selection in this checkout's private `.hub/local/agent-config/`.
-In an interactive terminal, plain `hub setup` opens the agent picker with your
-saved agents preselected so you can toggle newly installed agents on (Space) or
-keep the current selection (Enter). To set the choice non-interactively:
+Plain `hub setup` reuses your saved selection. Run `hub setup --select`
+to change it in a terminal. Space toggles an agent and Enter reviews the
+selection. To choose agents by name:
 
 ```sh
 hub setup --agent claude --agent codex
@@ -140,10 +141,10 @@ in `.claude/settings.local.json` and no settings file rejects the server.
 Projects set up with an earlier Hub version get this on the next workspace
 creation or setup, without another review.
 
-If you remove a Hub-owned alias from `enabledMcpjsonServers`, setup reports an
-ownership conflict. To keep the server rejected, add its exact Claude Code
+If you remove a Hub-owned alias from `enabledMcpjsonServers`, project setup
+offers to restore it. To keep the server rejected, add its exact Claude Code
 alias to `disabledMcpjsonServers` in `.claude/settings.local.json` and rerun
-setup. To restore the approval, run `hub setup --adopt` and review the addition.
+setup. To restore the approval, accept the addition in the review.
 
 ### Claude Code workspace agents
 
@@ -217,8 +218,9 @@ Shield continues to own policy and enforcement.
 When the folder holds Shield's configuration (`.shield/config.yml` or
 `.config/shield/config.yml`), and `shield` is on Hub's `PATH` or your
 configuration selects Shield as the permission authority, `hub setup` and MCP
-`setup` finish by running Shield's own setup for that folder, after Hub's
-entries, Shield's hooks among them, are in place. The result reports it under
+`setup` check Shield after publication. An unchanged setup reuses a healthy
+status and respects disabled enforcement. After changes, Hub runs Shield
+setup and checks its status again. The result reports it under
 `shield`:
 
 | `shield.status` | Meaning | What to do |
@@ -349,8 +351,7 @@ not when you limit setup to named servers.
 back on, setup removes only the empty string it wrote. Text you write in the
 same key yourself stays: setup never replaces or removes it, and the review
 notes that Claude Code keeps it. If you delete the empty string Hub wrote,
-setup stops and asks you either to rerun it with `--adopt`, which writes the
-empty string again, or to set that kind to `true`.
+project setup offers to restore it. Set that kind to `true` to keep the default.
 
 Codex has no attribution setting, so setup writes nothing for it.
 
@@ -388,8 +389,9 @@ If an entire project settings, hooks or MCP configuration file is missing,
 run `hub setup`. Review each file once, including the hooks, connection
 approvals and attribution settings Hub will restore for your selected agents.
 Hub cannot recover other settings from a deleted file.
-Use `--adopt` to take ownership of entries already holding the desired
-value or to restore individual entries you removed from an existing file.
+For missing keys in an existing project file, review the proposed restoration
+or cancel to leave them alone. Edited values are preserved. Use `--adopt` to
+take ownership of entries already holding the desired value.
 If the only conflict is missing Hub-published hooks, setup names the affected
 files and counts the missing hooks. In MCP, follow `error.context.next` to
 request the adoption review for the same target and selection.
@@ -883,7 +885,8 @@ fresh `setup` call with the same scope and options.
 The review reports `hook_conflicts` separately from owned-entry drift. An entry
 can be in sync while an inherited callback, such as one copied with a checkout,
 still points at another checkout; `hook_reconciliation_required` stays true
-until a reviewed repair. To reconcile those callbacks, preview and then review:
+until a reviewed repair. Full project setup offers that repair directly.
+To request it explicitly, preview and then review:
 
 ```sh
 hub setup --repair-hooks --dry-run --details

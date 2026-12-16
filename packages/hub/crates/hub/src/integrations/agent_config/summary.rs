@@ -7,7 +7,7 @@ use super::publication::projection::ATTRIBUTION;
 
 const INSPECTION: &str = "hub setup --dry-run --details";
 
-fn strings(value: &Value) -> impl Iterator<Item = &str> {
+pub(super) fn strings(value: &Value) -> impl Iterator<Item = &str> {
     value
         .as_array()
         .into_iter()
@@ -220,6 +220,18 @@ pub(crate) fn compact(review: &Value) -> Value {
     for path in strings(&review["restored_files"]) {
         changes.push(format!("Recreate {path} with Hub's entries"));
     }
+    if let Some(files) = review["restored_entries"].as_object() {
+        for (path, count) in files {
+            let noun = if count == 1 { "entry" } else { "entries" };
+            changes.push(format!("Restore {count} missing Hub {noun} in {path}"));
+        }
+        if review["applied"] != true {
+            changes.push("Cancel to leave files untouched. For a lasting removal, change the source configuration.".into());
+            if files.contains_key(".claude/settings.local.json") {
+                changes.push("Reject servers with disabledMcpjsonServers. Set attribution.commit or attribution.pr to true to keep Claude defaults.".into());
+            }
+        }
+    }
     append_integration_changes(&integrations, &mut changes);
     // The scope follows the configuration it applies to.
     if review["approve_managed_workspaces"] == true {
@@ -227,6 +239,11 @@ pub(crate) fn compact(review: &Value) -> Value {
     }
     if review["hooks_changed"] == true || review["approvals_changed"] == true {
         changes.push("Update integration hooks or host approval settings".into());
+    }
+    if review["repairing_hooks"] == true {
+        changes.push(
+            "Remove duplicate inherited hook callbacks and preserve unrelated handlers".into(),
+        );
     }
     let approval_writes = claude_connection_approval_changes(review, &mut changes);
     let attribution_writes = attribution_changes(review, &mut changes);
@@ -261,7 +278,16 @@ pub(crate) fn compact(review: &Value) -> Value {
         "permission_notices_total":permission_notices_total,
         "reload_required":review["applied"] == true
             && (!integrations.is_empty() || approval_writes || attribution_writes),
-        "inspection":INSPECTION});
+        "inspection":review["inspection"].as_str().unwrap_or(INSPECTION)});
+    if let Some(removed) = review.get("removed_agents") {
+        compact["removed_agents"] = removed.clone();
+    }
+    if review["hook_reconciliation_required"] == true {
+        compact["hook_reconciliation_required"] = json!(true);
+    }
+    if review["requires_confirmation"] == true {
+        compact["requires_confirmation"] = json!(true);
+    }
     if diagnostics.is_array() {
         compact["recovery_diagnostics"] = diagnostics.clone();
     }
@@ -320,11 +346,18 @@ fn needs_shield_review(shield: &Value) -> bool {
         })
 }
 
+/// No Shield step is pending: the folder doesn't use Shield or it is configured.
+fn shield_settled(shield: &Value) -> bool {
+    shield.is_null() || shield["status"] == "configured"
+}
+
 pub(crate) fn quiet(value: &Value) -> bool {
     value["changed"] == false
         && value["reload_required"] != true
-        && (value["shield"].is_null() || value["shield"]["status"] == "configured")
+        && shield_settled(&value["shield"])
         && value["requires_confirmation"] != true
+        && value["hook_reconciliation_required"] != true
+        && value["removed_agents"].is_null()
         && value["permission_notices_total"]
             .as_u64()
             .unwrap_or_default()
@@ -425,7 +458,11 @@ pub(crate) fn human(review: &Value) -> String {
     } else {
         compact(review)
     };
-    let target = if value["selected_agents"]
+    let removing = value["removed_agents"].is_array();
+    let shield_settled = shield_settled(&value["shield"]);
+    let target = if removing {
+        &value["removed_agents"]
+    } else if value["selected_agents"]
         .as_array()
         .is_some_and(|ids| !ids.is_empty())
     {
@@ -437,14 +474,27 @@ pub(crate) fn human(review: &Value) -> String {
     if quiet(&value) && !agents.is_empty() {
         return format!("Already configured for {agents}.");
     }
-    let mut lines = vec![format!(
-        "Hub setup for {agents} in {}",
-        value["root"].as_str().unwrap_or("this project")
-    )];
-    let pending_review = value["applied"] == true && needs_shield_review(&value["shield"]);
+    let root = value["root"].as_str().unwrap_or("this project");
+    let mut lines = vec![match (removing, agents.is_empty()) {
+        (true, true) => format!("Remove Hub integrations in {root}"),
+        (true, false) => format!("Remove Hub integrations for {agents} in {root}"),
+        (false, _) => format!("Hub setup for {agents} in {root}"),
+    }];
+    if value["hook_reconciliation_required"] == true {
+        let scope = if value["scope"] == "user" {
+            " --scope user"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "Review inherited hooks with `hub setup{scope} --repair-hooks` in {root}."
+        ));
+    }
     if value["applied"] == true {
         lines.push(
-            if pending_review {
+            if removing {
+                "Hub entries removed."
+            } else if !shield_settled {
                 "Hub integrations are configured."
             } else if value["changed"] == true {
                 "Setup complete."
@@ -462,7 +512,11 @@ pub(crate) fn human(review: &Value) -> String {
         lines.extend(strings(&value["changes"]).map(|change| format!("  {change}")));
         lines.extend(strings(&value["recovery_diagnostics"]).map(str::to_owned));
         lines.extend(shield_line(&value["shield"]));
-        if value["changes"].as_array().is_some_and(Vec::is_empty) {
+        if value["changes"].as_array().is_some_and(Vec::is_empty)
+            && value["hook_reconciliation_required"] != true
+            && shield_settled
+            && !removing
+        {
             lines.push("Already configured.".into());
         }
         let inspection = value["inspection"].as_str().unwrap_or(INSPECTION);
@@ -471,7 +525,8 @@ pub(crate) fn human(review: &Value) -> String {
     lines.extend(
         strings(&value["enforcement_notices"])
             .filter(|notice| {
-                !pending_review || *notice != super::publication::SHIELD_AUTHORITY_NOTICE
+                value["shield"]["status"].is_null()
+                    || *notice != super::publication::SHIELD_AUTHORITY_NOTICE
             })
             .map(str::to_owned),
     );
@@ -531,6 +586,15 @@ pub(crate) fn human(review: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_names_previous_agents_and_never_claims_ready() {
+        let review = json!({"root":"/project","agents":[],"removed_agents":["claude","agy"],
+            "entries":[],"applied":false,"changed":true});
+        let text = human(&review);
+        assert!(text.contains("for claude, agy in /project"), "{text}");
+        assert!(!text.contains("Already configured"));
+    }
 
     #[test]
     fn quiet_repeat_keeps_blockers_visible() {

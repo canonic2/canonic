@@ -760,6 +760,16 @@ pub(crate) fn plan(
     prepare(effective, selection, adopt, Purpose::Setup, environment)
 }
 
+/// Interactive setup can offer to restore missing owned keys. This is
+/// deliberately narrower than adoption and is never used by --yes.
+pub(super) fn plan_review(
+    effective: &Effective,
+    selection: &Selection,
+    environment: &Environment,
+) -> Result<Plan> {
+    prepare(effective, selection, false, Purpose::Review, environment)
+}
+
 /// Publish a native entry for a connection-specific operation. Connection
 /// approvals are reviewed through setup and kept as they are here.
 pub(crate) fn plan_connection_update(
@@ -806,6 +816,7 @@ pub(crate) fn removal(effective: &Effective, environment: &Environment) -> Resul
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Purpose<'a> {
     Setup,
+    Review,
     Checkout(&'a state::Receipts),
     RepairHooks,
     Remove,
@@ -824,8 +835,11 @@ fn prepare(
     environment: &Environment,
 ) -> Result<Plan> {
     let remove = purpose == Purpose::Remove;
-    let repair_hooks = purpose == Purpose::RepairHooks;
     let root = effective.snapshot.root.clone();
+    // Interactive project review also offers missing-key and hook repairs.
+    let project_review = purpose == Purpose::Review && root.scope == Scope::Project;
+    let repair_hooks =
+        purpose == Purpose::RepairHooks || (project_review && selection.servers.is_empty());
     unresolved(&root)?;
     // Without chosen agents nothing is wanted, so every owned entry would be
     // withdrawn; only an explicit removal plans that.
@@ -923,8 +937,10 @@ fn prepare(
     let mut effects = Vec::new();
     let mut rows = Vec::new();
     let mut conflicts = Vec::new();
+    let mut edited = BTreeMap::<&str, Vec<String>>::new();
     let mut missing_entries = BTreeMap::<&str, Vec<&str>>::new();
     let mut restored_files = BTreeSet::new();
+    let mut restored_entries = BTreeMap::<String, usize>::new();
     let mut missing_hook_files = BTreeSet::new();
     let mut missing_hook_count = 0;
     let mut requires_confirmation = remove;
@@ -1158,10 +1174,9 @@ fn prepare(
             (Some(_), None) => match owned {
                 None => Action::Add,
                 // Review all owned settings in a lost project document together.
-                // A deleted standalone artifact or a missing key in a surviving
-                // document can be an intentional removal and still needs adoption.
+                // Missing keys in surviving files require an explicit decision.
                 Some(_)
-                    if purpose == Purpose::Setup
+                    if matches!(purpose, Purpose::Setup | Purpose::Review)
                         && root.scope == Scope::Project
                         && document.before.is_none()
                         && !document.whole =>
@@ -1171,6 +1186,11 @@ fn prepare(
                     Action::Add
                 }
                 Some(_) if adopt => Action::Add,
+                Some(_) if project_review && !document.whole => {
+                    *restored_entries.entry(key.destination.clone()).or_default() += 1;
+                    requires_confirmation = true;
+                    Action::Add
+                }
                 Some(_) => {
                     if (key.list && key.key.first().is_some_and(|key| key == "hooks"))
                         || is_plugin_hook(key, server)
@@ -1206,7 +1226,7 @@ fn prepare(
                 } else {
                     // Deleting the entry makes it an addition, which Hub
                     // makes for an entry it owned only with --adopt.
-                    conflicts.push(match owned {
+                    edited.entry(&key.destination).or_default().push(match owned {
                         None => format!(
                             "{} in {} holds a value Hub did not write that differs from the desired one; it is preserved. Delete it and rerun setup to add Hub's entry",
                             key.alias, key.destination
@@ -1229,7 +1249,7 @@ fn prepare(
                 if owned == Some(current) {
                     Action::Remove
                 } else {
-                    conflicts.push(format!(
+                    edited.entry(&key.destination).or_default().push(format!(
                         "{} in {} was edited after Hub published it; withdraw it by hand or restore Hub's value",
                         key.alias, key.destination
                     ));
@@ -1372,6 +1392,17 @@ fn prepare(
             }),
         });
     }
+    for (path, issues) in edited {
+        if issues.len() == 1 {
+            conflicts.extend(issues);
+        } else {
+            conflicts.push(format!(
+                "{} conflicting entries in {path}. Kept your edits. First conflict: {}",
+                issues.len(),
+                issues[0]
+            ));
+        }
+    }
     if !missing_entries.is_empty() {
         let files = missing_entries
             .into_iter()
@@ -1466,7 +1497,7 @@ fn prepare(
                 .into()
         } else {
             format!(
-                "Nothing to publish or withdraw for this selection; add sources under {} or {}, or choose other agents with `hub setup`",
+                "Nothing to publish or withdraw for this selection; add sources under {} or {}, or choose other agents with `hub setup --select`",
                 root.mcp(layout::Layer::Shared).display(),
                 root.skills(layout::Layer::Shared).display()
             )
@@ -1717,6 +1748,15 @@ fn prepare(
     };
     if !restored_files.is_empty() {
         plan.set("restored_files", json!(restored_files));
+    }
+    if !restored_entries.is_empty() {
+        plan.set("restored_entries", json!(restored_entries));
+    }
+    if hooks_changed && repair_hooks && plan.effects.len() > before_repair {
+        plan.set("repairing_hooks", json!(true));
+    }
+    if remove {
+        plan.set("removed_agents", json!(receipts.agents));
     }
     state::admit(&plan.accepted())?;
     Ok(plan)

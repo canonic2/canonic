@@ -1322,7 +1322,15 @@ fn check_inherited_hook_repair(recover: bool) {
             .contains("inherited hooks")
     );
     let compact = crate::integrations::agent_config::summary::compact(&ordinary.review());
-    assert!(!compact.to_string().contains("inherited hooks"));
+    assert_eq!(compact["hook_reconciliation_required"], true);
+    assert!(!crate::integrations::agent_config::summary::quiet(&compact));
+    let normal = plan_review(&effective, &Selection::default(), &p.environment()).unwrap();
+    assert!(normal.requires_confirmation());
+    assert_eq!(normal.review()["repairing_hooks"], true);
+    assert!(
+        !crate::integrations::agent_config::summary::human(&normal.review())
+            .contains("acme-private-value")
+    );
     let repair =
         || plan_repair_hooks(&effective, &Selection::default(), false, &p.environment()).unwrap();
     let reviewed_repair = repair();

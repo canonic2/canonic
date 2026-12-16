@@ -159,8 +159,6 @@ pub(crate) fn catalog() -> Result<Catalog, CatalogError> {
         );
     }
     if let Some(preview) = tools.iter_mut().find(|tool| tool.name == "setup_preview") {
-        preview.input_schema["properties"]["compact"] =
-            flag("Return only the unchanged state when no action or notice remains.");
         preview.input_schema["properties"]["details"] =
             flag("Include the full configuration and file inventory.");
         preview.description = "Summarize project setup without writes or confirmation, with the full plan available through details.".into();
@@ -507,6 +505,12 @@ fn configuration() -> Vec<Tool> {
             "Initialize missing configuration, register this directory and publish agent integrations, with one review for meaningful changes.",
             &[
                 scope,
+                (
+                    "compact",
+                    flag(
+                        "On quiet repeats return only state if true, or the full summary if false. Defaults to a short result.",
+                    ),
+                ),
                 (
                     "select",
                     flag(

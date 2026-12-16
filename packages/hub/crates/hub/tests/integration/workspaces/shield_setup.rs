@@ -108,7 +108,8 @@ fn hub_setup_runs_shield_setup_only_where_the_project_uses_shield() {
         "{applied}"
     );
     let calls = log_lines(&log);
-    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[1].contains("--json status"), "{calls:?}");
     assert!(
         calls[0].starts_with("shield --json --project ") && calls[0].contains(" setup in "),
         "{calls:?}"
@@ -117,7 +118,18 @@ fn hub_setup_runs_shield_setup_only_where_the_project_uses_shield() {
     // A refusal that needs a person comes back with Shield's step: as a
     // review where Shield's status already works, as missing setup elsewhere.
     fs::write(project.with_file_name("shield-refuse"), "").unwrap();
+    let repeat = hub_setup(&manager, &path, &[]);
+    assert_eq!(repeat["data"]["shield"]["status"], "configured", "{repeat}");
+    assert_eq!(log_lines(&log).len(), calls.len() + 1);
+    assert!(log_lines(&log).last().unwrap().contains("--json status"));
     for (working, expected) in [(true, "review_required"), (false, "setup_required")] {
+        if working {
+            fs::write(
+                project.join(".hub/mcp/extra.yml"),
+                "schema_version: 1\nconnection: {transport: stdio, command: extra}\n",
+            )
+            .unwrap();
+        }
         if !working {
             fs::remove_file(project.join(".shield-fixture-ready")).unwrap();
         }
@@ -127,7 +139,14 @@ fn hub_setup_runs_shield_setup_only_where_the_project_uses_shield() {
         assert_eq!(shield["error"]["code"], "invalid", "{refused}");
         assert_eq!(shield["next_action"]["server"], "shield", "{refused}");
         assert_eq!(shield["next_action"]["tool"], "setup", "{refused}");
+        assert_eq!(shield["next_action"]["requires_matching_project"], true);
+        assert_eq!(shield["next_action"]["actor"], "operator");
     }
+    fs::remove_file(project.with_file_name("shield-refuse")).unwrap();
+    let repaired = hub_setup(&manager, &path, &[]);
+    assert_eq!(repaired["data"]["changed"], true, "{repaired}");
+    assert_eq!(repaired["data"]["shield"]["status"], "configured");
+    assert_eq!(hub_setup(&manager, &path, &[])["data"]["changed"], false);
 
     let other = Manager::create(true);
     let (path, log) = fixture_tools(&other.project);

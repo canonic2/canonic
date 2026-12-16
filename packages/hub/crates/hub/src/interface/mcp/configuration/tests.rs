@@ -4,6 +4,7 @@ use crate::integrations::agent_config::sources::Snapshot;
 use crate::integrations::agent_config::{publication, resolve};
 use crate::interface::mcp::approvals::{Action, Approvals};
 use crate::interface::mcp::catalog;
+use crate::interface::output::shell_quote;
 use canonic_mcp_kit::{Inbound, RequestContext, Session, stdio::Outcome};
 use serde_json::json;
 use std::{collections::BTreeMap, fmt::Write, fs, sync::Arc};
@@ -219,6 +220,35 @@ fn setup_reviews_claude_connection_approvals_before_writing_them() {
         panic!("unchanged setup must not ask again");
     };
     assert_eq!(repeat["data"]["changes"], json!([]));
+
+    // A missing key in a surviving document needs a decision, not adoption.
+    let file = p.root.path.join(".claude/settings.local.json");
+    let mut edited = expected;
+    edited["enabledMcpjsonServers"] = json!([]);
+    fs::write(&file, edited.to_string()).unwrap();
+    let Step::Ask { message, setup } = prepare() else {
+        panic!("missing approvals need review");
+    };
+    assert!(
+        message.contains("Restore 2 missing Hub entries"),
+        "{message}"
+    );
+    assert!(message.contains("disabledMcpjsonServers"));
+    assert_eq!(
+        setup.decide(Decision::Declined)["data"]["cancelled_by_user"],
+        true
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), edited.to_string());
+    let Step::Ask { setup, .. } = prepare() else {
+        panic!("review again")
+    };
+    let restored = setup.decide(Decision::Accepted);
+    assert_eq!(restored["ok"], true);
+    assert!(!restored["data"]["changes"].to_string().contains("Cancel"));
+    let Step::Done(repeat) = prepare() else {
+        panic!("repair must converge")
+    };
+    assert_eq!(repeat["data"]["changed"], false);
 }
 
 #[test]
@@ -1266,7 +1296,7 @@ fn installed_agents_leave_out_those_that_cannot_take_the_definitions() {
 }
 
 #[test]
-fn interactive_setup_reopens_the_agent_picker_with_saved_agents_preselected() {
+fn interactive_setup_reuses_saved_agents_until_select() {
     use std::cell::RefCell;
 
     let c = Fresh::new();
@@ -1281,20 +1311,18 @@ fn interactive_setup_reopens_the_agent_picker_with_saved_agents_preselected() {
     };
     publication.apply(&c.environment).unwrap();
 
-    // Plain interactive `hub setup` reopens the picker with saved agents marked.
+    let select = SetupArgs {
+        select: true,
+        ..SetupArgs::default()
+    };
     let seen = RefCell::new(Vec::<Vec<String>>::new());
     let add_agy = |_root: &Root, marked: &[String]| {
         seen.borrow_mut().push(marked.to_vec());
         Ok(vec!["codex".into(), "agy".into()])
     };
-    let Prepared::Publish(updated) = commands::prepare(
-        &c.cli,
-        &SetupArgs::default(),
-        &c.environment,
-        no_agents,
-        Some(&add_agy),
-    )
-    .unwrap() else {
+    let Prepared::Publish(updated) =
+        commands::prepare(&c.cli, &select, &c.environment, no_agents, Some(&add_agy)).unwrap()
+    else {
         panic!("expected publish");
     };
     assert_eq!(seen.borrow().as_slice(), &[vec!["codex".to_owned()]]);
@@ -1303,14 +1331,9 @@ fn interactive_setup_reopens_the_agent_picker_with_saved_agents_preselected() {
 
     // Confirming the same selection in the picker reports no changes.
     let keep_same = |_root: &Root, marked: &[String]| Ok(marked.to_vec());
-    let Prepared::Publish(unchanged) = commands::prepare(
-        &c.cli,
-        &SetupArgs::default(),
-        &c.environment,
-        no_agents,
-        Some(&keep_same),
-    )
-    .unwrap() else {
+    let Prepared::Publish(unchanged) =
+        commands::prepare(&c.cli, &select, &c.environment, no_agents, Some(&keep_same)).unwrap()
+    else {
         panic!("expected publish");
     };
     assert_eq!(unchanged.review()["agents"], json!(["codex", "agy"]));
@@ -1321,6 +1344,7 @@ fn interactive_setup_reopens_the_agent_picker_with_saved_agents_preselected() {
         panic!("picker must not open for this setup invocation")
     };
     for args in [
+        SetupArgs::default(),
         SetupArgs {
             dry_run: true,
             ..SetupArgs::default()

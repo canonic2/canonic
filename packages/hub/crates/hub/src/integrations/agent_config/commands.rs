@@ -21,7 +21,9 @@ use super::{
 use crate::integrations::hosts;
 use crate::integrations::mcp_options::Cancelled;
 use crate::interface::cli::{Cli, SetupArgs};
+use crate::interface::output::shell_quote;
 use serde_json::{Value, json};
+use std::fmt::Write as _;
 use std::{
     io::{self, IsTerminal, Write},
     path::Path,
@@ -534,7 +536,7 @@ impl Publication {
 
     /// Apply after the person confirmed this exact review.
     pub(crate) fn apply(self, environment: &Environment) -> Result<Value> {
-        let changed = self.changes();
+        let mut changed = self.changes();
         let created = self.marker.as_ref().map(init::Plan::review);
         self.plan
             .validate(self.marker.as_ref().map(init::Plan::config))?;
@@ -564,7 +566,10 @@ impl Publication {
         if let Some((root, onboarding)) = onboarding {
             result["onboarding"] = onboarding;
             // Hub's entries, including Shield's hooks, are now in place.
-            if let Some(report) = crate::integrations::shield::setup(root) {
+            if let Some((report, repaired)) =
+                crate::integrations::shield::after_publication(root, changed || access_changed)
+            {
+                changed |= repaired;
                 result["shield"] = report.view(root);
             }
         }
@@ -676,6 +681,8 @@ pub(crate) fn prepare(
         publication::removal(effective, environment)?
     } else if args.repair_hooks {
         publication::plan_repair_hooks(effective, &selection, args.adopt, environment)?
+    } else if !args.yes && !args.adopt {
+        publication::plan_review(effective, &selection, environment)?
     } else {
         publication::plan(effective, &selection, args.adopt, environment)?
     };
@@ -684,6 +691,9 @@ pub(crate) fn prepare(
     } else {
         approve_workspaces(&mut plan, onboarding.as_ref())?;
         annotate(&mut plan, &chosen, environment)?;
+        if chosen.choice == Choice::Selected && !scoped {
+            plan.set("selected_agents", json!(chosen.effective.snapshot.agents));
+        }
         if scoped {
             plan.set("selected_servers", json!(selection.servers));
             plan.set("selected_agents", json!(selection.agents));
@@ -706,8 +716,7 @@ pub(crate) fn prepare(
     })))
 }
 
-/// Opens the interactive agent picker for plain terminal setup (or when no
-/// agents are selected), preselecting saved agents when present.
+/// Ask once on first use. Only --select reopens a saved choice.
 fn pick_agents(
     root: &Root,
     marker_text: Option<&str>,
@@ -725,7 +734,9 @@ fn pick_agents(
             return Err(empty_choice(&chosen));
         };
         (pick, offered(root, installed)?.1)
-    } else if let Some(pick) = pick.filter(|_| !args.adopt && !args.repair_hooks) {
+    } else if let Some(pick) = pick.filter(|_| {
+        args.select || (chosen.choice != Choice::Recorded && !args.adopt && !args.repair_hooks)
+    }) {
         (pick, chosen.effective.snapshot.agents.clone())
     } else {
         return Ok(chosen);
@@ -823,11 +834,67 @@ fn empty_choice(chosen: &Chosen) -> Error {
     }
 }
 
+/// Repeat the selection in a terminal for a fresh review. The command carries
+/// no approval and never uses --yes on behalf of the unavailable form.
+pub(crate) fn terminal_command(
+    cli: &Cli,
+    args: &SetupArgs,
+    root: &Path,
+    review: Option<&Value>,
+) -> String {
+    let mut command = if args.scope == crate::integrations::agent_setup::Scope::User {
+        "hub setup --scope user".to_owned()
+    } else {
+        format!(
+            "hub --project {} setup",
+            shell_quote(&root.to_string_lossy())
+        )
+    };
+    for (flag, path) in [
+        ("--agent-config", &cli.agent_config),
+        ("--config", &cli.config),
+    ] {
+        if let Some(path) = path {
+            let _ = write!(command, " {flag} {}", shell_quote(&path.to_string_lossy()));
+        }
+    }
+    if args.remove {
+        command.push_str(" --remove");
+    } else {
+        // A server-scoped retry must keep the original agent filter.
+        let mut add_agent = |agent: &str| {
+            let _ = write!(command, " --agent {}", shell_quote(agent));
+        };
+        if let Some(review) = review.filter(|_| args.servers.is_empty()) {
+            summary::strings(&review["agents"]).for_each(add_agent);
+        } else {
+            for agent in &args.agents {
+                add_agent(agent);
+            }
+        }
+        for server in &args.servers {
+            let _ = write!(command, " --server {}", shell_quote(server));
+        }
+        if args.adopt {
+            command.push_str(" --adopt");
+        }
+        if args.repair_hooks {
+            command.push_str(" --repair-hooks");
+        }
+    }
+    command
+}
+
 /// `hub setup` in a terminal.
 pub(super) fn setup(cli: &Cli, args: &SetupArgs) -> Result<Value> {
     let environment = Environment::native()?;
     let report = |value| summary::report(value, args.details);
     let terminal = !args.yes && interactive(cli.json);
+    if args.select && !terminal {
+        return Err(Error::InvalidSelection(
+            "Use --select in a terminal or repeat --agent for each agent to keep".into(),
+        ));
+    }
     let picker = |root: &Root, marked: &[String]| pick(root, marked);
     let pick: Option<Picker<'_>> = terminal.then_some(&picker);
     let publication = match prepare(
@@ -872,8 +939,16 @@ pub(super) fn setup(cli: &Cli, args: &SetupArgs) -> Result<Value> {
         }
         Prepared::Publish(publication) => *publication,
     };
+    let review = || {
+        let mut value = publication.review();
+        if let Some(root) = value["root"].as_str() {
+            let command = terminal_command(cli, args, Path::new(root), Some(&value));
+            value["inspection"] = json!(format!("{command} --dry-run --details"));
+        }
+        value
+    };
     if args.dry_run {
-        return Ok(report(publication.review()));
+        return Ok(report(review()));
     }
     if args.yes && publication.plan.changes_permissions() {
         return Err(Error::ConfirmationRequired(
@@ -881,12 +956,18 @@ pub(super) fn setup(cli: &Cli, args: &SetupArgs) -> Result<Value> {
         ));
     }
     if !args.yes && publication.requires_confirmation() {
+        let review = review();
+        if !terminal && review.get("restored_entries").is_some() {
+            return Err(Error::ConfirmationRequired(
+                "Missing agent entries need review. Run hub setup in a terminal or use MCP setup with confirmation.".into(),
+            ));
+        }
         let question = if args.remove {
             "Remove Hub's entries from your agents?"
         } else {
             "Set up these agents?"
         };
-        confirm(question, &publication.review(), cli.json)?;
+        confirm(question, &review, cli.json)?;
     }
     let result = publication.apply(&environment)?;
     Ok(report(result))
