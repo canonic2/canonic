@@ -18,6 +18,11 @@ pub enum AuthCommand {
     Show(AuthServer),
     /// Start the credential manager if needed and print {}; agents run this as their headers helper.
     Headers,
+    /// Start the credential manager if needed and relay MCP messages to a passthrough address; agents without a headers helper run this as a stdio server.
+    Relay {
+        /// Passthrough address, as `hub setup` writes it.
+        address: String,
+    },
     /// Inspect or stop the MCP credential manager.
     Manager {
         /// Credential manager operation.
@@ -251,7 +256,7 @@ pub(crate) fn dispatch(cli: &crate::interface::cli::Cli) -> Option<std::process:
                     | ManagerCommand::Transport { .. }
                     | ManagerCommand::Standby { .. } => {}
                 },
-                AuthCommand::Headers => {}
+                AuthCommand::Headers | AuthCommand::Relay { .. } => {}
             }
             #[cfg(any(unix, windows))]
             {

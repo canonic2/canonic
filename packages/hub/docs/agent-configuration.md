@@ -434,11 +434,18 @@ connection:
 ```
 
 Claude Code and Codex receive an HTTP entry with a `hub mcp auth headers`
-helper that starts Hub's local passthrough on demand. Log in from the agent,
-with `codex mcp login <id>` or Claude Code's `/mcp`. By default, other agents
-under your OS account then reuse Hub's remote login without a separate login.
-Other agents cannot receive a Hub-owned login; limit the server to
-`agents: [claude, codex]` if you also set up other agents.
+helper that starts Hub's local passthrough on demand. Log in from one of them,
+with `codex mcp login <id>` or Claude Code's `/mcp`. Other agents under your OS
+account then reuse Hub's remote login without a separate login.
+
+Agents without a headers helper, such as Antigravity CLI, Gemini CLI, Cursor
+and Windsurf, receive a stdio entry that runs `hub mcp auth relay` with the
+same address. The relay starts Hub and passes the agent's MCP messages to it.
+These agents can't log in themselves: until you log in once from Claude Code
+or Codex, their requests fail with a message saying so. GitHub Copilot CLI
+gets the relay entry in `.mcp.json`, the file Claude Code reads, so setup asks
+you to select one of the two in a project with a Hub-owned login. Agents
+without stdio entries are skipped.
 
 A preregistered OAuth app can supply `client_id` when its provider lists
 Hub's callback, `http://127.0.0.1:4850/callback`. Hub-owned definitions refuse

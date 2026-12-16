@@ -168,8 +168,10 @@ hub setup --dry-run
 hub setup
 ```
 
-Claude Code and Codex receive the entry shown above; other agents cannot use a
-Hub-held login and are reported as not published.
+Claude Code and Codex receive the entry shown above. Other agents receive a
+stdio entry that runs `hub mcp auth relay` with the same address, and reuse a
+login made from Claude Code or Codex; see
+[agents without a headers helper](#agents-without-a-headers-helper).
 
 `credential.id` is a public, stable lowercase UUID that selects this server's
 project login. Replace the example with your own ID and commit the definition:
@@ -236,6 +238,31 @@ authentication, and the next login requests the extra access.
 
 Only programs running under your own account can log in through Hub: logins
 from another account on the same machine are refused.
+
+### Agents without a headers helper
+
+Antigravity CLI, Gemini CLI, Cursor, Windsurf and other agents whose MCP
+settings have no headers helper can't start Hub before they connect. For a
+Hub-owned definition, `hub setup` gives them a stdio entry instead, which
+runs Hub's relay with the same address:
+
+```json
+"acme": {
+  "command": "hub",
+  "args": ["mcp", "auth", "relay", "http://127.0.0.1:4850/p/3f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913/https/mcp.example.com/mcp"]
+}
+```
+
+The agent starts the relay with its session. The relay starts Hub if it isn't
+running, checks that Hub holds the port, and passes the agent's MCP messages
+to Hub. These agents don't log in through Hub. Log in once from Claude Code or
+Codex, as above, and the relayed agents reuse that login. Until then, and in
+native session mode, each request fails with a message saying how to log in.
+Restart the agent or reconnect the server after logging in.
+
+GitHub Copilot CLI reads Claude Code's project file, `.mcp.json`, and needs
+the relay entry there. Setup refuses to set up both agents in one project for
+a Hub-held login; select one of them.
 
 ### Require a native login in each agent
 

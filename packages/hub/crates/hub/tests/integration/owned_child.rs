@@ -9,6 +9,7 @@ impl Drop for OwnedChild {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn an_assertion_failure_kills_and_reaps_the_owned_launcher() {
     let child = std::process::Command::new("/bin/sleep")

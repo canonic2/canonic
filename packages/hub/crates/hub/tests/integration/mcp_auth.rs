@@ -36,6 +36,7 @@ mod handover;
 pub(crate) use handover::Vault as TestVault;
 #[cfg(unix)]
 mod proxy;
+mod relay;
 #[cfg(target_os = "macos")]
 mod workspace;
 

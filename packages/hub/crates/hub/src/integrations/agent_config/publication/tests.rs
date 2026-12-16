@@ -998,6 +998,50 @@ fn narrow_setup_retires_the_previous_generation_shared_by_an_unselected_agent() 
     assert!(route.accepted(&address.path()).is_err());
 }
 
+/// With Hub's auth settings present, managed-route planning reads every
+/// Hub-owned entry's address; a relay entry carries it in `args`, not `url`.
+/// Relay hosts cannot approve tools, so their entries are never bound.
+#[test]
+fn relay_entries_publish_with_hub_auth_settings() {
+    use crate::integrations::mcp_auth::passthrough::Address;
+
+    let project = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: http, url: 'https://mcp.example.com/mcp', auth: {owner: hub, method: oauth}}\n",
+        ),
+    ])
+    .choosing(&["claude", "gemini"]);
+    let root = project.root();
+    let mut environment = project.environment();
+    environment.auth_settings = Some(root.path.join("hub-home/settings.yml"));
+    let apply = || {
+        let mut snapshot = Snapshot::capture(&root).unwrap();
+        snapshot.agents.clone_from(&project.agents);
+        super::plan(
+            &resolve::resolve(snapshot).unwrap(),
+            &Selection::default(),
+            false,
+            &environment,
+        )
+        .unwrap()
+        .apply(&environment)
+        .unwrap();
+    };
+    apply();
+    let entry = project.json(".gemini/settings.json")["mcpServers"]["acme"].clone();
+    assert!(BridgeArgs::is_relay_entry(&entry), "{entry}");
+    let address = Address::from_url(BridgeArgs::entry_address(&entry).unwrap()).unwrap();
+    assert_eq!(address.managed, None);
+    // A repeat changes nothing.
+    apply();
+    assert_eq!(
+        project.json(".gemini/settings.json")["mcpServers"]["acme"],
+        entry
+    );
+}
+
 #[test]
 fn workspace_mcp_refuses_unsupported_agent_before_writing_other_entries() {
     let project = Project::new(&[
@@ -5199,6 +5243,61 @@ fn shared_project_file_refuses_when_one_surface_would_skip_and_the_other_writes(
         "{error}"
     );
     assert!(!project.temp.path().join(".mcp.json").exists());
+}
+
+#[test]
+fn hub_owned_logins_reach_agents_without_a_headers_helper_through_the_relay() {
+    let source = (
+        ".hub/mcp/acme.yml",
+        "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n  auth: {owner: hub, method: oauth}\n",
+    );
+    let project = Project::new(&[CONFIG, source]).choosing(&["claude", "agy", "gemini"]);
+    let review = project.sync().unwrap();
+    assert!(
+        review["servers_skipped"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{review}"
+    );
+    let claude = project.json(".mcp.json")["mcpServers"]["acme"].clone();
+    assert_eq!(claude["headersHelper"], "hub mcp auth headers");
+    let address = claude["url"].as_str().unwrap();
+    for file in [".agents/mcp_config.json", ".gemini/settings.json"] {
+        let entry = project.json(file)["mcpServers"]["acme"].clone();
+        assert_eq!(entry["command"], "hub", "{file}: {entry}");
+        assert_eq!(entry["args"], json!(["mcp", "auth", "relay", address]));
+        assert!(BridgeArgs::is_relay_entry(&entry));
+        assert!(BridgeArgs::from_entry(&entry).is_none());
+    }
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
+
+    // An agent alone gets the relay and the note on how to log in.
+    let alone = Project::new(&[CONFIG, source]).choosing(&["agy"]);
+    let review = alone.sync().unwrap();
+    assert!(
+        review.to_string().contains("log in once from Claude Code"),
+        "{review}"
+    );
+    assert!(BridgeArgs::is_relay_entry(
+        &alone.json(".agents/mcp_config.json")["mcpServers"]["acme"]
+    ));
+
+    // Copilot CLI alone gets the relay in .mcp.json. Beside Claude Code it
+    // would need Claude Code's entry, which reaches the port unchecked, so
+    // setup refuses and asks to select one.
+    let copilot = Project::new(&[CONFIG, source]).choosing(&["copilot-cli"]);
+    copilot.sync().unwrap();
+    assert!(BridgeArgs::is_relay_entry(
+        &copilot.json(".mcp.json")["mcpServers"]["acme"]
+    ));
+    let both = Project::new(&[CONFIG, source]).choosing(&["claude", "copilot-cli"]);
+    let refusal = both.sync().unwrap_err().to_string();
+    assert!(refusal.contains("not both"), "{refusal}");
 }
 
 #[test]

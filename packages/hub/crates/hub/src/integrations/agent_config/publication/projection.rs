@@ -1102,6 +1102,37 @@ fn workspace_catalog_address(
     Ok(format!("{}{packed}", workspace_mcp::catalog::PREFIX))
 }
 
+/// A Hub-owned login reaches the server through Hub's passthrough, whose
+/// address names the session. Agents whose headers helper starts Hub get an
+/// HTTP entry, and every other agent the stdio relay, which starts Hub itself.
+/// An agent sharing Claude Code's project file is never given Claude Code's
+/// entry: it would reach the port without the helper's start and port check.
+/// Their entries differ, so setup asks to select one.
+fn hub_login_entry(
+    bridge: &crate::integrations::mcp_config::bridge::BridgeArgs,
+    host: &str,
+    alias: &str,
+) -> HostOutcome<Value> {
+    use crate::integrations::native_client::Client;
+    let client = match host {
+        "claude" => Client::Claude,
+        "codex" => Client::Codex,
+        _ => {
+            return HostOutcome::from_entry(hosts::entry(
+                host,
+                alias,
+                &NativeConnection::Stdio {
+                    command: "hub",
+                    args: &bridge.relay_args(),
+                    cwd: None,
+                    env: &BTreeMap::new(),
+                },
+            ));
+        }
+    };
+    HostOutcome::Supported(bridge.entry_running(client, "hub"))
+}
+
 fn native(
     root: &Root,
     server: &Server,
@@ -1110,20 +1141,8 @@ fn native(
     bridge_project: Option<&str>,
     workspace_port: &impl Fn() -> Result<u16>,
 ) -> Result<HostOutcome<Value>> {
-    // A Hub-owned login reaches the server through Hub's passthrough, whose
-    // address names the session; only agents whose headers helper starts Hub
-    // can use it.
     if let Some(bridge) = identity::bridge(server, bridge_project)? {
-        let client = match host {
-            "claude" => crate::integrations::native_client::Client::Claude,
-            "codex" => crate::integrations::native_client::Client::Codex,
-            _ => {
-                return Ok(HostOutcome::Unsupported(
-                    "a Hub-owned login needs an agent whose headers helper starts Hub (Claude Code or Codex)".into(),
-                ));
-            }
-        };
-        return Ok(HostOutcome::Supported(bridge.entry_running(client, "hub")));
+        return Ok(hub_login_entry(&bridge, host, alias));
     }
     match &server.connection {
         Connection::Stdio(stdio) => stdio_entry(root, server, stdio, host, alias),

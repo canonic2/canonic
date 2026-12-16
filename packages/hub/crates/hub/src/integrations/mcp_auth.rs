@@ -21,6 +21,7 @@ mod private_state;
 mod private_wire;
 mod protocol;
 mod record;
+mod relay;
 mod schedule;
 mod sessions;
 mod settings;
@@ -34,7 +35,7 @@ use anyhow::Result;
 
 pub(crate) fn ensure_workspace_listener(port: u16, catalog: bool) -> Result<()> {
     client::available()?;
-    commands::ensure_headers_listener(Some(port), catalog)
+    commands::ensure_headers_listener(Some(port), catalog).map(drop)
 }
 
 pub(crate) fn workspace_publication_port(path: Option<&std::path::Path>) -> Result<u16> {
@@ -54,12 +55,13 @@ pub(crate) fn run(command: &AuthCommand, marker: Option<&std::path::Path>) -> Re
         AuthCommand::List(selection) => commands::list(selection),
         AuthCommand::Show(args) => commands::show(args),
         AuthCommand::Headers => commands::headers(),
+        AuthCommand::Relay { address } => relay::run(address),
         AuthCommand::Manager { command } => manager_command(command),
     }
 }
 
 /// Commands whose result only a running manager can serve: setup that points
-/// agents at the passthrough, and the headers helper that starts it. They are
+/// agents at the passthrough, and the headers helper and relay that start it. They are
 /// refused up front where the manager cannot run, so setup writes no entry
 /// nothing would answer. `setup --remove` restores direct URLs and stays
 /// available; the other commands reach the manager themselves and report it
@@ -67,7 +69,7 @@ pub(crate) fn run(command: &AuthCommand, marker: Option<&std::path::Path>) -> Re
 fn needs_manager(command: &AuthCommand) -> bool {
     match command {
         AuthCommand::Setup(args) => !args.remove,
-        AuthCommand::Headers => true,
+        AuthCommand::Headers | AuthCommand::Relay { .. } => true,
         _ => false,
     }
 }
@@ -111,6 +113,10 @@ mod tests {
             "--dry-run",
         ])));
         assert!(needs_manager(&auth(&["headers"])));
+        assert!(needs_manager(&auth(&[
+            "relay",
+            "http://127.0.0.1:4850/u/https/mcp.example.com/mcp"
+        ])));
         assert!(!needs_manager(&auth(&["setup", "acme", "--remove"])));
         assert!(!needs_manager(&auth(&["list"])));
     }

@@ -12,6 +12,7 @@ use crate::{
             resolve::Server,
         },
         mcp_auth::passthrough::Address,
+        mcp_config::bridge::BridgeArgs,
         workspace_mcp,
     },
     interface::hash::digest,
@@ -171,13 +172,13 @@ fn legacy_address<'a>(
     let Some(home) = environment.auth_settings.as_deref().and_then(Path::parent) else {
         return Ok(None);
     };
-    let url = item.value["url"].as_str().expect("projected HTTP URL");
+    let url = BridgeArgs::entry_address(&item.value).expect("projected HTTP URL");
     let address = Address::from_url(url).map_err(Error::Other)?;
     Ok(Some((LegacyAddress::OAuth(address.path()), home)))
 }
 
 fn previous_address(receipt: &Receipt) -> Option<LegacyAddress> {
-    let url = receipt.value["url"].as_str()?;
+    let url = BridgeArgs::entry_address(&receipt.value)?;
     if let Ok(mut address) = Address::from_url(url) {
         address.managed = None;
         return Some(LegacyAddress::OAuth(address.path()));
@@ -527,7 +528,8 @@ pub(super) fn detach(receipt: &mut Receipt) -> Option<()> {
         return Some(());
     }
     let grant = receipt.managed_grant.as_mut()?;
-    let url = receipt.value["url"].as_str()?;
+    let url = BridgeArgs::entry_address(&receipt.value)?.to_owned();
+    let url = url.as_str();
     let marker = format!("/{PREFIX}");
     let (start, end, detached) = if let Ok(address) = Address::from_url(url) {
         // A login route follows the OAuth client in the passthrough
@@ -545,7 +547,8 @@ pub(super) fn detach(receipt: &mut Receipt) -> Option<()> {
             Route::detached(&url[start..end], &grant.generation).map(|route| (start, end, route))
         })?
     };
-    receipt.value["url"] = json!(format!("{}{detached}{}", &url[..start], &url[end..]));
+    let detached = format!("{}{detached}{}", &url[..start], &url[end..]);
+    BridgeArgs::set_entry_address(&mut receipt.value, detached);
     grant.generation.clear();
     Some(())
 }
@@ -572,13 +575,18 @@ fn bind_url(item: &mut Desired, route: &Route, oauth: bool) -> Result<()> {
             item.server
         )));
     }
-    let url = item.value["url"].as_str().expect("projected HTTP URL");
+    let url = BridgeArgs::entry_address(&item.value)
+        .expect("projected HTTP URL")
+        .to_owned();
+    let url = url.as_str();
     // Retain only the original entry in the review. The locator includes
     // the absolute location of the developer's private receipts.
     if item.review.is_none() {
         item.review = Some(item.value.clone());
     }
-    item.value["url"] = json!(if oauth {
+    // A relay entry carries the address as its last argument; the route is
+    // bound there the same way, so relayed agents keep the drift guard.
+    let bound = if oauth {
         let mut address = Address::from_url(url).map_err(Error::Other)?;
         address.managed = Some(encoded);
         address.url(crate::integrations::mcp_config::bridge::PORT)
@@ -589,7 +597,8 @@ fn bind_url(item: &mut Desired, route: &Route, oauth: bool) -> Result<()> {
             &url[..url::Position::BeforePath],
             &url[url::Position::BeforePath..]
         )
-    });
+    };
+    BridgeArgs::set_entry_address(&mut item.value, bound);
     Ok(())
 }
 
