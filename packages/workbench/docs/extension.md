@@ -28,7 +28,8 @@ against the Canonic key. The release workflow keeps the signature out of the
 public transparency log.
 
 The macOS and Windows GitHub VSIX packages ship without a Canonic package
-signature. The macOS browser runtime is code-signed separately when included.
+signature. Their browser runtime is code-signed separately: on macOS with
+Canonic's Developer ID, and on Windows with its Authenticode signature.
 
 ## Activation
 
@@ -146,15 +147,17 @@ node: /usr/local/bin/node
 A path that doesn't exist, or a Node older than 24, stops project code with
 an error naming this setting.
 
-Screenshots need the browser runtime. This release ships it only in the Intel
-macOS (`darwin-x64`) `.vsix`, and it needs macOS 15 or later; the other
-platforms' packages don't include it.
-Without it, or if it can't be unpacked or started, the camera and **Copy
-handoff** show the reason instead of a screenshot (for example, "Screenshots
-need Workbench's browser runtime, and this copy of Workbench has no browser
-runtime for linux-x64."), a design-system export lists the missing reference
-screenshots as warnings, and the canvas shows placeholders for artboards you
-aren't running.
+Screenshots need the browser runtime. Every platform's `.vsix` includes it.
+On macOS it needs macOS 15 or later. On Linux it needs a graphical session
+(`DISPLAY` or `WAYLAND_DISPLAY` set); over SSH without one, screenshots are
+unavailable. Linux runs pages in Chromium's sandbox when the system allows
+unprivileged user namespaces. Ubuntu 23.10 and later and most containers
+don't by default, so there the runtime runs pages without that sandbox and
+logs that it did. On Windows, pages run without Chromium's sandbox.
+If the runtime can't be unpacked or started, the camera and **Copy
+handoff** show the reason instead of a screenshot, a design-system export
+lists the missing reference screenshots as warnings, and the canvas shows
+placeholders for artboards you aren't running.
 
 ## The preview compiler
 
