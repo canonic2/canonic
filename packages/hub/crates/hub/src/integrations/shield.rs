@@ -447,6 +447,9 @@ fn run(
     let mut child = Command::new(program)
         .args(arguments)
         .current_dir(directory)
+        // Status and setup inspect this checkout outside the calling Claude
+        // session. Its project directory may name a different workspace.
+        .env_remove("CLAUDE_PROJECT_DIR")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
