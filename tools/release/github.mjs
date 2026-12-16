@@ -18,6 +18,14 @@ function gh(args, { input, inherit = false } = {}) {
   return result.stdout ?? '';
 }
 
+// Keep a single low-frequency observer per run. A failed API request never
+// causes a second immediate status read.
+export function pollDelay(headers, now = Date.now()) {
+  const retry = Number(headers.get('retry-after')) * 1000;
+  const reset = Number(headers.get('x-ratelimit-reset')) * 1000 - now + 1000;
+  return Math.max(30000, retry || 0, headers.get('x-ratelimit-remaining') === '0' ? reset || 60000 : 0);
+}
+
 export const github = {
   api(path, repository) {
     return JSON.parse(gh(['api', `repos/${repository}/${path}`]));
@@ -32,9 +40,26 @@ export const github = {
     if (!Number.isSafeInteger(reply.workflow_run_id)) throw new Error('GitHub did not return the dispatched run.');
     return reply.workflow_run_id;
   },
-  /** Waits for a run to finish, streaming its progress to the terminal. */
+  /** Observe one run, without a job-list request per poll. */
   watch(id, repository) {
-    gh(['run', 'watch', String(id), '--exit-status', '--repo', repository], { inherit: true });
+    for (;;) {
+      const result = spawnSync('gh', ['api', '--include', 'repos/' + repository + '/actions/runs/' + id],
+        { encoding: 'utf8' });
+      if (result.error) throw result.error;
+      const [head, ...body] = result.stdout.split(/\r?\n\r?\n/);
+      const headers = new Headers(head.split(/\r?\n/).slice(1).filter(Boolean).map(line => {
+        const index = line.indexOf(':');
+        return [line.slice(0, index), line.slice(index + 1).trim()];
+      }));
+      if (result.status === 0) {
+        const run = JSON.parse(body.join('\n'));
+        if (run.status === 'completed') return run;
+      } else if (!headers.has('retry-after') && headers.get('x-ratelimit-remaining') !== '0' &&
+                 !/^HTTP\/\S+ 429/.test(head)) {
+        throw new Error('Cannot monitor run ' + id + ': ' + result.stderr.trim());
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pollDelay(headers));
+    }
   },
   download(id, pattern, directory, repository) {
     gh(['run', 'download', String(id), '--pattern', pattern, '--dir', directory, '--repo', repository], { inherit: true });

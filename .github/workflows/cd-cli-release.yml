@@ -15,15 +15,16 @@ on:
         description: Full SHA of the prepared public main commit
         required: true
         type: string
+      ci_run:
+        description: Full CI run to promote for Testrun
+        type: string
       candidate_run:
         description: Successful candidate run to publish; empty builds a new signed candidate
         default: ''
         type: string
 
-# One flow for every product: a run without candidate_run builds and signs a
-# candidate, which tools/release/cli.mjs downloads and installs for testing;
-# a run with candidate_run publishes that same candidate's artifacts.
-
+# Testrun promotes a Full CI run through publication. Hub and Shield use
+# separate signed candidate and publication dispatches.
 permissions:
   contents: read
 
@@ -50,10 +51,96 @@ jobs:
     with:
       product: ${{ inputs.product }}
       commit: ${{ inputs.commit }}
+      ci_run: ${{ inputs.ci_run }}
+
+  promote:
+    needs: preflight
+    if: inputs.candidate_run == '' && github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.product == 'testrun'
+    name: Verify Full CI archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - &main-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ inputs.ci_run }}
+          github-token: ${{ github.token }}
+          name: qualification
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ inputs.ci_run }}
+          github-token: ${{ github.token }}
+          pattern: qualified-*
+          path: inputs
+      - name: Match all bytes and release tooling before signing
+        env:
+          CI_RUN: ${{ inputs.ci_run }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: node .github/scripts/testrun-qualification.mjs promote
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-input-testrun-x86_64-unknown-linux-gnu
+          path: inputs/qualified-x86_64-unknown-linux-gnu/output/*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-input-testrun-aarch64-unknown-linux-gnu
+          path: inputs/qualified-aarch64-unknown-linux-gnu/output/*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-input-testrun-x86_64-pc-windows-msvc
+          path: inputs/qualified-x86_64-pc-windows-msvc/output/*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-input-testrun-aarch64-pc-windows-msvc
+          path: inputs/qualified-aarch64-pc-windows-msvc/output/*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-input-testrun-x86_64-apple-darwin
+          path: inputs/qualified-x86_64-apple-darwin/output/*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-input-testrun-aarch64-apple-darwin
+          path: inputs/qualified-aarch64-apple-darwin/output/*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 14
 
   build-linux:
     needs: preflight
-    if: &trusted-release inputs.candidate_run == '' && github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(fromJSON('["hub","shield","testrun"]'), inputs.product)
+    if: &build-release inputs.candidate_run == '' && github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(fromJSON('["hub","shield"]'), inputs.product)
     name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
@@ -92,11 +179,12 @@ jobs:
           path: release-output/*
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          overwrite: true
+          retention-days: 14
 
   build-windows:
     needs: preflight
-    if: *trusted-release
+    if: *build-release
     name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
@@ -132,11 +220,12 @@ jobs:
           path: release-output/*
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          overwrite: true
+          retention-days: 14
 
   build-macos:
     needs: preflight
-    if: *trusted-release
+    if: *build-release
     name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
@@ -193,21 +282,6 @@ jobs:
             printf 'LIBCLANG_PATH=%s\n' "$(dirname "$libclang")" >> "$GITHUB_ENV"
           fi
           echo "$cargo_bin" >> "$GITHUB_PATH"
-      - name: Ensure JDK 17 is installed
-        if: inputs.product == 'testrun'
-        run: |
-          set -euo pipefail
-          if ! javac -version >/dev/null 2>&1; then
-            for delay in 15 30 60 120 240 0; do
-              brew install openjdk@17 && break
-              [[ "$delay" != 0 ]] || exit 1
-              echo "brew install failed; retrying in ${delay}s" >&2
-              sleep "$delay"
-            done
-            java_home="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
-            printf 'JAVA_HOME=%s\n' "$java_home" >> "$GITHUB_ENV"
-            printf '%s/bin\n' "$java_home" >> "$GITHUB_PATH"
-          fi
       - name: Build and smoke-test macOS archive (Intel runs under Rosetta)
         run: cargo xtask release-build "$RELEASE_VERSION" "$RELEASE_TARGET" --output ../../release-output
       - name: Transfer verified macOS inputs to the signing runner
@@ -217,11 +291,14 @@ jobs:
           path: release-output/*
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          overwrite: true
+          retention-days: 14
 
   sign-linux:
-    needs: build-linux
-    if: *trusted-release
+    needs: [build-linux, promote]
+    if: >-
+      github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && !cancelled() && (needs.build-linux.result == 'success' || needs.promote.result == 'success')
     name: Sign Linux
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -237,16 +314,8 @@ jobs:
     steps:
       # Signing, notarization and admission run main's own scripts, which
       # match this workflow's commands and read only downloaded artifacts.
-      - &main-checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - &node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          package-manager-cache: false
+      - *main-checkout
+      - *node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-input-${{ inputs.product }}-x86_64-unknown-linux-gnu
@@ -291,17 +360,23 @@ jobs:
           path: release-signed/x86_64-unknown-linux-gnu/*
           if-no-files-found: error
           compression-level: 0
+          overwrite: true
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.product }}-aarch64-unknown-linux-gnu
           path: release-signed/aarch64-unknown-linux-gnu/*
           if-no-files-found: error
           compression-level: 0
+          overwrite: true
+          retention-days: 14
 
   # The signing client runs on x64 only, so one x64 job signs both targets.
   sign-windows:
-    needs: build-windows
-    if: *trusted-release
+    needs: [build-windows, promote]
+    if: >-
+      github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && !cancelled() && (needs.build-windows.result == 'success' || needs.promote.result == 'success')
     name: Sign Windows
     runs-on: windows-2025
     timeout-minutes: 20
@@ -360,18 +435,22 @@ jobs:
           path: release-signed/x86_64-pc-windows-msvc/*
           if-no-files-found: error
           compression-level: 0
+          overwrite: true
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.product }}-aarch64-pc-windows-msvc
           path: release-signed/aarch64-pc-windows-msvc/*
           if-no-files-found: error
           compression-level: 0
+          overwrite: true
+          retention-days: 14
 
   # The signed executables run here, away from the signing identity. A failed
   # smoke test fails the candidate run, which admission then refuses.
   smoke-windows:
     needs: sign-windows
-    if: *trusted-release
+    if: &trusted-release inputs.candidate_run == '' && github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(fromJSON('["hub","shield","testrun"]'), inputs.product)
     name: Test signed ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
@@ -403,8 +482,10 @@ jobs:
           "$RELEASE_PRODUCT" "$RELEASE_VERSION" "$RELEASE_TARGET" "$RELEASE_COMMIT"
 
   sign-macos:
-    needs: build-macos
-    if: *trusted-release
+    needs: [build-macos, promote]
+    if: >-
+      github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && !cancelled() && (needs.build-macos.result == 'success' || needs.promote.result == 'success')
     name: Sign macOS
     # Clean NoMac CI VM; release identities never enter a persistent build pool.
     runs-on: nomac
@@ -469,7 +550,8 @@ jobs:
           path: release-signed
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          overwrite: true
+          retention-days: 14
 
   notarize-wait:
     needs: sign-macos
@@ -518,15 +600,19 @@ jobs:
           path: release-signed/aarch64-apple-darwin/*
           if-no-files-found: error
           compression-level: 0
+          overwrite: true
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.product }}-x86_64-apple-darwin
           path: release-signed/x86_64-apple-darwin/*
           if-no-files-found: error
           compression-level: 0
+          overwrite: true
+          retention-days: 14
 
   admit-candidate:
-    if: &trusted-publish inputs.candidate_run != '' && github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(fromJSON('["hub","shield","testrun"]'), inputs.product)
+    if: inputs.candidate_run != '' && github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(fromJSON('["hub","shield"]'), inputs.product)
     name: Check candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -549,8 +635,12 @@ jobs:
           --commit "$RELEASE_COMMIT" --run "$RELEASE_CANDIDATE" --head "$GITHUB_SHA"
 
   publish:
-    needs: admit-candidate
-    if: *trusted-publish
+    needs: [admit-candidate, sign-linux, smoke-windows, notarize-wait]
+    if: >-
+      github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && !cancelled() && (needs.admit-candidate.result == 'success' ||
+      (inputs.product == 'testrun' && needs.sign-linux.result == 'success' &&
+       needs.smoke-windows.result == 'success' && needs.notarize-wait.result == 'success'))
     name: Publish
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -578,7 +668,7 @@ jobs:
         with:
           pattern: ${{ inputs.product }}-*
           path: release-output
-          run-id: ${{ inputs.candidate_run }}
+          run-id: ${{ inputs.candidate_run || github.run_id }}
           github-token: ${{ github.token }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:

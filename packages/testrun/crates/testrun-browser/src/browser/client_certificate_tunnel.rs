@@ -27,6 +27,8 @@ fn invalid() -> io::Error {
 pub struct Tunnel {
     port: u16,
     #[cfg(test)]
+    listener: std::sync::Weak<TcpListener>,
+    #[cfg(test)]
     browser_certificate: rustls::pki_types::CertificateDer<'static>,
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
@@ -92,6 +94,10 @@ impl Tunnel {
             .local_addr()
             .map_err(|_| super::session::Error::from("HOST_IO"))?
             .port();
+        #[cfg(test)]
+        let listener = Arc::new(listener);
+        #[cfg(test)]
+        let observed_listener = Arc::downgrade(&listener);
         let (stop, mut stopped) = oneshot::channel();
         let task = tokio::spawn(async move {
             let mut sockets = JoinSet::new();
@@ -116,6 +122,8 @@ impl Tunnel {
         });
         Ok(Self {
             port,
+            #[cfg(test)]
+            listener: observed_listener,
             stop: Some(stop),
             task,
             settled: None,

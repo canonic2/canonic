@@ -142,7 +142,8 @@ export async function smokeArchive(directory, product, version, target, commit, 
   try {
     run('/usr/bin/tar', ['-xzf', original, '-C', working, name]);
     const binary = path.join(working, name, binaryPath);
-    const smoke = (args, extras) => run(binary, args, { cwd: working, ...extras });
+    const env = product === 'testrun' ? { HOME: working, PATH: '/usr/bin:/bin' } : process.env;
+    const smoke = (args, extras) => run(binary, args, { cwd: working, env, ...extras });
     if (smoke(['--version']).trim() !== `${product} ${version}`) {
       throw new Error('The signed executable did not report the candidate version.');
     }
@@ -150,7 +151,7 @@ export async function smokeArchive(directory, product, version, target, commit, 
       const data = path.join(working, 'testrun-data');
       fs.mkdirSync(data);
       const report = JSON.parse(smoke(['--json', 'mcp', 'serve', '--check'],
-        { env: { ...process.env, TESTRUN_DATA_ROOT: data } }));
+        { env: { ...env, TESTRUN_DATA_ROOT: data } }));
       if (report.ok !== true || report.server !== 'canonic-testrun') {
         throw new Error('The signed executable did not report the Testrun MCP catalog.');
       }

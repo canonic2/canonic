@@ -1,9 +1,15 @@
 # Release tooling
 
-Every CLI product is released the same way: build a signed candidate once,
+Testrun uses two Actions dispatches on main. Run `ci-testrun.yml`, then
+`cd-testrun.yml` with `version`, `commit` and the successful `ci_run` ID.
+Release promotes the six verified CI archives, signs and publishes them,
+and verifies the website. Rerun failed jobs to continue. A new CI dispatch
+at the same SHA can import verified targets with `resume_run`.
+
+For products using the local candidate CLI, build a signed candidate once,
 install that build on your own machine and test it, then publish exactly
-those bytes. Nothing is rebuilt between testing and publication. The tooling
-names no product: each package describes itself in a `release.json`, and
+those bytes. Publication reuses those product binaries.
+Each package describes itself in a `release.json`, and
 command-line options can supply or override any of it.
 
 ```sh
@@ -85,7 +91,7 @@ with its `.sha256` and `candidate.json` in each.
    installs one of the product's `optional` executables. One that is already
    in that `bin` is updated with the product, so the two keep one version.
 4. **Publish.** `publish PACKAGE VERSION` dispatches the same workflow with
-   the saved candidate run as `candidate_run`. The workflow builds nothing:
+   the saved candidate run as `candidate_run`. The workflow compiles its publisher and reuses the product binaries.
    `admit` confirms the run is a successful candidate of this version, built
    from a commit on `main`, with every artifact still retained. The publish
    job then downloads those artifacts, verifies them again, creates the

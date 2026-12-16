@@ -102,10 +102,10 @@ jobs:
           }
           "ANDROID_HOME=$sdk" >> $env:GITHUB_ENV
       - name: Build the release binary
-        if: ${{ !inputs.library && github.event_name != 'pull_request' }}
+        if: ${{ !inputs.library && inputs.package != 'testrun' && github.event_name != 'pull_request' }}
         run: cargo build --release --locked --timings --bin $env:PACKAGE --target $env:TARGET
       - name: Smoke-test the release binary
-        if: ${{ !inputs.library && github.event_name != 'pull_request' }}
+        if: ${{ !inputs.library && inputs.package != 'testrun' && github.event_name != 'pull_request' }}
         run: '& "./target/$env:TARGET/release/$env:PACKAGE.exe" --version'
       - name: Lint and type-check the library and binaries
         if: ${{ !inputs.library }}

@@ -400,6 +400,35 @@ fn verify_remapping(binary: &Path, mappings: &[(PathBuf, &str)]) -> Result<()> {
     Ok(())
 }
 
+fn android_evidence(sdk: &Path) -> Result<Value> {
+    let tool = |name: &str| {
+        std::env::var_os("JAVA_HOME").map_or_else(
+            || PathBuf::from(name),
+            |home| {
+                let executable = PathBuf::from(home).join("bin").join(name);
+                if cfg!(windows) {
+                    executable.with_extension("exe")
+                } else {
+                    executable
+                }
+            },
+        )
+    };
+    let d8 = sdk.join("build-tools/36.0.0/lib/d8.jar");
+    let javac = output(Command::new(tool("javac")).arg("-version"))?;
+    let version = output(
+        // Probe D8 before compiling the product.
+        Command::new(tool("java"))
+            .arg("-cp")
+            .arg(&d8)
+            .args(["com.android.tools.r8.D8", "--version"]),
+    )?;
+    Ok(json!({
+        "javac": javac, "d8": version, "d8_sha256": digest(&d8)?,
+        "platform_sha256": digest(&sdk.join("platforms/android-36/android.jar"))?,
+    }))
+}
+
 /// Compiles Testrun for `target` on this host, stages it with its resources
 /// and notices, archives it and checks the extracted executable.
 fn native(
@@ -415,6 +444,7 @@ fn native(
     if !host.lines().any(|line| line == format!("host: {target}")) {
         return Err(format!("Select the native Rust toolchain for {target}"));
     }
+    let android = android_evidence(sdk)?;
     let windows = target.ends_with("-msvc");
     let on_linux = target.ends_with("-linux-gnu");
     let target_directory = work.join("target");
@@ -462,6 +492,7 @@ fn native(
         cargo
     };
     let crates = notices::metadata(&mut build(), target)?;
+    let notices = notices::stage_notices(&package, work, &crates)?;
     run_within(
         build().args(on_linux.then_some("--timings")),
         Duration::from_mins(120),
@@ -484,13 +515,14 @@ fn native(
     let staged = work.join(&root);
     let mut record = json!({
         "product": "testrun", "version": version, "target": target, "commit": commit,
+        "android": android,
         "cargo_lock_sha256": digest(&package.join("Cargo.lock"))?,
     });
     if let Ok(builder) = std::env::var("CANONIC_LINUX_BUILDER_IMAGE") {
         record["builder_image"] = json!(builder);
         record["base_image"] = json!(linux::BASE_IMAGE);
     }
-    stage(&package, &staged, &binary, name, record, &sysroot, &crates)?;
+    stage(&package, &staged, &binary, name, record, &sysroot, &notices)?;
     let pending = work.join("artifacts");
     fs::create_dir(&pending)
         .map_err(|error| format!("cannot create {}: {error}", pending.display()))?;
@@ -516,9 +548,12 @@ fn stage(
     name: &str,
     mut record: Value,
     sysroot: &Path,
-    crates: &[Value],
+    notice_index: &Value,
 ) -> Result<()> {
     stage_package(binary, staged, name)?;
+    let work = staged.parent().ok_or("missing staging parent")?;
+    fs::rename(work.join("licenses"), staged.join("licenses"))
+        .map_err(|error| format!("cannot stage dependency licenses: {error}"))?;
     let share = staged.join("share/testrun");
     copy(
         &package.join("native/browser-regexp/vendor/LICENSE"),
@@ -529,7 +564,6 @@ fn stage(
         &share.join("COPYRIGHT-rust-library.html"),
     )?;
     record["binary_sha256"] = json!(digest(&staged.join("bin").join(name))?);
-    let notice_index = notices::stage_notices(package, staged, crates)?;
     record["first_party"] = notice_index["first_party"].clone();
     record["dependencies"] = notice_index["dependencies"].clone();
     write_json(&staged.join("BUILD.json"), &record)
@@ -572,13 +606,37 @@ fn package_candidate(
     Ok(executable)
 }
 
+fn has_swift_rpath(commands: &str) -> bool {
+    commands.split("Load command ").any(|command| {
+        command.lines().any(|line| line.trim() == "cmd LC_RPATH")
+            && command
+                .lines()
+                .any(|line| line.trim().starts_with("path /usr/lib/swift (offset "))
+    })
+}
+
 /// Requires the extracted executable to report `version` and pass its MCP
 /// catalog check, with its data under `work`.
 fn smoke(executable: &Path, version: &str, work: &Path) -> Result<()> {
+    if cfg!(target_os = "macos") {
+        let libraries = output(Command::new("otool").arg("-L").arg(executable))?;
+        let commands = output(Command::new("otool").arg("-l").arg(executable))?;
+        eprintln!("{libraries}\n{commands}");
+        if !has_swift_rpath(&commands) {
+            return Err("Missing system Swift LC_RPATH in the extracted executable".into());
+        }
+    }
     let data = work.join("data");
     let run = |arguments: &[&str]| {
+        let mut command = Command::new(executable);
+        if cfg!(target_os = "macos") {
+            command
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", work);
+        }
         run_with_input(
-            Command::new(executable)
+            command
                 .args(arguments)
                 .env("TESTRUN_DATA_ROOT", &data)
                 .current_dir(work),
@@ -604,6 +662,16 @@ fn smoke(executable: &Path, version: &str, work: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requires_the_system_swift_path_in_an_rpath_command() {
+        let commands = "Load command 1\n cmd LC_RPATH\n path /usr/lib/swift (offset 12)";
+        assert!(has_swift_rpath(commands));
+        assert!(!has_swift_rpath(&commands.replace("swift", "swift-extra")));
+        assert!(!has_swift_rpath(
+            &commands.replace("LC_RPATH", "LC_LOAD_DYLIB")
+        ));
+    }
 
     #[test]
     fn a_network_step_recovers_after_backing_off() {
@@ -813,7 +881,9 @@ mod tests {
             let crates = [json!({"name": "acme-runtime", "version": "1.0.0",
                 "source": "registry+https://example.com/index", "license": "MIT",
                 "manifest_path": crate_root.join("Cargo.toml")})];
-            stage(&package, &staged, &binary, name, record, &sysroot, &crates).unwrap();
+            let notices =
+                notices::stage_notices(&package, &root.path().join(target), &crates).unwrap();
+            stage(&package, &staged, &binary, name, record, &sysroot, &notices).unwrap();
             let archive = root.path().join(target).join(archive_name("1.2.3", target));
             let executable = package_candidate(
                 &staged,

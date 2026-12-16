@@ -3302,26 +3302,34 @@ fn diagnostic_android_fixture_refuses_foreign_transport_unbounded_logs_and_comma
     let f = android_fixture(json!({}));
     let marker = f.0.path().join("must-not-run");
     let command = format!("'touch' '{}'", marker.display());
-    for args in [
-        vec!["-s", "OTHER", "shell", "'date' '+%s.%N'"],
-        vec!["-t", "11", "shell", "'logcat' '-c'"],
-        vec![
-            "-t",
-            "11",
-            "shell",
-            "'logcat' '-d' '-v' 'epoch,uid,usec' '-b' 'main' '-b' 'crash' '--uid=10042' '-t' '999999' '*:V'",
-        ],
-        vec!["-t", "11", "shell", &command],
+    let unbounded = "'logcat' '-d' '-v' 'epoch,uid,usec' '-b' 'main' '-b' 'crash' '--uid=10042' '-t' '999999' '*:V'";
+    for (args, rejection) in [
+        (
+            ["-s", "OTHER", "shell", "'date' '+%s.%N'"],
+            "Unpinned command",
+        ),
+        (["-t", "11", "shell", "'logcat' '-c'"], "Unexpected command"),
+        (
+            ["-t", "11", "shell", unbounded],
+            "Unbounded or unexpected logcat flags",
+        ),
+        (
+            ["-t", "11", "shell", command.as_str()],
+            "Unexpected command",
+        ),
     ] {
-        let output = Command::new(f.0.path().join("adb"))
-            .args(&args)
+        // Read the freshly written script as data. Concurrent forks can still
+        // hold its writer open, making direct execution fail with ETXTBSY.
+        let output = Command::new("/bin/sh")
+            .arg(f.0.path().join("adb"))
+            .args(args)
             .output()
             .unwrap();
         assert!(
             !output.status.success(),
             "accepted unexpected fake-tool command {args:?}"
         );
-        assert!(!output.stderr.is_empty());
+        assert!(output.stderr.starts_with(rejection.as_bytes()));
     }
     assert!(!marker.exists());
 }

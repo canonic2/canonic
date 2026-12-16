@@ -100,7 +100,11 @@ async fn certificate_tunnel_plaintext_is_exact_and_close_joins_stalled_sockets()
         .await
         .unwrap();
     negotiating.write_all(&[5]).await.unwrap();
+    assert!(tunnel.listener.upgrade().is_some());
     tunnel.close(deadline()).await.unwrap();
+    // A parallel test can already be listening on the released ephemeral port.
+    // Check the lifetime of the listener that accepted these connections.
+    assert!(tunnel.listener.upgrade().is_none());
     tunnel.close(deadline()).await.unwrap();
     assert_eq!(browser.read(&mut bytes).await.unwrap(), 0);
     assert_eq!(upstream.read(&mut bytes).await.unwrap(), 0);
@@ -109,11 +113,6 @@ async fn certificate_tunnel_plaintext_is_exact_and_close_joins_stalled_sockets()
         Err(error) => assert_eq!(error.kind(), io::ErrorKind::ConnectionReset),
         result => panic!("Stalled socket remains readable after joined close: {result:?}"),
     }
-    assert!(
-        TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, tunnel.port))
-            .await
-            .is_err()
-    );
 }
 #[tokio::test]
 async fn certificate_tunnel_distinct_origins_and_duplicate_formats_select_exact_identities() {
