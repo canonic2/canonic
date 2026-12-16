@@ -23,6 +23,12 @@ fn initialization_preview_has_separate_permissions_and_cannot_create_files() {
     assert_eq!(preview["annotations"]["destructiveHint"], false);
     let args = json!({"root":root.path(),"projects":[{"path":"web"}]});
     let plan = call("project_init_preview", &args).unwrap();
+    let mut short = args.clone();
+    short["compact"] = json!(true);
+    let short = call("project_init_preview", &short).unwrap();
+    assert!(short.get("discovery").is_none());
+    assert_eq!(short["planDigest"], plan["planDigest"]);
+    assert_eq!(short["writes"], plan["writes"]);
     assert_eq!(plan["dryRun"], true);
     let mut apply_args = args.clone();
     apply_args["planDigest"] = plan["planDigest"].clone();

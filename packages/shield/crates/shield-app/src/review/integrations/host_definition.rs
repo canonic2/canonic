@@ -257,6 +257,26 @@ impl Definition {
                 .is_ok_and(|expected| self.equivalent(&expected))
     }
 
+    // A receipt is still evidence for the remaining hooks after deletion.
+    // Require exact equality for everything else, including the private pin.
+    fn retained_shared(&self, shared: &str) -> bool {
+        let parse = crate::policy::parse::<serde_json::Value>;
+        let (Ok(actual), Ok(mut recorded)) = (parse(shared), parse(&self.shared)) else {
+            return false;
+        };
+        let Some(hooks) = recorded["hooks"].as_array_mut() else {
+            return false;
+        };
+        let Some(remaining) = actual["hooks"].as_array() else {
+            return false;
+        };
+        hooks.retain(|hook| {
+            !matches!(hook["agents"][0].as_str(), Some("copilot-cli" | "opencode"))
+                || remaining.contains(hook)
+        });
+        recorded == actual
+    }
+
     /// Compare the entire generated contract, allowing formatting and the
     /// closed historical tool inventory and the original four-hook definition.
     fn equivalent(&self, expected: &Self) -> bool {
@@ -296,6 +316,16 @@ impl Definition {
             .retain(|name, decision| tools.contains_key(name) || decision.as_str() != Some("ask"));
         if let Some(hooks) = actual["hooks"].as_array_mut() {
             for hook in hooks {
+                if hook["agents"][0] == "opencode"
+                    && hook["plugin"].is_string()
+                    && let Some(adapter) = crate::agents::find("opencode")
+                    && hook["plugin"] == adapter.hook_group("")["source"]
+                    && let Some(current) = generated["hooks"].as_array().and_then(|hooks| {
+                        hooks.iter().find(|entry| entry["agents"][0] == "opencode")
+                    })
+                {
+                    hook["plugin"] = current["plugin"].clone();
+                }
                 if hook["agents"]
                     .as_array()
                     .is_some_and(|agents| agents.len() == 1 && agents[0] == "copilot-cli")
@@ -563,7 +593,13 @@ pub(in crate::review) fn prepare(
             "the Hub definition selects the default configuration; move it to .config/shield/ instead of --config, or set the agents up directly",
         ));
     }
-    let unchanged = (0..2).all(|i| current[i].as_deref() == owned.map(|o| o[i]));
+    let retained = previous.is_some_and(|old| {
+        current[0]
+            .as_deref()
+            .is_some_and(|text| old.retained_shared(text))
+    });
+    let unchanged = (retained || current[0].as_deref() == owned.map(|o| o[0]))
+        && current[1].as_deref() == owned.map(|o| o[1]);
     // An unselected refresh, the portable re-pin, keeps an edited or orphaned
     // definition as recorded.
     if !selected && (!unchanged || !configured(host, root)) {
@@ -572,8 +608,7 @@ pub(in crate::review) fn prepare(
     if !configured(host, root) {
         return Err(Error::Invalid(host.missing_config));
     }
-    let desired = render(host, binary, approved)?;
-    let texts = desired.texts();
+    let mut desired = render(host, binary, approved)?;
     let existing = Definition {
         host: desired.host,
         shared: current[0].clone().unwrap_or_else(|| desired.shared.clone()),
@@ -582,6 +617,31 @@ pub(in crate::review) fn prepare(
     if previous.is_none() && !existing.equivalent(&desired) {
         return Err(Error::Invalid(host.unowned));
     }
+    // Re-pinning never migrates executable code or restores omitted hosts.
+    // A reviewed permissions change may regenerate the other fields.
+    if current[0].is_some() {
+        let candidate = Definition {
+            local: desired.local.clone(),
+            ..existing
+        };
+        if candidate.equivalent(&desired) {
+            desired.shared = candidate.shared;
+        } else if let Ok(actual) = crate::policy::parse::<serde_json::Value>(&candidate.shared)
+            && let Some(present) = actual["hooks"].as_array()
+        {
+            let mut next: serde_json::Value =
+                crate::policy::parse(&desired.shared).map_err(|_| Error::Invalid(host.changed))?;
+            if let Some(hooks) = next["hooks"].as_array_mut() {
+                hooks.retain(|hook| {
+                    !matches!(hook["agents"][0].as_str(), Some("copilot-cli" | "opencode"))
+                        || present.iter().any(|old| old["agents"] == hook["agents"])
+                });
+            }
+            desired.shared =
+                crate::policy_files::render(&next).map_err(|_| Error::Invalid(host.changed))?;
+        }
+    }
+    let texts = desired.texts();
     for ((path, before), after) in paths.into_iter().zip(current).zip(texts) {
         changes.push(Change {
             path: path.into(),
@@ -604,10 +664,8 @@ pub(in crate::review) fn diagnose(
         files::read(root, host.local_path),
     ];
     let texts = owned.texts();
-    let state = if read
-        .iter()
-        .zip(texts)
-        .all(|(text, owned)| matches!(text, Ok(Some(text)) if text == owned))
+    let state = if matches!(&read[0], Ok(Some(text)) if text == &owned.shared || owned.retained_shared(text))
+        && matches!(&read[1], Ok(Some(text)) if text == &owned.local)
     {
         "installed"
     } else if read.iter().zip(texts).all(|(text, owned)| {
@@ -675,6 +733,11 @@ mod tests {
         std::fs::create_dir_all(root.path().join(".hub/local/mcp")).unwrap();
         std::fs::write(root.path().join(HUB.local_path), &generated.local).unwrap();
         let original: Value = crate::policy::parse(&generated.shared).unwrap();
+        let mut reduced = original.clone();
+        reduced["hooks"].as_array_mut().unwrap().truncate(4);
+        assert!(generated.retained_shared(&reduced.to_string()));
+        reduced["hooks"].as_array_mut().unwrap().remove(0);
+        assert!(!generated.retained_shared(&reduced.to_string()));
         let mut missing = original.clone();
         missing["permissions"]["tools"]
             .as_object_mut()

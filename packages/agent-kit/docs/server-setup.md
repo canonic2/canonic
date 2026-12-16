@@ -1,5 +1,13 @@
 # Set up your server
 
+A matching project definition can be used without a local receipt. A plain
+stdio definition with the expected command and arguments can also be reused
+when the product needs no prompt hook. It grants no tool approvals. Setup
+leaves these files unowned and refuses removal. Interactive project callers can offer
+scoped publication with `offer_hub_publication` after registration. It
+requires a co-installed Hub outside the project and asks before starting
+it.
+
 Embed setup in your installed server executable so people can register it with
 their coding agents. Your executable implements its declared launch arguments
 and a catalog-check mode; the library handles selection, review, confirmation

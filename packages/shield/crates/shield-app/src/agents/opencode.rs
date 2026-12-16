@@ -117,7 +117,13 @@ impl AgentAdapter for OpenCode {
         true
     }
     fn published_hook(&self, _: &str) -> Option<Value> {
-        Some(json!({"plugin":setup::plugin()}))
+        use ring::digest::{SHA256, digest};
+        use std::fmt::Write;
+        let mut hash = String::with_capacity(64);
+        for byte in digest(&SHA256, setup::plugin().as_bytes()).as_ref() {
+            write!(hash, "{byte:02x}").ok()?;
+        }
+        Some(json!({"plugin":{"adapter":"shield-opencode-v1","sha256":hash}}))
     }
     fn direct_hook_group(&self, _: &Path, _: &Path, _: &str) -> Option<Value> {
         Some(self.hook_group(""))

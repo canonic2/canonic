@@ -199,7 +199,7 @@ pub(super) fn server_choices(root: &agent_config::layout::Root) -> Result<Vec<St
 }
 
 pub(super) fn setup(cli: &Cli, arguments: &Value, selected: bool) -> Step {
-    match Environment::native() {
+    let step = match Environment::native() {
         Ok(environment) => setup_with(
             cli,
             &args(arguments),
@@ -208,7 +208,17 @@ pub(super) fn setup(cli: &Cli, arguments: &Value, selected: bool) -> Step {
             selected,
         ),
         Err(error) => Step::Done(result(Err(error))),
+    };
+    if arguments["compact"] == true
+        && arguments["dry_run"] == true
+        && arguments["details"] != true
+        && let Step::Done(value) = &step
+        && value["ok"] == true
+        && summary::quiet(&value["data"])
+    {
+        return Step::Done(envelopes::success(2, json!({"state":"unchanged"})));
     }
+    step
 }
 
 fn setup_with(

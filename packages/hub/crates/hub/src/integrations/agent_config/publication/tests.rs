@@ -778,6 +778,9 @@ fn shield_publication_needs_shield_authority_and_its_hooks_in_place() {
     assert_eq!(publication("claude"), ShieldPublication::HooksMissing);
     project.sync().unwrap();
     assert_eq!(publication("claude"), ShieldPublication::Published);
+    project.edit(shield.0, shield.1.split_once("hooks:").unwrap().0);
+    assert_eq!(publication("claude"), ShieldPublication::HooksMissing);
+    project.edit(shield.0, shield.1);
     // Shield's hooks here target Claude Code only.
     assert_eq!(publication("codex"), ShieldPublication::HooksMissing);
     // A published hook removed from its native file no longer counts.

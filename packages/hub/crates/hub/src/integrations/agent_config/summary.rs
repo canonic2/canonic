@@ -320,6 +320,40 @@ fn needs_shield_review(shield: &Value) -> bool {
         })
 }
 
+pub(crate) fn quiet(value: &Value) -> bool {
+    value["changed"] == false
+        && value["reload_required"] != true
+        && (value["shield"].is_null() || value["shield"]["status"] == "configured")
+        && value["requires_confirmation"] != true
+        && value["permission_notices_total"]
+            .as_u64()
+            .unwrap_or_default()
+            == 0
+        && directory_access_lines(&value["directory_access"]).is_empty()
+        && strings(&value["enforcement_notices"]).all(|notice| {
+            notice == super::publication::SHIELD_AUTHORITY_NOTICE
+                && value["shield"]["status"] == "configured"
+        })
+        && value["servers_skipped"].as_array().is_none_or(|skips| {
+            skips.is_empty()
+                || (value["selected_servers"].is_null()
+                    && value["selected_agents"].is_null()
+                    && skips.iter().all(|skip| {
+                        skip["reason"]
+                            .as_str()
+                            .is_some_and(|reason| reason.starts_with("NativeOAuth — "))
+                    }))
+        })
+        && [
+            "changes",
+            "recovery_diagnostics",
+            "permission_notices",
+            "agents_skipped",
+        ]
+        .iter()
+        .all(|key| value[*key].as_array().is_none_or(Vec::is_empty))
+}
+
 /// The line for Shield's part of setup, when the folder uses Shield.
 fn shield_line(shield: &Value) -> Option<String> {
     if needs_shield_review(shield) {
@@ -400,6 +434,9 @@ pub(crate) fn human(review: &Value) -> String {
         &value["agents"]
     };
     let agents = strings(target).collect::<Vec<_>>().join(", ");
+    if quiet(&value) && !agents.is_empty() {
+        return format!("Already configured for {agents}.");
+    }
     let mut lines = vec![format!(
         "Hub setup for {agents} in {}",
         value["root"].as_str().unwrap_or("this project")
@@ -462,7 +499,13 @@ pub(crate) fn human(review: &Value) -> String {
                 skip["agent"].as_str(),
                 skip["reason"].as_str(),
             ) {
-                lines.push(format!("Skipped {server} on {agent}: {reason}"));
+                if reason.starts_with("NativeOAuth — ") {
+                    lines.push(format!(
+                        "Skipped {server} on {agent}: this agent needs a shared Hub login."
+                    ));
+                } else {
+                    lines.push(format!("Skipped {server} on {agent}: {reason}"));
+                }
             }
         }
         if skipped_servers.len() > 3 {
@@ -488,6 +531,18 @@ pub(crate) fn human(review: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_repeat_keeps_blockers_visible() {
+        let mut report = json!({"changed":false,"agents":["codex"],"changes":[]});
+        assert_eq!(human(&report), "Already configured for codex.");
+        report["servers_skipped"] = json!([{"agent":"codex","server":"acme","reason":"login"}]);
+        assert!(!quiet(&report));
+        report["servers_skipped"][0]["reason"] = json!("NativeOAuth — unavailable");
+        assert!(quiet(&report));
+        report["selected_servers"] = json!(["acme"]);
+        assert!(!quiet(&report));
+    }
 
     #[test]
     fn mixed_integration_changes_keep_other_servers_in_their_action_groups() {
@@ -678,7 +733,7 @@ mod tests {
         assert_eq!(compact["servers_skipped"].as_array().unwrap().len(), 4);
         let text = human(&compact);
         assert!(
-            text.contains("Skipped slack on agy: NativeOAuth — no reviewed evidence for this host"),
+            text.contains("Skipped slack on agy: this agent needs a shared Hub login."),
             "{text}"
         );
         assert!(

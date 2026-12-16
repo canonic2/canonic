@@ -417,7 +417,8 @@ fn copilot_coverage_follows_the_stored_hub_hook_definition() {
 
     setup(&context, removal(&["copilot-cli"])).unwrap();
     let after = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
-    assert!(after.native_covers("copilot-cli"));
+    assert!(!after.native_covers("copilot-cli"));
+    assert!(after.definition == legacy.definition);
     assert!(!after.agents.contains_key("copilot-cli"));
 }
 
@@ -804,8 +805,8 @@ fn matches_direct_installation(root: &Path, written: &Value, allowed: &[String])
         if spec.id == "opencode" {
             assert_eq!(hook["events"], json!(["pre_tool_use", "post_tool_use"]));
             assert_eq!(
-                hook["plugin"],
-                direct.agents["opencode"].groups["tool.execute.before"]["source"]
+                hook["plugin"]["sha256"],
+                "53dbf512adbf8c2dcd26ece837b7c4d50008cef0bbf02fcfde56656f359b031d"
             );
             assert!(hook.get("command").is_none());
             continue;
@@ -1449,7 +1450,9 @@ fn opencode_hub_published_plugin_is_recognized_and_direct_handover_works() {
         .find(|hook| hook["agents"] == json!(["opencode"]))
         .unwrap();
     assert_eq!(hook["events"], json!(["pre_tool_use", "post_tool_use"]));
-    let plugin = hook["plugin"].as_str().unwrap();
+    assert_eq!(hook["plugin"]["adapter"], "shield-opencode-v1");
+    let group = crate::agents::find("opencode").unwrap().hook_group("");
+    let plugin = group["source"].as_str().unwrap();
     assert!(plugin.starts_with("// Shield owned OpenCode V1 plugin; protocol 1.\n"));
 
     // Direct OpenCode registration is refused while Hub's definition covers OpenCode.

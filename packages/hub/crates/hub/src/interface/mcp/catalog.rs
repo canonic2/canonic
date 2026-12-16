@@ -159,6 +159,8 @@ pub(crate) fn catalog() -> Result<Catalog, CatalogError> {
         );
     }
     if let Some(preview) = tools.iter_mut().find(|tool| tool.name == "setup_preview") {
+        preview.input_schema["properties"]["compact"] =
+            flag("Return only the unchanged state when no action or notice remains.");
         preview.input_schema["properties"]["details"] =
             flag("Include the full configuration and file inventory.");
         preview.description = "Summarize project setup without writes or confirmation, with the full plan available through details.".into();

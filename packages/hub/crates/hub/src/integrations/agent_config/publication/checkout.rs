@@ -820,6 +820,22 @@ pub(crate) fn shield_publication(checkout: &Path, kind: &str) -> Result<ShieldPu
             ShieldPublication::HooksMissing
         });
     }
+    // A retained receipt cannot authorize a hook deleted from the current source.
+    let declared = effective.servers.get(SHIELD_SERVER).is_some_and(|server| {
+        server.activation == resolve::Activation::Active
+            && server.agents.effective.iter().any(|agent| agent == kind)
+            && server.hooks.iter().any(|hook| {
+                hook.events.contains(&HookEvent::PreToolUse)
+                    && hook.command.is_some()
+                    && hook
+                        .agents
+                        .as_ref()
+                        .is_none_or(|agents| agents.iter().any(|agent| agent == kind))
+            })
+    });
+    if !declared {
+        return Ok(ShieldPublication::HooksMissing);
+    }
     let hooks: Vec<_> = receipts
         .owned()
         .filter(|receipt| {

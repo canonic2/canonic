@@ -400,11 +400,22 @@ pub(crate) fn config(name: &str, args: &Value) -> Result<Value> {
     if crate::configuration::onboarding::api::handles(name) {
         return crate::configuration::onboarding::api::call(name, args);
     }
+    // Only read-only configuration queries may use the server working directory.
+    let implicit = if matches!(name, "config_show" | "config_check")
+        && args.get("root").is_none()
+        && args.get("project").is_none()
+        && args.get("config").is_none()
+    {
+        Some(std::env::current_dir().map_err(|_| Error::invalid("Pass an absolute project root"))?)
+    } else {
+        None
+    };
     let root = args
         .get("root")
         .unwrap_or(&args["project"])
         .as_str()
         .map(Path::new)
+        .or(implicit.as_deref())
         .ok_or_else(|| Error::invalid("project must name an absolute directory"))?;
     if !root.is_absolute() {
         return Err(Error::invalid("project must be absolute"));

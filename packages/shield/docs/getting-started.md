@@ -1,5 +1,11 @@
 # Your first Shield project
 
+Call MCP `status` with `readiness_agent: "claude"` to see recorded hook status
+and the enforcement setting. Live interception remains unchecked. For
+OpenCode, use a Hub version that recognizes the Shield V1 adapter before
+publishing new definitions. If you omit the Copilot CLI or OpenCode hooks
+from the shared Hub definition, routine setup preserves that choice.
+
 Set up a project policy, connect Claude Code or Codex, and inspect an agent
 request. For an overview of the concepts, read [What is Shield?](introduction.md).
 

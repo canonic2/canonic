@@ -403,6 +403,13 @@ fn handed_over_with(
                 .agents
                 .keys()
                 .filter(|agent| !choice.contains(agent))
+                // A retained Hub definition may deliberately omit an optional
+                // host. Keep its direct installation until Hub covers it.
+                .filter(|agent| {
+                    registration.definition.as_ref().is_none_or(|definition| {
+                        definition.host() != &host_definition::HUB || definition.covers(agent)
+                    })
+                })
                 .filter(|agent| supports_hub_handover(agent))
                 .cloned()
                 .collect()

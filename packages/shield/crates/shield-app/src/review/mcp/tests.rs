@@ -317,6 +317,18 @@ fn history_previews_name_a_complete_stateless_observation_route() {
 fn first_runtime_use_keeps_diagnostic_handles() {
     let (_root, context, connection) = fixture();
     let status = call(&context, &connection, "status", &json!({}), &|| Ok(()));
+    let brief = call(
+        &context,
+        &connection,
+        "status",
+        &json!({"readiness_agent":"claude"}),
+        &|| Ok(()),
+    );
+    assert_eq!(
+        brief["data"]["live_host_verification"], "unchecked",
+        "{brief}"
+    );
+    assert!(brief["data"].get("coverage").is_none());
     let handle = status["data"]["policy_candidate_id"]
         .as_str()
         .unwrap()

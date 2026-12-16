@@ -535,7 +535,11 @@ fn policy_inventory() -> Vec<Definition> {
         (
             "status",
             "Show policy status, protection coverage and cached pack update availability; compatibility is unchecked and updates require user intent",
-            inspection_page_schema,
+            || {
+                let mut schema = inspection_page_schema();
+                schema["properties"]["readiness_agent"] = string();
+                schema
+            },
         ),
         (
             "doctor",

@@ -1,5 +1,11 @@
 # AI agents (MCP)
 
+For `config_show` and `config_check`, omit both project arguments only when
+the server working directory is the intended root. Pass an absolute root for
+another project. Use `compact: true` on `project_init_preview` to omit
+discovery data while keeping the proposed configuration, writes and
+`planDigest`.
+
 <a id="mcp-transport"></a>
 
 Use [Agent setup](#agent-setup) to register Testrun. For your first target,

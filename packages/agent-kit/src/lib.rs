@@ -26,8 +26,8 @@ pub use agents::{
 pub use detection::{defaults_on_path as discovery_defaults, on_path, search_path};
 pub use preflight::check as check_catalog;
 pub use workflow::{
-    AgentStatus, Plan, PreparationSession, human, prepare, prepare_with_policy, relocate_project,
-    run, run_with_policy, setup_defaults, summary,
+    AgentStatus, Plan, PreparationSession, human, offer_hub_publication, prepare,
+    prepare_with_policy, relocate_project, run, run_with_policy, setup_defaults, summary,
 };
 
 /// Authorization boundary selected by the embedding product.
