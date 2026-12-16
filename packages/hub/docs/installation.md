@@ -3,6 +3,8 @@
 The same Hub executable provides the command-line interface and MCP server.
 Managed checkouts need [Git 2.31 or newer](checkouts.md#git-compatibility).
 
+macOS requires version 15 or later on Intel and Apple Silicon.
+
 ## Install Hub
 
 On macOS or Linux, run:

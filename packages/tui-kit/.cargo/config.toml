@@ -10,3 +10,6 @@ gallery = "run --quiet --locked --features gallery --bin tui-gallery --"
 [build]
 warnings = "deny"
 rustflags = ["-Zthreads=8"]
+
+[env]
+MACOSX_DEPLOYMENT_TARGET = "15.0"

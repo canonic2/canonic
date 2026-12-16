@@ -4,6 +4,7 @@
 # repositories. Shield's own Git launches clear the environment and set these
 # settings on their command line.
 [env]
+MACOSX_DEPLOYMENT_TARGET = "15.0"
 GIT_CONFIG_GLOBAL = { value = "crates/shield/tests/git/config", relative = true, force = true }
 
 # Cargo, not rustc's `-D warnings`, fails every command on warnings: rustc
