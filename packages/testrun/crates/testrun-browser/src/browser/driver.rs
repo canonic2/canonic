@@ -67,6 +67,7 @@ pub struct Identity {
     pub core_sha256: String,
     pub cli_sha256: String,
     pub client_language: &'static str,
+    pub(super) linux_firefox_capture: bool,
 }
 
 /// An explicit development override, not a release bundle verification token.
@@ -156,6 +157,7 @@ impl DiagnosticBundle {
                     core_sha256,
                     cli_sha256,
                     client_language: "rust",
+                    linux_firefox_capture: false,
                 },
             })
         })
@@ -165,6 +167,11 @@ impl DiagnosticBundle {
 
     pub fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    // Only verified private preparation marks a transformed and sealed bundle.
+    pub(super) fn verify_linux_firefox_capture(&mut self) {
+        self.identity.linux_firefox_capture = true;
     }
 }
 
@@ -213,6 +220,19 @@ fn command(bundle_node: &Path, directory: &Path, scope: &LaunchScope) -> Command
             libc::umask(0o077);
             Ok(())
         });
+    }
+    command
+}
+
+fn launch_command(bundle: &DiagnosticBundle, scope: &LaunchScope, headed_firefox: bool) -> Command {
+    let mut command = command(&bundle.node, &bundle.package, scope);
+    if cfg!(target_os = "linux") && headed_firefox {
+        // Use X11 for screencast delivery and match the Firefox CSS scale.
+        // The dimensions alone still cannot prove the captured viewport origin.
+        command
+            .env("GDK_BACKEND", "x11")
+            .env("GDK_SCALE", "1")
+            .env("MOZ_ENABLE_WAYLAND", "0");
     }
     command
 }
@@ -377,13 +397,14 @@ pub struct Driver {
 
 impl Driver {
     pub async fn start(bundle: DiagnosticBundle, deadline: Instant) -> Result<Self, Error> {
-        Self::start_in(bundle, deadline, None).await
+        Self::start_in(bundle, deadline, None, false).await
     }
 
     pub(super) async fn start_in(
         bundle: DiagnosticBundle,
         deadline: Instant,
         temporary: Option<&Path>,
+        headed_firefox: bool,
     ) -> Result<Self, Error> {
         if Instant::now() >= deadline {
             return Err(Error::Timeout);
@@ -392,7 +413,7 @@ impl Driver {
             return Err(Error::UnsupportedHost);
         }
         let scope = LaunchScope::prepare(deadline).await?;
-        let mut command = command(&bundle.node, &bundle.package, &scope);
+        let mut command = launch_command(&bundle, &scope, headed_firefox);
         #[cfg(unix)]
         let _ = temporary;
         #[cfg(windows)]

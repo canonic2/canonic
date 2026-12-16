@@ -75,6 +75,13 @@ jobs:
           fi
           printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
           printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+      - name: Set up Linux recording build prerequisites
+        if: inputs.package == 'testrun'
+        run: |
+          # These headers use Ubuntu's archive, not the runner's third-party feeds.
+          apt_options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Clippy, tests, doctests, and packaging (Linux x64)
         env:
           NEXTEST_STATUS_LEVEL: fail

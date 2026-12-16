@@ -41,6 +41,10 @@ script_cell!(item_four_init_scripts_firefox_headed, Firefox, Headed);
 script_cell!(item_four_init_scripts_webkit_headless, Webkit, Headless);
 script_cell!(item_four_init_scripts_webkit_headed, Webkit, Headed);
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn run_scripts(engine: Engine, mode: Mode) {
     std::env::var_os("TESTRUN_BROWSER_ROOT").expect("Select a private browser cache");
     let site = Site::start().await;
@@ -48,11 +52,12 @@ async fn run_scripts(engine: Engine, mode: Mode) {
     let private = root.path().join("state");
     crate::artifacts::directory(&private).unwrap();
     let bundle = if engine == Engine::Chrome {
-        Bundle::Chrome(
-            super::super::preparation::prepare_chrome(|_| {})
+        Bundle::Chrome {
+            bundle: super::super::preparation::prepare_chrome(|_| {})
                 .await
                 .unwrap(),
-        )
+            disposable_profile: false,
+        }
     } else {
         Bundle::Playwright(
             super::super::preparation::prepare(engine, |_| {})
@@ -72,6 +77,7 @@ async fn run_scripts(engine: Engine, mode: Mode) {
             mode,
             context: Default::default(),
         },
+        None,
         &private,
     )
     .unwrap();
@@ -336,6 +342,10 @@ async fn exercise_authentication(session: &Session, page: Reference, base: &str)
     .await;
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn exercise_bindings(session: &Session, page: Reference, check_idle_expiry: bool) {
     use crate::browser::contract::CallbackResponse;
     let added = successful(
@@ -485,6 +495,10 @@ async fn exercise_bindings(session: &Session, page: Reference, check_idle_expiry
     assert_eq!(removed["value"]["value"], true, "{removed}");
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn exercise_routes(session: &Session, page: Reference, url: String) {
     use crate::browser::contract::CallbackResponse;
     successful(
@@ -697,6 +711,10 @@ async fn exercise_evidence_route(
     .await;
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn exercise_binary_route(session: &Session, page: Reference, url: &str) {
     use crate::browser::contract::{CallbackResponse, RouteHeader};
     for (method, status_code, body, length, bytes, reported_length) in [
@@ -872,6 +890,10 @@ impl Site {
         }
     }
 }
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn exercise_handlers(session: &Session, page: Reference, context: Reference, base: &str) {
     use crate::browser::{
         contract::CallbackResponse,
@@ -1052,6 +1074,10 @@ async fn exercise_handlers(session: &Session, page: Reference, context: Referenc
         .await;
     }
 }
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn exercise_overrides(session: &Session, page: Reference, site: &Site) {
     use crate::browser::contract::{CallbackResponse, RouteHeader, RouteOverrides};
     let source = format!(
@@ -1179,6 +1205,10 @@ async fn exercise_overrides(session: &Session, page: Reference, site: &Site) {
     .await;
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn respond(
     mut stream: tokio::net::TcpStream,
     posts: Arc<AtomicUsize>,
@@ -1525,11 +1555,12 @@ async fn run_context_workers(mode: Mode) {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("state");
     crate::artifacts::directory(&directory).unwrap();
-    let bundle = Bundle::Chrome(
-        super::super::preparation::prepare_chrome(|_| {})
+    let bundle = Bundle::Chrome {
+        bundle: super::super::preparation::prepare_chrome(|_| {})
             .await
             .unwrap(),
-    );
+        disposable_profile: false,
+    };
     let session = Session::launch_connection(
         bundle,
         Uuid::new_v4(),
@@ -1542,6 +1573,7 @@ async fn run_context_workers(mode: Mode) {
             mode,
             context: Default::default(),
         },
+        None,
         &directory,
     )
     .unwrap();
@@ -1597,6 +1629,10 @@ async fn run_context_workers(mode: Mode) {
         std::panic::resume_unwind(panic);
     }
 }
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn run_audit(mode: Mode) {
     use crate::browser::audits;
     std::env::var_os("TESTRUN_BROWSER_ROOT").expect("Select a private browser cache");
@@ -1604,11 +1640,12 @@ async fn run_audit(mode: Mode) {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("state");
     crate::artifacts::directory(&directory).unwrap();
-    let bundle = Bundle::Chrome(
-        super::super::preparation::prepare_chrome(|_| {})
+    let bundle = Bundle::Chrome {
+        bundle: super::super::preparation::prepare_chrome(|_| {})
             .await
             .unwrap(),
-    );
+        disposable_profile: false,
+    };
     let session = Session::launch_connection(
         bundle,
         Uuid::new_v4(),
@@ -1621,6 +1658,7 @@ async fn run_audit(mode: Mode) {
             mode,
             context: Default::default(),
         },
+        None,
         &directory,
     )
     .unwrap();
@@ -1724,6 +1762,10 @@ async fn run_audit(mode: Mode) {
         std::panic::resume_unwind(panic);
     }
 }
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn run(engine: Engine, mode: Mode) {
     std::env::var_os("TESTRUN_BROWSER_ROOT").expect("Select a private browser cache");
     let site = Site::start().await;
@@ -1731,11 +1773,12 @@ async fn run(engine: Engine, mode: Mode) {
     let private = root.path().join("state");
     crate::artifacts::directory(&private).unwrap();
     let bundle = if engine == Engine::Chrome {
-        Bundle::Chrome(
-            super::super::preparation::prepare_chrome(|_| {})
+        Bundle::Chrome {
+            bundle: super::super::preparation::prepare_chrome(|_| {})
                 .await
                 .unwrap(),
-        )
+            disposable_profile: false,
+        }
     } else {
         Bundle::Playwright(
             super::super::preparation::prepare(engine, |_| {})
@@ -1755,6 +1798,7 @@ async fn run(engine: Engine, mode: Mode) {
             mode,
             context: Default::default(),
         },
+        None,
         &private,
     )
     .unwrap();

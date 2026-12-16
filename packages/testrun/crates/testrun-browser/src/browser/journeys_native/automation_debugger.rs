@@ -95,6 +95,7 @@ async fn run(engine: Engine, mode: Mode) {
             mode,
             context: Default::default(),
         },
+        None,
         &directory,
     )
     .unwrap();
@@ -153,6 +154,10 @@ async fn run(engine: Engine, mode: Mode) {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn source_run_to(session: &Session, context: Reference, page: Reference) {
     let source_file = "src/Acme-journey.rs";
     let target = Location {

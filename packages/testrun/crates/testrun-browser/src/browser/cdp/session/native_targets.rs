@@ -102,6 +102,10 @@ async fn respond(mut stream: tokio::net::TcpStream, port: u16) {
     let _ = stream.write_all(response.as_bytes()).await;
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn fixture(mode: Mode) -> (Worker, tempfile::TempDir, Uuid) {
     let bundle = crate::browser::preparation::prepare_chrome(|_| {})
         .await
@@ -167,6 +171,11 @@ async fn fixture(mode: Mode) -> (Worker, tempfile::TempDir, Uuid) {
         request_inputs: Default::default(),
         developer_tools: Default::default(),
         webmcp_debug: Default::default(),
+        managed_apps: false,
+        extension_profile: false,
+        app_tab_probe: None,
+        extensions: Default::default(),
+        pwas: Default::default(),
         frameworks: Default::default(),
         heap: Default::default(),
         performance: Default::default(),
@@ -182,6 +191,9 @@ async fn fixture(mode: Mode) -> (Worker, tempfile::TempDir, Uuid) {
         responses: None,
         executions: None,
         waits: BTreeMap::new(),
+        deferred_executions: Default::default(),
+        condition_probes: Default::default(),
+        action_scope: None,
         inputs: Default::default(),
         pointer_positions: BTreeMap::new(),
         touch_contexts: BTreeSet::new(),
@@ -199,6 +211,7 @@ async fn fixture(mode: Mode) -> (Worker, tempfile::TempDir, Uuid) {
             options,
             id,
             Instant::now() + Duration::from_secs(30),
+            false,
         )
         .await;
     if let Err(error) = result {

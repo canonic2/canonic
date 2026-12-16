@@ -21,6 +21,14 @@ pub(super) enum Host {
 }
 
 impl Host {
+    pub(super) fn browsers_directory(self, engine: Engine) -> &'static str {
+        if matches!(self, Self::Ubuntu26X64) && engine == Engine::Firefox {
+            "browsers-linux-capture-v1"
+        } else {
+            "browsers"
+        }
+    }
+
     /// The supported bundle host, detected once per process.
     pub(super) fn current() -> Option<Self> {
         static HOST: std::sync::OnceLock<Option<Host>> = std::sync::OnceLock::new();

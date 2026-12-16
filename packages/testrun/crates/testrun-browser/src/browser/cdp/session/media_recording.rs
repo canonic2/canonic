@@ -16,7 +16,7 @@ impl Worker {
         deadline: Instant,
     ) -> Result<Value, Error> {
         options.validate()?;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if !crate::browser::recording::available() {
             return Err("RECORDING_UNAVAILABLE".into());
         }

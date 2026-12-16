@@ -7,7 +7,8 @@ The installed CLI and stdio MCP can launch managed Chrome for Testing, Firefox
 and WebKit on **Windows x64** and on **Windows 11 ARM64** with x64 user-mode
 emulation available. On ARM64, the Testrun manager can run natively while the
 pinned browsers and Playwright's Node runtime run under Windows emulation.
-Linux browser launch is currently unavailable.
+Managed browser launches also accept **Ubuntu 26.04 x86_64**. See
+[Linux prerequisites](#linux-prerequisites) before connecting.
 For a headed launch, start the Testrun manager in the active Windows console
 session. From an SSH service session, use a headless managed launch. On Windows
 x64, the pinned WebKit build has crashed intermittently under both Testrun and
@@ -22,6 +23,58 @@ for Firefox/WebKit.
 You do not need a global Node, npm or Playwright installation.
 [Browser investigations](diagnostic-browser.md) retain selected settled browser
 results and native query output through the shared diagnostic evidence workflow.
+
+## Linux prerequisites
+
+Ubuntu browser launches require the signed-in user's systemd manager and cgroup
+v2. Headed launches also need a graphical session, with its display and session
+environment inherited by the Testrun manager. Start Testrun from a terminal in
+that session. Headless launches need the same browser libraries and systemd
+user manager but do not need a visible window.
+
+Testrun starts headed Firefox on X11. A Wayland session must also provide
+an X11 compatibility display through `DISPLAY` and its authorization environment. An
+attached Firefox must already use a compatible display backend; connecting does
+not change the donor browser.
+
+If headed Firefox cannot open its display, check `DISPLAY` and X11 authorization
+in the manager's environment, then restart the manager from that graphical
+session. A Wayland socket alone does not provide this X11 prerequisite.
+Managed headed Firefox supports preview and recording on scaled X11 desktops.
+An attached Firefox retains its donor browser's display and capture settings.
+
+Chrome's sandbox must work under the host's user-namespace policy. If that policy
+prevents a private Chrome launch, install the vendor's Chrome Stable package,
+which supplies a root-owned sandbox helper. Testrun does not disable the sandbox
+or elevate to configure it. Explicit Chrome Stable or Edge Stable selection
+requires a compatible amd64 package installed by the user or administrator.
+
+Firefox and WebKit need the system libraries named in a failed startup's
+prerequisite report. On Ubuntu 26.04, WebKit also needs `libevent-2.1-7t64` and
+`libbacktrace0`. Install missing system packages through your administrator;
+automatic browser preparation installs private browser builds and their driver,
+and does not install operating-system packages.
+
+Browser H.264 recording requires GStreamer 1.x, with its base, good, bad, ugly
+and libav plugins. On Ubuntu, install:
+
+```sh
+sudo apt-get install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+```
+
+The encoder uses `x264enc`, `h264parse` and `mp4mux`; the finished track is decoded
+with `qtdemux` and `avdec_h264` before publication. `browser doctor
+--engine chrome --include-details` reports recording prerequisites. Missing
+recording plugins leave browser control and JPEG preview available. GStreamer
+uses the signed-in user's installed plugin registry and configuration.
+
+The managed Linux browser bundle selects Ubuntu 26.04 x86_64. Other Linux
+distributions and architectures do not have a selected managed bundle.
+For [browser steps in a goal](cli-targets.md#test-a-page-in-a-browser),
+use `browser.chrome`, `browser.firefox` or `browser.webkit`. All three run
+headless and close their isolated profiles when the goal ends.
+
+## Browser operations
 
 The Firefox/WebKit surface supports contexts, pages, retained evaluation handles,
 callback responses, structured evaluation, page reads, locators, input, navigation,
@@ -888,6 +941,10 @@ Verified frames include a CSS-to-pixel transform and a ten-second input observat
 The pinned Firefox source can add one pixel of right/bottom JPEG padding at odd
 viewport sizes; the transform identifies that padding, which is outside CSS input
 bounds. Unmapped, zoomed or pointer-locked frames omit coordinate authority.
+Owned Firefox launches on Linux supply a frame transform after private browser
+preparation. Attached Firefox on Linux and headed Firefox on Windows can shift
+or clip content even when frame dimensions match the viewport; their preview
+frames omit coordinate authority. Use a fresh page observation for pointer input.
 An owner-connection heartbeat does not make an old static frame fresh. Browser
 audio and masks on live frames are unavailable. Firefox headed
 capture can mask extreme bottom corners with the native window shape; metadata

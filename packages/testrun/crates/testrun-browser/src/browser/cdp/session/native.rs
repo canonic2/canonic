@@ -281,7 +281,7 @@ async fn native_dialogs_and_waits_allow_independent_controls() {
             let page:Reference=serde_json::from_value(ready["page"].clone()).unwrap();
             successful(&session,session.submit(Uuid::new_v4(),Request::PageNavigate{page,navigation:Navigation::SetContent{html:"<button onclick='document.querySelector(\"#result\").textContent=prompt(\"Acme prompt\")'>Prompt</button><p id=result>Waiting</p>".into(),wait_until:Load::Load}},30000).unwrap()).await;
             let waiting=session.submit(Uuid::new_v4(),Request::PageWait{page,frame:None,locator:Some(Locator::Css{selector:"#result".into()}),condition:Condition::Text{value:"Acme answer".into(),contains:false}},30000).unwrap();
-            let click=session.submit(Uuid::new_v4(),Request::PageAction{page,frame:None,locator:Locator::Role{role:"button".into(),name:Some("Prompt".into()),exact:true},action:Action::Click{},force:false,postcondition:None},30000).unwrap();
+            let click=session.submit(Uuid::new_v4(),Request::PageAction{page,frame:None,locator:Locator::Role{role:"button".into(),name:Some("Prompt".into()),exact:true,regex:false},action:Action::Click{},force:false,postcondition:None},30000).unwrap();
             let callback=tokio::time::timeout(Duration::from_secs(20),async {
                 loop {if let Some(value)=session.status()["callbacks"].as_array().and_then(|items|items.first()){break serde_json::from_value::<Reference>(value["reference"].clone()).unwrap();}tokio::time::sleep(Duration::from_millis(10)).await;}
             }).await.unwrap_or_else(|error|panic!("Dialog not observed: {error:?}; click={:?}; wait={:?}; status={}",session.operation(click),session.operation(waiting),session.status()));

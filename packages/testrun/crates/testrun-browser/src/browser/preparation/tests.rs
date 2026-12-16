@@ -233,6 +233,39 @@ fn windows_arm64_without_x64_emulation_refuses_preparation_and_reports_no_downlo
 }
 
 #[test]
+fn unrecognized_host_refuses_all_engines_without_preparing_a_bundle() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(
+        bundle_host_for(None).err().unwrap().code,
+        "HOST_UNAVAILABLE"
+    );
+    for engine in [Engine::Chrome, Engine::Firefox, Engine::Webkit] {
+        let report = doctor_at(None, root.path(), engine, true).unwrap();
+        assert_eq!(report["state"], "unsupported_host");
+        assert_eq!(report["hostSupported"], false);
+        assert_eq!(report["downloadBytes"], 0);
+        assert_eq!(report["missing"], json!([]));
+        assert_eq!(report["capabilities"]["lifecycle"]["available"], false);
+    }
+    assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn ubuntu_doctor_admits_production_engines_without_preparing_them() {
+    let root = tempfile::tempdir().unwrap();
+    for engine in [Engine::Chrome, Engine::Firefox, Engine::Webkit] {
+        let report = doctor_at(Some(Host::Ubuntu26X64), root.path(), engine, true).unwrap();
+        assert_eq!(report["hostSupported"], true);
+        assert_eq!(report["state"], "not_prepared");
+        assert_eq!(report["capabilities"]["lifecycle"]["available"], true);
+        assert_eq!(report["capabilities"]["host"], "linux-x64-ubuntu26.04");
+        assert!(report["downloadBytes"].as_u64().unwrap() > 0);
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+    assert!(supported_host(Some(Host::Ubuntu26X64), Engine::Chromium).is_none());
+}
+
+#[test]
 fn ubuntu_prepares_pinned_linux_browser_and_shared_driver() {
     for (engine, entry, archive) in [
         (
@@ -249,6 +282,18 @@ fn ubuntu_prepares_pinned_linux_browser_and_shared_driver() {
         assert_eq!(artifacts[2].entry, entry);
         assert!(artifacts[2].url.ends_with(archive));
         assert!(manifest::has_dependency_marker(artifacts[2]));
+        assert!(
+            artifacts[2]
+                .directory
+                .starts_with(Host::Ubuntu26X64.browsers_directory(engine))
+        );
+        if engine == Engine::Firefox {
+            assert_eq!(artifacts[2].id, super::firefox_capture::ARTIFACT);
+            assert_ne!(
+                Host::Ubuntu26X64.browsers_directory(engine),
+                Host::Macos15X64.browsers_directory(engine)
+            );
+        }
     }
 }
 

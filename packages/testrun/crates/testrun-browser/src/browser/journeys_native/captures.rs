@@ -48,6 +48,10 @@ async fn compare(session: &Session, a: &Value, b: &Value, limit: f64) -> Value {
     )
     .await
 }
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 pub(super) async fn exercise(session: &Session, engine: Engine, mode: Mode) {
     let startup = settled(session, session.startup()).await;
     assert_eq!(startup.outcome, Outcome::Succeeded, "{startup:?}");

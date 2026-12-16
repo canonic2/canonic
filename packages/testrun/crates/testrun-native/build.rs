@@ -3,6 +3,30 @@ use canonic_testrun_build::{ArtifactCache, fingerprint, inputs};
 use std::path::{Path, PathBuf};
 fn main() {
     native_regexp();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rerun-if-changed=../../native/browser_media_linux.c");
+        println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
+        println!("cargo:rerun-if-env-changed=PKG_CONFIG_SYSROOT_DIR");
+        println!("cargo:rerun-if-env-changed=PKG_CONFIG_LIBDIR");
+        let flags = std::process::Command::new("pkg-config")
+            .args(["--cflags", "gstreamer-app-1.0"])
+            .output()
+            .expect("Linux builds require pkg-config and libgstreamer-plugins-base1.0-dev");
+        assert!(
+            flags.status.success(),
+            "Linux builds require libgstreamer1.0-dev and libgstreamer-plugins-base1.0-dev"
+        );
+        let mut build = cc::Build::new();
+        build.file("../../native/browser_media_linux.c").std("c11");
+        for flag in String::from_utf8(flags.stdout)
+            .expect("pkg-config flags")
+            .split_whitespace()
+        {
+            build.flag(flag);
+        }
+        build.compile("testrun_browser_media");
+        println!("cargo:rustc-link-lib=dl");
+    }
     println!("cargo:rerun-if-changed=../../native/simulator.m");
     println!("cargo:rerun-if-changed=../../native/device_media.m");
     println!("cargo:rerun-if-changed=../../native/audio.m");

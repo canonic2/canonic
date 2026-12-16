@@ -520,7 +520,7 @@ impl Host {
         })
         .await
         .map_err(|_| Error::from("MEDIA_DECODE_FAILED"))??;
-        let (engine, firefox_headed) = {
+        let (engine, firefox_headed, linux_capture_verified) = {
             let state = self.state.lock().expect("Browser owner");
             (
                 state.engine,
@@ -528,7 +528,11 @@ impl Host {
                     && state
                         .identity
                         .as_ref()
-                        .is_some_and(|identity| identity["mode"] == "headed"),
+                        .is_some_and(|identity| identity["mode"] != "headless"),
+                state.identity.as_ref().is_some_and(|identity| {
+                    identity["captureRecipe"] == "linux-firefox-native-v1"
+                        && identity["launch"] != "attached"
+                }),
             )
         };
         let mut sources = self.previews.lock().expect("Browser previews");
@@ -564,9 +568,10 @@ impl Host {
         // up to even JPEG dimensions; only this bounded right/bottom padding is mapped.
         let metadata = json!({"streamId":reference.id,"platform":"browser","page":page,"frame":scope.reference,"sourceEpoch":source.epoch,"viewportEpoch":source.viewport_epoch,"seq":source.sequence.to_string(),"codec":"jpeg","mimeType":"image/jpeg","width":decoded.1,"height":decoded.2,"logicalViewport":geometry["viewport"],"dpr":geometry["dpr"],"driverViewport":{"width":raw.params["viewportWidth"],"height":raw.params["viewportHeight"]},"sourceTimestamp":raw.params["timestamp"],"clockDomain":"driver-reported-unverified","arrivalUnixMs":raw.arrival_unix_ms,"publicationUnixMs":super::page::now_ms(),"arrivalToPublicationMs":raw.arrived.elapsed().as_millis(),"healthScope":"owner-connection-only","contentGeometryVerified":false,"transform":null,"coordinateInputAvailable":false,"privacy":"local-private"});
         let mut metadata = metadata;
-        // Headed Windows Firefox can shift and clip content while reporting
-        // exact viewport dimensions. Those dimensions cannot prove an origin.
-        let window_offset_unverified = cfg!(windows) && firefox_headed;
+        // Dimensions alone cannot prove an origin. Linux's verified owned
+        // bundle corrects the native clip; attached browsers have no such proof.
+        let window_offset_unverified = firefox_headed
+            && (cfg!(windows) || (cfg!(target_os = "linux") && !linux_capture_verified));
         let exact = !window_offset_unverified
             && decoded.1 >= source.bounds.width
             && decoded.2 >= source.bounds.height

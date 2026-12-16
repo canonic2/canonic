@@ -51,6 +51,10 @@ fn heap_query(developer: Reference, snapshot_id: Uuid, query: Query) -> Request 
     }
 }
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn native_heap_capture_queries_dominators_and_comparison_use_the_bundled_worker() {
     std::env::var_os("TESTRUN_BROWSER_ROOT").expect("Select a private browser cache");
     let bundle = crate::browser::preparation::prepare_chrome(|_| {})

@@ -528,11 +528,11 @@ impl Owners {
                     "Headed browser launch requires the active Windows console session",
                 ));
             }
-        } else if !super::preparation::macos_bundle_host() {
+        } else if !super::preparation::unix_bundle_host() {
             return Err(Error::new(
                 "HOST_UNAVAILABLE",
                 super::preparation::host_prerequisite().unwrap_or(
-                    "Browser launch requires macOS 15 (Apple Silicon or Intel), Windows x64, or Windows 11 ARM64 with x64 emulation",
+                    "Browser launch requires macOS 15 (Apple Silicon or Intel), Ubuntu 26.04 x64, Windows x64, or Windows 11 ARM64 with x64 emulation",
                 ),
             ));
         }
@@ -1158,9 +1158,10 @@ pub fn inspect(name: &str, args: Value) -> Result<Value> {
     }
 }
 
-/// Reuse the owning contracts without probing dependencies or opening a browser.
+/// Reuse the owning contracts without opening a browser. Linux media capability
+/// inspection also probes the optional system GStreamer registry and plugins.
 pub fn diagnostic_capabilities() -> Value {
-    let host = super::preparation::macos_bundle_host() || super::preparation::windows_bundle_host();
+    let host = super::preparation::unix_bundle_host() || super::preparation::windows_bundle_host();
     let engines = [super::contract::Engine::Chrome,super::contract::Engine::Firefox,super::contract::Engine::Webkit].map(|engine|
         json!({"engine":engine,"nativeContract":super::preparation::host_capabilities(engine)}));
     json!({"registration":"implemented","availability":"unknown","hostSupported":host,

@@ -1,6 +1,10 @@
 //! Explicit partial results and guarded writes in the common application journey.
 use super::*;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 pub(super) async fn exercise(session: &Session, page: Reference) {
     let covered = session
         .submit(
