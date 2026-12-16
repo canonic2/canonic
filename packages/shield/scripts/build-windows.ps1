@@ -13,7 +13,9 @@ $developerArchitectures = if ($Architecture -eq 'arm64') { @('arm64') } else { @
 if ($env:VSCMD_ARG_TGT_ARCH -notin $developerArchitectures) {
     throw "Use an MSVC developer terminal targeting $Architecture (VsDevCmd -arch=$Architecture)."
 }
-foreach ($name in @('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS', 'CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS')) {
+$cflagsName = "CFLAGS_$($triple.Replace('-', '_'))"
+foreach ($name in @('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS', 'CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS',
+    'CFLAGS', 'TARGET_CFLAGS', "CFLAGS_$triple", $cflagsName, 'AWS_LC_SYS_CFLAGS', "AWS_LC_SYS_CFLAGS_$triple", "AWS_LC_SYS_CFLAGS_$($triple.Replace('-', '_'))")) {
     if ([Environment]::GetEnvironmentVariable($name)) {
         throw "Clear $name before building the Windows distribution; it overrides the verified compiler flags."
     }
@@ -41,6 +43,14 @@ foreach ($mapping in @(
     }
 }
 $configuration = "[target.$triple]`nrustflags = $(ConvertTo-Json -Compress -InputObject $flags)`n"
+# Rust remapping does not reach C compiled by build scripts, such as aws-lc's
+# __FILE__ error locations. MSVC trims these prefixes; the cache goes last so it
+# wins if the compiler keeps only one. cc splits the value on whitespace.
+$trimmed = @()
+foreach ($prefix in @($sourceDirectory, $cargoDirectory)) {
+    if ($prefix -match '\s') { throw 'Build from a source and Cargo folder without spaces.' }
+    $trimmed += "/d1trimfile:$($prefix.TrimEnd('\'))\"
+}
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ("shield-release-" + [Guid]::NewGuid().ToString('N'))
 $security = [Security.AccessControl.DirectorySecurity]::new()
 $security.SetAccessRuleProtection($true, $false)
@@ -61,7 +71,8 @@ try {
     Push-Location -LiteralPath $packageDirectory
     try {
         $ErrorActionPreference = 'Continue'
-        & cargo $alias --config $path
+        [Environment]::SetEnvironmentVariable($cflagsName, ($trimmed -join ' '), 'Process')
+        try { & cargo $alias --config $path } finally { [Environment]::SetEnvironmentVariable($cflagsName, $null, 'Process') }
         $buildExit = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
         if ($buildExit -ne 0) { throw "Windows distribution build failed ($buildExit)." }

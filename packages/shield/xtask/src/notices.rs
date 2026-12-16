@@ -123,8 +123,10 @@ fn shared_upstream_license(package: &Path, item: &Value, crates: &[&Value]) -> O
         return (commit.as_deref() == Some("d74c030d9dc4f3cae02146d1f497ff62726ef09a"))
             .then(|| package.join("third-party/simd-0.8.0.LICENSE"));
     }
-    if matches!(name, "jsonschema-regex" | "jsonschema-value")
-        && matches!(version, "0.63.2" | "0.64.1")
+    if matches!(
+        name,
+        "jsonschema-graph" | "jsonschema-regex" | "jsonschema-value"
+    ) && matches!(version, "0.63.2" | "0.64.1" | "0.65.0")
         && repository == "https://github.com/Stranger6667/jsonschema"
     {
         return crates
@@ -260,12 +262,12 @@ mod tests {
     #[test]
     fn uses_the_license_from_the_matching_locked_upstream_release() {
         let package = Path::new("/acme/shield");
-        let fields = json!({"version": "0.64.1", "source": "registry+locked",
+        let fields = json!({"version": "0.65.0", "source": "registry+locked",
             "repository": "https://github.com/Stranger6667/jsonschema", "license": "MIT"});
         let mut parent = fields.clone();
         parent["name"] = json!("jsonschema");
         parent["manifest_path"] = json!("/registry/jsonschema/Cargo.toml");
-        for name in ["jsonschema-regex", "jsonschema-value"] {
+        for name in ["jsonschema-graph", "jsonschema-regex", "jsonschema-value"] {
             let mut child = fields.clone();
             child["name"] = json!(name);
             assert_eq!(
@@ -273,7 +275,7 @@ mod tests {
                 Some(PathBuf::from("/registry/jsonschema/LICENSE"))
             );
             let mut newer = parent.clone();
-            newer["version"] = json!("0.64.2");
+            newer["version"] = json!("0.65.1");
             assert_eq!(shared_upstream_license(package, &child, &[&newer]), None);
         }
         let mut unrelated = fields;
