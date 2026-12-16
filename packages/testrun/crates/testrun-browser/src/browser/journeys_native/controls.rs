@@ -1,6 +1,10 @@
 //! Identical read/control, callback, frame and event journeys across engines.
 use super::*;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 pub(super) async fn reading_and_editing(session: &Session, page: Reference) {
     successful(
         session,

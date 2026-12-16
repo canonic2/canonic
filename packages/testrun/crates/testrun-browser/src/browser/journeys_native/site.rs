@@ -11,10 +11,11 @@ impl Site {
             .unwrap();
         let port = listener.local_addr().unwrap().port();
         let (shutdown, stop) = tokio::sync::oneshot::channel();
-        let html = include_str!("../../../tests/fixtures/browser/agent-journey.html").replace(
-            "<iframe id=cross>",
-            &format!("<iframe id=cross src='http://localhost:{port}/frame'>"),
-        );
+        let html = include_str!("../../../../testrun/tests/fixtures/browser/agent-journey.html")
+            .replace(
+                "<iframe id=cross>",
+                &format!("<iframe id=cross src='http://localhost:{port}/frame'>"),
+            );
         let app=axum::Router::new().route("/",axum::routing::get(move||{let html=html.clone();async move{axum::response::Html(html)}}))
             .route("/redirect",axum::routing::get(||async{axum::response::Redirect::temporary("/")}))
             .route("/frame",axum::routing::get(||async{axum::response::Html("<button onclick=\"this.textContent=event.isTrusted?'Pressed':'Untrusted'\">Frame button</button>")}))

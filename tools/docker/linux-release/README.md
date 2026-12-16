@@ -17,7 +17,7 @@ needs the archive's architecture and those libraries.
 | Stage | Contents | Used for |
 | --- | --- | --- |
 | `verifier` | Ubuntu 22.04, `binutils` (`readelf`), `libstdc++6`, `libatomic1`, Node 24.23.0 and the verifier in `/opt/canonic/linux-release/` | Checking a finished archive, read-only and without network |
-| `builder` | Everything in `verifier`, plus `build-essential`, x64 and arm64 GNU cross compilers, `pkg-config`, `perl`, OpenJDK 17 and `rustup-init` 1.28.2 | Compiling a package with `cargo xtask`, with Cargo and rustup state in a mounted `/cache` |
+| `builder` | Everything in `verifier`, plus `build-essential`, x64 and arm64 GNU cross compilers, `pkg-config`, GStreamer core and base development headers, `perl`, OpenJDK 17 and `rustup-init` 1.28.2 | Compiling a package with `cargo xtask`, with Cargo and rustup state in a mounted `/cache` |
 
 Node is downloaded from nodejs.org and checked against the SHA-256 published
 for each architecture; `rustup-init` is checked against its published

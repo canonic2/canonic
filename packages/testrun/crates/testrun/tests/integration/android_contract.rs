@@ -165,6 +165,9 @@ impl Mcp {
             .args(["mcp", "serve"])
             .env("TESTRUN_DATA_ROOT", directory.data_root())
             .env("TMPDIR", directory.path())
+            // The shipping actor must provision its own stack. Inheriting
+            // Cargo's larger test-thread stack would hide actor startup aborts.
+            .env_remove("RUST_MIN_STACK")
             .env_remove("CODEX_THREAD_ID")
             .env_remove("TESTRUN_TASK_ID");
         if let Some(task) = &task {

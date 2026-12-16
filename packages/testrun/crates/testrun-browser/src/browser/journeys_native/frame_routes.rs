@@ -58,11 +58,12 @@ async fn run(mode: Mode) {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("state");
     crate::artifacts::directory(&directory).unwrap();
-    let bundle = Bundle::Chrome(
-        super::super::preparation::prepare_chrome(|_| {})
+    let bundle = Bundle::Chrome {
+        bundle: super::super::preparation::prepare_chrome(|_| {})
             .await
             .unwrap(),
-    );
+        disposable_profile: false,
+    };
     let session = Session::launch_connection(
         bundle,
         Uuid::new_v4(),
@@ -75,6 +76,7 @@ async fn run(mode: Mode) {
             mode,
             context: Default::default(),
         },
+        None,
         &directory,
     )
     .unwrap();

@@ -44,6 +44,17 @@ focused run is `cargo test --locked --lib <filter> -- --test-threads=4`; replace
 `--lib` with `--test diagnostic_analysis` or `--test integration` to select an
 executable test binary. The filters below name the fixtures for each area.
 
+Linux builds require `pkg-config`, `libgstreamer1.0-dev` and
+`libgstreamer-plugins-base1.0-dev`. The native recording bridge loads the
+versioned GStreamer libraries on demand; other commands can run without those
+runtime libraries or recording plugins. The release builder supplies these
+headers on Ubuntu 22.04 to preserve the glibc 2.35 baseline. Browser qualification
+runs natively on Ubuntu 26.04 x86_64; Ubuntu 22.04 browser runtime is unverified.
+The Linux encoder fixture is
+`cargo test --locked -p canonic-testrun-browser --features acceptance-browser-lifecycle --lib linux_encoder_preserves_static_duration_and_rejects_wrong_track -- --nocapture`.
+It requires the runtime plugins in the browser guide and verifies decoded frame
+count, timestamps, geometry and wrong-track refusal without launching a browser.
+
 The `diagnostic_scenario_context` library tests verify lifecycle/media/
 energy/setting schemas, clock and identity boundaries, native Android read plans/
 filtering, restoration outcomes and private page bounds. The same filter with
@@ -294,8 +305,10 @@ cargo nextest run --locked --test diagnostic_analysis --stress-count 3 --no-fail
 targets; four test threads is the host limit shared with other work.
 `cargo nextest run --stress-count` repeats a focused set with no fail-fast;
 cargo-nextest must already be installed, and ordinary focused runs do not
-require it. `.cargo/config.toml` raises `RUST_MIN_STACK` for every test, since
-unoptimized MCP request futures outgrow the default test-thread stack. Keep complete failure output in a temporary log.
+require it. `.cargo/config.toml` raises `RUST_MIN_STACK` for test threads, since
+unoptimized MCP request futures outgrow the default test-thread stack. Android
+contract fixtures remove it from the product subprocess to verify the product's
+own actor stack sizing. Keep complete failure output in a temporary log.
 Use a real test name in the integration example; Cargo reports how many tests matched.
 Keep this package's `target/` directory between iterations; Cargo checks source
 freshness on every run. Dependency, toolchain, profile and feature changes may
@@ -798,7 +811,9 @@ ignored tests and four concurrent cases. These fixtures launch additional owned
 processes and native workers; the case limit bounds that host load while keeping
 each case's assertions and deadlines intact. `.cargo/config.toml` sets
 `RUST_MIN_STACK=16777216` because unoptimized MCP request futures outgrow the
-default 2 MiB test-thread stack. Live platform and download cases are retained
+default 2 MiB test-thread stack. Android contract fixtures remove that override
+from their product subprocesses so the actor's production stack is exercised.
+Live platform and download cases are retained
 in explicit Cargo acceptance features; enabling a feature fails if its required
 environment is missing. A host-suite pass does not establish a live acceptance
 result. Run platform suites one at a time; they own their selected resources and

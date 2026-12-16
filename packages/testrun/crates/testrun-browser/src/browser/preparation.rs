@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 mod archive;
 mod channels;
+mod firefox_capture;
 mod manifest;
 #[cfg(test)]
 mod tests;
@@ -25,8 +26,18 @@ pub(super) fn ubuntu_bundle_host() -> bool {
     matches!(Host::current(), Some(Host::Ubuntu26X64))
 }
 
+#[cfg(all(test, feature = "acceptance-browser-lifecycle"))]
 pub(super) fn macos_bundle_host() -> bool {
     Host::current().is_some_and(Host::is_macos)
+}
+
+/// macOS or Ubuntu: the hosts whose owned launch needs no Windows console checks.
+pub(super) fn unix_bundle_host() -> bool {
+    Host::current().is_some_and(unix_host)
+}
+
+fn unix_host(host: Host) -> bool {
+    host.is_macos() || matches!(host, Host::Ubuntu26X64)
 }
 
 pub(super) fn windows_bundle_host() -> bool {
@@ -70,11 +81,7 @@ pub fn root() -> Result<PathBuf> {
 }
 
 fn supported_host(host: Option<Host>, engine: Engine) -> Option<Host> {
-    host.filter(|host| {
-        engine.pinned_version().is_some()
-            && (host.is_macos() || host.is_windows())
-            && host.missing_prerequisite().is_none()
-    })
+    host.filter(|host| engine.pinned_version().is_some() && host.missing_prerequisite().is_none())
 }
 
 pub(super) fn host_capabilities(engine: Engine) -> Value {
@@ -95,7 +102,7 @@ fn capabilities_for_session(
         _ => None,
     };
     let host = supported_host(host, engine);
-    let mut capabilities = super::contract::capabilities(engine, host.is_some_and(Host::is_macos));
+    let mut capabilities = super::contract::capabilities(engine, host.is_some_and(unix_host));
     capabilities["host"] = json!(host.map(Host::label));
     if let Some(available) = windows_arm64 {
         capabilities["bundle"] =
@@ -104,6 +111,26 @@ fn capabilities_for_session(
     if matches!(host, Some(Host::Macos15Arm64)) {
         capabilities["lifecycle"]["acceptance"] = json!("pending-native-arm64");
         capabilities["preview"]["acceptance"] = json!("pending-native-arm64");
+    }
+    if matches!(host, Some(Host::Ubuntu26X64)) {
+        capabilities["lifecycle"]["acceptance"] = json!("pending-installed-linux");
+        capabilities["lifecycle"]["headedPrerequisite"] = json!(if engine == Engine::Firefox {
+            "manager-x11-graphical-session"
+        } else {
+            "manager-graphical-session"
+        });
+        capabilities["lifecycle"]["processPrerequisite"] = json!("systemd-user-manager-cgroup-v2");
+        capabilities["preview"]["acceptance"] = json!("pending-installed-linux");
+        #[cfg(target_os = "linux")]
+        {
+            let available = super::recording::available();
+            capabilities["recording"] = json!(available);
+            capabilities["recordingScope"]["available"] = json!(available);
+            capabilities["recordingScope"]["backend"] = json!("linux-gstreamer");
+            capabilities["recordingScope"]["prerequisite"] = json!(
+                "GStreamer base, good, bad, ugly and libav plugins (x264enc, h264parse, mp4mux, qtdemux, avdec_h264)"
+            );
+        }
     }
     if host.is_some_and(Host::is_windows) {
         let mut modes = vec!["headless"];
@@ -282,10 +309,10 @@ async fn prepare_in(
         progress(artifact.id);
         install(root, artifact).await?;
     }
-    DiagnosticBundle::inspect(
+    let mut bundle = DiagnosticBundle::inspect(
         &root.join(node.directory).join(node.entry),
         &root.join(manifest::CORE.directory).join("package"),
-        &root.join("browsers"),
+        &root.join(host.browsers_directory(engine)),
         Instant::now() + Duration::from_secs(30),
     )
     .await
@@ -295,7 +322,11 @@ async fn prepare_in(
             "The prepared driver does not match its pinned identity",
         )
         .details(json!({"cause":error.to_string()}))
-    })
+    })?;
+    if matches!(host, Host::Ubuntu26X64) && engine == Engine::Firefox {
+        bundle.verify_linux_firefox_capture();
+    }
+    Ok(bundle)
 }
 
 fn bundle_host() -> Result<Host> {
@@ -421,6 +452,7 @@ where
         let extracted = guard.0.join("contents");
         private_tree(&extracted)?;
         archive::extract(&downloaded, &extracted, artifact.zip)?;
+        firefox_capture::apply(&extracted, artifact)?;
         archive::seal(&extracted, artifact)?;
         let parent = destination
             .parent()

@@ -17,6 +17,12 @@ adb on PATH or set `TESTRUN_ADB` to its absolute executable path. Testrun needs
 no configuration file. Run `testrun target list --kind android` for identities
 and transport state, and select an explicit discovered `android:SERIAL` target.
 
+For emulators, follow the Android SDK's
+[hardware acceleration requirements](https://developer.android.com/studio/run/emulator-acceleration).
+Google excludes VM-accelerated emulators inside another VM from its supported
+setup. A successful hypervisor check alone does not establish screen capture
+or input readiness; diagnose the selected target before connecting.
+
 ### Readiness diagnosis
 
 Discover an explicit target, then diagnose it before connecting:

@@ -210,7 +210,7 @@ impl Session {
         let windows_supported = super::preparation::windows_bundle_host()
             && (matches!(&bundle, BackendStart::Attach(_))
                 || super::processes::windows_mode_supported(options.mode));
-        if !super::preparation::macos_bundle_host() && !windows_supported {
+        if !super::preparation::unix_bundle_host() && !windows_supported {
             return Err("HOST_UNAVAILABLE".into());
         }
         if matches!(&bundle, BackendStart::Launch(bundle) if !super::preparation::matches_node_identity(bundle))
@@ -829,6 +829,7 @@ impl Host {
             bundle,
             Instant::now() + Duration::from_secs(30),
             temporary.as_deref(),
+            options.engine == contract::Engine::Firefox && options.mode == contract::Mode::Headed,
         )
         .await
         .map_err(|cause| Error::caused("DRIVER_START_FAILED", cause))?;
@@ -838,6 +839,14 @@ impl Host {
         self.state.lock().expect("Browser owner").identity = Some(
             json!({"driverVersion":identity.driver_version,"nodeVersion":identity.node_version,"nodeSha256":identity.node_sha256,"coreSha256":identity.core_sha256,"browserRevision":options.engine.revision(),"mode":options.mode}),
         );
+        if identity.linux_firefox_capture {
+            self.state
+                .lock()
+                .expect("Browser owner")
+                .identity
+                .as_mut()
+                .expect("Runtime identity")["captureRecipe"] = json!("linux-firefox-native-v1");
+        }
         let events = driver.take_events().ok_or("EVENT_OWNER_MISSING")?;
         *self.connection.lock().expect("Connection owner") = Some(connection.clone());
         *slot = Some(driver);

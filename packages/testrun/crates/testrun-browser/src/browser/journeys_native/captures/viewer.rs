@@ -4,6 +4,10 @@ use canonic_testrun_host::local::{read as ipc_read, write as ipc_write};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 pub(super) async fn exercise(session: &Session, page: Reference) {
     let started = successful(
         session,

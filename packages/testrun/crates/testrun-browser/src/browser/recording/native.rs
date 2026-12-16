@@ -1,11 +1,18 @@
 //! Exclusive native H.264 writer capsule; unsafe FFI stays inside this adapter.
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use crate::error::{Error, Result};
 #[cfg(target_os = "macos")]
 use std::ffi::{CString, c_char, c_void};
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use std::path::Path;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(in crate::browser) use linux::available;
+#[cfg(target_os = "linux")]
+pub(super) use linux::{Writer, verify};
 
 #[cfg(windows)]
 mod windows;
@@ -14,7 +21,7 @@ pub(in crate::browser) use windows::available;
 #[cfg(windows)]
 pub(super) use windows::{Writer, verify};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(super) fn verify(
     path: &Path,
     _width: u32,
@@ -60,12 +67,12 @@ pub(super) fn corners(path: &Path) -> [u8; 12] {
     rgb
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(super) struct Writer {
     #[cfg(target_os = "macos")]
     handle: *mut c_void,
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Writer {
     pub fn open(path: &Path, width: u32, height: u32) -> Result<Self> {
         #[cfg(target_os = "macos")]
@@ -144,7 +151,7 @@ impl Writer {
         }
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Drop for Writer {
     fn drop(&mut self) {
         #[cfg(target_os = "macos")]

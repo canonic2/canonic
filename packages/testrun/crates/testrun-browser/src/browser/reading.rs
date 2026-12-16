@@ -1,7 +1,8 @@
 //! Shared browser-side selector/ARIA adapter; Rust owns routing and byte bounds.
 
 #[cfg(all(test, feature = "acceptance-browser-lifecycle"))]
-pub const SECURE_FIXTURE: &str = include_str!("../../tests/fixtures/browser/secure-aria.html");
+pub const SECURE_FIXTURE: &str =
+    include_str!("../../../testrun/tests/fixtures/browser/secure-aria.html");
 
 pub fn selector(browser: &str) -> String {
     format!(

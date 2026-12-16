@@ -565,8 +565,9 @@ mod tests {
                 let created = connection.call(None,"Target.createTarget",json!({"url":"about:blank#testrun-storage-probe","browserContextId":context["browserContextId"],"hidden":true,"background":true}),super::super::Lane::Ordinary,deadline).await.unwrap();
                 let mut observed = Vec::new();
                 while let Some(item) = events.try_next() {
-                    if let super::super::EventItem::Event(event) = item {
-                        if event.method.starts_with("Target.") { observed.push(json!({"method":event.method,"params":event.params})); }
+                    if let super::super::EventItem::Event(event) = item
+                        && event.method.starts_with("Target.") {
+                        observed.push(json!({"method":event.method,"params":event.params}));
                     }
                 }
                 let info = connection.call(None,"Target.getTargetInfo",json!({"targetId":created["targetId"]}),super::super::Lane::Ordinary,deadline).await.unwrap();

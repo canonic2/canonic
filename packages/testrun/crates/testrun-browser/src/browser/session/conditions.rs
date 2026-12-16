@@ -60,15 +60,7 @@ impl Host {
             &mut progress,
         )
         .await
-        .map_err(|mut error| {
-            let sdk_timeout = error.failure_evidence().is_some_and(|evidence| {
-                evidence["source"] == "sdk-reply" && evidence["kind"] == "timeout"
-            });
-            if sdk_timeout || (error.code == "NOT_DISPATCHED" && Instant::now() >= deadline) {
-                error.code = "CONDITION_TIMEOUT";
-            }
-            progress.timeout(error)
-        })
+        .map_err(|error| progress.timeout(wait_failure(error, deadline)))
     }
     #[expect(
         clippy::too_many_arguments,
@@ -145,7 +137,11 @@ impl Host {
         } else if Instant::now() >= deadline {
             return Err("CONDITION_TIMEOUT".into());
         }
-        if self.state.lock().expect("Browser owner").phase != Phase::Ready {
+        let state = self.state.lock().expect("Browser owner");
+        if state.phase == Phase::Lost && state.failure.as_deref() == Some("BACKEND_LOST") {
+            return Err("BACKEND_LOST".into());
+        }
+        if state.phase != Phase::Ready {
             return Err("SESSION_NOT_READY".into());
         }
         Ok(())
@@ -240,5 +236,83 @@ impl Host {
             current = parent;
         }
         Err("FRAME_DEPTH_BOUNDS".into())
+    }
+}
+
+fn wait_failure(mut error: Error, deadline: Instant) -> Error {
+    let evidence = error.failure_evidence();
+    if evidence.as_ref().is_some_and(|evidence| {
+        evidence["source"] == "driver-transport" && evidence["kind"] == "lost"
+    }) {
+        // The read-only wait cannot complete after transport loss. Preserve its
+        // dispatch witness without applying this rule to evaluation or input.
+        error.code = "BACKEND_LOST";
+    } else if evidence
+        .as_ref()
+        .is_some_and(|evidence| evidence["source"] == "sdk-reply" && evidence["kind"] == "timeout")
+        || (error.code == "NOT_DISPATCHED" && Instant::now() >= deadline)
+    {
+        error.code = "CONDITION_TIMEOUT";
+    }
+    error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_flight_wait_reports_loss_without_erasing_dispatch_uncertainty() {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let error = wait_failure(
+            Error::from(connection::Error::Lost {
+                dispatch: connection::Dispatch::PossiblyDispatched,
+            }),
+            deadline,
+        );
+        assert_eq!(error.code, "BACKEND_LOST");
+        assert_eq!(
+            error.failure_evidence().unwrap(),
+            json!({"source":"driver-transport","kind":"lost","dispatch":"possibly-dispatched"})
+        );
+        let timeout = wait_failure(
+            Error::from(connection::Error::Timeout {
+                dispatch: connection::Dispatch::PossiblyDispatched,
+            }),
+            deadline,
+        );
+        assert_eq!(timeout.code, "OUTCOME_UNKNOWN");
+        // Input and evaluation still use the conservative shared conversion.
+        assert_eq!(
+            Error::from(connection::Error::Lost {
+                dispatch: connection::Dispatch::PossiblyDispatched,
+            })
+            .code,
+            "OUTCOME_UNKNOWN"
+        );
+    }
+
+    #[test]
+    fn waiting_condition_preserves_observed_backend_loss() {
+        let directory = tempfile::tempdir().unwrap();
+        let private = directory.path().join("state");
+        crate::artifacts::directory(&private).unwrap();
+        let options: LaunchOptions = serde_json::from_value(json!({"engine":"firefox"})).unwrap();
+        let mut state = State::connection(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), &options);
+        state.phase = Phase::Ready;
+        let journal = Journal::create(&private, state.connection).unwrap();
+        let host = Host::new(state, journal, None);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        host.condition_ready(None, deadline).unwrap();
+        host.set_failure("BACKEND_LOST");
+        assert_eq!(
+            host.condition_ready(None, deadline).unwrap_err().code,
+            "BACKEND_LOST"
+        );
+        host.set_failure("OUTCOME_UNKNOWN");
+        assert_eq!(
+            host.condition_ready(None, deadline).unwrap_err().code,
+            "SESSION_NOT_READY"
+        );
     }
 }

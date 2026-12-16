@@ -145,7 +145,7 @@ impl Session {
             details: Mutex::new(json!({})),
             control: Default::default(),
             changed: Default::default(),
-            #[cfg(feature = "acceptance-browser-lifecycle")]
+            #[cfg(all(test, feature = "acceptance-browser-lifecycle"))]
             native_pid: Default::default(),
         });
         let connection = shared.state.lock().unwrap().connection;
@@ -212,7 +212,7 @@ impl Session {
             if !supported {
                 return Err("HOST_UNAVAILABLE".into());
             }
-        } else if !crate::browser::preparation::macos_bundle_host() {
+        } else if !crate::browser::preparation::unix_bundle_host() {
             return Err("HOST_UNAVAILABLE".into());
         }
         chrome_options(&options.context)?;

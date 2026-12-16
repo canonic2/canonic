@@ -87,7 +87,7 @@ pub struct Index {
     closing: BTreeSet<Uuid>,
     suspended: BTreeSet<Uuid>,
     lost: bool,
-    #[cfg(all(test, feature = "acceptance-browser-public"))]
+    #[cfg(all(feature = "test-support", feature = "acceptance-browser-public"))]
     pub resource_observations: Vec<Value>,
 }
 
@@ -106,7 +106,7 @@ impl Index {
             closing: BTreeSet::new(),
             suspended: BTreeSet::new(),
             lost: false,
-            #[cfg(all(test, feature = "acceptance-browser-public"))]
+            #[cfg(all(feature = "test-support", feature = "acceptance-browser-public"))]
             resource_observations: Vec::new(),
         }
     }
@@ -741,7 +741,7 @@ impl Index {
     /// Apply events before exposing dependent references. Inconsistent admitted
     /// transitions fence the epoch; foreign metadata cannot create authority.
     pub fn apply(&mut self, event: Event) -> Result<(), ResourceError> {
-        #[cfg(all(test, feature = "acceptance-browser-public"))]
+        #[cfg(all(feature = "test-support", feature = "acceptance-browser-public"))]
         if self.resource_observations.len() < 256
             && matches!(
                 event.method.as_str(),

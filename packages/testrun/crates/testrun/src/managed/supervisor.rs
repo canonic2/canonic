@@ -102,6 +102,9 @@ impl Supervisor {
         let epoch = connection.epoch.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("testrun-device-{generation}"))
+            // The actor polls the same large product futures as the main
+            // runtime. Its default 2 MiB stack aborts unoptimized Linux builds.
+            .stack_size(16 * 1024 * 1024)
             .spawn(move || supervisor.supervise(connection, &receiver));
         if spawned.is_err() {
             self.finished(&epoch);

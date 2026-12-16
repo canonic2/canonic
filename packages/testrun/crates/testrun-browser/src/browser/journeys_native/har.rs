@@ -18,6 +18,10 @@ cell!(item_four_har_firefox_headed, Firefox, Headed);
 cell!(item_four_har_webkit_headless, Webkit, Headless);
 cell!(item_four_har_webkit_headed, Webkit, Headed);
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn run(engine: Engine, mode: Mode) {
     std::env::var_os("TESTRUN_BROWSER_ROOT").expect("Select a private browser cache");
     let site = super::investigation::Site::start().await;
@@ -78,11 +82,12 @@ async fn run(engine: Engine, mode: Mode) {
     }
     crate::artifacts::write(&path, &serde_json::to_vec(&value).unwrap()).unwrap();
     let bundle = if engine == Engine::Chrome {
-        Bundle::Chrome(
-            super::super::preparation::prepare_chrome(|_| {})
+        Bundle::Chrome {
+            bundle: super::super::preparation::prepare_chrome(|_| {})
                 .await
                 .unwrap(),
-        )
+            disposable_profile: false,
+        }
     } else {
         Bundle::Playwright(
             super::super::preparation::prepare(engine, |_| {})
@@ -102,6 +107,7 @@ async fn run(engine: Engine, mode: Mode) {
             mode,
             context: Default::default(),
         },
+        None,
         &state,
     )
     .unwrap();
@@ -156,6 +162,10 @@ async fn run(engine: Engine, mode: Mode) {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn automatic(
     session: &Session,
     page: Reference,

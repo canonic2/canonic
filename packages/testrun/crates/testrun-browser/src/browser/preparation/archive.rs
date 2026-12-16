@@ -15,7 +15,7 @@ fn invalid() -> Error {
     )
 }
 
-fn digest(path: &Path) -> Result<String> {
+pub(super) fn digest(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path).map_err(io)?;
     let mut hash = Sha256::new();
     let mut buffer = [0; 65536];
@@ -390,7 +390,10 @@ pub(super) fn seal(root: &Path, artifact: &Artifact) -> Result<()> {
             "Extracted executable differs from its pinned SHA-256",
         )
     })?;
-    let record = json!({"id":artifact.id,"archiveSha256":artifact.sha256,"archiveBytes":artifact.bytes,"treeSha256":tree_sha256,"source":artifact.url,"license":artifact.license});
+    let mut record = json!({"id":artifact.id,"archiveSha256":artifact.sha256,"archiveBytes":artifact.bytes,"treeSha256":tree_sha256,"source":artifact.url,"license":artifact.license});
+    if artifact.id == super::firefox_capture::ARTIFACT {
+        record["recipeSha256"] = json!(super::firefox_capture::recipe_sha256());
+    }
     crate::artifacts::write(
         &root.join("verified.json"),
         &serde_json::to_vec(&record).map_err(|_| invalid())?,
@@ -436,6 +439,8 @@ pub(super) fn verify_install(root: &Path, artifact: &Artifact) -> Result<()> {
 
 pub(super) fn matches_receipt(record: &Value, artifact: &Artifact) -> bool {
     record["id"] == artifact.id
+        && (artifact.id != super::firefox_capture::ARTIFACT
+            || record["recipeSha256"] == super::firefox_capture::recipe_sha256())
         && record["archiveSha256"] == artifact.sha256
         && record["archiveBytes"] == artifact.bytes
         && record["treeSha256"].as_str().is_some_and(|digest| {

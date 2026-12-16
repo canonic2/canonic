@@ -3,6 +3,75 @@ use super::*;
 use base64::Engine as _;
 use std::sync::atomic::Ordering;
 
+fn admit_frame(source: &mut crate::browser::preview::Source<String>, sequence: u64) -> bool {
+    // Observe every delivered frame before sampling. Otherwise deliberately
+    // sampled frames are counted again as missing frames on the next publish.
+    source.source_dropped += sequence.saturating_sub(source.source_sequence + 1);
+    source.source_sequence = sequence;
+    !source.frames.borrow().as_ref().is_some_and(|frame| {
+        frame.received.elapsed() < Duration::from_secs_f64(1.0 / f64::from(source.options.fps))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn cadence_sampling_preserves_real_loss_without_counting_sampled_frames_twice() {
+    use crate::browser::preview::{Options, Source};
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    let reference = Reference {
+        connection_id: Uuid::new_v4(),
+        id: Uuid::new_v4(),
+        generation: Uuid::new_v4(),
+    };
+    let frame = Arc::new(crate::media::Frame {
+        packet: Vec::new(),
+        metadata: Value::Null,
+        configuration: None,
+        received: std::time::Instant::now(),
+    });
+    let (frames, _receiver) = tokio::sync::watch::channel(Some(frame));
+    let mut source = Source {
+        reference,
+        page: reference,
+        wire: String::new(),
+        epoch: Uuid::new_v4(),
+        options: Options {
+            quality: 75,
+            fps: 1,
+        },
+        bounds: crate::browser::contract::Viewport {
+            width: 640,
+            height: 360,
+        },
+        frames,
+        alive: Arc::new(AtomicBool::new(true)),
+        interruptions: Arc::new(AtomicU64::new(0)),
+        state: "live",
+        sequence: 1,
+        document_floor: 0,
+        frame: None,
+        geometry: None,
+        viewport_epoch: Uuid::new_v4(),
+        failure: None,
+        viewer: None,
+        preview_active: true,
+        recordings: Default::default(),
+        discarded: 0,
+        source_sequence: 1,
+        source_dropped: 0,
+    };
+    assert!(!admit_frame(&mut source, 2));
+    assert!(!admit_frame(&mut source, 3));
+    assert_eq!(source.source_dropped, 0);
+    // Frames 4 and 5 were lost in the bounded lane, independently of sampling.
+    assert!(!admit_frame(&mut source, 6));
+    assert_eq!(source.source_dropped, 2);
+    assert_eq!(source.discarded, 0);
+    source.frames.send_replace(None);
+    assert!(admit_frame(&mut source, 7));
+    assert_eq!(source.source_dropped, 2);
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "One publication fences source/document epochs before publishing decoded pixels and their coordinate observation together"
@@ -29,11 +98,7 @@ pub(super) async fn run(
                         entry.source.frames.send_replace(None);
                         return None;
                     }
-                    if entry.source.frames.borrow().as_ref().is_some_and(|frame| {
-                        frame.received.elapsed()
-                            < Duration::from_secs_f64(1.0 / f64::from(entry.source.options.fps))
-                    }) {
-                        entry.source.discarded += 1;
+                    if !admit_frame(&mut entry.source, raw.source_sequence) {
                         return None;
                     }
                     Some((*reference, entry.scope.clone()))
@@ -50,6 +115,7 @@ pub(super) async fn run(
         let (raw, bytes, width, height, geometry) = match result {
             Ok(frame) => frame,
             Err(_) => {
+                entry.source.discarded += 1;
                 entry.decode_failures = entry.decode_failures.saturating_add(1);
                 entry.source.state = "reconfiguring";
                 entry.source.frames.send_replace(None);
@@ -77,10 +143,6 @@ pub(super) async fn run(
         }
         source.geometry = Some(geometry.clone());
         source.sequence += 1;
-        source.source_dropped += raw
-            .source_sequence
-            .saturating_sub(source.source_sequence + 1);
-        source.source_sequence = raw.source_sequence;
         let viewport = &geometry["viewport"];
         let exact = viewport["width"] == width
             && viewport["height"] == height

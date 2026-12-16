@@ -2729,6 +2729,19 @@ mod tests {
             .is_err()
         );
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn headed_firefox_matches_the_x11_capture_scale() {
+        let launch: LaunchOptions =
+            serde_json::from_value(json!({"engine":"firefox","mode":"headed"})).unwrap();
+        let options = launch.wire();
+        assert_eq!(options["headless"], false);
+        assert_eq!(
+            options["firefoxUserPrefs"]["layout.css.devPixelsPerPx"],
+            "1.0"
+        );
+    }
+
     #[test]
     fn backend_selection_and_options_refuse_before_allocation() {
         let launch: LaunchOptions =

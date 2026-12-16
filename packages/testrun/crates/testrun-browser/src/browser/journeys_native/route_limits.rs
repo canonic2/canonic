@@ -57,6 +57,10 @@ async fn fulfill(session: &Session, callback: Reference, body: &str) {
     .await;
     assert!(value.get("handlerCleanupPending").is_none(), "{value}");
 }
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 pub(super) async fn exercise(session: &Session, page: Reference, context: Reference, base: &str) {
     let pattern = format!("{base}/limited?request=*");
     let mut ids = Vec::new();

@@ -37,6 +37,7 @@ async fn run(engine: Engine, mode: Mode) {
             mode,
             context: Default::default(),
         },
+        None,
         &directory,
     )
     .unwrap();

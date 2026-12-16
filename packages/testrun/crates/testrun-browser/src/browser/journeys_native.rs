@@ -72,7 +72,10 @@ async fn run_item(engine: Engine, mode: Mode, media: bool) {
     let private = root.path().join("state");
     crate::artifacts::directory(&private).unwrap();
     let bundle = if engine == Engine::Chrome {
-        Bundle::Chrome(super::preparation::prepare_chrome(|_| {}).await.unwrap())
+        Bundle::Chrome {
+            bundle: super::preparation::prepare_chrome(|_| {}).await.unwrap(),
+            disposable_profile: false,
+        }
     } else {
         Bundle::Playwright(super::preparation::prepare(engine, |_| {}).await.unwrap())
     };
@@ -93,6 +96,7 @@ async fn run_item(engine: Engine, mode: Mode, media: bool) {
                 ..ContextOptions::default()
             },
         },
+        None,
         &private,
     )
     .unwrap();

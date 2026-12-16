@@ -26,7 +26,7 @@ fn respond(path: &str) -> (&'static str, &'static str, String) {
 <label for=avatar>Avatar</label>
 <input id=avatar type=file style="display:none" onchange="f.textContent = this.files[0].name + ':' + this.files[0].size">
 <p id=f></p>
-<a href="/export.csv">Export</a>
+<a href="/export.csv" download="export.csv">Export</a>
 <a href="/popup" target="_blank">Receipt</a>
 <button onclick="s.textContent = window.open('/popup') ? 'Opened' : 'Blocked'">Open receipt</button>
 <p id=s></p>"#

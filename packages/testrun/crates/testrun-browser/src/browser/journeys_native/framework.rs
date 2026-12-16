@@ -44,6 +44,10 @@ async fn evaluate(session: &Session, page: Reference, expression: &str) -> Value
     .await["value"]["value"]
         .clone()
 }
+#[expect(
+    clippy::too_many_lines,
+    reason = "One native browser acceptance scenario retains its setup, state assertions and cleanup in order"
+)]
 async fn run(engine: Engine, mode: Mode) {
     asset(false);
     asset(true);
@@ -53,11 +57,12 @@ async fn run(engine: Engine, mode: Mode) {
     let directory = root.path().join("state");
     crate::artifacts::directory(&directory).unwrap();
     let bundle = if engine == Engine::Chrome {
-        Bundle::Chrome(
-            super::super::preparation::prepare_chrome(|_| {})
+        Bundle::Chrome {
+            bundle: super::super::preparation::prepare_chrome(|_| {})
                 .await
                 .unwrap(),
-        )
+            disposable_profile: false,
+        }
     } else {
         Bundle::Playwright(
             super::super::preparation::prepare(engine, |_| {})
@@ -77,6 +82,7 @@ async fn run(engine: Engine, mode: Mode) {
             mode,
             context: Default::default(),
         },
+        None,
         &directory,
     )
     .unwrap();

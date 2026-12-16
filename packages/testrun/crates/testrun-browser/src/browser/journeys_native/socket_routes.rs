@@ -228,10 +228,6 @@ async fn automatic_forwarding(session: &Session, route: &Value, page: Reference,
         json!({"bytes":[0,1,2,255],"code":1001,"reason":"Acme relay closed","wasClean":true,"readyState":3})
     );
 }
-#[expect(
-    clippy::too_many_lines,
-    reason = "One owned engine cell verifies route precedence, mock bytes, future documents and real relay with cleanup"
-)]
 async fn run(engine: Engine, mode: Mode) {
     std::env::var_os("TESTRUN_BROWSER_ROOT").expect("Select a private browser cache");
     let site = Site::start().await;
@@ -239,11 +235,12 @@ async fn run(engine: Engine, mode: Mode) {
     let directory = root.path().join("state");
     crate::artifacts::directory(&directory).unwrap();
     let bundle = if engine == Engine::Chrome {
-        Bundle::Chrome(
-            super::super::preparation::prepare_chrome(|_| {})
+        Bundle::Chrome {
+            bundle: super::super::preparation::prepare_chrome(|_| {})
                 .await
                 .unwrap(),
-        )
+            disposable_profile: false,
+        }
     } else {
         Bundle::Playwright(
             super::super::preparation::prepare(engine, |_| {})
@@ -263,6 +260,7 @@ async fn run(engine: Engine, mode: Mode) {
             mode,
             context: Default::default(),
         },
+        None,
         &directory,
     )
     .unwrap();

@@ -22,10 +22,10 @@ use tokio::{
 };
 
 mod native;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 mod pixels;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) use native::available;
 
 pub(super) fn private_directory(parent: &Path) -> Result<PathBuf> {
@@ -243,10 +243,13 @@ impl Movie {
                 .as_nanos()
                 .min(u128::from(u64::MAX)) as u64
         };
+        // Linux MP4 timestamps have microsecond resolution. Keep newer
+        // pre-start frames distinct instead of declining their newer content.
+        let minimum_step = if cfg!(target_os = "linux") { 1_000 } else { 1 };
         let pts = if self.frames == 0 {
             0
         } else {
-            pts.max(self.last_pts + 1)
+            pts.max(self.last_pts + minimum_step)
         };
         if self.writer.append(&frame.packet[24 + metadata..], pts)? {
             self.frames += 1;
@@ -350,6 +353,8 @@ fn finalize(
     let omitted_segments = movie.omitted_segments;
     movie.writer.finish(end)?;
     let verification = native::verify(&temporary, width, height, frames)?;
+    #[cfg(target_os = "linux")]
+    verify_timing(&verification, movie.last_pts, end)?;
     if verification["decodedFrames"] != frames || frames == 0 {
         return Err(Error::new(
             "INVALID_ARTIFACT",
@@ -411,6 +416,99 @@ pub fn schemas(reference: &Value) -> Vec<Value> {
         ));
     }
     result
+}
+
+/// A decoded track must preserve the admitted timeline as well as frame count.
+/// The Linux muxer uses one-microsecond ticks, so accept at most one tick of
+/// container quantization; a wrong timescale or truncated static tail must fail.
+#[cfg(any(target_os = "linux", test))]
+fn verify_timing(proof: &Value, last_pts: u64, end: u64) -> Result<()> {
+    if proof["lastPtsNs"]
+        .as_u64()
+        .is_none_or(|actual| actual.abs_diff(last_pts) > 1000)
+        || proof["endNs"]
+            .as_u64()
+            .is_none_or(|actual| actual.abs_diff(end) > 1000)
+    {
+        return Err(Error::new(
+            "INVALID_ARTIFACT",
+            "Decoded browser recording timeline differs from admitted frames",
+        )
+        .details(json!({"verification":proof,"expectedLastPtsNs":last_pts,"expectedEndNs":end})));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn linux_recording_timing_rejects_changed_timescale_and_truncated_static_tail() {
+    let proof = json!({"lastPtsNs":2_000_000_000u64,"endNs":2_001_000_000u64});
+    assert!(verify_timing(&proof, 2_000_000_999, 2_001_000_999).is_ok());
+    assert!(verify_timing(&proof, 2_000_002_000, 2_001_000_000).is_err());
+    assert!(verify_timing(&proof, 2_000_000_000, 3_001_000_000).is_err());
+    assert!(verify_timing(&json!({}), 0, 0).is_err());
+}
+
+#[cfg(all(test, target_os = "linux", feature = "acceptance-browser-lifecycle"))]
+#[test]
+fn linux_recording_preserves_the_newer_pre_start_frame_without_false_loss() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = private_directory(directory.path()).unwrap();
+    let recording = Reference {
+        connection_id: uuid::Uuid::new_v4(),
+        id: uuid::Uuid::new_v4(),
+        generation: uuid::Uuid::new_v4(),
+    };
+    let received = Instant::now();
+    let epoch = uuid::Uuid::new_v4();
+    let frame = |sequence: &str, color: [u8; 3]| {
+        let pixels = image::RgbImage::from_pixel(16, 16, image::Rgb(color));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&pixels)
+            .unwrap();
+        let metadata = json!({"seq":sequence,"sourceEpoch":epoch,"width":16,"height":16});
+        Arc::new(Frame {
+            packet: crate::media::encode(&metadata, &jpeg).unwrap(),
+            metadata,
+            configuration: None,
+            received,
+        })
+    };
+    let first = frame("1", [220, 30, 40]);
+    let newer = frame("2", [30, 220, 40]);
+    let started = received + Duration::from_millis(1);
+    let temporary = path.join(format!(".{}.partial.mp4", recording.id));
+    let mut movie = Movie::open(&temporary, &first, started).unwrap();
+    movie.append(first.clone(), None).unwrap();
+    movie.append(newer.clone(), None).unwrap();
+    assert_eq!(movie.last_frame.as_ref().unwrap().packet, newer.packet);
+    let (_sender, frames) = watch::channel(Some(newer));
+    let result = finalize(
+        movie,
+        Input {
+            recording,
+            page: recording,
+            options: Options::default(),
+            directory: path,
+            frames,
+            first,
+            started,
+            interruptions: Arc::new(AtomicU64::new(0)),
+            initial_interruptions: 0,
+            ready: Arc::new(AtomicBool::new(true)),
+            alive: Arc::new(AtomicBool::new(true)),
+            finalizing: Arc::new(AtomicBool::new(false)),
+        },
+        started + Duration::from_millis(5),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(result["status"], "complete", "{result}");
+    assert_eq!(result["statistics"]["droppedFrames"], 0, "{result}");
+    assert_eq!(result["statistics"]["encodedFrames"], 3, "{result}");
+    assert_eq!(result["verification"]["decodedFrames"], 3, "{result}");
 }
 
 #[cfg(all(test, any(windows, target_os = "macos")))]

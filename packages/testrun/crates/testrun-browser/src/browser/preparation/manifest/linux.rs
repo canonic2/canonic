@@ -15,15 +15,15 @@ pub(super) static NODE: Artifact = Artifact {
 };
 
 pub(super) static FIREFOX: Artifact = Artifact {
-    id: "firefox-1555-ubuntu24-x64",
+    id: super::super::firefox_capture::ARTIFACT,
     url: "https://cdn.playwright.dev/dbazure/download/playwright/builds/firefox/1555/firefox-ubuntu-24.04.zip",
     sha256: "564f74fa3c46cb83c6252145cf1569c95236c8c404d6a5a80cc736cf32265f0c",
     bytes: 116_377_639,
-    directory: "browsers/firefox-1555",
+    directory: "browsers-linux-capture-v1/firefox-1555",
     entry: "firefox/firefox",
     entry_sha256: None,
     zip: true,
-    license: "about:license (inside the Firefox distribution); https://www.mozilla.org/MPL/2.0/",
+    license: "about:license (inside Firefox); https://www.mozilla.org/MPL/2.0/; modified capture source: chrome/juggler/content/TargetRegistry.js inside firefox/omni.ja; recipe: https://github.com/canonic2/canonic/tree/main/packages/testrun/crates/testrun-browser/src/browser/preparation",
 };
 
 pub(super) static WEBKIT: Artifact = Artifact {
