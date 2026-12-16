@@ -5,6 +5,7 @@
 
 pub(crate) mod catalog;
 pub(crate) mod commands;
+pub(crate) mod directory_access;
 pub(crate) mod discovery;
 pub(crate) mod identity;
 pub(crate) mod init;

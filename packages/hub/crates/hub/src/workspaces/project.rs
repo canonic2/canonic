@@ -36,7 +36,7 @@ pub(crate) struct LinkedCheckout {
 }
 
 impl Location {
-    fn at(root: PathBuf) -> Self {
+    pub(crate) fn at(root: PathBuf) -> Self {
         let state = root.join(STATE);
         Self {
             root,
@@ -107,7 +107,7 @@ pub(crate) fn locate_canonical(start: PathBuf, explicit: bool) -> Result<Locatio
 
 /// Follows the link in `checkout` to its project, refusing a link whose
 /// project is missing or holds other state.
-fn follow(checkout: &Path) -> Result<Location> {
+pub(crate) fn follow(checkout: &Path) -> Result<Location> {
     let link: Link = storage::decode(&storage::read(&checkout.join(LINK))?)?;
     if link.version != LINK_VERSION
         || !super::model::valid_id(&link.project_id)

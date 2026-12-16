@@ -86,10 +86,10 @@ pub(crate) fn protected_files() -> &'static [&'static str] {
 mod choice;
 pub(crate) mod host_definition;
 pub(crate) use choice::IntegrationChoice;
+pub(in crate::review) mod access_roots;
 pub(in crate::review) mod activation;
 mod claude_permissions;
 mod codex_permissions;
-pub(in crate::review) mod codex_roots;
 mod connections;
 pub(crate) use activation::resume_launch as resume_mcp_launch;
 pub(in crate::review) mod legacy;
@@ -170,6 +170,11 @@ pub(in crate::review) struct Registration {
     /// Only roots appended by Shield; existing host entries are never adopted.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub(in crate::review) codex_write_roots: std::collections::BTreeSet<String>,
+    /// Directory-access roots Shield appended for agents other than Codex,
+    /// by agent ID. Older readers refuse the field rather than drop it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(in crate::review) access_roots:
+        std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// The exact publisher definition files Shield wrote, when one is set up.
     /// The record key predates Hub and stays `box_definition`.
     #[serde(

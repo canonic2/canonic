@@ -65,12 +65,12 @@ fn cancelled_codex_root_withdrawal_keeps_receipt_in_step_for_upkeep() {
     plan.previous = Some(committed.clone());
     plan.desired = Some(committed.clone());
     plan.files.clear();
-    super::super::codex_roots::prepare(
+    super::super::access_roots::prepare(
         root.path(),
         &mut plan.files,
         plan.previous.as_ref(),
         plan.desired.as_mut(),
-        &BTreeSet::new(),
+        &super::super::access_roots::Ownership::new(),
     )
     .unwrap();
     Store::open(root.path())
@@ -93,7 +93,8 @@ fn cancelled_codex_root_withdrawal_keeps_receipt_in_step_for_upkeep() {
             .is_empty()
     );
     assert!(
-        !super::super::codex_roots::holds(
+        !super::super::access_roots::holds(
+            "codex",
             files::read(root.path(), codex_permissions::CONFIG)
                 .unwrap()
                 .as_deref(),

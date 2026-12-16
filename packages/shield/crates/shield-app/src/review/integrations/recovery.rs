@@ -89,11 +89,15 @@ pub(in crate::review) fn prepare(
     if action == Action::Cancel
         && let Some(plan) = prepared.plan.as_mut()
     {
-        let roots = plan.desired.as_ref().map(|r| r.codex_write_roots.clone());
+        let roots = plan
+            .desired
+            .as_ref()
+            .map(|r| super::access_roots::owned(Some(r)))
+            .transpose()?;
         plan.previous.clone_from(&committed);
         plan.desired.clone_from(&committed);
         if let (Some(desired), Some(roots)) = (plan.desired.as_mut(), roots) {
-            desired.codex_write_roots = roots;
+            super::access_roots::record(desired, roots);
         }
     }
     let invalid_legacy = prepared
@@ -180,11 +184,11 @@ impl Prepared {
                 "Publish the originally approved integration fragments against the exact current files shown in this new review. Unrelated settings stay intact."
             )
         };
-        let unproven = super::codex_roots::unproven(&self.original).unwrap_or_default();
+        let unproven = super::access_roots::unproven(&self.original).unwrap_or_default();
         if !unproven.is_empty() {
             review["potential_unmanaged_write_roots"] = json!(unproven);
             review["effect"] = json!(format!(
-                "{} Pending Codex write-root additions may already be present without proven ownership. Review the listed candidates and keep user-owned entries. To return an intended grant to Shield management, remove that entry manually before running shield mcp setup.",
+                "{} Pending directory-access additions may already be present without proven ownership. Review the listed candidates and keep user-owned entries. To return an intended grant to Shield management, remove that entry manually before running shield mcp setup.",
                 review["effect"].as_str().unwrap_or_default()
             ));
         }
@@ -398,6 +402,9 @@ fn rebase_files(
     } else {
         reconcile::Conflict::KeepCurrent
     };
+    let review = action == Action::Review;
+    let previous_roots = super::access_roots::owned(original.previous.as_ref())?;
+    let desired_roots = super::access_roots::owned(original.desired.as_ref())?;
     let mut changes = vec![];
     for file in &original.files {
         let current = if legacy::asset_path(&file.path) {
@@ -405,79 +412,51 @@ fn rebase_files(
         } else {
             files::read(root, &file.path)?
         };
-        if file.path == codex_permissions::CONFIG {
-            let (mut after, roots, conflict) = super::codex_roots::recover(
+        let agent = super::access_roots::agent_for(&file.path).filter(|agent| {
+            previous_roots.contains_key(*agent) || desired_roots.contains_key(*agent)
+        });
+        let after = match agent {
+            None => rebase_file(
                 original,
+                action,
+                native_started,
+                mode,
                 file,
                 current.as_deref(),
-                action == Action::Review,
-            )?;
-            if action == Action::Cancel {
-                after = codex_permissions::cancel_settings(original, after.as_deref())?;
-            }
-            if let Some(desired) = desired.as_mut() {
-                desired.codex_write_roots = roots;
-            }
-            if conflict {
-                preserved.push(file.path.clone());
-            }
-            if current != after {
-                changes.push(files::Change {
-                    path: file.path.clone(),
-                    before: current,
-                    after,
-                });
-            }
-            continue;
-        }
-        if let Some(started) = native_started.filter(|_| file.path == claude_permissions::SETTINGS)
-        {
-            let at_before =
-                claude_permissions::same_settings(current.as_deref(), file.before.as_deref())?;
-            let at_after =
-                claude_permissions::same_settings(current.as_deref(), file.after.as_deref())?;
-            if action == Action::Cancel {
-                let after = claude_permissions::cancel_settings(
-                    original,
-                    current.as_deref(),
-                    started && at_after,
-                )?;
-                if after != current {
-                    changes.push(files::Change {
-                        path: file.path.clone(),
-                        before: current,
-                        after,
-                    });
+                preserved,
+            )?,
+            Some(agent) => {
+                // The roots member is recovered on its own: pending additions
+                // stay unproven while the rest of the file is reconciled.
+                let (member, roots) =
+                    super::access_roots::recover(original, agent, current.as_deref(), review)?;
+                if let Some(desired) = desired.as_mut() {
+                    let mut ownership = super::access_roots::owned(Some(&*desired))?;
+                    ownership.remove(agent);
+                    if !roots.is_empty() {
+                        ownership.insert(agent.to_owned(), roots);
+                    }
+                    super::access_roots::record(desired, ownership);
                 }
-                continue;
+                let stripped = files::Change {
+                    path: file.path.clone(),
+                    before: super::access_roots::without(agent, file.before.as_deref())?,
+                    after: super::access_roots::without(agent, file.after.as_deref())?,
+                };
+                let rest = super::access_roots::without(agent, current.as_deref())?;
+                let rest = rebase_file(
+                    original,
+                    action,
+                    native_started,
+                    mode,
+                    &stripped,
+                    rest.as_deref(),
+                    preserved,
+                )?;
+                super::access_roots::with_member_of(agent, rest.as_deref(), member.as_deref())?
             }
-            if !at_before && started != at_after {
-                return Err(Error::Invalid(
-                    "native permission ownership is ambiguous. Cancel the pending setup and review the current settings",
-                ));
-            }
-            reconcile::reconcile(
-                &file.path,
-                file.before.as_deref(),
-                file.after.as_deref(),
-                current.as_deref(),
-            )?;
-        }
-        if action == Action::Cancel && legacy::asset_path(&file.path) && file.before != file.after {
-            preserved.push(file.path.clone());
-            continue;
-        }
-        let (before, after) = if action == Action::Review {
-            (file.before.as_deref(), file.after.as_deref())
-        } else {
-            (file.after.as_deref(), file.before.as_deref())
         };
-        let (after, conflict) =
-            reconcile::resolve(&file.path, before, after, current.as_deref(), mode)?;
-        if conflict {
-            preserved.push(file.path.clone());
-        }
-        if current != after {
+        if after != current {
             changes.push(files::Change {
                 path: file.path.clone(),
                 before: current,
@@ -486,6 +465,55 @@ fn rebase_files(
         }
     }
     Ok(changes)
+}
+
+/// The recovered content of one planned file against `current`; `current`
+/// itself when it stays as it is. Conflicts and preserved legacy assets are
+/// added to `preserved`.
+fn rebase_file(
+    original: &Plan,
+    action: Action,
+    native_started: Option<bool>,
+    mode: reconcile::Conflict,
+    file: &files::Change,
+    current: Option<&str>,
+    preserved: &mut Vec<String>,
+) -> Result<Option<String>, Error> {
+    if let Some(started) = native_started.filter(|_| file.path == claude_permissions::SETTINGS) {
+        let at_before = claude_permissions::same_settings(current, file.before.as_deref())?;
+        let at_after = claude_permissions::same_settings(current, file.after.as_deref())?;
+        if action == Action::Cancel {
+            return claude_permissions::cancel_settings(original, current, started && at_after);
+        }
+        if !at_before && started != at_after {
+            return Err(Error::Invalid(
+                "native permission ownership is ambiguous. Cancel the pending setup and review the current settings",
+            ));
+        }
+        reconcile::reconcile(
+            &file.path,
+            file.before.as_deref(),
+            file.after.as_deref(),
+            current,
+        )?;
+    }
+    if action == Action::Cancel && legacy::asset_path(&file.path) && file.before != file.after {
+        preserved.push(file.path.clone());
+        return Ok(current.map(str::to_owned));
+    }
+    let (before, after) = if action == Action::Review {
+        (file.before.as_deref(), file.after.as_deref())
+    } else {
+        (file.after.as_deref(), file.before.as_deref())
+    };
+    let (mut after, conflict) = reconcile::resolve(&file.path, before, after, current, mode)?;
+    if conflict {
+        preserved.push(file.path.clone());
+    }
+    if action == Action::Cancel && file.path == codex_permissions::CONFIG {
+        after = codex_permissions::cancel_settings(original, after.as_deref())?;
+    }
+    Ok(after)
 }
 
 fn affected_paths(plan: &Plan) -> Vec<String> {
@@ -507,33 +535,42 @@ fn retain_proven_roots(
     registered: &mut Option<Registration>,
 ) {
     let Some(registered) = registered else { return };
-    let Ok(previous) = super::codex_roots::owned(committed) else {
+    let Ok(previous) = super::access_roots::owned(committed) else {
         return;
     };
-    // Unreadable settings are not evidence that proven ownership vanished.
-    registered.codex_write_roots.clone_from(&previous);
-    let Ok(current) = files::read(root, codex_permissions::CONFIG) else {
-        return;
-    };
-    if super::codex_roots::holds(current.as_deref(), &previous).is_err() {
-        return;
+    let mut retained = super::access_roots::Ownership::new();
+    for (agent, roots) in previous {
+        let Some(destination) = canonic_agent_kit::access::destination(&agent) else {
+            continue;
+        };
+        // Unreadable settings are not evidence that proven ownership vanished.
+        let present = files::read(root, destination.file)
+            .ok()
+            .and_then(|current| {
+                canonic_agent_kit::access::present(destination, current.as_deref()).ok()
+            });
+        // State-only cancellation cannot prove a pending write, but must
+        // retain committed ownership of surviving occurrences so later
+        // upkeep can revoke them.
+        let kept: super::access_roots::Roots = match present {
+            Some(present) => roots
+                .into_iter()
+                .filter(|root| present.contains(root))
+                .collect(),
+            None => roots,
+        };
+        if !kept.is_empty() {
+            retained.insert(agent, kept);
+        }
     }
-    // State-only cancellation cannot prove a pending write, but must retain
-    // committed ownership of surviving occurrences so later upkeep can revoke.
-    registered.codex_write_roots = previous
-        .into_iter()
-        .filter(|root| {
-            super::codex_roots::holds(current.as_deref(), &BTreeSet::from([root.clone()]))
-                .unwrap_or(false)
-        })
-        .collect();
+    super::access_roots::record(registered, retained);
 }
 
 fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
     let Some(registered) = registration else {
         return;
     };
-    let proven_roots = registered.codex_write_roots.clone();
+    let proven_roots = super::access_roots::owned(Some(registered)).unwrap_or_default();
     for adapter in crate::agents::ADAPTERS {
         let spec = adapter.spec();
         if paths.iter().any(|path| {
@@ -550,7 +587,6 @@ fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
             }
             if spec.id == "codex" {
                 registered.codex_mcp_permissions.clear();
-                registered.codex_write_roots.clear();
             }
         }
     }
@@ -588,13 +624,13 @@ fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
         }
         if !registered.native_covers("codex") {
             registered.codex_mcp_permissions.clear();
-            registered.codex_write_roots.clear();
         }
     }
     // Native connection authority may be dropped while committed root
     // ownership remains useful for a later safe withdrawal.
-    registered.codex_write_roots = proven_roots;
-    if registered.codex_write_roots.is_empty()
+    let no_roots = proven_roots.is_empty();
+    super::access_roots::record(registered, proven_roots);
+    if no_roots
         && registered.agents.is_empty()
         && registered.mcp_surfaces.is_empty()
         && registered.interceptor.is_none()

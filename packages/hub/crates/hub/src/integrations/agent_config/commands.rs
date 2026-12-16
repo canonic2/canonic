@@ -549,6 +549,18 @@ impl Publication {
             None => None,
         };
         let mut result = self.plan.apply(environment)?;
+        // Before Shield's setup, so a handover to Shield withdraws Hub's
+        // entries first and Shield never mistakes them for the user's.
+        let mut access_changed = false;
+        if result["scope"] == "project"
+            && let Some(root) = result["root"].as_str().map(std::path::PathBuf::from)
+        {
+            let report = super::directory_access::reconcile_checkout(&root);
+            access_changed = !report.changed.is_empty();
+            if let Some(access) = super::directory_access::view(&report) {
+                result["directory_access"] = access;
+            }
+        }
         if let Some((root, onboarding)) = onboarding {
             result["onboarding"] = onboarding;
             // Hub's entries, including Shield's hooks, are now in place.
@@ -556,7 +568,8 @@ impl Publication {
                 result["shield"] = report.view(root);
             }
         }
-        result["changed"] = json!(changed);
+        // Directory access changes agent settings too, so it counts.
+        result["changed"] = json!(changed || access_changed);
         if let Some(created) = created {
             result["creates"] = created;
         }

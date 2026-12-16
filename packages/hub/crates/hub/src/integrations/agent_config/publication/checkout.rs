@@ -308,6 +308,17 @@ pub(crate) fn readiness(project: &Path, checkout: &Path, kind: &str) -> Option<O
     ready(project, checkout, kind).unwrap_or(Some(Outcome::PublicationFailed))
 }
 
+/// Whether Hub's agent setup has published agents in `checkout`. Before that,
+/// the project or the checkout still awaits a person's review, and nothing
+/// may run there on its behalf.
+pub(crate) fn published(checkout: &Path) -> bool {
+    discovery::classify(checkout)
+        .ok()
+        .and_then(|classified| classified.project_root(checkout))
+        .and_then(|root| state::receipts(&root).ok())
+        .is_some_and(|(bytes, receipts)| bytes.is_some() && !receipts.agents.is_empty())
+}
+
 fn ready(project: &Path, checkout: &Path, kind: &str) -> Result<Option<Outcome>> {
     let Some(project) = discovery::classify(project)?.project_root(project) else {
         return Ok(None);
@@ -691,11 +702,34 @@ fn codex_reviewed(project: &Path, checkout: &Path) -> Result<bool> {
     let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
         return Ok(false);
     };
-    Ok(document.iter().all(|(key, item)| {
-        key == "mcp_servers"
-            && item
-                .as_table_like()
-                .is_some_and(|table| table.iter().all(|(alias, _)| servers.contains(alias)))
+    // Workspace directory access writes `writable_roots` here. A trusted
+    // launch loads it, so it counts as reviewed only when every root is the
+    // checkout or one of its verified workspace members: what Hub or Shield
+    // publishes. Any other root, or any other sandbox key, could widen what
+    // Codex may write and keeps the launch unreviewed.
+    let mut allowed = None;
+    let mut roots_reviewed = |table: &dyn toml_edit::TableLike| {
+        let allowed = allowed.get_or_insert_with(|| {
+            let mut allowed = crate::workspaces::checkouts::members(&project.path, &checkout.path);
+            allowed.extend(checkout.path.canonicalize().ok());
+            allowed
+        });
+        table.iter().all(|(key, item)| {
+            key == "writable_roots"
+                && item.as_array().is_some_and(|roots| {
+                    roots.iter().all(|root| {
+                        root.as_str()
+                            .is_some_and(|root| allowed.iter().any(|path| path == Path::new(root)))
+                    })
+                })
+        })
+    };
+    Ok(document.iter().all(|(key, item)| match key {
+        "mcp_servers" => item
+            .as_table_like()
+            .is_some_and(|table| table.iter().all(|(alias, _)| servers.contains(alias))),
+        "sandbox_workspace_write" => item.as_table_like().is_some_and(&mut roots_reviewed),
+        _ => false,
     }))
 }
 
@@ -1066,6 +1100,23 @@ mod tests {
         ] {
             fs::write(&config, format!("{extra}{published}")).unwrap();
             assert!(!reviewed(), "{extra}");
+        }
+        // Directory access keeps the launch reviewed only for roots Hub or
+        // Shield publishes: the checkout and its verified members. This one
+        // has no workspace record, so it has no members.
+        let roots = |roots: &str, extra: &str| {
+            format!("{published}[sandbox_workspace_write]\nwritable_roots = [{roots}]\n{extra}")
+        };
+        let own = format!("{:?}", checkout.path.to_str().unwrap());
+        fs::write(&config, roots(&own, "")).unwrap();
+        assert!(reviewed(), "the checkout itself");
+        for (listed, extra) in [
+            ("\"/\"".to_owned(), ""),
+            (format!("{own}, {:?}", project.path.to_str().unwrap()), ""),
+            (own.clone(), "network_access = true\n"),
+        ] {
+            fs::write(&config, roots(&listed, extra)).unwrap();
+            assert!(!reviewed(), "{listed} {extra}");
         }
         // Hub's own entry must be in place, as published.
         fs::write(&config, published.replace("\"acme\"\n", "\"other\"\n")).unwrap();

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added the `access` module for agents' native directory-access settings: per-agent destinations (Claude Code `permissions.additionalDirectories`, Codex `writable_roots`, Gemini CLI `context.includeDirectories`, OpenCode version 1 `permission.external_directory`), root validation, parent collapse, and an owned merge that adds only missing entries, withdraws one occurrence of each owned root and preserves user entries, duplicates and surrounding settings. OpenCode allow maps keep their pattern order, and roots that would widen access there are not granted. A withdrawal that empties the setting removes it, and its parent object when nothing else is left.
+
 ## 0.11.0
 
 - Added shared MCP entry codecs in `entries`, multi-event hook codecs in `hooks`, Codex approval helpers in `codex`, configuration-host metadata, native PATH discovery, and `TerminalOptions` for consumers that require terminal confirmation.

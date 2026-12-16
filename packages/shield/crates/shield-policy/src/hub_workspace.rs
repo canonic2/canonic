@@ -35,6 +35,8 @@ impl ManagedRoots {
         }
     }
 
+    /// The verified workspace checkouts of the Hub project root `project`,
+    /// for policy evaluation there.
     #[must_use]
     pub fn new(project: &Path) -> Self {
         #[cfg(not(unix))]
@@ -44,6 +46,79 @@ impl ManagedRoots {
             registry: unix::account_home().and_then(|home| unix::registry(&home, project)),
             #[cfg(not(unix))]
             roots: [],
+        }
+    }
+
+    /// The verified Hub folders related to `project`, other than `project`
+    /// itself, sorted, for granting an agent working there access to them:
+    /// for a Hub project root, its verified workspace checkouts; for a
+    /// verified workspace checkout, the project root it was created from and
+    /// that project's other verified checkouts. Unverified links list nothing.
+    /// Callers collapse folders inside another listed folder.
+    ///
+    /// Only the published directory-access setting follows the workspace
+    /// link. [`Self::new`] does not, so a workspace's policy roots,
+    /// exclusions and protected paths never take in the project root or its
+    /// sibling checkouts.
+    #[must_use]
+    pub fn members(project: &Path) -> Vec<PathBuf> {
+        let Ok(project) = project.canonicalize() else {
+            return Vec::new();
+        };
+        #[cfg(unix)]
+        let managed = Self {
+            registry: unix::account_home().and_then(|home| {
+                unix::registry(&home, &project).or_else(|| unix::linked(&home, &project))
+            }),
+        };
+        #[cfg(not(unix))]
+        let managed = Self { roots: [] };
+        managed.members_of(&project)
+    }
+
+    fn members_of(&self, project: &Path) -> Vec<PathBuf> {
+        if !self.is_for(project) {
+            return Vec::new();
+        }
+        // A folder holding the project is a broader parent, except the
+        // project root a workspace was created from, which is a member even
+        // when the workspace lies inside it. A folder inside the project is
+        // already covered by it.
+        let mut roots: Vec<PathBuf> = self
+            .paths(None)
+            .filter(|root| !root.starts_with(project))
+            .filter(|root| self.is_main(root) || !project.starts_with(root))
+            .map(Path::to_path_buf)
+            .collect();
+        roots.sort();
+        roots
+    }
+
+    fn is_for(&self, project: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            self.registry
+                .as_ref()
+                .is_some_and(|registry| registry.is_for(project))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (self, project);
+            false
+        }
+    }
+
+    fn is_main(&self, root: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            self.registry
+                .as_ref()
+                .is_some_and(|registry| registry.main() == Some(root))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (self, root);
+            false
         }
     }
 
@@ -114,6 +189,10 @@ mod unix {
         project: PathBuf,
         root_id: String,
         workspaces: Vec<ListedCheckout>,
+        /// For a record read through a verified workspace link, that
+        /// workspace's checkout, which the record no longer lists.
+        #[serde(skip)]
+        member: Option<PathBuf>,
     }
 
     #[derive(Deserialize)]
@@ -169,6 +248,33 @@ mod unix {
         Some(registry)
     }
 
+    /// The record of the project a workspace `checkout` was created from,
+    /// when that record lists `checkout` and its live metadata verifies it.
+    /// The checkout itself is dropped from the listed workspaces; the project
+    /// root becomes [`Registry::main`].
+    pub(super) fn linked(home: &Path, checkout: &Path) -> Option<Registry> {
+        let checkout = checkout.canonicalize().ok()?;
+        let link: Link = decode(&read(&checkout.join(LINK), 16 * 1024, false)?)?;
+        if link.version != LINK_VERSION {
+            return None;
+        }
+        let main = checkout.join(&link.project).canonicalize().ok()?;
+        if main == checkout {
+            return None;
+        }
+        let mut registry = registry(home, &main)?;
+        let entry = registry
+            .workspaces
+            .iter()
+            .find(|entry| entry.checkout == checkout)?;
+        live(entry, &main, &registry.root_id)?;
+        registry
+            .workspaces
+            .retain(|entry| entry.checkout != checkout);
+        registry.member = Some(checkout);
+        Some(registry)
+    }
+
     /// Whether Hub's record of `main` lists `checkout` and its live metadata
     /// verifies it, with only Gate entries bound when `gate` is set.
     pub(super) fn verifies(home: &Path, checkout: &Path, main: &Path, gate: bool) -> bool {
@@ -189,9 +295,15 @@ mod unix {
     }
 
     impl Registry {
-        /// Whether this record belongs to the canonical `project`.
+        /// Whether this record belongs to the canonical `project`: the
+        /// project root, or the verified workspace it was read for.
         pub(super) fn is_for(&self, project: &Path) -> bool {
-            self.project == project
+            self.project == project || self.member.as_deref() == Some(project)
+        }
+
+        /// The project root, when this record was read for a workspace.
+        pub(super) fn main(&self) -> Option<&Path> {
+            self.member.as_ref().map(|_| self.project.as_path())
         }
 
         pub(super) fn paths<'a>(
@@ -204,19 +316,24 @@ mod unix {
         }
 
         /// Listed checkouts `relevant` selects that pass live verification,
-        /// each verified at most once per record.
+        /// each verified at most once per record, then the project root when
+        /// the record was read through a verified workspace link.
         pub(super) fn verified<'a>(
             &'a self,
             relevant: impl Fn(&Path) -> bool + 'a,
         ) -> impl Iterator<Item = &'a Path> + 'a {
-            self.workspaces.iter().filter_map(move |entry| {
-                let checkout = entry.checkout.as_path();
-                (relevant(checkout)
-                    && *entry
-                        .verified
-                        .get_or_init(|| live(entry, &self.project, &self.root_id).is_some()))
-                .then_some(checkout)
-            })
+            let main = self.main().filter(|main| relevant(main));
+            self.workspaces
+                .iter()
+                .filter_map(move |entry| {
+                    let checkout = entry.checkout.as_path();
+                    (relevant(checkout)
+                        && *entry
+                            .verified
+                            .get_or_init(|| live(entry, &self.project, &self.root_id).is_some()))
+                    .then_some(checkout)
+                })
+                .chain(main)
         }
     }
 
@@ -303,7 +420,70 @@ mod unix {
 
     #[cfg(test)]
     mod tests {
-        use super::{super::ManagedRoots, super::fixtures, registry};
+        use super::{super::ManagedRoots, super::fixtures, linked, registry};
+
+        #[test]
+        fn members_cover_the_project_and_its_verified_workspaces_from_either_side() {
+            let temp = assert_fs::TempDir::new().unwrap();
+            let base = temp.path().canonicalize().unwrap();
+            let (home, project) = (base.join("home"), base.join("acme"));
+            std::fs::create_dir_all(project.join(".git")).unwrap();
+            std::fs::create_dir_all(&home).unwrap();
+            let feature = base.join("acme-feature");
+            let review = base.join("acme-review");
+            // Inside the project, as Gate worktrees are; covered by the root.
+            let nested = project.join(".gate/worktrees/acme-nested");
+            std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+            let entries = [
+                fixtures::checkout(&project, &feature),
+                fixtures::checkout(&project, &review),
+            ];
+            let nested_entry = fixtures::checkout(&project, &nested);
+            // The nested link names the project relative to its own folder.
+            fixtures::write_private(
+                &nested.join(super::LINK),
+                &serde_json::json!({"version":1,"project":"../../..","project_id":"r","workspace_id":"w"}),
+            );
+            fixtures::register(&home, &project, &[&entries[0], &entries[1], &nested_entry]);
+            let home = home.canonicalize().unwrap();
+            let open = |folder: &std::path::Path| ManagedRoots {
+                registry: registry(&home, folder).or_else(|| linked(&home, folder)),
+            };
+            // From the project: its outermost verified workspaces.
+            assert_eq!(
+                open(&project).members_of(&project),
+                [feature.clone(), review.clone()]
+            );
+            // From a workspace: the project and the siblings, not itself. The
+            // caller collapses the nested one under the project.
+            assert_eq!(
+                open(&feature).members_of(&feature),
+                [project.clone(), nested.clone(), review.clone()]
+            );
+            // From a nested workspace: the project covers the other side.
+            assert_eq!(
+                open(&nested).members_of(&nested),
+                [project.clone(), feature.clone(), review.clone()]
+            );
+            // A workspace's policy roots stay its own: the record its link
+            // names lends it neither the project root nor the sibling.
+            let policy = ManagedRoots {
+                registry: registry(&home, &feature),
+            };
+            assert_eq!(policy.paths(None).count(), 0);
+            assert_eq!(policy.holding(&feature, &feature.join("src")).count(), 0);
+            // An unverified link lists nothing.
+            let stray = base.join("stray");
+            std::fs::create_dir_all(&stray).unwrap();
+            fixtures::write_private(
+                &stray.join(super::LINK),
+                &serde_json::json!({"version":1,"project":"../acme","project_id":"r","workspace_id":"w"}),
+            );
+            assert_eq!(
+                open(&stray).members_of(&stray),
+                Vec::<std::path::PathBuf>::new()
+            );
+        }
 
         #[test]
         fn locating_a_command_verifies_only_checkouts_that_hold_it() {

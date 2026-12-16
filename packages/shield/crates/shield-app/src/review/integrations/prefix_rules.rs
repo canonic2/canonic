@@ -6,7 +6,7 @@ use std::path::Path;
 
 mod index;
 mod retained;
-pub(in crate::review) use index::require_untracked;
+pub(in crate::review) use index::{ignored, require_untracked};
 pub(crate) use retained::Retained;
 pub(in crate::review) use retained::retain;
 

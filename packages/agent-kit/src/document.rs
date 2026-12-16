@@ -40,7 +40,13 @@ pub fn git_conflict_line(text: &str) -> Option<usize> {
 
 /// Parse one strict JSON object, rejecting comments, trailing commas, and duplicate keys.
 pub(crate) fn parse_json_object(source: &str) -> Result<Value> {
-    Parser::parse(source, true).map(|root| root.to_value())
+    parse_json_value(source, true)
+}
+
+/// Parse one JSON object, or JSONC when `strict` is false, rejecting
+/// duplicate keys.
+pub(crate) fn parse_json_value(source: &str, strict: bool) -> Result<Value> {
+    Parser::parse(source, strict).map(|root| root.to_value())
 }
 
 pub(crate) struct Prepared {

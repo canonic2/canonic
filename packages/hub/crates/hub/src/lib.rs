@@ -66,6 +66,9 @@ pub fn run(cli: &Cli) -> ExitCode {
     };
     trace::start();
     let code = dispatch(cli);
+    // A workspace change reconciles directory access on a thread; finish it
+    // before this process exits.
+    integrations::agent_config::directory_access::finish_background();
     trace::finish();
     code
 }

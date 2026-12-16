@@ -28,13 +28,13 @@ const OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 const CONFIGURATION: [&str; 2] = [".shield/config.yml", ".config/shield/config.yml"];
 
 /// Whether `root` holds Shield's project configuration.
-fn configured(root: &Path) -> bool {
+pub(crate) fn configured(root: &Path) -> bool {
     CONFIGURATION.iter().any(|file| root.join(file).is_file())
 }
 
 /// Whether the agent configuration in `root` selects Shield as its permission
 /// authority. An unreadable configuration selects nothing.
-fn authority(root: &Path) -> bool {
+pub(crate) fn authority(root: &Path) -> bool {
     use crate::integrations::agent_config::{
         discovery, model::Authority, resolve, sources::Snapshot,
     };
@@ -93,6 +93,12 @@ impl Report {
             error: None,
             recovery: None,
         }
+    }
+
+    /// Whether Shield's setup applied the folder's configuration, enforcing
+    /// it or leaving it turned off as a person chose.
+    pub(crate) fn applied(&self) -> bool {
+        matches!(self.outcome, Outcome::Configured | Outcome::Disabled)
     }
 
     /// The result fields for the folder `root`: the outcome and, unless
@@ -174,9 +180,9 @@ pub(crate) fn setup(root: &Path) -> Option<Report> {
 }
 
 /// Runs Shield's setup as [`setup`] does, for a caller that reports Shield's
-/// live [`readiness`] later instead of this outcome.
-pub(crate) fn setup_unreported(root: &Path) {
-    with_program(root, run_setup);
+/// live [`readiness`] later instead of this outcome. Whether it ran.
+pub(crate) fn setup_unreported(root: &Path) -> bool {
+    with_program(root, run_setup).is_some()
 }
 
 /// [`run_setup`], telling a refusal where Shield already works apart from one
@@ -494,6 +500,21 @@ fn run(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// A setup that leaves Shield turned off, as a person chose, still applied
+    /// the folder's configuration, so Hub doesn't rerun it at every launch.
+    #[test]
+    fn setup_applied_only_when_shield_configured_or_left_disabled() {
+        for (outcome, applied) in [
+            (Outcome::Configured, true),
+            (Outcome::Disabled, true),
+            (Outcome::SetupRequired, false),
+            (Outcome::ReviewRequired, false),
+            (Outcome::Unavailable, false),
+        ] {
+            assert_eq!(Report::new(outcome).applied(), applied, "{outcome:?}");
+        }
+    }
 
     #[test]
     fn agent_preparation_preserves_ready_disabled_and_review_required_setups() {

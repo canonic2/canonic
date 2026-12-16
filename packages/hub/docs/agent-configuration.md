@@ -243,6 +243,69 @@ plugin hook, Hub publishes the MCP connection only and warns that MCP access
 alone does not enforce tool calls; refresh Shield's Hub definition with
 `shield mcp setup --agent hub` or install Shield's OpenCode plugin directly.
 
+### Access to the project's other workspaces
+
+An agent working in one workspace often needs the main checkout or another
+workspace of the same project. So it doesn't ask each time, its native
+directory-access setting lists the project's other folders: the main checkout
+and every workspace Hub created with `hub workspace create`, as long as the
+folder is still there. Attached folders are not included, and a folder inside
+another listed folder is covered by it.
+
+| Agent | Setting |
+| --- | --- |
+| Claude Code | `.claude/settings.local.json`, `permissions.additionalDirectories` |
+| Codex | `.codex/config.toml`, `sandbox_workspace_write.writable_roots` |
+| Gemini CLI | `.gemini/settings.json`, `context.includeDirectories` |
+| OpenCode | `opencode.json`, `permission.external_directory`, only when the file uses that older permission map; newer OpenCode configuration already allows folders outside the project |
+
+GitHub Copilot CLI and Antigravity CLI have no project setting for this, so
+they keep asking for folders outside their workspace. Restart a running agent
+after its setting changes.
+
+OpenCode applies the last pattern that matches a path, so Hub adds its entries
+after yours and leaves your patterns in place. It doesn't grant a folder whose
+name contains `*`, `?`, `[`, `]`, `{` or `}`, or a folder that one of your
+patterns denies or asks about below it, such as `/acme/review/secret/**`.
+
+These entries name folders on this computer, so they go only into a settings
+file Git ignores in that workspace. A file Git would commit, because it is
+tracked or not ignored, gets no entries, and Hub removes the ones it added
+there before. `.claude/settings.local.json` is usually ignored already. To
+give Codex, Gemini CLI or OpenCode access too, have Git ignore their file in
+that checkout and stop tracking it if it is tracked, then run `hub setup`:
+
+```sh
+echo .codex/config.toml >> "$(git rev-parse --git-path info/exclude)"
+git rm --cached .codex/config.toml   # only if the file is tracked
+hub setup
+```
+
+Where the checkout's Git metadata isn't in a `.git` folder at its top, such
+as a Gate checkout, add the file to the owning repository's ignore rules
+instead. Hub never edits your ignore files or the Git index itself, because
+these files often hold configuration your team shares.
+
+Where Shield is configured (see [Shield setup](#shield-setup)), Shield writes
+these settings with its own policy, following the same ignore rule, and Hub
+writes none of them, even while Shield is unavailable or turned off. Hub runs
+Shield's setup in that workspace when the project's workspaces have changed
+since Shield last applied them. Otherwise Hub writes the settings itself.
+Either way they are updated when you run `hub setup`, when a workspace is
+created or removed, and before an agent starts or resumes in a workspace.
+Only missing entries are added and only the writer's own entries are
+removed, so your own entries and other settings stay. When something
+changed, was skipped or failed, the setup result reports it under
+`directory_access`, and a change also sets the result's top-level `changed`:
+
+| Field | Meaning |
+| --- | --- |
+| `publisher` | `hub` or `shield`: who writes these settings in this folder |
+| `changed` | Agents whose setting changed |
+| `restart` | Agents whose running sessions may keep the old setting until you restart them |
+| `skipped` | Agents that got no entries because Git would commit their settings file, with the step that lets Hub write them |
+| `errors` | Settings that couldn't be updated, by agent (`shield` for Shield's setup), with the file to repair or the command to run; fix it and run `hub setup` again |
+
 ## Commit and pull request attribution
 
 `attribution` in `.hub/config.yml` turns off the attribution Claude Code adds

@@ -1,12 +1,32 @@
 //! Connection projection publication belongs to the same confirmed policy activation.
 use super::{
-    Context, Error, Plan, Value, agents, claude_permissions, codex_permissions, files, json,
-    pending, registration, setup,
+    Context, Error, Plan, Value, access_roots, agents, claude_permissions, codex_permissions,
+    files, json, pending, registration, setup,
 };
 use crate::{configuration::Evaluator, mcp_connections::Connections, review::storage::Store};
 use std::path::Path;
 #[cfg(test)]
 mod tests;
+
+/// The agents an activation publishes to: its connection targets, then each
+/// agent whose permissions it reconciles or whose directory access changes.
+fn publication_targets(
+    connection_targets: &[String],
+    reconciled: [(&str, bool); 2],
+    root_agents: &[String],
+) -> Vec<String> {
+    let mut targets = connection_targets.to_vec();
+    let reconciled = reconciled
+        .into_iter()
+        .filter(|(_, wanted)| *wanted)
+        .map(|(agent, _)| agent.to_owned());
+    for agent in reconciled.chain(root_agents.iter().cloned()) {
+        if !targets.contains(&agent) {
+            targets.push(agent);
+        }
+    }
+    targets
+}
 
 pub(in crate::review) fn prepare(
     root: &Path,
@@ -25,30 +45,21 @@ pub(in crate::review) fn prepare(
         .filter(|agent| previous.covers(agent) && affected(before, after, agent))
         .map(str::to_owned)
         .collect();
+    let prev = Some(&previous);
     let claude_connections = connection_targets.iter().any(|agent| agent == "claude");
-    let owned = claude_permissions::owned(Some(&previous))?;
-    let rules = claude_permissions::selected(
-        root,
-        Some(&previous),
-        Some(&previous),
-        evaluator,
-        claude_connections,
-    )?;
+    let owned = claude_permissions::owned(prev)?;
+    let rules = claude_permissions::selected(root, prev, prev, evaluator, claude_connections)?;
     let reconcile_claude = claude_connections || rules.rules != owned;
     let codex_connections = connection_targets.iter().any(|agent| agent == "codex");
-    let codex_owned = codex_permissions::owned(Some(&previous))?;
-    let roots = super::codex_roots::selected(root, Some(&previous), evaluator)?;
+    let codex_owned = codex_permissions::owned(prev)?;
+    let roots = access_roots::selected(root, prev, evaluator)?;
+    // Agents whose directory-access roots this activation changes.
+    let root_agents = access_roots::changed(&access_roots::owned(prev)?, &roots);
     let reconcile_codex = codex_connections
-        || roots != super::codex_roots::owned(Some(&previous))?
-        || codex_permissions::selected(root, Some(&previous), Some(&previous), evaluator)?.tools
-            != codex_owned;
-    let mut targets = connection_targets.clone();
-    if reconcile_claude && !claude_connections {
-        targets.push("claude".into());
-    }
-    if reconcile_codex && !codex_connections {
-        targets.push("codex".into());
-    }
+        || root_agents.iter().any(|agent| agent == "codex")
+        || codex_permissions::selected(root, prev, prev, evaluator)?.tools != codex_owned;
+    let reconciled = [("claude", reconcile_claude), ("codex", reconcile_codex)];
+    let targets = publication_targets(&connection_targets, reconciled, &root_agents);
     if targets.is_empty() {
         return Ok(None);
     }
@@ -69,6 +80,9 @@ pub(in crate::review) fn prepare(
         &connection_targets,
         after,
     )?;
+    if !root_agents.is_empty() {
+        access_roots::prepare(root, &mut files, prev, Some(&mut desired), &roots)?;
+    }
     let claude_mcp_bindings = if reconcile_claude {
         claude_permissions::prepare(root, &mut files, &owned, Some(&mut desired), &rules, &after)?
     } else {
@@ -80,7 +94,6 @@ pub(in crate::review) fn prepare(
             &mut files,
             &previous,
             &mut desired,
-            &roots,
             &codex_owned,
             evaluator,
         )?
@@ -123,11 +136,9 @@ fn prepare_codex(
     files: &mut Vec<files::Change>,
     previous: &super::Registration,
     desired: &mut super::Registration,
-    roots: &std::collections::BTreeSet<String>,
     owned: &crate::agents::codex_permissions::Tools,
     evaluator: &Evaluator,
 ) -> Result<codex_permissions::Bindings, Error> {
-    super::codex_roots::prepare(root, files, Some(previous), Some(&mut *desired), roots)?;
     // Reprojection can add or withdraw the tables Shield owns.
     let tools = codex_permissions::selected(root, Some(previous), Some(desired), evaluator)?;
     codex_permissions::prepare(root, files, owned, Some(desired), &tools)

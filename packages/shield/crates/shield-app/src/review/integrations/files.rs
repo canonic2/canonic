@@ -31,6 +31,7 @@ fn checked_path(root: &Path, name: &str, legacy: bool) -> Result<std::path::Path
     let allowed = super::host_definition::owning(name).is_some()
         || super::mcp_surfaces::is_allowed_path(name)
         || name == super::prefix_rules::CODEX_RULES_IGNORE
+        || super::access_roots::agent_for(name).is_some()
         || (legacy && super::legacy::asset_path(name))
         || crate::agents::ADAPTERS.iter().any(|a| {
             a.spec().hooks_path == name
@@ -165,13 +166,16 @@ pub(super) fn validate_native_publication(
     finished: bool,
 ) -> Result<(), Error> {
     use super::claude_permissions::{SETTINGS, same_settings};
-    if plan
-        .files
-        .iter()
-        .any(|change| change.path == super::codex_permissions::CONFIG)
-    {
-        let current = read_with(root, super::codex_permissions::CONFIG, true)?;
-        super::codex_roots::validate_publication(plan, current.as_deref(), finished)?;
+    for change in &plan.files {
+        if super::access_roots::agent_for(&change.path).is_some() {
+            let current = read_with(root, &change.path, true)?;
+            super::access_roots::validate_publication(
+                plan,
+                &change.path,
+                current.as_deref(),
+                finished,
+            )?;
+        }
     }
     if let Some(change) = plan.files.iter().find(|change| change.path == SETTINGS) {
         let current = read_with(root, SETTINGS, true)?;
@@ -310,12 +314,10 @@ fn publish_with(
     validate_recovery_with(root, files, legacy)?;
     for f in files {
         let current = read_with(root, &f.path, legacy)?;
-        if f.path == super::codex_permissions::CONFIG
-            && let Some(plan) = roots_plan
-        {
+        if let Some(plan) = roots_plan {
             // Check the snapshot used for this write too: an independent root
             // added since admission must not become Shield-owned at publish.
-            super::codex_roots::validate_publication(plan, current.as_deref(), false)?;
+            super::access_roots::validate_publication(plan, &f.path, current.as_deref(), false)?;
         }
         if native
             && f.path == super::claude_permissions::SETTINGS

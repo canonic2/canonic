@@ -1,6 +1,7 @@
 //! Read-only Git index check before publishing a machine-local Codex projection.
 use super::Error;
 use std::{
+    collections::{BTreeMap, BTreeSet},
     io::{self, Read as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -32,15 +33,7 @@ fn is_tracked(root: &Path, destination: &str) -> io::Result<bool> {
             verify_git_version(deadline)?;
             verified_git = true;
         }
-        let relative = destination
-            .strip_prefix(worktree)
-            .map_err(io::Error::other)?;
-        let path = relative
-            .components()
-            .map(|part| part.as_os_str().to_str())
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| io::Error::other(UNVERIFIED))?
-            .join("/");
+        let path = relative_path(worktree, &destination)?;
         for git_dir in directories {
             if indexed(worktree, &git_dir, &path, deadline)? {
                 return Ok(true);
@@ -48,6 +41,77 @@ fn is_tracked(root: &Path, destination: &str) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// The `destinations`, relative to `root`, that Git leaves out of every
+/// commit: each repository of the nearest work tree holding `root` ignores
+/// them and none tracks them, asked once per repository. A folder outside
+/// Git, or an answer Shield cannot verify, ignores nothing.
+pub(in crate::review) fn ignored(root: &Path, destinations: &[&str]) -> BTreeSet<String> {
+    ignored_by_every_repository(root, destinations).unwrap_or_default()
+}
+
+fn ignored_by_every_repository(root: &Path, destinations: &[&str]) -> io::Result<BTreeSet<String>> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    for worktree in root.ancestors() {
+        let directories = git_directories(worktree)?;
+        if directories.is_empty() {
+            continue;
+        }
+        verify_git_version(deadline)?;
+        // Each destination, by its path in the work tree.
+        let paths = destinations
+            .iter()
+            .map(|file| {
+                Ok((
+                    relative_path(worktree, &root.join(file))?,
+                    (*file).to_owned(),
+                ))
+            })
+            .collect::<io::Result<BTreeMap<String, String>>>()?;
+        let mut ignored: BTreeSet<&String> = paths.keys().collect();
+        for git_dir in directories {
+            let mut command = git_command()?;
+            // Git resolves the paths from its working folder.
+            command.current_dir(worktree);
+            #[cfg(windows)]
+            let (git_dir, worktree) = (
+                shield_native::windows_git_path(&git_dir)
+                    .map_err(|_| io::Error::other(UNVERIFIED))?,
+                shield_native::windows_git_path(worktree)
+                    .map_err(|_| io::Error::other(UNVERIFIED))?,
+            );
+            command
+                .arg("--git-dir")
+                .arg(git_dir)
+                .arg("--work-tree")
+                .arg(worktree)
+                // A tracked file is never reported, so it counts as committed.
+                .args(["check-ignore", "--"])
+                .args(paths.keys());
+            // Exit 0 lists the ignored paths, one per line; exit 1: none.
+            let listing = run_with(command, deadline, &[0, 1])?;
+            let listing = std::str::from_utf8(&listing).map_err(io::Error::other)?;
+            let reported: BTreeSet<&str> = listing.lines().collect();
+            ignored.retain(|path| reported.contains(path.as_str()));
+        }
+        return Ok(ignored
+            .into_iter()
+            .map(|path| paths[path].clone())
+            .collect());
+    }
+    Ok(BTreeSet::new())
+}
+
+fn relative_path(worktree: &Path, destination: &Path) -> io::Result<String> {
+    Ok(destination
+        .strip_prefix(worktree)
+        .map_err(io::Error::other)?
+        .components()
+        .map(|part| part.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| io::Error::other(UNVERIFIED))?
+        .join("/"))
 }
 
 fn git_directories(worktree: &Path) -> io::Result<Vec<PathBuf>> {
@@ -152,7 +216,13 @@ fn git_command() -> io::Result<Command> {
     Ok(command)
 }
 
-fn run(mut command: Command, deadline: Instant) -> io::Result<Vec<u8>> {
+fn run(command: Command, deadline: Instant) -> io::Result<Vec<u8>> {
+    run_with(command, deadline, &[0])
+}
+
+/// Runs Git and returns its output. An exit status outside `accepted`, any
+/// diagnostic or an oversized output is unverified.
+fn run_with(mut command: Command, deadline: Instant, accepted: &[i32]) -> io::Result<Vec<u8>> {
     if Instant::now() >= deadline {
         return Err(io::Error::other(UNVERIFIED));
     }
@@ -167,17 +237,18 @@ fn run(mut command: Command, deadline: Instant) -> io::Result<Vec<u8>> {
         Ok::<_, io::Error>(bytes)
     });
     let diagnostic = std::thread::spawn(move || stderr.read(&mut [0]));
-    let success = loop {
+    let code = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
+            Ok(Some(status)) => break status.code(),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break false;
+                break None;
             }
         }
     };
+    let success = code.is_some_and(|code| accepted.contains(&code));
     let listing = listing.join().map_err(|_| io::Error::other(UNVERIFIED))??;
     let diagnostic = diagnostic
         .join()

@@ -106,26 +106,53 @@ applies even when a matching command rule allows the request. `gate explain
 selected path. For effects Shield cannot verify or find in a declared scope,
 explicit rules still apply and the host handles the remaining permissions.
 
-For a native Codex setup, Shield publishes effective `access_paths.write`
-grants from both configuration files to the project's
-`.codex/config.toml`, under `sandbox_workspace_write.writable_roots`. A `.`
-grant resolves to the project folder. Read-only grants are not published.
-Setup, policy activation and local upkeep reconcile this list; restart Codex
-to load changed sandbox settings. Shield's hooks still enforce exclusions
-and policy rules. This list does not change Codex's sandbox mode or approvals.
+### Directory access in agents
 
-Shield preserves existing roots and other Codex settings, including entries
-inside an older generated table. It records ownership only of roots it adds.
-Revoking a grant, disabling Shield or disconnecting Codex removes only those
-owned roots. Roots that existed before Shield connected remain yours to review
-and remove. Invalid TOML or a malformed root list requires repair before Shield
-can publish; it is never replaced with an empty configuration.
-The resulting file contains machine-local paths, including local grants.
-Keep it out of version control when using this projection; check existing
-tracked Codex settings before sharing them with another checkout or developer.
-Shield does not change your Git index or ignore rules.
-If publication is interrupted after adding roots, Shield refuses to infer
-ownership from matching entries. Recovery lists potentially unmanaged roots.
+Shield also tells each connected agent which folders it may work in, so the
+agent doesn't ask before writing where your policy already allows it. The
+folders are your effective `access_paths.write` grants from both
+configuration files and, when the project is a Hub project, its other
+workspaces: the main checkout and every workspace Hub created. A `.` grant
+resolves to the project folder. Read-only grants are not published, a folder
+inside another listed folder is covered by it, and Shield's hooks still
+enforce exclusions and policy rules inside every listed folder.
+
+| Agent | Setting Shield writes |
+| --- | --- |
+| Codex | `.codex/config.toml`, `sandbox_workspace_write.writable_roots`. Restart Codex to load changes. This list doesn't change Codex's sandbox mode or approvals |
+| Claude Code | `.claude/settings.local.json`, `permissions.additionalDirectories` |
+| Gemini CLI | `.gemini/settings.json`, `context.includeDirectories` |
+| OpenCode | `opencode.json`, `permission.external_directory`, only when the file uses that older permission map. Newer OpenCode configuration already allows folders outside the project |
+
+GitHub Copilot CLI and Antigravity CLI have no project setting for this, so
+they keep asking for folders outside the project. Restart a running agent
+after its setting changes.
+
+OpenCode applies the last pattern that matches a path, so Shield adds its
+entries after yours and leaves your patterns in place. It doesn't grant a
+folder whose name contains `*`, `?`, `[`, `]`, `{` or `}`, or a folder that one
+of your patterns denies or asks about below it.
+
+Setup, policy activation, local upkeep and Hub workspace changes reconcile
+these settings. Shield preserves existing entries and other settings,
+including entries inside an older generated Codex table. It records ownership
+only of entries it adds. Revoking a grant, removing a workspace, disabling
+Shield or disconnecting an agent removes only those owned entries. Entries
+that existed before Shield connected remain yours to review and remove.
+Invalid TOML or JSON, or a malformed list, requires repair before Shield can
+publish; it is never replaced with an empty configuration.
+The resulting files contain machine-local paths. Hub workspace folders go
+only into a settings file Git ignores in that checkout; a file Git would
+commit, because it is tracked or not ignored, gets your policy's write grants
+alone, and Shield withdraws workspace folders it added there before. To give
+an agent the workspace folders too, have Git ignore its settings file (for
+example in `.git/info/exclude`), stop tracking it if it is tracked, and run
+`shield setup`. Write grants are published wherever the agent reads them, so
+an absolute grant also lands in a committed file; check tracked agent
+settings before sharing them. Shield does not change your Git index or
+ignore rules.
+If publication is interrupted after adding entries, Shield refuses to infer
+ownership from matching entries. Recovery lists potentially unmanaged entries.
 Review those entries; keep user-owned roots. To return an intended grant to
 Shield management, remove that entry manually and run `shield mcp setup` so
 Shield can add and record it again. Repair malformed settings before retrying.

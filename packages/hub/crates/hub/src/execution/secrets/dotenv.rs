@@ -2,7 +2,7 @@ use super::{CONFIG_LIMIT, Git, providers::VALUE_LIMIT};
 use crate::features::configuration::variable_name;
 use crate::workspaces::model::{Error, Result};
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     io::Read,
     path::{Path, PathBuf},
 };
@@ -109,24 +109,44 @@ fn open(_root: &Path, path: &Path) -> Result<std::fs::File> {
 }
 
 pub(crate) fn ignored(root: &Path, path: &str) -> bool {
+    ignored_paths(root, &[path]).contains(path)
+}
+
+/// The `paths`, relative to `root`, that Git or Gate ignores there, asked in
+/// one call. Tracked files are never ignored, and a folder that isn't the top
+/// of a work tree ignores nothing.
+pub(crate) fn ignored_paths(root: &Path, paths: &[&str]) -> BTreeSet<String> {
     let _ignored = crate::interface::trace::span("checkout.check_ignore");
+    if paths.is_empty() {
+        return BTreeSet::new();
+    }
     if root.join("gate.yml").is_file() && root.join(".gate").is_dir() {
-        return crate::checkout::gate::ignored_paths(root, &[path.into()], root)
-            .is_ok_and(|paths| paths.contains(path));
+        let owned: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+        return crate::checkout::gate::ignored_paths(root, &owned, root).unwrap_or_default();
     }
     Git::installed()
         .and_then(|git| {
-            if git
+            // Git prints the top without symlinks; `root` may go through one.
+            let top = git
                 .text(root, &["rev-parse", "--show-toplevel"])
                 .ok()
-                .as_deref()
-                != root.to_str()
-            {
+                .and_then(|top| std::fs::canonicalize(top).ok());
+            if top.is_none() || top != std::fs::canonicalize(root).ok() {
                 return Ok(Vec::new());
             }
-            git.check_ignore(root, &[path])
+            git.check_ignore(root, paths)
         })
-        .is_ok_and(|bytes| bytes.strip_suffix(&[0]) == Some(path.as_bytes()))
+        .map_or_else(
+            |_| BTreeSet::new(),
+            |bytes| {
+                bytes
+                    .split(|byte| *byte == 0)
+                    .filter_map(|path| std::str::from_utf8(path).ok())
+                    .filter(|path| paths.contains(path))
+                    .map(str::to_owned)
+                    .collect()
+            },
+        )
 }
 
 pub(super) fn assignment(output: &mut String, key: &str, value: &str) {

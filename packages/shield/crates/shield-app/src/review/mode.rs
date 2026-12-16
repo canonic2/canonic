@@ -57,7 +57,7 @@ pub(super) struct Prepared {
     enabled: bool,
     metadata: Value,
     files: Vec<integrations::files::Change>,
-    codex_write_roots: Option<std::collections::BTreeSet<String>>,
+    access_roots: Option<integrations::access_roots::Ownership>,
     codex_prefixes: Vec<crate::policy::rules::agent_outputs::CodexPrefix>,
     home_prefix_destination: Option<&'static str>,
     /// The policy files this change was reviewed against, which hold the mode.
@@ -71,7 +71,7 @@ impl Prepared {
         let root = Path::new(&context.project_root);
         let mut codex_prefixes = Vec::new();
         let mut home_prefix_destination = None;
-        let mut codex_write_roots = None;
+        let mut access_roots = None;
         let files = if enabled == state.settings.enabled() {
             Vec::new()
         } else {
@@ -90,27 +90,30 @@ impl Prepared {
             let mut files = integrations::prefix_rules::plan(root, &metadata, prefixes)?;
             if let Some(registered) = integrations::registration(&metadata)? {
                 let roots = if enabled {
-                    integrations::codex_roots::for_enabled(
+                    integrations::access_roots::for_enabled(
                         root,
                         Some(&registered),
                         &super::files::load(root)?.evaluator,
                     )?
                 } else {
-                    std::collections::BTreeSet::new()
+                    integrations::access_roots::Ownership::new()
                 };
                 let mut desired = registered.clone();
-                integrations::codex_roots::prepare(
+                integrations::access_roots::prepare(
                     root,
                     &mut files,
                     Some(&registered),
                     Some(&mut desired),
                     &roots,
                 )?;
-                codex_write_roots = Some(desired.codex_write_roots);
+                let ownership = integrations::access_roots::owned(Some(&desired))?;
+                let changed = ownership != integrations::access_roots::owned(Some(&registered))?;
+                access_roots = Some(ownership);
                 if integrations::pending(&metadata)?.is_some()
-                    && (codex_write_roots.as_ref() != Some(&registered.codex_write_roots)
+                    && (changed
                         || files.iter().any(|file| {
-                            file.path == ".codex/config.toml" && file.before != file.after
+                            integrations::access_roots::agent_for(&file.path).is_some()
+                                && file.before != file.after
                         }))
                 {
                     return Err(Error::Invalid(
@@ -144,7 +147,7 @@ impl Prepared {
             enabled,
             metadata,
             files,
-            codex_write_roots,
+            access_roots,
             codex_prefixes,
             home_prefix_destination,
             policy_files: super::files::digest(root).ok(),
@@ -240,13 +243,13 @@ impl Prepared {
                 receipt["setup_error"] = json!(error.to_string());
                 receipt["repair_route"] = json!("shield mcp setup");
                 if self
-                    .codex_write_roots
+                    .access_roots
                     .as_ref()
                     .is_some_and(|roots| !roots.is_empty())
                 {
-                    receipt["potential_unmanaged_write_roots"] = json!(self.codex_write_roots);
+                    receipt["potential_unmanaged_write_roots"] = json!(self.access_roots);
                     receipt["setup_error"] = json!(format!(
-                        "{error}. Review possible unowned Codex write roots in the listed candidates. Keep user-owned entries; to return an intended grant to Shield management, remove that entry manually before running shield mcp setup."
+                        "{error}. Review possible unowned directory-access roots in the listed candidates. Keep user-owned entries; to return an intended grant to Shield management, remove that entry manually before running shield mcp setup."
                     ));
                 }
             }
@@ -293,16 +296,16 @@ impl Prepared {
     }
 
     fn record_roots(&self, state: &mut super::model::State) -> Result<bool, Error> {
-        let Some(roots) = &self.codex_write_roots else {
+        let Some(roots) = &self.access_roots else {
             return Ok(false);
         };
         let Some(mut registered) = integrations::registration(&state.operator)? else {
             return Err(Error::StaleSnapshot);
         };
-        if &registered.codex_write_roots == roots {
+        if &integrations::access_roots::owned(Some(&registered))? == roots {
             return Ok(false);
         }
-        registered.codex_write_roots.clone_from(roots);
+        integrations::access_roots::record(&mut registered, roots.clone());
         state.operator["integration"] = json!(registered);
         Ok(true)
     }
@@ -387,7 +390,8 @@ mod tests {
             .commit(&context, &|| Ok(()))
             .unwrap();
         let config = std::fs::read_to_string(root.path().join(".codex/config.toml")).unwrap();
-        assert!(config.contains("writable_roots = []"), "{config}");
+        // Withdrawing the last owned root removes the emptied setting.
+        assert!(!config.contains("writable_roots"), "{config}");
     }
 
     fn fixture() -> (assert_fs::TempDir, Context) {
