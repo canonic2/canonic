@@ -14,8 +14,11 @@ const fingerprintName = 'CANONIC_MACOS_SIGNING_FINGERPRINT';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const notaryApiBase = 'https://appstoreconnect.apple.com/notary/v2/submissions';
 // Apple's Developer ID intermediates, from https://www.apple.com/certificateauthority/.
-// find-identity counts an identity as valid only when its chain resolves, and a
-// fresh runner may lack the intermediate that issued the signing certificate.
+// A fresh runner may lack the intermediate that issued the signing certificate.
+// codesign builds the chain from the System keychain: an intermediate in the
+// disposable keychain satisfies find-identity but not codesign.
+const sudo = '/usr/bin/sudo';
+const systemKeychain = '/Library/Keychains/System.keychain';
 const intermediates = new Map([
   ['DeveloperIDCA.cer', '7afc9d01a62f03a2de9637936d4afe68090d2de18d03f29c88cfb0b1ba63587f'],
   ['DeveloperIDG2CA.cer', 'f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a'],
@@ -215,8 +218,10 @@ async function withKeychain(directory, config, run, callback) {
       if (createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== expected) {
         throw new Error(`The bundled Apple intermediate ${name} does not match its pinned digest.`);
       }
-      requiredCommand(run, security, ['import', file.pathname, '-k', keychain, '-t', 'cert', '-f', 'x509'],
-        `Cannot import the Apple intermediate ${name}.`, undefined, { reportStderr: true });
+      const added = run(sudo, ['-n', security, 'add-certificates', '-k', systemKeychain, file.pathname]);
+      if (!added.ok && !/already exists/i.test(added.stderr ?? '')) {
+        throw new Error(`Cannot add the Apple intermediate ${name} to the System keychain with noninteractive sudo. (${(added.stderr ?? '').trim().slice(0, 500)})`);
+      }
     }
     const { stdout } = requiredCommand(run, security, ['find-identity', '-v', '-p', 'codesigning', keychain], 'Cannot inspect the release keychain.');
     const identities = stdout.matchAll(/^\s*\d+\) ([0-9A-Fa-f]{40}) "Developer ID Application: Canonic Inc\. \([A-Z0-9]{10}\)"\s*$/gm);

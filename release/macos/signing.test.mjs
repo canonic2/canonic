@@ -28,7 +28,7 @@ const variables = {
 const found = { ok: true, stdout: `1) ${fingerprint} "${identity}"\n` };
 const details = { ok: true, stderr: `Authority=${identity}\nCodeDirectory v=20500 flags=0x10000(runtime)\nTimestamp=fixture\n` };
 
-function fixture({ identityResult = found, status = 'Accepted', display = details, staplerStatuses = [], importFails = false, signFails = false, existing } = {}) {
+function fixture({ intermediateResult, identityResult = found, status = 'Accepted', display = details, staplerStatuses = [], importFails = false, signFails = false, existing } = {}) {
   const env = { ...secrets, ...variables };
   let directory;
   const events = [];
@@ -67,9 +67,11 @@ function fixture({ identityResult = found, status = 'Accepted', display = detail
     if (program === 'security' && options.input?.startsWith('"set-key-partition-list"')) {
       assert.ok(options.input.includes('"apple-tool:,apple:,codesign:"'));
     }
-    if (program === 'security' && operation === 'import') {
-      assert.deepEqual(args.slice(2), ['-k', path.join(directory, 'signing.keychain-db'), '-t', 'cert', '-f', 'x509']);
-      assert.ok(fs.existsSync(args[1]));
+    if (program === 'sudo') {
+      assert.deepEqual(args.slice(0, 4), ['-n', '/usr/bin/security', 'add-certificates', '-k']);
+      assert.equal(args[4], '/Library/Keychains/System.keychain');
+      assert.ok(fs.existsSync(args[5]));
+      if (intermediateResult) return intermediateResult;
     }
     if (operation === 'find-identity') return identityResult;
     if (operation === 'delete-keychain') {
@@ -121,11 +123,21 @@ test('the signer imports private temporary files with credentials removed from c
   assert.ok(f.cleaned());
 });
 
-test('both Apple Developer ID intermediates enter the signing keychain before the identity check', async () => {
-  const f = fixture();
-  await f.release(async signer => signer.withKeychain(sign => sign('/fixture/app')));
-  const check = f.events.indexOf('security find-identity');
-  assert.deepEqual(f.events.slice(check - 2, check), ['security import', 'security import']);
+test('both Apple Developer ID intermediates enter the System keychain before the identity check', async () => {
+  for (const intermediateResult of [undefined, { ok: false, stderr: 'The specified item already exists in the keychain.' }]) {
+    const f = fixture({ intermediateResult });
+    await f.release(async signer => signer.withKeychain(sign => sign('/fixture/app')));
+    const check = f.events.indexOf('security find-identity');
+    assert.deepEqual(f.events.slice(check - 2, check), ['sudo -n', 'sudo -n']);
+  }
+});
+
+test('an intermediate that cannot be added stops signing and cleans up', async () => {
+  const f = fixture({ intermediateResult: { ok: false, stderr: 'sudo: a password is required' } });
+  await assert.rejects(f.release(async signer => signer.withKeychain(sign => sign('/fixture/app'))),
+    /noninteractive sudo.*password is required/);
+  assert.ok(!f.events.includes('security find-identity'));
+  assert.ok(f.cleaned());
 });
 
 test('an unpinned identity or missing timestamp fails before notarization and is cleaned up', async () => {
