@@ -81,7 +81,16 @@ pub(in crate::review) fn prepare(
         setup::Projection::Activation(after),
     )?;
     if !root_agents.is_empty() {
-        access_roots::prepare(root, &mut files, prev, Some(&mut desired), &roots)?;
+        // Only the agents whose roots changed: an untouched agent's file
+        // stays out of the plan, which targets only the changed agents.
+        access_roots::prepare_for(
+            root,
+            &mut files,
+            prev,
+            Some(&mut desired),
+            &roots,
+            &|agent| root_agents.iter().any(|changed| changed == agent),
+        )?;
     }
     let claude_mcp_bindings = if reconcile_claude {
         claude_permissions::prepare(root, &mut files, &owned, Some(&mut desired), &rules, &after)?

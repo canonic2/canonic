@@ -350,6 +350,77 @@ fn mcp_connections_activation_never_replaces_an_unregistered_launcher() {
 }
 
 #[test]
+fn policy_activation_reconciles_one_agents_drifted_roots_without_touching_the_other() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let shared = crate::test_support::absolute("/acme/shared").into_owned();
+    let policy = json!({"schema_version":2,"packs":[],"access_paths":{"write":[shared]}});
+    let context = review::mcp::initialize_fixture(
+        root.path(),
+        &Bundle::capture(&policy.to_string(), &[], None).unwrap(),
+    );
+    let initial = state(&context);
+    let plan = setup::prepare(
+        root.path(),
+        &initial.operator,
+        integrations::IntegrationChoice::Agents(
+            integrations::IntegrationChoice::bits(&["claude", "codex"]).unwrap(),
+        ),
+    )
+    .unwrap()
+    .unwrap();
+    integrations::apply(&context, &initial.operator, &plan).unwrap();
+    let mut before = state(&context);
+    assert!(!before.operator["integration"]["access_roots"]["claude"].is_null());
+    // Codex alone also holds a root the policy no longer grants, as when a
+    // Hub workspace it projected is gone; Claude's roots still match.
+    before.operator["integration"]["codex_write_roots"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(crate::test_support::absolute("/acme/gone")));
+    let policy = review::files::load(root.path()).unwrap();
+    let configured = connections(&before);
+    let plan = prepare(
+        root.path(),
+        &before.operator,
+        &configured,
+        &configured,
+        "reviewed-next",
+        &policy.evaluator,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(plan.targets, Some(vec!["codex".into()]));
+    assert!(
+        plan.files
+            .iter()
+            .all(|change| change.path != ".claude/settings.local.json"),
+        "{:?}",
+        plan.files.iter().map(|c| &c.path).collect::<Vec<_>>()
+    );
+    let desired = plan.desired.as_ref().unwrap();
+    assert_eq!(
+        desired.codex_write_roots,
+        before_roots(&before, "codex_write_roots")
+    );
+    assert_eq!(
+        desired.access_roots,
+        plan.previous.as_ref().unwrap().access_roots
+    );
+}
+
+/// The registration's recorded roots with the drifted one removed.
+fn before_roots(state: &State, field: &str) -> std::collections::BTreeSet<String> {
+    let gone = crate::test_support::absolute("/acme/gone");
+    serde_json::from_value::<std::collections::BTreeSet<String>>(
+        state.operator["integration"][field].clone(),
+    )
+    .unwrap()
+    .into_iter()
+    .filter(|root| *root != gone)
+    .collect()
+}
+
+#[test]
 fn connection_publication_scopes_alias_updates_and_skips_permission_only_mapping_changes() {
     let (root, context) = fixture(true);
     let before = state(&context);
