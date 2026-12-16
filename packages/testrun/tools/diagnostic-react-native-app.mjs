@@ -54,16 +54,16 @@ export async function ownedReactNativeApp(appRoot,expected){
   }
   return {owner,profile,project};
 }
-const fixtures=new URL('../crates/testrun/tests/fixtures/diagnostics/',import.meta.url);
+const fixtures=new URL('../fixtures/shared/diagnostics/',import.meta.url);
 /** Refresh the checked-in app entry, shared JS faults and probe; leave the probe disabled. */
 export async function installFixtureSources(project,profile){
   const entry=profile.framework==='expo'?'App.js':'App.tsx';
-  await cp(new URL(`apps/${profile.framework}/${entry}`,fixtures),join(project,entry));
+  await cp(new URL(`../../apps/${profile.framework}/${entry}`,fixtures),join(project,entry));
   for(const file of ['AcmeDiagnostics.jsx','AcmeDiagnostics.d.ts','DiagnosticApp.jsx','DiagnosticApp.d.ts','runtime.js'])await cp(new URL(file,fixtures),join(project,'diagnostics',file));
   await cp(new URL('../probes/react-native.js',import.meta.url),join(project,'diagnostics/probe.cjs'));
   await writeFile(join(project,'diagnostics/acceptance.json'),'{"enabled":false}\n');
 }
-export function fixtureFile(path){return new URL(path,fixtures);}
+export function fixtureFile(path){return new URL(path.startsWith('apps/') ? `../../${path}` : path,fixtures);}
 /** Every generated (Expo: prebuilt) iOS bundle identifier must be the fixture's. */
 export async function verifyIosProject(project,profile){
   assert.ok(iosReportFrameworks[profile.framework],`No iOS fixture workflow for ${profile.framework}`);

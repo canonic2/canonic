@@ -4,7 +4,7 @@ import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {frameworks, prepareWeb} from './prepare-diagnostic-web.mjs';
-import {createController} from '../crates/testrun/tests/fixtures/diagnostics/apps/web/controls.js';
+import {createController} from '../fixtures/apps/web/controls.js';
 
 test('web controls reproduce faults, correct the same observation and dispose bounded scheduled work', async () => {
   const pending = new Map(); let next = 0, state, updates = 0;
@@ -40,6 +40,8 @@ test('each web adapter materializes a private app with exact dependencies and re
       assert.equal(JSON.parse(await readFile(join(destination, 'acme-fixture-owner.json'))).framework, framework);
       assert.match(await readFile(join(result.project, 'src/runtime.js'), 'utf8'), /export class AcmeFaults/);
       assert.match(await readFile(join(result.project, 'src/controls.js'), 'utf8'), /createController/);
+      assert.match(await readFile(join(result.project, 'goals/controls.md'), 'utf8'), /open \$\{\{ engine \}\}/);
+      assert.match(await readFile(join(result.project, 'testrun.yml'), 'utf8'), /version: 2/);
       if (definition.builder === 'vite') assert.match(await readFile(join(result.project, 'index.html'), 'utf8'), new RegExp(definition.entry ?? 'main.js'));
       else await readFile(join(result.project, {next:'app/page.js',nuxt:'app.vue',astro:'src/pages/index.astro'}[framework]));
       await assert.rejects(prepareWeb(framework, destination, versions), {code: 'EEXIST'});

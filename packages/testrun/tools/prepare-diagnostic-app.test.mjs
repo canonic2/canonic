@@ -25,6 +25,8 @@ test('framework app preparation retains identity, wires faults and refuses repla
       });
       assert.equal(calls.length, 1); assert.equal(calls[0].tool, request.tool);
       assert.equal(result.dependenciesInstalled, false); assert.equal(result.nativeBuild, false);
+      assert.match(await readFile(join(result.project, 'goals/controls.md'), 'utf8'), /```goal/);
+      assert.match(await readFile(join(result.project, 'testrun.yml'), 'utf8'), /version: 2/);
       assert.equal(JSON.parse(await readFile(join(destination, 'acme-fixture-owner.json'))).framework, framework);
       if (framework === 'flutter') {
         assert.ok(calls[0].args.includes('--no-pub'));

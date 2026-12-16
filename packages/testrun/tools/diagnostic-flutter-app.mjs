@@ -6,7 +6,7 @@ import {isAbsolute, join} from 'node:path';
 export const flutterAppId = 'com.example.acme.acme_diagnostics';
 // `flutter create` derives the iOS bundle identifier in lower camel case.
 export const flutterIosAppId = 'com.example.acme.acmeDiagnostics';
-const fixtures = new URL('../crates/testrun/tests/fixtures/diagnostics/', import.meta.url);
+const fixtures = new URL('../fixtures/shared/diagnostics/', import.meta.url);
 export const activityPath = project => join(project, 'android/app/src/main/kotlin', ...flutterAppId.split('.'), 'MainActivity.kt');
 export const appDelegatePath = project => join(project, 'ios/Runner/AppDelegate.swift');
 
@@ -29,8 +29,8 @@ export async function ownedFlutterApp(appRoot) {
 export async function installFlutterSources(project) {
   // The generator's activity and app delegate must exist before they are replaced.
   for (const path of [activityPath(project), appDelegatePath(project)]) await access(path);
-  for (const name of ['main.dart', 'acme_faults.dart']) await cp(new URL(`flutter/${name}`, fixtures), join(project, 'lib', name));
-  await cp(new URL('apps/flutter/diagnostics_test.dart', fixtures), join(project, 'test/widget_test.dart'));
-  await cp(new URL('apps/flutter/MainActivity.kt', fixtures), activityPath(project));
-  await cp(new URL('apps/flutter/AppDelegate.swift', fixtures), appDelegatePath(project));
+  for (const name of ['main.dart', 'acme_faults.dart']) await cp(new URL(`../../apps/flutter/lib/${name}`, fixtures), join(project, 'lib', name));
+  await cp(new URL('../../apps/flutter/diagnostics_test.dart', fixtures), join(project, 'test/widget_test.dart'));
+  await cp(new URL('../../apps/flutter/MainActivity.kt', fixtures), activityPath(project));
+  await cp(new URL('../../apps/flutter/AppDelegate.swift', fixtures), appDelegatePath(project));
 }

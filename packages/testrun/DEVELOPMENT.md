@@ -25,7 +25,12 @@ skills and release resources. Build scripts use explicit paths to these assets.
 | `testrun-browser` | Engine preparation, sessions, routing, browser storage and diagnostics; converts browser state into plain HTTP options |
 | `testrun-diagnostics` | Bounded offline decoders, analysis models, query and comparison; product retains collection, worker launch and symbolication |
 
-Each capability's unit tests and fixtures live with it. Select the owner with
+Reusable fixture applications and their executable goals live in
+[`fixtures/apps/`](fixtures/README.md); shared diagnostic fault models live in
+`fixtures/shared/diagnostics/`. Each app has its own `goals/` and `testrun.yml`.
+Framework preparation copies those goals into the generated project.
+
+Each capability's unit tests and protocol fixtures live with it. Select the owner with
 `cargo test --locked -p canonic-testrun-http --lib <filter>` for HTTP,
 `-p canonic-testrun-browser` for sessions, `-p canonic-testrun-browser-wire`
 for wire protocols, or `-p canonic-testrun-diagnostics` for offline analysis. Product integration
@@ -886,7 +891,7 @@ menu-effect acceptance still requires an explicitly selected physical device.
 
 Evidence belongs in private temporary run directories. Preserve artifacts when
 a test fails; remove owned fixture artifacts when their investigation is complete.
-See [diagnostics verification](tests/fixtures/diagnostics/VERIFICATION.md) for the
+See [diagnostics verification](fixtures/shared/diagnostics/VERIFICATION.md) for the
 diagnostic fixtures, their host checks, the acceptance workflows and the host
 workload measurement.
 

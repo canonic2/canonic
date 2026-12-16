@@ -4,7 +4,7 @@ import {cp, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-const fixtures = fileURLToPath(new URL('../crates/testrun/tests/fixtures/diagnostics/', import.meta.url));
+const fixtures = fileURLToPath(new URL('../fixtures/shared/diagnostics/', import.meta.url));
 export async function prepare({framework, destination, tool, generatorVersion, runtimeVersion, registryCutoff = '', now = Date.now()}, run = execute) {
   if (!['expo', 'react-native', 'flutter'].includes(framework) || !isAbsolute(destination ?? '') || !isAbsolute(tool ?? '')) throw new Error('Select framework, new absolute destination and installed absolute tool');
   if (framework !== 'flutter' && !/^\d+\.\d+\.\d+$/.test(generatorVersion ?? '')) throw new Error('Select an exact generator version');
@@ -23,20 +23,20 @@ export async function prepare({framework, destination, tool, generatorVersion, r
   const project = join(destination, 'project');
   if (framework === 'flutter') {
     await run(tool, ['create', '--no-pub', '--platforms=android,ios', '--org', 'com.example.acme', '--project-name', 'acme_diagnostics', project], destination);
-    await cp(join(fixtures, 'apps/flutter/pubspec.yaml'), join(project, 'pubspec.yaml'));
-    await cp(join(fixtures, 'apps/flutter/analysis_options.yaml'), join(project, 'analysis_options.yaml'));
-    for (const name of ['main.dart', 'acme_faults.dart']) await cp(join(fixtures, 'flutter', name), join(project, 'lib', name));
-    await cp(join(fixtures, 'apps/flutter/diagnostics_test.dart'), join(project, 'test/widget_test.dart'));
+    await cp(join(fixtures, '../../apps/flutter/pubspec.yaml'), join(project, 'pubspec.yaml'));
+    await cp(join(fixtures, '../../apps/flutter/analysis_options.yaml'), join(project, 'analysis_options.yaml'));
+    for (const name of ['main.dart', 'acme_faults.dart']) await cp(join(fixtures, '../../apps/flutter/lib', name), join(project, 'lib', name));
+    await cp(join(fixtures, '../../apps/flutter/diagnostics_test.dart'), join(project, 'test/widget_test.dart'));
   } else {
     const args = framework === 'expo'
       ? ['dlx', `create-expo-app@${generatorVersion}`, project, '--template', `expo-template-blank@${runtimeVersion}`, '--no-install']
       : ['dlx', `@react-native-community/cli@${generatorVersion}`, 'init', 'AcmeDiagnostics', '--version', runtimeVersion, '--directory', project, '--package-name', 'com.example.acme.rndiagnostics', '--skip-install', '--install-pods', 'false', '--skip-git-init'];
     await run(tool, args, destination);
     const appFile = framework === 'expo' ? 'App.js' : 'App.tsx';
-    await cp(join(fixtures, 'apps', framework, appFile), join(project, appFile));
+    await cp(join(fixtures, '../../apps', framework, appFile), join(project, appFile));
     await mkdir(join(project, 'diagnostics'));
     for (const name of ['AcmeDiagnostics.jsx', 'AcmeDiagnostics.d.ts', 'DiagnosticApp.jsx', 'DiagnosticApp.d.ts', 'runtime.js']) await cp(join(fixtures, name), join(project, 'diagnostics', name));
-    await cp(join(fixtures, '../../../probes/react-native.js'), join(project, 'diagnostics/probe.cjs'));
+    await cp(fileURLToPath(new URL('../probes/react-native.js', import.meta.url)), join(project, 'diagnostics/probe.cjs'));
     await writeFile(join(project, 'diagnostics/acceptance.json'), '{"enabled":false}\n', {flag:'wx'});
     if (framework === 'expo') {
       const path = join(project, 'app.json'); const app = JSON.parse(await readFile(path, 'utf8'));
@@ -52,6 +52,8 @@ export async function prepare({framework, destination, tool, generatorVersion, r
     }
     await writeFile(join(project, 'pnpm-workspace.yaml'), 'nodeLinker: hoisted\n' + (minimumReleaseAge ? `# Registry cutoff ${registryCutoff}\nminimumReleaseAge: ${minimumReleaseAge}\n` : ''));
   }
+  await cp(join(fixtures, '../../apps', framework, 'goals'), join(project, 'goals'), {recursive: true});
+  await cp(join(fixtures, '../../apps', framework, 'testrun.yml'), join(project, 'testrun.yml'));
   const identity = Object.fromEntries(await Promise.all(['package.json', 'pubspec.yaml'].map(async name => {
     try { return [name, await readFile(join(project, name), 'utf8')]; } catch (error) { if (error.code !== 'ENOENT') throw error; return [name, null]; }
   })));

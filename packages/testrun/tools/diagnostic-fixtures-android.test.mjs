@@ -11,7 +11,7 @@ test('Acme Java/Kotlin compile against the selected Android API and expose caugh
   const jar = process.env.DIAGNOSTIC_ANDROID_JAR; const javac = process.env.DIAGNOSTIC_JAVAC; const kotlinc = process.env.DIAGNOSTIC_KOTLINC;
   for (const value of [jar, javac, kotlinc]) assert.ok(value && isAbsolute(value), 'Select installed absolute DIAGNOSTIC_ANDROID_JAR, DIAGNOSTIC_JAVAC and DIAGNOSTIC_KOTLINC paths');
   const directory = await mkdtemp(join(tmpdir(), 'testrun-diagnostic-android-'));
-  const source = resolve(import.meta.dirname, '../crates/testrun/tests/fixtures/diagnostics/android');
+  const source = resolve(import.meta.dirname, '../fixtures/shared/diagnostics/android');
   const options = {timeout: 30000, maxBuffer: 1048576, cwd: directory};
   try {
     const driver = join(directory, 'Driver.java');
@@ -37,9 +37,9 @@ fun main() { var caught=false; try { AcmeKotlinFaults.exception(false) } catch(e
     const aapt2 = resolve(dirname(jar), '../../build-tools/36.0.0/aapt2');
     const manifest = join(directory, 'AndroidManifest.xml');
     await writeFile(manifest, '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.acme.diagnostics"><application /></manifest>');
-    await run(aapt2, ['compile', '--dir', join(source, '../apps/android/app/src/main/res'), '-o', join(directory, 'resources.zip')], options);
+    await run(aapt2, ['compile', '--dir', join(source, '../../../apps/native-android/app/src/main/res'), '-o', join(directory, 'resources.zip')], options);
     await run(aapt2, ['link', '-I', jar, '--manifest', manifest, '--java', directory, '-o', join(directory, 'resources.apk'), join(directory, 'resources.zip')], options);
-    await run(javac, ['-classpath', `${directory}${delimiter}${jar}`, '-d', directory, join(directory, 'com/example/acme/diagnostics/R.java'), join(source, '../apps/android/app/src/main/java/com/example/acme/diagnostics/MainActivity.java')], options);
+    await run(javac, ['-classpath', `${directory}${delimiter}${jar}`, '-d', directory, join(directory, 'com/example/acme/diagnostics/R.java'), join(source, '../../../apps/native-android/app/src/main/java/com/example/acme/diagnostics/MainActivity.java')], options);
     const kotlin = await run(join(dirname(kotlinc), 'kotlin'), ['-classpath', `${directory}${delimiter}${jar}`, 'DriverKt'], options);
     assert.equal(kotlin.stdout.trim(), 'Acme Kotlin ready');
   } finally { await rm(directory, {recursive: true, force: true}); }

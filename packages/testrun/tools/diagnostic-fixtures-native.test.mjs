@@ -8,7 +8,7 @@ import {promisify} from 'node:util';
 
 const run = promisify(execFile);
 const root = resolve(import.meta.dirname, '..');
-const native = join(root, 'crates/testrun/tests/fixtures/diagnostics');
+const native = join(root, 'fixtures/shared/diagnostics');
 async function fixture(compile, source, extension) {
   assert.equal(process.env.DIAGNOSTIC_HOST, 'macos', 'Run with DIAGNOSTIC_HOST=macos to select these host-only fixtures');
   assert.equal(process.platform, 'darwin', 'This exact native host fixture requires macOS/Xcode; do not infer another host');

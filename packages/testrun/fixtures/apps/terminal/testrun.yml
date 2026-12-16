@@ -1,0 +1,9 @@
+version: 2
+projects:
+  acme:
+    root: .
+    kind: cli
+    cli:
+      fixtures:
+        source:
+          tree: .
