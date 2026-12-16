@@ -1,7 +1,13 @@
 //! Prepare declarative connections in the same reviewed, resumable native plan.
 use super::{Error, Path, Registration, Value, agents, files, json};
-use crate::mcp_connections::launcher::Binding;
+use crate::mcp_connections::{Connections, Transport, launcher::Binding};
 use std::collections::BTreeMap;
+
+#[derive(Clone, Copy)]
+pub(in crate::review::integrations) enum Projection<'a> {
+    Setup(&'a Connections),
+    Activation(&'a Connections),
+}
 
 pub(super) fn prepare_connections(
     root: &Path,
@@ -39,7 +45,7 @@ pub(super) fn prepare_connections(
         desired.as_deref_mut(),
         changes,
         targets,
-        configured,
+        Projection::Setup(configured),
     )?;
     let roots = policy
         .as_ref()
@@ -106,8 +112,12 @@ pub(in crate::review::integrations) fn prepare_configured(
     mut desired: Option<&mut Registration>,
     changes: &mut Vec<files::Change>,
     targets: &[String],
-    configured: &crate::mcp_connections::Connections,
+    projection: Projection<'_>,
 ) -> Result<String, Error> {
+    let (configured, setup) = match projection {
+        Projection::Setup(connections) => (connections, true),
+        Projection::Activation(connections) => (connections, false),
+    };
     let mut shared = shared.to_owned();
     for adapter in agents::ADAPTERS {
         let agent = adapter.spec().id;
@@ -119,6 +129,7 @@ pub(in crate::review::integrations) fn prepare_configured(
             .unwrap_or(&Value::Null);
         let retained = desired.as_ref().is_some_and(|r| r.covers(agent));
         let mut entries = BTreeMap::new();
+        let mut repairable = Vec::new();
         let mut launches = BTreeMap::new();
         let mut native = std::collections::BTreeSet::new();
         let mut old_entries = old["entries"].clone();
@@ -153,6 +164,12 @@ pub(in crate::review::integrations) fn prepare_configured(
                         },
                     );
                     if let Some(binding) = binding {
+                        if setup
+                            && matches!(agent, "claude" | "codex")
+                            && old_entries.get(alias).is_none()
+                        {
+                            repairable.push(alias.as_str());
+                        }
                         launches.insert(id.clone(), binding);
                     }
                 }
@@ -167,31 +184,17 @@ pub(in crate::review::integrations) fn prepare_configured(
             .cloned()
             .collect::<Vec<_>>();
         let review=configured.iter().filter(|_|retained).filter_map(|(id,c)|c.agents.get(agent).map(|alias|json!({"id":id,"alias":alias,"enabled":c.enabled,"source":if c.local {"local"}else{"project"},"settings":c.transport,"packs":c.packs,"projection":if native.contains(alias) {"existing native entry"} else if c.local {"private Shield launcher"}else{"native project entry"}}))).collect::<Vec<_>>();
-        let ownership;
-        if entries.is_empty()
+        let merge =
+            |source: &str| merge_launchers(*adapter, source, &old_entries, &entries, &repairable);
+        let ownership = if entries.is_empty()
             && old_entries
                 .as_object()
                 .is_none_or(serde_json::Map::is_empty)
         {
-            ownership = Value::Null;
-        } else if let Some(path) = adapter.spec().mcp_path {
-            let mut captured = None;
-            files::edit(root, changes, path, |source| {
-                let update =
-                    adapter.merge_connections(source.unwrap_or(""), &old_entries, &entries)?;
-                captured = update.ownership;
-                Ok(update.source)
-            })?;
-            ownership = captured.unwrap_or(Value::Null);
+            Value::Null
         } else {
-            let update = adapter.merge_connections(
-                if shared.is_empty() { "{}" } else { &shared },
-                &old_entries,
-                &entries,
-            )?;
-            shared = update.source;
-            ownership = update.ownership.unwrap_or(Value::Null);
-        }
+            merge_mcp_file(root, changes, adapter.spec().mcp_path, &mut shared, merge)?
+        };
         let mut settings = None;
         // Native entry ownership and Shield-added enablement are separate.
         let old_settings = old["settings"].clone();
@@ -209,6 +212,91 @@ pub(in crate::review::integrations) fn prepare_configured(
         }
     }
     Ok(shared)
+}
+
+fn merge_mcp_file(
+    root: &Path,
+    changes: &mut Vec<files::Change>,
+    path: Option<&str>,
+    shared: &mut String,
+    merge: impl FnOnce(&str) -> Result<agents::SettingsUpdate, Error>,
+) -> Result<Value, Error> {
+    let ownership = if let Some(path) = path {
+        let mut captured = None;
+        files::edit(root, changes, path, |source| {
+            let update = merge(source.unwrap_or(""))?;
+            captured = update.ownership;
+            Ok(update.source)
+        })?;
+        captured
+    } else {
+        let update = merge(if shared.is_empty() { "{}" } else { shared })?;
+        *shared = update.source;
+        update.ownership
+    };
+    Ok(ownership.unwrap_or(Value::Null))
+}
+
+/// A copied launcher has no registration here. During setup only, reproduce
+/// its complete generated entry with the old locator for the adapter's exact
+/// comparison. Only the new binding can enter the reviewed registration.
+fn merge_launchers(
+    adapter: &dyn agents::AgentAdapter,
+    source: &str,
+    previous: &Value,
+    entries: &BTreeMap<String, Transport>,
+    repairable: &[&str],
+) -> Result<agents::SettingsUpdate, Error> {
+    let result = adapter.merge_connections(source, previous, entries);
+    if !matches!(&result, Err(Error::McpAliasConflict { alias, .. }) if repairable.contains(&alias.as_str()))
+    {
+        return result;
+    }
+    let mut copied = BTreeMap::new();
+    for &alias in repairable {
+        if let Ok(Some(actual)) = adapter.connection(source, alias)
+            && copied_launcher(&actual, &entries[alias])
+        {
+            copied.insert(alias.to_owned(), actual);
+        }
+    }
+    if copied.is_empty() {
+        return result;
+    }
+    let empty = if adapter.spec().mcp_path.is_some() {
+        ""
+    } else {
+        "{}"
+    };
+    let generated = adapter.merge_connections(empty, &Value::Null, &copied)?;
+    let mut before = previous.clone();
+    if let Some(Value::Object(entries)) = generated.ownership {
+        for (alias, entry) in entries {
+            before[alias] = entry;
+        }
+    }
+    adapter.merge_connections(source, &before, entries)
+}
+
+fn copied_launcher(actual: &Transport, expected: &Transport) -> bool {
+    let Transport::Stdio { args, .. } = actual else {
+        return false;
+    };
+    let [_, _, _, _, flag, token, ..] = args.as_slice() else {
+        return false;
+    };
+    if flag != "--token" || !crate::mcp_connections::launcher::valid_token(token) {
+        return false;
+    }
+    let mut candidate = expected.clone();
+    if let Transport::Stdio { args, .. } = &mut candidate
+        && let Some(locator) = args.get_mut(5)
+        && locator != token
+    {
+        locator.clone_from(token);
+        return &candidate == actual;
+    }
+    false
 }
 
 fn selected(targets: &[String], adapter: &dyn crate::agents::AgentAdapter) -> bool {

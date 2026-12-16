@@ -193,6 +193,19 @@ Policy files, proposals, history and approvals stay in place across updates.
 Do not delete `.shield/state/` to recover; only the compiled cache is
 disposable.
 
+## Setup reports an MCP server conflict
+
+If you copied a project, run `shield setup` and review the changes. Shield
+can replace a copied Claude Code or Codex launcher when only its private
+token differs. It keeps unrelated servers and settings.
+
+If setup stops, the error names the alias and file. Find the alias
+under `mcpServers` in `.mcp.json` or `[mcp_servers.<alias>]` in
+`.codex/config.toml`. Restore a Shield entry you edited. If a different
+server uses that name, rename the server if you need both, or remove
+just that entry if it is obsolete. Keep the rest of the file and run
+`shield setup` again.
+
 ## MCP cannot prepare a pack update
 
 If `pack_update` reports `worker_unavailable`, retry in the same MCP connection.

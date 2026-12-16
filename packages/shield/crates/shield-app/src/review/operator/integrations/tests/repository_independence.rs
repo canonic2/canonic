@@ -1,6 +1,98 @@
 //! Repository layout never decides connection identity or launcher privacy.
 use super::*;
 
+#[test]
+fn mcp_connections_copied_launchers_are_replaced_only_after_review() {
+    let (root, context) = private_stdio_fixture();
+    let before = meta(&context);
+    let first = prepare(root.path(), &before, IntegrationChoice::all())
+        .unwrap()
+        .unwrap();
+    let copied = &first.desired.as_ref().unwrap().connections;
+    let json_path = root.path().join(".mcp.json");
+    let toml_path = root.path().join(".codex/config.toml");
+    fs::create_dir_all(toml_path.parent().unwrap()).unwrap();
+    let manual = json!({"command":"manual-server"});
+    let claude = json!({"mcpServers":{"manual":manual,"acme":copied["claude"]["entries"]["acme"]}})
+        .to_string();
+    let codex = format!(
+        "model = 'acme-model'\n[mcp_servers.acme]\n{}disabled_tools = [\"erase\"]\n",
+        copied["codex"]["entries"]["acme"].as_str().unwrap()
+    );
+    fs::write(&json_path, &claude).unwrap();
+    fs::write(&toml_path, &codex).unwrap();
+    let plan = prepare(root.path(), &before, IntegrationChoice::all())
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read_to_string(&json_path).unwrap(), claude);
+    assert_eq!(fs::read_to_string(&toml_path).unwrap(), codex);
+    let preview = review::integrations::setup::preview(root.path(), Some(&plan));
+    let changes = preview["connection_changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2);
+    assert!(changes.iter().all(|row| row["change"] == "Replace"));
+    apply(&context, &before, &plan).unwrap();
+    let repeated = prepare(root.path(), &meta(&context), IntegrationChoice::all())
+        .unwrap()
+        .unwrap();
+    for (agent, path) in [("claude", json_path), ("codex", toml_path)] {
+        let old = copied[agent]["launches"]["cloud"]["token"]
+            .as_str()
+            .unwrap();
+        let new = &plan.desired.as_ref().unwrap().connections[agent]["launches"]["cloud"]["token"];
+        assert_ne!(new, old);
+        assert!(
+            fs::read_to_string(path)
+                .unwrap()
+                .contains(new.as_str().unwrap())
+        );
+        assert!(review::integrations::resolve_mcp_token(root.path(), old).is_err());
+        assert!(
+            review::integrations::resolve_mcp_token(root.path(), new.as_str().unwrap()).is_ok()
+        );
+        assert_eq!(
+            &repeated.desired.as_ref().unwrap().connections[agent]["launches"]["cloud"]["token"],
+            new
+        );
+    }
+    assert_eq!(config(root.path())["mcpServers"]["manual"], manual);
+    let settings = fs::read_to_string(root.path().join(".codex/config.toml")).unwrap();
+    assert!(settings.contains("acme-model"));
+    assert!(settings.contains("disabled_tools = [\"erase\"]"));
+}
+
+#[test]
+fn mcp_connections_manual_alias_conflicts_name_only_the_entry() {
+    for (agent, path, source) in [
+        (
+            "claude",
+            ".mcp.json",
+            r#"{"mcpServers":{"acme":{"command":"private-server"}}}"#,
+        ),
+        (
+            "codex",
+            ".codex/config.toml",
+            "[mcp_servers.acme]\ncommand = 'private-server'\n",
+        ),
+    ] {
+        let (root, context) = private_stdio_fixture();
+        fs::create_dir_all(root.path().join(".codex")).unwrap();
+        fs::write(root.path().join(path), source).unwrap();
+        let error = prepare(
+            root.path(),
+            &meta(&context),
+            IntegrationChoice::agent(agent),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            matches!(&error, Error::McpAliasConflict { alias, path: file } if alias == "acme" && *file == path),
+            "{error}"
+        );
+        assert!(!error.to_string().contains("private-server"));
+        assert_eq!(fs::read_to_string(root.path().join(path)).unwrap(), source);
+    }
+}
+
 fn native_fixture() -> (assert_fs::TempDir, Context) {
     let (root, context) = cloud_fixture(true);
     fs::write(root.path().join(".mcp.json"),

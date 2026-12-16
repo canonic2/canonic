@@ -328,6 +328,28 @@ fn connection_publication_revalidates_policy_revision_inside_the_host_publicatio
 }
 
 #[test]
+fn mcp_connections_activation_never_replaces_an_unregistered_launcher() {
+    let (root, context) = fixture(true);
+    let mut metadata = state(&context).operator;
+    metadata["integration"]["connections"] = json!({});
+    let policy = review::files::load(root.path()).unwrap();
+    let before = std::fs::read(root.path().join(".mcp.json")).unwrap();
+    let result = prepare(
+        root.path(),
+        &metadata,
+        &Connections::new(),
+        policy.evaluator.effective().mcp_connections(),
+        policy.evaluator.revision(),
+        &policy.evaluator,
+    );
+    assert!(matches!(result, Err(Error::McpAliasConflict { .. })));
+    assert_eq!(
+        std::fs::read(root.path().join(".mcp.json")).unwrap(),
+        before
+    );
+}
+
+#[test]
 fn connection_publication_scopes_alias_updates_and_skips_permission_only_mapping_changes() {
     let (root, context) = fixture(true);
     let before = state(&context);

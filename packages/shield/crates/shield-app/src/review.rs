@@ -91,6 +91,8 @@ pub(crate) enum Error {
     },
     #[error("{0}")]
     HookOwnership(&'static str),
+    #[error("MCP alias '{alias}' conflicts with an existing entry in {path}")]
+    McpAliasConflict { alias: String, path: &'static str },
     #[error(
         "policy artifact {pack}@{version} from {source_identity} is known revoked; remove or update the affected pack"
     )]
@@ -262,6 +264,7 @@ impl Error {
             | Self::Superseded { .. }
             | Self::CommandCoverage { .. }
             | Self::HookOwnership(_)
+            | Self::McpAliasConflict { .. }
             | Self::StateFormat { .. }
             | Self::StateCorrupt { .. }
             | Self::Ambiguous { .. }

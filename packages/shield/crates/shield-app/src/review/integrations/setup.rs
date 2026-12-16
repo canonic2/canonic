@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use std::path::Path;
 mod connections;
 mod scope;
-pub(super) use connections::prepare_configured;
 use connections::prepare_connections;
+pub(super) use connections::{Projection, prepare_configured};
 
 /// Continue already confirmed work without asking the person to repeat setup.
 /// Conflicting owned edits remain pending for a new, exact human review.
@@ -873,6 +873,25 @@ fn tool_approval_preview(p: &Plan) -> (Option<Value>, Value) {
     (tool_approvals, approval_changes)
 }
 
+/// Describe a replacement in the review without changing the saved projection.
+fn replaces_launcher(plan: &Plan, agent: &str, row: &Value) -> bool {
+    if row["projection"] != "private Shield launcher" || row["enabled"] != true {
+        return false;
+    }
+    let (Some(adapter), Some(alias)) = (agents::find(agent), row["alias"].as_str()) else {
+        return false;
+    };
+    let source = match adapter.spec().mcp_path {
+        None => plan.before.as_deref(),
+        Some(path) => plan
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .and_then(|file| file.before.as_deref()),
+    };
+    source.is_some_and(|s| matches!(adapter.connection(s, alias), Ok(Some(_))))
+}
+
 fn connection_changes(plan: &Plan) -> Vec<Value> {
     let mut connections = std::collections::BTreeMap::new();
     for (index, registration) in [plan.previous.as_ref(), plan.desired.as_ref()]
@@ -896,6 +915,7 @@ fn connection_changes(plan: &Plan) -> Vec<Value> {
         .filter_map(|((agent, id), [before, after])| {
             let change = match (before, after) {
                 (before, after) if before == after => return None,
+                (None, Some(row)) if replaces_launcher(plan, agent, row) => "Replace",
                 (None, _) => "Add",
                 (_, None) => "Remove",
                 _ => "Update",

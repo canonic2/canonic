@@ -172,6 +172,15 @@ pub(crate) struct SettingsUpdate {
     pub ownership: Option<Value>,
 }
 
+impl AgentSpec {
+    fn alias_conflict(&self, alias: &str) -> crate::review::Error {
+        crate::review::Error::McpAliasConflict {
+            alias: alias.to_owned(),
+            path: self.mcp_path.unwrap_or(".mcp.json"),
+        }
+    }
+}
+
 /// Vendor formats and presentation. Policy, authority, aggregation and history stay shared.
 pub(crate) trait AgentAdapter: Sync {
     /// Refuse unsupported coexistence before staging native registration edits.
