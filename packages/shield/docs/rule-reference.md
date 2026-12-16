@@ -179,6 +179,13 @@ across writable roots and native path aliases.
 `reaches` matches an observed target within the reference or a recursive
 effect that covers it. It requires `path-reaches-v1` and `location-v1`.
 
+Shield resolves links in the paths a request names, so a link to an outside
+folder fails a `within` check. Links already inside an approved folder are
+trusted: a walk over that folder, such as `find -L docs`, doesn't check where
+the links below it point. Protected entries below the walk's start, such as a
+`.ssh` folder, still fail the check. If your project links to a folder an agent
+must not list, keep that link out of the folders the agent can read.
+
 Use a cwd predicate to constrain where a command starts. Use target predicates
 to constrain its observed file effects. Use `argument_paths` to check explicit
 path operands without claiming a complete model of the tool's effects. An
