@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.4
+
+- New `generations::Pool` serves independent calls on the newest application process while earlier processes drain. `prepare` reserves capacity for a successor, `admit` binds a call to its exact process, a `Hold` routes continuations to the original process while it drains, and `reap` retires idle draining processes only after the backend proves graceful cleanup and exit. The pool never force-stops work; `close` ends independent admission while origin-bound continuations still settle. The new draining generations guide covers the lifecycle and what the product still owns.
+- Updated `getrandom`, `memchr`, `r-efi`, `serde` and `serde_json` in the lockfile.
+
 ## 0.10.3
 
 - On macOS and Linux, `Spawn` now closes inherited file descriptors beyond the standard streams when starting a detached manager. This fixes a hang where a caller reading the client's output could wait until the manager exited. On Linux before 5.11 and on macOS with at least 1,024 open descriptors, the fallback scan stops at the lower of the open-file limit and 65,536.
