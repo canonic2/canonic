@@ -143,7 +143,13 @@ An `agent_claude_profile_unavailable` refusal means your Claude Code profile
 or settings stop the launch. It provides an attended Claude Code launch in
 `next.command` with the workspace environment. An
 `agent_claude_setup_review_required` refusal means the workspace no longer
-matches the setup you reviewed. Run the `setup` in `next`, then retry.
+matches the setup you reviewed. Check the named folder and reason first.
+For `workspace_receipt_mismatch`, compare the named integration and selected
+agents in the workspace with the main project's configuration. Align the
+workspace with the approved definitions, then run setup there. Running setup
+in both folders without resolving the difference can leave both unchanged.
+For `native_file_drift`, restore the reviewed entry or remove the edited
+entry before running `hub setup --adopt` in the workspace.
 
 If the agent needs login, workspace trust or approval, run the returned
 `hub agent attach EXECUTION` command in an interactive terminal. While you

@@ -1224,6 +1224,44 @@ fn cli_agent_terminal_keeps_the_reviewed_claude_config_until_exit() {
 }
 
 #[test]
+fn workspace_claude_relaunch_after_setup_explains_and_recovers_from_a_different_connection() {
+    let project = managed_claude_fixture();
+    project.setup();
+    let checkout = project.create("relaunch", "configured");
+    fs::write(checkout.join(".expect-reviewed-server"), "").unwrap();
+    let mut client = project.mcp(&checkout);
+    check_terminal(&mut client, "claude").unwrap();
+
+    // Like Shield, publish a hook for an agent outside the selection.
+    let source = checkout.join(format!(".hub/mcp/{SERVER}.yml"));
+    let original = fs::read_to_string(&source).unwrap();
+    let extended = format!(
+        "{original}  - agents: [copilot-cli]\n    events: [pre_tool_use]\n    command: acme-check\n"
+    );
+    fs::write(&source, &extended).unwrap();
+    project.setup_at(&checkout);
+    check_terminal(&mut client, "claude").unwrap();
+
+    // Each folder is fully set up, but they publish different connections.
+    fs::write(&source, extended.replace(SERVER_COMMAND, "/bin/false")).unwrap();
+    project.setup_at(&checkout);
+    project.setup_at(&checkout);
+    let refused = client.call("agent_start", json!({"kind":"claude"}));
+    let context = &refused["error"]["context"];
+    assert_eq!(context["reason"], "workspace_receipt_mismatch", "{refused}");
+    let next = &context["next"];
+    assert_eq!(next["action"], "align_workspace_configuration");
+    assert_eq!(next["difference"]["integration"], SERVER);
+    assert_eq!(next["then"]["arguments"]["project"], json!(checkout));
+    assert!(!refused.to_string().contains("/bin/false"));
+
+    fs::write(&source, extended).unwrap();
+    project.setup_at(&checkout);
+    check_terminal(&mut client, "claude").unwrap();
+    assert!(client.close().success());
+}
+
+#[test]
 fn workspace_claude_managed_profile_launch_preserves_explicit_rejections() {
     let project = managed_claude_fixture();
     setup_claude_trust(&project);
@@ -1268,6 +1306,11 @@ fn workspace_claude_managed_profile_launch_preserves_explicit_rejections() {
             attempt["error"]["context"]["next"]["tool"], "setup",
             "{attempt}"
         );
+        let context = &attempt["error"]["context"];
+        assert_eq!(context["reason"], "native_file_drift");
+        assert_eq!(context["next"]["arguments"]["project"], json!(checkout));
+        assert_eq!(context["next"]["arguments"]["adopt"], true);
+        assert!(context["message"].as_str().unwrap().contains(".mcp.json"));
     }
     assert!(client.close().success());
 }

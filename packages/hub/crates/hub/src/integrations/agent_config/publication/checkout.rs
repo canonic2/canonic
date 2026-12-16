@@ -268,9 +268,18 @@ fn source_failure(error: Error, scope: SourceScope) -> Result<Option<Setup>> {
 
 /// The `setup` action, as an MCP call and a CLI command, for the folder `path`.
 pub(crate) fn setup_action(path: &Path) -> serde_json::Value {
+    setup_with_options(path, false)
+}
+
+fn setup_with_options(path: &Path, adopt: bool) -> serde_json::Value {
     let quoted = crate::interface::output::shell_quote(&path.to_string_lossy());
-    serde_json::json!({"tool":"setup", "arguments":{"project":path},
-        "command":format!("hub --project {quoted} setup")})
+    let mut arguments = serde_json::json!({"project":path});
+    let mut command = format!("hub --project {quoted} setup");
+    if adopt {
+        arguments["adopt"] = serde_json::json!(true);
+        command.push_str(" --adopt");
+    }
+    serde_json::json!({"tool":"setup", "arguments":arguments, "command":command})
 }
 
 pub(crate) fn configure(project: &Path, checkout: &Path) -> Option<Setup> {
@@ -554,12 +563,70 @@ fn follow_pause(
 /// paused before the project's review records fresh evidence. An unreadable
 /// pause record counts as paused.
 fn paused_grant(project: &Root, approved: &state::Receipts) -> bool {
-    approved.entries.iter().any(|(entry, receipt)| {
+    paused_server(project, approved).is_some()
+}
+
+fn paused_server<'a>(project: &Root, approved: &'a state::Receipts) -> Option<&'a str> {
+    approved.entries.iter().find_map(|(entry, receipt)| {
         receipt
             .managed_grant
             .as_ref()
             .is_some_and(|grant| Route::new(project, entry, grant).revoked().unwrap_or(true))
+            .then_some(receipt.server.as_str())
     })
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+pub(crate) struct ClaudeReviewFailure {
+    pub(crate) reason: &'static str,
+    pub(crate) message: String,
+    pub(crate) next: serde_json::Value,
+}
+
+#[cfg(target_os = "macos")]
+fn review_failure(
+    path: &Path,
+    reason: &'static str,
+    message: impl std::fmt::Display,
+) -> ClaudeReviewFailure {
+    ClaudeReviewFailure {
+        reason,
+        message: format!("{}: {message}", path.display()),
+        next: setup_action(path),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn reviewed_publication(
+    path: &Path,
+) -> std::result::Result<(Root, state::Receipts), ClaudeReviewFailure> {
+    let root = discovery::classify(path)
+        .map_err(|e| review_failure(path, "discovery_failed", e))?
+        .project_root(path)
+        .ok_or_else(|| {
+            review_failure(
+                path,
+                "not_project_root",
+                "Restore the Hub project configuration before setup",
+            )
+        })?;
+    unresolved(&root).map_err(|e| review_failure(path, "unresolved_publication", e))?;
+    let (_, receipts) =
+        state::receipts(&root).map_err(|e| review_failure(path, "receipts_unreadable", e))?;
+    if let Some(server) = paused_server(&root, &receipts) {
+        let mut failure = review_failure(
+            path,
+            "paused_grant",
+            format!(
+                "Review the paused grant for {server}. Confirm a fresh tool catalog before running setup"
+            ),
+        );
+        failure.next = serde_json::json!({"tool":"mcp_catalog_probe",
+            "arguments":{"project":path,"server":server}, "then":failure.next});
+        return Err(failure);
+    }
+    Ok((root, receipts))
 }
 
 /// The project MCP servers Hub published in a checkout, split by whether the
@@ -583,33 +650,55 @@ pub(crate) struct ClaudeServers {
 /// holds the approval Hub copied at creation, and Claude counts it, so the
 /// caller must disable the withheld servers, not only leave them out.
 #[cfg(target_os = "macos")]
-pub(crate) fn claude_reviewed_servers(project: &Path, checkout: &Path) -> Result<ClaudeServers> {
+pub(crate) fn claude_reviewed_servers(
+    project: &Path,
+    checkout: &Path,
+) -> std::result::Result<ClaudeServers, ClaudeReviewFailure> {
     use super::claude_approvals::{
         is_project_connection_approval, native_file, rejections, user_config_dir, with_preexisting,
     };
 
-    let review = || {
-        super::Error::OwnershipConflict(
-            "Review the current Claude workspace publication with hub setup".into(),
-        )
-    };
-    let project = discovery::classify(project)?
-        .project_root(project)
-        .ok_or_else(review)?;
-    let checkout = discovery::classify(checkout)?
-        .project_root(checkout)
-        .ok_or_else(review)?;
-    let (_, approved) = state::receipts(&project)?;
-    let (_, published) = state::receipts(&checkout)?;
-    if !approved.approves_workspaces()?
-        || unresolved(&project).is_err()
-        || unresolved(&checkout).is_err()
-        || paused_grant(&project, &approved)
-        || paused_grant(&checkout, &published)
-        || !approved.matches_checkout_without_claude_mcp_approvals(&published)
-        || !published.agents.iter().any(|agent| agent == "claude")
-    {
-        return Err(review());
+    let (project, approved) = reviewed_publication(project)?;
+    let project_error = |e: Error| review_failure(&project.path, "project_review_failed", e);
+    if !approved.approves_workspaces().map_err(project_error)? {
+        return Err(review_failure(
+            &project.path,
+            "project_not_approved",
+            Reason::ProjectNotApproved.message(),
+        ));
+    }
+    let (checkout, published) = reviewed_publication(checkout)?;
+    if !published.agents.iter().any(|agent| agent == "claude") {
+        return Err(review_failure(
+            &checkout.path,
+            "claude_not_selected",
+            "Include Claude in the workspace agent selection",
+        ));
+    }
+    if !approved.matches_checkout_without_claude_mcp_approvals(&published) {
+        // Diagnose exactly the entries compared above. A different connection
+        // approval or attribution is never the reason to change a definition.
+        let comparable = |mut receipts: state::Receipts| {
+            receipts
+                .entries
+                .retain(|_, entry| !is_project_connection_approval(entry));
+            receipts
+        };
+        let difference = comparable(approved).checkout_difference(&comparable(published));
+        let mut failure = review_failure(
+            &checkout.path,
+            "workspace_receipt_mismatch",
+            format!(
+                "{}. Align the workspace .hub definitions and agent selection with {} before running workspace setup",
+                difference.message(),
+                project.path.display()
+            ),
+        );
+        failure.next = serde_json::json!({
+            "action":"align_workspace_configuration", "project":project.path,
+            "checkout":checkout.path, "difference":difference, "then":failure.next
+        });
+        return Err(failure);
     }
     let file = native_file();
     let mut servers = BTreeSet::new();
@@ -619,20 +708,40 @@ pub(crate) fn claude_reviewed_servers(project: &Path, checkout: &Path) -> Result
             && !is_project_connection_approval(receipt)
             && !receipt.is_attribution()
     }) {
-        if super::drift(&checkout, receipt, &mut texts) != "in_sync" {
-            return Err(review());
+        let drift = super::drift(&checkout, receipt, &mut texts);
+        if drift != "in_sync" {
+            let mut failure = review_failure(
+                &checkout.path,
+                "native_file_drift",
+                format!(
+                    "{} entry in {} is {drift}. Restore the reviewed value or remove the edited entry before setup --adopt",
+                    receipt.server, receipt.destination
+                ),
+            );
+            failure.next = setup_with_options(&checkout.path, true);
+            return Err(failure);
         }
         if receipt.destination == file.path
             && receipt.key == [file.key]
             && !receipt.list
             && !servers.insert(receipt.alias.clone())
         {
-            return Err(review());
+            return Err(review_failure(
+                &checkout.path,
+                "duplicate_server_alias",
+                format!(
+                    "Resolve duplicate alias {} in {} before setup",
+                    receipt.alias, file.path
+                ),
+            ));
         }
     }
-    let homes = BTreeMap::from([("claude".to_owned(), user_config_dir()?.settings_dir())]);
-    let current = with_preexisting(&project, &approved, &homes)?;
-    let rejected = rejections(&project, &mut BTreeMap::new(), &homes)?;
+    let homes = BTreeMap::from([(
+        "claude".to_owned(),
+        user_config_dir().map_err(project_error)?.settings_dir(),
+    )]);
+    let current = with_preexisting(&project, &approved, &homes).map_err(project_error)?;
+    let rejected = rejections(&project, &mut BTreeMap::new(), &homes).map_err(project_error)?;
     let holds_approval = |receipts: &state::Receipts, alias: &str| {
         receipts
             .entries

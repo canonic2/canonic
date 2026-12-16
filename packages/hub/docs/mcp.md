@@ -104,7 +104,10 @@ retry. Hub approves Codex's enabled hooks at launch. If a launch returns
 give the user `next.command` to inspect it.
 For `agent_claude_profile_unavailable`, use `next.command` to open an
 attended Claude Code terminal with the workspace environment. For
-`agent_claude_setup_review_required`, run the `setup` in `next`, then retry.
+`agent_claude_setup_review_required`, check `context.reason` and follow
+`context.next` in the indicated folder. If the action is
+`align_workspace_configuration`, resolve the reported difference before
+running the setup in `next.then`. See [managed Claude launches](agents.md).
 `agent_message` can send a follow-up prompt to a Claude Code terminal the
 session started while it waits for input.
 

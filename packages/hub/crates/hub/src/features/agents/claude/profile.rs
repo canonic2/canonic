@@ -7,7 +7,6 @@ use crate::{
     integrations::{
         agent_config::publication::checkout::{
             ClaudeServers, ClaudeUserConfigDir, claude_reviewed_servers, claude_user_config_dir,
-            setup_action,
         },
         mcp_project,
     },
@@ -71,7 +70,6 @@ pub(crate) fn prepare(
                 PROFILE_UNAVAILABLE => {
                     json!({"command": attended_command(root, &workspace.id, executable)})
                 }
-                SETUP_REVIEW_REQUIRED => setup_action(&project),
                 _ => return error,
             };
             error.context.insert("next".into(), next);
@@ -112,8 +110,12 @@ fn prepare_reviewed(
     let ClaudeServers {
         approved,
         mut withheld,
-    } = claude_reviewed_servers(project, checkout)
-        .map_err(|error| Error::new(SETUP_REVIEW_REQUIRED, error.to_string()))?;
+    } = claude_reviewed_servers(project, checkout).map_err(|failure| {
+        let mut error = Error::new(SETUP_REVIEW_REQUIRED, failure.message);
+        error.context.insert("reason".into(), json!(failure.reason));
+        error.context.insert("next".into(), failure.next);
+        error
+    })?;
     let (refused, approved): (BTreeSet<_>, BTreeSet<_>) = approved
         .into_iter()
         .partition(|alias| rejected.contains(alias));
