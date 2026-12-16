@@ -67,6 +67,10 @@ function fixture({ identityResult = found, status = 'Accepted', display = detail
     if (program === 'security' && options.input?.startsWith('"set-key-partition-list"')) {
       assert.ok(options.input.includes('"apple-tool:,apple:,codesign:"'));
     }
+    if (program === 'security' && operation === 'import') {
+      assert.deepEqual(args.slice(2), ['-k', path.join(directory, 'signing.keychain-db'), '-t', 'cert', '-f', 'x509']);
+      assert.ok(fs.existsSync(args[1]));
+    }
     if (operation === 'find-identity') return identityResult;
     if (operation === 'delete-keychain') {
       assert.equal(fs.existsSync(path.join(directory, 'identity.p12')), existing === 'identity.p12');
@@ -115,6 +119,13 @@ test('the signer imports private temporary files with credentials removed from c
   });
   assert.deepEqual(f.events.slice(-4), ['ditto -c', 'xcrun notarytool', 'xcrun stapler', 'xcrun stapler']);
   assert.ok(f.cleaned());
+});
+
+test('both Apple Developer ID intermediates enter the signing keychain before the identity check', async () => {
+  const f = fixture();
+  await f.release(async signer => signer.withKeychain(sign => sign('/fixture/app')));
+  const check = f.events.indexOf('security find-identity');
+  assert.deepEqual(f.events.slice(check - 2, check), ['security import', 'security import']);
 });
 
 test('an unpinned identity or missing timestamp fails before notarization and is cleaned up', async () => {

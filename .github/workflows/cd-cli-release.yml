@@ -517,12 +517,6 @@ jobs:
         with:
           name: macos-input-${{ inputs.product }}-x86_64-apple-darwin
           path: ${{ runner.temp }}/macos-input/x86_64-apple-darwin
-      - name: Install Apple Developer ID intermediate certificates
-        run: |
-          for certificate in DeveloperIDCA DeveloperIDG2CA; do
-            curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -fsSL "https://www.apple.com/certificateauthority/$certificate.cer" -o "$RUNNER_TEMP/$certificate.cer"
-            sudo -n /usr/bin/security add-certificates -k /Library/Keychains/System.keychain "$RUNNER_TEMP/$certificate.cer"
-          done
       - name: Sign and submit both macOS archives for notarization
         env:
           CANONIC_MACOS_SIGNING_P12_BASE64: ${{ secrets.CANONIC_MACOS_SIGNING_P12_BASE64 }}

@@ -13,6 +13,14 @@ const developerId = 'anchor apple generic and certificate leaf[field.1.2.840.113
 const fingerprintName = 'CANONIC_MACOS_SIGNING_FINGERPRINT';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const notaryApiBase = 'https://appstoreconnect.apple.com/notary/v2/submissions';
+// Apple's Developer ID intermediates, from https://www.apple.com/certificateauthority/.
+// find-identity counts an identity as valid only when its chain resolves, and a
+// fresh runner may lack the intermediate that issued the signing certificate.
+const intermediates = new Map([
+  ['DeveloperIDCA.cer', '7afc9d01a62f03a2de9637936d4afe68090d2de18d03f29c88cfb0b1ba63587f'],
+  ['DeveloperIDG2CA.cer', 'f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a'],
+]);
+const certificates = new URL('./certificates/', import.meta.url);
 
 export function configuredFingerprint(value = process.env[fingerprintName]) {
   if (!/^[a-fA-F0-9]{40}$/.test(value ?? '')) {
@@ -202,10 +210,18 @@ async function withKeychain(directory, config, run, callback) {
     requiredCommand(run, security, ['set-keychain-settings', '-l', '-u', '-t', '3600', keychain], 'Cannot configure the release keychain.');
     withPrivateFile(p12, config.p12, () => keychainInput(['import', p12, '-k', keychain, '-f', 'pkcs12', '-x', '-T', codesign,
       '-P', config.password], 'Cannot import the release signing identity.', run));
+    for (const [name, expected] of intermediates) {
+      const file = new URL(name, certificates);
+      if (createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== expected) {
+        throw new Error(`The bundled Apple intermediate ${name} does not match its pinned digest.`);
+      }
+      requiredCommand(run, security, ['import', file.pathname, '-k', keychain, '-t', 'cert', '-f', 'x509'],
+        `Cannot import the Apple intermediate ${name}.`, undefined, { reportStderr: true });
+    }
     const { stdout } = requiredCommand(run, security, ['find-identity', '-v', '-p', 'codesigning', keychain], 'Cannot inspect the release keychain.');
     const identities = stdout.matchAll(/^\s*\d+\) ([0-9A-Fa-f]{40}) "Developer ID Application: Canonic Inc\. \([A-Z0-9]{10}\)"\s*$/gm);
     if (!identities.some(([, fingerprint]) => fingerprint.toUpperCase() === config.fingerprint)) {
-      throw new Error('The release keychain lacks the pinned Canonic Developer ID Application identity.');
+      throw new Error(`The release keychain lacks a valid pinned Canonic Developer ID Application identity. Valid identities: ${stdout.trim().slice(0, 500) || 'none'}`);
     }
     keychainInput(['set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', keychainPassword, keychain], 'Cannot authorize codesign in the release keychain.', run);
     const sign = (file, entitlements) => {

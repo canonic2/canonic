@@ -35,8 +35,9 @@ from the verified build jobs. Intel execution requires Rosetta; jobs install
 it with noninteractive sudo when absent. These transfers expire after one day.
 The signer removes secrets
 from its child process environment, imports the identity into a disposable
-Keychain, and signs both architectures with hardened runtime and Apple's secure
-timestamp. It removes the temporary input files after import and notarization
+Keychain with Apple's Developer ID intermediates from `certificates/`, which
+it checks against pinned SHA-256 digests, and signs both architectures with
+hardened runtime and Apple's secure timestamp. It removes the temporary input files after import and notarization
 submission. It signs every executable the archive's `BUILD.json` records: the
 product's own in `binary_sha256`, and any shipped beside it, by file name, in
 `additional_binaries`. Apple receives a ZIP of the signed code without blocking
