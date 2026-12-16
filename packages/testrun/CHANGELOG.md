@@ -2,6 +2,10 @@
 
 ## 0.24.0
 
+### Downloads
+
+- macOS packages require macOS 15 or later on Intel and Apple Silicon.
+
 ### Goals
 
 - Write goals as Markdown with executable `goal` blocks, inline files, named arguments, secrets and questions for a reviewer. Reports retain evidence for goals that need review and mark them as skipped in JUnit.

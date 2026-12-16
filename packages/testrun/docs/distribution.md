@@ -5,6 +5,8 @@
 Testrun runs on macOS, Windows and Linux, on ARM64 and x64 (AMD64). The
 [Install page](https://canonic.sh/testrun/install/) lists the latest release.
 
+macOS requires version 15 or later on Intel and Apple Silicon.
+
 ## Install Testrun
 
 <a id="install-from-the-terminal"></a>
