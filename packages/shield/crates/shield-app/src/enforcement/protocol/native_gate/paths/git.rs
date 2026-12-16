@@ -64,6 +64,8 @@ const OTHER_BUILTINS: &[&str] = &[
     "rebase",
     "cherry-pick",
     "revert",
+    // Merges in memory and updates or prints refs; never the working tree.
+    "replay",
     "worktree",
     "init",
     "clone",
@@ -897,7 +899,11 @@ fn overrides_execution(config: &str) -> bool {
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    key.starts_with("alias.") || ["core.pager", "diff.external"].contains(&key.as_str())
+    // A merge driver runs for merges inside merge, rebase, cherry-pick,
+    // revert, pull and replay.
+    key.starts_with("alias.")
+        || (key.starts_with("merge.") && key.ends_with(".driver"))
+        || ["core.pager", "diff.external"].contains(&key.as_str())
 }
 
 fn overrides_repository(config: &str) -> bool {
@@ -1892,6 +1898,53 @@ mod tests {
             // `-o` names an output folder here, never a pathspec.
             &["format-patch", "-o", "src", "HEAD~1"],
             &["log", "-g", "-r", "-p"],
+        ] {
+            assert!(level(arguments) == Protection::Sensitive, "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn replay_reads_no_settings_in_a_repository_that_holds_them() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        std::fs::write(root.join(".mcp.json"), "{}").unwrap();
+        std::fs::create_dir(root.join(".claude")).unwrap();
+        std::fs::write(root.join(".claude/settings.json"), "{}").unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        let guard = Guard {
+            cache: None,
+            allow: crate::review::path_access::PathAccess::default(),
+            working_files: None,
+            project_reads: None,
+        };
+        let level = |arguments: &[&str]| footprint(arguments, &root, &root, true, guard).0;
+        for arguments in [
+            &["replay", "--onto", "main", "A..B"][..],
+            &["-C", "src", "replay", "--onto", "origin/main", "A..B"],
+            &["replay", "--contained", "--onto", "main", "A..B"],
+            &["replay", "--advance", "main", "A..B"],
+        ] {
+            assert!(level(arguments) == Protection::None, "{arguments:?}");
+        }
+        // Printing a settings blob stays sensitive, and so does replay with a
+        // caller-supplied merge driver, which is code that can read anything.
+        for arguments in [
+            &["show", "HEAD:.mcp.json"][..],
+            &[
+                "-c",
+                "merge.acme.driver=true",
+                "replay",
+                "--onto",
+                "main",
+                "A..B",
+            ],
+            &[
+                "--config-env=merge.Acme.Driver=ACME",
+                "replay",
+                "--advance",
+                "main",
+                "A..B",
+            ],
         ] {
             assert!(level(arguments) == Protection::Sensitive, "{arguments:?}");
         }
