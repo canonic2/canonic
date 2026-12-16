@@ -5033,6 +5033,57 @@ fn edits_disablement_and_external_changes_follow_the_ownership_table() {
 }
 
 #[test]
+fn setup_repair_reviews_missing_project_files_and_preserves_intentional_removals() {
+    use crate::integrations::agent_config::summary;
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", STDIO_SERVER)]);
+    for index in 0..10 {
+        project.edit(&format!(".hub/mcp/service-{index}.yml"), STDIO_SERVER);
+    }
+    project.sync().unwrap();
+    let files = [".codex/config.toml", ".mcp.json"];
+    for file in files {
+        fs::remove_file(project.root().path.join(file)).unwrap();
+    }
+    let repair = project.plan(&Selection::default(), false).unwrap();
+    assert!(repair.requires_confirmation());
+    assert_eq!(repair.review()["restored_files"], json!(files));
+    let preview = summary::human(&repair.review());
+    for file in files {
+        assert_eq!(preview.matches(file).count(), 1, "{preview}");
+        assert!(!project.root().path.join(file).exists());
+    }
+    assert!(!preview.contains("--adopt"));
+    // A file brought back between preview and confirmation is a new input.
+    project.edit(
+        ".mcp.json",
+        r#"{"mcpServers":{"manual":{"command":"manual"}}}"#,
+    );
+    assert!(repair.apply(&project.environment()).is_err());
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["manual"]["command"],
+        "manual"
+    );
+    assert!(!project.root().path.join(".codex/config.toml").exists());
+    fs::remove_file(project.root().path.join(".mcp.json")).unwrap();
+    let repair = project.plan(&Selection::default(), false).unwrap();
+    repair.apply(&project.environment()).unwrap();
+    for file in files {
+        assert!(project.read(file).contains("service-9"));
+    }
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
+    project.edit(".mcp.json", r#"{"mcpServers":{}}"#);
+    let error = project.sync().unwrap_err().to_string();
+    assert_eq!(error.matches("--adopt").count(), 1, "{error}");
+    assert!(error.contains("8 more"), "{error}");
+    assert_eq!(project.json(".mcp.json"), json!({"mcpServers":{}}));
+}
+
+#[test]
 fn unowned_entries_are_matched_adopted_or_preserved() {
     let entry = json!({"type":"http","url":"https://docs.example.com/mcp","oauth":{"clientId":"acme-public-client","callbackUrl":"http://localhost:3118/callback","callbackPort":3118}});
     let existing = json!({"mcpServers":{"acme-docs":entry}}).to_string();

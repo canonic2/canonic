@@ -672,6 +672,8 @@ fn claude_rule_notices(
     Ok(notes)
 }
 
+pub(super) const SHIELD_AUTHORITY_NOTICE: &str = "Shield is the requested permission authority. Hub leaves tool approvals to Shield and reports enforcement as unverified. Check the target project with `shield status` and `shield doctor`.";
+
 /// The catalog key belongs to a real native server entry. Approval lists,
 /// hook settings and published skills have their own physical keys.
 fn is_server_entry(item: &Desired, root: &Root) -> bool {
@@ -906,6 +908,8 @@ fn prepare(
     let mut effects = Vec::new();
     let mut rows = Vec::new();
     let mut conflicts = Vec::new();
+    let mut missing_entries = BTreeMap::<&str, Vec<&str>>::new();
+    let mut restored_files = BTreeSet::new();
     let mut missing_hook_files = BTreeSet::new();
     let mut missing_hook_count = 0;
     let mut requires_confirmation = remove;
@@ -1138,6 +1142,18 @@ fn prepare(
             }
             (Some(_), None) => match owned {
                 None => Action::Add,
+                // Review a lost project file in this setup. A missing key
+                // in a surviving file may be a deliberate removal.
+                Some(_)
+                    if purpose == Purpose::Setup
+                        && root.scope == Scope::Project
+                        && document.before.is_none()
+                        && item.is_some_and(|item| is_server_entry(item, &root)) =>
+                {
+                    restored_files.insert(key.destination.clone());
+                    requires_confirmation = true;
+                    Action::Add
+                }
                 Some(_) if adopt => Action::Add,
                 Some(_) => {
                     if (key.list && key.key.first().is_some_and(|key| key == "hooks"))
@@ -1158,10 +1174,10 @@ fn prepare(
                             key.alias, key.destination
                         ));
                     } else {
-                        conflicts.push(format!(
-                            "{} in {} was published by Hub and removed outside Hub; rerun with --adopt to recreate it",
-                            key.alias, key.destination
-                        ));
+                        missing_entries
+                            .entry(&key.destination)
+                            .or_default()
+                            .push(&key.alias);
                     }
                     continue;
                 }
@@ -1340,6 +1356,24 @@ fn prepare(
             }),
         });
     }
+    if !missing_entries.is_empty() {
+        let files = missing_entries
+            .into_iter()
+            .map(|(path, aliases)| {
+                let names = aliases[..aliases.len().min(3)].join(", ");
+                let more = aliases.len().saturating_sub(3);
+                if more == 0 {
+                    format!("{path} ({names})")
+                } else {
+                    format!("{path} ({names} and {more} more)")
+                }
+            })
+            .collect::<Vec<_>>();
+        conflicts.push(format!(
+            "Hub entries are missing from {}. Rerun setup with --adopt to restore them",
+            files.join(", ")
+        ));
+    }
     if missing_hook_count != 0 {
         let error = Error::OwnedHooksRemoved {
             count: missing_hook_count,
@@ -1477,9 +1511,8 @@ fn prepare(
     let opencode_shield = opencode_shield_mcp && !opencode_shield_plugin;
     let mut enforcement_notices = Vec::new();
     if !remove && effective.authority.requested == super::model::Authority::Shield {
-        let message = "Shield is the requested permission authority. Hub leaves tool approvals to Shield and reports enforcement as unverified. Check the target project with `shield status` and `shield doctor`.";
-        notes.push(ReviewNote::publication(message.into()));
-        enforcement_notices.push(message);
+        notes.push(ReviewNote::publication(SHIELD_AUTHORITY_NOTICE.into()));
+        enforcement_notices.push(SHIELD_AUTHORITY_NOTICE);
     }
     if !remove && opencode_shield {
         let message = "OpenCode: Hub publishes Shield's MCP connection only; it does not install or verify Shield's enforcement plugin. Review Shield mcp_setup_preview, then mcp_setup with agents: [opencode] to install the plugin while preserving a matching MCP entry. Restart OpenCode and check Shield diagnostics; MCP access alone does not enforce tool calls.";
@@ -1632,7 +1665,7 @@ fn prepare(
         "Reload or restart affected agents; a file write does not establish a live connection"
             .into(),
     ));
-    let plan = Plan {
+    let mut plan = Plan {
         root,
         snapshot: effective.snapshot.clone(),
         receipts_before,
@@ -1666,6 +1699,9 @@ fn prepare(
             ("agents_changed".into(), json!(agents_changed)),
         ]),
     };
+    if !restored_files.is_empty() {
+        plan.set("restored_files", json!(restored_files));
+    }
     state::admit(&plan.accepted())?;
     Ok(plan)
 }

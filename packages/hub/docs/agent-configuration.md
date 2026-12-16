@@ -215,6 +215,10 @@ entries, Shield's hooks among them, are in place. The result reports it under
 | `disabled` | Shield is set up, but its enforcement is turned off in this folder | Run `next_action`: `shield enable` in a terminal, or Shield's MCP `enable` |
 | `unavailable` | Hub couldn't run `shield`, or it didn't answer in time | Install Shield on Hub's `PATH`, or check `shield status` in the folder, then run `hub setup` again |
 
+If Shield needs interactive confirmation, Hub shows the command to run
+in a terminal for this project. Review the changes there before relying on
+Shield's enforcement.
+
 Shield's routine updates need no new decision, so a repeated `hub setup`
 settles them quietly. Hub never answers Shield's review for you. A dry run
 reports `shield.setup: after_publication` and runs no setup. When a preview has
@@ -366,8 +370,12 @@ trace opt-out makes the callbacks return without recording events.
 
 Hub preserves unrelated native settings. An edited owned entry or a conflicting
 unowned entry stops setup with its location. `--yes` preserves that refusal.
-Use `--adopt` only to take ownership of entries already holding the desired
-value or to recreate owned entries removed outside Hub.
+If an entire project MCP file such as `.mcp.json` or `.codex/config.toml`
+is missing, run `hub setup`. Review the files Hub will recreate with its
+selected server entries. Hub cannot recover other settings from a deleted file.
+Missing hooks and connection approvals still need their own review.
+Use `--adopt` to take ownership of entries already holding the desired
+value or to restore individual entries you removed from an existing file.
 If the only conflict is missing Hub-published hooks, setup names the affected
 files and counts the missing hooks. In MCP, follow `error.context.next` to
 request the adoption review for the same target and selection.
