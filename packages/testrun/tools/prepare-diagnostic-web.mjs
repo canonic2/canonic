@@ -1,8 +1,8 @@
 import {cp, mkdir, readFile, readdir, writeFile} from 'node:fs/promises';
 import {isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-const source = fileURLToPath(new URL('../crates/testrun/tests/fixtures/diagnostics/', import.meta.url));
-export const frameworks = JSON.parse(await readFile(join(source, 'apps/web/frameworks.json'), 'utf8'));
+const source = fileURLToPath(new URL('../fixtures/shared/diagnostics/', import.meta.url));
+export const frameworks = JSON.parse(await readFile(join(source, '../../apps/web/frameworks.json'), 'utf8'));
 
 export async function prepareWeb(framework, destination, versions) {
   const definition = Object.hasOwn(frameworks, framework) && frameworks[framework];
@@ -16,15 +16,17 @@ export async function prepareWeb(framework, destination, versions) {
   await writeFile(join(destination, 'acme-fixture-owner.json'), JSON.stringify({framework, dependencies, purpose: 'disposable diagnostic web acceptance'}, null, 2) + '\n', {flag: 'wx'});
   const project = join(destination, 'project'); await mkdir(join(project, 'src'), {recursive: true});
   await cp(join(source, 'runtime.js'), join(project, 'src/runtime.js'));
-  await cp(join(source, 'apps/web/controls.js'), join(project, 'src/controls.js'));
+  await cp(join(source, '../../apps/web/controls.js'), join(project, 'src/controls.js'));
   if (definition.builder === 'vite') {
-    const html = (await readFile(join(source, 'apps/web/index.html'), 'utf8')).replace('main.js', definition.entry ?? 'main.js');
+    const html = (await readFile(join(source, '../../apps/web/index.html'), 'utf8')).replace('main.js', definition.entry ?? 'main.js');
     await writeFile(join(project, 'index.html'), html);
-    await cp(join(source, 'apps/web/vite.config.js'), join(project, 'vite.config.js'));
-    for (const entry of await readdir(join(source, 'apps/web', framework))) {
-      await cp(join(source, 'apps/web', framework, entry), join(project, entry === 'vite.config.js' ? entry : `src/${entry}`));
+    await cp(join(source, '../../apps/web/vite.config.js'), join(project, 'vite.config.js'));
+    for (const entry of await readdir(join(source, '../../apps/web', framework))) {
+      await cp(join(source, '../../apps/web', framework, entry), join(project, entry === 'vite.config.js' ? entry : `src/${entry}`));
     }
-  } else await cp(join(source, 'apps/web', framework), project, {recursive: true});
+  } else await cp(join(source, '../../apps/web', framework), project, {recursive: true});
+  await cp(join(source, '../../apps/web/goals'), join(project, 'goals'), {recursive: true});
+  await cp(join(source, '../../apps/web/testrun.yml'), join(project, 'testrun.yml'));
   const scripts = {
     vite: {dev: 'vite', build: 'vite build', preview: 'vite preview'},
     next: {dev: 'next dev --hostname 127.0.0.1 --port 4173', build: 'next build', preview: 'next start --hostname 127.0.0.1'},

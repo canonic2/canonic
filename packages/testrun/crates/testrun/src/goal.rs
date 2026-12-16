@@ -149,6 +149,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fixture_apps_have_valid_discoverable_goals() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/apps");
+        let inputs = Inputs::fixed(
+            &[
+                ("device", "android:Acme"),
+                ("app", "com.example.acme.diagnostics"),
+                ("controls", "/selected/acme-controls"),
+                ("url", "http://127.0.0.1:4173"),
+            ],
+            &[],
+        );
+        let mut applications = 0;
+        for entry in std::fs::read_dir(fixtures).unwrap() {
+            let root = entry.unwrap().path();
+            if !root.is_dir() {
+                continue;
+            }
+            applications += 1;
+            crate::configuration::projects::select(&root, "acme").unwrap();
+            let found = discover(&root, &["goals".into()]).unwrap();
+            for path in found {
+                let goal = load(&path, &inputs).unwrap();
+                assert!(!goal.steps.is_empty(), "{}", path.display());
+            }
+        }
+        assert!(applications >= 10);
+    }
+
+    #[test]
     fn discovers_goals_and_transcripts() {
         let dir = tempfile::tempdir().unwrap();
         let goals = dir.path().join("goals");

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {AcmeFaults} from '../crates/testrun/tests/fixtures/diagnostics/runtime.js';
+import {AcmeFaults} from '../fixtures/shared/diagnostics/runtime.js';
 
 test('Acme defective/corrected runtime faults have bounded work and explicit release', async () => {
   for (const corrected of [false, true]) {

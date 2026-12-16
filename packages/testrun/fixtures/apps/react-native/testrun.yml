@@ -1,0 +1,6 @@
+version: 2
+projects:
+  acme:
+    root: .
+    kind: react-native
+    goals: {}

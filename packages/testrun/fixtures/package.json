@@ -1,0 +1,5 @@
+{
+  "name": "acme-testrun-fixtures",
+  "private": true,
+  "type": "module"
+}

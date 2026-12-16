@@ -2936,7 +2936,7 @@ async fn generate_node_corpus(node: std::ffi::OsString, corpus: &std::path::Path
     command
         .arg(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/diagnostics/generate.mjs"),
+                .join("../../fixtures/shared/diagnostics/generate.mjs"),
         )
         .arg(corpus)
         .kill_on_drop(true);

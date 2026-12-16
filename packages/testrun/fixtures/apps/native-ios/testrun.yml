@@ -1,0 +1,25 @@
+version: 2
+projects:
+  acme:
+    root: .
+    kind: xcode
+    goals: {}
+    profiles:
+      ios-debug:
+        platform: ios
+        target_kind: simulator
+        build:
+          builder: xcode
+          xcode:
+            project: AcmeDiagnostics.xcodeproj
+            scheme: AcmeDiagnostics
+            configuration: Debug
+      ios-release:
+        platform: ios
+        target_kind: simulator
+        build:
+          builder: xcode
+          xcode:
+            project: AcmeDiagnostics.xcodeproj
+            scheme: AcmeDiagnostics
+            configuration: Release
