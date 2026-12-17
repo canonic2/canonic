@@ -2,10 +2,11 @@
 use super::*;
 use crate::browser::activity::{Event as Activity, History};
 
+/// A JavaScript dialog waits for its answer until it is answered, closes or
+/// its page goes away; elapsed time never answers it.
 pub(super) struct Dialog {
     pub page: Reference,
     session: String,
-    expires: Instant,
     summary: Value,
 }
 #[derive(Default)]
@@ -67,7 +68,6 @@ impl Worker {
                     Dialog {
                         page,
                         session: session.into(),
-                        expires: Instant::now() + Duration::from_secs(30),
                         summary:json!({"type":event.params["type"],"message":event.params["message"].as_str().unwrap_or_default().chars().take(1024).collect::<String>(),"defaultPrompt":event.params["defaultPrompt"].as_str().unwrap_or_default().chars().take(1024).collect::<String>()}),
                     },
                 );
@@ -292,27 +292,26 @@ impl Worker {
         else {
             return Err("INVALID_CALLBACK_RESPONSE".into());
         };
-        let dialog = self
+        let (page, session) = self
             .interactions
             .dialogs
-            .remove(&reference)
+            .get(&reference)
+            .map(|dialog| (dialog.page, dialog.session.clone()))
             .ok_or("STALE_REFERENCE")?;
-        if Instant::now() >= dialog.expires {
-            return Err("CALLBACK_EXPIRED".into());
-        }
         self.index
-            .route(dialog.page, Some(Kind::Page))
+            .route(page, Some(Kind::Page))
             .map_err(resource_error)?;
         self.journal.record(json!({"operationId":id,"stage":"dispatch_admitted","method":"Page.handleJavaScriptDialog"})).await?;
         let mut params = json!({"accept":accept});
-        if let Some(text) = prompt_text {
+        if let Some(text) = &prompt_text {
             params["promptText"] = json!(text);
         }
+        // The dialog stays answerable until Chrome accepts the answer.
         self.connection
             .as_ref()
             .ok_or("BACKEND_LOST")?
             .call(
-                Some(&dialog.session),
+                Some(&session),
                 "Page.handleJavaScriptDialog",
                 params,
                 Lane::Control,
@@ -320,7 +319,44 @@ impl Worker {
             )
             .await
             .map_err(protocol_error)?;
-        Ok(json!({"callback":reference,"resolved":true,"replayed":false}))
+        self.interactions.dialogs.remove(&reference);
+        let mut result =
+            json!({"callback":reference,"resolved":true,"accept":accept,"replayed":false});
+        if let Some(text) = prompt_text {
+            result["promptText"] = json!(text);
+        }
+        Ok(result)
+    }
+    /// A call to `session` that ended unknown while a dialog waited there was
+    /// held by that dialog: name it, keeping the call's own evidence.
+    pub(super) fn held_by_dialog(&self, session: Option<&str>, error: Error) -> Error {
+        match session.and_then(|session| self.dialog_on(session)) {
+            Some(callback) if matches!(error.code, "OUTCOME_UNKNOWN" | "EVALUATION_TIMEOUT") => {
+                dialog_held(&callback, error)
+            }
+            _ => error,
+        }
+    }
+    /// A JavaScript dialog blocks script, input and navigation in its page
+    /// until it is answered: refuse a call there before dispatch instead of
+    /// letting it hang.
+    pub(super) fn refuse_during_dialog(&mut self, session: Option<&str>) -> Result<(), Error> {
+        let Some(session) = session else {
+            return Ok(());
+        };
+        self.drain()?;
+        match self.dialog_on(session) {
+            Some(callback) => Err(dialog_pending(&callback)),
+            None => Ok(()),
+        }
+    }
+    /// The JavaScript dialog waiting for an answer in `session`, if any.
+    pub(super) fn dialog_on(&self, session: &str) -> Option<Reference> {
+        self.interactions
+            .dialogs
+            .iter()
+            .find(|(_, dialog)| dialog.session == session)
+            .map(|(callback, _)| *callback)
     }
     pub(super) async fn expire_callbacks(&mut self) {
         Box::pin(self.expire_bindings()).await;
@@ -329,31 +365,6 @@ impl Worker {
             chooser.expires > Instant::now()
                 && self.index.route(chooser.frame, Some(Kind::Frame)).is_ok()
         });
-        let expired = self
-            .interactions
-            .dialogs
-            .iter()
-            .filter(|(_, dialog)| dialog.expires <= Instant::now())
-            .map(|(reference, _)| *reference)
-            .collect::<Vec<_>>();
-        for reference in expired {
-            let dialog = self
-                .interactions
-                .dialogs
-                .remove(&reference)
-                .expect("Expired dialog");
-            if let Some(connection) = &self.connection {
-                let _ = connection
-                    .call(
-                        Some(&dialog.session),
-                        "Page.handleJavaScriptDialog",
-                        json!({"accept":false}),
-                        Lane::Control,
-                        Instant::now() + Duration::from_secs(2),
-                    )
-                    .await;
-            }
-        }
     }
     pub(super) fn events_read(
         &self,
@@ -458,9 +469,35 @@ impl Worker {
 
 impl Interactions {
     pub(super) fn snapshot(&self) -> Value {
-        let mut result = json!({"callbacks":self.dialogs.iter().map(|(reference,dialog)|json!({"reference":reference,"page":dialog.page,"kind":"dialog","details":dialog.summary,"expiresInMs":dialog.expires.saturating_duration_since(Instant::now()).as_millis()})).chain(self.routes.iter().filter(|(_,route)|!route.auto_pass).map(|(reference,route)|route.snapshot(*reference))).collect::<Vec<_>>()});
+        let mut result = json!({"callbacks":self.dialogs.iter().map(|(reference,dialog)|json!({"reference":reference,"page":dialog.page,"kind":"dialog","details":dialog.summary})).chain(self.routes.iter().filter(|(_,route)|!route.auto_pass).map(|(reference,route)|route.snapshot(*reference))).collect::<Vec<_>>()});
         result["routeContinuationsPending"] =
             json!(self.routes.values().filter(|route| route.auto_pass).count());
         result
     }
+}
+
+/// `DIALOG_PENDING` for a call refused before dispatch, naming the dialog to
+/// answer with `callback_resolve`.
+fn dialog_pending(callback: &Reference) -> Error {
+    let mut error = Error::from("DIALOG_PENDING");
+    error.partial = Some(
+        json!({"callback":callback,"nextAction":"callback_resolve","dispatchCompleted":false,"replayed":false}),
+    );
+    error
+}
+
+/// `DIALOG_PENDING` for a call the dialog held after dispatch. Its effects
+/// are unknown; the original evidence and cause stay.
+fn dialog_held(callback: &Reference, mut error: Error) -> Error {
+    error.code = "DIALOG_PENDING";
+    let partial = error.partial.get_or_insert_with(|| json!({}));
+    if !partial.is_object() {
+        *partial = json!({"cause":partial.take()});
+    }
+    let partial = partial.as_object_mut().expect("Dialog evidence");
+    partial.insert("callback".into(), json!(callback));
+    partial.insert("nextAction".into(), json!("callback_resolve"));
+    partial.insert("callerEffectsUnknown".into(), json!(true));
+    partial.insert("replayed".into(), json!(false));
+    error
 }

@@ -798,8 +798,16 @@ impl Worker {
         }
         .await;
         self.startup.busy = false;
+        // A step that was never sent, because the operation's deadline,
+        // cancellation or a pending dialog came first, records no failure.
+        // The next operation runs setup again, repeating its idempotent steps,
+        // instead of inheriting a permanent failure.
         if self.startup.enabled
             && let Err(error) = &result
+            && !matches!(
+                error.code,
+                "NOT_DISPATCHED" | "CANCELLED" | "DIALOG_PENDING"
+            )
         {
             self.startup.failed = Some(error.code);
         }

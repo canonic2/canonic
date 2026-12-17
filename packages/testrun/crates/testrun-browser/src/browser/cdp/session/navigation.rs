@@ -7,10 +7,68 @@ pub(super) struct NavigationEvents {
     milestones: BTreeMap<(String, String), (String, BTreeSet<String>)>,
     same_document: BTreeMap<(String, String), u64>,
     responses: BTreeMap<(String, String), (u64, Value)>,
+    /// Documents Chrome committed as its network error page, by session and
+    /// loader, with the URL that failed to load.
+    unreachable: BTreeMap<(String, String), (u64, String)>,
+    /// Per frame, by latest update: navigations the page requested and
+    /// loads that stopped.
+    requested: BTreeMap<(String, String), (u64, (u64, u64))>,
     sequence: u64,
     pub(super) gaps: u64,
 }
+
+/// Inserts a sequenced record, evicting the oldest one at the resource bound.
+fn insert_newest<T>(
+    map: &mut BTreeMap<(String, String), (u64, T)>,
+    key: (String, String),
+    value: (u64, T),
+) {
+    if map.len() >= contract::MAX_RESOURCES
+        && let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, value)| value.0)
+            .map(|(key, _)| key.clone())
+    {
+        map.remove(&oldest);
+    }
+    map.insert(key, value);
+}
+
+/// A frame's navigation counters at one moment, to compare against later.
+#[derive(Clone, Copy)]
+pub(super) struct NavigationMark {
+    requested: u64,
+    stopped: u64,
+    same_document: u64,
+}
+impl NavigationMark {
+    /// Whether the page requested a navigation of the frame since `earlier`.
+    pub(super) fn requested_since(self, earlier: Self) -> bool {
+        self.requested != earlier.requested
+    }
+    /// Whether the frame stopped loading or moved within its document since `earlier`.
+    pub(super) fn settled_since(self, earlier: Self) -> bool {
+        self.stopped != earlier.stopped || self.same_document != earlier.same_document
+    }
+}
+
 impl NavigationEvents {
+    pub(super) fn mark(&self, session: &str, frame: &str) -> NavigationMark {
+        let key = (session.to_owned(), frame.to_owned());
+        let (_, (requested, stopped)) = self.requested.get(&key).copied().unwrap_or_default();
+        NavigationMark {
+            requested,
+            stopped,
+            same_document: self.same_document.get(&key).copied().unwrap_or_default(),
+        }
+    }
+    /// The URL Chrome failed to load when it committed `loader` as its
+    /// network error page.
+    pub(super) fn unreachable(&self, session: &str, loader: &str) -> Option<&str> {
+        self.unreachable
+            .get(&(session.to_owned(), loader.to_owned()))
+            .map(|(_, url)| url.as_str())
+    }
     /// Whether the frame's current loader reported `networkIdle`, or `None`
     /// before any lifecycle event for it.
     pub(super) fn network_idle(&self, session: &str, frame: &str) -> Option<bool> {
@@ -22,6 +80,20 @@ impl NavigationEvents {
         let Some(session) = event.session_id.as_deref() else {
             return;
         };
+        if event.method == "Page.frameNavigated" {
+            let frame = &event.params["frame"];
+            if let (Some(loader), Some(url)) =
+                (frame["loaderId"].as_str(), frame["unreachableUrl"].as_str())
+            {
+                self.sequence = self.sequence.saturating_add(1);
+                insert_newest(
+                    &mut self.unreachable,
+                    (session.into(), loader.into()),
+                    (self.sequence, url.chars().take(2048).collect()),
+                );
+            }
+            return;
+        }
         let Some(frame) = event.params["frameId"].as_str() else {
             return;
         };
@@ -33,18 +105,16 @@ impl NavigationEvents {
             let Some(loader) = event.params["loaderId"].as_str() else {
                 return;
             };
-            if self.responses.len() >= contract::MAX_RESOURCES
-                && let Some(oldest) = self
-                    .responses
-                    .iter()
-                    .min_by_key(|(_, value)| value.0)
-                    .map(|(key, _)| key.clone())
-            {
-                self.responses.remove(&oldest);
-            }
             self.sequence = self.sequence.saturating_add(1);
             let response = &event.params["response"];
-            self.responses.insert((session.into(),loader.into()),(self.sequence,json!({"url":response["url"],"status":response["status"],"statusText":response["statusText"]})));
+            insert_newest(
+                &mut self.responses,
+                (session.into(), loader.into()),
+                (
+                    self.sequence,
+                    json!({"url":response["url"],"status":response["status"],"statusText":response["statusText"]}),
+                ),
+            );
         }
         if event.method == "Page.lifecycleEvent" {
             let Some(loader) = event.params["loaderId"].as_str() else {
@@ -65,6 +135,25 @@ impl NavigationEvents {
             if entry.1.len() < 32 {
                 entry.1.insert(name.into());
             }
+        } else if matches!(
+            event.method.as_str(),
+            "Page.frameRequestedNavigation" | "Page.frameStoppedLoading"
+        ) {
+            // A request opening another tab leaves this frame's document.
+            if event.params["disposition"]
+                .as_str()
+                .is_some_and(|disposition| disposition != "currentTab")
+            {
+                return;
+            }
+            let (_, mut counters) = self.requested.remove(&key).unwrap_or_default();
+            if event.method == "Page.frameRequestedNavigation" {
+                counters.0 = counters.0.saturating_add(1);
+            } else {
+                counters.1 = counters.1.saturating_add(1);
+            }
+            self.sequence = self.sequence.saturating_add(1);
+            insert_newest(&mut self.requested, key, (self.sequence, counters));
         } else if event.method == "Page.navigatedWithinDocument" {
             if self.same_document.len() >= contract::MAX_RESOURCES
                 && !self.same_document.contains_key(&key)
@@ -226,10 +315,20 @@ impl Worker {
                 result => break (current, result?),
             }
         };
-        let response = self
-            .index
-            .loader(current.frame)
-            .map_err(resource_error)?
+        let loader = self.index.loader(current.frame).map_err(resource_error)?;
+        // A redirect can end on Chrome's network error page after the first
+        // document loaded; the error document is not a successful navigation.
+        if let Some(failed) = loader
+            .as_deref()
+            .and_then(|loader| self.navigation.unreachable(&current.session, loader))
+        {
+            let mut error = Error::from("NAVIGATION_FAILED");
+            error.partial = Some(
+                json!({"page":page,"frame":current.frame,"url":geometry["url"],"failedUrl":failed,"documentReplaced":previous!=current.frame}),
+            );
+            return Err(error);
+        }
+        let response = loader
             .and_then(|loader| {
                 self.navigation
                     .responses

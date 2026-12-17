@@ -588,7 +588,16 @@ Chrome under `callbacks`, on Firefox and WebKit under `resources` with
 `kind: "dialog"`. Both carry `details` with the dialog's `type`, `message` and
 `defaultPrompt`, each at most 1024 characters. Answer it with `callback_resolve`
 and `{"kind":"dialog","accept":true,"promptText":"…"}`, or `accept: false`.
-A dialog nobody answers is dismissed after 30 seconds.
+On Firefox and WebKit, a dialog nobody answers is dismissed after 30 seconds.
+On Chrome, the result repeats the applied `accept` and `promptText`, and a
+dialog waits until it is answered, it closes or its page closes. While it
+waits, new work in its page, such as `page_navigate`, `evaluate`,
+`page_action` or `page_wait`, fails right away with `DIALOG_PENDING`, whose
+`partial.callback` names the dialog to answer. Nothing is sent to the page.
+An action that opened the dialog stays pending until you answer it, and then
+completes. If its deadline passes first, it settles with `DIALOG_PENDING` and
+unknown effects, and the browser stays usable. If answering fails, the
+dialog stays pending, so you can answer it again.
 
 ## Read and control a page
 
@@ -598,7 +607,7 @@ connection, resource ID and generation.
 
 | Request | Behavior |
 | --- | --- |
-| `page_navigate` | `goto`, `set_content`, `reload`, `back`, `forward`; explicit load milestone |
+| `page_navigate` | `goto`, `set_content`, `reload`, `back`, `forward`; explicit load milestone. On Chrome, a navigation that ends on Chrome's network error page, including after a client-side redirect, fails with `NAVIGATION_FAILED` and the unreachable URL in `partial.failedUrl` |
 | `page_read` | Bounded `text`, `dom`, `aria`, `form`, `count`, `state`, `geometry`, `messages`; use the returned locator hint when the reply is too large |
 | `page_action` | Click, double click, hover, fill, clear, focus, blur, check, select, press, type, drag, dispatch |
 | `page_wait` | Attached, detached, visible, hidden, enabled, disabled, editable, checked, unchecked, text, value, count, exact `url`, `url_match` |
@@ -625,6 +634,12 @@ semantic selectors reach open shadow roots; XPath follows its native rules.
 Actions require one match. Ambiguous locators and stale document references
 are refused. Inspect the published request schema for each variant's fields.
 A click that removes its own target can complete and let the batch continue.
+On Chrome, an action whose input makes the page navigate, such as a link, a
+form submit or a `select` that reloads the page, settles once the new
+document commits and reports `documentReplaced`. The batch's later steps then
+act on the new document. On an action without `frame`, a `url` or
+`url_match` postcondition follows the page's main frame through the
+navigation. It doesn't need the acted-on element to still exist.
 Use a postcondition when you need to verify the effect. A batch stopped by
 `AMBIGUOUS_LOCATOR` returns the earlier results and the zero-based `failedIndex`.
 Narrow that step before continuing from it.

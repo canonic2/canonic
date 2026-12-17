@@ -2890,6 +2890,39 @@ async fn native_paused_target_setup_failure_retains_ownership_without_repeating_
 }
 
 #[tokio::test]
+async fn native_paused_target_setup_not_sent_before_the_deadline_resumes_on_the_next_operation() {
+    let (mut worker, mut peer, _root, _, _) = owned_page().await;
+    worker.startup.enabled = true;
+    let info = json!({"targetId":"paused-worker","browserContextId":"context-acme","type":"worker","title":"Acme","url":"https://example.com/worker.js","attached":true,"canAccessOpener":false});
+    worker.apply(EventItem::Event(Event{method:"Target.attachedToTarget".into(),session_id:Some("session-acme".into()),params:json!({"sessionId":"paused-worker-session","targetInfo":info,"waitingForDebugger":true})})).unwrap();
+    // The operation's deadline has already passed, so setup sends nothing.
+    let expired = worker
+        .reconcile(Uuid::new_v4(), tokio::time::Instant::now())
+        .await
+        .unwrap_err();
+    assert_eq!(expired.code, "NOT_DISPATCHED");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), peer.next())
+            .await
+            .is_err()
+    );
+    let task = tokio::spawn(async move {
+        let result = worker.reconcile(Uuid::new_v4(), deadline()).await;
+        (worker, result)
+    });
+    let enable = command(&mut peer, "Runtime.enable").await;
+    assert_eq!(enable["sessionId"], "paused-worker-session");
+    reply(&mut peer, &enable, json!({})).await;
+    let attach = command(&mut peer, "Target.setAutoAttach").await;
+    reply(&mut peer, &attach, json!({})).await;
+    let resume = command(&mut peer, "Runtime.runIfWaitingForDebugger").await;
+    reply(&mut peer, &resume, json!({})).await;
+    let (worker, result) = task.await.unwrap();
+    result.unwrap();
+    assert_eq!(worker.startup_summary()["pausedTargets"], 0);
+}
+
+#[tokio::test]
 async fn native_edge_paused_page_setup_classifies_browser_ui_without_resuming_application_pages() {
     for classification in ["browser_ui", "page", "foreign-ui"] {
         let (mut worker, mut peer, _root, context, original) = owned_page().await;
