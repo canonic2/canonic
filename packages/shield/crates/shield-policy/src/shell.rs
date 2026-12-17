@@ -34,7 +34,9 @@ use crate::{
 pub use history::redact_http_history;
 #[cfg(test)]
 use report::ReportCoverage;
-pub(crate) use report::{ArgumentRewrite, Coverage, Operation, PolicyRequest, Report, SourceUnit};
+pub(crate) use report::{
+    ArgumentRewrite, Coverage, Operation, PolicyRequest, Report, SourceUnit, TrustGap,
+};
 
 /// Programs whose arguments are another command line that argv policy alone
 /// does not unwrap.
@@ -619,10 +621,7 @@ impl Analysis<'_> {
                 .max(assignment_decision));
         }
         state.stdin_pipe = piped;
-        let direct_list_command = self.root_argv == Some(RootArgv::DirectList)
-            && self.source_unit == 0
-            && redirections.is_empty()
-            && words.iter().all(|word| word.literal.is_some());
+        let (direct_list_command, form_gap) = self.trust_form(span, words, redirections);
         Ok(self
             .command(
                 span,
@@ -631,10 +630,36 @@ impl Analysis<'_> {
                 depth,
                 CommandContext {
                     direct_list_command,
+                    form_gap,
                     ..Default::default()
                 },
             )?
             .max(redirects))
+    }
+
+    /// Whether a command without assignments may use execution trust as a
+    /// direct list member or pipeline stage, and otherwise why its form is
+    /// outside execution trust.
+    fn trust_form(
+        &self,
+        span: structure::Span,
+        words: &[structure::Word],
+        redirections: &[structure::Redirection],
+    ) -> (bool, Option<TrustGap>) {
+        // Piped input reaches a trusted stage as data for the code its rule
+        // trusts; a rule must not trust a command that reads code from it.
+        let direct_list_command = self.root_argv == Some(RootArgv::DirectList)
+            && self.source_unit == 0
+            && redirections.is_empty()
+            && words.iter().all(|word| word.literal.is_some());
+        let form_gap = if !redirections.is_empty() {
+            Some(TrustGap::Redirected)
+        } else if direct_list_command || self.root_argv == Some(RootArgv::StandaloneLiteral(span)) {
+            None
+        } else {
+            Some(TrustGap::Form)
+        };
+        (direct_list_command, form_gap)
     }
 
     /// Literal assignments to a command evaluated on its own are decided by
@@ -1121,6 +1146,8 @@ impl Analysis<'_> {
                     env_wrapper,
                     assignments,
                     list_execution_candidate: context.direct_list_command && wrapper.is_none(),
+                    // A wrapper's own review explains its launch.
+                    form_gap: context.form_gap.filter(|_| wrapper.is_none()),
                 },
             )?
             .max(expansions))
@@ -1367,6 +1394,19 @@ impl Analysis<'_> {
             opaque && !trusted_node && !trusted_execution && launch.env_wrapper.is_none();
         let interpreter_needs_review =
             needs_review && evaluation.decision == Decision::Allow && interpreter;
+        let trust_gap = if !needs_review || !interpreter || unknown_context {
+            None
+        } else if launch.form_gap.is_some() {
+            launch.form_gap
+        } else if !environment_known {
+            Some(TrustGap::EnvironmentChanged)
+        } else {
+            let unreported = self.clients.reported.is_none()
+                && self
+                    .working_files
+                    .is_none_or(|files| files.nonempty_environment.is_none());
+            unreported.then_some(TrustGap::EnvironmentUnreported)
+        };
         let indirect = self.tool_nested(effects.as_ref(), span, state, depth, Some(&evaluation))?;
         budget::measure(
             &evaluation,
@@ -1435,6 +1475,8 @@ impl Analysis<'_> {
                 evaluation: Box::new(evaluation),
                 detail: Box::new(Invocation::Literal {
                     interpreter_needs_review,
+                    trust_gap,
+                    files_unknown: state.filesystem_unknown,
                     uncovered_code_variables,
                     effects: effects.map(Box::new),
                     evaluation_model: if state.cwd_unknown {
@@ -2586,6 +2628,8 @@ impl<'a> AssignmentReview<'a> {
 struct CommandContext<'a, 'b> {
     bypass_functions: bool,
     direct_list_command: bool,
+    /// Why this command's form is outside execution trust, when it is.
+    form_gap: Option<TrustGap>,
     operand_state: Option<&'a State>,
     assignments: Option<&'a mut AssignmentReview<'b>>,
 }
@@ -2594,6 +2638,7 @@ struct CommandContext<'a, 'b> {
 struct LiteralLaunch<'a, 'b> {
     piped: bool,
     list_execution_candidate: bool,
+    form_gap: Option<TrustGap>,
     /// The reason an env launcher yields to this command, when it does.
     env_wrapper: Option<&'static str>,
     assignments: Option<&'a mut AssignmentReview<'b>>,
@@ -2663,8 +2708,9 @@ fn positional_words(
     Ok(result)
 }
 
-/// Only descend through sequential and success-gated parts of the source list.
-/// Individual commands still need literal words and a direct launch.
+/// Only descend through sequential, success-gated and plain `|` pipeline parts
+/// of the source list; `|&` adds a redirection to its left stage. Individual
+/// commands still need literal words and a direct launch.
 fn direct_command_list(tree: &Node) -> bool {
     match tree {
         Node::Command { .. } => true,
@@ -2673,7 +2719,9 @@ fn direct_command_list(tree: &Node) -> bool {
             operator,
             left,
             right,
-        } if operator == "&&" => direct_command_list(left) && direct_command_list(right),
+        } if operator == "&&" || operator == "|" => {
+            direct_command_list(left) && direct_command_list(right)
+        }
         _ => false,
     }
 }

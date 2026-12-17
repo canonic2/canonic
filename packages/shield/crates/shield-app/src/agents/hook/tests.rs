@@ -7086,6 +7086,61 @@ fn compound_interpreter_guidance_matches_native_hooks_and_policy_evaluate() {
     }
 }
 
+// The hook reports the environment that an environment requirement needs; a
+// preview without one names that dependency instead of contradicting the hook.
+#[cfg(unix)]
+#[test]
+fn trusted_pipeline_stage_and_environment_preview_match_native_hooks() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let rules = crate::policy::rules::document(&[
+        json!({"id":"fixture-build","decision":"allow","trust_execution":true,
+            "conditions":{"domain":"argv","executable":"node","cwd":{"within":{"root":"project"}},
+                "arguments":{"kind":"exact","values":["scripts/build.mjs"]}},
+            "requirements":{"environment":{"unset_or_empty":["NODE_OPTIONS"]}},
+            "on_unmet":{"decision":"ask"}}),
+        json!({"id":"fixture-status","decision":"allow","conditions":{"domain":"argv",
+            "executable":"git","arguments":{"kind":"exact","values":["status","--short"]}}}),
+    ])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let context = review::mcp::initialize_fixture(root.path(), &bundle);
+    for agent in ["claude", "codex"] {
+        for source in [
+            "node scripts/build.mjs",
+            "node scripts/build.mjs | git status --short",
+        ] {
+            assert_permitted(&call(root.path(), agent, source), agent);
+        }
+    }
+    let preview = |environment: Value| {
+        review::mcp::call(
+            &context,
+            &review::mcp::Connection::new("fixture-preview".into()),
+            "policy_evaluate",
+            &json!({"input":{"kind":"shell","source":"node scripts/build.mjs","dialect":"bash",
+                "dialect_version":null,"original_input":{"command":"node scripts/build.mjs"}},
+                "context":{"cwd":context.project_root,"environment":environment}}),
+            &|| Ok(()),
+        )
+    };
+    assert_eq!(preview(json!({}))["data"]["decision"], "allow");
+    let unreported = preview(Value::Null);
+    assert_eq!(unreported["data"]["decision"], "ask", "{unreported}");
+    let message = unreported["data"]["explanation"]["guidance"][0]["message"]
+        .as_str()
+        .unwrap_or_default();
+    for fragment in ["`NODE_OPTIONS`", "reported no environment"] {
+        assert!(message.contains(fragment), "{unreported}");
+    }
+    assert!(!message.contains("cannot inspect"), "{unreported}");
+}
+
 #[test]
 fn command_environment_passes_native_hooks_and_keeps_protected_state() {
     let root = assert_fs::TempDir::new().unwrap();

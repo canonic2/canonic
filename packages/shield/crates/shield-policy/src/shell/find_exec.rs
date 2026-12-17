@@ -157,6 +157,8 @@ impl Analysis<'_> {
                     detail: Box::new(Invocation::Literal {
                         uncovered_code_variables: Vec::new(),
                         interpreter_needs_review: false,
+                        trust_gap: None,
+                        files_unknown: false,
                         effects: None,
                         evaluation_model: model,
                         context: ReportFacts::cwd(true).environment(true),
