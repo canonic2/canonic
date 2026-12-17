@@ -1622,3 +1622,88 @@ fn opencode_hub_published_plugin_is_recognized_and_direct_handover_works() {
         plugin
     );
 }
+
+/// Pretty JSON with every object's keys in reverse order, as another writer
+/// such as Hub may lay out the same settings.
+fn reversed(value: &Value, depth: usize) -> String {
+    let (pad, end) = ("  ".repeat(depth + 1), "  ".repeat(depth));
+    let block = |open: char, entries: Vec<String>, close: char| {
+        format!("{open}\n{}\n{end}{close}", entries.join(",\n"))
+    };
+    match value {
+        Value::Object(map) if !map.is_empty() => block(
+            '{',
+            map.iter()
+                .rev()
+                .map(|(key, value)| format!("{pad}{}: {}", json!(key), reversed(value, depth + 1)))
+                .collect(),
+            '}',
+        ),
+        Value::Array(items) if !items.is_empty() => block(
+            '[',
+            items
+                .iter()
+                .map(|value| format!("{pad}{}", reversed(value, depth + 1)))
+                .collect(),
+            ']',
+        ),
+        scalar => scalar.to_string(),
+    }
+}
+
+#[test]
+fn repeated_hub_setup_is_unchanged_when_agent_json_uses_another_key_order() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let source = json!({"schema_version":1,"packs":[],"mcp":{"cloud":{
+        "transport":{"type":"stdio","command":"acme-connector","args":["serve"]},
+        "agents":{"claude":"acme_cloud","codex":"acme_cloud"}}}});
+    let context = crate::review::mcp::initialize_fixture(
+        root.path(),
+        &crate::configuration::Bundle::capture(&source.to_string(), &[], None).unwrap(),
+    );
+    hub_project(root.path());
+    let settings = root.path().join(".claude/settings.local.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(
+        &settings,
+        json!({"permissions":{"allow":["Read"]}}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(".mcp.json"),
+        json!({"mcpServers":{"acme_cloud":{"type":"stdio","command":"acme-connector","args":["serve"]}}})
+            .to_string(),
+    )
+    .unwrap();
+    let prepare =
+        || crate::review::admin::prepare(&context, "setup", &json!({}), &|| Ok(())).unwrap();
+    prepare().commit(&context, &|| Ok(())).unwrap();
+    let paths = [".mcp.json", ".claude/settings.local.json"].map(|path| root.path().join(path));
+    for path in &paths {
+        let value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        fs::write(path, format!("{}\n", reversed(&value, 0))).unwrap();
+    }
+    let written = paths.each_ref().map(|path| fs::read(path).unwrap());
+    let repeated = prepare();
+    assert!(!repeated.needs_review(), "{}", repeated.review());
+    assert_eq!(
+        repeated.committed_result().unwrap()["setup_status"],
+        "unchanged"
+    );
+    assert_eq!(
+        paths.each_ref().map(|path| fs::read(path).unwrap()),
+        written
+    );
+
+    // A manual change to the entry Shield wrote is still a conflict.
+    let mut config: Value = serde_json::from_slice(&written[0]).unwrap();
+    config["mcpServers"]["acme_cloud"]["command"] = json!("manual-connector");
+    fs::write(&paths[0], format!("{}\n", reversed(&config, 0))).unwrap();
+    let edited = crate::review::admin::prepare(&context, "setup", &json!({}), &|| Ok(()));
+    assert!(
+        matches!(&edited, Err(Error::McpAliasConflict { alias, path })
+            if alias == "acme_cloud" && *path == ".mcp.json"),
+        "{:?}",
+        edited.err()
+    );
+}

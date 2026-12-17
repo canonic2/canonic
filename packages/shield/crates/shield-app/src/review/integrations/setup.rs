@@ -298,7 +298,8 @@ fn prepare_selection(
         &mut files,
         &targets,
     )?;
-    if after.len() as u64 > MAX_CONFIG {
+    let after = super::reconcile::planned(".mcp.json", before.as_deref(), Some(after));
+    if after.as_ref().is_some_and(|after| after.len() as u64 > MAX_CONFIG) {
         return Err(Error::Invalid("MCP configuration exceeds limit"));
     }
     let plan = Plan {
@@ -307,7 +308,7 @@ fn prepare_selection(
         policy_revision,
         prefix_review: None,
         before,
-        after,
+        after: after.unwrap_or_default(),
         previous,
         desired,
         files,

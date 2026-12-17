@@ -480,10 +480,9 @@ pub(in crate::review) fn mcp_after(
     {
         servers.insert("shield".into(), r.entry.clone());
     }
-    Ok(format!(
-        "{}\n",
-        serde_json::to_string_pretty(&config).map_err(|_| Error::Invalid("setup encoding"))?
-    ))
+    let after =
+        serde_json::to_string_pretty(&config).map_err(|_| Error::Invalid("setup encoding"))?;
+    Ok(reconcile::planned(".mcp.json", before, Some(format!("{after}\n"))).unwrap_or_default())
 }
 
 impl Registration {

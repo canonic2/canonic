@@ -105,6 +105,25 @@ pub(super) fn resolve(
     Ok(output)
 }
 
+/// Render a planned shared JSON file the way publication writes it over an
+/// unchanged `before`: the existing text when only key order or layout
+/// differs, otherwise the new value in the existing key order.
+pub(super) fn planned(path: &str, before: Option<&str>, after: Option<String>) -> Option<String> {
+    let (Some(before), Some(text)) = (before, after.as_deref()) else {
+        return after;
+    };
+    if !shared_json(path) || before == text {
+        return after;
+    }
+    let (Ok(Some(old)), Ok(Some(new))) = (document(Some(before)), document(Some(text))) else {
+        return after;
+    };
+    if old == new {
+        return Some(before.to_owned());
+    }
+    ordered::format(Some(before), &new).ok().or(after)
+}
+
 fn shared_json(path: &str) -> bool {
     [
         ".mcp.json",

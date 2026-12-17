@@ -120,7 +120,7 @@ pub(in crate::review) fn edit_optional(
         Some(index) => changes[index].after.clone(),
         None => read(root, name)?,
     };
-    let after = transform(before.as_deref())?;
+    let after = super::reconcile::planned(name, before.as_deref(), transform(before.as_deref())?);
     if after.as_ref().is_some_and(|s| s.len() as u64 > MAX_CONFIG) {
         return Err(Error::Invalid("native configuration exceeds limit"));
     }

@@ -33,6 +33,42 @@ fn hook(command: &str) -> Value {
 }
 
 #[test]
+fn planned_json_matches_what_publication_writes_over_the_existing_file() {
+    let path = ".claude/settings.local.json";
+    let existing = "{\n  \"permissions\": {\"allow\": []},\n  \"hooks\": {\"Stop\": []}\n}";
+    // The same value in another key order and layout is no change at all.
+    let sorted = text(json!({"hooks":{"Stop":[]},"permissions":{"allow":[]}}));
+    assert_eq!(
+        planned(path, Some(existing), Some(sorted)).as_deref(),
+        Some(existing)
+    );
+    // A real change keeps the existing key order, byte for byte as published.
+    let changed = text(json!({"hooks":{"Stop":[]},"permissions":{"allow":["Read"]}}));
+    let rendered = planned(path, Some(existing), Some(changed.clone())).unwrap();
+    assert!(
+        rendered.find("permissions").unwrap() < rendered.find("hooks").unwrap(),
+        "{rendered}"
+    );
+    assert_eq!(
+        reconcile(path, Some(existing), Some(&changed), Some(existing))
+            .unwrap()
+            .as_deref(),
+        Some(rendered.as_str())
+    );
+    // Other files, new files and unparsable text are left as rendered.
+    for (path, before) in [
+        (".codex/config.toml", Some(existing)),
+        (".mcp.json", None),
+        (".mcp.json", Some("not json")),
+    ] {
+        assert_eq!(
+            planned(path, before, Some(changed.clone())),
+            Some(changed.clone())
+        );
+    }
+}
+
+#[test]
 fn json_reconciliation_preserves_existing_top_level_and_nested_key_order() {
     let before =
         r#"{"zebra":{"z":1,"a":2},"mcpServers":{"shield":{"command":"old"}},"alpha":true}"#;
