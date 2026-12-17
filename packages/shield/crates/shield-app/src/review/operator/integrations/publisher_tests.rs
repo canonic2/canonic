@@ -32,6 +32,75 @@ fn removal(ids: &[&str]) -> IntegrationChoice {
 fn hub_project(root: &Path) {
     fs::create_dir_all(root.join(".hub")).unwrap();
     fs::write(root.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+    agents::hub_workspace::tests::write_private(
+        &root.join(".hub/local/agent-config/receipts.json"),
+        &json!({"schema_version":1,"agents":["copilot-cli","opencode"]}),
+    );
+}
+
+#[test]
+fn project_setup_repairs_only_the_exact_private_pin() {
+    let (root, context) = fixture();
+    hub_project(root.path());
+    let prepare =
+        || crate::review::admin::prepare(&context, "setup", &json!({}), &|| Ok(())).unwrap();
+    let first = prepare();
+    assert!(first.needs_review());
+    first.commit(&context, &|| Ok(())).unwrap();
+    let pin = root.path().join(HUB.local_path);
+    let expected = fs::read(&pin).unwrap();
+    let shared = definition(root.path()).unwrap();
+    fs::remove_file(&pin).unwrap();
+    let stale = prepare();
+    assert!(!stale.needs_review(), "{}", stale.review());
+    fs::write(&pin, "# manual edit\n").unwrap();
+    assert!(stale.commit(&context, &|| Ok(())).is_err());
+    assert!(prepare().needs_review());
+    assert_eq!(fs::read_to_string(&pin).unwrap(), "# manual edit\n");
+    fs::remove_file(&pin).unwrap();
+    let result = prepare().commit(&context, &|| Ok(())).unwrap();
+    assert_eq!(result["setup_status"], "repaired", "{result}");
+    assert_eq!(fs::read(&pin).unwrap(), expected);
+    assert_eq!(definition(root.path()).unwrap(), shared);
+    assert_eq!(
+        prepare().committed_result().unwrap()["setup_status"],
+        "unchanged"
+    );
+    fs::remove_file(root.path().join(HUB.path)).unwrap();
+    assert!(prepare().needs_review());
+}
+
+#[test]
+fn new_definition_uses_hub_choices_only_once() {
+    for selected in [vec![], vec!["opencode"], vec!["copilot-cli"]] {
+        let (root, context) = fixture();
+        hub_project(root.path());
+        let receipts = root.path().join(".hub/local/agent-config/receipts.json");
+        if selected.is_empty() {
+            fs::remove_file(&receipts).unwrap();
+        } else {
+            agents::hub_workspace::tests::write_private(
+                &receipts,
+                &json!({"schema_version":1,"agents":selected}),
+            );
+        }
+        let initial = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
+        for id in ["copilot-cli", "opencode"] {
+            assert_eq!(initial.native_covers(id), selected.contains(&id));
+        }
+        let shared = definition(root.path()).unwrap();
+        assert!(!shared.contains("// Shield owned OpenCode"));
+        agents::hub_workspace::tests::write_private(
+            &receipts,
+            &json!({"schema_version":1,"agents":["copilot-cli","opencode"]}),
+        );
+        fs::remove_file(root.path().join(HUB.local_path)).unwrap();
+        setup(&context, choice(&["hub"])).unwrap();
+        assert_eq!(definition(root.path()).unwrap(), shared);
+        fs::remove_file(root.path().join(HUB.path)).unwrap();
+        setup(&context, choice(&["hub"])).unwrap();
+        assert_eq!(definition(root.path()).unwrap(), shared);
+    }
 }
 
 fn definition(root: &Path) -> Option<String> {
@@ -983,7 +1052,7 @@ fn hub_dry_run_reviews_the_definition_without_writing() {
     assert!(text.contains("Hub local Shield path"), "{text}");
     assert!(definition(root.path()).is_none());
     assert!(!root.path().join(".hub/mcp").exists());
-    assert!(!root.path().join(".hub/local").exists());
+    assert!(!root.path().join(".hub/local/mcp").exists());
     assert!(!root.path().join(".claude").exists());
     assert!(meta(&context)["integration"].is_null());
 }
@@ -1221,7 +1290,15 @@ fn hub_install_hands_direct_installations_over_without_touching_their_files() {
     assert_eq!(review["agents"][1]["change"], "handed over");
     let text = super::super::presentation::review(&review);
     assert!(text.contains("hub setup --adopt"), "{text}");
-    let plan = setup(&context, choice(&["hub"])).unwrap();
+    let plan = kept;
+    let args = json!({"agents":["hub"]});
+    let receipt = crate::review::admin::prepare(&context, "setup", &args, &|| Ok(()))
+        .unwrap()
+        .commit(&context, &|| Ok(()))
+        .unwrap();
+    assert_eq!(receipt["next"]["server"], "hub", "{receipt}");
+    assert_eq!(receipt["next"]["arguments"]["adopt"], true);
+    assert_eq!(receipt["next"]["arguments"]["servers"], json!(["shield"]));
     assert_eq!(plan.handed_over, ["claude", "codex"]);
     assert!(
         plan.files
@@ -1241,6 +1318,12 @@ fn hub_install_hands_direct_installations_over_without_touching_their_files() {
         ])
     );
     assert_eq!(report["repair_needed"], false, "{report}");
+    let repeat = crate::review::admin::prepare(&context, "setup", &json!({}), &|| Ok(())).unwrap();
+    assert!(!repeat.needs_review(), "{}", repeat.review());
+    assert!(matches!(
+        default_mode_in(&context, "codex").unwrap(),
+        DefaultMode::DenyAsks
+    ));
     // Plain removal of a direct installation still deletes its entries.
     let (root, context) = fixture();
     setup(&context, choice(&["claude"])).unwrap();

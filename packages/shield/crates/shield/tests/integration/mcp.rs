@@ -22,6 +22,115 @@ mod combined_setup;
 #[cfg(unix)]
 mod replacement;
 
+#[cfg(unix)]
+#[test]
+fn first_setup_selection_and_reinstallation() {
+    use crate::operator::{interactive, query};
+    if crate::isolated_home() {
+        return;
+    }
+    let root = assert_fs::TempDir::new().unwrap();
+    let first = interactive(&root, &["setup"], "claude\nyes\n");
+    assert_eq!(first["code"], 0, "{first}");
+    let policy = root.child(".shield/config.yml");
+    let original = std::fs::read(policy.path()).unwrap();
+    let check = || {
+        assert_eq!(query(&root, &["status"])["state"], "configured");
+        let repeat = interactive(&root, &["setup"], "");
+        assert_eq!(repeat["code"], 0, "{repeat}");
+        assert_eq!(
+            repeat["stdout"].as_str().unwrap().trim(),
+            "✓ Shield is configured."
+        );
+        assert_eq!(std::fs::read(policy.path()).unwrap(), original);
+    };
+    check();
+    let remove = interactive(&root, &["setup", "--remove", "--agent", "claude"], "yes\n");
+    assert_eq!(remove["code"], 0, "{remove}");
+    assert_eq!(query(&root, &["status"])["state"], "unconfigured");
+    let reinstall = interactive(&root, &["setup", "--agent", "claude"], "yes\n");
+    assert_eq!(reinstall["code"], 0, "{reinstall}");
+    check();
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_repeat_journey() {
+    use crate::operator::interactive;
+    use std::time::Instant;
+    let root = assert_fs::TempDir::new().unwrap();
+    root.child(".shield/config.yml")
+        .write_str("schema_version: 1\npacks: []\n")
+        .unwrap();
+    let initial = interactive(&root, &["setup", "--agent", "claude"], "yes\n");
+    assert_eq!(initial["code"], 0, "{initial}");
+    let paths = [
+        ".shield/config.yml",
+        ".mcp.json",
+        ".claude/settings.local.json",
+    ];
+    let modified = || {
+        paths.map(|path| {
+            std::fs::metadata(root.path().join(path))
+                .unwrap()
+                .modified()
+                .unwrap()
+        })
+    };
+    let before = modified();
+    let start = Instant::now();
+    let repeat = interactive(&root, &["setup"], "");
+    eprintln!("repeat {:?}", start.elapsed());
+    assert_eq!(repeat["code"], 0);
+    assert_eq!(
+        repeat["stdout"].as_str().unwrap().trim(),
+        "✓ Shield is configured."
+    );
+    let mut server = Server::start_with(&root, &["mcp", "serve", "--agent", "claude"]);
+    server.initialize_with(&json!({"elicitation":{"form":{}}}));
+    for (id, name) in [
+        (2, "setup"),
+        (3, "status"),
+        (4, "doctor"),
+        (5, "status"),
+        (6, "doctor"),
+    ] {
+        let start = Instant::now();
+        let arguments = if id >= 5 {
+            json!({"compact":true})
+        } else {
+            json!({})
+        };
+        server.send(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}}));
+        let reply = server.receive();
+        let size = reply.to_string().len();
+        eprintln!("{name}{arguments} {:?} {size} bytes", start.elapsed());
+        assert_eq!(reply["id"], id, "{reply}");
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+        let data = &reply["result"]["structuredContent"]["data"];
+        assert_eq!(data["state"], "configured", "{reply}");
+        if id >= 5 {
+            let compatibility: Value =
+                serde_json::from_str(reply["result"]["content"][1]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(compatibility["data"], *data);
+            assert!(size < 600, "{reply}");
+        }
+    }
+    assert_eq!(before, modified());
+    drop(server);
+    std::fs::remove_file(root.path().join(paths[2])).unwrap();
+    let declined = interactive(&root, &["setup"], "no\n");
+    assert_eq!(declined["code"], 130, "{declined}");
+    assert!(!root.path().join(paths[2]).exists());
+    let accepted = interactive(&root, &["setup"], "yes\n");
+    assert_eq!(accepted["code"], 0, "{accepted}");
+    assert_eq!(
+        interactive(&root, &["setup"], "")["stdout"],
+        repeat["stdout"]
+    );
+}
+
 pub(super) fn settle_startup(root: &assert_fs::TempDir) {
     cargo_bin_cmd!("shield")
         .args(["__internal", "history-events", "--project"])

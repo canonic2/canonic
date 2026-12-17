@@ -141,10 +141,11 @@ Protected-file and operator guards remain in place while ordinary policy
 enforcement is disabled, and session modes report `active: false`. Use the MCP
 `enable` tool or `shield enable` to review enabling enforcement.
 
-When Shield finds its Hub definition and no published Shield hooks, run
-`hub setup` in the project without `--agent` or `--server` filters. From
-elsewhere, use `hub --project <project> setup`. In an agent session, call Hub
-`setup` with only `project`. Shield inspects the current hook files, so missing
+When Shield finds its Hub definition and no published Shield hooks, review
+publication in the terminal when Shield offers it. With agents already selected
+in Hub, `hub setup --server shield` publishes just Shield. Otherwise use
+`hub setup --select` to choose agents. In an agent session, call Hub `setup`
+with the returned `next.arguments`. Shield inspects the current hook files, so missing
 hooks alone cannot tell you whether an earlier setup skipped Shield or the hooks
 were later removed.
 

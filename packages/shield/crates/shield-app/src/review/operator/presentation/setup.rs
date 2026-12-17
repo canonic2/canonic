@@ -200,16 +200,25 @@ pub(super) fn initialized(value: &Value) -> String {
 
 /// The receipt of `shield setup`.
 pub(super) fn project_setup(value: &Value) -> String {
+    if value["setup_status"] == "unchanged"
+        && value["state"] == "configured"
+        && value["next"].is_null()
+        && value["summary"].is_null()
+    {
+        return "✓ Shield is configured.\n".into();
+    }
     let outcome = match value["setup_status"].as_str() {
         Some("unchanged") if value["summary"].is_string() => "Shield setup made no changes",
         Some("unchanged") => "Shield setup is current",
         Some("initialized") => "Shield set up",
+        Some("repaired") => "Restored Shield’s private Hub configuration",
         Some("resumed") => "Shield setup resumed",
+        Some("cancelled") => "Shield setup cancelled",
         Some("configured") => "Shield integrations configured",
         Some("rules_published") => "Codex command rules published",
         _ => return configured(value),
     };
-    let mut output = format!("{outcome} for {}.\n", label(&value["project"]));
+    let mut output = format!("{outcome}.\n");
     if value["summary"].is_string() {
         let _ = writeln!(output, "{}", label(&value["summary"]));
     }

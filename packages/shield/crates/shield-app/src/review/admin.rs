@@ -141,6 +141,46 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    /// Only the exact private launcher can be restored without review. Never
+    /// republish a shared definition, hook, tool approval or prefix this way.
+    fn pin_repair(&self) -> Option<&integrations::files::Change> {
+        let Operation::Setup {
+            plan: Some(plan),
+            project_setup: true,
+            ..
+        } = &self.operation
+        else {
+            return None;
+        };
+        let host = &integrations::host_definition::HUB;
+        let previous = plan.previous.as_ref()?;
+        let owned = previous.definition.as_ref()?;
+        if owned.host() != host
+            || plan.previous != plan.desired
+            || !owned.pinned_to(&previous.binary)
+            || !owned.portable_codec(previous.approved_tools.as_ref()?)
+        {
+            return None;
+        }
+        let pin = plan
+            .files
+            .iter()
+            .find(|file| file.path == host.local_path)?;
+        let missing = pin.before.is_none();
+        if pin.after.as_ref() != Some(&owned.local)
+            || (!missing
+                && (pin.before != pin.after || self.review["private_definition_access"].is_null()))
+            || changed_files(&self.review["files"]).any(|file| file["path"] != host.local_path)
+        {
+            return None;
+        }
+        Some(pin)
+    }
+
+    pub(super) fn needs_review(&self) -> bool {
+        self.committed_result().is_none() && self.pin_repair().is_none()
+    }
+
     /// A missing explicit-policy projection is optional. A noninteractive
     /// caller can leave it unpublished, never grant the access itself.
     pub(super) fn optional_prefix_setup(&self) -> bool {
@@ -271,6 +311,39 @@ impl Prepared {
         }
         if self.dry_run {
             return Ok(self.public_review());
+        }
+        if let Some(pin) = self.pin_repair() {
+            let root = Path::new(&self.root);
+            let lease = super::publication::ProjectionLease::acquire(root)?;
+            lease.check(context)?;
+            let current = project::checkpoint(context)?;
+            let Operation::Setup {
+                plan: Some(plan),
+                metadata,
+                ..
+            } = &self.operation
+            else {
+                return Err(Error::StaleSnapshot);
+            };
+            if integrations::pending(&current.operator)?.is_some()
+                || current.operator["integration"] != metadata["integration"]
+                || integrations::binary_digest(&std::env::current_exe()?.canonicalize()?)?
+                    != plan
+                        .previous
+                        .as_ref()
+                        .ok_or(Error::StaleSnapshot)?
+                        .binary_digest
+            {
+                return Err(Error::StaleSnapshot);
+            }
+            integrations::files::validate_before(root, &plan.files)?;
+            checkpoint()?;
+            integrations::files::publish(root, std::slice::from_ref(pin))?;
+            return Ok(super::setup::receipt(
+                root,
+                project::status(context)?,
+                "repaired",
+            ));
         }
         let cross_project = self.target.as_ref().is_some_and(|target| {
             target.project_id != context.project_id || target.project_root != context.project_root
@@ -536,6 +609,18 @@ fn protection(
     Ok((Operation::Protection(plan), review))
 }
 
+pub(super) fn registration_conflict(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::HookOwnership(_)
+            | Error::Invalid(
+                "unowned Codex Shield MCP table"
+                    | "Codex Shield MCP table was manually changed"
+                    | "shield MCP entry is unowned or manually changed; resolve the conflict before setup"
+            )
+    )
+}
+
 fn project_setup(
     context: &Context,
     agents: &[String],
@@ -558,22 +643,32 @@ fn project_setup(
     }
     let agents = super::setup::agents(root, &metadata, agents, context.agent.as_deref())?;
     let choice = IntegrationChoice::Agents(IntegrationChoice::bits(&agents)?);
+    let repair = match integrations::setup::current(root, &state, choice) {
+        Ok(true) => {
+            let status = project::status(context)?;
+            return Ok((
+                Operation::UnchangedSetup(super::setup::receipt(root, status, "unchanged")),
+                Value::Null,
+            ));
+        }
+        Ok(false) => false,
+        Err(error)
+            if registration_conflict(&error)
+                && agents.len() == 1
+                && matches!(agents[0].as_str(), "claude" | "codex")
+                && integrations::registration(&metadata)?
+                    .is_some_and(|r| r.agents.contains_key(&agents[0])) =>
+        {
+            true
+        }
+        Err(error) => return Err(error),
+    };
     let mut plan =
-        integrations::setup::prepare_with(root, &metadata, choice, false, None, true, false)?;
+        integrations::setup::prepare_with(root, &metadata, choice, false, None, true, repair)?;
     integrations::setup::with_default_modes(root, &state.settings, choice, plan.as_mut());
-    let review = integrations::setup::setup_preview(root, plan.as_mut())?;
-    let unchanged = plan.as_ref().is_none_or(|plan| {
-        plan.previous == plan.desired
-            && review["files"]
-                .as_array()
-                .is_some_and(|files| files.iter().all(|file| file["before"] == file["after"]))
-    });
-    if unchanged && review["private_definition_access"].is_null() {
-        let status = project::status_from(context, &state);
-        return Ok((
-            Operation::UnchangedSetup(super::setup::receipt(root, status, "unchanged")),
-            Value::Null,
-        ));
+    let mut review = integrations::setup::setup_preview(root, plan.as_mut())?;
+    if repair {
+        review["repair"] = json!(true);
     }
     Ok((
         Operation::Setup {

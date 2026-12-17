@@ -23,9 +23,12 @@ def terminal():
     os.setsid()
     fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 
+path = "/usr/bin:/bin"
+if len(sys.argv) > 5:
+    path = sys.argv[5] + os.pathsep + path
 child = subprocess.Popen([sys.argv[1]] + json.loads(sys.argv[2]),
                          stdin=slave, stdout=slave, stderr=subprocess.PIPE,
-                         env=dict(os.environ, PATH="/usr/bin:/bin"),
+                         env=dict(os.environ, PATH=path),
                          preexec_fn=terminal)
 os.close(slave)
 operator = len(sys.argv) > 4 and sys.argv[4] == "operator"

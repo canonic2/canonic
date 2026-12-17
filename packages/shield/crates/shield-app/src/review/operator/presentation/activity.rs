@@ -1,6 +1,6 @@
 //! Views of what Shield is doing: status and diagnostics, the compiled cache,
 //! approval requests and decisions, and request history.
-use super::{command_line, label, plural, short, time_ms};
+use super::{command_line, label, plural, time_ms};
 use serde_json::Value;
 use std::fmt::Write;
 
@@ -82,46 +82,35 @@ fn configuration_lines(value: &Value, output: &mut String) {
             }
         );
     }
-    if value["policy_contract"] == "legacy" && value["policy_files"]["digest"].is_string() {
-        output.push_str("Policy contract: legacy. Preview migration with shield policy migrate --dry-run --json.\n");
-    } else if value["policy_contract"] == "explicit" {
-        output.push_str("Policy contract: explicit access.\n");
-    }
 }
 
-/// `shield status` and, with `doctor`, `shield doctor`.
+/// Human inspection keeps the inventory and evidence in --json.
 pub(super) fn status(value: &Value, doctor: bool) -> String {
-    let error = &value["policy_files"]["error"];
-    let mut output = format!(
-        "{}\nProject {}\n",
-        value["summary"]
-            .as_str()
-            .unwrap_or("Shield configuration inspected."),
-        label(&value["project_root"])
-    );
-    if error.is_string() {
-        let _ = writeln!(output, "Policy files: {}", label(error));
-    } else if doctor && value["installed_packs"].is_object() {
-        let packs = value["installed_packs"]["packs_total"]
-            .as_u64()
-            .map_or_else(
-                || {
-                    value["installed_packs"]["packs"]
-                        .as_array()
-                        .map_or(0, Vec::len)
-                },
-                |total| usize::try_from(total).unwrap_or(usize::MAX),
-            );
+    let mut output = if value["state"] == "configured" {
+        if doctor {
+            "✓ No configuration issues found.\n".into()
+        } else {
+            let agents = integrations(&value["coverage"]);
+            format!("✓ Enabled · {}\n", agents.join(", "))
+        }
+    } else {
+        format!(
+            "{}\n",
+            value["summary"]
+                .as_str()
+                .unwrap_or("Shield configuration inspected.")
+        )
+    };
+    if value["policy_files"]["error"].is_string() {
         let _ = writeln!(
             output,
-            "Policy: {} · revision {}",
-            plural(packs, "pack", "packs"),
-            short(&value["policy_files"]["digest"])
+            "Policy files: {}",
+            label(&value["policy_files"]["error"])
         );
     }
     configuration_lines(value, &mut output);
-    if doctor && value["history"].is_object() {
-        let _ = writeln!(output, "History: {}", history_status(&value["history"]));
+    if value["history"]["integrity"] == "incomplete" {
+        output.push_str("Request history is incomplete. Inspect shield history list.\n");
     }
     let access = &value["path_access"];
     let relaxed: Vec<_> = [
@@ -156,10 +145,7 @@ pub(super) fn status(value: &Value, doctor: bool) -> String {
         );
     }
     let mode = &value["session_mode"];
-    if let Some(name) = mode["session"]
-        .as_str()
-        .filter(|name| doctor || *name != "default")
-    {
+    if let Some(name) = mode["session"].as_str().filter(|name| *name != "default") {
         if mode["active"] == false {
             let _ = writeln!(
                 output,
@@ -174,67 +160,20 @@ pub(super) fn status(value: &Value, doctor: bool) -> String {
         let _ = writeln!(output, "Notice: {}", label(notice));
     }
     if doctor {
-        let agents = integrations(&value["coverage"]);
-        if !agents.is_empty() {
-            let _ = writeln!(output, "Integrations: {}", agents.join(", "));
-        }
-        output.push_str(&diagnostics(value, hooks_connected(&value["coverage"])));
+        output.push_str(&diagnostics(value));
     }
     if let Some(guidance) = value["next_action"]
         .as_str()
         .filter(|text| !text.is_empty())
     {
         let _ = writeln!(output, "{guidance}");
-    } else if !doctor && value["enforcement_evidence"]["published_hooks"] == "configured" {
-        output.push_str("Host loading and interception are unverified.\n");
     }
     output
 }
 
-fn hooks_connected(coverage: &Value) -> bool {
-    !coverage["host_integration"].is_null()
-        || coverage["installed_integrations"]
-            .as_array()
-            .is_some_and(|rows| !rows.is_empty())
-}
-
-fn history_status(history: &Value) -> String {
-    if history["available"] == false {
-        "unavailable".into()
-    } else if history["integrity"] == "unchecked" && history["enabled"] == true {
-        format!(
-            "on, keeping up to {} entries; integrity unchecked",
-            label(&history["limit"])
-        )
-    } else if history["enabled"] == true {
-        format!("on, keeping up to {} entries", label(&history["limit"]))
-    } else {
-        "off".into()
-    }
-}
-
-/// The extra facts `shield doctor` reports.
-fn diagnostics(value: &Value, connected: bool) -> String {
+fn diagnostics(value: &Value) -> String {
     let coverage = &value["coverage"];
     let mut output = String::new();
-    if connected && coverage["live_host_verification"] == "unchecked" {
-        output.push_str("Hook activity was not inspected. Run shield history list for retained evidence; current host loading remains unverified.\n");
-    }
-    if connected && coverage["live_host_verification"] == "unverified" {
-        output.push_str("No retained hook activity found. This does not establish that hooks are inactive. Inspect shield history list; if checks are absent, restart the agent and review project trust and hooks.\n");
-    }
-    for row in coverage["verification"]["agents"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let _ = writeln!(
-            output,
-            "Recorded hook activity: {} at {}. Current host loading is not attested.",
-            agent_name(&row["agent"]),
-            label(&row["recorded_at"])
-        );
-    }
     for diagnostic in coverage["diagnostics"].as_array().into_iter().flatten() {
         let _ = writeln!(output, "Problem: {}", label(diagnostic));
     }
@@ -252,13 +191,6 @@ fn diagnostics(value: &Value, connected: bool) -> String {
         if let Some(repair) = check["repair"].as_str() {
             let _ = writeln!(output, "  {repair}");
         }
-    }
-    if coverage["operator_protection"].is_string() {
-        let _ = writeln!(
-            output,
-            "Limits: {}.",
-            label(&coverage["operator_protection"])
-        );
     }
     output
 }
@@ -626,7 +558,7 @@ mod tests {
         let text = status(&report, false);
         assert_eq!(
             text,
-            "No Shield agent integration is configured.\nProject /srv/acme\nUse Shield setup to connect an agent.\n"
+            "No Shield agent integration is configured.\nUse Shield setup to connect an agent.\n"
         );
     }
 
@@ -645,7 +577,7 @@ mod tests {
         value["policy_files"] = json!({"error":"Git conflict","code":"conflict"});
         crate::review::project::describe(&mut value, true);
         assert!(status(&value, true).contains("Git conflict"));
-        assert_eq!(value["next"]["tool"], "doctor");
+        assert!(value["next"].is_null());
     }
 
     #[test]
@@ -674,7 +606,7 @@ mod tests {
         let mut value = json!({"project_root":"/srv/acme","coverage":{"installed_integrations":[]},
                 "session_mode":{"session":"default"}});
         assert!(!status(&value, false).contains("Shield mode"));
-        assert!(status(&value, true).contains("This session's Shield mode: default."));
+        assert!(!status(&value, true).contains("This session's Shield mode"));
         value["session_mode"]["session"] = json!("deny-asks");
         value["settings_notices"] = json!(["ask_fallback.claude is ignored."]);
         let text = status(&value, false);

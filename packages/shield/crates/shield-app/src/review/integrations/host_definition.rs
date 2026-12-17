@@ -619,27 +619,39 @@ pub(in crate::review) fn prepare(
     }
     // Re-pinning never migrates executable code or restores omitted hosts.
     // A reviewed permissions change may regenerate the other fields.
-    if current[0].is_some() {
-        let candidate = Definition {
-            local: desired.local.clone(),
-            ..existing
+    let candidate = Definition {
+        local: desired.local.clone(),
+        ..existing
+    };
+    if current[0].is_some() && candidate.equivalent(&desired) {
+        desired.shared = candidate.shared;
+    } else {
+        // Existing shared scope wins over the receipt, which in turn wins
+        // over a selection hint. A fresh project never gets optional plugins
+        // merely because this build knows how to render them.
+        let actual = current[0]
+            .as_deref()
+            .and_then(|text| crate::policy::parse::<serde_json::Value>(text).ok());
+        let present = actual.as_ref().and_then(|value| value["hooks"].as_array());
+        let selected = if current[0].is_none() && previous.is_none() {
+            crate::agents::hub_workspace::selected_agents(root)
+        } else {
+            Vec::new()
         };
-        if candidate.equivalent(&desired) {
-            desired.shared = candidate.shared;
-        } else if let Ok(actual) = crate::policy::parse::<serde_json::Value>(&candidate.shared)
-            && let Some(present) = actual["hooks"].as_array()
-        {
-            let mut next: serde_json::Value =
-                crate::policy::parse(&desired.shared).map_err(|_| Error::Invalid(host.changed))?;
-            if let Some(hooks) = next["hooks"].as_array_mut() {
-                hooks.retain(|hook| {
-                    !matches!(hook["agents"][0].as_str(), Some("copilot-cli" | "opencode"))
-                        || present.iter().any(|old| old["agents"] == hook["agents"])
-                });
-            }
-            desired.shared =
-                crate::policy_files::render(&next).map_err(|_| Error::Invalid(host.changed))?;
+        let mut next: serde_json::Value =
+            crate::policy::parse(&desired.shared).map_err(|_| Error::Invalid(host.changed))?;
+        if let Some(hooks) = next["hooks"].as_array_mut() {
+            hooks.retain(|hook| match hook["agents"][0].as_str() {
+                Some(id @ ("copilot-cli" | "opencode")) => match (present, previous) {
+                    (Some(rows), _) => rows.iter().any(|old| old["agents"] == hook["agents"]),
+                    (None, Some(old)) => old.covers(id),
+                    _ => selected.iter().any(|a| a == id),
+                },
+                _ => true,
+            });
         }
+        desired.shared =
+            crate::policy_files::render(&next).map_err(|_| Error::Invalid(host.changed))?;
     }
     let texts = desired.texts();
     for ((path, before), after) in paths.into_iter().zip(current).zip(texts) {

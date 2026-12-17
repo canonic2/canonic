@@ -59,12 +59,12 @@ pub(crate) fn agents(
     choose_detected(&installed)
 }
 
+pub(in crate::review) const NO_AGENT: &str = "No agent detected. Choose an agent with --agent in a terminal or pass agents to the setup tool.";
+
 fn choose_detected(installed: &[&str]) -> Result<Vec<String>, Error> {
     match installed {
         [agent] => Ok(vec![(*agent).into()]),
-        [] => Err(Error::Invalid(
-            "no supported agent detected; specify --agent for shield setup or agents for the setup tool",
-        )),
+        [] => Err(Error::Invalid(NO_AGENT)),
         agents => Err(Error::Ambiguous {
             reason: "several agents detected; choose a target with --agent for shield setup or agents for the setup tool",
             alternatives: agents.iter().map(|id| (*id).into()).collect(),
@@ -106,10 +106,16 @@ pub(in crate::review) fn saved_agents(
 }
 
 pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {
+    if status["pending_resolution"] == "cancel" {
+        status["setup_status"] = json!("cancelled");
+        status["next"] = Value::Null;
+        status["summary"] = Value::Null;
+        return status;
+    }
     if status["setup_error"].is_string() {
         if status["pending_setup"].is_object() {
             status["next_action"] = json!(
-                "Run setup again to resume the approved changes. If the conflict persists, use the returned pending setup review or cancel action."
+                "Review the interrupted changes with mcp_setup and pending: review, or choose pending: cancel."
             );
         }
         return status;
@@ -118,12 +124,40 @@ pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {
     let host = &coverage["host_integration"]["agent"];
     let changed = outcome != "unchanged";
     let project = json!(root);
-    let hub_notice = project::hub_notice(&status, &project, false).or_else(|| {
-        (host == "hub" && changed && outcome != "rules_published").then(|| {
-            project::hub_publication(&project, "Shield's Hub definition is ready to publish.")
-        })
-    });
-    let (summary, next_action, next) = if let Some((summary, guidance, next)) = hub_notice {
+    let adoption = host == "hub"
+        && status["handed_over"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty())
+        && matches!(
+            status["state"].as_str(),
+            Some("configured" | "publication_required")
+        );
+    let (summary, next_action, next) = if adoption {
+        (
+            Some("The existing Shield registrations need Hub ownership.".to_owned()),
+            "Review adoption with hub setup --adopt --server shield.",
+            project::project_action(
+                &project,
+                "hub",
+                "setup",
+                &json!({"project":project,"adopt":true,"servers":["shield"]}),
+                &["setup", "--adopt", "--server", "shield"],
+            ),
+        )
+    } else if status["next"].is_object()
+        || matches!(
+            status["state"].as_str(),
+            Some(
+                "blocked" | "attention" | "disabled" | "interrupted" | "mcp_only" | "unconfigured"
+            )
+        )
+    {
+        (
+            status["summary"].as_str().map(str::to_owned),
+            status["next_action"].as_str().unwrap_or_default(),
+            status["next"].clone(),
+        )
+    } else if let Some((summary, guidance, next)) = project::hub_notice(&status, &project, false) {
         (Some(summary), guidance, next)
     } else if status["enforcement"] == "disabled" {
         (
@@ -131,10 +165,10 @@ pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {
             "Shield enforcement is disabled. Use enable to review turning it back on.",
             project::project_action(&project, "shield", "enable", &json!({}), &["enable"]),
         )
-    } else if changed {
+    } else if changed && host != "hub" && outcome != "rules_published" {
         (
             None,
-            "Reload the affected agents to load Shield, then check Shield doctor.",
+            "Reload the affected agents to load Shield.",
             project::project_action(&project, "shield", "doctor", &json!({}), &["doctor"]),
         )
     } else {
@@ -144,12 +178,35 @@ pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {
     if let Some(summary) = summary {
         receipt["summary"] = json!(summary);
     }
+    receipt["state"] = if adoption {
+        json!("publication_required")
+    } else {
+        status["state"].clone()
+    };
+    if status["policy_files"]["error"].is_string() {
+        receipt["policy_files"] = status["policy_files"].clone();
+    }
     receipt
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_retains_preserved_files_and_skips_publication() {
+        let receipt = receipt(
+            Path::new("/srv/acme"),
+            json!({
+                "pending_resolution":"cancel", "preserved_paths":[".mcp.json"],
+                "next":{"server":"hub"}, "next_action":"Preserved files are unverified."
+            }),
+            "resumed",
+        );
+        assert_eq!(receipt["setup_status"], "cancelled");
+        assert!(receipt["next"].is_null());
+        assert_eq!(receipt["preserved_paths"], json!([".mcp.json"]));
+    }
 
     #[test]
     fn changed_native_setup_receipt_includes_project_bound_doctor_command() {

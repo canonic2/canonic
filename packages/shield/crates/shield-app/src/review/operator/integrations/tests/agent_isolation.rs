@@ -179,6 +179,18 @@ fn changed_shared_binary_expands_the_reviewed_targets() {
             .is_some_and(|reason| !reason.is_empty())
     );
     assert!(selected_files(&plan).contains(&".codex/config.toml"));
+    assert!(
+        prepare_with(
+            root.path(),
+            &before,
+            IntegrationChoice::agent("claude"),
+            false,
+            None,
+            true,
+            true
+        )
+        .is_err()
+    );
 }
 
 #[test]

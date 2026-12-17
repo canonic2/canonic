@@ -98,6 +98,8 @@ fn primary_summary(name: &str, agent: Option<&str>, value: &Value) -> String {
                 Some("unchanged") if data["summary"].is_string() => "Shield setup made no changes.",
                 Some("unchanged") => "Shield setup is current.",
                 Some("configured") => "Shield integrations configured.",
+                Some("repaired") => "Restored Shield’s private Hub configuration.",
+                Some("rules_published") => "Published Codex command rules.",
                 Some("resumed") => "Previously approved Shield setup finished.",
                 _ => "Shield setup needs attention.",
             };
@@ -243,6 +245,9 @@ fn with_guidance(outcome: &str, data: &Value) -> String {
 }
 
 fn diagnostic_summary(data: &Value) -> String {
+    if data["state"] == "configured" && data["summary"].is_null() {
+        return "Shield is configured.".into();
+    }
     let mut message = with_guidance(
         data["summary"]
             .as_str()
@@ -428,10 +433,18 @@ pub(super) fn text_data<'a>(name: &str, value: &'a Value) -> TextData<'a> {
                     "next_action",
                 ],
             )
-        } else if name == "status" && data["summary"].is_string() {
+        } else if name == "setup"
+            && data["setup_status"] == "unchanged"
+            && data["state"] == "configured"
+        {
+            Projection::Selectors(data, &["setup_status", "state", "next"])
+        } else if matches!(name, "status" | "doctor") && data["summary"].is_string() {
             Projection::Selectors(
                 data,
                 &[
+                    "state",
+                    "checks",
+                    "repair_arguments",
                     "project_root",
                     "configuration",
                     "policy_files",

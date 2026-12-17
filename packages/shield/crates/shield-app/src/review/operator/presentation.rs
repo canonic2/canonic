@@ -164,6 +164,10 @@ pub(super) fn pack_update_notice(command: &PublicCommand, notice: &Value) -> Str
 
 fn result(command: &PublicCommand, value: &Value) -> String {
     let mut output = render(command, value);
+    if matches!(command, PublicCommand::Doctor(args) | PublicCommand::Status(args) if args.section.is_none())
+    {
+        return output;
+    }
     let mut hints = std::collections::BTreeSet::new();
     preview_hints(value, &mut hints);
     for hint in hints {

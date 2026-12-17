@@ -224,10 +224,14 @@ fn integration(value: &Value) -> (String, bool) {
     if value["host"]["publish"].is_string() && !rules_only {
         let _ = writeln!(
             out,
-            "{} publishes the native entries through {}.",
+            "{} publishes hooks to selected agents through {}.",
             label(&value["host"]["label"]),
             label(&value["host"]["publish"])
         );
+        let targets = names(&value["host"]["hook_agents"]);
+        if !targets.is_empty() {
+            let _ = writeln!(out, "Available hooks: {targets}.");
+        }
     }
     access(&mut out, value);
     dropped_ownership(&mut out, value);
@@ -240,7 +244,8 @@ fn integration(value: &Value) -> (String, bool) {
             );
         }
     }
-    let requires_details = connection_details(&mut out, value);
+    let requires_details =
+        connection_details(&mut out, value) || value["edited_definition"] == true;
     if requires_details {
         out.push_str("Inspect the exact settings and owned entries before approving.\n");
     }

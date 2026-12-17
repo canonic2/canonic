@@ -18,7 +18,87 @@ use std::fs;
 use std::path::Path;
 mod workflow;
 
-use crate::review::integrations::setup::{approved_tools, prepare_approving};
+/// Offer Hub's own interactive publication only after releasing every Shield
+/// lease. Hub may call back through JSON, which never enters this path.
+pub(super) fn publish_hub(root: &Path, receipt: Value) -> Result<Value, Error> {
+    let Some(program) = canonic_agent_kit::search_path()
+        .into_iter()
+        .filter(|dir| canonic_agent_kit::on_path("hub", std::slice::from_ref(dir)))
+        .find_map(|dir| dir.join("hub").canonicalize().ok())
+        .filter(|path| !path.starts_with(root))
+    else {
+        return Ok(receipt);
+    };
+    let Some(mut tty) = Terminal::open() else {
+        return Ok(receipt);
+    };
+    let message = format!(
+        "{} Open {} to review publication for {}?",
+        receipt["summary"].as_str().unwrap_or_default(),
+        json!(program),
+        json!(root)
+    );
+    if tty.choose(
+        "Publish Shield through Hub",
+        &message,
+        &[
+            (
+                "later",
+                "Leave unpublished",
+                "Keep the Shield configuration for later",
+            ),
+            (
+                "review",
+                "Review in Hub",
+                "Hub asks before changing agent settings",
+            ),
+        ],
+        "later",
+    )? != "review"
+    {
+        return Ok(receipt);
+    }
+    drop(tty);
+    let mut command = std::process::Command::new(program);
+    command
+        .current_dir(root)
+        .arg("--project")
+        .arg(root)
+        .arg("setup");
+    if receipt["next"]["arguments"]["adopt"] == true {
+        command.args(["--adopt", "--server", "shield"]);
+    } else if receipt["next"]["arguments"]["repair_hooks"] == true {
+        command.args(["--repair-hooks", "--server", "shield"]);
+        for agent in receipt["next"]["arguments"]["agents"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            command.args(["--agent", agent]);
+        }
+    } else if receipt["next"]["arguments"]["servers"].is_array() {
+        command.args(["--server", "shield"]);
+    } else {
+        command.arg("--select");
+    }
+    if !command.status()?.success() {
+        return Err(Error::Invalid(
+            "Hub publication did not finish. Shield kept its configuration. Resolve the issue reported by Hub before publishing.",
+        ));
+    }
+    let context = review::open_diagnostics(root)?;
+    let status = review::project::status(&context)?;
+    let mut result = review::setup::receipt(root, status, "configured");
+    if result["next"]["server"] == "hub" {
+        result["next_action"] = json!(
+            "Check Hub’s agent selection and Shield hook settings. Publication is still unverified."
+        );
+    }
+    Ok(result)
+}
+
+use crate::review::integrations::setup::prepare_approving;
 #[cfg(test)]
 use crate::review::integrations::setup::{prepare, prepare_initial};
 #[cfg(all(test, unix))]
@@ -69,7 +149,7 @@ pub(super) fn project_setup(root: &Path, options: ProjectSetup<'_>) -> Result<Va
                 "choose a project folder below or outside your home directory",
             ));
         }
-        let agents = review::setup::agents(root, &Value::Null, agents, None)?;
+        let agents = project_agents(root, &Value::Null, agents, json_mode || dry_run)?;
         if dry_run {
             let plan = review::initialization::Onboarding::prepare(root, profile, &agents)?;
             let mut preview = plan.review().clone();
@@ -93,20 +173,25 @@ pub(super) fn project_setup(root: &Path, options: ProjectSetup<'_>) -> Result<Va
     } else {
         review::open(root)?
     };
-    if !dry_run
-        && agents.is_empty()
-        && profile.is_none()
-        && review::integrations::setup::resume_confirmed(&context)?
-    {
-        return Ok(review::setup::receipt(
-            root,
-            review::project::status(&context)?,
-            "resumed",
-        ));
-    }
     let mut args = json!({});
     if !agents.is_empty() {
         args["agents"] = json!(agents);
+    } else if !dry_run && profile.is_none() {
+        if json_mode {
+            if review::integrations::setup::resume_confirmed(&context)? {
+                return Ok(review::setup::receipt(
+                    root,
+                    review::project::status(&context)?,
+                    "resumed",
+                ));
+            }
+        } else {
+            let mut metadata = review::project::metadata(&review::project::checkpoint(&context)?);
+            if let Some(result) = workflow::resume_pending(&context, None, false, &mut metadata)? {
+                return Ok(review::setup::receipt(root, result, "resumed"));
+            }
+            args["agents"] = json!(project_agents(root, &metadata, agents, false)?);
+        }
     }
     if let Some(profile) = profile {
         args["profile"] = json!(profile);
@@ -119,8 +204,8 @@ pub(super) fn project_setup(root: &Path, options: ProjectSetup<'_>) -> Result<Va
         preview["dry_run"] = json!(true);
         return Ok(preview);
     }
-    if let Some(receipt) = plan.committed_result() {
-        return Ok(receipt);
+    if !plan.needs_review() {
+        return plan.commit(&context, checkpoint);
     }
     if json_mode && agents.is_empty() && plan.optional_prefix_setup() {
         let status = review::project::status(&context)?;
@@ -130,6 +215,31 @@ pub(super) fn project_setup(root: &Path, options: ProjectSetup<'_>) -> Result<Va
     }
     Terminal::required(json_mode)?.confirm_admin(plan.review_ref(), &context.project_root)?;
     plan.commit(&context, checkpoint)
+}
+
+fn project_agents(
+    root: &Path,
+    metadata: &Value,
+    requested: &[String],
+    noninteractive: bool,
+) -> Result<Vec<String>, Error> {
+    match review::setup::agents(root, metadata, requested, None) {
+        Err(error @ (Error::Ambiguous { .. } | Error::Invalid(review::setup::NO_AGENT)))
+            if !noninteractive =>
+        {
+            let Some(mut tty) = Terminal::open() else {
+                return Err(error);
+            };
+            tty.setup_agents(
+                workflow::setup_choices(root, metadata, false)?,
+                &[],
+                false,
+                false,
+            )?
+            .or_cancel()
+        }
+        result => result,
+    }
 }
 
 pub(super) fn initialize_in_cache(

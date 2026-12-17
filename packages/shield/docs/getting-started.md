@@ -1,11 +1,5 @@
 # Your first Shield project
 
-Call MCP `status` with `readiness_agent: "claude"` to see recorded hook status
-and the enforcement setting. Live interception remains unchecked. For
-OpenCode, use a Hub version that recognizes the Shield V1 adapter before
-publishing new definitions. If you omit the Copilot CLI or OpenCode hooks
-from the shared Hub definition, routine setup preserves that choice.
-
 Set up a project policy, connect Claude Code or Codex, and inspect an agent
 request. For an overview of the concepts, read [What is Shield?](introduction.md).
 
@@ -27,8 +21,8 @@ shield setup
 ```
 
 Shield starts with no packs or access grants. It picks the project's publisher,
-such as Hub, or a single detected agent. If several agents are detected, choose
-with `--agent`. Repeat the flag to connect more than one.
+such as Hub, or a single detected agent. If the choice is unclear, select
+agents in the terminal. You can also repeat `--agent` to connect several.
 
 Review the packs, agent settings, and Shield binary path, then confirm. Shield
 saves the active policy and creates `.shield/` for policy files and private
@@ -49,12 +43,15 @@ rule or access grant. Declare which paths Shield should allow or exclude in
 
 ## 2. Load the agent integration
 
-If setup says Shield's Hub definition is ready or reports missing published
-hooks, run `hub setup` in the same project without `--agent` or `--server`
-filters and review the publication there. In an agent session, call Hub `setup`
-with only the project path. Shield supplies the definition and Hub publishes
-it. With a direct agent setup, Shield installs the registrations.
-Run `shield setup` again to reuse your saved choices and repair the registration.
+With Hub, choose **Review in Hub** to finish in the same terminal. Hub reviews
+publication for your selected agents. If Hub is unavailable, install it on
+your PATH and run `hub setup` in the project. For direct connections Shield
+installs the registrations itself.
+
+Repeat `shield setup` after a move or an interrupted installation. Shield
+reuses saved choices. An unchanged configuration needs no confirmation or
+reload. Shield can restore its exact private Hub launcher. Replacing edited
+settings or restoring a deleted shared definition needs your review.
 
 When only Codex's optional rules file is missing under explicit policy,
 automatic setup leaves Codex's own prompts in place. Run `shield setup` in
@@ -93,7 +90,8 @@ shield status
 shield doctor
 ```
 
-Check that `status` names the right project and lists your packs and agents.
+Check the agents in `status`. Use `shield status --json` for the project,
+packs and detailed evidence.
 `doctor` adds diagnostic checks and recovery commands. Resolve any reported
 repair before continuing. This verifies registration. Use a recorded request
 in the next step to check live interception.

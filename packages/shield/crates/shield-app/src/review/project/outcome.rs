@@ -24,6 +24,14 @@ fn unavailable(
     doctor: bool,
     action: impl Fn(&'static str, &[&str]) -> Value,
 ) -> Notice {
+    // Doctor is already the inspection; only status points to it.
+    let inspect = || {
+        if doctor {
+            Value::Null
+        } else {
+            action("doctor", &["doctor"])
+        }
+    };
     match files["code"].as_str() {
         Some("missing_pack") => (
             "Shield policy is unavailable because a locked pack is missing.".into(),
@@ -48,20 +56,20 @@ fn unavailable(
                 files["file"].as_str().unwrap_or("a rules file"),
             ),
             if doctor {
-                "Repair or remove the named rule in its rules file, then rerun doctor."
+                "Repair or remove the named rule in its rules file."
             } else {
                 "Repair or remove the named rule in its rules file. Use Shield doctor to inspect it."
             },
-            action("doctor", &["doctor"]),
+            inspect(),
         ),
         _ => (
             "Shield policy is unavailable.".into(),
             if doctor {
-                "Resolve the reported policy file problem, then rerun doctor."
+                "Resolve the reported policy file problem."
             } else {
                 "Use Shield doctor to inspect the policy file problem."
             },
-            action("doctor", &["doctor"]),
+            inspect(),
         ),
     }
 }
@@ -94,6 +102,12 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
         )
     } else if value["policy_files"]["error"].is_string() {
         unavailable(&value["policy_files"], doctor, action)
+    } else if !value["path_access"]["error"].is_null() {
+        (
+            "Shield could not verify protected file access.".into(),
+            "Correct the reported access settings before relying on protection.",
+            Value::Null,
+        )
     } else if value["enforcement"] == "disabled" {
         (
             "Shield enforcement is disabled. Protected controls remain guarded; policy and session modes have no effect.".into(),
@@ -165,6 +179,34 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
             else if value["runtime_state"] == "absent" {"unchecked"} else {"absent"},
         "host_loading":"unchecked",
         "interception":"unchecked"
+    });
+    value["state"] = json!(if unwritable
+        || value["policy_files"]["error"].is_string()
+        || !value["path_access"]["error"].is_null()
+    {
+        "blocked"
+    } else if value["enforcement"] == "disabled" {
+        "disabled"
+    } else if pending {
+        "interrupted"
+    } else if value["next"]["server"] == "hub" {
+        "publication_required"
+    } else if value["repair_needed"] == true
+        || value["checks"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+    {
+        "attention"
+    } else if value["enforcement"] == "enabled"
+        && value["policy_files"]["digest"].is_string()
+        && value["enforcement_evidence"]["published_hooks"] == "configured"
+        && value["next"].is_null()
+    {
+        "configured"
+    } else if value["integration_state"] == "mcp-only" {
+        "mcp_only"
+    } else {
+        "unconfigured"
     });
 }
 
@@ -347,6 +389,21 @@ pub(in crate::review) fn hub_notice(
 }
 
 pub(in crate::review) fn hub_publication(project: &Value, summary: &str) -> Notice {
+    if project.as_str().is_some_and(|root| {
+        !crate::agents::hub_workspace::selected_agents(Path::new(root)).is_empty()
+    }) {
+        return (
+            summary.into(),
+            "Review publication with hub setup --server shield.",
+            project_action(
+                project,
+                "hub",
+                "setup",
+                &json!({"project":project, "servers":["shield"]}),
+                &["setup", "--server", "shield"],
+            ),
+        );
+    }
     (
         summary.into(),
         "Run `hub --project <project> setup` without agent or server filters, or call Hub `setup` with only the project.",

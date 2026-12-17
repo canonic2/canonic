@@ -21,7 +21,7 @@ CLI retains `--dry-run`.
 | You want to… | Start here |
 | --- | --- |
 | Set up or repair Shield | Call `setup` on a fresh or enrolled connection. Follow the returned publication or reload action. |
-| Check the active policy and setup | `status`, then `doctor` if needed. |
+| Check the active policy and setup | Call `status` with `compact: true`. Use `readiness_agent: "claude"` instead to inspect one agent. |
 | Find a suitable pack | `pack_search`, then `pack_info` to inspect a result. |
 | Understand an existing rule | `rule_list` with its owner-qualified reference. |
 | Learn to write a rule | [Read the bundled guides](#reading-shields-documentation). |
@@ -66,6 +66,11 @@ Hub `setup` with the returned project arguments. Hub's `setup_preview` can show
 the publication plan first. Confirm changes in Hub's own review, and follow
 any operator action it returns if the host cannot show a form. After
 publication, use Shield `status` to check the hooks and `doctor` for any repair.
+Both tools accept `compact: true` for a short configuration check. Omit it
+for full evidence and use ordinary `status` for a policy comparison handle.
+`configured` describes saved policy and hook files. Check history for actual
+requests. A returned `operator_action` is for the user. Use Shield tools on
+the connection for the named project. Hub accepts a project argument.
 For direct setup use native IDs, for example
 `agents: ["claude", "codex"]`. Reload affected agents to load new hooks.
 An existing MCP connection lets the agent finish configuration in-session;

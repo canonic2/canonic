@@ -610,7 +610,7 @@ pub(crate) fn admin_confirmation(
         }
     }
     let prepared = super::admin::prepare(context, name, args, checkpoint)?;
-    let reconciled = prepared.committed_result().is_some();
+    let reconciled = !prepared.needs_review();
     let message = if reconciled {
         String::new()
     } else {
@@ -662,7 +662,7 @@ fn admin_call(
         let mut pending = connection.admin.lock().map_err(|_| Error::Locked)?;
         let key = admin_key(name, args);
         let completed = pending.iter().find_map(|(id, (candidate, prepared))| {
-            (candidate == &key && prepared.committed_result().is_some()).then_some(*id)
+            (candidate == &key && !prepared.needs_review()).then_some(*id)
         });
         completed.and_then(|id| pending.remove(&id))
     };
@@ -670,7 +670,7 @@ fn admin_call(
         if key != admin_key(name, args) {
             return Err(Error::StaleSnapshot.into());
         }
-        if !confirmed && prepared.committed_result().is_none() {
+        if !confirmed && prepared.needs_review() {
             return Err(approval_required(&prepared));
         }
         return prepared.commit(context, checkpoint).map_err(Into::into);
@@ -680,8 +680,8 @@ fn admin_call(
     }
     if name == super::setup::TOOL && !confirmed {
         let prepared = super::admin::prepare(context, name, args, checkpoint)?;
-        if let Some(receipt) = prepared.committed_result() {
-            return Ok(receipt);
+        if !prepared.needs_review() {
+            return prepared.commit(context, checkpoint).map_err(Into::into);
         }
         return Err(approval_required(&prepared));
     }
@@ -798,6 +798,11 @@ pub(crate) fn call_with_bound_confirmation(
         && let Some(outcome) = settle_apply_failure(context, args, error)
     {
         return outcome;
+    }
+    if let Err(Failure::Review(error)) = &result
+        && super::admin::registration_conflict(error)
+    {
+        return registration_error(context, name, args, error);
     }
     result_envelope_data(context, name, result)
 }
@@ -1023,7 +1028,7 @@ pub(crate) fn admin_form_error(
     refusal: &AdminConfirmationError,
 ) -> Value {
     let error = refusal.error.as_ref();
-    let mut value = admin_error(context, name, error);
+    let mut value = registration_error(context, name, args, error);
     if super::operator::administrative_form_refusal(error).is_some()
         && let Some(action) = refusal
             .setup_action
@@ -1103,6 +1108,48 @@ fn operator_action(context: &Context, name: &str, arguments: &Value) -> Option<V
     Some(action)
 }
 
+fn registration_error(context: &Context, name: &str, args: &Value, error: &Error) -> Value {
+    let mut value = admin_error(context, name, error);
+    let inferred = if name == super::setup::TOOL
+        && args.get("agents").is_none()
+        && super::admin::registration_conflict(error)
+    {
+        project::checkpoint(context)
+            .ok()
+            .and_then(|state| {
+                super::setup::agents(
+                    std::path::Path::new(&context.project_root),
+                    &project::metadata(&state),
+                    &[],
+                    context.agent.as_deref(),
+                )
+                .ok()
+            })
+            .map(|agents| json!(agents))
+    } else {
+        None
+    };
+    if matches!(name, "mcp_setup" | super::setup::TOOL)
+        && super::admin::registration_conflict(error)
+        && args["repair"] != true
+        && args["remove"] != true
+        && args["project"].is_null()
+        && let Some([agent]) = args
+            .get("agents")
+            .or(inferred.as_ref())
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+        && matches!(agent.as_str(), Some("claude" | "codex"))
+    {
+        value["error"]["operator_route"] = json!("mcp_setup");
+        value["error"]["retry_arguments"] = json!({"agents":[agent],"repair":true});
+        value["error"]["message"] = json!(
+            "Shield's native registration conflicts with the current files. Call mcp_setup with the returned retry_arguments to review an exact reconciliation in this session. The user must approve it; unrelated hooks and servers are preserved."
+        );
+    }
+    value
+}
+
 pub(crate) fn admin_error(context: &Context, name: &str, error: &Error) -> Value {
     let mut value = failure(context, error);
     if admin_route(name).is_some() {
@@ -1122,23 +1169,6 @@ pub(crate) fn admin_error(context: &Context, name: &str, error: &Error) -> Value
             value["error"]["message"] = json!(format!(
                 "This administrative review expired or its inputs changed. Call {name} again to prepare a fresh review; the person must confirm it."
             ));
-        } else if matches!(name, "mcp_setup" | super::setup::TOOL)
-            && matches!(context.agent.as_deref(), Some("claude" | "codex"))
-            && matches!(
-                error,
-                Error::HookOwnership(_)
-                    | Error::Invalid(
-                        "unowned Codex Shield MCP table"
-                            | "Codex Shield MCP table was manually changed"
-                            | "shield MCP entry is unowned or manually changed; resolve the conflict before setup"
-                    )
-            )
-        {
-            value["error"]["operator_route"] = json!("mcp_setup");
-            value["error"]["retry_arguments"] = json!({"agents":[context.agent],"repair":true});
-            value["error"]["message"] = json!(
-                "Shield's native registration conflicts with the current files. Call mcp_setup with the returned retry_arguments to review an exact reconciliation in this session. The user must approve it; unrelated hooks and servers are preserved."
-            );
         }
     }
     value
@@ -1826,7 +1856,29 @@ fn inspection_tool(
             Ok(result)
         }
         "status" | "doctor" => {
-            fields(args, &["section", "cursor", "limit"])?;
+            if args["compact"] == true {
+                fields(args, &["compact"])?;
+                let data = if name == "doctor" {
+                    status(context, views, true)?
+                } else {
+                    // No diagnostic handle or retained evaluator for a readiness check.
+                    project::status(context)?
+                };
+                if data["state"] == "configured"
+                    && data["pending_approvals"] == 0
+                    && data["pending_configuration_total"] == 0
+                    && data["checkpoint_upgrade_pending"] != true
+                    && data["history"]["integrity"] != "incomplete"
+                    && data["settings_notices"].is_null()
+                    && data["coverage"]["advisories"].is_null()
+                    && data["path_access"]["agent_settings_change"] != "allow"
+                    && data["path_access"]["agent_settings_read"] != "allow"
+                {
+                    return Ok(json!({"state":"configured","live_host_verification":"unchecked"}));
+                }
+                return super::page::sections(context, name, &json!({}), data);
+            }
+            fields(args, &["section", "cursor", "limit", "compact"])?;
             let data = status(context, views, name == "doctor")?;
             super::page::sections(context, name, args, data)
         }

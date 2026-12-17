@@ -177,7 +177,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                     .find(|root| configured(root))
                     .unwrap_or(&path)
             };
-            return integrations::project_setup(
+            let result = integrations::project_setup(
                 root,
                 integrations::ProjectSetup {
                     agents,
@@ -187,8 +187,11 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                     json_mode: input.json,
                     cache_dir: input.cache_dir.as_deref(),
                 },
-            )
-            .map(Output::independent);
+            )?;
+            if !input.json && !dry_run && !remove && result["next"]["server"] == "hub" {
+                return integrations::publish_hub(root, result).map(Output::independent);
+            }
+            return Ok(Output::independent(result));
         }
         PublicCommand::Init {
             agents,

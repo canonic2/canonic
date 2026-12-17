@@ -534,17 +534,22 @@ fn policy_inventory() -> Vec<Definition> {
     let mut tools: Vec<Definition> = vec![
         (
             "status",
-            "Show policy status, protection coverage and cached pack update availability; compatibility is unchecked and updates require user intent",
+            "Check this project's configuration with compact: true or one agent with readiness_agent. Omit for policy, coverage, review handles and cached pack updates.",
             || {
                 let mut schema = inspection_page_schema();
                 schema["properties"]["readiness_agent"] = string();
+                schema["properties"]["compact"] = json!({"type":"boolean"});
                 schema
             },
         ),
         (
             "doctor",
-            "Diagnose setup and coverage problems",
-            inspection_page_schema,
+            "Diagnose this project's setup. Use compact: true for a short clean result. Follow next on the named server for the same project.",
+            || {
+                let mut schema = inspection_page_schema();
+                schema["properties"]["compact"] = json!({"type":"boolean"});
+                schema
+            },
         ),
         (
             "pack_list",

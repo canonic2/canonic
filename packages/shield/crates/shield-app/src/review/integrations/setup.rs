@@ -6,7 +6,7 @@ use super::{
 use crate::configuration::settings::Values;
 use crate::{
     agents,
-    review::{self, Context, Error},
+    review::{self, Context, Error, model::State},
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -58,6 +58,10 @@ pub(in crate::review) fn resume_plan_guarded(
 }
 
 pub(in crate::review) fn desired(root: &Path) -> Result<Registration, Error> {
+    launcher(root, None)
+}
+
+fn launcher(root: &Path, compare: Option<&Registration>) -> Result<Registration, Error> {
     // Hooks and servers carry an explicit selection project-relative; one
     // outside the project cannot be named portably.
     crate::layout::launch_args(root)?;
@@ -73,8 +77,12 @@ pub(in crate::review) fn desired(root: &Path) -> Result<Registration, Error> {
             ));
         }
     }
+    let compare = compare.filter(|prior| prior.binary == binary);
     Ok(Registration {
-        binary_digest: binary_digest(&binary)?,
+        binary_digest: match compare {
+            Some(prior) => prior.binary_digest.clone(),
+            None => binary_digest(&binary)?,
+        },
         entry: agents::ADAPTERS
             .iter()
             .find(|a| a.spec().mcp_path.is_none())
@@ -83,7 +91,10 @@ pub(in crate::review) fn desired(root: &Path) -> Result<Registration, Error> {
             .map_err(|_| Error::Invalid("invalid adapter MCP entry"))?
             .unwrap_or(Value::Null),
         binary,
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: compare.map_or_else(
+            || env!("CARGO_PKG_VERSION").into(),
+            |prior| prior.version.clone(),
+        ),
         agents: std::collections::BTreeMap::new(),
         mcp_surfaces: std::collections::BTreeMap::new(),
         interceptor: None,
@@ -132,18 +143,74 @@ pub(in crate::review) fn prepare_approving(
     prepare_with(root, meta, choice, initial, approved, handover, false)
 }
 
-/// The tools approved without asking: saved, or the defaults.
-pub(in crate::review) fn approved_tools(meta: &Value) -> Result<Vec<String>, Error> {
-    Ok(registration(meta)?
-        .and_then(|r| r.approved_tools)
-        .unwrap_or_else(crate::review::mcp::default_approved))
-}
-
 pub(in crate::review) fn prepare_with(
     root: &Path,
     meta: &Value,
     choice: IntegrationChoice,
     initial: bool,
+    approved: Option<Vec<String>>,
+    handover: bool,
+    repair_hooks: bool,
+) -> Result<Option<Plan>, Error> {
+    prepare_selection(
+        root,
+        meta,
+        choice,
+        if initial {
+            Purpose::Initial
+        } else {
+            Purpose::Review
+        },
+        approved,
+        handover,
+        repair_hooks,
+    )
+}
+
+enum Purpose {
+    Initial,
+    Review,
+    Compare,
+}
+
+/// Compare the rendered installation without hashing the same executable
+/// path. Never release this comparison plan for publication or approval.
+pub(in crate::review) fn current(
+    root: &Path,
+    state: &State,
+    choice: IntegrationChoice,
+) -> Result<bool, Error> {
+    if state.operator["integration"].is_null() || pending(&state.operator)?.is_some() {
+        return Ok(false);
+    }
+    let Some(mut plan) = prepare_selection(
+        root,
+        &state.operator,
+        choice,
+        Purpose::Compare,
+        None,
+        true,
+        false,
+    )?
+    else {
+        return Ok(false);
+    };
+    with_default_modes(root, &state.settings, choice, Some(&mut plan));
+    if plan.previous != plan.desired {
+        return Ok(false);
+    }
+    let preview = setup_preview(root, Some(&mut plan))?;
+    Ok(preview["private_definition_access"].is_null()
+        && crate::review::admin::changed_files(&preview["files"])
+            .next()
+            .is_none())
+}
+
+fn prepare_selection(
+    root: &Path,
+    meta: &Value,
+    choice: IntegrationChoice,
+    purpose: Purpose,
     approved: Option<Vec<String>>,
     handover: bool,
     repair_hooks: bool,
@@ -158,21 +225,34 @@ pub(in crate::review) fn prepare_with(
         return Ok(None);
     }
     check_retired_publisher(choice, previous.as_ref())?;
+    let compare = previous
+        .as_ref()
+        .filter(|_| matches!(purpose, Purpose::Compare));
     let fresh = matches!(choice, IntegrationChoice::Agents(_))
-        .then(|| desired(root))
+        .then(|| launcher(root, compare))
         .transpose()?;
     choice.check_routes()?;
-    let approved = approved.unwrap_or(approved_tools(meta)?);
+    let approved = approved
+        .or_else(|| previous.as_ref()?.approved_tools.clone())
+        .unwrap_or_else(review::mcp::default_approved);
     let requested = choice;
     let (choice, scope_reason) =
         scope::selection(choice, previous.as_ref(), fresh.as_ref(), &approved)?;
+    if repair_hooks && scope_reason.is_some() {
+        return Err(Error::Invalid(
+            "The Shield executable or tool approvals changed for several agents. Review the shared update for all affected agents before repairing individual hooks.",
+        ));
+    }
     let targets = selected_targets(choice);
     let shared = choice.host().is_some()
         || agents::ADAPTERS
             .iter()
             .any(|a| a.spec().mcp_path.is_none() && choice.contains(a.spec().id));
     let before = if shared { read_file(root)? } else { None };
-    if initial && previous.is_none() && !matches!(choice, IntegrationChoice::RemoveAgents(_)) {
+    if matches!(purpose, Purpose::Initial)
+        && previous.is_none()
+        && !matches!(choice, IntegrationChoice::RemoveAgents(_))
+    {
         previous = capture_initial(root, choice, before.as_deref())?;
     }
     let mut desired = next_registration(previous.as_ref(), fresh, &approved, choice);
@@ -196,6 +276,13 @@ pub(in crate::review) fn prepare_with(
         &mut files,
         repair_hooks,
     )?;
+    if let Some(definition) = desired.as_ref().and_then(|r| r.definition.as_ref())
+        && handed_over.iter().any(|id| !definition.covers(id))
+    {
+        return Err(Error::Invalid(
+            "Hub does not publish hooks for every direct installation. Keep the existing setup or review removal of the omitted agent first.",
+        ));
+    }
     check_hub_alone(choice, desired.as_ref())?;
     if desired.as_ref().is_some_and(|registration| {
         registration.agents.is_empty()
@@ -635,9 +722,13 @@ pub(in crate::review) fn with_default_modes(
         let id = adapter.spec().id;
         let chosen = !removing
             && (selected.contains(id)
-                || (selected.host().is_some() && adapter.supports_published_hooks()));
+                || (selected.host().is_some()
+                    && adapter.supports_published_hooks()
+                    && desired.covers(id)));
         let kept = plan.previous.as_ref().and_then(|r| r.default_mode.get(id));
-        let mode = if chosen {
+        // An existing agent without a saved mode denies asks. A repair or
+        // publisher transfer must not propose the first-install default.
+        let mode = if chosen && !plan.previous.as_ref().is_some_and(|r| r.covers(id)) {
             Some(
                 settings
                     .default_mode
@@ -665,6 +756,18 @@ pub(in crate::review) fn setup_preview(
     let Some(plan) = plan else {
         return Ok(review);
     };
+    if let Some(previous) = plan.previous.as_ref().and_then(|r| r.definition.as_ref()) {
+        let host = previous.host();
+        if plan.files.iter().any(|file| {
+            file.before != file.after
+                && file.before.as_ref().is_some_and(|before| {
+                    (file.path == host.path && before != &previous.shared)
+                        || (file.path == host.local_path && before != &previous.local)
+                })
+        }) {
+            review["edited_definition"] = json!(true);
+        }
+    }
     let prefixes = super::prefix_rules::active(root).unwrap_or_default();
     let desired = plan.desired.as_ref();
     super::prefix_rules::preview_for(root, &mut review, desired, &prefixes, enabled, Some(plan));
@@ -801,6 +904,8 @@ pub(in crate::review) fn preview(root: &Path, plan: Option<&Plan>) -> Value {
         .and_then(|row| row["agent"].as_str().and_then(host_definition::find))
         .map(|host| {
             json!({"agent":host.id,"label":host.label,"publish":host.publish,
+            "hook_agents":p.desired.as_ref().and_then(|r| r.definition.as_ref()).map(|definition|
+                agents::ADAPTERS.iter().map(|a| a.spec().id).filter(|id| definition.covers(id)).collect::<Vec<_>>()),
             "direct_installations":direct,"handed_over":p.handed_over})
         });
     let agents: Vec<_> = host_rows
@@ -1000,6 +1105,9 @@ pub(in crate::review) fn finish_guarded(
     }
     if let Some(plan) = plan {
         receipt["maintenance_scope"] = json!({"targets":plan.targets,"reason":plan.scope_reason});
+        if !plan.handed_over.is_empty() {
+            receipt["handed_over"] = json!(plan.handed_over);
+        }
     }
     Ok(receipt)
 }

@@ -1,7 +1,7 @@
 //! Shared onboarding and later confirmed integration configuration.
 use super::super::terminal::Step;
 use super::{
-    Context, Error, IntegrationChoice, Path, Plan, Terminal, Value, approved_tools, json, pending,
+    Context, Error, IntegrationChoice, Path, Plan, Terminal, Value, json, pending,
     prepare_approving, review, state,
 };
 pub(super) use crate::review::integrations::setup::preview;
@@ -183,14 +183,14 @@ fn permissions(
         .iter()
         .map(|(name, description)| (name.as_str(), name.as_str(), description.as_str()))
         .collect();
-    let approved = tool_permissions(meta, reset)?;
-    let marked: Vec<&str> = approved.iter().map(String::as_str).collect();
-    let source = if !reset && super::registration(meta)?.is_some_and(|r| r.approved_tools.is_some())
-    {
+    let saved = tool_permissions(meta, reset)?;
+    let source = if saved.is_some() {
         "Saved selection. Use --reset-tool-permissions to restore current defaults."
     } else {
         "Current defaults: every tool except policy_apply is marked."
     };
+    let approved = saved.unwrap_or_else(review::mcp::default_approved);
+    let marked: Vec<&str> = approved.iter().map(String::as_str).collect();
     tty.choose_many_step(
         "Tool permissions",
         &format!("{source} Marked tools run without asking; unmarked tools ask each time. Applying a policy change always asks for your approval."),
@@ -201,17 +201,17 @@ fn permissions(
     )
 }
 
-/// Reset only a new reviewed setup, never an already confirmed pending plan.
-fn tool_permissions(meta: &Value, reset: bool) -> Result<Vec<String>, Error> {
+/// Return the saved selection or None for defaults. Never reset a pending plan.
+fn tool_permissions(meta: &Value, reset: bool) -> Result<Option<Vec<String>>, Error> {
     if reset {
         if pending(meta)?.is_some() {
             return Err(Error::Invalid(
                 "finish the confirmed setup before resetting tool permissions",
             ));
         }
-        Ok(crate::review::mcp::default_approved())
+        Ok(None)
     } else {
-        approved_tools(meta)
+        Ok(super::registration(meta)?.and_then(|r| r.approved_tools))
     }
 }
 
@@ -249,7 +249,7 @@ pub(super) fn review(
 ) -> Result<Value, Error> {
     let state = crate::review::project::checkpoint(context)?;
     let meta = crate::review::project::metadata(&state);
-    let approved = tool_permissions(&meta, reset)?;
+    let approved = tool_permissions(&meta, reset)?.unwrap_or_else(review::mcp::default_approved);
     let root = Path::new(&context.project_root);
     let resumable = pending(&meta)?.is_some();
     let selected = match selected {
@@ -374,7 +374,7 @@ pub(super) fn setup(
     if let Some(receipt) = resume_pending(context, selected, json_mode, &mut meta)? {
         return Ok(receipt);
     }
-    tool_permissions(&meta, reset)?;
+    let _ = tool_permissions(&meta, reset)?;
     let mut tty = Terminal::required(json_mode)?;
     let root = Path::new(&context.project_root);
     let resumable = pending(&meta)?.is_some();
@@ -411,7 +411,7 @@ pub(super) fn setup(
     finish(context, &meta, plan.as_ref(), None)
 }
 
-fn resume_pending(
+pub(super) fn resume_pending(
     context: &Context,
     selected: Option<IntegrationChoice>,
     json_mode: bool,

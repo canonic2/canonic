@@ -1645,6 +1645,23 @@ fn admin_reviews_use_tool_routes_and_prepare_outside_the_connection_lock() {
 }
 
 #[test]
+fn registration_recovery_uses_only_one_local_target() {
+    let (_root, mut context, _) = fixture();
+    context.agent = Some("claude".into());
+    let conflict = Error::HookOwnership("conflicting native hook");
+    let retry = |args| {
+        registration_error(&context, "setup", &args, &conflict)["error"]["retry_arguments"].clone()
+    };
+    assert_eq!(retry(json!({})), json!({"agents":["claude"],"repair":true}));
+    assert_eq!(
+        retry(json!({"agents":["codex"]})),
+        json!({"agents":["codex"],"repair":true})
+    );
+    assert!(retry(json!({"agents":["codex"],"project":"/other"})).is_null());
+    assert!(retry(json!({"agents":["claude","codex"]})).is_null());
+}
+
+#[test]
 fn inventory_has_only_canonical_tools_and_no_operator_or_completion_authority() {
     let (_root, context, connection) = fixture();
     let names: Vec<_> = tools()["tools"]

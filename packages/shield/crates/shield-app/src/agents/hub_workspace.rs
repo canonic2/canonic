@@ -22,6 +22,19 @@ use shield_policy::hub_workspace::{LINK, LINK_VERSION, REGISTRY_VERSION, registr
 const RECEIPTS: &str = ".hub/local/agent-config/receipts.json";
 const RECEIPTS_VERSION: u32 = 1;
 
+/// Read selection hints from a canonical project root. A checkout's receipt
+/// alone never proves publication or authorizes a connection.
+pub(crate) fn selected_agents(root: &Path) -> Vec<String> {
+    let path = root.join(RECEIPTS);
+    if path.canonicalize().ok().as_ref() != Some(&path) {
+        return Vec::new();
+    }
+    private_document(&mut Observation::new("hub", root, root), &path)
+        .filter(|value| value["schema_version"] == RECEIPTS_VERSION)
+        .and_then(|mut value| serde_json::from_value(value["agents"].take()).ok())
+        .unwrap_or_default()
+}
+
 /// Where an agent reads the MCP servers Hub publishes for it.
 pub(crate) struct Destination {
     /// The surface Hub publishes for, such as `claude`.

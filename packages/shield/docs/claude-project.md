@@ -90,7 +90,11 @@ two files.
 
 - `.hub/mcp/shield.yml` is the shared definition. It names `shield` on PATH,
   includes the reviewed tool approvals and defines native hooks for Claude
-  Code, Codex, Gemini and Antigravity. Native tool approvals apply to Claude
+  Code, Codex, Gemini and Antigravity. For a new definition, Shield also
+  offers Copilot CLI and OpenCode hooks when Hub has those agents selected.
+  Removing either optional hook from the shared definition keeps it out of
+  future repairs. OpenCode uses a reference to Hub's bundled plugin.
+  Native tool approvals apply to Claude
   Code and Codex. Google hosts keep their own permissions.
 - `.hub/local/mcp/shield.yml` pins the Shield executable locally. Shield
   restricts the file to the owner and creates a private parent directory
