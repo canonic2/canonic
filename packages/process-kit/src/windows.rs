@@ -84,6 +84,7 @@ pub(crate) fn contain_worker() -> io::Result<OwnedHandle> {
     Ok(job)
 }
 mod launch;
+pub(crate) mod pipe;
 pub(crate) mod transfer;
 pub(crate) use launch::spawn_detached;
 pub use launch::{
@@ -109,11 +110,11 @@ use windows_sys::Win32::{
         ERROR_ACCESS_DENIED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
     },
     Networking::WinSock::{
-        AF_UNIX, FD_SET, FIONBIO, INVALID_SOCKET, MSG_PEEK, POLLRDNORM, SIO_AF_UNIX_GETPEERPID,
-        SO_ERROR, SOCK_STREAM, SOCKADDR, SOCKADDR_UN, SOCKET, SOCKET_ERROR, SOL_SOCKET, TIMEVAL,
-        WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSADATA, WSAEINVAL, WSAENOBUFS,
-        WSAEWOULDBLOCK, WSAGetLastError, WSAIoctl, WSAPOLLFD, WSAPoll, WSASocketW, WSAStartup,
-        connect as wsa_connect, getsockopt, ioctlsocket, recv, select,
+        AF_UNIX, FD_SET, FIONBIO, INVALID_SOCKET, MSG_PEEK, POLLRDNORM, POLLWRNORM,
+        SIO_AF_UNIX_GETPEERPID, SO_ERROR, SOCK_STREAM, SOCKADDR, SOCKADDR_UN, SOCKET, SOCKET_ERROR,
+        SOL_SOCKET, TIMEVAL, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSADATA, WSAEINVAL,
+        WSAENOBUFS, WSAEWOULDBLOCK, WSAGetLastError, WSAIoctl, WSAPOLLFD, WSAPoll, WSASocketW,
+        WSAStartup, connect as wsa_connect, getsockopt, ioctlsocket, recv, select,
     },
     Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
@@ -858,17 +859,20 @@ pub(crate) fn restrict_socket(path: &Path) -> io::Result<()> {
 /// Returns false when the peer process or its token cannot be opened, as for
 /// an elevated peer in another logon session seen from medium integrity.
 pub(crate) fn peer_is_user(stream: &Stream) -> io::Result<bool> {
-    let pid = peer_pid(stream)?;
+    peer_pid(stream).map(process_is_user)
+}
+
+fn process_is_user(pid: u32) -> bool {
     // SAFETY: opening a process by ID has no memory-safety preconditions.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {
-        return Ok(false);
+        return false;
     }
     // SAFETY: OpenProcess succeeded, so `process` is an open handle we own.
     let process = unsafe { OwnedHandle::from_raw_handle(process) };
-    Ok(open_token(process.as_raw_handle())
+    open_token(process.as_raw_handle())
         .and_then(|token| token_user(&token))
-        .is_ok_and(|sid| is_user(&sid)))
+        .is_ok_and(|sid| is_user(&sid))
 }
 
 pub(crate) fn peer_pid(stream: &Stream) -> io::Result<u32> {
@@ -1055,12 +1059,18 @@ fn wait_connected(socket: SOCKET, deadline: Instant) -> io::Result<()> {
 
 /// Wait at most `timeout` for the socket to become readable or closed.
 pub(crate) fn wait_readable(stream: &Stream, timeout: Duration) -> io::Result<bool> {
+    wait_ready(stream, false, timeout)
+}
+
+/// Wait at most `timeout` for the socket to become readable, or with `write`
+/// writable, or for it to close.
+pub(crate) fn wait_ready(stream: &Stream, write: bool, timeout: Duration) -> io::Result<bool> {
     let millis = timeout.as_millis().saturating_add(u128::from(
         !timeout.subsec_nanos().is_multiple_of(1_000_000),
     ));
     let mut descriptor = WSAPOLLFD {
         fd: socket(stream),
-        events: POLLRDNORM,
+        events: if write { POLLWRNORM } else { POLLRDNORM },
         revents: 0,
     };
     // SAFETY: one valid WSAPOLLFD for an open socket.

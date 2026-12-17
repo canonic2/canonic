@@ -22,6 +22,8 @@ pub mod launch;
 pub mod net;
 #[cfg(any(unix, windows))]
 pub mod owner;
+#[cfg(windows)]
+pub mod pipe;
 pub mod protocol;
 #[cfg(any(unix, windows))]
 pub mod recovery;
