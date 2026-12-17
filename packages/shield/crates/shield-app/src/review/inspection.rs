@@ -146,11 +146,10 @@ pub(super) fn captured_rules_with_resolution(
         );
         let resolution = resolve(index, artifact)?;
         for rule in rules {
-            let mut rule = public_pack_rule(rule, &pack["profile"]);
+            let mut rule = public_pack_rule(rule);
             rule["rule_ref"] =
                 json!({"scope":"pack","pack_selector":pack["selector"],"rule_id":rule["id"]});
             rule["source"] = pack.clone();
-            rule["profile"] = pack["profile"].clone();
             if let Some(resolved) = rule["id"].as_str().and_then(|id| resolution.get(id)) {
                 rule["resolution"] = resolved.clone();
             }
@@ -215,7 +214,6 @@ fn custom_rows(source: &str) -> Result<Vec<Value>, Error> {
         .collect())
 }
 
-/// Variable values and overrides of the candidate's selection at `index`.
 /// How a selection's entries resolve, with the layer that supplied each value.
 pub(super) fn resolution(
     artifact: &str,
@@ -225,7 +223,7 @@ pub(super) fn resolution(
     let settings = selection_settings(candidate, index)?;
     let mut resolution = crate::policy::inspect_resolution(artifact, &settings.effective())?;
     for entry in resolution.values_mut() {
-        let layers: serde_json::Map<String, Value> = entry["variables"]
+        let layers: serde_json::Map<String, Value> = entry["settings"]
             .as_object()
             .into_iter()
             .flatten()
@@ -256,15 +254,15 @@ impl Settings {
         binding
     }
 
-    /// The layer that supplies a variable's value: local, project or default.
+    /// The layer that supplies a setting's value: local, project or default.
     pub(super) fn layer(&self, name: &str) -> &'static str {
         if self
             .local
             .as_ref()
-            .is_some_and(|o| o.variables.contains_key(name))
+            .is_some_and(|o| o.settings.contains_key(name))
         {
             "local"
-        } else if self.shared.variables.contains_key(name)
+        } else if self.shared.settings.contains_key(name)
             && !self
                 .local
                 .as_ref()
@@ -290,7 +288,7 @@ impl Settings {
                 let mut overlay =
                     crate::configuration::layers::Overlay::between(&self.shared, &effective);
                 for name in &previous.unset {
-                    if !effective.variables.contains_key(name) && !overlay.unset.contains(name) {
+                    if !effective.settings.contains_key(name) && !overlay.unset.contains(name) {
                         overlay.unset.push(name.clone());
                     }
                 }
@@ -311,12 +309,12 @@ pub(super) fn selection_settings(candidate: &Value, index: usize) -> Result<Sett
     };
     let selection = &config["packs"][index];
     let mut binding = json!({});
-    for field in ["variables", "overrides"] {
+    for field in ["settings", "overrides"] {
         if !selection[field].is_null() {
             binding[field] = selection[field].clone();
         }
     }
-    let invalid = |_| Error::Invalid("invalid pack variables");
+    let invalid = |_| Error::Invalid("invalid pack settings");
     Ok(Settings {
         shared: serde_json::from_value(binding).map_err(invalid)?,
         local: if selection["layer"] == "local" {
@@ -329,21 +327,8 @@ pub(super) fn selection_settings(candidate: &Value, index: usize) -> Result<Sett
     })
 }
 
-pub(super) fn public_pack_rule(rule: &Value, profile: &Value) -> Value {
+pub(super) fn public_pack_rule(rule: &Value) -> Value {
     let mut result = rule.clone();
-    result["policy_schema_version"] = json!(1);
-    result["selected_profile"] = profile.clone();
-    result["effective_decision"] = if rule["decision"].is_string() {
-        rule["decision"].clone()
-    } else {
-        rule["decision"][profile.as_str().unwrap_or("recommended")].clone()
-    };
-    if let Some(unmet) = rule.get("on_unmet") {
-        result["effective_on_unmet_decision"] = if unmet["decision"].is_string() {
-            unmet["decision"].clone()
-        } else {
-            unmet["decision"][profile.as_str().unwrap_or("recommended")].clone()
-        };
-    }
+    result["policy_schema_version"] = json!(crate::policy::PACK_FORMAT);
     result
 }

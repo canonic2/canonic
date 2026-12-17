@@ -3,10 +3,7 @@ use super::{
     Acquisition, Artifacts, Instance, Release, Root, Selection, acquire_closure, identity, release,
     render, resolution,
 };
-use crate::{
-    policy::Profile,
-    review::{Context, Error, model::State},
-};
+use crate::review::{Context, Error, model::State};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,13 +47,13 @@ impl Retained {
         &self,
         floating: &BTreeSet<Instance>,
         removed: &BTreeSet<usize>,
-    ) -> Result<Vec<Root<Profile>>, Error> {
+    ) -> Result<Vec<Root<()>>, Error> {
         self.rows
             .iter()
             .zip(&self.releases)
             .enumerate()
             .filter(|(i, (row, _))| !removed.contains(i) && row["direct"] != false)
-            .map(|(_, (row, release))| {
+            .map(|(_, (_, release))| {
                 Ok(Root {
                     instance: release.instance.clone(),
                     requirement: "*"
@@ -67,15 +64,14 @@ impl Retained {
                     } else {
                         Some(release.version.clone())
                     },
-                    level: serde_json::from_value(row["profile"].clone())
-                        .map_err(|_| Error::Invalid("profile invalid"))?,
+                    level: (),
                 })
             })
             .collect()
     }
 
     /// Keep exact retained versions for instances this update did not float.
-    fn retain_locked_versions(&mut self, floating: &BTreeSet<Instance>, roots: &[Root<Profile>]) {
+    fn retain_locked_versions(&mut self, floating: &BTreeSet<Instance>, roots: &[Root<()>]) {
         self.releases.retain(|release| {
             self.rows
                 .iter()
@@ -219,8 +215,6 @@ fn unchanged(rows: &[Value], selected: &[Selection<'_>]) -> bool {
             rows.iter().any(|r| {
                 identity(r).is_ok_and(|i| i == s.release.instance)
                     && r["version"] == s.release.version.to_string()
-                    && serde_json::from_value::<Profile>(r["profile"].clone())
-                        .is_ok_and(|p| p == s.level)
                     && (r["direct"] != false) == s.direct
             })
         })

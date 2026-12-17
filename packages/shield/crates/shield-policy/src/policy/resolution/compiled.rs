@@ -3,7 +3,7 @@ mod invocations;
 mod mcp;
 mod workspace;
 use crate::policy::{
-    CustomRules, Error, Pack, Profile, Request,
+    CustomRules, Decision, Error, Pack, Request,
     baseline::Behaviors,
     model,
     resolution::{index, normalized},
@@ -23,7 +23,7 @@ use std::{
 /// The plan format this engine writes and loads. Change it whenever compiled
 /// bytes would decide differently, such as how patterns are prepared, so
 /// plans written before the change are rebuilt instead of loaded.
-pub const FORMAT: &str = "SHPLAN22";
+pub const FORMAT: &str = "SHPLAN23";
 const MAGIC: &[u8] = FORMAT.as_bytes();
 const HEADER: usize = 16;
 const ENTRY: usize = 16;
@@ -93,10 +93,8 @@ impl Metadata {
 #[serde(deny_unknown_fields)]
 struct PackMetadata {
     document: model::PackDocument,
-    retained_legacy: bool,
     digest: String,
     semantic: bool,
-    profile: Profile,
     origins: BTreeMap<String, crate::policy::resolution::provenance::Original>,
     baseline: crate::policy::baseline::Recognized,
 }
@@ -124,37 +122,33 @@ pub(crate) struct Plan {
     /// Directory options declared by the selected packs and custom rules.
     directory_options: Vec<crate::policy::rules::directories::DirectoryOption>,
 }
-/// Executable prefixes from selected packs and rule prefixes under the active profiles.
+/// Executable prefixes from selected packs and the prefixes of their rules.
 fn codex_prefixes(
-    packs: &[(Pack, Profile)],
+    packs: &[Pack],
     custom: Option<&CustomRules>,
 ) -> Vec<crate::policy::rules::agent_outputs::CodexPrefix> {
     use crate::policy::rules::agent_outputs::{CodexPrefix, codex_prefixes};
 
-    let executables = packs.iter().flat_map(|(pack, _)| {
+    let executables = packs.iter().flat_map(|pack| {
         pack.document
             .codex_executable_prefixes
             .iter()
             .map(|[executable]| CodexPrefix::executable(pack.id(), executable))
     });
-    let rules = packs.iter().flat_map(|(pack, profile)| {
+    let rules = packs.iter().flat_map(|pack| {
         pack.document
             .rules
             .iter()
-            .map(move |rule| (rule, pack.id(), *profile))
+            .map(move |rule| (rule, pack.id()))
     });
-    let custom = custom.into_iter().flat_map(|custom| {
-        custom
-            .document
-            .rules
-            .iter()
-            .map(|rule| (rule, "custom", Profile::Recommended))
-    });
+    let custom = custom
+        .into_iter()
+        .flat_map(|custom| custom.document.rules.iter().map(|rule| (rule, "custom")));
     executables
         .chain(
             rules
                 .chain(custom)
-                .flat_map(|(rule, owner, profile)| codex_prefixes(rule, owner, profile)),
+                .flat_map(|(rule, owner)| codex_prefixes(rule, owner)),
         )
         .collect()
 }
@@ -165,7 +159,7 @@ struct Programs {
 }
 
 struct CandidateRules {
-    packs: Vec<(Pack, Profile)>,
+    packs: Vec<Pack>,
     custom: Option<CustomRules>,
 }
 #[derive(Clone)]
@@ -227,7 +221,7 @@ fn sole_regex(selector: &serde_json::Value) -> Option<&str> {
 
 impl Plan {
     pub(crate) fn compile(
-        packs: Vec<(Pack, Profile)>,
+        packs: Vec<Pack>,
         custom: Option<CustomRules>,
         effective: serde_json::Value,
     ) -> Result<Self, Error> {
@@ -240,15 +234,12 @@ impl Plan {
             custom: None,
             effective,
             historical_semantic: crate::policy::historical_semantic_selection(
-                &packs
-                    .iter()
-                    .map(|(pack, profile)| (pack, *profile))
-                    .collect::<Vec<_>>(),
+                &packs.iter().collect::<Vec<_>>(),
                 &custom.iter().collect::<Vec<_>>(),
             ),
             codex_prefixes: codex_prefixes(&packs, custom.as_ref()),
         };
-        for (owner, (mut pack, profile)) in packs.into_iter().enumerate() {
+        for (owner, mut pack) in packs.into_iter().enumerate() {
             encoding.patterns(std::mem::take(&mut pack.patterns))?;
             for gate in &mut pack.document.preconditions {
                 encoding.detach(&mut gate.conditions)?;
@@ -264,11 +255,9 @@ impl Plan {
                 encoding.row(key(&rule, owner), &rule, owner)?;
             }
             metadata.packs.push(PackMetadata {
-                retained_legacy: pack.document.retained_legacy,
                 document: pack.document,
                 digest: pack.digest,
                 semantic: pack.semantic,
-                profile,
                 origins: pack.origins,
                 baseline: pack.baseline,
             });
@@ -341,11 +330,8 @@ impl Plan {
         if body > bytes.len() {
             return Err(Error::Contract("truncated compiled plan"));
         }
-        let mut metadata: Metadata =
+        let metadata: Metadata =
             serde_json::from_slice(&bytes[HEADER..table]).map_err(|_| Error::Syntax)?;
-        for pack in &mut metadata.packs {
-            pack.document.retained_legacy = pack.retained_legacy;
-        }
         if metadata.engine
             != crate::policy::engine::current()
                 .map_err(|_| Error::Syntax)?
@@ -555,7 +541,7 @@ impl Plan {
         executable: &str,
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        self.argv_batch_invariant(executable, checkpoint, |rule, reviewed, profile| {
+        self.argv_batch_invariant(executable, checkpoint, |rule, reviewed| {
             // Every checked wc batch has only read targets. Rules requiring
             // at least one write or remove target cannot match any subset.
             if let Some(targets) = rule.conditions.get("targets")
@@ -574,10 +560,11 @@ impl Plan {
                     }
                     // Every operand has the same read requirement.
                     "read-wc" => {
-                        return rule.decision.selected(profile) == crate::policy::Decision::Allow
-                            && rule.on_unmet.as_ref().is_some_and(|unmet| {
-                                unmet.decision.selected(profile) == crate::policy::Decision::Deny
-                            });
+                        return rule.decision == Decision::Allow
+                            && rule
+                                .on_unmet
+                                .as_ref()
+                                .is_some_and(|unmet| unmet.decision == Decision::Deny);
                     }
                     _ => {}
                 }
@@ -596,7 +583,7 @@ impl Plan {
         first_glob: usize,
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        self.argv_batch_invariant(executable, checkpoint, |rule, reviewed, _| {
+        self.argv_batch_invariant(executable, checkpoint, |rule, reviewed| {
             // Glob expansion already requires portable reader argv, and every
             // expanded path starts with its directory, never `-`, so the
             // indirect-effect guards cannot match one. The supplemental
@@ -652,7 +639,7 @@ impl Plan {
         &self,
         executable: &str,
         checkpoint: &dyn Fn() -> Result<(), Error>,
-        invariant: impl Fn(&Rule, Behaviors, Profile) -> bool,
+        invariant: impl Fn(&Rule, Behaviors) -> bool,
     ) -> Result<bool, Error> {
         use crate::policy::rules::directories::Executable;
         if self.semantic()
@@ -710,14 +697,14 @@ impl Plan {
                     continue;
                 }
                 // Custom rules own the index after the packs.
-                let (reviewed, profile) = self
+                let reviewed = self
                     .metadata
                     .packs
                     .get(entry.owner)
-                    .map_or((Behaviors::default(), Profile::Recommended), |pack| {
-                        (pack.baseline.behaviors(&rule.id), pack.profile)
+                    .map_or(Behaviors::default(), |pack| {
+                        pack.baseline.behaviors(&rule.id)
                     });
-                if !invariant(&rule, reviewed, profile) {
+                if !invariant(&rule, reviewed) {
                     return Ok(false);
                 }
             }
@@ -790,7 +777,7 @@ impl Plan {
         let CandidateRules { mut packs, custom } =
             self.candidate_rules(request, facts, match_exact, checkpoint)?;
         self.bind_mcp_candidates(facts, mcp, &mut packs)?;
-        let selected: Vec<_> = packs.iter().map(|(p, profile)| (p, *profile)).collect();
+        let selected: Vec<_> = packs.iter().collect();
         let customs: Vec<_> = custom.as_ref().into_iter().collect();
         let mut evaluation = crate::policy::evaluate_facts(
             &selected,
@@ -825,25 +812,20 @@ impl Plan {
             .metadata
             .packs
             .iter()
-            .map(|p| {
-                (
-                    Pack {
-                        comparison_source: None,
-                        document: p.document.descriptor(|gate| gate.candidate(facts)),
-                        executable_path_variables: Vec::new(),
-                        digest: p.digest.clone(),
-                        semantic: p.semantic,
-                        // These descriptors contain only query candidates; retain
-                        // the full selection's historical coverage obligation.
-                        historical_semantic: self.metadata.historical_semantic,
-                        index: index::Index::new(std::iter::empty()),
-                        patterns: Arc::default(),
-                        resolution: Vec::new(),
-                        origins: p.origins.clone(),
-                        baseline: p.baseline.clone(),
-                    },
-                    p.profile,
-                )
+            .map(|p| Pack {
+                comparison_source: None,
+                document: p.document.descriptor(|gate| gate.candidate(facts)),
+                executable_path_settings: Vec::new(),
+                digest: p.digest.clone(),
+                semantic: p.semantic,
+                // These descriptors contain only query candidates; retain
+                // the full selection's historical coverage obligation.
+                historical_semantic: self.metadata.historical_semantic,
+                index: index::Index::new(std::iter::empty()),
+                patterns: Arc::default(),
+                resolution: Vec::new(),
+                origins: p.origins.clone(),
+                baseline: p.baseline.clone(),
             })
             .collect::<Vec<_>>();
         let mut custom = self.custom.as_ref().map(|c| CustomRules {
@@ -895,11 +877,11 @@ impl Plan {
         &self,
         facts: &Facts<'_>,
         mcp: Option<&ResolvedMcp>,
-        packs: &mut [(Pack, Profile)],
+        packs: &mut [Pack],
     ) -> Result<(), Error> {
         if matches!(facts.input, normalized::Input::Mcp { .. }) {
             let empty = BTreeMap::new();
-            for (owner, (pack, _)) in packs.iter_mut().enumerate() {
+            for (owner, pack) in packs.iter_mut().enumerate() {
                 pack.bind_mcp_scopes(
                     mcp.and_then(|mcp| mcp.bindings.get(owner))
                         .unwrap_or(&empty),
@@ -962,7 +944,7 @@ impl Plan {
                 .as_object()
                 .is_some_and(|object| object.keys().all(|key| fields.contains(&key.as_str())))
         };
-        for (pack, _) in &packs {
+        for pack in &packs {
             for gate in &pack.document.preconditions {
                 if gate.domain() == "shell"
                     || gate.domain() == "argv"
@@ -978,7 +960,7 @@ impl Plan {
         }
         for rule in packs
             .iter()
-            .flat_map(|(pack, _)| &pack.document.rules)
+            .flat_map(|pack| &pack.document.rules)
             .chain(custom.iter().flat_map(|rules| &rules.document.rules))
         {
             if self.argv_could_match(&rule.conditions, request)?
@@ -1065,7 +1047,7 @@ impl Plan {
     fn collect(
         &self,
         query: &[u8],
-        packs: &mut [(Pack, Profile)],
+        packs: &mut [Pack],
         custom: &mut Option<CustomRules>,
         checkpoint: &dyn Fn() -> Result<(), Error>,
         executable: Option<&str>,
@@ -1083,7 +1065,7 @@ impl Plan {
             shield_trace::count("policy.collected_bytes", (entry.end - entry.key_end) as u64);
             let mut rule: Rule = serde_json::from_slice(bytes).map_err(|_| Error::Syntax)?;
             rule.prepare();
-            if let Some((pack, _)) = packs.get_mut(entry.owner) {
+            if let Some(pack) = packs.get_mut(entry.owner) {
                 pack.document.rules.push(rule);
             } else {
                 custom

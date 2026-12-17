@@ -1,9 +1,9 @@
 //! Branch provenance is identical in direct and persisted compiled decisions.
-use crate::policy::{self, Binding, Pack, Profile, Request, resolution::compiled::Plan};
+use crate::policy::{self, Binding, Pack, Request, resolution::compiled::Plan};
 use serde_json::{Value, json};
 
 fn source() -> Value {
-    json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme provenance fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]})
+    json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme provenance fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]})
 }
 
 fn compare(source: &Value, id: &str, change: Value, arguments: &[&str]) -> Value {
@@ -33,11 +33,9 @@ fn compare(source: &Value, id: &str, change: Value, arguments: &[&str]) -> Value
         cwd: crate::test_support::absolute("/acme").into_owned(),
         project: crate::test_support::absolute("/acme").into_owned(),
     };
-    let direct = serde_json::to_value(
-        policy::evaluate_selected(&[(&pack, Profile::Recommended)], &[], &request).unwrap(),
-    )
-    .unwrap();
-    let plan = Plan::compile(vec![(pack, Profile::Recommended)], None, json!({})).unwrap();
+    let direct =
+        serde_json::to_value(policy::evaluate_selected(&[&pack], &[], &request).unwrap()).unwrap();
+    let plan = Plan::compile(vec![pack], None, json!({})).unwrap();
     let loaded = Plan::load(plan.bytes().to_vec()).unwrap();
     for plan in [&plan, &loaded] {
         let compiled =
@@ -60,13 +58,13 @@ fn unmet_rules_and_default_branches_identify_the_effective_override_layer() {
     assert_eq!(unmet["branch"], "unmet");
     assert_eq!(
         unmet["decision_provenance"],
-        json!({"profile":"recommended","source":"local","default_decision":"deny","before_override":"deny","final_decision":"ask","override_layer":"local"})
+        json!({"source":"local","default_decision":"deny","before_override":"deny","final_decision":"ask","override_layer":"local"})
     );
     let met = compare(&source, "safe", json!({"on_unmet":"ask"}), &["safe"]);
     assert_eq!(met["branch"], "met");
     assert_eq!(
         met["decision_provenance"],
-        json!({"profile":"recommended","source":"pack","default_decision":"allow","before_override":"deny","final_decision":"allow","override_layer":"local"})
+        json!({"source":"pack","default_decision":"allow","before_override":"deny","final_decision":"allow","override_layer":"local"})
     );
 }
 
@@ -102,6 +100,6 @@ fn shared_invocation_members_keep_the_source_body_override_origin() {
     assert_eq!(matched["rule_id"], "g1-status-member");
     assert_eq!(
         matched["decision_provenance"],
-        json!({"profile":"recommended","source":"local","default_decision":"ask","before_override":"deny","final_decision":"allow","override_layer":"local"})
+        json!({"source":"local","default_decision":"ask","before_override":"deny","final_decision":"allow","override_layer":"local"})
     );
 }

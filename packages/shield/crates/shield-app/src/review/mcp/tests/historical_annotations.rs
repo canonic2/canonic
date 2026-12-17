@@ -79,14 +79,9 @@ fn historical_annotations_cannot_be_added_by_rule_tools() {
                     )
                     .unwrap();
                     assert_eq!(
-                        crate::policy::evaluate(
-                            &[],
-                            Some(&rules),
-                            crate::policy::Profile::Recommended,
-                            &request
-                        )
-                        .unwrap()
-                        .decision,
+                        crate::policy::evaluate(&[], Some(&rules), &request)
+                            .unwrap()
+                            .decision,
                         expected
                     );
                 }

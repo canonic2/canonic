@@ -83,7 +83,7 @@ fn unversioned_add_selects_the_highest_engine_compatible_stable_root() {
     commit_pack_change(&context, &connection, change, "compatible-root");
     let installed = store.read().unwrap().operator["installed"].clone();
     assert_eq!(installed[0]["version"], "1.1.0");
-    assert_eq!(installed[0]["profile"], "recommended");
+    assert!(installed[0].get("profile").is_none());
     assert_eq!(installed[0]["pinned"], false);
     commit_pack_change(
         &context,
@@ -220,7 +220,7 @@ fn unversioned_add_skips_a_newest_release_in_an_unsupported_schema() {
     engine_release(&source, "1.1.0", "*");
     engine_release(&source, "2.0.0", "*");
     rewrite_release(&source, "2.0.0", |pack| {
-        pack["schema_version"] = json!(2);
+        pack["schema_version"] = json!(3);
         pack["future"] = json!({"rules":"v2"});
     });
     let before = Store::open(root.path()).unwrap().read().unwrap();

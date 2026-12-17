@@ -21,7 +21,7 @@ result's full reference in place of `PACK_REFERENCE`:
 shield pack info PACK_REFERENCE
 ```
 
-Read the description and profile decisions, then add the same reference:
+Read the description and the rules' decisions, then add the same reference:
 
 ```sh
 shield pack add PACK_REFERENCE
@@ -29,11 +29,12 @@ shield pack list
 ```
 
 `pack add` reviews permission changes before confirmation. After acceptance,
-`pack list` shows the selection and profile. New selections default to
-Recommended. Use `--profile` to choose another profile.
+`pack list` shows the selection and its version.
 
-Profile decisions depend on the pack: installing one does not allow every
-invocation, and Strict does not change Codex's default mode. See
+Each pack rule decides Allow, Ask or Deny as its author wrote it: installing a
+pack does not allow every invocation, and a pack does not change Codex's default
+mode. To change one rule's decision for your project, use a
+[rule override](#pack-settings-and-rule-overrides). See
 [policy decisions](policy-decisions.md).
 
 For GitHub API queries, see [GitHub GraphQL reads](#github-graphql-reads) for
@@ -49,21 +50,13 @@ shield pack show PACK_SELECTOR
 shield pack configure PACK_SELECTOR
 ```
 
-`show` inspects the retained selection. `configure` walks through any variable
+`show` inspects the retained selection. `configure` walks through any setting
 questions and rule overrides, then reviews the change before writing it. A
-variable supplies a value the pack was written to accept; an override turns a
+setting supplies a value the pack was written to accept; an override turns a
 particular rule off or changes its decision. See
-[pack variables and rule overrides](#pack-variables-and-rule-overrides) for
-flags and local settings.
-
-To choose another profile for that installed selection, use:
-
-```sh
-shield pack add PACK_SELECTOR --profile strict
-```
-
-This preserves its retained version and pin and reviews the profile change.
-Profile changes use retained artifacts and can work offline.
+[pack settings and rule overrides](#pack-settings-and-rule-overrides) for
+flags and local settings. Configuration changes use retained artifacts and can
+work offline.
 
 To review updates for all installed direct selections, including pinned packs, run:
 
@@ -76,7 +69,7 @@ direct packs and `{"reference":"gate"}` selects one. Append `@VERSION` to select
 an exact release. Add `review: true` to request human approval of the update.
 
 Review version and permission changes before confirming. Updated packs keep
-their profiles and pin mode at the new versions. Updates run only on demand;
+their settings, overrides and pin mode at the new versions. Updates run only on demand;
 resolution or verification failure leaves policy unchanged.
 
 To remove a selection, use:
@@ -129,7 +122,7 @@ registry operations remain available. No automatic background refresh runs.
 ## GitHub GraphQL reads
 
 Shield uses `graphql-v1` to analyze supported inline `gh api graphql` calls.
-The installed pack's version, profile, settings and rules govern permission.
+The installed pack's version, settings and rules govern permission.
 Use `shield pack list` to find the installed selection and
 `shield pack show PACK_SELECTOR` to inspect it.
 
@@ -168,7 +161,7 @@ shield registry list --scope user
 shield registry default acme
 shield pack search git
 shield pack info acme/git
-shield pack add acme/git --profile recommended
+shield pack add acme/git
 shield pack list
 shield pack show pack:UUID
 shield pack update
@@ -221,33 +214,30 @@ Removing a registration
 preserves installed policy and its source identity. Registry aliases select
 sources for discovery; installed selectors identify retained instances.
 Use a displayed `pack:UUID` when names are ambiguous.
-That selector stays with the installed instance through updates and profile
-changes. Removing it retires the selector; reinstalling creates a new one.
+That selector stays with the installed instance through updates and
+configuration changes. Removing it retires the selector; reinstalling creates a new one.
 
 New unversioned selections choose the highest engine-compatible stable version.
 Shield tries older stable releases when newer ones use an unsupported engine or
-policy format. Invalid digests or artifact identities stop acquisition. New
-packs default to Recommended and dependencies follow their parent's profile.
-An exact `@version` pins that release. Adding an installed selector
-without a version preserves its version and pin; `--profile` changes its profile
-without requiring the source to be online. Explicit update includes pinned releases,
+policy format, including releases in pack format 1. Invalid digests or artifact
+identities stop acquisition. An exact `@version` pins that release. Adding an
+installed selector without a version preserves its version and pin. Explicit update includes pinned releases,
 keeps their pin mode, and reviews all applicable changes in one transaction.
 Removal works offline.
 
 ## Local catalog
 
 Registry maintainers define catalogs as described below. For project settings,
-see [pack variables and overrides](#pack-variables-and-rule-overrides).
+see [pack settings and overrides](#pack-settings-and-rule-overrides).
 
 ### Suggestions for commands
 
 Claude and Codex can suggest packs for commands that Ask. A suggestion names
-the source/publisher/pack and changes no permissions. Inspect its profiles with
+the source/publisher/pack and changes no permissions. Inspect its decisions with
 `pack_info`; a relevant pack may still Ask or Deny the invocation.
-Its summary includes bounded examples of declared Allow, Ask and Deny outcomes
-for each profile, with conditional rules and unmet-requirement outcomes marked.
-The text preview shows recommended-profile examples. Review the intended
-profile's retained approval requirements alongside its allowances before
+Its summary includes bounded examples of declared Allow, Ask and Deny outcomes,
+with conditional rules and unmet-requirement outcomes marked. Review the pack's
+retained approval requirements alongside its allowances before
 describing installation benefits. Other active rules, conditions and requirements
 still determine effective permissions; Ask follows the host's approval or,
 under legacy policy, the session's mode. Omitted examples are marked in `missing`/`truncated`.
@@ -317,7 +307,7 @@ This custom-source format does not supply the main registry's release trust root
 Packs enable `dependencies-v1` and declare dependencies in their exact artifact bytes:
 
 ```yaml
-schema_version: 1
+schema_version: 2
 kind: pack
 id: acme/workflow
 version: 1.0.0
@@ -348,12 +338,9 @@ Enroll cross-source registries before acquisition. A pack cannot register a
 source or choose its URL or signing key. Identical pack names from different
 sources stay distinct; use `pack:UUID` when names are ambiguous.
 
-Dependencies inherit the parent's profile unless a complete `profiles` mapping
-selects one for each parent profile. The mapping must become at least as
-restrictive from Loose to Strict. Shared dependencies use the strongest required
-profile. A directly selected dependency keeps its explicit profile and reports
-a conflict if that profile is too weak. Omit both `dependencies` and
-`dependencies-v1` when unused; optional fields cannot be null.
+A dependency applies its own rules as its author wrote them, whichever packs
+require it. Omit both `dependencies` and `dependencies-v1` when unused; optional
+fields cannot be null.
 
 ### Resolution and review
 
@@ -363,14 +350,12 @@ roots keep their versions, and exact requested versions stay pinned. Cycles,
 conflicts, missing releases, bad digests, or changed source identity leave
 active policy unchanged.
 
-The review lists selections, dependency/profile changes, and incoming constraints.
+The review lists selections, dependency changes, and incoming constraints.
 Confirmation writes the complete change together. `shield pack list` and
-`.shield/shield.lock` retain direct-selection flags, versions, profiles, source
+`.shield/shield.lock` retain direct-selection flags, versions, source
 identities, digests, and dependency edges. Hand-edited files with incomplete or
 incompatible sets make policy unavailable; supported native requests then need
 [exact in-session review](project-review.md#allowing-one-blocked-request).
-Promoting a dependency to a direct selection requires a
-profile satisfying all its parents.
 
 ### Source verification
 
@@ -381,12 +366,12 @@ fetches a replacement key. Signature, expiry, rollback, path, size, and timeout
 checks apply throughout. Redirects, unknown identities, alias substitution, and
 changed source bindings are refused.
 
-Captured proposals can be confirmed offline. Profile changes and removal also
-use saved artifacts after registry removal. Dependencies accept no settings.
+Captured proposals can be confirmed offline. Configuration changes and removal
+also use saved artifacts after registry removal. Dependencies accept no settings.
 Resolution is limited to 64 packs and bounded catalog, byte, and search budgets.
 Pack review runs no installers or pack code.
 
-## Pack variables and rule overrides
+## Pack settings and rule overrides
 
 Packs can discover installed executable paths during add, update and configure.
 A pack can declare locations under a developer's home, locations based on
@@ -397,13 +382,13 @@ them locally. Existing bindings are preserved, and discovery observes files
 without executing them. Discovery skips executables in the project, approved
 write folders and system temporary folders, including symlinks into them. Through MCP, call
 `pack_configure` with the installed reference and no edits to review missing
-discovered bindings; use `variables` when you want to edit particular settings.
+discovered bindings; use `settings` when you want to edit particular settings.
 
 For an installation outside the pack's discovery locations, set its executable
-variable explicitly. When the pack declares a list, supply all paths you want to
+setting explicitly. When the pack declares a list, supply all paths you want to
 use for the tool. This setting belongs in `.shield/config.local.yml`, which is
 ignored by default.
-The pack's argument rules and profile apply to each exact path.
+The pack's argument rules apply to each exact path.
 
 ```sh
 shield pack configure acme/build --local --set 'tool_executable=["/opt/acme/bin/tool","/opt/acme-dev/bin/tool"]'
@@ -412,14 +397,16 @@ shield pack configure acme/build --local --set 'tool_executable=["/opt/acme/bin/
 When a single command using an absolute executable path matches no rule,
 `suggestion_list` can point to a missing path in an installed pack. For example,
 it can recommend binding `cargo_executable` locally when the selected Rust
-profile covers that Cargo command and the exact path matches a declared
+pack covers that Cargo command and the exact path matches a declared
 discovery candidate outside writable folders. The next action prepares a `pack_configure`
 proposal for review. Listing the suggestion grants no permission.
 
-Some packs declare variables, such as the package manager or cloud profile the
-project uses. `shield pack add` asks one question per variable after resolving the
+Some packs declare settings, such as the package manager or cloud profile the
+project uses. `shield pack add` asks one question per setting after resolving the
 pack, in the order the pack declares them, preselecting a value when a
-suggested file such as `pnpm-lock.yaml` exists. An optional variable lists
+suggested file such as `pnpm-lock.yaml` exists. A setting's group, when the
+pack declares one, appears in the question's title before its name. An optional
+setting lists
 leaving it unset as its first answer, which turns its checks off; a text value
 is typed into the question's last row. A pack can word each question and skip
 it depending on an earlier answer. The footer shows the controls for choosing,
@@ -450,9 +437,8 @@ project, or all only yours. `pack configure --local` saves them locally without
 asking, and a pack added with `--local` keeps everything local. Local settings
 live in `.shield/config.local.yml` (with `rules.local.yml` and
 `shield.local.lock`), which Shield adds to `.shield/.gitignore`. A local entry
-can also replace a shared pack's release or profile: use
-`shield pack add acme/aws --profile strict --local`, adding `@VERSION` to select
-another release. `shield pack remove acme/aws --local` turns off a shared pack
+can also replace a shared pack's release: use
+`shield pack add acme/aws@VERSION --local`. `shield pack remove acme/aws --local` turns off a shared pack
 or removes your local selection. Removing a local replacement keeps the shared
 selection turned off; delete its local `disabled: true` entry and review with
 `shield policy review` to re-enable it. Shared configuration and lock files keep
@@ -466,11 +452,11 @@ permissions. Its permission comparison describes the whole proposal, including
 other rules; incomplete comparisons stay unknown even when they show a concrete
 example. Updates keep values and overrides; review lists any that the new
 release no longer declares, and they are removed. Shield asks again when an
-update adds a required variable or no longer accepts the bound value. Agents can
+update adds a required setting or no longer accepts the bound value. Agents can
 propose the same changes with the MCP `pack_configure` change.
 
-Decision explanations include each matched pack rule's selected profile,
-authored default, decision before the effective override, final decision and
+Decision explanations include each matched pack rule's authored decision,
+the decision before the effective override, final decision and
 whether the pack, shared configuration or local configuration supplied it.
 The same evidence accompanies failed preconditions and shared command bodies.
 
@@ -481,19 +467,18 @@ direct selections from the built-in `main` registry use its pinned source and
 need no additional registry enrollment.
 Direct selections update to their installed version or a newer compatible release.
 `shield pack update pack:<uuid>` updates that instance and its reachable dependencies.
-Direct profiles and pin modes stay fixed; an updated pin names the resulting version.
+Direct pin modes stay fixed; an updated pin names the resulting version.
 Unselected roots retain their exact versions during a targeted update.
 Reachable dependencies can update within every parent's constraints.
 A dependency can also be updated explicitly, including an exact version such as
 `shield pack update acme/child@1.1.0`, subject to all parent constraints. It
-remains a dependency with its derived profile; a conflicting or missing release
+remains a dependency; a conflicting or missing release
 refuses the update without changing policy.
 Source enrollment is checked by captured identity, so
 renaming an alias cannot retarget an installed instance.
 
-Review shows each pack added, removed, updated or given another profile, and how
-command decisions change; `shield pack list` shows the resulting versions, profiles
-and dependency edges. Confirmation writes the whole change together. Failed verification,
+Review shows each pack added, removed or updated, and how command decisions
+change; `shield pack list` shows the resulting versions and dependency edges. Confirmation writes the whole change together. Failed verification,
 incompatible closures, canceled review and stale proposals leave the policy files unchanged.
 MCP `pack_update` proposals capture the same verified closure for operator review;
 confirmation can use those captured bytes after the source becomes unavailable.

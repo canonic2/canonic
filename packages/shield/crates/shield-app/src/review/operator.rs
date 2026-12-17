@@ -160,7 +160,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
         PublicCommand::Setup {
             agents,
             scope,
-            profile,
+            baseline,
             remove,
             dry_run,
         } => {
@@ -181,7 +181,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 root,
                 integrations::ProjectSetup {
                     agents,
-                    profile: *profile,
+                    baseline: *baseline,
                     remove: *remove,
                     dry_run: *dry_run,
                     json_mode: input.json,
@@ -197,7 +197,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
             agents,
             no_setup,
             no_baseline: _,
-            baseline_profile,
+            baseline,
         } => {
             let choice = if *no_setup {
                 Some(crate::cli::public::IntegrationChoice::Keep)
@@ -213,7 +213,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 choice,
                 input.json,
                 input.cache_dir.as_deref(),
-                *baseline_profile,
+                *baseline,
             )
             .map(Output::independent);
         }
@@ -471,10 +471,9 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
             ),
             PackCommand::Add {
                 reference,
-                profile,
                 set,
                 local,
-            } => packs::add(&context, reference, *profile, set, *local, input.json),
+            } => packs::add(&context, reference, set, *local, input.json),
             PackCommand::Update { reference } => {
                 packs::update(&context, reference.as_deref(), input.json)
             }

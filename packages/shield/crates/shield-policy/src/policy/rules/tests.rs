@@ -105,14 +105,9 @@ fn prefix_leading_matches_operations_without_scanning_values_or_suffixes() {
     ] {
         let req = request(&args);
         assert_eq!(
-            crate::policy::evaluate(
-                &[],
-                Some(&custom(vec![row.clone()])),
-                Profile::Recommended,
-                &req,
-            )
-            .unwrap()
-            .decision,
+            crate::policy::evaluate(&[], Some(&custom(vec![row.clone()])), &req,)
+                .unwrap()
+                .decision,
             expected,
             "reference {args:?}"
         );
@@ -143,14 +138,9 @@ fn assert_decisions(rows: &[Value], cases: &[(Vec<&str>, Decision)]) {
             .unwrap();
     for (args, expected) in cases {
         let req = request(args);
-        let reference = crate::policy::evaluate(
-            &[],
-            Some(&custom(rows.to_vec())),
-            Profile::Recommended,
-            &req,
-        )
-        .unwrap()
-        .decision;
+        let reference = crate::policy::evaluate(&[], Some(&custom(rows.to_vec())), &req)
+            .unwrap()
+            .decision;
         assert_eq!(reference, *expected, "reference {args:?}");
         for candidate in [&evaluator, &restored] {
             assert_eq!(
@@ -565,7 +555,7 @@ fn argument_paths_follow_symlinks_and_preserve_native_component_order() {
 
 fn evaluate(row: Value, args: &[&str]) -> Value {
     let c = custom(vec![row]);
-    json!(crate::policy::evaluate(&[], Some(&c), Profile::Recommended, &request(args)).unwrap())
+    json!(crate::policy::evaluate(&[], Some(&c), &request(args)).unwrap())
 }
 fn prepared(rows: Vec<Value>) -> configuration::Evaluator {
     let mut source = document(&rows).unwrap();
@@ -655,8 +645,7 @@ fn requirements_emit_real_failures_and_candidate_only_guidance() {
     let mut out_of_scope = request(&[]);
     out_of_scope.executable = "other".into();
     let c = custom(vec![row]);
-    let result =
-        json!(crate::policy::evaluate(&[], Some(&c), Profile::Recommended, &out_of_scope).unwrap());
+    let result = json!(crate::policy::evaluate(&[], Some(&c), &out_of_scope).unwrap());
     assert_eq!(result["decision"], "ask");
     assert_eq!(result["guidance"], json!([]));
 }
@@ -1552,75 +1541,52 @@ fn web_subdomains_require_a_declared_capability_and_a_dns_label_boundary() {
 }
 
 #[test]
-fn pack_profiles_cover_both_outcomes_and_keep_custom_authority() {
-    let row = json!({"id":"required","decision":{"loose":"allow","recommended":"ask","strict":"deny"},"conditions":{"domain":"argv","executable":"acme"},"requirements":{"arguments":{"kind":"exact","values":["inspect"]}},"on_unmet":{"decision":{"loose":"ask","recommended":"deny","strict":"deny"}}});
-    let source = json!({"schema_version":1,"kind":"pack","id":"acme/inspect","version":"1.0.0","description":"Acme inspection","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1","requirements-v1"],"rules":[row]});
+fn pack_decisions_cover_both_outcomes_and_keep_custom_authority() {
+    let row = json!({"id":"required","decision":"ask","conditions":{"domain":"argv","executable":"acme"},"requirements":{"arguments":{"kind":"exact","values":["inspect"]}},"on_unmet":{"decision":"deny"}});
+    let source = json!({"schema_version":2,"kind":"pack","id":"acme/inspect","version":"1.0.0","description":"Acme inspection","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1","requirements-v1"],"rules":[row]});
     let pack = Pack::from_yaml(&source.to_string()).unwrap();
+    let decide = |pack: &Pack, argument: &str| {
+        crate::policy::evaluate(std::slice::from_ref(pack), None, &request(&[argument]))
+            .unwrap()
+            .decision
+    };
+    assert_eq!(decide(&pack, "inspect"), Decision::Ask);
+    assert_eq!(decide(&pack, "write"), Decision::Deny);
     let mut scalar = source.clone();
     scalar["rules"][0]["decision"] = json!("allow");
-    scalar["rules"][0]["on_unmet"]["decision"] = json!("deny");
     let scalar = Pack::from_yaml(&scalar.to_string()).unwrap();
-    for profile in [Profile::Loose, Profile::Recommended, Profile::Strict] {
-        for (argument, expected) in [("inspect", Decision::Allow), ("write", Decision::Deny)] {
-            assert_eq!(
-                crate::policy::evaluate(
-                    std::slice::from_ref(&scalar),
-                    None,
-                    profile,
-                    &request(&[argument])
-                )
-                .unwrap()
-                .decision,
-                expected
-            );
-        }
-    }
+    assert_eq!(decide(&scalar, "inspect"), Decision::Allow);
+    assert_eq!(decide(&scalar, "write"), Decision::Deny);
+    // A met branch that does not restrict its unmet branch is refused.
     let mut invalid = source.clone();
-    invalid["rules"][0]["decision"] = json!({"loose":"allow","recommended":"ask"});
-    assert!(Pack::from_yaml(&invalid.to_string()).is_err());
     invalid["rules"][0]["decision"] = json!("allow");
     invalid["rules"][0]["on_unmet"]["decision"] = json!("allow");
     assert!(Pack::from_yaml(&invalid.to_string()).is_err());
-    for (profile, met, unmet) in [
-        (Profile::Loose, Decision::Allow, Decision::Ask),
-        (Profile::Recommended, Decision::Ask, Decision::Deny),
-        (Profile::Strict, Decision::Deny, Decision::Deny),
-    ] {
-        assert_eq!(
-            crate::policy::evaluate(
-                std::slice::from_ref(&pack),
-                None,
-                profile,
-                &request(&["inspect"])
-            )
-            .unwrap()
-            .decision,
-            met
-        );
-        assert_eq!(
-            crate::policy::evaluate(
-                std::slice::from_ref(&pack),
-                None,
-                profile,
-                &request(&["write"])
-            )
-            .unwrap()
-            .decision,
-            unmet
-        );
-    }
     let override_rule = custom(vec![rule(json!({"kind":"exact","values":["write"]}))]);
     assert_eq!(
-        crate::policy::evaluate(
-            &[pack],
-            Some(&override_rule),
-            Profile::Strict,
-            &request(&["write"])
-        )
-        .unwrap()
-        .decision,
+        crate::policy::evaluate(&[pack], Some(&override_rule), &request(&["write"]))
+            .unwrap()
+            .decision,
         Decision::Allow
     );
+}
+
+#[test]
+fn pack_decisions_refuse_per_profile_maps() {
+    let row = json!({"id":"required","decision":"ask","conditions":{"domain":"argv","executable":"acme"},"requirements":{"arguments":{"kind":"exact","values":["inspect"]}},"on_unmet":{"decision":"deny"}});
+    let source = json!({"schema_version":2,"kind":"pack","id":"acme/inspect","version":"1.0.0","description":"Acme inspection","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1","requirements-v1"],"rules":[row]});
+    assert!(Pack::from_yaml(&source.to_string()).is_ok());
+    let profiles = json!({"loose":"allow","recommended":"ask","strict":"deny"});
+    for pointer in ["/rules/0/decision", "/rules/0/on_unmet/decision"] {
+        for map in [profiles.clone(), json!({"recommended":"ask"})] {
+            let mut invalid = source.clone();
+            *invalid.pointer_mut(pointer).unwrap() = map.clone();
+            assert!(
+                Pack::from_yaml(&invalid.to_string()).is_err(),
+                "{pointer} {map}"
+            );
+        }
+    }
 }
 
 #[test]

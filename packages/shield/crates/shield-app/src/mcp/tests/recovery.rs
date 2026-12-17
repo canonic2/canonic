@@ -396,8 +396,9 @@ fn git_restoration_stdio_review_keeps_both_warnings_through_decline_and_accept()
 fn incompatible_saved_policy_is_reported_by_rule_and_proposal_tools() {
     let (server, project) = fixture(Some("codex"));
     let directory = project.root.path().join(".shield");
-    let config = "schema_version: 1\npacks:\n- id: acme/tools\n  version: 1.0.0\n  profile: recommended\n  path: tools.yml\n";
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0",
+    let config =
+        "schema_version: 1\npacks:\n- id: acme/tools\n  version: 1.0.0\n  path: tools.yml\n";
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"1.0.0",
         "description":"Acme tools","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":">9999.0.0"},"capabilities":["structured-rules-v1"],"rules":[]});
     std::fs::write(directory.join("tools.yml"), pack.to_string()).unwrap();

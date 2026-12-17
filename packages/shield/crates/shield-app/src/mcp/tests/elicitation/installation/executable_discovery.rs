@@ -23,13 +23,13 @@ fn executable_discovery_install_update_and_repair_use_reviewed_local_bindings() 
 
 fn pack(version: &str) -> String {
     let binary = std::env::current_exe().unwrap();
-    json!({"schema_version":1,"kind":"pack","id":"acme/settings","version":version,
+    json!({"schema_version":2,"kind":"pack","id":"acme/settings","version":version,
         "description":"Acme executable setup","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":env!("CARGO_PKG_VERSION")},
-        "capabilities":["structured-rules-v1","argument-rules-v1","variables-v1","executable-discovery-v1"],
-        "variables":{"cargo_executable":{"type":"string","description":"Acme Cargo","layer":"local",
+        "capabilities":["structured-rules-v1","argument-rules-v1","settings-v1","executable-discovery-v1"],
+        "settings":{"cargo_executable":{"type":"string","description":"Acme Cargo","layer":"local",
             "discover":[{"env":"CARGO_HOME","path":binary.file_name().unwrap().to_str().unwrap()}]}},
-        "rules":[{"id":"build","conditions":{"domain":"argv","executable":{"var":"cargo_executable"},
+        "rules":[{"id":"build","conditions":{"domain":"argv","executable":{"setting":"cargo_executable"},
             "arguments":{"kind":"exact","values":["build"]}},"decision":"allow"}]
     }).to_string()
 }
@@ -114,7 +114,7 @@ fn exercise() {
             .iter()
             .find(|pack| pack["id"] == "acme/settings")
             .map_or(Value::Null, |pack| {
-                pack["variables"]["cargo_executable"].clone()
+                pack["settings"]["cargo_executable"].clone()
             })
     };
     assert_eq!(binding(&shared_path), json!(explicit));
@@ -125,8 +125,8 @@ fn exercise() {
         .as_array_mut()
         .unwrap()
         .push(json!("executable-path-lists-v1"));
-    list_pack["variables"]["cargo_executable"]["type"] = json!("list");
-    list_pack["variables"]["cargo_executable"]["items"] = json!({"type":"string"});
+    list_pack["settings"]["cargo_executable"]["type"] = json!("list");
+    list_pack["settings"]["cargo_executable"]["items"] = json!({"type":"string"});
     publish(
         &source,
         &[

@@ -1,6 +1,6 @@
 //! Compact invocation dispatch over persisted body postings and indexed member data.
 use super::{Plan, query};
-use crate::policy::{Error, Pack, Profile, Request, invocations as shared, rules::Rule};
+use crate::policy::{Error, Pack, Request, invocations as shared, rules::Rule};
 use std::collections::BTreeSet;
 
 /// Posting kinds of shared invocation bodies: exact argv, argv prefix, and
@@ -123,7 +123,7 @@ impl Plan {
     pub(super) fn collect_invocations(
         &self,
         request: &Request,
-        packs: &mut [(Pack, Profile)],
+        packs: &mut [Pack],
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<(), Error> {
         let mut budget = shared::Budget::default();
@@ -229,7 +229,7 @@ impl Plan {
         route: shared::Route,
         prefix: &[String],
         member: Option<&str>,
-        packs: &mut [(Pack, Profile)],
+        packs: &mut [Pack],
         checkpoint: &dyn Fn() -> Result<(), Error>,
         budget: &mut shared::Budget,
     ) -> Result<(), Error> {
@@ -248,13 +248,10 @@ impl Plan {
                 .and_then(|name| self.metadata.packs[owner].document.invocations.get(name))
                 .ok_or(Error::Contract("missing invocation binding"))?;
             let materialized = shared::materialize(&rule, group, route, prefix, member);
-            if let Some(origin) = packs[owner].0.origins.get(&rule.id).cloned() {
-                packs[owner]
-                    .0
-                    .origins
-                    .insert(materialized.id.clone(), origin);
+            if let Some(origin) = packs[owner].origins.get(&rule.id).cloned() {
+                packs[owner].origins.insert(materialized.id.clone(), origin);
             }
-            packs[owner].0.document.rules.push(materialized);
+            packs[owner].document.rules.push(materialized);
         }
         Ok(())
     }

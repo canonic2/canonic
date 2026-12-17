@@ -1,5 +1,5 @@
-//! Version-one policy documents and their schema, templates, variables, legacy
-//! forms and parsing budgets; literal projections belong only to bounded comparison.
+//! Policy documents and their schema, templates, pack settings, legacy forms
+//! and parsing budgets; literal projections belong only to bounded comparison.
 #[cfg(test)]
 use super::Request;
 use super::{
@@ -12,20 +12,18 @@ use super::{
     },
 };
 use serde::{Deserialize, Serialize};
+use settings::Declaration;
 use std::collections::{BTreeMap, BTreeSet};
-use variables::Declaration;
 pub(crate) mod feedback;
 pub(super) mod json_budget;
 pub(super) mod legacy;
 pub mod schema;
+pub mod settings;
 pub(super) mod templates;
-pub mod variables;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PackDocument {
-    #[serde(skip)]
-    pub(super) retained_legacy: bool,
     schema_version: u8,
     kind: String,
     pub(super) id: String,
@@ -47,7 +45,7 @@ pub(super) struct PackDocument {
     )]
     pub(super) dependencies: Option<Vec<super::Declaration>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(super) variables: BTreeMap<String, Declaration>,
+    pub(super) settings: BTreeMap<String, Declaration>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) preconditions: Vec<Precondition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -77,7 +75,6 @@ impl PackDocument {
             }
         }
         Self {
-            retained_legacy: self.retained_legacy,
             schema_version: self.schema_version,
             kind: self.kind.clone(),
             id: self.id.clone(),
@@ -91,7 +88,7 @@ impl PackDocument {
             invocations: BTreeMap::new(),
             command_sets: BTreeMap::new(),
             dependencies: self.dependencies.clone(),
-            variables: BTreeMap::new(),
+            settings: BTreeMap::new(),
             preconditions,
             directory_options: self.directory_options.clone(),
             mcp_integrations: self.mcp_integrations.clone(),
@@ -282,37 +279,37 @@ impl PackDocument {
         }
         let (mut sample, features) = resolution::sample(self)?;
         let mut extra = features.patterns;
-        if features.variables {
-            extra.insert("variables-v1".to_owned());
+        if features.settings {
+            extra.insert("settings-v1".to_owned());
         }
         if let Some(capability) = super::docker::required_capability(self) {
             extra.insert(capability.to_owned());
         }
         if self
-            .variables
+            .settings
             .values()
             .any(|declaration| declaration.discover.is_some())
         {
             extra.insert("executable-discovery-v1".to_owned());
         }
         if self
-            .variables
+            .settings
             .values()
-            .any(variables::Declaration::executable_paths)
+            .any(settings::Declaration::executable_paths)
         {
             extra.insert("executable-path-lists-v1".to_owned());
         }
         if features.selectors.parts {
-            extra.insert("variable-parts-v1".to_owned());
+            extra.insert("setting-parts-v1".to_owned());
         }
         if features.selectors.prefixes {
-            extra.insert("variable-prefixes-v1".to_owned());
+            extra.insert("setting-prefixes-v1".to_owned());
         }
         if features.selectors.exact_parts {
-            extra.insert("variable-exact-parts-v1".to_owned());
+            extra.insert("setting-exact-parts-v1".to_owned());
         }
         if features.selectors.list_branches {
-            extra.insert("variable-list-branches-v1".to_owned());
+            extra.insert("setting-list-branches-v1".to_owned());
         }
         if features.templates {
             extra.insert("templates-v1".to_owned());
@@ -390,9 +387,6 @@ impl PackDocument {
         super::invocations::validate(self)
     }
     fn validate_header(&self) -> Result<(), Error> {
-        if self.retained_legacy {
-            return super::legacy::validate_header(self);
-        }
         self.validate_schema()?;
         let parts: Vec<_> = self.id.split('/').collect();
         if parts.len() != 2 || !parts.iter().all(|s| identifier(s)) || self.id.len() > 128 {
@@ -507,11 +501,48 @@ pub(super) fn requires_newer(requirement: &semver::VersionReq, running: &semver:
         })
 }
 fn schema(version: u8, kind: &str, expected: &str) -> Result<(), Error> {
-    if version != 1 || kind != expected {
+    if kind != expected {
         return Err(Error::Contract("unsupported policy schema or kind"));
     }
-    Ok(())
+    match (kind, version) {
+        ("pack", super::PACK_FORMAT) | ("custom", 1) => Ok(()),
+        ("pack", found) => Err(Error::Format {
+            what: "pack",
+            found: found.into(),
+        }),
+        _ => Err(Error::Contract("unsupported policy schema or kind")),
+    }
 }
+
+/// Decode a pack source in the current format. A source in an earlier pack
+/// format fails the strict decoder; its header then names that format.
+pub(super) fn decode_pack(input: &str) -> Result<PackDocument, Error> {
+    #[derive(Deserialize)]
+    struct Header {
+        schema_version: Option<serde_json::Value>,
+        kind: Option<String>,
+    }
+    super::parse(input).map_err(|error| {
+        if !matches!(error, Error::Syntax) {
+            return error;
+        }
+        match super::parse::<Header>(input) {
+            Ok(Header {
+                schema_version: Some(version),
+                kind,
+            }) if kind.as_deref().is_none_or(|kind| kind == "pack")
+                && version.as_u64() != Some(u64::from(super::PACK_FORMAT)) =>
+            {
+                Error::Format {
+                    what: "pack",
+                    found: version.as_u64().unwrap_or(0),
+                }
+            }
+            _ => error,
+        }
+    })
+}
+
 fn validate_rules(rules: &mut [Rule], pack: bool) -> Result<BTreeSet<String>, Error> {
     if rules.len() > 500_000 {
         return Err(Error::Limit);

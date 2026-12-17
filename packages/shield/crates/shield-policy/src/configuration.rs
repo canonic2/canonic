@@ -1,6 +1,6 @@
 //! Validates project configuration and reproducible retained artifact locks.
 
-use crate::policy::{self, Binding, CustomRules, Error, Pack, Profile};
+use crate::policy::{self, Binding, CustomRules, Error, Pack};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -177,9 +177,17 @@ fn recorded_composition(candidate: &serde_json::Value) -> Result<Effective, Erro
     {
         return Err(Error::Contract("invalid retained bundle metadata"));
     }
+    if let Some(found) = candidate["lock"]["schema_version"].as_u64()
+        && found != u64::from(LOCK_FORMAT)
+    {
+        return Err(Error::Format {
+            what: "lock",
+            found,
+        });
+    }
     let document: LockDocument =
         serde_json::from_value(candidate["lock"].clone()).map_err(|_| Error::Syntax)?;
-    if document.schema_version != 1 || document.kind != "local-candidate" {
+    if document.schema_version != LOCK_FORMAT || document.kind != "local-candidate" {
         return Err(Error::Contract("invalid retained lock metadata"));
     }
     compose(&[(policy::Scope::Project, Lock { document })])
@@ -427,6 +435,33 @@ impl Document {
     }
 }
 
+/// The candidate lock format. Format 1 recorded each pack's profile.
+const LOCK_FORMAT: u8 = 2;
+
+/// Why a configuration from a Shield with pack profiles is refused, and how
+/// to recover.
+/// Refusal of pack selections from before pack format 2.
+pub const PROFILE_SELECTIONS: &str = "pack selections name a `profile` or `variables`, which this Shield does not read: packs have no profiles and take `settings`. Delete the `packs` and `disabled` entries from .shield/config.yml and .shield/config.local.yml, then re-add each pack from a registry release in pack format 2 with `shield pack add`, supplying its settings again";
+
+/// Decode a configuration layer strictly; a layer written for pack profiles
+/// gets the recovery refusal instead of a field error.
+fn decode_layer<T: serde::de::DeserializeOwned>(input: &str) -> Result<T, Error> {
+    policy::parse(input).map_err(|error| {
+        let profiled = |rows: &serde_json::Value| {
+            rows.as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row.get("profile").is_some() || row.get("variables").is_some())
+            })
+        };
+        match policy::parse::<serde_json::Value>(input) {
+            Ok(document) if profiled(&document["packs"]) || profiled(&document["disabled"]) => {
+                Error::Contract(PROFILE_SELECTIONS)
+            }
+            _ => error,
+        }
+    })
+}
+
 /// Marks a selection the local layer adds.
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -441,10 +476,9 @@ struct Selection {
     #[serde(default)]
     registry_identity: Option<String>,
     version: String,
-    profile: Profile,
     path: String,
     #[serde(default)]
-    variables: BTreeMap<String, serde_json::Value>,
+    settings: BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     overrides: BTreeMap<String, policy::Override>,
     #[serde(default)]
@@ -457,7 +491,7 @@ impl Selection {
     /// Shared values and overrides with the local overlay applied.
     fn binding(&self) -> Binding {
         let mut binding = Binding {
-            variables: self.variables.clone(),
+            settings: self.settings.clone(),
             overrides: self.overrides.clone(),
         };
         if let Some(overlay) = &self.local {
@@ -482,7 +516,7 @@ impl Selection {
         }
         if self.layer.is_some() && self.local.is_some() {
             return Err(Error::Contract(
-                "local-only selections hold their own variables and overrides",
+                "local-only selections hold their own settings and overrides",
             ));
         }
         if self.version.len() > 4096 {
@@ -500,7 +534,6 @@ impl Selection {
                 |registry| format!("{registry}/{}", self.id),
             ),
             version: self.version.clone(),
-            profile: self.profile,
             artifact: Artifact {
                 path: self.path.clone(),
                 digest: policy::fingerprint(bytes.as_bytes()),
@@ -580,7 +613,6 @@ struct LockDocument {
 struct LockedPack {
     id: String,
     version: String,
-    profile: Profile,
     artifact: Artifact,
 }
 
@@ -604,7 +636,7 @@ impl Candidate {
     /// Rejects invalid syntax, unsupported fields/version, duplicate IDs, invalid
     /// exact versions, nonportable paths, and resource limits.
     pub fn from_yaml(input: &str) -> Result<Self, Error> {
-        let document: Document = policy::parse(input)?;
+        let document: Document = decode_layer(input)?;
         let explicit_access = document.explicit_access()?;
         let mut access_paths = document.access_paths.into_paths(explicit_access)?;
         let local_paths = document.local_access_paths.into_paths(explicit_access)?;
@@ -790,7 +822,7 @@ impl Candidate {
             let mut pack = parse_pack(&PARSED_PACKS, bytes, &selection.binding(), previous)
                 .map_err(|error| error.in_selection(&selection.id))?;
             if selection.layer.is_none() {
-                pack.validate_project_variables(&selection.variables)
+                pack.validate_project_settings(&selection.settings)
                     .map_err(|error| error.in_selection(&selection.id))?;
             }
             if selection.id != pack.id() || selection.version != pack.version() {
@@ -809,13 +841,7 @@ impl Candidate {
         for pack in &captured {
             pack.validate_mcp_connections(&mcp)?;
         }
-        policy::dependencies::validate_packs(
-            &captured
-                .iter()
-                .zip(&self.packs)
-                .map(|(pack, selection)| (pack, selection.profile))
-                .collect::<Vec<_>>(),
-        )?;
+        policy::dependencies::validate_packs(&captured.iter().collect::<Vec<_>>())?;
         for connection in mcp.values() {
             if connection
                 .packs
@@ -841,7 +867,7 @@ impl Candidate {
             document: LockDocument {
                 explicit_access: self.explicit_access,
                 codex_prefixes_disabled: self.codex_prefixes_disabled,
-                schema_version: 1,
+                schema_version: LOCK_FORMAT,
                 kind: "local-candidate".into(),
                 config_digest: self.digest.clone(),
                 packs: locked,

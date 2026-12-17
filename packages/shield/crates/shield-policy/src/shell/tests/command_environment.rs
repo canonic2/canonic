@@ -509,10 +509,10 @@ fn packs(tool: bool) -> Evaluator {
     let baseline = crate::policy::baseline::tests::source("canonic/baseline", "0.21.5", &rules);
     let mut texts = vec![baseline];
     let mut selections = vec![json!({"id":"canonic/baseline","version":"0.21.5",
-        "profile":"recommended","path":"baseline.yml","registry_identity":"main"})];
+        "path":"baseline.yml","registry_identity":"main"})];
     if tool {
         texts.push(
-            json!({"schema_version":1,"kind":"pack","id":"acme/tool","version":"1.0.0",
+            json!({"schema_version":2,"kind":"pack","id":"acme/tool","version":"1.0.0",
             "description":"Acme","license":"MIT","maintainers":["Acme"],
             "engines":{"shield":env!("CARGO_PKG_VERSION")},
             "capabilities":["code-variables-v1","structured-rules-v1"],"rules":[],
@@ -523,9 +523,7 @@ fn packs(tool: bool) -> Evaluator {
             ]})
             .to_string(),
         );
-        selections.push(
-            json!({"id":"acme/tool","version":"1.0.0","profile":"recommended","path":"tool.yml"}),
-        );
+        selections.push(json!({"id":"acme/tool","version":"1.0.0","path":"tool.yml"}));
     }
     let config = json!({"schema_version":1,"packs":selections});
     let snapshot = Candidate::from_yaml(&config.to_string())

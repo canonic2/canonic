@@ -1,4 +1,4 @@
-//! The order a pack source declares its variables in, which typed parsing loses.
+//! The order a pack source declares its settings in, which typed parsing loses.
 use crate::policy::{Error, parse_yaml};
 use serde::{
     Deserialize, Deserializer,
@@ -6,7 +6,7 @@ use serde::{
 };
 use std::fmt;
 
-/// Variable names in source order; empty when the pack declares none.
+/// Setting names in source order; empty when the pack declares none.
 ///
 /// # Errors
 /// Returns a syntax error for a document that is neither JSON nor YAML.
@@ -32,7 +32,7 @@ impl<'de> Deserialize<'de> for Document {
             fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Document, A::Error> {
                 let mut names = Vec::new();
                 while let Some(key) = fields.next_key::<String>()? {
-                    if key == "variables" {
+                    if key == "settings" {
                         names = fields.next_value::<Names>()?.0;
                     } else {
                         fields.next_value::<IgnoredAny>()?;
@@ -51,7 +51,7 @@ impl<'de> Deserialize<'de> for Names {
         impl<'de> Visitor<'de> for Keys {
             type Value = Names;
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("variable declarations")
+                formatter.write_str("setting declarations")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Names, A::Error> {
                 let mut names = Vec::new();
@@ -72,9 +72,9 @@ mod tests {
 
     #[test]
     fn json_and_yaml_keep_declaration_order() {
-        let json = r#"{"id":"acme/x","variables":{"zone":{},"alpha":{},"mid":{}},"rules":[]}"#;
+        let json = r#"{"id":"acme/x","settings":{"zone":{},"alpha":{},"mid":{}},"rules":[]}"#;
         assert_eq!(read(json).unwrap(), ["zone", "alpha", "mid"]);
-        let yaml = "id: acme/x\nvariables:\n  zone: {type: string}\n  alpha: {type: string}\n";
+        let yaml = "id: acme/x\nsettings:\n  zone: {type: string}\n  alpha: {type: string}\n";
         assert_eq!(read(yaml).unwrap(), ["zone", "alpha"]);
         assert_eq!(
             read("id: acme/x\nrules: []\n").unwrap(),

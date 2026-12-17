@@ -1,6 +1,6 @@
 //! Partitions current literal argv and context predicates with bounded resources.
 
-use crate::policy::{CustomRules, Error, Pack, Profile, Request, model::Matcher};
+use crate::policy::{CustomRules, Error, Pack, Request, model::Matcher};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,7 +68,7 @@ struct Builder {
 /// absent from the trie. Deeper suffixes in an absent branch cannot match another
 /// exact/prefix predicate. Unmentioned executables form the final unknown class.
 pub(crate) fn build(
-    packs: &[(&Pack, Profile)],
+    packs: &[&Pack],
     customs: &[&CustomRules],
     cwd: &str,
     project: &str,
@@ -80,10 +80,10 @@ pub(crate) fn build(
     build_matchers(&matchers, cwd, project)
 }
 
-fn matchers<'a>(packs: &[(&'a Pack, Profile)], customs: &[&'a CustomRules]) -> Vec<&'a Matcher> {
+fn matchers<'a>(packs: &[&'a Pack], customs: &[&'a CustomRules]) -> Vec<&'a Matcher> {
     packs
         .iter()
-        .flat_map(|(pack, _)| {
+        .flat_map(|pack| {
             pack.document
                 .rules
                 .iter()
@@ -99,13 +99,11 @@ fn matchers<'a>(packs: &[(&'a Pack, Profile)], customs: &[&'a CustomRules]) -> V
         .collect()
 }
 
-fn complex(packs: &[(&Pack, Profile)], customs: &[&CustomRules]) -> bool {
-    packs
-        .iter()
-        .any(|(p, _)| !p.document.preconditions.is_empty())
+fn complex(packs: &[&Pack], customs: &[&CustomRules]) -> bool {
+    packs.iter().any(|p| !p.document.preconditions.is_empty())
         || packs
             .iter()
-            .flat_map(|(p, _)| &p.document.rules)
+            .flat_map(|p| &p.document.rules)
             .chain(customs.iter().flat_map(|c| &c.document.rules))
             .any(|r| r.matcher.is_none())
 }
@@ -165,10 +163,7 @@ fn build_matcher_shapes(
 
 /// Partition both exact context predicates and argv predicates. Budgets cover
 /// the whole Cartesian sweep, not each context separately.
-pub(crate) fn build_all(
-    packs: &[(&Pack, Profile)],
-    customs: &[&CustomRules],
-) -> Result<Partition, Error> {
+pub(crate) fn build_all(packs: &[&Pack], customs: &[&CustomRules]) -> Result<Partition, Error> {
     if complex(packs, customs) {
         return Ok(unsupported());
     }
@@ -243,7 +238,7 @@ fn build_all_shapes(matchers: &[&Matcher], strict: bool) -> Result<Partition, Er
 
 /// Candidates only: effect predicates vary within these argv shapes.
 pub(crate) fn shapes(
-    packs: &[(&Pack, Profile)],
+    packs: &[&Pack],
     customs: &[&CustomRules],
     fixed: Option<(&str, &str)>,
 ) -> Result<Partition, Error> {
@@ -263,13 +258,13 @@ pub(crate) fn shapes(
 /// unsupported. Each witness is still decided by the full policies; the
 /// partition stays incomplete, so it never establishes a relation.
 pub(crate) fn examples(
-    packs: &[(&Pack, Profile)],
+    packs: &[&Pack],
     customs: &[&CustomRules],
     fixed: Option<(&str, &str)>,
 ) -> Vec<Request> {
     let owned: Vec<_> = packs
         .iter()
-        .flat_map(|(pack, _)| &pack.document.rules)
+        .flat_map(|pack| &pack.document.rules)
         .chain(customs.iter().flat_map(|custom| &custom.document.rules))
         .filter_map(|rule| rule.matcher.clone().or_else(|| rule.comparison_example()))
         .collect();
@@ -282,10 +277,10 @@ pub(crate) fn examples(
     shapes.map_or_default(|partition| partition.requests)
 }
 
-pub(crate) fn witness_budget(packs: &[(&Pack, Profile)], customs: &[&CustomRules]) -> usize {
+pub(crate) fn witness_budget(packs: &[&Pack], customs: &[&CustomRules]) -> usize {
     let checks = packs
         .iter()
-        .map(|(pack, _)| {
+        .map(|pack| {
             pack.document
                 .rules
                 .len()

@@ -18,25 +18,25 @@ fn isolated(test: &str) -> bool {
     })
 }
 
-fn policy(profile: &str) -> Bundle {
-    policy_with(profile, false)
+fn policy(installed: bool) -> Bundle {
+    policy_with(installed, false)
 }
 
-/// `projected` also declares the server as a project connection Shield
-/// projects into Codex as `acme`.
-fn policy_with(profile: &str, projected: bool) -> Bundle {
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/fixture","version":"1.0.0",
+/// `installed` selects the Acme pack; `projected` also declares the server as
+/// a project connection Shield projects into Codex as `acme`.
+fn policy_with(installed: bool, projected: bool) -> Bundle {
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/fixture","version":"1.0.0",
         "description":"Acme MCP fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
         "capabilities":["structured-rules-v1","mcp-integrations-v1","mcp-tool-permissions-v1"],"rules":[],
         "mcp_integrations":{"edit":{"transport":"stdio","fields":{"/command":{"exact":"acme-connector"}},
             "permissions":{"image_edit":"allow","image_view":"ask","image_delete":"deny"}}}});
-    let (packs, artifacts) = if profile.is_empty() {
-        (json!([]), vec![])
-    } else {
+    let (packs, artifacts) = if installed {
         (
-            json!([{"id":"acme/fixture","version":"1.0.0","profile":profile,"path":"acme.yml"}]),
+            json!([{"id":"acme/fixture","version":"1.0.0","path":"acme.yml"}]),
             vec![pack.to_string()],
         )
+    } else {
+        (json!([]), vec![])
     };
     let mut config = json!({"schema_version":1,"packs":packs});
     if projected {
@@ -47,9 +47,9 @@ fn policy_with(profile: &str, projected: bool) -> Bundle {
 }
 
 /// A project the user trusts in Codex, holding [`SERVER`], with Shield set up
-/// for Codex under the pack's recommended profile.
+/// for Codex with the Acme pack installed.
 fn fixture() -> (assert_fs::TempDir, Context, Plan) {
-    fixture_with(Some(SERVER), &policy("recommended"))
+    fixture_with(Some(SERVER), &policy(true))
 }
 
 fn fixture_with(server: Option<&str>, policy: &Bundle) -> (assert_fs::TempDir, Context, Plan) {
@@ -143,7 +143,7 @@ fn codex_tool_settings_follow_setup_and_activation_in_project_servers() {
     let receipt = review::files::write::commit_fixture(
         &context,
         &before,
-        json!(policy("")),
+        json!(policy(false)),
         before.operator.clone(),
         None,
     )
@@ -170,7 +170,7 @@ fn cancelling_a_published_codex_removal_cannot_restore_settings() {
     let (_root, context, _) = fixture();
     let path = Path::new(&context.project_root).canonicalize().unwrap();
     assert_published(&path);
-    let (plan, _) = stage_fixture(&context, json!(policy("")));
+    let (plan, _) = stage_fixture(&context, json!(policy(false)));
     super::super::super::files::publish_plan(&path, &plan).unwrap();
     assert_withdrawn(&path);
     let prepared =
@@ -188,7 +188,7 @@ fn servers_shield_projects_take_codex_tool_settings() {
     )) {
         return;
     }
-    let (_root, context, plan) = fixture_with(None, &policy_with("recommended", true));
+    let (_root, context, plan) = fixture_with(None, &policy_with(true, true));
     let path = Path::new(&context.project_root).canonicalize().unwrap();
     assert!(plan.codex_mcp_bindings.is_empty());
     assert_published(&path);
@@ -210,7 +210,7 @@ fn servers_shield_projects_take_codex_tool_settings() {
     let receipt = review::files::write::commit_fixture(
         &context,
         &before,
-        json!(policy_with("", true)),
+        json!(policy_with(false, true)),
         before.operator.clone(),
         None,
     )
@@ -234,13 +234,13 @@ fn activation_that_projects_a_server_adds_its_tool_settings() {
     )) {
         return;
     }
-    let (_root, context, _) = fixture_with(None, &policy("recommended"));
+    let (_root, context, _) = fixture_with(None, &policy(true));
     let path = Path::new(&context.project_root).canonicalize().unwrap();
     let before = state(&context);
     let receipt = review::files::write::commit_fixture(
         &context,
         &before,
-        json!(policy_with("recommended", true)),
+        json!(policy_with(true, true)),
         before.operator.clone(),
         None,
     )

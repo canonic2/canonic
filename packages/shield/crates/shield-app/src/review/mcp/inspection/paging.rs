@@ -258,13 +258,12 @@ fn rule_page(
                     .find(|row| row["id"] == rule.id)
                     .ok_or(Error::Missing)?;
                 let pack = &metadata["installed"][position];
-                let mut row = inspection::public_pack_rule(raw, &pack["profile"]);
+                let mut row = inspection::public_pack_rule(raw);
                 if rule.precondition {
                     row["kind"] = json!("precondition");
                 }
                 row["rule_ref"] = rule.reference.clone();
                 row["source"] = pack.clone();
-                row["profile"] = pack["profile"].clone();
                 let resolution = views.resolution(id, source, position, artifact)?;
                 if let Some(resolved) = resolution.get(&rule.id) {
                     row["resolution"] = resolved.clone();

@@ -4,11 +4,11 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 fn document() -> Value {
-    json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"0.1.0",
+    json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"0.1.0",
         "description":"Acme tools","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":env!("CARGO_PKG_VERSION")},
-        "capabilities":["structured-rules-v1","argument-rules-v1","variables-v1"],
-        "variables":{"profile":{"type":"string","description":"Profile","max_length":1024}},
+        "capabilities":["structured-rules-v1","argument-rules-v1","settings-v1"],
+        "settings":{"profile":{"type":"string","description":"Profile","max_length":1024}},
         "rules":[{"id":"inspect","decision":"deny","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}}]})
 }
 
@@ -19,12 +19,12 @@ fn refusal(source: &Value, binding: &Binding) -> Error {
     }
 }
 
-fn location(error: &Error, entry: &str, field: &str, variable: &str) {
+fn location(error: &Error, entry: &str, field: &str, setting: &str) {
     let Error::Resolution {
         selection,
         entry: actual_entry,
         field: actual_field,
-        variables,
+        settings,
         ..
     } = error
     else {
@@ -33,13 +33,13 @@ fn location(error: &Error, entry: &str, field: &str, variable: &str) {
     assert_eq!(selection, "pack:acme-selection");
     assert_eq!(actual_entry, entry);
     assert_eq!(actual_field, field);
-    assert!(variables.iter().any(|name| name == variable), "{error}");
+    assert!(settings.iter().any(|name| name == setting), "{error}");
 }
 
 #[test]
 fn selector_when_and_optional_check_refusals_name_the_source_location() {
     let mut selector = document();
-    selector["rules"][0]["conditions"]["executable"] = json!({"var":"missing"});
+    selector["rules"][0]["conditions"]["executable"] = json!({"setting":"missing"});
     location(
         &refusal(&selector, &Binding::default()),
         "inspect",
@@ -48,7 +48,7 @@ fn selector_when_and_optional_check_refusals_name_the_source_location() {
     );
 
     let mut gated = document();
-    gated["rules"][0]["when"] = json!([{"var":"missing","set":true}]);
+    gated["rules"][0]["when"] = json!([{"setting":"missing","set":true}]);
     location(
         &refusal(&gated, &Binding::default()),
         "inspect",
@@ -57,11 +57,11 @@ fn selector_when_and_optional_check_refusals_name_the_source_location() {
     );
 
     for optional in [
-        json!({"values":[{"name":"--profile","match":{"var":"missing","unset":"any"}}]}),
-        json!({"flags":["--profile"],"require_all":[{"name":"--profile","when":[{"var":"missing","set":true}]}]}),
-        json!({"values":[{"name":"--profile","match":{"var":"profile","unset":"deny"}}]}),
+        json!({"values":[{"name":"--profile","match":{"setting":"missing","unset":"any"}}]}),
+        json!({"flags":["--profile"],"require_all":[{"name":"--profile","when":[{"setting":"missing","set":true}]}]}),
+        json!({"values":[{"name":"--profile","match":{"setting":"profile","unset":"deny"}}]}),
     ] {
-        let variable = if optional["values"][0]["match"]["var"] == "profile" {
+        let setting = if optional["values"][0]["match"]["setting"] == "profile" {
             "profile"
         } else {
             "missing"
@@ -77,7 +77,7 @@ fn selector_when_and_optional_check_refusals_name_the_source_location() {
             &refusal(&source, &Binding::default()),
             "inspect",
             "conditions",
-            variable,
+            setting,
         );
     }
 }
@@ -112,7 +112,7 @@ fn template_refusals_report_the_field_and_never_the_bound_value() {
     source["rules"][0]["guidance"] = json!({"message":"Use {{profile}}"});
     let secret = "private-value-".repeat(50);
     let binding = Binding {
-        variables: [("profile".into(), json!(secret))].into(),
+        settings: [("profile".into(), json!(secret))].into(),
         ..Binding::default()
     };
     let error = refusal(&source, &binding);
@@ -126,16 +126,16 @@ fn template_refusals_report_the_field_and_never_the_bound_value() {
 }
 
 #[test]
-fn precondition_projection_refusals_identify_the_entry_and_variable() {
+fn precondition_projection_refusals_identify_the_entry_and_setting() {
     let mut source = document();
     source["capabilities"]
         .as_array_mut()
         .unwrap()
-        .extend([json!("preconditions-v1"), json!("variable-parts-v1")]);
+        .extend([json!("preconditions-v1"), json!("setting-parts-v1")]);
     source["preconditions"] = json!([{"id":"profile-part","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}},
-        "requires_any":[{"arguments":{"kind":"exact","values":[{"var":"profile","split":{"separator":"/","index":1}}]}}],"on_unmet":{"decision":"deny"}}]);
+        "requires_any":[{"arguments":{"kind":"exact","values":[{"setting":"profile","split":{"separator":"/","index":1}}]}}],"on_unmet":{"decision":"deny"}}]);
     let binding = Binding {
-        variables: [("profile".into(), json!("private-value"))].into(),
+        settings: [("profile".into(), json!("private-value"))].into(),
         ..Binding::default()
     };
     let error = refusal(&source, &binding);
@@ -158,7 +158,7 @@ fn locating_errors_preserves_syntax_resource_and_interruption_categories() {
         Error::Interrupted.in_resolution("inspect", "conditions", &names),
         Error::Interrupted
     ));
-    let error = Error::Contract("reference to an undeclared variable").in_resolution(
+    let error = Error::Contract("reference to an undeclared setting").in_resolution(
         "unvalidated private text\n",
         "conditions",
         &BTreeSet::from(["private text\n".into()]),

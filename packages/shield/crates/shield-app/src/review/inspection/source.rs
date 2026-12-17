@@ -146,8 +146,6 @@ pub(in crate::review) fn scoped_rules(
             let row = &metadata["installed"][index];
             if row["id"] != selected["id"]
                 || row["version"] != selected["version"]
-                || row["profile"].as_str()
-                    != Some(selected["profile"].as_str().unwrap_or("recommended"))
                 || row["digest"] != crate::policy::fingerprint(source.as_bytes())
             {
                 return Err(crate::policy::Error::ArtifactMismatch.into());

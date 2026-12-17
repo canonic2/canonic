@@ -35,7 +35,7 @@ fn pack_parity_supplied_values_validate_before_retaining_a_proposal() {
     for arguments in [
         json!({"reference":"fixture/acme/settings","set":{"missing":true}}),
         json!({"reference":"fixture/acme/settings","set":{"manager":"unknown"}}),
-        json!({"reference":"fixture/acme/settings","variables":["manager"],"set":{"manager":"just"}}),
+        json!({"reference":"fixture/acme/settings","settings":["manager"],"set":{"manager":"just"}}),
         json!({"packs":[{"reference":"fixture/acme/settings","set":{"manager":"just"}},{"reference":"fixture/acme/settings","set":{"enabled":true}}]}),
     ] {
         let (transport, project, _source) =
@@ -53,7 +53,7 @@ fn pack_parity_supplied_batch_values_support_local_free_text_lists_without_forms
     let (transport, project, source) = fresh(false, VERSION, &json!({"elicitation":{"form":{}}}));
     let mut pack: Value =
         serde_json::from_str(&std::fs::read_to_string(source.join("pack.yml")).unwrap()).unwrap();
-    pack["variables"]["paths"] =
+    pack["settings"]["paths"] =
         json!({"type":"list","items":{"type":"string"},"description":"Paths","required":true});
     let mut child = pack.clone();
     child["id"] = json!("acme/child");
@@ -89,11 +89,11 @@ fn pack_parity_supplied_batch_values_support_local_free_text_lists_without_forms
     assert_eq!(
         rows.iter()
             .find(|row| row["id"] == "acme/settings")
-            .unwrap()["variables"]["paths"],
+            .unwrap()["settings"]["paths"],
         json!(["src", "tests"])
     );
     assert_eq!(
-        rows.iter().find(|row| row["id"] == "acme/child").unwrap()["variables"]["paths"],
+        rows.iter().find(|row| row["id"] == "acme/child").unwrap()["settings"]["paths"],
         json!(["docs"])
     );
 }
@@ -110,7 +110,7 @@ fn pack_parity_update_collects_new_required_settings_from_retained_release() {
     let mut pack: Value =
         serde_json::from_str(&std::fs::read_to_string(source.join("pack.yml")).unwrap()).unwrap();
     pack["version"] = json!("1.1.0");
-    pack["variables"]["target"] =
+    pack["settings"]["target"] =
         json!({"type":"string","description":"Required target","required":true});
     publish(&source, &[("new.yml", pack.to_string())]);
     let before = project.revision();
@@ -318,7 +318,7 @@ fn oversized_pack_update_fixture(
         "agents":{"claude":{"permissions":permissions}}
     }});
     if settings_required {
-        pack["variables"]["target"] =
+        pack["settings"]["target"] =
             json!({"type":"string","description":"Required target","required":true});
     }
     publish(&source, &[("new.yml", pack.to_string())]);

@@ -1,7 +1,7 @@
 //! Terminal initialization and candidate confirmation for operator workflows.
 use super::terminal::Terminal;
 use crate::{
-    configuration, policy,
+    configuration,
     review::{self, Context, Error, model::State, project::status, publication},
 };
 use serde_json::{Value, json};
@@ -13,7 +13,7 @@ pub(super) fn initialize(
     setup: &Value,
     plan: Option<&mut review::integrations::Plan>,
     cache_dir: Option<&Path>,
-    baseline: Option<policy::Profile>,
+    baseline: bool,
 ) -> Result<Value, Error> {
     let mut tty = Terminal::required(json_mode)?;
     let project = project.canonicalize()?;
@@ -45,11 +45,10 @@ pub(super) fn initialize(
     }
     let mut bytes: Vec<String> = serde_json::from_value(candidate["packs"].clone())
         .map_err(|_| Error::Invalid("pack bytes missing"))?;
-    let checkpoints = if let Some(profile) = baseline {
+    let checkpoints = if baseline {
         tty.progress("Fetching the baseline from the main registry…")?;
         let initial = crate::review::packs::bootstrap::acquire(
             &project,
-            profile,
             &crate::review::registries::fetcher(),
         )?;
         meta["installed"]

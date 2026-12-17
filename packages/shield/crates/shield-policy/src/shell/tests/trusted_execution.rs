@@ -6,8 +6,8 @@ fn test_rule() -> Value {
     let grammar = json!({"kind":"options", "prefix":["--test"],
         "flags":["--test-only"], "values":["--test-name-pattern"],
         "operands":{"match":{"regex":r"^[^!\-*?\[\]{}()][^*?\[\]{}()]*$"},"min":0,"max":256}});
-    json!({"id":"project-tests", "decision":{"loose":"allow","recommended":"allow","strict":"ask"},
-        "trust_execution":true, "when":[{"var":"project_tests","equals":"enabled"}],
+    json!({"id":"project-tests", "decision":"allow",
+        "trust_execution":true, "when":[{"setting":"project_tests","equals":"enabled"}],
         "conditions":{"domain":"argv","executable":"node","arguments":grammar,
                        "cwd":{"within":{"root":"project"}}},
         "requirements":{"environment":{"unset_or_empty":["NODE_OPTIONS"]},
@@ -15,13 +15,7 @@ fn test_rule() -> Value {
         "on_unmet":{"decision":"ask"}})
 }
 
-fn pack(
-    rule: &Value,
-    enabled: bool,
-    profile: &str,
-    overrides: &Value,
-    custom: Option<Value>,
-) -> Evaluator {
+fn pack(rule: &Value, enabled: bool, overrides: &Value, custom: Option<Value>) -> Evaluator {
     let mut custom_shape = rule.clone();
     custom_shape.as_object_mut().unwrap().remove("when");
     custom_shape["decision"] = json!("allow");
@@ -29,18 +23,18 @@ fn pack(
         .as_array()
         .unwrap()
         .clone();
-    capabilities.push(json!("variables-v1"));
-    let document = json!({"schema_version":1,"kind":"pack","id":"acme/runtime","version":"1.0.0",
+    capabilities.push(json!("settings-v1"));
+    let document = json!({"schema_version":2,"kind":"pack","id":"acme/runtime","version":"1.0.0",
         "description":"Review execution of project tests", "license":"MIT","maintainers":["Acme"],
         "engines":{"shield":env!("CARGO_PKG_VERSION")},
         "capabilities":capabilities,
-        "variables":{"project_tests":{"type":"choice","values":["enabled"],
+        "settings":{"project_tests":{"type":"choice","values":["enabled"],
             "description":"Trust project tests."}},"rules":[rule]})
     .to_string();
     let mut config = json!({"schema_version":1,"packs":[{"id":"acme/runtime","version":"1.0.0",
-        "path":"runtime.yml","profile":profile,"overrides":overrides}]});
+        "path":"runtime.yml","overrides":overrides}]});
     if enabled {
-        config["packs"][0]["variables"] = json!({"project_tests":"enabled"});
+        config["packs"][0]["settings"] = json!({"project_tests":"enabled"});
     }
     let custom = custom.map(|rule| {
         config["rules"] = json!("rules.yml");
@@ -212,7 +206,7 @@ fn trusted_literal_operands_keep_an_independent_file_check() {
 fn trusted_execution_uses_native_observations_in_large_environments() {
     let project = assert_fs::TempDir::new().unwrap();
     let cwd = project.path().to_str().unwrap();
-    let engine = pack(&test_rule(), true, "recommended", &json!({}), None);
+    let engine = pack(&test_rule(), true, &json!({}), None);
     let mut files = crate::location::WorkingFiles::default();
     files.observe_environment((0..300).map(|index| format!("ACME_VAR_{index}")));
     let evaluate = |files: &crate::location::WorkingFiles| {
@@ -250,7 +244,7 @@ fn trusted_execution_uses_pack_arguments_paths_and_environment() {
     let rule = test_rule();
     let version = json!({"id":"node-version","decision":"allow","conditions":{"domain":"argv",
         "executable":"node","arguments":{"kind":"exact","values":["--version"]}}});
-    let enabled = pack(&rule, true, "recommended", &json!({}), Some(version));
+    let enabled = pack(&rule, true, &json!({}), Some(version));
     let empty = BTreeMap::new();
     let evaluate =
         |engine: &Evaluator, source: &str, environment: Option<&BTreeMap<String, String>>| {
@@ -309,27 +303,14 @@ fn trusted_execution_uses_pack_arguments_paths_and_environment() {
         "executable":"node","arguments":{"kind":"exact","values":["--test"]}}});
     let ordinary = json!({"id":"ordinary-tests","decision":"allow","conditions":{"domain":"argv",
         "executable":"node","arguments":{"kind":"exact","values":["--test"]}}});
-    for (active, profile, overrides, custom, expected) in [
-        (false, "recommended", json!({}), None, "ask"),
-        (true, "strict", json!({}), None, "ask"),
-        (
-            true,
-            "strict",
-            json!({"project-tests":"allow"}),
-            None,
-            "ask",
-        ),
-        (
-            true,
-            "recommended",
-            json!({"project-tests":"off"}),
-            None,
-            "ask",
-        ),
-        (true, "recommended", json!({}), Some(ordinary), "ask"),
-        (true, "recommended", json!({}), Some(deny), "deny"),
+    for (active, overrides, custom, expected) in [
+        (false, json!({}), None, "ask"),
+        (true, json!({"project-tests":"ask"}), None, "ask"),
+        (true, json!({"project-tests":"off"}), None, "ask"),
+        (true, json!({}), Some(ordinary), "ask"),
+        (true, json!({}), Some(deny), "deny"),
     ] {
-        let engine = pack(&rule, active, profile, &overrides, custom);
+        let engine = pack(&rule, active, &overrides, custom);
         assert_eq!(
             evaluate(&engine, "node --test", Some(&empty))["decision"],
             expected
@@ -379,8 +360,8 @@ fn trusted_execution_project_scripts_override_a_generic_pack_ask() {
         .unwrap()
     };
     let source = "node tools/status.mjs";
-    let pack_only = pack(&ask, true, "recommended", &json!({}), None);
-    let ordinary = pack(&ask, true, "recommended", &json!({}), Some(custom.clone()));
+    let pack_only = pack(&ask, true, &json!({}), None);
+    let ordinary = pack(&ask, true, &json!({}), Some(custom.clone()));
     assert_eq!(
         evaluate(&pack_only, source, Some(&empty))["decision"],
         "ask"
@@ -388,7 +369,7 @@ fn trusted_execution_project_scripts_override_a_generic_pack_ask() {
     assert_eq!(evaluate(&ordinary, source, Some(&empty))["decision"], "ask");
 
     custom["trust_execution"] = json!(true);
-    let trusted = pack(&ask, true, "recommended", &json!({}), Some(custom));
+    let trusted = pack(&ask, true, &json!({}), Some(custom));
     for command in [source, "node ./tools/nested/check.cjs"] {
         let report = evaluate(&trusted, command, Some(&empty));
         assert_eq!(report["decision"], "allow", "{command}: {report}");
@@ -584,7 +565,7 @@ fn trusted_execution_keeps_the_reported_environment_after_cd() {
     let project = assert_fs::TempDir::new().unwrap();
     std::fs::create_dir(project.path().join("subdir")).unwrap();
     let cwd = project.path().to_str().unwrap();
-    let evaluator = pack(&test_rule(), true, "recommended", &json!({}), None);
+    let evaluator = pack(&test_rule(), true, &json!({}), None);
     let evaluate = |source: &str, dialect, observed: &str, reported: bool| {
         let environment = BTreeMap::from([(observed.to_owned(), "acme".to_owned())]);
         let mut files = crate::location::WorkingFiles::default();
@@ -631,7 +612,7 @@ fn trusted_execution_is_shared_by_other_interpreters_and_separate_from_prefixes(
     let mut rule = json!({"id":"python-suite","decision":"allow","trust_execution":true,
         "conditions":{"domain":"argv","executable":"python3","cwd":{"within":{"root":"project"}},
                       "arguments":{"kind":"exact","values":["-I","-m","unittest"]}}});
-    let engine = pack(&rule, true, "recommended", &json!({}), None);
+    let engine = pack(&rule, true, &json!({}), None);
     let source = "python3 -I -m unittest";
     assert_eq!(
         analyze(source, Dialect::Bash, cwd, cwd, &engine).unwrap()["decision"],
@@ -643,7 +624,7 @@ fn trusted_execution_is_shared_by_other_interpreters_and_separate_from_prefixes(
     rule["agents"] = json!({"codex":{"prefixes":[["python3","-I","-m","unittest"]]}});
     let pwd = json!({"id":"pwd","decision":"allow","conditions":{"domain":"argv",
         "executable":"pwd","arguments":{"kind":"exact","values":[]}}});
-    let engine = pack(&rule, true, "recommended", &json!({}), Some(pwd));
+    let engine = pack(&rule, true, &json!({}), Some(pwd));
     for source in [source, "python3 -I -m unittest && pwd"] {
         assert_eq!(
             analyze(source, Dialect::Bash, cwd, cwd, &engine).unwrap()["decision"],

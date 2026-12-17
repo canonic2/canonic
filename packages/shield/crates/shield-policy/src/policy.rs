@@ -1,12 +1,12 @@
 //! Validates declarative project policy and composes decisions without I/O.
 //!
 //! The pure policy core is grouped by family, each a self-named module:
-//! - `model`: version-1 documents, schema, templates, variables, legacy forms.
+//! - `model`: policy documents, schema, templates, pack settings, legacy forms.
 //! - `rules`: structured predicates, argv grammars, patterns, selectors,
 //!   directory options.
 //! - `resolution`: compiled plans, executable index, partitions, provenance
 //!   and resolver evidence feeding the Allow/Ask/Deny decision.
-//! - `dependencies`: pack dependencies and profiles as ordered levels.
+//! - `dependencies`: pack dependency declarations.
 
 pub(crate) mod baseline;
 pub(crate) mod dependencies;
@@ -21,7 +21,7 @@ pub mod rules;
 #[cfg(test)]
 mod tests;
 
-use model::{json_budget, legacy, variables};
+use model::{json_budget, legacy, settings};
 use resolution::{diagnostics, index, invocations, normalized, provenance};
 use rules::{directories, patterns, resources, selectors};
 
@@ -41,7 +41,7 @@ pub(crate) fn matches_mcp_fields(
     Ok(selectors::fields_match(fields, value, &patterns)?.is_none())
 }
 
-pub use dependencies::{Declaration, Mapping};
+pub use dependencies::Declaration;
 pub use model::Scope;
 use model::{CustomDocument, PackDocument};
 pub use resolution::{Binding, Override};
@@ -91,13 +91,13 @@ pub const CAPABILITIES: &[&str] = &[
     "invocation-groups-v1",
     "prefix-leading-v1",
     "command-sets-v1",
-    "variables-v1",
+    "settings-v1",
     "executable-discovery-v1",
     "executable-path-lists-v1",
-    "variable-parts-v1",
-    "variable-prefixes-v1",
-    "variable-exact-parts-v1",
-    "variable-list-branches-v1",
+    "setting-parts-v1",
+    "setting-prefixes-v1",
+    "setting-exact-parts-v1",
+    "setting-list-branches-v1",
     "preconditions-v1",
     "directory-options-v1",
     "templates-v1",
@@ -132,31 +132,6 @@ pub enum Decision {
     Ask,
     /// The request is blocked.
     Deny,
-}
-
-/// Registry-owned protection profile selection, ordered from least to most restrictive.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    Deserialize,
-    Serialize,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    clap::ValueEnum,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum Profile {
-    /// Least restrictive profile.
-    Loose,
-    /// Default profile.
-    #[default]
-    Recommended,
-    /// Most restrictive profile.
-    Strict,
 }
 
 /// Invalid policy/request input or cooperative interruption. Messages omit document snippets.
@@ -194,31 +169,31 @@ pub enum Error {
         /// Whether the requirement asks for a newer Shield than the running one.
         newer: bool,
     },
-    /// Invalid MCP default shape, naming only bounded integration and variable IDs.
-    #[error("{}", mcp_defaults_message(integration, variables, reason))]
+    /// Invalid MCP default shape, naming only bounded integration and setting IDs.
+    #[error("{}", mcp_defaults_message(integration, settings, reason))]
     McpDefaults {
         /// Declared integration identity.
         integration: String,
-        /// Variables referenced by these defaults; no values are retained.
-        variables: Vec<String>,
+        /// Settings referenced by these defaults; no values are retained.
+        settings: Vec<String>,
         /// Static diagnostic describing the invalid shape.
         reason: &'static str,
     },
-    /// A selection's variable binding is refused. The bounded selection and
-    /// variable names are validated identifiers; values are never included.
+    /// A selection's setting binding is refused. The bounded selection and
+    /// setting names are validated identifiers; values are never included.
     /// The selection is empty until a caller that knows it fills it in.
-    #[error("{}", binding_message(selection, variable, reason))]
+    #[error("{}", binding_message(selection, setting, reason))]
     Binding {
         /// Selection identity, empty when unknown.
         selection: String,
-        /// Declared or named variable.
-        variable: String,
+        /// Declared or named setting.
+        setting: String,
         /// Why the binding is refused.
         reason: &'static str,
     },
-    /// A variable or template refusal located in one source entry and field.
+    /// A setting or template refusal located in one source entry and field.
     /// Only bounded identifiers and a static reason are retained, never values.
-    #[error("{}", resolution_message(selection, entry, field, variables, reason))]
+    #[error("{}", resolution_message(selection, entry, field, settings, reason))]
     Resolution {
         /// Selection identity, empty until supplied by the composition owner.
         selection: String,
@@ -226,10 +201,19 @@ pub enum Error {
         entry: String,
         /// Authored field that failed preparation.
         field: String,
-        /// Referenced variable names; invalid names are omitted.
-        variables: Vec<String>,
+        /// Referenced setting names; invalid names are omitted.
+        settings: Vec<String>,
         /// Fixed diagnostic reason.
         reason: &'static str,
+    },
+    /// A pack or candidate lock uses a format this Shield no longer reads.
+    /// The message names the observed format and the recovery.
+    #[error("{}", format_message(what, *found))]
+    Format {
+        /// The refused document kind: `pack` or `lock`.
+        what: &'static str,
+        /// The observed schema version.
+        found: u64,
     },
 }
 
@@ -237,14 +221,14 @@ impl Error {
     #[must_use]
     pub fn mcp_defaults(
         integration: &str,
-        variables: &BTreeSet<String>,
+        settings: &BTreeSet<String>,
         reason: &'static str,
     ) -> Self {
         Self::McpDefaults {
             integration: directories::bounded(integration),
-            variables: variables
+            settings: settings
                 .iter()
-                .filter(|name| self::variables::valid_name(name))
+                .filter(|name| self::settings::valid_name(name))
                 .take(64)
                 .map(|name| directories::bounded(name))
                 .collect(),
@@ -252,12 +236,12 @@ impl Error {
         }
     }
 
-    /// A binding refusal naming one variable; the selection is filled in later.
+    /// A binding refusal naming one setting; the selection is filled in later.
     #[must_use]
-    pub fn binding(variable: &str, reason: &'static str) -> Self {
+    pub fn binding(setting: &str, reason: &'static str) -> Self {
         Self::Binding {
             selection: String::new(),
-            variable: directories::bounded(variable),
+            setting: directories::bounded(setting),
             reason,
         }
     }
@@ -267,23 +251,23 @@ impl Error {
     pub fn in_selection(self, id: &str) -> Self {
         match self {
             Self::Binding {
-                variable, reason, ..
+                setting, reason, ..
             } => Self::Binding {
                 selection: directories::bounded(id),
-                variable,
+                setting,
                 reason,
             },
             Self::Resolution {
                 entry,
                 field,
-                variables,
+                settings,
                 reason,
                 ..
             } => Self::Resolution {
                 selection: directories::bounded(id),
                 entry,
                 field,
-                variables,
+                settings,
                 reason,
             },
             other => other,
@@ -295,13 +279,13 @@ impl Error {
     /// the enclosing field's referenced names.
     #[must_use]
     pub fn in_resolution(self, entry: &str, field: &str, names: &BTreeSet<String>) -> Self {
-        let (selection, variables, reason) = match self {
+        let (selection, settings, reason) = match self {
             Self::Contract(reason) => (String::new(), names.iter().cloned().collect(), reason),
             Self::Binding {
                 selection,
-                variable,
+                setting,
                 reason,
-            } => (selection, vec![variable], reason),
+            } => (selection, vec![setting], reason),
             other => return other,
         };
         Self::Resolution {
@@ -316,9 +300,9 @@ impl Error {
                 .take(256)
                 .filter(|c| !c.is_control())
                 .collect(),
-            variables: variables
+            settings: settings
                 .into_iter()
-                .filter(|name| self::variables::valid_name(name))
+                .filter(|name| self::settings::valid_name(name))
                 .take(64)
                 .collect(),
             reason,
@@ -330,7 +314,7 @@ fn resolution_message(
     selection: &str,
     entry: &str,
     field: &str,
-    variables: &[String],
+    settings: &[String],
     reason: &str,
 ) -> String {
     let selection = if selection.is_empty() {
@@ -338,12 +322,30 @@ fn resolution_message(
     } else {
         format!("pack {selection} ")
     };
-    let variables = if variables.is_empty() {
+    let settings = if settings.is_empty() {
         String::new()
     } else {
-        format!(" (variables: {})", variables.join(", "))
+        format!(" (settings: {})", settings.join(", "))
     };
-    format!("invalid policy: {selection}entry {entry} field {field}: {reason}{variables}")
+    format!("invalid policy: {selection}entry {entry} field {field}: {reason}{settings}")
+}
+
+/// The pack format this Shield reads. Format 1 carried profiles and variables.
+pub const PACK_FORMAT: u8 = 2;
+
+/// The recovery for every project state from before pack format 2: Shield
+/// cannot load the old packs, so their selections go before the packs return.
+pub const PACK_FORMAT_RECOVERY: &str = "Delete the `packs` and `disabled` entries from .shield/config.yml and .shield/config.local.yml, then re-add each pack from a registry release in pack format 2 with `shield pack add`, supplying its settings again";
+
+fn format_message(what: &str, found: u64) -> String {
+    let reason = if what == "pack" {
+        format!(
+            "this Shield reads pack format {PACK_FORMAT}, without profiles and with settings in place of variables"
+        )
+    } else {
+        "it records pack profiles".to_owned()
+    };
+    format!("unsupported {what} format {found}: {reason}. {PACK_FORMAT_RECOVERY}")
 }
 
 fn engine_message(pack: &str, required: &str, running: &str, newer: bool) -> String {
@@ -355,21 +357,21 @@ fn engine_message(pack: &str, required: &str, running: &str, newer: bool) -> Str
     format!("pack {pack} requires Shield {required}, {comparison} the running Shield {running}")
 }
 
-fn binding_message(selection: &str, variable: &str, reason: &str) -> String {
+fn binding_message(selection: &str, setting: &str, reason: &str) -> String {
     if selection.is_empty() {
-        format!("invalid policy: variable {variable}: {reason}")
+        format!("invalid policy: setting {setting}: {reason}")
     } else {
-        format!("invalid policy: pack {selection} variable {variable}: {reason}")
+        format!("invalid policy: pack {selection} setting {setting}: {reason}")
     }
 }
 
-fn mcp_defaults_message(integration: &str, variables: &[String], reason: &str) -> String {
-    let variables = if variables.is_empty() {
+fn mcp_defaults_message(integration: &str, settings: &[String], reason: &str) -> String {
+    let settings = if settings.is_empty() {
         String::new()
     } else {
-        format!(" (variables: {})", variables.join(", "))
+        format!(" (settings: {})", settings.join(", "))
     };
-    format!("invalid policy: MCP integration {integration} defaults: {reason}{variables}")
+    format!("invalid policy: MCP integration {integration} defaults: {reason}{settings}")
 }
 
 /// A validated permission pack. Loading it does not establish trust or activate it.
@@ -377,7 +379,7 @@ fn mcp_defaults_message(integration: &str, variables: &[String], reason: &str) -
 pub struct Pack {
     comparison_source: Option<feedback::SourceIdentity>,
     document: PackDocument,
-    executable_path_variables: Vec<String>,
+    executable_path_settings: Vec<String>,
     digest: String,
     index: index::Index,
     semantic: bool,
@@ -481,7 +483,7 @@ pub struct Evaluation {
     mode: &'static str,
     /// Resolved policy decision.
     pub decision: Decision,
-    /// Fingerprint of the selected document bytes and profile.
+    /// Fingerprint of the selected document bytes.
     pub revision: String,
     /// All matching rules, including overridden matches.
     pub matches: Vec<Match>,
@@ -502,7 +504,6 @@ struct SelectedPack {
     id: String,
     version: String,
     digest: String,
-    profile: Profile,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -800,7 +801,7 @@ impl Pack {
                 &self.document,
                 &self.resolution,
                 &self.origins,
-                &self.executable_path_variables,
+                &self.executable_path_settings,
                 binding,
             ),
             limit.checked_sub(base)?,
@@ -820,14 +821,14 @@ impl Pack {
             .map(|d| &d.effective_fields)
             .ok_or(Error::Contract("undeclared MCP integration"))
     }
-    pub(crate) fn mcp_default_variables(
+    pub(crate) fn mcp_default_settings(
         &self,
         integration: &str,
     ) -> Result<&BTreeSet<String>, Error> {
         self.document
             .mcp_integrations
             .get(integration)
-            .map(|d| &d.default_variables)
+            .map(|d| &d.default_settings)
             .ok_or(Error::Contract("undeclared MCP defaults"))
     }
     pub(crate) fn mcp_commands(
@@ -960,8 +961,8 @@ impl Pack {
         Self::from_yaml_bound(input, &Binding::default(), false)
     }
 
-    /// Parse, validate and resolve a pack with one selection's variable values and
-    /// overrides. With `required`, an unset required variable refuses; otherwise
+    /// Parse, validate and resolve a pack with one selection's setting values and
+    /// overrides. With `required`, an unset required setting refuses; otherwise
     /// it is reported by [`Pack::unset_required`] for activation to refuse.
     ///
     /// # Errors
@@ -1008,18 +1009,18 @@ impl Pack {
             legacy::pack(input)?
         } else {
             let _trace = shield_trace::span("pack.decode");
-            parse(input)?
+            model::decode_pack(input)?
         };
-        if !document.retained_legacy {
+        {
             let _trace = shield_trace::span("pack.validate_source");
             document.validate()?;
         }
-        if document.variables.values().any(|d| d.setup.is_some()) {
-            variables::validate_order(&document.variables, &variables::order::read(input)?)?;
+        if document.settings.values().any(|d| d.setup.is_some()) {
+            settings::validate_order(&document.settings, &settings::order::read(input)?)?;
         }
         let comparison_source = feedback::source_pack(&document);
-        let executable_path_variables = document
-            .variables
+        let executable_path_settings = document
+            .settings
             .iter()
             .filter(|(_, declaration)| declaration.executable_paths())
             .map(|(name, _)| name.clone())
@@ -1032,10 +1033,10 @@ impl Pack {
             let _trace = shield_trace::span("pack.resolve");
             let resolved;
             (resolved, entries) = resolution::resolve(document, binding)?;
-            if required && let Some(unset) = entries.iter().find(|e| e.kind == "variable") {
+            if required && let Some(unset) = entries.iter().find(|e| e.kind == "setting") {
                 return Err(Error::binding(
                     &unset.id,
-                    "a required pack variable is unset",
+                    "a required pack setting is unset",
                 ));
             }
             document = resolved;
@@ -1071,7 +1072,7 @@ impl Pack {
         Ok(Self {
             comparison_source,
             document,
-            executable_path_variables,
+            executable_path_settings,
             digest,
             index,
             semantic,
@@ -1083,15 +1084,15 @@ impl Pack {
         })
     }
 
-    /// Required variables of this selection that have no value.
+    /// Required settings of this selection that have no value.
     pub fn unset_required(&self) -> impl Iterator<Item = &str> {
         self.resolution
             .iter()
-            .filter(|e| e.kind == "variable")
+            .filter(|e| e.kind == "setting")
             .map(|e| e.id.as_str())
     }
 
-    /// How each variable-dependent or overridden entry resolved.
+    /// How each setting-dependent or overridden entry resolved.
     #[cfg(test)]
     pub(crate) fn resolution(&self) -> &[resolution::Entry] {
         &self.resolution
@@ -1113,18 +1114,18 @@ impl Pack {
     }
 
     #[must_use]
-    pub fn executable_path_variables(&self) -> &[String] {
-        &self.executable_path_variables
+    pub fn executable_path_settings(&self) -> &[String] {
+        &self.executable_path_settings
     }
 
-    pub(crate) fn validate_project_variables(
+    pub(crate) fn validate_project_settings(
         &self,
-        variables: &BTreeMap<String, serde_json::Value>,
+        settings: &BTreeMap<String, serde_json::Value>,
     ) -> Result<(), Error> {
         if let Some(name) = self
-            .executable_path_variables
+            .executable_path_settings
             .iter()
-            .find(|name| variables.contains_key(*name))
+            .find(|name| settings.contains_key(*name))
         {
             return Err(Error::binding(
                 name,
@@ -1162,10 +1163,11 @@ fn retained_pack_document(source: &str) -> Result<PackDocument, Error> {
 
 fn retained_pack_display_document(source: &str) -> Result<PackDocument, Error> {
     let envelope: serde_json::Value = parse(source)?;
-    if envelope["schema_version"] != 1 || envelope["kind"] != "pack" {
-        return Err(Error::Contract(
-            "historical pack display is unsupported without preparing policy; inspect or edit the pack file explicitly",
-        ));
+    if envelope["schema_version"] != PACK_FORMAT || envelope["kind"] != "pack" {
+        return Err(Error::Format {
+            what: "pack",
+            found: envelope["schema_version"].as_u64().unwrap_or(0),
+        });
     }
     let document: PackDocument = parse(source)?;
     document.validate_schema()?;
@@ -1224,7 +1226,7 @@ pub fn inspect_pack_rule(source: &str, id: &str) -> Result<Option<serde_json::Va
         .transpose()
 }
 
-/// How each variable-dependent, gated or overridden entry of one selection
+/// How each setting-dependent, gated or overridden entry of one selection
 /// resolves, keyed by source ID; empty for packs that resolve to themselves.
 ///
 /// # Errors
@@ -1239,7 +1241,7 @@ pub fn inspect_resolution(
         return Ok(BTreeMap::new());
     }
     // These exact source bytes were already reviewed. Display resolution is
-    // descriptive: resolving variables must not build or validate matchers.
+    // descriptive: resolving settings must not build or validate matchers.
     let _trace = shield_trace::span("pack.inspect_resolution");
     shield_trace::count("pack.inspection_resolutions", 1);
     let (document, entries) = resolution::resolve(document, binding)?;
@@ -1272,31 +1274,31 @@ pub fn inspect_resolution(
 /// The rules, preconditions and command members a selection can override.
 ///
 /// # Errors
-/// Returns an error for documents that are not version-1 packs.
+/// Returns an error for documents that are not current-format packs.
 pub fn override_targets(source: &str) -> Result<Vec<resolution::targets::Target>, Error> {
     let document = retained_pack_document(source)?;
     document.validate_schema()?;
     Ok(resolution::targets::list(&document))
 }
 
-/// A pack's variable declarations keyed by name.
+/// A pack's setting declarations keyed by name.
 ///
 /// # Errors
-/// Returns an error for documents that are not version-1 packs.
-pub fn declarations(source: &str) -> Result<BTreeMap<String, variables::Declaration>, Error> {
+/// Returns an error for documents that are not current-format packs.
+pub fn declarations(source: &str) -> Result<BTreeMap<String, settings::Declaration>, Error> {
     let document = retained_pack_document(source)?;
     document.validate_schema()?;
-    Ok(document.variables)
+    Ok(document.settings)
 }
 
-/// A pack's variable declarations in the order its source declares them,
+/// A pack's setting declarations in the order its source declares them,
 /// which is the order setup asks its questions.
 ///
 /// # Errors
-/// Returns an error for documents that are not version-1 packs.
-pub fn ordered_declarations(source: &str) -> Result<Vec<(String, variables::Declaration)>, Error> {
+/// Returns an error for documents that are not current-format packs.
+pub fn ordered_declarations(source: &str) -> Result<Vec<(String, settings::Declaration)>, Error> {
     let mut declarations = declarations(source)?;
-    let mut ordered: Vec<_> = variables::order::read(source)?
+    let mut ordered: Vec<_> = settings::order::read(source)?
         .into_iter()
         .filter_map(|name| declarations.remove_entry(&name))
         .collect();
@@ -1304,15 +1306,13 @@ pub fn ordered_declarations(source: &str) -> Result<Vec<(String, variables::Decl
     Ok(ordered)
 }
 
-/// Whether an entry's before/after source, profile and override relax a branch.
+/// Whether an entry's before/after source and override relax a branch.
 /// This compares entry outcomes, not the complete composed permission.
 #[must_use]
 pub fn override_widens(
     before_source: &str,
     after_source: &str,
     id: &str,
-    before_profile: Profile,
-    after_profile: Profile,
     before: Option<&Override>,
     after: Option<&Override>,
 ) -> bool {
@@ -1331,19 +1331,19 @@ pub fn override_widens(
     else {
         return false;
     };
-    let effect = |document: &PackDocument, profile, change: Option<&Override>| {
+    let effect = |document: &PackDocument, change: Option<&Override>| {
         let body = |rule: &rules::Rule| {
             (
-                rule.decision.selected(profile),
+                rule.decision,
                 rule.on_unmet
                     .as_ref()
-                    .map_or(Decision::Allow, |u| u.decision.selected(profile)),
+                    .map_or(Decision::Allow, |u| u.decision),
             )
         };
         let original = if let Some(rule) = document.rules.iter().find(|r| r.id == id) {
             body(rule)
         } else if let Some(gate) = document.preconditions.iter().find(|p| p.id == id) {
-            (Decision::Allow, gate.on_unmet.decision.selected(profile))
+            (Decision::Allow, gate.on_unmet.decision)
         } else if let Some(rule) = document.rules.iter().find(|r| {
             r.command_set.as_ref().is_some_and(|set| {
                 document
@@ -1366,8 +1366,8 @@ pub fn override_widens(
             ),
         }
     };
-    let was = effect(&document, before_profile, before);
-    let now = effect(updated.as_ref().unwrap_or(&document), after_profile, after);
+    let was = effect(&document, before);
+    let now = effect(updated.as_ref().unwrap_or(&document), after);
     now.0 < was.0 || now.1 < was.1
 }
 
@@ -1375,13 +1375,13 @@ pub fn override_widens(
 /// and values its declarations no longer accept.
 ///
 /// # Errors
-/// Returns an error if the source's variable declaration cannot be decoded.
+/// Returns an error if the source's setting declaration cannot be decoded.
 pub fn retain_declared(source: &str, binding: &mut Binding) -> Result<(), Error> {
     let document = retained_pack_document(source)?;
     document.validate_schema()?;
-    binding.variables.retain(|name, value| {
+    binding.settings.retain(|name, value| {
         document
-            .variables
+            .settings
             .get(name)
             .is_some_and(|d| d.check(value).is_ok())
     });
@@ -1587,25 +1587,23 @@ pub use canonic_registry_kit::digest::sha256_hex as fingerprint;
 pub fn evaluate(
     packs: &[Pack],
     custom: Option<&CustomRules>,
-    profile: Profile,
     request: &Request,
 ) -> Result<Evaluation, Error> {
     if packs.len() > 64 {
         return Err(Error::Limit);
     }
-    let selected: Vec<_> = packs.iter().map(|pack| (pack, profile)).collect();
+    let selected: Vec<_> = packs.iter().collect();
     let customs: Vec<_> = custom.into_iter().collect();
     evaluate_selected(&selected, &customs, request)
 }
 
-/// Evaluate individually selected pack profiles and one optional project custom document.
-/// Uses the same authority and specificity resolver as uniform-profile previews.
+/// Evaluate selected packs and one optional project custom document.
 /// Declared custom scopes remain unauthenticated.
 ///
 /// # Errors
 /// Rejects invalid requests, duplicate pack IDs or scoped custom-rule IDs, and limits.
 pub fn evaluate_selected(
-    packs: &[(&Pack, Profile)],
+    packs: &[&Pack],
     customs: &[&CustomRules],
     request: &Request,
 ) -> Result<Evaluation, Error> {
@@ -1613,7 +1611,7 @@ pub fn evaluate_selected(
 }
 
 fn evaluate_selected_with(
-    packs: &[(&Pack, Profile)],
+    packs: &[&Pack],
     customs: &[&CustomRules],
     request: &Request,
     indexed: bool,
@@ -1622,7 +1620,7 @@ fn evaluate_selected_with(
 }
 
 pub(crate) fn evaluate_selected_controlled(
-    packs: &[(&Pack, Profile)],
+    packs: &[&Pack],
     customs: &[&CustomRules],
     request: &Request,
     indexed: bool,
@@ -1632,7 +1630,7 @@ pub(crate) fn evaluate_selected_controlled(
 }
 
 pub(crate) fn evaluate_selected_context(
-    packs: &[(&Pack, Profile)],
+    packs: &[&Pack],
     customs: &[&CustomRules],
     request: &Request,
     indexed: bool,
@@ -1668,7 +1666,7 @@ struct Knowledge {
 }
 
 fn evaluate_evidence(
-    packs: &[(&Pack, Profile)],
+    packs: &[&Pack],
     customs: &[&CustomRules],
     request: &Request,
     indexed: bool,
@@ -1716,7 +1714,7 @@ fn evaluate_evidence(
     reason = "shared pure resolver accepts explicit evidence and prepared pattern ownership"
 )]
 fn evaluate_facts(
-    packs: &[(&Pack, Profile)],
+    packs: &[&Pack],
     customs: &[&CustomRules],
     request: &Request,
     facts: &rules::Facts<'_>,
@@ -1742,13 +1740,13 @@ fn evaluate_facts(
     let unused = patterns::Store::default();
     let shared = patterns::Memo::new(prepared.unwrap_or(&unused), checkpoint);
     let prepared = prepared.map(|_| &shared as &dyn patterns::Provider);
-    for (owner, (pack, profile)) in packs.iter().enumerate() {
+    for (owner, pack) in packs.iter().enumerate() {
         if !identities.insert(pack.id()) {
             return Err(Error::Contract("duplicate pack identity"));
         }
-        revision_parts.push(format!("{}:{}:{profile:?}", pack.id(), pack.digest));
+        revision_parts.push(format!("{}:{}", pack.id(), pack.digest));
         collect_pack_matches(
-            (owner, pack, *profile),
+            (owner, pack),
             request,
             facts,
             indexed,
@@ -1773,7 +1771,6 @@ fn evaluate_facts(
                 facts,
                 prepared.unwrap_or(&memo),
                 "custom:project",
-                Profile::Recommended,
                 0,
             )? {
                 matches.push(matched);
@@ -1828,7 +1825,7 @@ fn evaluate_facts(
     reason = "source pack evaluation shares request facts, provider, output and a cross-pack materialization budget"
 )]
 fn collect_pack_matches(
-    selection: (usize, &Pack, Profile),
+    selection: (usize, &Pack),
     request: &Request,
     facts: &rules::Facts<'_>,
     indexed: bool,
@@ -1838,18 +1835,17 @@ fn collect_pack_matches(
     matches: &mut Vec<Match>,
     budget: &mut invocations::Budget,
 ) -> Result<(), Error> {
-    let (owner, pack, profile) = selection;
+    let (owner, pack) = selection;
     let memo = patterns::Memo::sharing(pack.patterns.as_ref(), checkpoint, shared);
     let provider = prepared.unwrap_or(&memo);
     // A failed precondition decides the pack; its ordinary rules do not compete.
     let before = matches.len();
     for precondition in &pack.document.preconditions {
         checkpoint()?;
-        if let Some(failed) = precondition.failure(facts, provider, pack.id(), profile)? {
+        if let Some(failed) = precondition.failure(facts, provider, pack.id())? {
             let mut failed = failed;
             failed.decision_provenance = Some(provenance::evidence(
                 pack.origins.get(&precondition.id),
-                profile,
                 true,
                 failed.decision,
             ));
@@ -1890,11 +1886,10 @@ fn collect_pack_matches(
                 checkpoint()?;
                 let candidate = candidate?;
                 if let Some(mut matched) =
-                    candidate.matching(request, facts, provider, pack.id(), profile, 1)?
+                    candidate.matching(request, facts, provider, pack.id(), 1)?
                 {
                     matched.decision_provenance = Some(provenance::evidence(
                         pack.origins.get(&rule.id),
-                        profile,
                         matched.branch == "unmet",
                         matched.decision,
                     ));
@@ -1918,10 +1913,9 @@ fn collect_pack_matches(
         } else {
             facts
         };
-        if let Some(mut matched) = rule.matching(request, facts, provider, pack.id(), profile, 1)? {
+        if let Some(mut matched) = rule.matching(request, facts, provider, pack.id(), 1)? {
             matched.decision_provenance = Some(provenance::evidence(
                 pack.origins.get(&rule.id),
-                profile,
                 matched.branch == "unmet",
                 matched.decision,
             ));
@@ -1985,12 +1979,12 @@ fn applied_feedback(
     (requirement_checks, guidance)
 }
 
-pub(crate) fn semantic_selection(packs: &[(&Pack, Profile)], customs: &[&CustomRules]) -> bool {
-    packs.iter().any(|(pack, _)| pack.semantic) || customs.iter().any(|custom| custom.semantic)
+pub(crate) fn semantic_selection(packs: &[&Pack], customs: &[&CustomRules]) -> bool {
+    packs.iter().any(|pack| pack.semantic) || customs.iter().any(|custom| custom.semantic)
 }
 
-fn historical_semantic_selection(packs: &[(&Pack, Profile)], customs: &[&CustomRules]) -> bool {
-    packs.iter().any(|(pack, _)| pack.historical_semantic)
+fn historical_semantic_selection(packs: &[&Pack], customs: &[&CustomRules]) -> bool {
+    packs.iter().any(|pack| pack.historical_semantic)
         || customs.iter().any(|custom| custom.historical_semantic)
 }
 
@@ -2031,14 +2025,13 @@ fn constrain_current_read(
     Ok(decision.max(restriction))
 }
 
-fn selected_metadata(packs: &[(&Pack, Profile)]) -> Vec<SelectedPack> {
+fn selected_metadata(packs: &[&Pack]) -> Vec<SelectedPack> {
     let mut selected: Vec<_> = packs
         .iter()
-        .map(|(pack, profile)| SelectedPack {
+        .map(|pack| SelectedPack {
             id: pack.document.id.clone(),
             version: pack.document.version.clone(),
             digest: pack.digest.clone(),
-            profile: *profile,
         })
         .collect();
     selected.sort_by(|a, b| a.id.cmp(&b.id));

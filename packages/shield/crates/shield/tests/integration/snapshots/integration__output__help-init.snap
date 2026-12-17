@@ -7,39 +7,13 @@ Create this project's Shield policy and optionally set up agents, after confirma
 Usage: shield init [OPTIONS]
 
 Options:
-      --agent <AGENTS>
-          Agent to set up with project hooks and MCP, or hub for a Hub definition; repeat for several. Omission asks
-
-          [possible values: hub, claude, codex, copilot-vscode, copilot-cli, cursor, gemini, agy, kilo, kiro, kimi, opencode, qwen, amp, droid, windsurf, cline, cline-cli, augment, augment-cli, goose]
-
-      --project <PROJECT>
-          Select a project; otherwise discover the nearest enrolled ancestor
-
-      --json
-          Print one JSON result; commands that change policy refuse JSON mode
-
-      --no-setup
-          Set up no agents now
-
-      --debug-log-dir <DEBUG_LOG_DIR>
-          Write private per-process diagnostics in this directory (also `SHIELD_DEBUG_LOG_DIR`)
-
-      --no-debug-log
-          Disable diagnostic logging, including automatic debug-build logs
-
-      --profile <PROFILE>
-          Select the Baseline pack and its profile for the new project
-
-          Possible values:
-          - loose:       Least restrictive profile
-          - recommended: Default profile
-          - strict:      Most restrictive profile
-
-      --cache-dir <CACHE_DIR>
-          Folder for this project's compiled policy plans, chosen at init or MCP setup
-
-      --config <PATH>
-          Shared configuration file; otherwise .shield/config.yml, then .config/shield/config.yml
-
-  -h, --help
-          Print help (see a summary with '-h')
+      --agent <AGENTS>                 Agent to set up with project hooks and MCP, or hub for a Hub definition; repeat for several. Omission asks [possible values: hub, claude, codex, copilot-vscode, copilot-cli, cursor, gemini, agy, kilo, kiro, kimi, opencode, qwen, amp, droid, windsurf, cline, cline-cli, augment, augment-cli, goose]
+      --project <PROJECT>              Select a project; otherwise discover the nearest enrolled ancestor
+      --json                           Print one JSON result; commands that change policy refuse JSON mode
+      --no-setup                       Set up no agents now
+      --debug-log-dir <DEBUG_LOG_DIR>  Write private per-process diagnostics in this directory (also `SHIELD_DEBUG_LOG_DIR`)
+      --baseline                       Add the Baseline pack to the new project
+      --no-debug-log                   Disable diagnostic logging, including automatic debug-build logs
+      --cache-dir <CACHE_DIR>          Folder for this project's compiled policy plans, chosen at init or MCP setup
+      --config <PATH>                  Shared configuration file; otherwise .shield/config.yml, then .config/shield/config.yml
+  -h, --help                           Print help

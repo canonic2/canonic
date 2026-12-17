@@ -1,9 +1,9 @@
 //! Flat-reference behavior, reversible provenance and non-expanding preparation.
 use super::*;
-use crate::policy::{self, Pack, Profile, resolution::compiled::Plan};
+use crate::policy::{self, Pack, resolution::compiled::Plan};
 
 fn document() -> Value {
-    json!({"schema_version":1,"kind":"pack","id":"acme/shared","version":"0.1.0","description":"Acme shared commands","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
+    json!({"schema_version":2,"kind":"pack","id":"acme/shared","version":"0.1.0","description":"Acme shared commands","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
     "capabilities":["structured-rules-v1","argument-rules-v1","invocation-groups-v1","command-sets-v1","requirements-v1","glob-v1"],
     "invocations":{"globals":{"id_prefix":"w","segments":[[[],["--plain"]],[[],["--color"]]]},"versions":{"id_prefix":"v","segments":[[[],["--plain"]],[[],["--color"]]]}},
     "command_sets":{"inspection":{"status":"base-status","diff":"base-diff"}},
@@ -11,7 +11,7 @@ fn document() -> Value {
         {"id":"inspection","invocation":"globals","command_set":"inspection","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}},"decision":"allow","reason":"Inspect Acme"},
         {"id":"publish","invocation":"globals","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"prefix","values":["publish"]}},"decision":"ask"},
         {"id":"dry","invocation":"globals","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"options","prefix":["publish"],"flags":["--dry-run"],"values":[],"operands":false}},"requirements":{"arguments":{"kind":"exact","values":["publish","--dry-run"]}},"on_unmet":{"decision":"deny","message":"Use the exact inspected request","alternatives":["acme publish --dry-run"]},"decision":"allow"},
-        {"id":"force","invocation":"globals","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"risk_tokens","prefix":["publish"],"any_of":["--force"]}},"decision":{"loose":"ask","recommended":"deny","strict":"deny"}},
+        {"id":"force","invocation":"globals","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"risk_tokens","prefix":["publish"],"any_of":["--force"]}},"decision":"deny"},
         {"id":"report","invocation":"globals","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"sequence","prefix":["show",{"glob":"*.txt"}],"rest":{"kind":"none"}}},"decision":"allow"},
         {"id":"version","invocation":"versions","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["--version"]}},"decision":"allow"},
         {"id":"ordinary","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["ordinary"]}},"decision":"allow"}
@@ -118,11 +118,11 @@ fn evidence(evaluation: policy::Evaluation) -> Value {
 fn shared_routes_preserve_complete_flat_results_and_inspectable_identities() {
     let source = document();
     let flat = expand(&source);
-    for profile in [Profile::Loose, Profile::Recommended, Profile::Strict] {
+    {
         let shared = Pack::from_yaml(&source.to_string()).unwrap();
         let original = Pack::from_yaml(&flat.to_string()).unwrap();
         let plan = Plan::compile(
-            vec![(Pack::from_yaml(&source.to_string()).unwrap(), profile)],
+            vec![Pack::from_yaml(&source.to_string()).unwrap()],
             None,
             json!({}),
         )
@@ -150,16 +150,14 @@ fn shared_routes_preserve_complete_flat_results_and_inspectable_identities() {
             vec![],
         ] {
             let request = request(&args);
-            let expected = evidence(
-                policy::evaluate_selected(&[(&original, profile)], &[], &request).unwrap(),
-            );
-            let actual =
-                evidence(policy::evaluate_selected(&[(&shared, profile)], &[], &request).unwrap());
-            assert_eq!(actual, expected, "source {profile:?} {args:?}");
+            let expected =
+                evidence(policy::evaluate_selected(&[&original], &[], &request).unwrap());
+            let actual = evidence(policy::evaluate_selected(&[&shared], &[], &request).unwrap());
+            assert_eq!(actual, expected, "source {args:?}");
             assert_eq!(
                 evidence(plan.evaluate(&request, &|| Ok(()), true, true).unwrap()),
                 expected,
-                "compiled {profile:?} {args:?}"
+                "compiled {args:?}"
             );
             for matched in actual["matches"].as_array().unwrap() {
                 let id = matched["rule_id"].as_str().unwrap();
@@ -196,12 +194,7 @@ fn ambiguous_routes_retain_distinct_matches_and_cancel_without_partial_decisions
     let mut source = document();
     source["invocations"]["globals"]["segments"] = json!([[[], ["x"]], [[], ["x"]]]);
     let shared = Pack::from_yaml(&source.to_string()).unwrap();
-    let result = policy::evaluate_selected(
-        &[(&shared, Profile::Recommended)],
-        &[],
-        &request(&["x", "status"]),
-    )
-    .unwrap();
+    let result = policy::evaluate_selected(&[&shared], &[], &request(&["x", "status"])).unwrap();
     let ids: BTreeSet<_> = result.matches.iter().map(|m| m.rule_id.as_str()).collect();
     assert_eq!(ids, BTreeSet::from(["w1-base-status", "w2-base-status"]));
     assert!(matches!(
@@ -227,18 +220,13 @@ fn unrelated_executable_does_not_parse_an_ambiguous_invocation_language() {
     request.executable = "other".into();
     for indexed in [true, false] {
         assert_eq!(
-            policy::evaluate_selected_with(
-                &[(&shared, Profile::Recommended)],
-                &[],
-                &request,
-                indexed
-            )
-            .unwrap()
-            .decision,
+            policy::evaluate_selected_with(&[&shared], &[], &request, indexed)
+                .unwrap()
+                .decision,
             policy::Decision::Ask
         );
     }
-    let plan = Plan::compile(vec![(shared, Profile::Recommended)], None, json!({})).unwrap();
+    let plan = Plan::compile(vec![shared], None, json!({})).unwrap();
     assert_eq!(
         plan.evaluate(&request, &|| Ok(()), true, true)
             .unwrap()
@@ -254,7 +242,7 @@ fn changed_invocation_languages_cannot_receive_a_canonical_body_equivalence_proo
     let mut changed = source.clone();
     changed["invocations"]["globals"]["segments"] = json!([[[], ["--other"]]]);
     let capture = |doc: &Value| {
-        let config=json!({"schema_version":1,"packs":[{"id":"acme/shared","version":"0.1.0","profile":"recommended","path":"pack.json"}]}).to_string();
+        let config=json!({"schema_version":1,"packs":[{"id":"acme/shared","version":"0.1.0","path":"pack.json"}]}).to_string();
         (
             policy::Scope::Project,
             Candidate::from_yaml(&config)
@@ -357,10 +345,7 @@ fn five_million_virtual_rules_compile_as_five_thousand_bodies() {
     ]);
     source["rules"] = json!((0..5000).map(|n|json!({"id":format!("r{n}"),"invocation":"globals","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":[format!("op{n}")]}},"decision":"allow"})).collect::<Vec<_>>());
     let plan = Plan::compile(
-        vec![(
-            Pack::from_yaml(&source.to_string()).unwrap(),
-            Profile::Recommended,
-        )],
+        vec![Pack::from_yaml(&source.to_string()).unwrap()],
         None,
         json!({}),
     )
@@ -403,10 +388,7 @@ fn many_bound_executables_keep_metadata_constant_and_dispatch_only_their_own() {
         let mut source = source.clone();
         source["rules"] = json!((0..count).map(|n|json!({"id":format!("r{n}"),"invocation":"globals","conditions":{"domain":"argv","executable":format!("acme-{n}"),"arguments":{"kind":"exact","values":["inspect"]}},"decision":"allow"})).collect::<Vec<_>>());
         Plan::compile(
-            vec![(
-                Pack::from_yaml(&source.to_string()).unwrap(),
-                Profile::Recommended,
-            )],
+            vec![Pack::from_yaml(&source.to_string()).unwrap()],
             None,
             json!({}),
         )
@@ -478,14 +460,8 @@ fn shared_bindings_keep_pack_ownership_fallback_and_custom_authority() {
         let right = Pack::from_yaml(&second.to_string()).unwrap();
         let plan = Plan::compile(
             vec![
-                (
-                    Pack::from_yaml(&first.to_string()).unwrap(),
-                    Profile::Recommended,
-                ),
-                (
-                    Pack::from_yaml(&second.to_string()).unwrap(),
-                    Profile::Recommended,
-                ),
+                Pack::from_yaml(&first.to_string()).unwrap(),
+                Pack::from_yaml(&second.to_string()).unwrap(),
             ],
             with_custom.then(|| policy::CustomRules::from_yaml(&custom_source).unwrap()),
             json!({}),
@@ -495,10 +471,7 @@ fn shared_bindings_keep_pack_ownership_fallback_and_custom_authority() {
             let request = request(&args);
             let expected = evidence(
                 policy::evaluate_selected(
-                    &[
-                        (&left, Profile::Recommended),
-                        (&right, Profile::Recommended),
-                    ],
+                    &[&left, &right],
                     &custom.as_ref().into_iter().collect::<Vec<_>>(),
                     &request,
                 )
@@ -536,10 +509,10 @@ fn ambiguous_large_bodies_fail_before_virtual_candidate_amplification() {
     let pack = Pack::from_yaml(&source.to_string()).unwrap();
     let request = request(&["x"; 12]);
     assert!(matches!(
-        policy::evaluate_selected(&[(&pack, Profile::Recommended)], &[], &request),
+        policy::evaluate_selected(&[&pack], &[], &request),
         Err(Error::Limit)
     ));
-    let plan = Plan::compile(vec![(pack, Profile::Recommended)], None, json!({})).unwrap();
+    let plan = Plan::compile(vec![pack], None, json!({})).unwrap();
     assert!(matches!(
         plan.evaluate(&request, &|| Ok(()), true, true),
         Err(Error::Limit)

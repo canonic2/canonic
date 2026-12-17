@@ -14,7 +14,7 @@ Read the first two sections for your first rule, or choose a topic:
 | Constrain working directories or affected files | [Path restrictions](#restrict-paths) |
 | Understand a compound shell request | [Wrappers and shell commands](#understand-wrappers-and-shell-commands) |
 | Permit a documentation host or search | [Web rules](#allow-searches-and-documentation-fetches) |
-| Publish configurable, reusable rules | [Pack variables](#pack-variables-preconditions-and-templates) and [shared rule bodies](#share-rule-bodies-in-a-pack) |
+| Publish configurable, reusable rules | [Pack settings](#pack-settings-preconditions-and-templates) and [shared rule bodies](#share-rule-bodies-in-a-pack) |
 
 ## Your first rule
 
@@ -197,8 +197,8 @@ value: the match applies to every `--profile` occurrence in both phases, and
 `require_all` counts both phases together. Another profile, a missing profile
 or a second, different `--profile` gets the Deny. A request with an option the
 grammar does not declare does not match the rule; other rules decide it.
-A pack can replace the literal profile with `{var: profile}` so each project
-chooses its own, as described in pack variables below.
+A pack can replace the literal profile with `{setting: profile}` so each project
+chooses its own, as described in pack settings below.
 
 ### Conditions versus requirements
 
@@ -826,9 +826,8 @@ conditions:
 
 This rule needs `location-v1` and `structured-rules-v1`. See the
 [capability reference](rule-reference.md#capabilities) for other features.
-Pack documents also declare identity and release metadata. Their decisions can
-be scalar or complete monotonic Loose/Recommended/Strict maps; custom decisions
-are scalar.
+Pack documents also declare identity and release metadata. Pack and custom rule
+decisions are each one of `allow`, `ask` or `deny`.
 A pack rule can set `fallback: true` so it applies only when no other pack
 decides the request, such as a broad review rule a tool-specific pack replaces.
 
@@ -960,10 +959,9 @@ Hosts match exactly by default. Set `subdomains: true` in the URL predicate to
 include a domain's subdomains; this requires `url-subdomains-v1`. IP addresses
 still match exactly.
 
-From version 0.21.7, the `canonic/baseline` pack allows web searches in its
-Loose and Recommended profiles and asks in Strict, because a search can carry
-project text in its query. A matching custom rule, such as `search` above,
-takes precedence over the pack in either direction.
+The `canonic/baseline` pack allows web searches. A matching custom rule, such
+as `search` above, takes precedence over the pack in either direction, for
+example to ask before a search that could carry project text in its query.
 
 Fetch rules also decide plain `curl` and `wget` downloads in shell commands.
 With the `docs` rule above and a writable project folder,
@@ -1173,14 +1171,14 @@ Unknown keys, source nulls, duplicate keys, and unsupported schemas are rejected
 See the [rule reference](rule-reference.md) for fields and capabilities.
 Policy comparisons outside the finite literal model report incomplete.
 
-## Pack variables, preconditions and templates
+## Pack settings, preconditions and templates
 
-A pack can declare typed `variables` that each project sets for its own
+A pack can declare typed `settings` that each project sets for its own
 selection, such as a package manager or a cloud profile. A rule or precondition
-uses `{var: NAME}` wherever a text selector is accepted, and `when` tests switch
+uses `{setting: NAME}` wherever a text selector is accepted, and `when` tests switch
 entries on for particular values. Shield fills in values when it prepares the
 policy, so hooks evaluate ordinary literal rules. An entry that refers to a
-variable without a value is inactive: unset means no check.
+setting without a value is inactive: unset means no check.
 
 `preconditions` gate the whole pack. When a precondition's conditions match and
 none of its `requires_any` objects holds, the pack answers with its `on_unmet`
@@ -1190,8 +1188,8 @@ allows anything. In packs that declare `templates-v1`, reasons, guidance and
 `on_unmet` text can include `{{NAME}}`, which is replaced by the value.
 
 ```yaml
-capabilities: [structured-rules-v1, argument-rules-v1, variables-v1, preconditions-v1, templates-v1]
-variables:
+capabilities: [structured-rules-v1, argument-rules-v1, settings-v1, preconditions-v1, templates-v1]
+settings:
   package_manager:
     type: choice
     description: Package manager agents use
@@ -1201,38 +1199,42 @@ preconditions:
   - id: package-manager
     conditions: {domain: argv, executable: {one_of: [npm, pnpm, yarn]}, arguments: {kind: any}}
     requires_any:
-      - executable: {var: package_manager}
+      - executable: {setting: package_manager}
     on_unmet:
       decision: deny
       message: This project uses {{package_manager}}.
 rules:
   - id: npx-with-pnpm
-    when: [{var: package_manager, equals: pnpm}]
+    when: [{setting: package_manager, equals: pnpm}]
     conditions: {domain: argv, executable: npx, arguments: {kind: any}}
     decision: deny
 ```
 
-Variable types are `choice`, `string`, `list`, `boolean` and `path`. Use `choice`
+Setting types are `choice`, `string`, `list`, `boolean` and `path`. Use `choice`
 with `values` for a fixed selection, `string` for text, `list` for several text
 values, `boolean` for conditional activation, and `path` for a location.
 Each declaration includes a `description`; `required` and `default` control
-whether the project must supply a value. See
-[pack configuration](local-registry.md#pack-variables-and-rule-overrides) for
+whether the project must supply a value. An optional `group` is a short heading,
+at most 64 bytes on one line, that gathers related settings: setup questions
+show it before the setting's name, and the MCP `pack_info` settings view lists
+it with each setting.
+See [pack configuration](local-registry.md#pack-settings-and-rule-overrides) for
 setting values without editing the pack.
 
-Variables are also the pack's setup flow: `shield pack add` asks one question per
-variable in the order the pack declares them. An optional `setup` object words
+Settings are also the pack's setup flow: `shield pack add` asks one question per
+setting in the order the pack declares them. An optional `setup` object words
 the question. `question` replaces the description as the question text,
-`unset` labels the answer that leaves an optional variable unset, and `value`
+`unset` labels the answer that leaves an optional setting unset, and `value`
 and `placeholder` label the typed row of a string, path or free-text list.
-`ask_when` takes `when` tests on variables declared earlier and asks only when
+`ask_when` takes `when` tests on settings declared earlier and asks only when
 they hold:
 
 ```yaml
-variables:
+settings:
   profile:
     type: string
     description: Read-only profile agents must use
+    group: AWS access
     layer: local
     setup:
       question: Allow log filtering only with a specific profile?
@@ -1245,37 +1247,37 @@ variables:
     setup:
       unset: Any region
       value: Only this region
-      ask_when: [{var: profile, set: true}]
+      ask_when: [{setting: profile, set: true}]
 ```
 
-A skipped question keeps the variable's current value. A required variable
+A skipped question keeps the setting's current value. A required setting
 without a default cannot use `unset` or `ask_when`.
 
-### Parts of a variable
+### Parts of a setting
 
 A pack can use one string setting for a compound CLI name and its separate MCP
-fields. With `variable-parts-v1`, this text selector selects a zero-based component:
+fields. With `setting-parts-v1`, this text selector selects a zero-based component:
 
 ```yaml
 fields:
-  /owner: {text: {var: repository, split: {separator: /, index: 0}}}
-  /repo: {text: {var: repository, split: {separator: /, index: 1}}}
+  /owner: {text: {setting: repository, split: {separator: /, index: 0}}}
+  /repo: {text: {setting: repository, split: {separator: /, index: 1}}}
 ```
 
 For `repository: acme/web`, the fields must equal `acme` and `web`. The result is
 literal text, never a pattern. Declare a string `match` constraint to require the
 complete setting's shape. Separators contain 1–16 bytes without NUL; indexes are
 0–15. Missing or empty selected parts refuse preparation. An unset setting leaves
-the referencing entry inactive, as with ordinary variable selectors. Parts apply
+the referencing entry inactive, as with ordinary setting selectors. Parts apply
 to string and choice settings, and to lists inside a precondition's
 `requires_any` ([several values](#several-values-in-one-check)); booleans and
 paths cannot be split.
 
-### Prefixes built from a variable
+### Prefixes built from a setting
 
 A setting is often one piece of a longer argument, such as the repository in a
-GitHub API path. With `variable-prefixes-v1`, a `prefix` text selector can list
-parts: literal text and string or choice `{var}` references, including `split`
+GitHub API path. With `setting-prefixes-v1`, a `prefix` text selector can list
+parts: literal text and string or choice `{setting}` references, including `split`
 parts. Shield joins them into one literal prefix when it prepares the pack:
 
 ```yaml
@@ -1284,15 +1286,15 @@ arguments:
   prefix: [api]
   flags: [--paginate]
   values: []
-  operands: {match: {prefix: [repos/, {var: repository}, /]}, min: 1, max: 1}
+  operands: {match: {prefix: [repos/, {setting: repository}, /]}, min: 1, max: 1}
 ```
 
 For `repository: acme/web`, the operand must start with `repos/acme/web/`; end the
 parts with a separator so `repos/acme/web-other/` does not match. The joined text
-is never a pattern. With `variable-exact-parts-v1`, an `exact` selector joins its
+is never a pattern. With `setting-exact-parts-v1`, an `exact` selector joins its
 parts the same way and matches only the whole text, so
-`{exact: [repos/, {var: repository}]}` matches `repos/acme/web` and nothing
-longer. An `exact` list without a variable reference stays a literal value. A part list holds 1–16 parts and at least one reference; an
+`{exact: [repos/, {setting: repository}]}` matches `repos/acme/web` and nothing
+longer. An `exact` list without a setting reference stays a literal value. A part list holds 1–16 parts and at least one reference; an
 unset reference leaves the entry inactive. Booleans and paths cannot be parts;
 lists can inside a precondition's `requires_any`, described next.
 
@@ -1300,12 +1302,12 @@ lists can inside a precondition's `requires_any`, described next.
 
 A project often works with more than one value of a setting, such as a fork and
 its upstream repository. Declare the setting as a list of strings and project it
-inside a precondition's `requires_any`. With `variable-list-branches-v1`, Shield
+inside a precondition's `requires_any`. With `setting-list-branches-v1`, Shield
 repeats each branch that splits a list or uses it as a prefix part once per
 item, so every part in one copy comes from the same item:
 
 ```yaml
-variables:
+settings:
   repository:
     type: list
     description: Exact OWNER/REPO values
@@ -1316,8 +1318,8 @@ preconditions:
     conditions: {domain: mcp, server: github, tool: {glob: "*"}}
     requires_any:
       - fields:
-          /owner: {text: {var: repository, split: {separator: /, index: 0}}}
-          /repo: {text: {var: repository, split: {separator: /, index: 1}}}
+          /owner: {text: {setting: repository, split: {separator: /, index: 0}}}
+          /repo: {text: {setting: repository, split: {separator: /, index: 1}}}
     on_unmet: {decision: deny, message: "Use one of {{repository}}."}
 ```
 
@@ -1331,11 +1333,11 @@ so changing a setting from a string to a list keeps existing bindings.
 
 ### Optional checks
 
-A `{var}` reference turns its whole entry off while the variable is unset. To
+A `{setting}` reference turns its whole entry off while the setting is unset. To
 keep the rule and drop only one check instead, an option grammar accepts two
 forms:
 
-- `match: {var: NAME, unset: any}` on a valued option accepts any value while
+- `match: {setting: NAME, unset: any}` on a valued option accepts any value while
   `NAME` is unset, and only the bound value once it is set.
 - An item of `require_all`, `require_any` or `forbid` can be
   `{name: OPTION, when: [TESTS]}`; the option is listed only while the tests hold.
@@ -1366,24 +1368,24 @@ region until the project sets them, then requires each value that is set:
         leading:
           flags: []
           values:
-            - {name: --profile, match: {var: profile, unset: any}}
-            - {name: --region, match: {var: region, unset: any}}
+            - {name: --profile, match: {setting: profile, unset: any}}
+            - {name: --region, match: {setting: region, unset: any}}
         prefix: [logs, filter-log-events]
         flags: []
         values:
-          - {name: --profile, match: {var: profile, unset: any}}
-          - {name: --region, match: {var: region, unset: any}}
+          - {name: --profile, match: {setting: profile, unset: any}}
+          - {name: --region, match: {setting: region, unset: any}}
           - --log-group-name
           - --filter-pattern
         operands: false
         require_all:
-          - {name: --profile, when: [{var: profile, set: true}]}
-          - {name: --region, when: [{var: region, set: true}]}
+          - {name: --profile, when: [{setting: profile, set: true}]}
+          - {name: --region, when: [{setting: region, set: true}]}
     on_unmet:
       decision: deny
 ```
 
-The rule has no `message`, because a template naming an unset variable would
+The rule has no `message`, because a template naming an unset setting would
 turn the rule off. Agents are told what failed instead, for example
 `--profile must be acme-read-only.` or `Missing required option: --profile.`
 
@@ -1416,7 +1418,7 @@ Two things to keep in mind:
 
 `agents.codex.prefixes`, which needs the `agent-outputs-v1` capability, lists
 the command prefixes for one rule. Shield publishes declarations
-from selected packs after applying their profiles, conditions and overrides,
+from selected packs after applying their settings, conditions and overrides,
 and from active custom rules. An effective Allow with a declared prefix
 contributes to `.codex/rules/shield.rules`. Ask, Deny and disabled rules
 contribute nothing. An ordinary Allow needs a prefix declaration to grant
@@ -1579,14 +1581,14 @@ Turning the rule off, changing its decision to Ask or Deny, or failing its
 `when` removes its prefix from the next projection. Review the proposed host
 access and restart Codex after the file changes. See
 [project setup](claude-project.md) for how to refresh a missing or stale file.
-`shield rule list --json` reports, for each entry that depends on variables or is
+`shield rule list --json` reports, for each entry that depends on settings or is
 overridden, the values it used and the resolved rule, or why it is inactive.
-Invalid variable references and templates report the owning entry and field,
-the relevant variable names and the selected pack when available. Use that
+Invalid setting references and templates report the owning entry and field,
+the relevant setting names and the selected pack when available. Use that
 location to correct the source or binding. These errors omit configured values;
-an oversized rendered message identifies its field and variables without
+an oversized rendered message identifies its field and settings without
 printing the rendered text.
-Project custom rules do not accept variables, `when` or templates.
+Project custom rules do not accept settings, `when` or templates.
 
 ## Share rule bodies in a pack
 

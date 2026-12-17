@@ -1,7 +1,7 @@
 # Configure project MCP servers
 
 Shield automatically applies installed pack permissions to matching MCP servers
-configured in Claude Code and Codex. Choose a pack/profile and confirm it, and its
+configured in Claude Code and Codex. Choose a pack and confirm it, and its
 MCP rules apply without another association or per-tool host approval setup.
 Adding a permission pack never enables or launches a server.
 
@@ -46,15 +46,15 @@ workspace folder, or an untrusted project, leaves them out. Discovery never
 writes trust or approval settings. Host-only approvals or session overrides
 that these files cannot establish remain outside automatic identification.
 
-Once a pack update is reviewed and written, new rules take effect under its
-selected profile. Existing host approval entries for old tool names do not limit
+Once a pack update is reviewed and written, its new rules take effect.
+Existing host approval entries for old tool names do not limit
 Shield's current rules. A newly configured matching server or an alias rename
 needs no pack reinstallation or Shield configuration edit. A tool with no matching
 rule follows ordinary policy fallback; a new name does not inherit an old name's
 permission by similarity.
 
 Run `shield status` or `shield doctor` to inspect discovered aliases, matched
-packs/profiles and unsupported or ambiguous configuration. Shield's native hooks
+packs and unsupported or ambiguous configuration. Shield's native hooks
 must be installed and loaded for decisions to reach the agent. Codex uses its
 PermissionRequest hook to allow a call that otherwise needs a generic tool prompt.
 Shell prefix rules do not decide MCP calls.
@@ -263,7 +263,7 @@ approve private connection settings.
 Read-only automatic matching uses the installed pack's authority without an
 additional connection confirmation or configuration write.
 Permission-only MCP proposals retain the existing `policy_apply` workflow.
-Changing a pack variable or release that changes resolved connection settings
+Changing a pack setting or release that changes resolved connection settings
 also requires the connection-settings form; a mixed proposal is never partly written.
 
 ## Write MCP permission rules
@@ -271,7 +271,7 @@ also requires the connection-settings form; a mixed proposal is never partly wri
 Pack rules use the integration-scoped `mcp` domain; exact-request MCP captures
 are project-only, so a pack cannot escape association through a captured request.
 
-Use ordinary profiles, requirements, preconditions and custom overrides. For
+Use ordinary requirements, preconditions, pack settings and custom overrides. For
 example, an explicit region requirement fails when the field is absent, null or
 outside the allowed set:
 
@@ -324,13 +324,13 @@ Codex configuration. Shield's own tool approval selections remain separate.
 A pack declares `mcp_integrations` keyed by integration ID. Each definition has
 `transport: stdio|http`, typed `fields` over the transport object, and optional
 `defaults`. Declare `mcp-integrations-v1`. Defaults may use whole-value typed
-references such as `env: {ACME_PROFILE: {var: profile}}`; existing variable
+references such as `env: {ACME_PROFILE: {setting: profile}}`; existing setting
 bindings supply the value and layer. Unset optional values make those defaults
 unavailable without disabling command-only use of the pack. References are not
 string interpolation.
-Pack admission checks the resolved sample's transport shape even when variables
+Pack admission checks the resolved sample's transport shape even when settings
 are unset: environment entries must resolve to strings and arguments to a string
-array. Errors name the integration and referenced variables without their values.
+array. Errors name the integration and referenced settings without their values.
 Endpoint syntax and integration predicates are checked against actual resolved
 settings, rather than placeholder sample strings.
 
@@ -383,9 +383,8 @@ a change of the agents each tool decision applies to.
 
 An integration can declare up to 2048 tools. Each name is exact and unqualified,
 with up to 128 ASCII letters, digits, underscores or hyphens. The `__` separator
-is reserved. A tool can use a single decision or a `loose`, `recommended`, and
-`strict` decision map. Shield uses the active profile and the configured alias of
-a matching server. For the alias `images`, the example writes
+is reserved. Each tool has one decision: `allow`, `ask` or `deny`. Shield uses
+the configured alias of a matching server. For the alias `images`, the example writes
 `mcp__images__image_edit` to `permissions.allow` in `.claude/settings.local.json`.
 
 Shield publishes these entries during reviewed setup, policy activation and
@@ -447,8 +446,6 @@ covered by [Codex prefix rules](policy-rules.md#codex-prefix-rules). Declare:
   prompt.
 - **Deny** only for a tool the pack denies on every call. The agent then blocks
   or hides the tool before Shield sees it, so no Shield rule can allow a call.
-  When the decision differs by profile, use a `loose`, `recommended` and
-  `strict` map.
 - **No Ask.** A native Ask makes the agent prompt on every call, even calls
   Shield allows.
 

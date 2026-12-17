@@ -222,7 +222,7 @@ fn assert_command_checks_against_active_policy(
 #[test]
 fn policy_propose_reports_the_deciding_pack_without_a_superseded_shell_requirement() {
     let pack = |id, executable| {
-        json!({"schema_version":1,"kind":"pack","id":id,
+        json!({"schema_version":2,"kind":"pack","id":id,
         "version":"1.0.0","description":"Acme test fixture","license":"MIT",
         "maintainers":["Acme"],"engines":{"shield":"*"},
         "capabilities":["argument-rules-v1","structured-rules-v1"],
@@ -231,8 +231,8 @@ fn policy_propose_reports_the_deciding_pack_without_a_superseded_shell_requireme
         .to_string()
     };
     let config = json!({"schema_version":1,"rules":"rules.yml","packs":[
-        {"id":"acme/selected","version":"1.0.0","path":"selected.yml","profile":"recommended"},
-        {"id":"acme/other","version":"1.0.0","path":"other.yml","profile":"recommended"}
+        {"id":"acme/selected","version":"1.0.0","path":"selected.yml"},
+        {"id":"acme/other","version":"1.0.0","path":"other.yml"}
     ]});
     let rules = crate::policy::rules::document(&[]).unwrap().to_string();
     let bundle = Bundle::capture(
@@ -301,7 +301,7 @@ fn development_watch_proposal_and_replay_complete_within_default_deadline() {
     let pack = serde_saphyr::to_string(&pack).unwrap();
     let config = json!({"schema_version":1,"rules":"rules.yml",
         "packs":[{"id":"acme/development","version":"1.0.0",
-            "path":"development.yml","profile":"recommended"}]});
+            "path":"development.yml"}]});
     let rules = crate::policy::rules::document(&[]).unwrap().to_string();
     let bundle = Bundle::capture(&config.to_string(), &[pack], Some(&rules)).unwrap();
     let (root, mut context, _connection) = fixture_with(&bundle);
@@ -1131,7 +1131,7 @@ fn development_pack() -> String {
                         "flags":flags,"values":[],"operands":false}}})
         })
         .collect();
-    json!({"schema_version":1,"kind":"pack","id":"acme/development",
+    json!({"schema_version":2,"kind":"pack","id":"acme/development",
         "version":"1.0.0","description":"Acme development fixture","license":"MIT",
         "maintainers":["Acme"],"engines":{"shield":"*"},
         "capabilities":["argument-rules-v1","structured-rules-v1"],"rules":rows})
@@ -1143,7 +1143,7 @@ fn development_rule_proposals_complete_without_activating_policy() {
     let pack = development_pack();
     let config = json!({"schema_version":1,"rules":"rules.yml",
         "packs":[{"id":"acme/development","version":"1.0.0",
-            "path":"development.yml","profile":"recommended"}]});
+            "path":"development.yml"}]});
     let rules = crate::policy::rules::document(&[]).unwrap().to_string();
     let bundle = Bundle::capture(&config.to_string(), &[pack], Some(&rules)).unwrap();
     let (root, mut context, _connection) = fixture_with(&bundle);

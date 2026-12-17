@@ -27,7 +27,7 @@ pub(crate) fn reviewed_artifact(digest: &str) -> Option<ReviewedArtifact> {
 }
 
 pub(super) fn required_capability(pack: &PackDocument) -> Option<&'static str> {
-    (pack.id == "canonic/docker" && pack.variables.contains_key("docker_trusted_exec_contexts"))
+    (pack.id == "canonic/docker" && pack.settings.contains_key("docker_trusted_exec_contexts"))
         .then_some(TRUSTED_EXEC_CAPABILITY)
 }
 

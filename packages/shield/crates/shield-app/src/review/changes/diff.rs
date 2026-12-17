@@ -1,6 +1,6 @@
 //! Structured differences between the active policy and a candidate: packs
-//! added, removed, updated, re-profiled, switched between pinned and tracking
-//! or between direct and dependency selections, pack variable values and rule
+//! added, removed, updated, switched between pinned and tracking or between
+//! direct and dependency selections, pack setting values and rule
 //! overrides, custom rules added, removed or edited, and access path changes.
 //! Changes to the uncommitted local layer carry `"layer":"local"`. Reviews and
 //! receipts carry them.
@@ -89,7 +89,7 @@ pub(in crate::review) fn between(
             "shared_default_mode":old["default_mode"], "shared_ask_fallback":old["ask_fallback"],
             "local_default_mode":local["default_mode"], "local_ask_fallback":local["ask_fallback"],
             "selected_packs":new["packs"].as_array().into_iter().flatten().map(|row| {
-                json!({"id":row["id"],"version":row["version"],"profile":row["profile"],"layer":row["layer"]})
+                json!({"id":row["id"],"version":row["version"],"layer":row["layer"]})
             }).collect::<Vec<_>>()
         }));
     }
@@ -165,7 +165,6 @@ fn mcp_tool_declarations(
         let id = selection["registry_identity"]
             .as_str()
             .map_or_else(|| id.to_owned(), |registry| format!("{registry}/{id}"));
-        let profile = selection["profile"].as_str().unwrap_or("recommended");
         for (integration, definition) in pack["mcp_integrations"].as_object().into_iter().flatten()
         {
             let matcher = json!([definition["transport"], definition["fields"]]).to_string();
@@ -175,7 +174,7 @@ fn mcp_tool_declarations(
                 ("claude", &definition["agents"]["claude"]["permissions"])
             };
             for (tool, decision) in permissions.as_object().into_iter().flatten() {
-                if let Some(decision) = decision.as_str().or_else(|| decision[profile].as_str()) {
+                if let Some(decision) = decision.as_str() {
                     declarations.insert(
                         (id.clone(), integration.clone(), tool.clone()),
                         McpToolDeclaration {
@@ -316,7 +315,7 @@ pub(in crate::review) fn migration_lines(
             }
         }
     }
-    lines.push("Selected packs, profiles and authored rules keep their ownership.".into());
+    lines.push("Selected packs and authored rules keep their ownership.".into());
     for row in change["selected_packs"].as_array().into_iter().flatten() {
         let layer = if row["layer"] == "local" {
             "local only"
@@ -324,10 +323,9 @@ pub(in crate::review) fn migration_lines(
             "shared"
         };
         lines.push(format!(
-            "Keep {} {} with profile {} ({layer}).",
+            "Keep {} {} ({layer}).",
             render(&row["id"]),
-            render(&row["version"]),
-            render(&row["profile"])
+            render(&row["version"])
         ));
     }
     lines
@@ -340,7 +338,7 @@ fn layered(row: &Value, field: &str) -> (Value, Value) {
         return (json!({}), row[field].clone());
     }
     let mut local = row["local"][field].clone();
-    let removed = if field == "variables" {
+    let removed = if field == "settings" {
         "unset"
     } else {
         "clear_overrides"
@@ -391,7 +389,7 @@ fn packs(before: &Value, after: &Value) -> Vec<Value> {
     for row in &after {
         let pack = |change: &str| {
             let mut entry = json!({"kind":"pack","change":change,"id":row["id"],"version":row["version"],
-                "profile":row["profile"],"dependency":row["direct"] == false,"mode":mode(row),"digest":row["digest"]});
+                "dependency":row["direct"] == false,"mode":mode(row),"digest":row["digest"]});
             if row["layer"] == "local" {
                 entry["layer"] = json!("local");
             }
@@ -403,11 +401,6 @@ fn packs(before: &Value, after: &Value) -> Vec<Value> {
                 if old["version"] != row["version"] {
                     let mut change = pack("updated");
                     change["from"] = old["version"].clone();
-                    changes.push(change);
-                }
-                if old["profile"] != row["profile"] {
-                    let mut change = pack("profile");
-                    change["from"] = old["profile"].clone();
                     changes.push(change);
                 }
                 if mode(old) != mode(row) {
@@ -429,7 +422,7 @@ fn packs(before: &Value, after: &Value) -> Vec<Value> {
         .filter(|old| !after.iter().any(|row| key(row) == key(old)))
     {
         let mut removed = json!({"kind":"pack","change":"removed","id":old["id"],"version":old["version"],
-            "profile":old["profile"],"dependency":old["direct"] == false,"mode":mode(old)});
+            "dependency":old["direct"] == false,"mode":mode(old)});
         if old["layer"] == "local" {
             removed["layer"] = json!("local");
         }
@@ -438,8 +431,8 @@ fn packs(before: &Value, after: &Value) -> Vec<Value> {
     changes
 }
 
-/// Variable values and overrides of retained and newly selected packs.
-/// A newly selected pack's overrides are compared with its selected profile.
+/// Setting values and overrides of retained and newly selected packs.
+/// A newly selected pack's overrides are compared with its own artifact.
 fn settings(before: &Value, after: &Value) -> Vec<Value> {
     let selections = |candidate: &Value| {
         crate::configuration::layers::merged(candidate)
@@ -456,23 +449,11 @@ fn settings(before: &Value, after: &Value) -> Vec<Value> {
             .enumerate()
             .find(|(_, old)| key(old) == key(row));
         let artifact = after["packs"][index].as_str().unwrap_or_default();
-        let profile = |selection: &Value| {
-            serde_json::from_value::<crate::policy::Profile>(selection["profile"].clone())
-                .unwrap_or_default()
-        };
-        let selected_profile = profile(row);
-        let (old, old_artifact, old_profile) = previous.map_or(
-            (&Value::Null, artifact, selected_profile),
-            |(old_index, old)| {
-                (
-                    old,
-                    before["packs"][old_index].as_str().unwrap_or_default(),
-                    profile(old),
-                )
-            },
-        );
+        let (old, old_artifact) = previous.map_or((&Value::Null, artifact), |(old_index, old)| {
+            (old, before["packs"][old_index].as_str().unwrap_or_default())
+        });
         let (old_effective, new_effective) = (effective_overrides(old), effective_overrides(row));
-        for (field, kind) in [("variables", "variable"), ("overrides", "override")] {
+        for (field, kind) in [("settings", "setting"), ("overrides", "override")] {
             let (old_shared, old_local) = layered(old, field);
             let (new_shared, new_local) = layered(row, field);
             for (layer, was_map, now_map) in [
@@ -506,8 +487,6 @@ fn settings(before: &Value, after: &Value) -> Vec<Value> {
                             old_artifact,
                             artifact,
                             name,
-                            old_profile,
-                            selected_profile,
                             parse(&old_effective[name]).as_ref(),
                             parse(&new_effective[name]).as_ref()
                         ));
@@ -516,13 +495,9 @@ fn settings(before: &Value, after: &Value) -> Vec<Value> {
                         if previous.is_none()
                             && let Ok(Some(rule)) = crate::policy::inspect_pack_rule(artifact, name)
                         {
-                            let profile = row["profile"].as_str().unwrap_or("recommended");
-                            let selected = |decision: &Value| {
-                                decision.get(profile).unwrap_or(decision).clone()
-                            };
-                            entry["profile_default"] = json!({
-                                "decision":selected(&rule["decision"]),
-                                "on_unmet":selected(&rule["on_unmet"]["decision"])
+                            entry["pack_default"] = json!({
+                                "decision":rule["decision"],
+                                "on_unmet":rule["on_unmet"]["decision"]
                             });
                         }
                     }
@@ -585,27 +560,29 @@ mod tests {
     }
 
     #[test]
-    fn mcp_tool_review_shows_profile_changes_and_removals() {
-        let source = json!({"capabilities":["mcp-tool-permissions-v1"],"mcp_integrations":{"images":{
-            "permissions":{"image_edit":{"loose":"allow","recommended":"ask","strict":"deny"}}}}});
-        let with_pack = json!({"packs":[source.to_string()]});
-        let config = |profile| json!({"packs":[{"id":"acme/images","profile":profile}]});
-        let recommended = config("recommended");
-        let strict = config("strict");
-        let changed = mcp_tool_changes(&with_pack, &recommended, &with_pack, &strict).unwrap();
+    fn mcp_tool_review_shows_decision_changes_and_removals() {
+        let source = |decision: &str| {
+            json!({"capabilities":["mcp-tool-permissions-v1"],"mcp_integrations":{"images":{
+                "permissions":{"image_edit":decision}}}})
+        };
+        let asks = json!({"packs":[source("ask").to_string()]});
+        let denies = json!({"packs":[source("deny").to_string()]});
+        let config = json!({"packs":[{"id":"acme/images"}]});
+        assert!(mcp_tool_changes(&asks, &config, &asks, &config).is_none());
+        let changed = mcp_tool_changes(&asks, &config, &denies, &config).unwrap();
         assert_eq!(changed["kind"], "mcp_tool_permissions");
         assert_eq!(
             changed["entries"][0],
             json!({"pack":"acme/images","integration":"images","tool":"image_edit","agents":"all","before":"ask","after":"deny"})
         );
-        let removed = mcp_tool_changes(&with_pack, &strict, &Value::Null, &Value::Null).unwrap();
+        let removed = mcp_tool_changes(&denies, &config, &Value::Null, &Value::Null).unwrap();
         assert_eq!(removed["entries"][0]["before"], "deny");
         assert!(removed["entries"][0]["after"].is_null());
-        let mut retargeted = source;
+        let mut retargeted = source("deny");
         retargeted["mcp_integrations"]["images"]["fields"] =
             json!({"/command":{"exact":"acme-images"}});
         let retargeted = json!({"packs":[retargeted.to_string()]});
-        let matching = mcp_tool_changes(&with_pack, &strict, &retargeted, &strict).unwrap();
+        let matching = mcp_tool_changes(&denies, &config, &retargeted, &config).unwrap();
         assert_eq!(matching["entries"][0]["matching_changed"], true);
         assert_eq!(matching["entries"][0]["after"], "deny");
     }
@@ -616,7 +593,7 @@ mod tests {
             "agents":{"claude":{"permissions":{"image_edit":"allow"}}}}}});
         let neutral = json!({"capabilities":["mcp-tool-permissions-v1"],"mcp_integrations":{"images":{
             "permissions":{"image_edit":"allow"}}}});
-        let config = json!({"packs":[{"id":"acme/images","profile":"recommended"}]});
+        let config = json!({"packs":[{"id":"acme/images"}]});
         let before = json!({"packs":[legacy.to_string()]});
         let after = json!({"packs":[neutral.to_string()]});
         assert!(mcp_tool_changes(&before, &config, &before, &config).is_none());
@@ -661,8 +638,8 @@ mod tests {
         }
     }
 
-    fn row(id: &str, version: &str, profile: &str, direct: bool) -> Value {
-        json!({"source_identity":"acme-source","id":id,"version":version,"profile":profile,"direct":direct,"digest":"0".repeat(64)})
+    fn row(id: &str, version: &str, direct: bool) -> Value {
+        json!({"source_identity":"acme-source","id":id,"version":version,"direct":direct,"digest":"0".repeat(64)})
     }
 
     #[test]
@@ -691,8 +668,10 @@ mod tests {
 
     #[test]
     fn packs_rules_and_access_paths_report_each_kind_of_change() {
-        let before_meta = json!({"installed":[row("acme/git","1.0.0","recommended",true),row("acme/old","1.0.0","loose",true)]});
-        let after_meta = json!({"installed":[row("acme/git","1.1.0","strict",true),row("acme/new","2.0.0","recommended",false)]});
+        let before_meta =
+            json!({"installed":[row("acme/git","1.0.0",true),row("acme/old","1.0.0",true)]});
+        let after_meta =
+            json!({"installed":[row("acme/git","1.1.0",true),row("acme/new","2.0.0",false)]});
         let rule = |id: &str, reason: &str| json!({"id":id,"decision":"allow","reason":reason});
         let document = |rules: Vec<Value>| json!({"rules":rules}).to_string();
         let before = json!({"config":json!({"access_paths":{"read":["/srv/acme"]}}).to_string(),"rules":document(vec![rule("keep","Acme"),rule("edit","Old"),rule("drop","Acme")])});
@@ -715,7 +694,6 @@ mod tests {
             summary,
             [
                 "pack updated acme/git",
-                "pack profile acme/git",
                 "pack added acme/new",
                 "pack removed acme/old",
                 "rule edited edit",
@@ -724,8 +702,8 @@ mod tests {
                 "access_paths changed ",
             ]
         );
-        assert_eq!(changes[2]["dependency"], true);
-        assert_eq!(changes[1]["from"], "recommended");
+        assert_eq!(changes[1]["dependency"], true);
+        assert_eq!(changes[0]["from"], "1.0.0");
         assert_eq!(
             between(&before_meta, &before, &before_meta, &before),
             json!([])
@@ -734,10 +712,11 @@ mod tests {
 
     #[test]
     fn pinned_tracking_and_dependency_direct_switches_are_reported() {
-        let mut pinned = row("acme/git", "1.0.0", "recommended", true);
+        let mut pinned = row("acme/git", "1.0.0", true);
         pinned["pinned"] = json!(true);
-        let before = json!({"installed":[pinned, row("acme/lib","1.0.0","recommended",false)]});
-        let after = json!({"installed":[row("acme/git","1.0.0","recommended",true), row("acme/lib","1.0.0","recommended",true)]});
+        let before = json!({"installed":[pinned, row("acme/lib","1.0.0",false)]});
+        let after =
+            json!({"installed":[row("acme/git","1.0.0",true), row("acme/lib","1.0.0",true)]});
         let candidate = json!({});
         let changes = between(&before, &candidate, &after, &candidate);
         let changes = changes.as_array().unwrap();
@@ -776,8 +755,8 @@ mod tests {
     }
 
     #[test]
-    fn variable_values_and_overrides_report_changes_and_flag_widening() {
-        let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[
+    fn setting_values_and_overrides_report_changes_and_flag_widening() {
+        let pack = json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[
             {"id":"lint","decision":"deny","conditions":{}},
             {"id":"read","decision":"allow","conditions":{}}
         ]}).to_string();
@@ -789,9 +768,9 @@ mod tests {
             json!({"config":json!({"packs":[entry]}).to_string(),"packs":[pack]})
         };
         let before =
-            candidate(json!({"variables":{"tool":"make","stale":"x"},"overrides":{"read":"deny"}}));
+            candidate(json!({"settings":{"tool":"make","stale":"x"},"overrides":{"read":"deny"}}));
         let after =
-            candidate(json!({"variables":{"tool":"just","new":"y"},"overrides":{"lint":"ask"}}));
+            candidate(json!({"settings":{"tool":"just","new":"y"},"overrides":{"lint":"ask"}}));
         let meta = json!({"installed":[]});
         let changes = between(&meta, &before, &meta, &after);
         let summary: Vec<_> = changes
@@ -811,9 +790,9 @@ mod tests {
         assert_eq!(
             summary,
             [
-                "variable set new null",
-                "variable removed stale null",
-                "variable changed tool null",
+                "setting set new null",
+                "setting removed stale null",
+                "setting changed tool null",
                 "override set lint true",
                 "override removed read true",
             ]
@@ -823,7 +802,7 @@ mod tests {
             &after,
             &meta,
             &candidate(
-                json!({"variables":{"tool":"just","new":"y"},"overrides":{"lint":"deny","read":"off"}}),
+                json!({"settings":{"tool":"just","new":"y"},"overrides":{"lint":"deny","read":"off"}}),
             ),
         );
         assert!(
@@ -837,53 +816,51 @@ mod tests {
     }
 
     #[test]
-    fn override_review_uses_selected_profiles_and_both_artifacts() {
+    fn override_review_compares_against_both_artifacts() {
         let pack = |decision: Value| {
             json!({
-                "schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0",
+                "schema_version":2,"kind":"pack","id":"acme/tools","version":"1.0.0",
                 "description":"Acme","license":"MIT","maintainers":["Acme"],
                 "engines":{"shield":"*"},"capabilities":["structured-rules-v1"],
                 "rules":[{"id":"inspect","decision":decision,"conditions":{}}]
             })
             .to_string()
         };
-        let candidate = |profile: &str, overrides: Value, source: &str| {
+        let candidate = |overrides: Value, source: &str| {
             json!({
                 "config":json!({"packs":[{
-                    "id":"acme/tools","profile":profile,"overrides":overrides
+                    "id":"acme/tools","overrides":overrides
                 }]}).to_string(),"packs":[source]
             })
         };
-        let source = pack(json!({"loose":"allow","recommended":"ask","strict":"deny"}));
-        for (profile, widens) in [("loose", true), ("recommended", false), ("strict", false)] {
-            let before = candidate(profile, json!({"inspect":"ask"}), &source);
-            let after = candidate(profile, json!({}), &source);
+        let source = pack(json!("ask"));
+        for (removed, widens) in [("ask", false), ("deny", true)] {
+            let before = candidate(json!({"inspect":removed}), &source);
+            let after = candidate(json!({}), &source);
             let changes = settings(&before, &after);
             assert_eq!(changes.len(), 1);
             assert_eq!(changes[0]["widens"], widens, "{changes:?}");
         }
-        let before = candidate("recommended", json!({}), &pack(json!("deny")));
-        let after = candidate(
-            "recommended",
-            json!({"inspect":"ask"}),
-            &pack(json!("allow")),
-        );
-        assert_eq!(settings(&before, &after)[0]["widens"], true);
-        let before = candidate("strict", json!({"inspect":"ask"}), &source);
-        let after = candidate("loose", json!({}), &source);
+        let before = candidate(json!({}), &pack(json!("deny")));
+        let after = candidate(json!({"inspect":"ask"}), &pack(json!("allow")));
         assert_eq!(settings(&before, &after)[0]["widens"], true);
         let mut gated: Value = serde_json::from_str(&source).unwrap();
+        gated["capabilities"] = json!([
+            "structured-rules-v1",
+            "argument-rules-v1",
+            "preconditions-v1"
+        ]);
         gated["preconditions"] = json!([{
             "id":"gate","conditions":{"domain":"argv","executable":"acme"},
             "requires_any":[{"arguments":{"kind":"exact","values":["inspect"]}}],
-            "on_unmet":{"decision":{"loose":"ask","recommended":"ask","strict":"deny"}}
+            "on_unmet":{"decision":"ask"}
         }]);
         let gated = gated.to_string();
-        let before = candidate("loose", json!({"gate":{"on_unmet":"deny"}}), &gated);
-        let after = candidate("loose", json!({}), &gated);
+        let before = candidate(json!({"gate":{"on_unmet":"deny"}}), &gated);
+        let after = candidate(json!({}), &gated);
         assert_eq!(settings(&before, &after)[0]["widens"], true);
-        let before = candidate("recommended", json!({"inspect":"off"}), &source);
-        let after = candidate("recommended", json!({"inspect":"allow"}), &source);
+        let before = candidate(json!({"inspect":"off"}), &source);
+        let after = candidate(json!({"inspect":"allow"}), &source);
         assert_eq!(
             settings(&before, &after)[0]["widens"],
             true,

@@ -40,7 +40,7 @@ impl Registry {
     }
 
     fn release(&mut self, name: &str, version: &str, dependency: Option<&str>) {
-        let mut pack = json!({"schema_version":1,"id":format!("acme/{name}"),"version":version,"description":"Acme TLS dependency fixture","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":[],"rules":[],"kind":"pack"});
+        let mut pack = json!({"schema_version":2,"id":format!("acme/{name}"),"version":version,"description":"Acme TLS dependency fixture","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":[],"rules":[],"kind":"pack"});
         if let Some(dependency) = dependency {
             pack["dependencies"] =
                 json!([{"pack":format!("acme/{dependency}"),"requirement":format!("^{version}")}]);
@@ -123,7 +123,6 @@ fn propose(context: &Context, connection: &Connection, kind: &str, key: &str) ->
     let mut change = json!({"kind":kind});
     if kind == "pack_add" {
         change["reference"] = json!("hosted/acme/parent");
-        change["profile"] = json!("strict");
     }
     call(
         context,
@@ -183,7 +182,7 @@ fn signed_https_add_and_update_capture_transitive_closures_for_offline_confirmat
     let rows = installed.operator["installed"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().all(|r| r["version"] == "1.0.0"
-        && r["profile"] == "strict"
+        && r.get("profile").is_none()
         && r["source"]["key"].is_string()));
     assert_eq!(rows.iter().filter(|r| r["direct"] == true).count(), 1);
     assert!(
@@ -209,7 +208,6 @@ fn signed_https_add_and_update_capture_transitive_closures_for_offline_confirmat
         assert_eq!(row["version"], "2.0.0");
         let previous = rows.iter().find(|r| r["id"] == row["id"]).unwrap();
         assert_eq!(row["selector"], previous["selector"]);
-        assert_eq!(row["profile"], previous["profile"]);
     }
 }
 
@@ -314,7 +312,7 @@ fn signed_https_pinned_parents_constrain_targeted_updates_and_move_on_update_all
         &context,
         &connection,
         "policy_propose",
-        &json!({"change":{"kind":"pack_add","reference":"hosted/acme/parent@1.0.0","profile":"strict"},"idempotency_key":"pinned"}),
+        &json!({"change":{"kind":"pack_add","reference":"hosted/acme/parent@1.0.0"},"idempotency_key":"pinned"}),
         &|| Ok(()),
     );
     commit(&context, &added);
@@ -344,7 +342,7 @@ fn signed_https_pinned_parents_constrain_targeted_updates_and_move_on_update_all
     let child = rows.iter().find(|r| r["id"] == "acme/child").unwrap();
     assert_eq!(child["version"], "1.1.0");
     assert_eq!(child["direct"], false);
-    assert_eq!(child["profile"], "strict");
+    assert!(child.get("profile").is_none());
     let updated = propose(&context, &connection, "pack_update", "update-pins");
     assert!(registry.requests("catalog.json") > 0);
     drop(registry);
@@ -358,7 +356,7 @@ fn signed_https_pinned_parents_constrain_targeted_updates_and_move_on_update_all
         .unwrap();
     assert_eq!(parent["version"], "2.0.0");
     assert_eq!(parent["pinned"], true);
-    assert_eq!(parent["profile"], "strict");
+    assert!(parent.get("profile").is_none());
 }
 
 #[test]
@@ -367,13 +365,13 @@ fn signed_https_invalid_dependency_graphs_refuse_before_operator_review() {
         "foreign",
         "cycle",
         "version",
-        "profile",
+        "profiles",
         "artifact-identity",
         "shield-version",
     ] {
         let mut registry = Registry::new();
         let (root, context, connection) = project(&registry);
-        let mut pack = json!({"schema_version":1,"id":"acme/child","version":"2.0.0","description":"Acme invalid dependency","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":[],"rules":[],"kind":"pack"});
+        let mut pack = json!({"schema_version":2,"id":"acme/child","version":"2.0.0","description":"Acme invalid dependency","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":[],"rules":[],"kind":"pack"});
         match failure {
             "foreign" => {
                 pack["dependencies"] =
@@ -385,7 +383,8 @@ fn signed_https_invalid_dependency_graphs_refuse_before_operator_review() {
             "version" => {
                 pack["dependencies"] = json!([{"pack":"acme/missing","requirement":"^9"}]);
             }
-            "profile" => {
+            // Dependency declarations carry no profile map in pack format 2.
+            "profiles" => {
                 pack["dependencies"] = json!([{"pack":"acme/parent","requirement":"^1","profiles":{"loose":"strict","recommended":"loose","strict":"strict"}}]);
             }
             "shield-version" => pack["engines"] = json!({"shield":"^99"}),
@@ -420,7 +419,7 @@ fn cross_source_https_closures_verify_each_enrolled_key_and_confirm_offline() {
         let mut a = Registry::new();
         let b = Registry::new();
         let foreign = enrollment(&trusted(), b.server.url()).unwrap();
-        let parent = json!({"schema_version":1,"id":"acme/parent","version":"2.0.0","description":"Acme foreign HTTPS dependency","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":[{"pack":"acme/bridge","requirement":"^1","registry":foreign.identity()}],"rules":[],"kind":"pack"});
+        let parent = json!({"schema_version":2,"id":"acme/parent","version":"2.0.0","description":"Acme foreign HTTPS dependency","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":[{"pack":"acme/bridge","requirement":"^1","registry":foreign.identity()}],"rules":[],"kind":"pack"});
         a.artifact(&parent);
         a.publish(2);
         let (root, context, connection) = project(&a);
@@ -442,7 +441,7 @@ fn cross_source_https_closures_verify_each_enrolled_key_and_confirm_offline() {
             &context,
             &connection,
             "policy_propose",
-            &json!({"change":{"kind":"pack_add","reference":"hosted/acme/parent@2.0.0","profile":"strict"},"idempotency_key":"foreign"}),
+            &json!({"change":{"kind":"pack_add","reference":"hosted/acme/parent@2.0.0"},"idempotency_key":"foreign"}),
             &|| Ok(()),
         );
         let pending = Store::open(root.path()).unwrap().read().unwrap();
@@ -468,7 +467,7 @@ fn cross_source_https_closures_verify_each_enrolled_key_and_confirm_offline() {
             assert_ne!(parent["source_identity"], child["source_identity"]);
             assert_eq!(child["source_identity"], foreign.identity());
             assert_ne!(parent["source"]["key"], child["source"]["key"]);
-            assert!(rows.iter().all(|r| r["profile"] == "strict"));
+            assert!(rows.iter().all(|r| r.get("profile").is_none()));
         }
     }
 }
@@ -484,12 +483,12 @@ fn cross_source_mixed_local_and_https_closures_share_verification_and_review() {
         } else {
             json!([{"pack":"acme/bridge","requirement":"^1","registry":signed.identity()}])
         };
-        let bytes = json!({"schema_version":1,"id":"acme/local","version":"1.0.0","description":"Acme mixed source fixture","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":edges,"rules":[],"kind":"pack"}).to_string();
+        let bytes = json!({"schema_version":2,"id":"acme/local","version":"1.0.0","description":"Acme mixed source fixture","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":edges,"rules":[],"kind":"pack"}).to_string();
         std::fs::write(local.path().join("pack.json"), &bytes).unwrap();
         std::fs::write(local.path().join("catalog.json"), json!({"schema_version":1,"packs":[{"id":"acme/local","version":"1.0.0","path":"pack.json","sha256":policy::fingerprint(bytes.as_bytes())}]}).to_string()).unwrap();
         let local_source = enrollment(&trusted(), local.path().to_str().unwrap()).unwrap();
         if hosted_root {
-            let parent = json!({"schema_version":1,"id":"acme/parent","version":"2.0.0","description":"Acme local dependency","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":[{"pack":"acme/local","requirement":"^1","registry":local_source.identity()}],"rules":[],"kind":"pack"});
+            let parent = json!({"schema_version":2,"id":"acme/parent","version":"2.0.0","description":"Acme local dependency","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":[{"pack":"acme/local","requirement":"^1","registry":local_source.identity()}],"rules":[],"kind":"pack"});
             registry.artifact(&parent);
             registry.publish(2);
         }

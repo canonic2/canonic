@@ -238,10 +238,7 @@ fn append_pack_permissions(lines: &mut Vec<String>, candidate: &Value, changes: 
             .filter_map(|source| crate::policy::parse::<Value>(source.as_str()?).ok())
             .find(|pack| pack["id"] == change["id"] && pack["version"] == change["version"]);
         if let Some(pack) = pack {
-            lines.extend(pack_lines(
-                &pack,
-                change["profile"].as_str().unwrap_or("recommended"),
-            ));
+            lines.extend(pack_lines(&pack));
         }
     }
 }
@@ -301,12 +298,9 @@ fn change_lines(change: &Value) -> Vec<String> {
             let action = match change["change"].as_str() {
                 Some("added") => "Add",
                 Some("removed") => "Remove",
-                Some("profile") => "Change profile for",
                 _ => "Update",
             };
-            let from = if change["change"] == "profile" {
-                format!(" (was {})", text(&change["from"]))
-            } else if change["change"] == "updated" {
+            let from = if change["change"] == "updated" {
                 format!(" (was version {})", text(&change["from"]))
             } else {
                 String::new()
@@ -321,10 +315,9 @@ fn change_lines(change: &Value) -> Vec<String> {
                 ""
             };
             format!(
-                "{action} the {} rule pack — version {}, {} profile{from}{selection}{local}.",
+                "{action} the {} rule pack — version {}{from}{selection}{local}.",
                 name(&change["id"]),
-                text(&change["version"]),
-                text(&change["profile"])
+                text(&change["version"])
             )
         }
         Some("rule") => return scope::rule_lines(change, local),
@@ -336,9 +329,9 @@ fn change_lines(change: &Value) -> Vec<String> {
         Some("policy_contract") => {
             return crate::review::changes::diff::migration_lines(change, text);
         }
-        Some("variable" | "override") => format!(
+        Some("setting" | "override") => format!(
             "{}: {} {} for the {} rule pack{local} ({} → {}).{}",
-            if change["kind"] == "variable" {
+            if change["kind"] == "setting" {
                 "Setting"
             } else {
                 "Rule override"
@@ -479,7 +472,6 @@ fn brief(change: &Value) -> String {
                 Some("added") => "add",
                 Some("removed") => "remove",
                 Some("disabled") => "disable",
-                Some("profile") => "change the profile of",
                 _ => "update",
             };
             format!("{action} the {} rule pack", name(&change["id"]))
@@ -545,7 +537,7 @@ fn command(request: &Value) -> String {
     text(&Value::String(words.join(" ")))
 }
 
-fn pack_lines(pack: &Value, profile: &str) -> Vec<String> {
+fn pack_lines(pack: &Value) -> Vec<String> {
     let mut lines = Vec::new();
     if pack["description"].is_string() {
         lines.push(text(&pack["description"]));
@@ -554,7 +546,7 @@ fn pack_lines(pack: &Value, profile: &str) -> Vec<String> {
         .as_object()
         .is_some_and(|integrations| !integrations.is_empty())
     {
-        lines.push(format!("MCP: {profile} rules apply automatically to matching configured servers, including servers configured later."));
+        lines.push("MCP: the pack's rules apply automatically to matching configured servers, including servers configured later.".into());
     }
     for (decision, label) in [
         ("allow", "Without asking"),
@@ -568,7 +560,7 @@ fn pack_lines(pack: &Value, profile: &str) -> Vec<String> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|rule| rule["decision"] == decision || rule["decision"][profile] == decision)
+            .filter(|rule| rule["decision"] == decision)
             .filter_map(|rule| rule["reason"].as_str())
         {
             let reason = text(&Value::String(reason.into()));
@@ -657,7 +649,12 @@ mod tests {
     #[test]
     fn confirmation_settings_and_command_selectors_are_plain_text() {
         let lines = change_lines(
-            &json!({"kind":"variable","change":"updated","id":"canonic/node","name":"folders","before":["src", "test"],"after":["src", "test", "scripts"]}),
+            &json!({"kind":"setting","change":"updated","id":"canonic/node","name":"folders","before":["src", "test"],"after":["src", "test", "scripts"]}),
+        );
+        assert!(
+            lines[0].starts_with("Setting: folders updated"),
+            "{}",
+            lines[0]
         );
         assert!(lines[0].contains("src, test → src, test, scripts"));
         let selector = command(&json!({"executable":{"any":["npm","pnpm"]}, "arguments":[]}));
@@ -667,20 +664,18 @@ mod tests {
     }
 
     #[test]
-    fn confirmation_pack_profile_describes_permissions_without_internal_json() {
+    fn confirmation_pack_describes_permissions_without_internal_json() {
         let pack = json!({"rules":[
-            {"decision":{"recommended":"allow"},"reason":"Install local dependencies, including lifecycle scripts."},
-            {"decision":{"recommended":"ask"},"reason":"Project scripts require review."},
-            {"decision":{"recommended":"deny"},"reason":"Global installation changes the host."}
+            {"decision":"allow","reason":"Install local dependencies, including lifecycle scripts."},
+            {"decision":"ask","reason":"Project scripts require review."},
+            {"decision":"deny","reason":"Global installation changes the host."}
         ]});
         let mut lines = change_lines(
-            &json!({"kind":"pack","change":"added","id":"canonic/node","version":"0.1.0","profile":"recommended"}),
+            &json!({"kind":"pack","change":"added","id":"canonic/node","version":"0.1.0"}),
         );
-        lines.extend(pack_lines(&pack, "recommended"));
+        lines.extend(pack_lines(&pack));
         let message = lines.join("\n");
-        assert!(
-            message.starts_with("Add the node rule pack — version 0.1.0, recommended profile.")
-        );
+        assert!(message.starts_with("Add the node rule pack — version 0.1.0."));
         assert!(
             message.contains(
                 "Without asking: Install local dependencies, including lifecycle scripts."
@@ -693,7 +688,7 @@ mod tests {
 
     #[test]
     fn confirmation_pack_lines_lead_with_the_most_covered_permissions() {
-        let allow = |reason: &str| json!({"decision":{"recommended":"allow"},"reason":reason});
+        let allow = |reason: &str| json!({"decision":"allow","reason":reason});
         let pack = json!({"rules":[
             allow("Create a default project manifest."),
             allow("Install local dependencies."),
@@ -703,7 +698,7 @@ mod tests {
             allow("Add tags.")
         ]});
         assert_eq!(
-            pack_lines(&pack, "recommended")[0],
+            pack_lines(&pack)[0],
             "Without asking: Install local dependencies. Inspect dependency metadata. Other rules also apply."
         );
     }
@@ -776,10 +771,10 @@ mod tests {
 
     #[test]
     fn headline_describes_one_change_and_counts_and_names_several() {
-        let pack = json!({"kind":"pack","change":"added","id":"acme/runtime","version":"1.0.0","profile":"recommended"});
+        let pack = json!({"kind":"pack","change":"added","id":"acme/runtime","version":"1.0.0"});
         assert_eq!(
             headline(&json!([pack])).unwrap(),
-            "Add the runtime rule pack — version 1.0.0, recommended profile."
+            "Add the runtime rule pack — version 1.0.0."
         );
         assert_eq!(
             headline(&json!([pack, pack, pack])).unwrap(),

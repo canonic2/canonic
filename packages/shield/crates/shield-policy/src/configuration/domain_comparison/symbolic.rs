@@ -1,7 +1,7 @@
 //! Universal overapproximation proofs; synthetic effects are never witnesses.
 
-use super::{Prepared, partition, profiles};
-use crate::policy::{Error, dependencies::profile_comparison::Bound, resolution::symbolic};
+use super::{Prepared, bounds, partition};
+use crate::policy::{Error, feedback::Bound, resolution::symbolic};
 
 pub(super) fn prepare(
     first: &Prepared<'_>,
@@ -65,7 +65,7 @@ pub(super) fn prepare(
         shapes.requests.clear();
         shapes.incomplete = None;
     } else {
-        profiles::augment(&mut shapes.requests, limit - count);
+        bounds::augment(&mut shapes.requests, limit - count);
         shapes.incomplete = Some(partition::Incomplete::StrictWitnessNotFound);
     }
     *regions = shapes;

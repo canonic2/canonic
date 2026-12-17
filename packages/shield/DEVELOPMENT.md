@@ -347,7 +347,8 @@ and operator workflows. Start with the module for the behavior you are changing:
 | Area | Source |
 | --- | --- |
 | Operator commands and routing | `crates/shield-app/src/cli/public.rs`, `crates/shield-app/src/cli.rs`, `crates/shield-app/src/lib.rs` |
-| Policy documents, schema, templates and variables | `crates/shield-policy/src/policy.rs`, `crates/shield-policy/src/policy/model.rs` and `crates/shield-policy/src/policy/model/` |
+| Policy documents, schema and templates | `crates/shield-policy/src/policy.rs`, `crates/shield-policy/src/policy/model.rs` and `crates/shield-policy/src/policy/model/` |
+| Pack setting declarations, values and `when` tests | `crates/shield-policy/src/policy/model/settings.rs` and `crates/shield-policy/src/policy/model/settings/` |
 | Rule predicates, selectors and argv grammars | `crates/shield-policy/src/policy/rules.rs` and `crates/shield-policy/src/policy/rules/` |
 | Typed requests and resource-evidence interface | `crates/shield-policy/src/policy/resolution/normalized.rs`, `crates/shield-policy/src/policy/rules/resources.rs` |
 | Filesystem observations and supported command effects | `crates/shield-policy/src/location.rs`, `crates/shield-policy/src/location/directory.rs`, `crates/shield-policy/src/location/text.rs`, `crates/shield-policy/src/location/node.rs` |
@@ -355,7 +356,8 @@ and operator workflows. Start with the module for the behavior you are changing:
 | Shell policy evaluation, expansion, redaction, directory outcomes and PID provenance | `crates/shield-policy/src/shell.rs` and `crates/shield-policy/src/shell/` |
 | Declared directory options | `crates/shield-policy/src/policy/rules/directories.rs` |
 | Compiled plans, indexes, and policy comparison | `crates/shield-policy/src/policy/resolution.rs` and `crates/shield-policy/src/policy/resolution/` |
-| Pack dependencies and profile bounds | `crates/shield-policy/src/policy/dependencies.rs` and `crates/shield-policy/src/policy/dependencies/` |
+| Pack dependencies | `crates/shield-policy/src/policy/dependencies.rs` |
+| Proved decision bounds in policy comparison | `crates/shield-policy/src/configuration/domain_comparison/bounds.rs` |
 | Project composition, captured source, and evaluation | `crates/shield-policy/src/configuration.rs` and `crates/shield-policy/src/configuration/` |
 | Shared project, policy and request inspection | `crates/shield-app/src/review/project.rs`, `crates/shield-app/src/review/history.rs`, `crates/shield-app/src/review/approvals.rs` |
 | Pack discovery, acquisition and candidate preparation | `crates/shield-app/src/review/packs.rs`, `crates/shield-app/src/review/packs/`, `crates/shield-app/src/review/registries.rs` |

@@ -138,11 +138,11 @@ fn installed_pack_selectors_survive_changes_but_are_not_reused_after_removal() {
     commit_pack_change(&context, &connection, add_parent.clone(), "first-install");
     let original = selectors(&root);
     assert_eq!(original.len(), 2);
-    // Promoting a dependency and changing its profile keep the installed instance.
+    // Promoting a dependency keeps the installed instance.
     commit_pack_change(
         &context,
         &connection,
-        json!({"kind":"pack_add","reference":"acme-dependencies/acme/child","profile":"strict"}),
+        json!({"kind":"pack_add","reference":"acme-dependencies/acme/child"}),
         "promote-child",
     );
     assert_eq!(selectors(&root), original);

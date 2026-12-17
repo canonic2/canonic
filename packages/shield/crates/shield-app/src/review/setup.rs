@@ -4,13 +4,13 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 pub(crate) const TOOL: &str = "setup";
-pub(crate) const DESCRIPTION: &str = "Set up or repair Shield for this connection's project. Reuse saved integration choices or detect the project's publisher or agent. Select a profile to add Baseline to a new project. Changes require human confirmation; unchanged setup does not.";
+pub(crate) const DESCRIPTION: &str = "Set up or repair Shield for this connection's project. Reuse saved integration choices or detect the project's publisher or agent. Set baseline to add the Baseline pack to a new project. Changes require human confirmation; unchanged setup does not.";
 
 pub(crate) fn schema() -> Value {
     let ids: Vec<_> = integrations::integration_ids().collect();
     json!({"type":"object","additionalProperties":false,"properties":{
         "agents":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string","enum":ids}},
-        "profile":{"type":"string","enum":["loose","recommended","strict"],"description":"Select Baseline and its profile for a new project."}
+        "baseline":{"type":"boolean","description":"Add the Baseline pack to a new project."}
     }})
 }
 
@@ -27,8 +27,8 @@ pub(crate) fn operator_action(root: &Path, arguments: &Value) -> Value {
     for agent in arguments["agents"].as_array().into_iter().flatten() {
         argv.extend([json!("--agent"), agent.clone()]);
     }
-    if let Some(profile) = arguments.get("profile") {
-        argv.extend([json!("--profile"), profile.clone()]);
+    if arguments["baseline"] == true {
+        argv.push(json!("--baseline"));
     }
     json!({"command":"shield","argv":argv})
 }

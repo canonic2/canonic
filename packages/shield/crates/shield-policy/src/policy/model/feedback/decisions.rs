@@ -1,7 +1,15 @@
 //! Same-predicate custom outcomes: source identity never substitutes for consent.
 use super::{CustomDocument, CustomRules, Hash, Rule, SourceIdentity};
-use crate::policy::{Profile, dependencies::profile_comparison::Bound, rules::Unmet};
+use crate::policy::rules::Unmet;
 use serde::{Serialize, Serializer};
+
+/// A proved direction of every decision change between two selections.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bound {
+    Equivalent,
+    NonExpansive,
+    NonRestrictive,
+}
 
 struct Predicate<'a>(&'a Rule);
 impl Serialize for Predicate<'_> {
@@ -117,8 +125,8 @@ pub(crate) fn custom_bound(
         let next = std::iter::once(&second.decision)
             .chain(second.on_unmet.as_ref().map(|unmet| &unmet.decision));
         for (a, b) in previous.zip(next) {
-            tighter |= b.selected(Profile::Recommended) > a.selected(Profile::Recommended);
-            looser |= b.selected(Profile::Recommended) < a.selected(Profile::Recommended);
+            tighter |= b > a;
+            looser |= b < a;
         }
     }
     match (tighter, looser) {

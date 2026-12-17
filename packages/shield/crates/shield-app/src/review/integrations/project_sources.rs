@@ -56,7 +56,7 @@ pub(in crate::review) fn project_release(row: &Value, artifact: &str, index: usi
         .unwrap_or(&project_identity);
     let digest = crate::policy::fingerprint(artifact.as_bytes());
     let seed = crate::policy::fingerprint(format!("{source_identity}:{digest}:{index}").as_bytes());
-    let mut installed = json!({"selector":format!("pack:{}-{}-{}-{}-{}",&seed[..8],&seed[8..12],&seed[12..16],&seed[16..20],&seed[20..32]),"id":row["id"],"version":row["version"],"profile":row["profile"],"digest":digest,"source_identity":source_identity,"source_alias":"project-files","source":{"identity":source_identity,"location":".shield","key":null},"pinned":true,"direct":true});
+    let mut installed = json!({"selector":format!("pack:{}-{}-{}-{}-{}",&seed[..8],&seed[8..12],&seed[12..16],&seed[16..20],&seed[20..32]),"id":row["id"],"version":row["version"],"digest":digest,"source_identity":source_identity,"source_alias":"project-files","source":{"identity":source_identity,"location":".shield","key":null},"pinned":true,"direct":true});
     if row["layer"] == "local" {
         installed["layer"] = json!("local");
     }
@@ -603,8 +603,8 @@ mod tests {
 
     #[test]
     fn source_only_metadata_preserves_shared_and_local_replacement_identities() {
-        let config = json!({"packs":[{"id":"acme/tools","registry_identity":"acme","version":"2.0.0","profile":"strict","layer":"local"}],
-            "disabled":[{"id":"acme/tools","registry_identity":"acme","version":"1.0.0","profile":"recommended"}]});
+        let config = json!({"packs":[{"id":"acme/tools","registry_identity":"acme","version":"2.0.0","layer":"local"}],
+            "disabled":[{"id":"acme/tools","registry_identity":"acme","version":"1.0.0"}]});
         let candidate = json!({"packs":["local artifact"],"disabled":["shared artifact"]});
         let active = installed(&config, &candidate).unwrap();
         let shared = disabled(&config, &candidate).unwrap();
@@ -686,7 +686,7 @@ mod tests {
     fn lock_rows_pin_the_bytes_of_the_packs_they_record() {
         let root = assert_fs::TempDir::new().expect("fixture");
         root.child(".shield/config.yml")
-            .write_str("schema_version: 1\npacks:\n- id: acme/tools\n  version: 1.0.0\n  profile: recommended\n  path: cache/acme.yml\n")
+            .write_str("schema_version: 1\npacks:\n- id: acme/tools\n  version: 1.0.0\n  path: cache/acme.yml\n")
             .expect("config");
         root.child(".shield/cache/acme.yml")
             .write_str("acme substituted")

@@ -1445,10 +1445,10 @@ fn invalid_input_message(error: &Error) -> String {
         Error::Policy(crate::policy::Error::DirectoryOptionConflict(message)) => {
             format!("Invalid input: {message}")
         }
-        // Bounded selection and variable identifiers and a static reason; never a value.
+        // Bounded selection and setting identifiers and a static reason; never a value.
         Error::Policy(crate::policy::Error::Binding {
             selection,
-            variable,
+            setting,
             reason,
         }) => {
             let pack = if selection.is_empty() {
@@ -1456,9 +1456,9 @@ fn invalid_input_message(error: &Error) -> String {
             } else {
                 format!("pack {selection} ")
             };
-            format!("Invalid input: {pack}variable {variable}: {reason}")
+            format!("Invalid input: {pack}setting {setting}: {reason}")
         }
-        Error::Dependency(_) => "Pack dependencies could not be resolved under the requested versions, profiles and enrolled registries. Check them with pack_info and pack_list".into(),
+        Error::Dependency(_) => "Pack dependencies could not be resolved under the requested versions and enrolled registries. Check them with pack_info and pack_list".into(),
         _ => "Request or retained state is invalid".into(),
     }
 }
@@ -1788,7 +1788,7 @@ fn review_tool(
                     .any(|key| args.get(key).is_some())
             {
                 return Err(Error::Invalid(
-                    "supply variables for a settings form, or set, unset, override or clear_override",
+                    "supply settings for a settings form, or set, unset, override or clear_override",
                 ));
             }
             let mut change = args.clone();

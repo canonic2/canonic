@@ -2,7 +2,7 @@
 //! wording and preselection, and turning the reply into a checked value.
 use super::super::super::terminal::{Question, Reply, Step, Terminal};
 use crate::{
-    policy::model::variables::{Declaration, Kind, render},
+    policy::model::settings::{Declaration, Kind, render},
     review::Error,
 };
 use serde_json::{Value, json};
@@ -45,7 +45,10 @@ pub(super) fn ask(
             .cloned(),
     };
     let mut question = Question {
-        title: format!("{pack}: {name}"),
+        title: match &declaration.group {
+            Some(group) => format!("{pack}: {group} · {name}"),
+            None => format!("{pack}: {name}"),
+        },
         prompt: setup
             .question
             .clone()

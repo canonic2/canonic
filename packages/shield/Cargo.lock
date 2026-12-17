@@ -2453,7 +2453,6 @@ dependencies = [
  "assert_fs",
  "canonic-mcp-kit",
  "canonic-registry-kit",
- "clap",
  "globset",
  "granit-parser",
  "graphql-parser",

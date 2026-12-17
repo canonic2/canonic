@@ -158,7 +158,7 @@ PreToolUse checks requests against the registered project's policy.
 | Codex `webrun` searches and direct URL opens | Web policy, as described below. |
 | MCP calls matching installed packs, and managed project MCP calls | Current MCP policy using configuration observations and full arguments. |
 
-Installed pack/profile policy applies automatically to matching configured servers;
+Installed pack policy applies automatically to matching configured servers;
 see [MCP connections](mcp-connections.md). No manual association or host tool-name
 approval update is needed. Servers identified as having no applicable Shield
 policy retain host behavior. An unreadable, malformed or oversized shared
@@ -376,8 +376,7 @@ use exact review when the Shield connection supports it.
 
 Under legacy policy, each Codex session starts in `default_mode.codex`.
 Setup preserves a saved default mode
-or defaults a new choice to **`allow-asks`** for every profile, including
-Strict. The final review shows it without a separate picker. `allow-asks`
+or defaults a new choice to **`allow-asks`**. The final review shows it without a separate picker. `allow-asks`
 includes unmatched commands and explicit Ask rules; Deny, invalid requests and
 protection failures are still refused, and so is an Ask on a command a Shield
 prefix rule covers, which Codex would run outside its sandbox without asking.

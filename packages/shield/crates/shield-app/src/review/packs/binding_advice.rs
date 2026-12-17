@@ -1,7 +1,7 @@
 //! Check an installed pack binding for a recorded Ask without changing policy.
 use crate::{
     configuration::{Bundle, Evaluator},
-    policy::{self, Decision, Request, Scope, model::variables},
+    policy::{self, Decision, Request, Scope, model::settings},
     review::{Context, inspection, model::State, project},
 };
 use serde_json::{Value, json};
@@ -45,7 +45,7 @@ impl Lookup {
             .to_str()?
             .trim_end_matches(std::env::consts::EXE_SUFFIX);
         let name = format!("{}_executable", tool.replace('-', "_"));
-        if !variables::valid_name(&name) {
+        if !settings::valid_name(&name) {
             return None;
         }
         let request = Request {
@@ -105,15 +105,15 @@ impl Lookup {
             let Some(declaration) = declarations.get(name) else {
                 continue;
             };
-            if !(declaration.kind == variables::Kind::String || declaration.executable_paths())
-                || declaration.layer() != variables::Layer::Local
+            if !(declaration.kind == settings::Kind::String || declaration.executable_paths())
+                || declaration.layer() != settings::Layer::Local
                 || declaration.default.is_some()
                 || !super::discovery::declares_path(declaration, Path::new(executable))
             {
                 continue;
             }
-            let settings = inspection::selection_settings(candidate, index).ok()?;
-            if settings
+            let selection = inspection::selection_settings(candidate, index).ok()?;
+            if selection
                 .local
                 .as_ref()
                 .is_some_and(|local| local.unset.iter().any(|unset| unset == name))
@@ -121,7 +121,7 @@ impl Lookup {
                 continue;
             }
             let mut value = json!(executable);
-            if let Some(existing) = settings.effective().variables.get(name) {
+            if let Some(existing) = selection.effective().settings.get(name) {
                 if !declaration.executable_paths() {
                     continue;
                 }

@@ -984,7 +984,7 @@ pub(in crate::review) fn bound_event(mut event: Value) -> Value {
         .cloned()
         .unwrap_or(Value::Null);
     let matches: Vec<_> = explanation["matches"].as_array().into_iter().flatten().take(8).map(|m| {
-            let mut matched = json!({"source":m["source"],"scope":m["scope"],"pack_id":m["pack_id"],"rule_id":m["rule_id"],"rule_ref":m["rule_ref"],"profile":m["profile"],"decision":m["decision"],"applied":m["applied"],"reason":m["reason"]});
+            let mut matched = json!({"source":m["source"],"scope":m["scope"],"pack_id":m["pack_id"],"rule_id":m["rule_id"],"rule_ref":m["rule_ref"],"decision":m["decision"],"applied":m["applied"],"reason":m["reason"]});
             if let Some(origin) = m.get("decision_provenance") {
                 matched["decision_provenance"] = origin.clone();
             }

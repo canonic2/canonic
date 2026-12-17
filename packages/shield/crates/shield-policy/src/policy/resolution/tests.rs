@@ -1,16 +1,16 @@
-//! Exercises variable resolution, activation, templates, preconditions and overrides
+//! Exercises setting resolution, activation, templates, preconditions and overrides
 //! through pack preparation and the shared resolver.
 
-use super::super::{Decision, Pack, Profile, Request, evaluate};
+use super::super::{Decision, Pack, Request, evaluate};
 use super::{Binding, Override, compiled::Plan};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-fn document(capabilities: &[&str], variables: Value, rules: Value, preconditions: Value) -> String {
-    let mut doc = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"0.1.0","description":"Acme tools","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":capabilities});
+fn document(capabilities: &[&str], settings: Value, rules: Value, preconditions: Value) -> String {
+    let mut doc = json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"0.1.0","description":"Acme tools","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":capabilities});
     doc["rules"] = rules;
-    if !variables.is_null() {
-        doc["variables"] = variables;
+    if !settings.is_null() {
+        doc["settings"] = settings;
     }
     if !preconditions.is_null() {
         doc["preconditions"] = preconditions;
@@ -31,9 +31,9 @@ fn rule(id: &str, executable: Value, arguments: Value, decision: &str) -> Value 
     json!({"id":id,"decision":decision,"conditions":conditions})
 }
 
-fn bound(variables: Value) -> Binding {
+fn bound(settings: Value) -> Binding {
     Binding {
-        variables: serde_json::from_value(variables).unwrap(),
+        settings: serde_json::from_value(settings).unwrap(),
         overrides: BTreeMap::new(),
     }
 }
@@ -48,20 +48,15 @@ fn request(command: &[&str]) -> Request {
 }
 
 fn decide(pack: &Pack, command: &[&str]) -> Decision {
-    evaluate(
-        std::slice::from_ref(pack),
-        None,
-        Profile::Recommended,
-        &request(command),
-    )
-    .unwrap()
-    .decision
+    evaluate(std::slice::from_ref(pack), None, &request(command))
+        .unwrap()
+        .decision
 }
 
 const NODE_CAPABILITIES: &[&str] = &[
     "structured-rules-v1",
     "argument-rules-v1",
-    "variables-v1",
+    "settings-v1",
     "preconditions-v1",
     "templates-v1",
 ];
@@ -69,12 +64,12 @@ const NODE_CAPABILITIES: &[&str] = &[
 #[test]
 fn retained_resolution_display_matches_prepared_entries_without_matcher_validation() {
     let source = document(
-        &["structured-rules-v1", "argument-rules-v1", "variables-v1"],
+        &["structured-rules-v1", "argument-rules-v1", "settings-v1"],
         json!({"target":{"type":"string","description":"Selected target"}}),
         json!([rule(
             "inspect",
             json!("acme"),
-            json!({"kind":"exact","values":[{"var":"target"}]}),
+            json!({"kind":"exact","values":[{"setting":"target"}]}),
             "allow"
         )]),
         Value::Null,
@@ -86,25 +81,25 @@ fn retained_resolution_display_matches_prepared_entries_without_matcher_validati
         display["inspect"]["resolved"],
         serde_json::to_value(&prepared.document.rules[0]).unwrap()
     );
-    assert_eq!(display["inspect"]["variables"]["target"], "status");
+    assert_eq!(display["inspect"]["settings"]["target"], "status");
     let mut invalid_matcher: Value = serde_json::from_str(&source).unwrap();
     invalid_matcher["rules"][0]["conditions"]["arguments"] = json!({"kind":"unknown"});
     assert!(Pack::from_yaml_bound(&invalid_matcher.to_string(), &binding, true).is_err());
     // A display row never confers matcher authority. Schema-only extraction
     // must not silently turn inspection into full source preparation.
     assert!(super::super::inspect_resolution(&invalid_matcher.to_string(), &binding).is_ok());
-    invalid_matcher["schema_version"] = json!(2);
+    invalid_matcher["schema_version"] = json!(1);
     assert!(super::super::inspect_resolution(&invalid_matcher.to_string(), &binding).is_err());
 }
 
 #[test]
-fn variable_parts_bind_literal_selectors_and_unset_keeps_gates_inactive() {
+fn setting_parts_bind_literal_selectors_and_unset_keeps_gates_inactive() {
     let source = document(
         &[
             "structured-rules-v1",
             "argument-rules-v1",
-            "variables-v1",
-            "variable-parts-v1",
+            "settings-v1",
+            "setting-parts-v1",
             "preconditions-v1",
         ],
         json!({"target":{"type":"string","description":"Explicit namespace/name"}}),
@@ -115,7 +110,7 @@ fn variable_parts_bind_literal_selectors_and_unset_keeps_gates_inactive() {
             "allow"
         )]),
         json!([{"id":"name","conditions":argv("acme",json!({"kind":"any"})),
-            "requires_any":[{"arguments":{"kind":"exact","values":[{"var":"target","split":{"separator":"/","index":1}}]}}],
+            "requires_any":[{"arguments":{"kind":"exact","values":[{"setting":"target","split":{"separator":"/","index":1}}]}}],
             "on_unmet":{"decision":"deny"}}]),
     );
     let unset = Pack::from_yaml(&source).unwrap();
@@ -130,7 +125,7 @@ fn variable_parts_bind_literal_selectors_and_unset_keeps_gates_inactive() {
     missing_cap["capabilities"]
         .as_array_mut()
         .unwrap()
-        .retain(|cap| cap != "variable-parts-v1");
+        .retain(|cap| cap != "setting-parts-v1");
     assert!(Pack::from_yaml(&missing_cap.to_string()).is_err());
     for split in [
         json!({"separator":"","index":0}),
@@ -143,7 +138,7 @@ fn variable_parts_bind_literal_selectors_and_unset_keeps_gates_inactive() {
         assert!(Pack::from_yaml(&invalid.to_string()).is_err(), "{invalid}");
     }
     let mut invalid: Value = serde_json::from_str(&source).unwrap();
-    invalid["variables"]["target"] =
+    invalid["settings"]["target"] =
         json!({"type":"list","description":"Names","items":{"type":"string"}});
     assert!(Pack::from_yaml(&invalid.to_string()).is_err());
 }
@@ -154,14 +149,14 @@ fn parts(invalid: &mut Value) -> &mut Value {
 }
 
 #[test]
-fn variable_prefixes_join_literal_and_bound_parts_into_one_literal_prefix() {
-    let path = json!({"prefix":["repos/",{"var":"repository"},"/"]});
+fn setting_prefixes_join_literal_and_bound_parts_into_one_literal_prefix() {
+    let path = json!({"prefix":["repos/",{"setting":"repository"},"/"]});
     let source = document(
         &[
             "structured-rules-v1",
             "argument-rules-v1",
-            "variables-v1",
-            "variable-prefixes-v1",
+            "settings-v1",
+            "setting-prefixes-v1",
             "preconditions-v1",
         ],
         json!({"repository":{"type":"string","description":"Explicit OWNER/REPO"}}),
@@ -207,37 +202,37 @@ fn variable_prefixes_join_literal_and_bound_parts_into_one_literal_prefix() {
     assert!(refused(&|invalid| invalid["capabilities"]
         .as_array_mut()
         .unwrap()
-        .retain(|cap| cap != "variable-prefixes-v1")));
+        .retain(|cap| cap != "setting-prefixes-v1")));
     assert!(refused(
         &|invalid| *parts(invalid) = json!(["repos/", "team/"])
     ));
     assert!(refused(&|invalid| *parts(invalid) = json!([])));
     assert!(refused(
-        &|invalid| *parts(invalid) = json!(["repos/", {"exact":"team"}, {"var":"repository"}])
+        &|invalid| *parts(invalid) = json!(["repos/", {"exact":"team"}, {"setting":"repository"}])
     ));
     assert!(refused(
-        &|invalid| *parts(invalid) = json!(vec![json!({"var":"repository"}); 17])
+        &|invalid| *parts(invalid) = json!(vec![json!({"setting":"repository"}); 17])
     ));
     assert!(refused(
-        &|invalid| invalid["variables"]["repository"] =
+        &|invalid| invalid["settings"]["repository"] =
             json!({"type":"list","description":"Names","items":{"type":"string"}})
     ));
-    // Without variables the list form is not a selector, in packs or custom documents.
+    // Without settings the list form is not a selector, in packs or custom documents.
     let mut literal: Value = serde_json::from_str(&source).unwrap();
-    literal["variables"] = json!({});
+    literal["settings"] = json!({});
     *parts(&mut literal) = json!(["repos/", "team/"]);
     assert!(Pack::from_yaml(&literal.to_string()).is_err());
 }
 
 #[test]
-fn variable_exact_parts_match_only_the_joined_text() {
-    let path = json!({"exact":["repos/",{"var":"repository"}]});
+fn setting_exact_parts_match_only_the_joined_text() {
+    let path = json!({"exact":["repos/",{"setting":"repository"}]});
     let source = document(
         &[
             "structured-rules-v1",
             "argument-rules-v1",
-            "variables-v1",
-            "variable-exact-parts-v1",
+            "settings-v1",
+            "setting-exact-parts-v1",
             "preconditions-v1",
         ],
         json!({"repository":{"type":"string","description":"Explicit OWNER/REPO"}}),
@@ -273,17 +268,17 @@ fn variable_exact_parts_match_only_the_joined_text() {
     missing["capabilities"]
         .as_array_mut()
         .unwrap()
-        .retain(|cap| cap != "variable-exact-parts-v1");
+        .retain(|cap| cap != "setting-exact-parts-v1");
     assert!(Pack::from_yaml(&missing.to_string()).is_err());
 }
 
 #[test]
-fn typed_field_literals_keep_objects_that_look_like_variables() {
+fn typed_field_literals_keep_objects_that_look_like_settings() {
     // A field's `exact` value is a typed JSON literal, alone or under `not`:
-    // an array holding `{var: …}` is matched as written, never joined, and
-    // needs no `variable-exact-parts-v1`.
-    let literal = json!(["acme", {"var":"repository"}]);
-    let base = ["structured-rules-v1", "argument-rules-v1", "variables-v1"];
+    // an array holding `{setting: …}` is matched as written, never joined, and
+    // needs no `setting-exact-parts-v1`.
+    let literal = json!(["acme", {"setting":"repository"}]);
+    let base = ["structured-rules-v1", "argument-rules-v1", "settings-v1"];
     let negated = [&base[..], &["field-negation-v1", "negated-selectors-v1"]].concat();
     for (predicate, capabilities) in [
         (json!({"exact":literal}), &base[..]),
@@ -297,7 +292,7 @@ fn typed_field_literals_keep_objects_that_look_like_variables() {
                 rule(
                     "inspect",
                     json!("acme"),
-                    json!({"kind":"prefix","values":[{"var":"repository"}]}),
+                    json!({"kind":"prefix","values":[{"setting":"repository"}]}),
                     "allow"
                 ),
                 mcp
@@ -311,17 +306,17 @@ fn typed_field_literals_keep_objects_that_look_like_variables() {
 
 #[test]
 fn list_projections_repeat_requires_any_branches_per_item_and_keep_components_paired() {
-    let owner = json!({"var":"repositories","split":{"separator":"/","index":0}});
-    let name = json!({"var":"repositories","split":{"separator":"/","index":1}});
-    let path = json!({"prefix":["repos/",{"var":"repositories"},"/"]});
+    let owner = json!({"setting":"repositories","split":{"separator":"/","index":0}});
+    let name = json!({"setting":"repositories","split":{"separator":"/","index":1}});
+    let path = json!({"prefix":["repos/",{"setting":"repositories"},"/"]});
     let source = document(
         &[
             "structured-rules-v1",
             "argument-rules-v1",
-            "variables-v1",
-            "variable-parts-v1",
-            "variable-prefixes-v1",
-            "variable-list-branches-v1",
+            "settings-v1",
+            "setting-parts-v1",
+            "setting-prefixes-v1",
+            "setting-list-branches-v1",
             "preconditions-v1",
             "templates-v1",
         ],
@@ -399,20 +394,20 @@ fn list_projections_repeat_requires_any_branches_per_item_and_keep_components_pa
     assert!(refused(&|invalid| invalid["capabilities"]
         .as_array_mut()
         .unwrap()
-        .retain(|cap| cap != "variable-list-branches-v1")));
+        .retain(|cap| cap != "setting-list-branches-v1")));
     // Copies at max_items must fit the alternatives limit: 9 + 9 would not.
     assert!(refused(&|invalid| {
         let branch = invalid["preconditions"][0]["requires_any"][0].clone();
         invalid["preconditions"][0]["requires_any"] = json!([branch.clone(), branch]);
         invalid["preconditions"][0]["requires_any"][1]["arguments"]["values"][0] = json!("other");
-        invalid["variables"]["repositories"]["max_items"] = json!(9);
+        invalid["settings"]["repositories"]["max_items"] = json!(9);
     }));
     assert!(refused(
-        &|invalid| invalid["variables"]["repositories"]["max_items"] = json!(17)
+        &|invalid| invalid["settings"]["repositories"]["max_items"] = json!(17)
     ));
     // A rule condition has no alternatives to repeat, so a list projection refuses.
     assert!(refused(
-        &|invalid| invalid["rules"][0]["conditions"]["arguments"] = json!({"kind":"exact","values":[{"var":"repositories","split":{"separator":"/","index":0}}]})
+        &|invalid| invalid["rules"][0]["conditions"]["arguments"] = json!({"kind":"exact","values":[{"setting":"repositories","split":{"separator":"/","index":0}}]})
     ));
 }
 
@@ -425,9 +420,9 @@ fn list_equals_tests_compare_whole_lists_however_the_binding_writes_one_item() {
             json!({"kind":"prefix","values":["push"]}),
             "deny",
         );
-        deny["when"] = json!([{"var":"repositories","equals":expected}]);
+        deny["when"] = json!([{"setting":"repositories","equals":expected}]);
         document(
-            &["structured-rules-v1", "argument-rules-v1", "variables-v1"],
+            &["structured-rules-v1", "argument-rules-v1", "settings-v1"],
             json!({"repositories":{"type":"list","description":"Explicit OWNER/REPO values",
                 "items":{"type":"string"},"max_items":8}}),
             json!([
@@ -461,9 +456,9 @@ fn node_pack() -> String {
         json!([
             rule("install", json!({"one_of":["npm","pnpm","yarn"]}), json!({"kind":"exact","values":["install"]}), "allow"),
             rule("npx", json!("npx"), json!({"kind":"any"}), "allow"),
-            {"id":"npx-with-pnpm","when":[{"var":"package_manager","equals":"pnpm"}],"decision":"deny","reason":"Use {{package_manager}} dlx.","conditions":argv("npx", json!({"kind":"any"}))}
+            {"id":"npx-with-pnpm","when":[{"setting":"package_manager","equals":"pnpm"}],"decision":"deny","reason":"Use {{package_manager}} dlx.","conditions":argv("npx", json!({"kind":"any"}))}
         ]),
-        json!([{"id":"package-manager","conditions":argv("npm", json!({"kind":"any"})),"requires_any":[{"executable":{"var":"package_manager"}}],"on_unmet":{"decision":"deny","message":"This project uses {{package_manager}}.","alternatives":["Run the same command with {{package_manager}}."]}}]),
+        json!([{"id":"package-manager","conditions":argv("npm", json!({"kind":"any"})),"requires_any":[{"executable":{"setting":"package_manager"}}],"on_unmet":{"decision":"deny","message":"This project uses {{package_manager}}.","alternatives":["Run the same command with {{package_manager}}."]}}]),
     )
     .replace(
         r#""executable":"npm","arguments":{"kind":"any"}"#,
@@ -472,19 +467,19 @@ fn node_pack() -> String {
 }
 
 #[test]
-fn reused_matchers_do_not_reuse_variable_bindings_or_overrides() {
+fn reused_matchers_do_not_reuse_setting_bindings_or_overrides() {
     let source = document(
         &[
             "structured-rules-v1",
             "argument-rules-v1",
-            "variables-v1",
+            "settings-v1",
             "glob-v1",
         ],
         json!({"tool":{"type":"string","description":"Tool name"}}),
         json!([
             rule(
                 "inspect",
-                json!({"var":"tool"}),
+                json!({"setting":"tool"}),
                 json!({"kind":"prefix","values":["inspect"]}),
                 "allow"
             ),
@@ -510,24 +505,8 @@ fn reused_matchers_do_not_reuse_variable_bindings_or_overrides() {
         ["acme-other", "inspect"],
     ] {
         assert_eq!(
-            json!(
-                evaluate(
-                    std::slice::from_ref(&reused),
-                    None,
-                    Profile::Recommended,
-                    &request(&command)
-                )
-                .unwrap()
-            ),
-            json!(
-                evaluate(
-                    std::slice::from_ref(&fresh),
-                    None,
-                    Profile::Recommended,
-                    &request(&command)
-                )
-                .unwrap()
-            ),
+            json!(evaluate(std::slice::from_ref(&reused), None, &request(&command)).unwrap()),
+            json!(evaluate(std::slice::from_ref(&fresh), None, &request(&command)).unwrap()),
         );
     }
     assert_eq!(decide(&first, &["acme-old", "inspect"]), Decision::Allow);
@@ -545,7 +524,7 @@ fn reused_matchers_do_not_reuse_variable_bindings_or_overrides() {
 }
 
 #[test]
-fn unset_variables_leave_their_entries_inactive_and_packs_unchanged() {
+fn unset_settings_leave_their_entries_inactive_and_packs_unchanged() {
     let pack = Pack::from_yaml(&node_pack()).unwrap();
     for command in [["npm", "install"], ["pnpm", "install"], ["yarn", "install"]] {
         assert_eq!(decide(&pack, &command), Decision::Allow);
@@ -579,7 +558,6 @@ fn bound_choice_gates_other_managers_and_activates_conditional_rules() {
     let denied = evaluate(
         std::slice::from_ref(&pack),
         None,
-        Profile::Recommended,
         &request(&["npm", "install"]),
     )
     .unwrap();
@@ -610,14 +588,14 @@ fn bound_choice_gates_other_managers_and_activates_conditional_rules() {
 #[test]
 fn failed_preconditions_outrank_specific_allowances_and_never_allow() {
     let source = document(
-        &["structured-rules-v1", "argument-rules-v1", "variables-v1", "preconditions-v1"],
+        &["structured-rules-v1", "argument-rules-v1", "settings-v1", "preconditions-v1"],
         json!({"profile":{"type":"string","description":"AWS profile agents use","layer":"local","match":{"regex":"[a-z-]+"}}}),
         json!([
             rule("list", json!("aws"), json!({"kind":"exact","values":["s3","ls"]}), "allow"),
             rule("list-profiled", json!("aws"), json!({"kind":"options","prefix":["s3","ls"],"flags":[],"values":["--profile"],"operands":false}), "allow"),
             rule("remove", json!("aws"), json!({"kind":"prefix","values":["s3","rm"]}), "ask")
         ]),
-        json!([{"id":"aws-profile","conditions":argv("aws", json!({"kind":"any"})),"requires_any":[{"arguments":{"kind":"options","prefix":[],"flags":[],"values":[{"name":"--profile","match":{"var":"profile"}}],"operands":true,"require_all":["--profile"]}}],"on_unmet":{"decision":"deny","message":"Use the {{profile}} AWS profile."}}]),
+        json!([{"id":"aws-profile","conditions":argv("aws", json!({"kind":"any"})),"requires_any":[{"arguments":{"kind":"options","prefix":[],"flags":[],"values":[{"name":"--profile","match":{"setting":"profile"}}],"operands":true,"require_all":["--profile"]}}],"on_unmet":{"decision":"deny","message":"Use the {{profile}} AWS profile."}}]),
     )
     .replace(r#""capabilities":["structured-rules-v1""#, r#""capabilities":["regex-v1","structured-rules-v1""#);
     let open = Pack::from_yaml(&source).unwrap();
@@ -660,7 +638,7 @@ fn global_scan(profile: &Value, extra: &Value) -> Value {
 
 fn profile_gate_source() -> String {
     let gate = |id: &str, var: &str, profile: Value, message: &str| {
-        json!({"id":id,"when":[{"var":var,"set":true}],
+        json!({"id":id,"when":[{"setting":var,"set":true}],
             "conditions":argv("aws", json!({"kind":"any"})),
             "requires_any":[{"arguments":global_scan(&profile, &json!({}))}],
             "on_unmet":{"decision":"deny","message":message}})
@@ -669,7 +647,7 @@ fn profile_gate_source() -> String {
         &[
             "structured-rules-v1",
             "argument-rules-v1",
-            "variables-v1",
+            "settings-v1",
             "preconditions-v1",
             "unknown-options-v1",
             "option-abbreviations-v1",
@@ -690,13 +668,13 @@ fn profile_gate_source() -> String {
             gate(
                 "required-profile",
                 "profile",
-                json!({"var":"profile"}),
+                json!({"setting":"profile"}),
                 "Use --profile {{profile}}."
             ),
             gate(
                 "blocked-profiles",
                 "blocked_profiles",
-                json!({"not":{"var":"blocked_profiles"}}),
+                json!({"not":{"setting":"blocked_profiles"}}),
                 "Blocked AWS profiles: {{blocked_profiles}}."
             )
         ]),
@@ -753,7 +731,6 @@ fn profile_gates_scan_global_options_and_block_listed_values() {
         evaluate(
             std::slice::from_ref(&blocked),
             None,
-            Profile::Recommended,
             &request(&with(&["--profile", "acme-prod"])),
         )
         .unwrap(),
@@ -764,7 +741,7 @@ fn profile_gates_scan_global_options_and_block_listed_values() {
         "Blocked AWS profiles: acme-prod, acme-admin."
     );
     // The same gate, compiled, decides identically.
-    let plan = Plan::compile(vec![(blocked, Profile::Recommended)], None, json!({})).unwrap();
+    let plan = Plan::compile(vec![blocked], None, json!({})).unwrap();
     let plan = Plan::load(plan.bytes().to_vec()).unwrap();
     for (extra, expected) in [
         (&["--profile", "acme-dev"][..], Decision::Allow),
@@ -787,7 +764,7 @@ fn compiled_plans_carry_preconditions_and_resolved_rules() {
         true,
     )
     .unwrap();
-    let plan = Plan::compile(vec![(pack, Profile::Recommended)], None, json!({})).unwrap();
+    let plan = Plan::compile(vec![pack], None, json!({})).unwrap();
     let plan = Plan::load(plan.bytes().to_vec()).unwrap();
     for (command, expected) in [
         (&["npm", "install"][..], Decision::Deny),
@@ -811,7 +788,7 @@ fn lists_paths_and_tests_resolve_by_type() {
             "structured-rules-v1",
             "argument-rules-v1",
             "location-v1",
-            "variables-v1",
+            "settings-v1",
         ],
         json!({
             "tools":{"type":"list","description":"Build tools","items":{"type":"string","max_length":32},"max_items":4},
@@ -819,9 +796,9 @@ fn lists_paths_and_tests_resolve_by_type() {
             "strict":{"type":"boolean","description":"Ask for every tool","default":false}
         }),
         json!([
-            rule("tools", json!({"var":"tools"}), json!({"kind":"any"}), "allow"),
-            {"id":"strict-tools","when":[{"var":"strict","equals":true},{"var":"tools","contains":"make"}],"decision":"ask","conditions":argv("make", json!({"kind":"prefix","values":["install"]}))},
-            {"id":"clean","decision":"deny","conditions":{"domain":"argv","executable":"rm","arguments":{"kind":"any"},"cwd":{"within":{"var":"scratch"}}}}
+            rule("tools", json!({"setting":"tools"}), json!({"kind":"any"}), "allow"),
+            {"id":"strict-tools","when":[{"setting":"strict","equals":true},{"setting":"tools","contains":"make"}],"decision":"ask","conditions":argv("make", json!({"kind":"prefix","values":["install"]}))},
+            {"id":"clean","decision":"deny","conditions":{"domain":"argv","executable":"rm","arguments":{"kind":"any"},"cwd":{"within":{"setting":"scratch"}}}}
         ]),
         Value::Null,
     );
@@ -844,7 +821,7 @@ fn lists_paths_and_tests_resolve_by_type() {
         .iter()
         .find(|e| e.id == "clean")
         .unwrap();
-    assert_eq!(entry.variables["scratch"], json!("tmp/scratch"));
+    assert_eq!(entry.settings["scratch"], json!("tmp/scratch"));
     // One list item written alone binds as a one-item list.
     let single = Pack::from_yaml_bound(&source, &bound(json!({"tools":"make"})), true).unwrap();
     let listed = Pack::from_yaml_bound(&source, &bound(json!({"tools":["make"]})), true).unwrap();
@@ -874,14 +851,14 @@ fn lists_paths_and_tests_resolve_by_type() {
     match Pack::from_yaml_bound(&source, &bound(json!({"scratch":long})), true) {
         Err(error @ super::Error::Binding { .. }) => {
             let super::Error::Binding {
-                variable, reason, ..
+                setting, reason, ..
             } = &error
             else {
                 unreachable!()
             };
             assert_eq!(
-                (variable.as_str(), *reason),
-                ("scratch", "variable value is too long")
+                (setting.as_str(), *reason),
+                ("scratch", "setting value is too long")
             );
             assert!(!error.to_string().contains("aaaa"));
         }
@@ -891,18 +868,18 @@ fn lists_paths_and_tests_resolve_by_type() {
 }
 
 #[test]
-fn environment_variable_names_are_not_variable_references() {
+fn environment_variable_names_are_not_setting_references() {
     let environment = |id: &str, fields: Value| {
         let mut conditions = argv("acme", json!({"kind":"exact","values":[id]}));
         conditions["environment"] = json!({"fields":fields});
         json!({"id":id,"decision":"deny","conditions":conditions})
     };
     let source = document(
-        &["structured-rules-v1", "argument-rules-v1", "variables-v1"],
+        &["structured-rules-v1", "argument-rules-v1", "settings-v1"],
         json!({"zone":{"type":"string","description":"Zone"}}),
         json!([
-            environment("literal", json!({"var":"zone"})),
-            environment("selected", json!({"ZONE":{"var":"zone"}})),
+            environment("literal", json!({"setting":"zone"})),
+            environment("selected", json!({"ZONE":{"setting":"zone"}})),
         ]),
         Value::Null,
     );
@@ -912,7 +889,7 @@ fn environment_variable_names_are_not_variable_references() {
             .map(|e| (e.id.clone(), e.state))
             .collect()
     };
-    // Only entries that reference variables are listed: `literal` names none.
+    // Only entries that reference settings are listed: `literal` names none.
     let unset = Pack::from_yaml(&source).unwrap();
     assert_eq!(states(&unset), [("selected".to_owned(), "inactive")]);
     let bound = Pack::from_yaml_bound(&source, &bound(json!({"zone":"eu"})), true).unwrap();
@@ -921,11 +898,11 @@ fn environment_variable_names_are_not_variable_references() {
 
 #[test]
 fn declarations_references_and_capabilities_are_validated() {
-    let caps = &["structured-rules-v1", "argument-rules-v1", "variables-v1"];
+    let caps = &["structured-rules-v1", "argument-rules-v1", "settings-v1"];
     let tool = json!({"tool":{"type":"string","description":"Tool"}});
     let uses = json!([rule(
         "tool",
-        json!({"var":"tool"}),
+        json!({"setting":"tool"}),
         json!({"kind":"any"}),
         "allow"
     )]);
@@ -977,7 +954,7 @@ fn declarations_references_and_capabilities_are_validated() {
             tool.clone(),
             json!([rule(
                 "tool",
-                json!({"exact":{"var":"tool"}}),
+                json!({"exact":{"setting":"tool"}}),
                 json!({"kind":"any"}),
                 "allow"
             )]),
@@ -988,19 +965,19 @@ fn declarations_references_and_capabilities_are_validated() {
             json!([rule(
                 "tool",
                 json!("acme"),
-                json!({"kind":"exact","values":[{"var":"tool"}]}),
+                json!({"kind":"exact","values":[{"setting":"tool"}]}),
                 "allow"
             )]),
         ),
         (
             caps,
             tool.clone(),
-            json!([{"id":"t","when":[{"var":"tool","contains":"x"}],"decision":"ask","conditions":argv("acme", json!({"kind":"any"}))}]),
+            json!([{"id":"t","when":[{"setting":"tool","contains":"x"}],"decision":"ask","conditions":argv("acme", json!({"kind":"any"}))}]),
         ),
         (
             caps,
             tool.clone(),
-            json!([{"id":"t","when":[{"var":"tool","set":true,"equals":"x"}],"decision":"ask","conditions":argv("acme", json!({"kind":"any"}))}]),
+            json!([{"id":"t","when":[{"setting":"tool","set":true,"equals":"x"}],"decision":"ask","conditions":argv("acme", json!({"kind":"any"}))}]),
         ),
     ] {
         assert!(
@@ -1022,35 +999,35 @@ fn declarations_references_and_capabilities_are_validated() {
 }
 
 #[test]
-fn binding_refusals_name_the_variable_and_reason_but_not_the_value() {
+fn binding_refusals_name_the_setting_and_reason_but_not_the_value() {
     let source = node_pack();
     let refusal =
         |binding: &Binding, required: bool| match Pack::from_yaml_bound(&source, binding, required)
         {
             Err(super::Error::Binding {
                 selection,
-                variable,
+                setting,
                 reason,
-            }) => (selection, variable, reason),
+            }) => (selection, setting, reason),
             Err(other) => panic!("unexpected refusal: {other}"),
             Ok(_) => panic!("binding accepted"),
         };
-    let (selection, variable, reason) =
+    let (selection, setting, reason) =
         refusal(&bound(json!({"package_manager":"acme-bun"})), false);
     assert_eq!(
-        (selection.as_str(), variable.as_str()),
+        (selection.as_str(), setting.as_str()),
         ("", "package_manager")
     );
     assert_ne!(reason, "");
-    let (_, variable, reason) = refusal(&bound(json!({"runtime":"node"})), false);
-    assert_eq!(variable, "runtime");
-    assert_eq!(reason, "binding names an undeclared variable");
+    let (_, setting, reason) = refusal(&bound(json!({"runtime":"node"})), false);
+    assert_eq!(setting, "runtime");
+    assert_eq!(reason, "binding names an undeclared setting");
     let required = document(
-        &["structured-rules-v1", "argument-rules-v1", "variables-v1"],
+        &["structured-rules-v1", "argument-rules-v1", "settings-v1"],
         json!({"tool":{"type":"string","description":"Tool","required":true}}),
         json!([rule(
             "tool",
-            json!({"var":"tool"}),
+            json!({"setting":"tool"}),
             json!({"kind":"any"}),
             "allow"
         )]),
@@ -1058,18 +1035,18 @@ fn binding_refusals_name_the_variable_and_reason_but_not_the_value() {
     );
     match Pack::from_yaml_bound(&required, &Binding::default(), true) {
         Err(super::Error::Binding {
-            variable, reason, ..
+            setting, reason, ..
         }) => {
-            assert_eq!(variable, "tool");
-            assert_eq!(reason, "a required pack variable is unset");
+            assert_eq!(setting, "tool");
+            assert_eq!(reason, "a required pack setting is unset");
         }
-        _ => panic!("unset required variable accepted"),
+        _ => panic!("unset required setting accepted"),
     }
-    let message = super::Error::binding("package_manager", "a required pack variable is unset")
+    let message = super::Error::binding("package_manager", "a required pack setting is unset")
         .in_selection("acme/tools")
         .to_string();
     assert!(
-        message.contains("pack acme/tools variable package_manager"),
+        message.contains("pack acme/tools setting package_manager"),
         "{message}"
     );
     assert!(
@@ -1080,14 +1057,12 @@ fn binding_refusals_name_the_variable_and_reason_but_not_the_value() {
     let long = "x".repeat(200);
     let bounded = super::Error::binding(&long, "reason").in_selection(&long);
     let super::Error::Binding {
-        selection,
-        variable,
-        ..
+        selection, setting, ..
     } = bounded
     else {
         unreachable!()
     };
-    assert!(selection.chars().count() <= 64 && variable.chars().count() <= 64);
+    assert!(selection.chars().count() <= 64 && setting.chars().count() <= 64);
 }
 
 #[test]
@@ -1095,20 +1070,14 @@ fn templates_render_bounded_text_only_with_their_capability() {
     let caps = &[
         "structured-rules-v1",
         "argument-rules-v1",
-        "variables-v1",
+        "settings-v1",
         "templates-v1",
     ];
     let variables =
         json!({"name":{"type":"string","description":"Name","max_length":1024,"default":"acme"}});
     let guided = |message: &str| json!([{"id":"guided","decision":"deny","guidance":{"message":message},"conditions":argv("acme", json!({"kind":"any"}))}]);
     let message = |pack: &Pack| {
-        let evaluation = evaluate(
-            std::slice::from_ref(pack),
-            None,
-            Profile::Recommended,
-            &request(&["acme"]),
-        )
-        .unwrap();
+        let evaluation = evaluate(std::slice::from_ref(pack), None, &request(&["acme"])).unwrap();
         serde_json::to_value(evaluation).unwrap()["guidance"][0]["message"].clone()
     };
     let pack = Pack::from_yaml(&document(
@@ -1120,7 +1089,7 @@ fn templates_render_bounded_text_only_with_their_capability() {
     .unwrap();
     assert_eq!(message(&pack), "Use acme {here}.");
     let literal = Pack::from_yaml(&document(
-        &["structured-rules-v1", "argument-rules-v1", "variables-v1"],
+        &["structured-rules-v1", "argument-rules-v1", "settings-v1"],
         variables.clone(),
         guided("Use {{name}}."),
         Value::Null,
@@ -1154,7 +1123,7 @@ fn templates_render_bounded_text_only_with_their_capability() {
 fn overrides_change_or_remove_entries_without_new_conditions() {
     let source = node_pack();
     let overrides = |entries: Value| Binding {
-        variables: serde_json::from_value(json!({"package_manager":"pnpm"})).unwrap(),
+        settings: serde_json::from_value(json!({"package_manager":"pnpm"})).unwrap(),
         overrides: serde_json::from_value(entries).unwrap(),
     };
     let off =
@@ -1187,7 +1156,7 @@ fn overrides_change_or_remove_entries_without_new_conditions() {
         let binding =
             serde_json::from_value::<BTreeMap<String, Override>>(invalid.clone()).map(|entries| {
                 Binding {
-                    variables: BTreeMap::new(),
+                    settings: BTreeMap::new(),
                     overrides: entries,
                 }
             });
@@ -1209,12 +1178,9 @@ fn static_packs_keep_their_artifact_digest_and_resolve_to_themselves() {
     let pack = Pack::from_yaml(&source).unwrap();
     assert_eq!(pack.digest, super::super::fingerprint(source.as_bytes()));
     assert!(pack.resolution().is_empty());
-    let plain = Plan::compile(vec![(pack, Profile::Recommended)], None, json!({})).unwrap();
+    let plain = Plan::compile(vec![pack], None, json!({})).unwrap();
     let bound = Plan::compile(
-        vec![(
-            Pack::from_yaml_bound(&source, &Binding::default(), true).unwrap(),
-            Profile::Recommended,
-        )],
+        vec![Pack::from_yaml_bound(&source, &Binding::default(), true).unwrap()],
         None,
         json!({}),
     )
@@ -1222,17 +1188,17 @@ fn static_packs_keep_their_artifact_digest_and_resolve_to_themselves() {
     assert_eq!(plain.bytes(), bound.bytes());
 }
 
-/// A raw pack source whose `variables` keys keep the given order.
-fn ordered(variables: &str) -> String {
+/// A raw pack source whose `settings` keys keep the given order.
+fn ordered(settings: &str) -> String {
     format!(
-        r#"{{"schema_version":1,"kind":"pack","id":"acme/cloud","version":"0.1.0","description":"Acme cloud","license":"MIT","maintainers":["Acme"],"engines":{{"shield":"*"}},"capabilities":["structured-rules-v1","argument-rules-v1","variables-v1"],"variables":{{{variables}}},"rules":[{{"id":"cloud","decision":"allow","conditions":{{"domain":"argv","executable":"acme-cloud","arguments":{{"kind":"sequence","prefix":[{{"var":"profile"}}],"rest":{{"kind":"any"}}}}}}}}]}}"#
+        r#"{{"schema_version":2,"kind":"pack","id":"acme/cloud","version":"0.1.0","description":"Acme cloud","license":"MIT","maintainers":["Acme"],"engines":{{"shield":"*"}},"capabilities":["structured-rules-v1","argument-rules-v1","settings-v1"],"settings":{{{settings}}},"rules":[{{"id":"cloud","decision":"allow","conditions":{{"domain":"argv","executable":"acme-cloud","arguments":{{"kind":"sequence","prefix":[{{"setting":"profile"}}],"rest":{{"kind":"any"}}}}}}}}]}}"#
     )
 }
 
 #[test]
 fn setup_wording_and_ask_when_are_validated_in_declaration_order() {
     let profile = r#""profile":{"type":"string","description":"Profile","setup":{"question":"Restrict the profile?","unset":"Any profile","value":"Only this profile","placeholder":"acme-read-only"}}"#;
-    let endpoint = r#""endpoint":{"type":"string","description":"Endpoint","setup":{"ask_when":[{"var":"profile","set":true}]}}"#;
+    let endpoint = r#""endpoint":{"type":"string","description":"Endpoint","setup":{"ask_when":[{"setting":"profile","set":true}]}}"#;
     let pack = ordered(&format!("{profile},{endpoint}"));
     Pack::from_yaml(&pack).unwrap();
     let names: Vec<_> = super::super::ordered_declarations(&pack)
@@ -1246,23 +1212,23 @@ fn setup_wording_and_ask_when_are_validated_in_declaration_order() {
         "declaration order, not by name"
     );
     let refused = [
-        // ask_when on a variable declared later.
+        // ask_when on a setting declared later.
         format!("{endpoint},{profile}"),
-        // Typed-row wording on a choice variable.
+        // Typed-row wording on a choice setting.
         format!(
             r#"{profile},"zone":{{"type":"choice","description":"Zone","values":["a"],"setup":{{"placeholder":"a"}}}}"#
         ),
-        // A required variable could be skipped.
+        // A required setting could be skipped.
         format!(
-            r#"{profile},"zone":{{"type":"string","description":"Zone","required":true,"setup":{{"ask_when":[{{"var":"profile","set":true}}]}}}}"#
+            r#"{profile},"zone":{{"type":"string","description":"Zone","required":true,"setup":{{"ask_when":[{{"setting":"profile","set":true}}]}}}}"#
         ),
-        // A required variable has no unset answer.
+        // A required setting has no unset answer.
         r#""profile":{"type":"string","description":"Profile","required":true,"setup":{"unset":"Any"}}"#.to_owned(),
         // Wording limits and unknown fields.
         format!(r#""profile":{{"type":"string","description":"P","setup":{{"value":"{}"}}}}"#, "x".repeat(65)),
         r#""profile":{"type":"string","description":"P","setup":{"label":"x"}}"#.to_owned(),
         // A question cannot depend on itself.
-        r#""profile":{"type":"string","description":"P","setup":{"ask_when":[{"var":"profile","set":true}]}}"#.to_owned(),
+        r#""profile":{"type":"string","description":"P","setup":{"ask_when":[{"setting":"profile","set":true}]}}"#.to_owned(),
     ];
     for variables in refused {
         assert!(
@@ -1272,11 +1238,45 @@ fn setup_wording_and_ask_when_are_validated_in_declaration_order() {
     }
 }
 
+#[test]
+fn setting_groups_are_kept_for_inspection_and_bounded() {
+    let grouped = |group: Value| {
+        format!(
+            r#""profile":{{"type":"string","description":"Profile","group":{group}}},"endpoint":{{"type":"string","description":"Endpoint"}}"#
+        )
+    };
+    let source = ordered(&grouped(json!("Access")));
+    Pack::from_yaml(&source).unwrap();
+    let declarations = super::super::ordered_declarations(&source).unwrap();
+    let shown = serde_json::to_value(&declarations[0].1).unwrap();
+    assert_eq!(shown["group"], "Access");
+    assert!(
+        serde_json::to_value(&declarations[1].1)
+            .unwrap()
+            .get("group")
+            .is_none()
+    );
+    assert!(Pack::from_yaml(&ordered(&grouped(json!("x".repeat(64))))).is_ok());
+    for invalid in [
+        json!(""),
+        json!("   "),
+        json!("x".repeat(65)),
+        json!("Access\nControl"),
+        json!(null),
+        json!(1),
+    ] {
+        assert!(
+            Pack::from_yaml(&ordered(&grouped(invalid.clone()))).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
 const LOGS_CAPABILITIES: &[&str] = &[
     "structured-rules-v1",
     "argument-rules-v1",
     "requirements-v1",
-    "variables-v1",
+    "settings-v1",
     "agent-outputs-v1",
 ];
 
@@ -1284,8 +1284,8 @@ const LOGS_CAPABILITIES: &[&str] = &[
 fn logs_pack(requirements: &Value) -> String {
     let grammar = |values: Value| json!({"kind":"options","leading":{"flags":[],"values":values.clone()},"prefix":["logs","filter"],"flags":[],"values":values,"operands":false});
     let mut required = grammar(json!([
-        {"name":"--profile","match":{"var":"profile","unset":"any"}},
-        {"name":"--region","match":{"var":"region","unset":"any"}}
+        {"name":"--profile","match":{"setting":"profile","unset":"any"}},
+        {"name":"--region","match":{"setting":"region","unset":"any"}}
     ]));
     for (key, value) in requirements.as_object().unwrap() {
         required[key] = value.clone();
@@ -1302,13 +1302,13 @@ fn logs_pack(requirements: &Value) -> String {
 
 fn optional_pack() -> String {
     logs_pack(&json!({"require_all":[
-        {"name":"--profile","when":[{"var":"profile","set":true}]},
-        {"name":"--region","when":[{"var":"region","set":true}]}
+        {"name":"--profile","when":[{"setting":"profile","set":true}]},
+        {"name":"--region","when":[{"setting":"region","set":true}]}
     ]}))
 }
 
 #[test]
-fn optional_checks_tighten_one_rule_as_variables_are_set() {
+fn optional_checks_tighten_one_rule_as_settings_are_set() {
     let source = optional_pack();
     let none = Pack::from_yaml(&source).unwrap();
     for command in [
@@ -1395,14 +1395,15 @@ fn optional_checks_tighten_one_rule_as_variables_are_set() {
         .find(|e| e.id == "logs-filter")
         .unwrap();
     assert_eq!(entry.state, "active");
-    assert_eq!(entry.variables.len(), 2);
+    assert_eq!(entry.settings.len(), 2);
 }
 
 #[test]
 fn optional_checks_apply_to_forbidden_options_and_preconditions() {
-    // --region is refused until the region variable is set, then must match it.
-    let forbid =
-        logs_pack(&json!({"forbid":[{"name":"--region","when":[{"var":"region","set":false}]}]}));
+    // --region is refused until the region setting is set, then must match it.
+    let forbid = logs_pack(
+        &json!({"forbid":[{"name":"--region","when":[{"setting":"region","set":false}]}]}),
+    );
     let unset = Pack::from_yaml(&forbid).unwrap();
     assert_eq!(decide(&unset, &["acme", "logs", "filter"]), Decision::Allow);
     assert_eq!(
@@ -1424,15 +1425,15 @@ fn optional_checks_apply_to_forbidden_options_and_preconditions() {
         &[
             "structured-rules-v1",
             "argument-rules-v1",
-            "variables-v1",
+            "settings-v1",
             "preconditions-v1",
         ],
         json!({"profile":{"type":"string","description":"Profile"}}),
         json!([rule("any", json!("acme"), json!({"kind":"any"}), "allow")]),
         json!([{"id":"aws-profile","conditions":argv("acme", json!({"kind":"any"})),
             "requires_any":[{"arguments":{"kind":"options","prefix":[],"flags":[],
-                "values":[{"name":"--profile","match":{"var":"profile","unset":"any"}}],"operands":true,
-                "require_all":[{"name":"--profile","when":[{"var":"profile","set":true}]}]}}],
+                "values":[{"name":"--profile","match":{"setting":"profile","unset":"any"}}],"operands":true,
+                "require_all":[{"name":"--profile","when":[{"setting":"profile","set":true}]}]}}],
             "on_unmet":{"decision":"deny"}}]),
     );
     let unset = Pack::from_yaml(&source).unwrap();
@@ -1453,19 +1454,19 @@ fn optional_check_forms_refuse_outside_option_values() {
         optional_pack().replace(r#""unset":"any""#, r#""unset":"deny""#),
         // A conditional item has exactly name and when.
         logs_pack(
-            &json!({"require_all":[{"name":"--profile","when":[{"var":"profile","set":true}],"extra":1}]}),
+            &json!({"require_all":[{"name":"--profile","when":[{"setting":"profile","set":true}],"extra":1}]}),
         ),
         logs_pack(&json!({"require_all":[{"name":"--profile"}]})),
-        // Item tests name declared variables of the same pack.
+        // Item tests name declared settings of the same pack.
         logs_pack(
-            &json!({"require_all":[{"name":"--profile","when":[{"var":"missing","set":true}]}]}),
+            &json!({"require_all":[{"name":"--profile","when":[{"setting":"missing","set":true}]}]}),
         ),
         // `unset` belongs only to an option value's match.
         document(
             LOGS_CAPABILITIES,
             json!({"tool":{"type":"string","description":"Tool"}}),
             json!([{"id":"tool","decision":"allow",
-                "conditions":argv("acme", json!({"kind":"prefix","values":[{"var":"tool","unset":"any"}]}))}]),
+                "conditions":argv("acme", json!({"kind":"prefix","values":[{"setting":"tool","unset":"any"}]}))}]),
             Value::Null,
         ),
     ];
@@ -1474,7 +1475,7 @@ fn optional_check_forms_refuse_outside_option_values() {
     }
     // An emptied list imposes no presence condition.
     let source = logs_pack(
-        &json!({"require_any":[{"name":"--profile","when":[{"var":"profile","set":true}]}]}),
+        &json!({"require_any":[{"name":"--profile","when":[{"setting":"profile","set":true}]}]}),
     );
     let pack = Pack::from_yaml(&source).unwrap();
     assert_eq!(decide(&pack, &["acme", "logs", "filter"]), Decision::Allow);
@@ -1484,7 +1485,7 @@ fn optional_check_forms_refuse_outside_option_values() {
 fn compiled_plans_list_codex_prefixes_of_active_allowing_rules() {
     let compile = |binding: Binding| {
         let pack = Pack::from_yaml_bound(&optional_pack(), &binding, true).unwrap();
-        Plan::compile(vec![(pack, Profile::Recommended)], None, json!({})).unwrap()
+        Plan::compile(vec![pack], None, json!({})).unwrap()
     };
     let plan = compile(bound(json!({"profile":"acme-ro"})));
     let plan = Plan::load(plan.bytes().to_vec()).unwrap();
@@ -1499,7 +1500,7 @@ fn compiled_plans_list_codex_prefixes_of_active_allowing_rules() {
 
     for overrides in [json!({"logs-filter":"off"}), json!({"logs-filter":"ask"})] {
         let plan = compile(Binding {
-            variables: BTreeMap::new(),
+            settings: BTreeMap::new(),
             overrides: serde_json::from_value(overrides).unwrap(),
         });
         assert_eq!(plan.codex_prefixes(), []);
@@ -1513,13 +1514,7 @@ fn rules_without_messages_name_the_failed_option_for_agents() {
     let pack = Pack::from_yaml_bound(&optional_pack(), &bound(json!({"profile":"acme-ro"})), true)
         .unwrap();
     let message = |command: &[&str]| {
-        let evaluation = evaluate(
-            std::slice::from_ref(&pack),
-            None,
-            Profile::Recommended,
-            &request(command),
-        )
-        .unwrap();
+        let evaluation = evaluate(std::slice::from_ref(&pack), None, &request(command)).unwrap();
         crate::agent_message::detail(&serde_json::to_value(evaluation).unwrap()).unwrap()
     };
     assert!(
@@ -1575,8 +1570,7 @@ fn home_relative_precondition_executables_apply_to_the_installed_path() {
     // evaluate; only the plan applies the precondition candidate prefilter.
     let decide_both = |pack: &Pack, command: &[&str]| {
         let direct = decide(pack, command);
-        let plan =
-            Plan::compile(vec![(pack.clone(), Profile::Recommended)], None, json!({})).unwrap();
+        let plan = Plan::compile(vec![pack.clone()], None, json!({})).unwrap();
         let plan = Plan::load(plan.bytes().to_vec()).unwrap();
         let compiled = plan
             .evaluate(&request(command), &|| Ok(()), true, true)

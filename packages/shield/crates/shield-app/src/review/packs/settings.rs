@@ -1,4 +1,4 @@
-//! Explicit variable assignments and rule overrides, validated against pack declarations.
+//! Explicit setting assignments and rule overrides, validated against pack declarations.
 use crate::policy::{self, Binding, Override};
 use crate::review::Error;
 use serde_json::Value;
@@ -41,16 +41,16 @@ pub(in crate::review) fn apply(
             .ok_or(invalid("use --set name=value"))?;
         let declaration = declarations
             .get(name)
-            .ok_or(invalid("the pack declares no such variable"))?;
+            .ok_or(invalid("the pack declares no such setting"))?;
         binding
-            .variables
+            .settings
             .insert(name.to_owned(), declaration.parse(text)?);
     }
     for name in edits.unset {
         if !declarations.contains_key(name) {
-            return Err(invalid("the pack declares no such variable"));
+            return Err(invalid("the pack declares no such setting"));
         }
-        binding.variables.remove(name);
+        binding.settings.remove(name);
     }
     for assignment in edits.overrides {
         let (id, text) = assignment.split_once('=').ok_or(invalid(
@@ -77,19 +77,19 @@ pub(in crate::review) fn assign(
     for (name, value) in set {
         declarations
             .get(name)
-            .ok_or(invalid("the pack declares no such variable"))?
+            .ok_or(invalid("the pack declares no such setting"))?
             .check(value)
             .map_err(|error| match error {
                 policy::Error::Contract(reason) => policy::Error::binding(name, reason),
                 other => other,
             })?;
-        binding.variables.insert(name.clone(), value.clone());
+        binding.settings.insert(name.clone(), value.clone());
     }
     for name in unset {
         if !declarations.contains_key(name) {
-            return Err(invalid("the pack declares no such variable"));
+            return Err(invalid("the pack declares no such setting"));
         }
-        binding.variables.remove(name);
+        binding.settings.remove(name);
     }
     Ok(())
 }

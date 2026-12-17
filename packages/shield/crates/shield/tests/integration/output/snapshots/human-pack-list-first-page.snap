@@ -4,7 +4,7 @@ expression: text
 ---
 $ shield pack list --limit 1
 --- terminal
-acme/parent 0.1.0 · recommended
+acme/parent 0.1.0
 Pack updates available: acme/acme/parent 0.1.0 → 0.2.0.
 Next page: shield --project [PROJECT] pack list --limit 1 --cursor [CURSOR]
 --- exit 0

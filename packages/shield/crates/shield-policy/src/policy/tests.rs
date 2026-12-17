@@ -69,14 +69,9 @@ fn rule_and_precondition_nul_validation_preserves_literal_escape_matching() {
     let pack = Pack::from_yaml(&doc.to_string()).unwrap();
     for (argument, expected) in [(literal, Decision::Allow), ("other", Decision::Deny)] {
         assert_eq!(
-            evaluate(
-                std::slice::from_ref(&pack),
-                None,
-                Profile::Recommended,
-                &request(&[argument])
-            )
-            .unwrap()
-            .decision,
+            evaluate(std::slice::from_ref(&pack), None, &request(&[argument]))
+                .unwrap()
+                .decision,
             expected
         );
     }
@@ -134,14 +129,9 @@ fn option_allowlists_preserve_values_boundaries_and_unknown_options() {
         vec!["log", "--", "--output=literal-path"],
     ] {
         assert_eq!(
-            evaluate(
-                std::slice::from_ref(&pack),
-                None,
-                Profile::Recommended,
-                &request(&argv)
-            )
-            .unwrap()
-            .decision,
+            evaluate(std::slice::from_ref(&pack), None, &request(&argv))
+                .unwrap()
+                .decision,
             Decision::Allow
         );
     }
@@ -153,14 +143,9 @@ fn option_allowlists_preserve_values_boundaries_and_unknown_options() {
         vec!["log", "HEAD", "--unknown"],
     ] {
         assert_eq!(
-            evaluate(
-                std::slice::from_ref(&pack),
-                None,
-                Profile::Recommended,
-                &request(&argv)
-            )
-            .unwrap()
-            .decision,
+            evaluate(std::slice::from_ref(&pack), None, &request(&argv))
+                .unwrap()
+                .decision,
             Decision::Ask
         );
     }
@@ -180,14 +165,9 @@ fn optional_long_values_and_matcher_contracts_are_explicit() {
         (vec!["status", "--", "--porcelain"], Decision::Ask),
     ] {
         assert_eq!(
-            evaluate(
-                std::slice::from_ref(&pack),
-                None,
-                Profile::Strict,
-                &request(&args)
-            )
-            .unwrap()
-            .decision,
+            evaluate(std::slice::from_ref(&pack), None, &request(&args))
+                .unwrap()
+                .decision,
             expected
         );
     }
@@ -224,14 +204,9 @@ fn risk_tokens_refuse_allow_and_keep_whole_policy_comparisons_incomplete() {
         vec!["push", "--", "origin", "+HEAD:main"],
     ] {
         assert_eq!(
-            evaluate(
-                std::slice::from_ref(&pack),
-                None,
-                Profile::Recommended,
-                &request(&argv)
-            )
-            .unwrap()
-            .decision,
+            evaluate(std::slice::from_ref(&pack), None, &request(&argv))
+                .unwrap()
+                .decision,
             Decision::Deny
         );
     }
@@ -239,20 +214,18 @@ fn risk_tokens_refuse_allow_and_keep_whole_policy_comparisons_incomplete() {
         evaluate(
             std::slice::from_ref(&pack),
             None,
-            Profile::Recommended,
             &request(&["push", "--", "--force"])
         )
         .unwrap()
         .decision,
         Decision::Deny
     );
-    let partition =
-        partition::build(&[(&pack, Profile::Recommended)], &[], "/acme", "/acme").unwrap();
+    let partition = partition::build(&[&pack], &[], "/acme", "/acme").unwrap();
     assert_eq!(
         partition.incomplete,
         Some(partition::Incomplete::UnsupportedSemanticDomain)
     );
-    doc["rules"][0]["decision"]["loose"] = json!("allow");
+    doc["rules"][0]["decision"] = json!("allow");
     assert!(Pack::from_yaml(&doc.to_string()).is_err());
 }
 
@@ -272,14 +245,9 @@ fn required_flags_are_parsed_not_found_inside_option_values() {
         (vec!["clean", "-q"], Decision::Ask),
     ] {
         assert_eq!(
-            evaluate(
-                std::slice::from_ref(&pack),
-                None,
-                Profile::Recommended,
-                &request(&argv)
-            )
-            .unwrap()
-            .decision,
+            evaluate(std::slice::from_ref(&pack), None, &request(&argv))
+                .unwrap()
+                .decision,
             expected
         );
     }
@@ -307,18 +275,11 @@ fn initial_policy_schema_combines_effects_and_dependencies_with_explicit_capabil
     assert_eq!(pack.dependencies().len(), 1);
     let mut request = request(&["push"]);
     request.executable = "git".into();
-    assert!(evaluate_selected(&[(&pack, Profile::Recommended)], &[], &request).is_err());
+    assert!(evaluate_selected(&[&pack], &[], &request).is_err());
     assert_eq!(
-        evaluate_selected(
-            &[
-                (&pack, Profile::Recommended),
-                (&dependency, Profile::Recommended)
-            ],
-            &[],
-            &request
-        )
-        .unwrap()
-        .decision,
+        evaluate_selected(&[&pack, &dependency], &[], &request)
+            .unwrap()
+            .decision,
         Decision::Deny
     );
     for capabilities in [
@@ -353,7 +314,7 @@ fn initial_policy_schema_combines_effects_and_dependencies_with_explicit_capabil
 
 #[test]
 fn unsupported_policy_document_versions_refuse_literal_effect_and_dependency_content() {
-    for version in [0, 2, 3, 255] {
+    for (version, custom_version) in [(0, 0), (1, 2), (3, 3), (255, 255)] {
         let mut pack = document("acme/test", vec![]);
         pack["schema_version"] = json!(version);
         assert!(Pack::from_yaml(&pack.to_string()).is_err());
@@ -365,9 +326,37 @@ fn unsupported_policy_document_versions_refuse_literal_effect_and_dependency_con
         ]);
         pack["dependencies"] = json!([]);
         assert!(Pack::from_yaml(&pack.to_string()).is_err());
-        let custom = json!({"schema_version":version,"rules":[],"kind":"custom","capabilities":["structured-rules-v1"]});
+        let custom = json!({"schema_version":custom_version,"rules":[],"kind":"custom","capabilities":["structured-rules-v1"]});
         assert!(CustomRules::from_yaml(&custom.to_string()).is_err());
     }
+}
+
+#[test]
+fn pack_format_one_is_refused_with_the_pack_add_recovery() {
+    let mut old = document("acme/test", vec![rule("read", "exact", &["read"], "allow")]);
+    old["schema_version"] = json!(1);
+    old["rules"][0]["decision"] = json!({"loose":"allow","recommended":"allow","strict":"ask"});
+    let source = old.to_string();
+    for result in [
+        Pack::from_yaml(&source).map(|_| ()),
+        Pack::from_retained_yaml(&source).map(|_| ()),
+    ] {
+        let error = result.expect_err("format 1 pack accepted");
+        assert!(
+            matches!(
+                error,
+                Error::Format {
+                    what: "pack",
+                    found: 1
+                }
+            ),
+            "{error:?}"
+        );
+        let message = error.to_string();
+        assert!(message.contains("pack format 2"), "{message}");
+        assert!(message.contains("shield pack add"), "{message}");
+    }
+    assert_eq!(PACK_FORMAT, 2);
 }
 
 #[test]
@@ -386,22 +375,20 @@ fn effect_capability_shares_resolution_but_cannot_establish_allowance() {
     let pack = Pack::from_yaml(&doc.to_string()).unwrap();
     let mut req = request(&["push", "origin", "main"]);
     req.executable = "git".into();
-    let denied = evaluate_selected(&[(&pack, Profile::Recommended)], &[], &req).unwrap();
+    let denied = evaluate_selected(&[&pack], &[], &req).unwrap();
     assert_eq!(denied.decision, Decision::Deny);
     assert_eq!(denied.matches[0].rule_id, "network");
     assert_eq!(json!(denied)["schema_version"], 2);
     req.arguments = vec!["status".into()];
     assert_eq!(
-        evaluate_selected(&[(&pack, Profile::Loose)], &[], &req)
-            .unwrap()
-            .decision,
+        evaluate_selected(&[&pack], &[], &req).unwrap().decision,
         Decision::Ask
     );
-    doc["rules"][0]["decision"] = json!({"loose":"allow","recommended":"allow","strict":"allow"});
+    doc["rules"][0]["decision"] = json!("allow");
     let permissive = Pack::from_yaml(&doc.to_string()).unwrap();
     req.arguments = vec!["push".into()];
     assert_eq!(
-        evaluate_selected(&[(&permissive, Profile::Loose)], &[], &req)
+        evaluate_selected(&[&permissive], &[], &req)
             .unwrap()
             .decision,
         Decision::Ask
@@ -433,7 +420,7 @@ fn cooperative_interruption_stops_matching_and_resolution_without_a_decision() {
             .map(|index| rule(&format!("r{index}"), "any", &[], "allow"))
             .collect(),
     );
-    let selected = [(&pack, Profile::Recommended)];
+    let selected = [&pack];
     let request = request(&["read"]);
     let complete = evaluate_selected(&selected, &[], &request).unwrap();
     for stop in [1, 50, 1500, 2500] {
@@ -474,14 +461,7 @@ fn selected_evaluation_rejects_duplicate_sources_and_excess_custom_documents() {
             .to_string(),
     )
     .unwrap();
-    assert!(
-        evaluate_selected(
-            &[(&pack, Profile::Loose), (&pack, Profile::Strict)],
-            &[],
-            &request(&["write"])
-        )
-        .is_err()
-    );
+    assert!(evaluate_selected(&[&pack, &pack], &[], &request(&["write"])).is_err());
     assert!(evaluate_selected(&[], &[&custom, &custom], &request(&["write"])).is_err());
     assert!(matches!(
         evaluate_selected(&[], &[&custom; 2], &request(&["write"])),
@@ -495,7 +475,7 @@ fn rule(id: &str, kind: &str, values: &[&str], decision: &str) -> Value {
     } else {
         json!({"kind":kind,"values":values})
     };
-    json!({"id":id,"reason":"Acme test policy","conditions":{"domain":"argv","executable":"acme","arguments":arguments},"decision":{"loose":decision,"recommended":decision,"strict":decision}})
+    json!({"id":id,"reason":"Acme test policy","conditions":{"domain":"argv","executable":"acme","arguments":arguments},"decision":decision})
 }
 
 fn document(id: &str, rules: Vec<Value>) -> Value {
@@ -505,7 +485,7 @@ fn document(id: &str, rules: Vec<Value>) -> Value {
             .unwrap()
             .capabilities(&mut capabilities);
     }
-    json!({"schema_version":1,"id":id,"version":"0.1.0","description":"Acme test pack","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":capabilities,"rules":Value::Array(rules),"kind":"pack"})
+    json!({"schema_version":2,"id":id,"version":"0.1.0","description":"Acme test pack","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":capabilities,"rules":Value::Array(rules),"kind":"pack"})
 }
 
 fn pack(id: &str, rules: Vec<Value>) -> Pack {
@@ -549,13 +529,13 @@ fn unknown_asks_and_nonmatching_packs_abstain() {
         pack("acme/two", vec![rule("write", "exact", &["write"], "deny")]),
     ];
     assert_eq!(
-        evaluate(&packs, None, Profile::Recommended, &request(&["read"]))
+        evaluate(&packs, None, &request(&["read"]))
             .unwrap()
             .decision,
         Decision::Allow
     );
     assert_eq!(
-        evaluate(&packs, None, Profile::Strict, &request(&["unknown"]))
+        evaluate(&packs, None, &request(&["unknown"]))
             .unwrap()
             .decision,
         Decision::Ask
@@ -572,7 +552,7 @@ fn narrow_pack_exception_wins_but_other_pack_can_deny() {
         ],
     );
     assert_eq!(
-        evaluate(&[first], None, Profile::Recommended, &request(&["read"]))
+        evaluate(&[first], None, &request(&["read"]))
             .unwrap()
             .decision,
         Decision::Allow
@@ -582,7 +562,7 @@ fn narrow_pack_exception_wins_but_other_pack_can_deny() {
         pack("acme/two", vec![rule("broad", "any", &[], "deny")]),
     ];
     assert_eq!(
-        evaluate(&packs, None, Profile::Recommended, &request(&["read"]))
+        evaluate(&packs, None, &request(&["read"]))
             .unwrap()
             .decision,
         Decision::Deny
@@ -606,13 +586,7 @@ fn custom_authority_overrides_community_in_both_directions() {
             "exact",
             &["read"],
         )]);
-        let result = evaluate(
-            &packs,
-            Some(&rules),
-            Profile::Recommended,
-            &request(&["read"]),
-        )
-        .unwrap();
+        let result = evaluate(&packs, Some(&rules), &request(&["read"])).unwrap();
         assert_eq!(result.decision, expected);
         assert!(
             !result
@@ -636,9 +610,7 @@ fn specificity_is_structural_and_context_changes_eligibility() {
     ]);
     let input = request(&["read"]);
     assert_eq!(
-        evaluate(&[], Some(&rules), Profile::Recommended, &input)
-            .unwrap()
-            .decision,
+        evaluate(&[], Some(&rules), &input).unwrap().decision,
         Decision::Allow
     );
     let changed = Request {
@@ -646,9 +618,7 @@ fn specificity_is_structural_and_context_changes_eligibility() {
         ..input
     };
     assert_eq!(
-        evaluate(&[], Some(&rules), Profile::Recommended, &changed)
-            .unwrap()
-            .decision,
+        evaluate(&[], Some(&rules), &changed).unwrap().decision,
         Decision::Deny
     );
     let rules = custom(vec![
@@ -656,14 +626,9 @@ fn specificity_is_structural_and_context_changes_eligibility() {
         custom_rule("exact", "project", "allow", "exact", &["read", "more"]),
     ]);
     assert_eq!(
-        evaluate(
-            &[],
-            Some(&rules),
-            Profile::Recommended,
-            &request(&["read", "more"])
-        )
-        .unwrap()
-        .decision,
+        evaluate(&[], Some(&rules), &request(&["read", "more"]))
+            .unwrap()
+            .decision,
         Decision::Allow
     );
 }
@@ -678,7 +643,7 @@ fn equal_specificity_ties_choose_severity_not_rule_id() {
         ],
     )];
     assert_eq!(
-        evaluate(&packs, None, Profile::Recommended, &request(&["read"]))
+        evaluate(&packs, None, &request(&["read"]))
             .unwrap()
             .decision,
         Decision::Deny
@@ -692,14 +657,9 @@ fn argv_boundaries_and_executable_selectors_are_literal() {
         vec![rule("read", "exact", &["read", "a b"], "allow")],
     )];
     assert_eq!(
-        evaluate(
-            &packs,
-            None,
-            Profile::Recommended,
-            &request(&["read", "a b"])
-        )
-        .unwrap()
-        .decision,
+        evaluate(&packs, None, &request(&["read", "a b"]))
+            .unwrap()
+            .decision,
         Decision::Allow
     );
     for arguments in [
@@ -708,7 +668,7 @@ fn argv_boundaries_and_executable_selectors_are_literal() {
         vec!["read", "a b", "--dangerous"],
     ] {
         assert_eq!(
-            evaluate(&packs, None, Profile::Recommended, &request(&arguments))
+            evaluate(&packs, None, &request(&arguments))
                 .unwrap()
                 .decision,
             Decision::Ask
@@ -719,9 +679,7 @@ fn argv_boundaries_and_executable_selectors_are_literal() {
         ..request(&["read", "a b"])
     };
     assert_eq!(
-        evaluate(&packs, None, Profile::Recommended, &changed)
-            .unwrap()
-            .decision,
+        evaluate(&packs, None, &changed).unwrap().decision,
         Decision::Ask
     );
 }
@@ -732,13 +690,10 @@ fn pack_order_does_not_change_decision_or_revision() {
         pack("acme/one", vec![rule("read", "exact", &["read"], "allow")]),
         pack("acme/two", vec![rule("read", "exact", &["read"], "ask")]),
     ];
-    let before = evaluate(&packs, None, Profile::Recommended, &request(&["read"])).unwrap();
+    let before = evaluate(&packs, None, &request(&["read"])).unwrap();
     packs.reverse();
-    let after = evaluate(&packs, None, Profile::Recommended, &request(&["read"])).unwrap();
-    let selected: Vec<_> = packs
-        .iter()
-        .map(|pack| (pack, Profile::Recommended))
-        .collect();
+    let after = evaluate(&packs, None, &request(&["read"])).unwrap();
+    let selected: Vec<_> = packs.iter().collect();
     let explicit = evaluate_selected(&selected, &[], &request(&["read"])).unwrap();
     assert_eq!(
         serde_json::to_value(&after).unwrap(),
@@ -749,19 +704,13 @@ fn pack_order_does_not_change_decision_or_revision() {
         serde_json::to_value(before).unwrap(),
         serde_json::to_value(&after).unwrap()
     );
-    assert_ne!(
-        after.revision,
-        evaluate(&packs, None, Profile::Strict, &request(&["read"]))
-            .unwrap()
-            .revision
-    );
 }
 
 #[test]
 fn duplicate_pack_identity_is_rejected() {
     let packs = [pack("acme/one", vec![]), pack("acme/one", vec![])];
     assert!(matches!(
-        evaluate(&packs, None, Profile::Recommended, &request(&[])),
+        evaluate(&packs, None, &request(&[])),
         Err(Error::Contract(_))
     ));
 }
@@ -770,7 +719,7 @@ fn duplicate_pack_identity_is_rejected() {
 fn incompatible_or_ambiguous_pack_documents_are_rejected() {
     let base = document("acme/test", vec![rule("read", "exact", &["read"], "allow")]);
     for (field, value) in [
-        ("schema_version", json!(2)),
+        ("schema_version", json!(3)),
         ("version", json!("latest")),
         ("engines", json!({"shield":">=99.0.0"})),
         // Only Shield's version can be checked, so other programs refuse.
@@ -786,9 +735,10 @@ fn incompatible_or_ambiguous_pack_documents_are_rejected() {
         changed[field] = value;
         assert!(Pack::from_yaml(&changed.to_string()).is_err(), "{field}");
     }
-    let mut reversed = base.clone();
-    reversed["rules"][0]["decision"]["loose"] = json!("deny");
-    assert!(Pack::from_yaml(&reversed.to_string()).is_err());
+    let mut profiled = base.clone();
+    profiled["rules"][0]["decision"] =
+        json!({"loose":"allow","recommended":"allow","strict":"allow"});
+    assert!(Pack::from_yaml(&profiled.to_string()).is_err());
     let mut duplicate = base.clone();
     duplicate["rules"]
         .as_array_mut()
@@ -1001,7 +951,7 @@ fn unsupported_scopes_fields_and_malformed_requests_fail() {
         request(&["bad\0argument"]),
         request(&[&"a".repeat(4097)]),
     ] {
-        assert!(evaluate(&[], None, Profile::Recommended, &bad).is_err());
+        assert!(evaluate(&[], None, &bad).is_err());
     }
     assert!(matches!(
         Pack::from_yaml(&" ".repeat(MAX_DOCUMENT_BYTES + 1)),
@@ -1010,48 +960,6 @@ fn unsupported_scopes_fields_and_malformed_requests_fail() {
 }
 
 proptest! {
-    #[test]
-    fn semantic_profile_bounds_preserve_resolver_order(
-        changes in prop::collection::vec((0u8..3, 0u8..3, 0u8..3), 1..20),
-        reverse in any::<bool>(),
-    ) {
-        use super::dependencies::profile_comparison::{self, Bound};
-        let decisions = ["allow", "ask", "deny"];
-        let rules = changes.iter().enumerate().map(|(index, (from,to,shape))| {
-            let (kind, values): (&str, &[&str]) = match shape {
-                0 => ("any", &[]), 1 => ("prefix", &["push"]), _ => ("exact", &["status"]),
-            };
-            let mut rule = rule(&format!("r{index}"), kind, values, "ask");
-            rule["conditions"]["executable"] = json!("git");
-            if index == 0 { rule["conditions"]["possible_effects"] = json!(["network"]); }
-            let lower = (*from).min(*to);
-            let upper = (*from).max(*to);
-            rule["decision"]["loose"] = json!(decisions[usize::from(lower)]);
-            rule["decision"]["recommended"] = json!(decisions[usize::from(lower)]);
-            rule["decision"]["strict"] = json!(decisions[usize::from(upper)]);
-            rule
-        }).collect();
-        let mut doc = document("acme/profile-proof", rules);
-        doc["schema_version"] = json!(1);
-        doc["capabilities"] = json!(["structured-rules-v1", "argument-rules-v1", "possible-effects-v1"]);
-        let pack = Pack::from_yaml(&doc.to_string()).unwrap();
-        let custom = CustomRules::from_yaml(&json!({"schema_version":1,"rules":[{"id":"guard","decision":"deny","reason":"Acme guard","conditions":{"domain":"argv","executable":"git","arguments":{"kind":"exact","values":["push","acme"]}}}],"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"]}).to_string()).unwrap();
-        let before = [(&pack, if reverse { Profile::Strict } else { Profile::Loose })];
-        let after = [(&pack, if reverse { Profile::Loose } else { Profile::Strict })];
-        let bound = profile_comparison::profiles(&before, &after, &[&custom], &[&custom]);
-        for args in [&[][..], &["status"][..], &["push"][..], &["push", "acme"][..], &["--unknown", "push"][..]] {
-            let mut req = request(args); req.executable = "git".into();
-            let a = evaluate_selected(&before, &[&custom], &req).unwrap().decision;
-            let b = evaluate_selected(&after, &[&custom], &req).unwrap().decision;
-            match bound {
-                Some(Bound::Equivalent) => prop_assert_eq!(a,b),
-                Some(Bound::NonExpansive) => prop_assert!(b >= a),
-                Some(Bound::NonRestrictive) => prop_assert!(b <= a),
-                None => {},
-            }
-        }
-    }
-
     #[test]
     fn indexed_evaluation_preserves_complete_scan_evidence(
         executable in prop_oneof![Just("acme"), Just("other"), Just("absent")],
@@ -1068,7 +976,7 @@ proptest! {
         let mut input = request(&[]);
         input.executable = executable.into(); input.arguments = arguments;
         if !operation.is_empty() { input.arguments.insert(0,operation.into()); }
-        let selected = [(&packs[0], Profile::Strict), (&packs[1], Profile::Loose)];
+        let selected = [&packs[0], &packs[1]];
         let selected_custom = [&customs];
         let indexed = evaluate_selected_with(&selected,&selected_custom,&input,true).unwrap();
         let reference = evaluate_selected_with(&selected,&selected_custom,&input,false).unwrap();
@@ -1079,7 +987,7 @@ proptest! {
     fn arbitrary_literal_arguments_cannot_expand_an_exact_allowance(arguments in prop::collection::vec("[a-z ;$()]{0,32}", 0..12)) {
         let packs = [pack("acme/test", vec![rule("read", "exact", &["read"], "allow")])];
         let input = Request { arguments: arguments.clone(), ..request(&[]) };
-        let result = evaluate(&packs, None, Profile::Recommended, &input).unwrap();
+        let result = evaluate(&packs, None,&input).unwrap();
         prop_assert_eq!(result.decision == Decision::Allow, arguments == ["read"]);
     }
 }
@@ -1114,11 +1022,8 @@ fn fallback_rules_yield_to_other_packs_but_never_unlock_their_own_restrictions()
             ],
         )
     };
-    let decide = |packs: &[Pack], argv: &[&str]| {
-        evaluate(packs, None, Profile::Recommended, &request(argv))
-            .unwrap()
-            .decision
-    };
+    let decide =
+        |packs: &[Pack], argv: &[&str]| evaluate(packs, None, &request(argv)).unwrap().decision;
     // Alone, a fallback rule decides like any other.
     assert_eq!(decide(&[baseline()], &["install"]), Decision::Ask);
     assert_eq!(decide(&[baseline()], &["wipe", "--dry-run"]), Decision::Ask);
@@ -1136,13 +1041,7 @@ fn fallback_rules_yield_to_other_packs_but_never_unlock_their_own_restrictions()
         decide(&[baseline(), tool()], &["wipe", "all"]),
         Decision::Deny
     );
-    let evaluation = evaluate(
-        &[baseline(), tool()],
-        None,
-        Profile::Recommended,
-        &request(&["install"]),
-    )
-    .unwrap();
+    let evaluation = evaluate(&[baseline(), tool()], None, &request(&["install"])).unwrap();
     let review = evaluation
         .matches
         .iter()

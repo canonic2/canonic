@@ -279,7 +279,7 @@ fn pagers_require_command_policy_even_when_their_input_is_readable() {
             rules.push(json!({"id":"pager-fallback", "decision":"ask", "fallback":true,
                 "conditions":{"domain":"argv", "executable":executables, "arguments":{"kind":"any"}}}));
         }
-        let pack = json!({"schema_version":1, "kind":"pack", "id":"acme/read", "version":"1.0.0",
+        let pack = json!({"schema_version":2, "kind":"pack", "id":"acme/read", "version":"1.0.0",
             "description":"Acme file inspection", "license":"MIT", "maintainers":["Acme"],
             "engines":{"shield":env!("CARGO_PKG_VERSION")},
             "capabilities":capabilities,
@@ -295,7 +295,7 @@ fn pagers_require_command_policy_even_when_their_input_is_readable() {
                     "domain":"argv", "executable":executables, "arguments":{"kind":"any"}}}]})
                 .to_string()
             });
-            let mut config = json!({"schema_version":1, "packs":[{"id":"acme/read", "version":"1.0.0", "profile":"recommended", "path":"read.yml"}]});
+            let mut config = json!({"schema_version":1, "packs":[{"id":"acme/read", "version":"1.0.0", "path":"read.yml"}]});
             if custom.is_some() {
                 config["rules"] = json!("rules.yml");
             }
@@ -375,7 +375,7 @@ fn jq_file_filters_follow_read_policy_and_keep_explicit_refusals() {
         .unwrap();
     }
     let cwd = root.path().to_str().unwrap();
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/baseline","version":"1.0.0",
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/baseline","version":"1.0.0",
         "description":"Acme text inspection","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},
         "capabilities":["access-paths-v1","argument-rules-v1","fallback-rules-v1","location-v1","requirements-v1","structured-rules-v1"],"rules":[
             {"id":"jq-fallback","decision":"ask","fallback":true,"conditions":{"domain":"argv","executable":"jq","arguments":{"kind":"any"}}},
@@ -387,7 +387,7 @@ fn jq_file_filters_follow_read_policy_and_keep_explicit_refusals() {
     for refusal in [None, Some("ask"), Some("deny")] {
         let custom = refusal.map(|decision| json!({"schema_version":1,"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"],
             "rules":[{"id":"explicit","decision":decision,"conditions":{"domain":"argv","executable":"jq","arguments":{"kind":"any"}}}]}).to_string());
-        let mut config = json!({"schema_version":1,"packs":[{"id":"acme/baseline","version":"1.0.0","profile":"recommended","path":"baseline.yml"}]});
+        let mut config = json!({"schema_version":1,"packs":[{"id":"acme/baseline","version":"1.0.0","path":"baseline.yml"}]});
         if custom.is_some() {
             config["rules"] = json!("rules.yml");
         }
@@ -511,13 +511,13 @@ fn node_syntax_checks_use_file_policy_without_overriding_explicit_refusals() {
     )
     .unwrap();
     let cwd = root.path().to_str().unwrap();
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/baseline","version":"1.0.0","description":"Acme syntax fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","fallback-rules-v1","location-v1","requirements-v1","structured-rules-v1"],"rules":[
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/baseline","version":"1.0.0","description":"Acme syntax fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","fallback-rules-v1","location-v1","requirements-v1","structured-rules-v1"],"rules":[
         {"id":"node-fallback","decision":"ask","fallback":true,"conditions":{"domain":"argv","executable":"node","arguments":{"kind":"any"}}},
         {"id":"read","decision":"allow","conditions":{"domain":"file","action":"read"},"requirements":{"sources":{"all":{"within":{"root":"project"}}}},"on_unmet":{"decision":"deny","message":"Read inside the project."}}
     ]}).to_string();
     for refusal in [None, Some("allow"), Some("ask"), Some("deny")] {
         let custom = refusal.map(|decision| json!({"schema_version":1,"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"],"rules":[{"id":"node-explicit","decision":decision,"conditions":{"domain":"argv","executable":"node","arguments":{"kind":"any"}}}]}).to_string());
-        let mut config = json!({"schema_version":1,"packs":[{"id":"acme/baseline","version":"1.0.0","profile":"recommended","path":"baseline.yml"}]});
+        let mut config = json!({"schema_version":1,"packs":[{"id":"acme/baseline","version":"1.0.0","path":"baseline.yml"}]});
         if custom.is_some() {
             config["rules"] = json!("rules.yml");
         }
@@ -591,14 +591,14 @@ fn http_client_evaluator(fetch: &Value, explicit: Option<&str>) -> Evaluator {
     if fetch["request_fields"]["/hostname_resolution"]["exact"] == "system" {
         capabilities.push(crate::http_client::local::HOSTNAME_RESOLUTION_CAPABILITY);
     }
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/baseline","version":"1.0.0","description":"Acme download fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":capabilities,"rules":[
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/baseline","version":"1.0.0","description":"Acme download fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":capabilities,"rules":[
         {"id":"client-fallback","decision":"ask","fallback":true,"conditions":{"domain":"argv","executable":clients,"arguments":{"kind":"any"}}},
         {"id":"registry","decision":"allow","conditions":fetch},
         {"id":"blocked","decision":"deny","conditions":{"domain":"web","action":"fetch","url":{"schemes":["https"],"hosts":["blocked.example.com"]}}},
         {"id":"write","decision":"allow","conditions":{"domain":"file","action":"write"},"requirements":{"destination":{"within":{"root":"project"}}},"on_unmet":{"decision":"deny","message":"Write inside the project."}}
     ]}).to_string();
     let custom = explicit.map(|decision| json!({"schema_version":1,"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"],"rules":[{"id":"explicit","decision":decision,"conditions":{"domain":"argv","executable":clients,"arguments":{"kind":"any"}}}]}).to_string());
-    let mut config = json!({"schema_version":1,"packs":[{"id":"acme/baseline","version":"1.0.0","profile":"recommended","path":"baseline.yml"}]});
+    let mut config = json!({"schema_version":1,"packs":[{"id":"acme/baseline","version":"1.0.0","path":"baseline.yml"}]});
     if custom.is_some() {
         config["rules"] = json!("rules.yml");
     }
@@ -1696,7 +1696,7 @@ fn declared_directory_options_use_command_policy_and_preserve_raw_refusals() {
         "git -C {} status",
         crate::test_support::absolute("/acme/project")
     );
-    let mut document = json!({"schema_version":1,"kind":"pack","id":"acme/git","version":"1.0.0","description":"Acme Git fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","directory-options-v1","fallback-rules-v1","structured-rules-v1"],"rules":[
+    let mut document = json!({"schema_version":2,"kind":"pack","id":"acme/git","version":"1.0.0","description":"Acme Git fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","directory-options-v1","fallback-rules-v1","structured-rules-v1"],"rules":[
         {"id":"status","decision":"allow","conditions":{"domain":"argv","executable":"git","arguments":{"kind":"prefix","values":["status"]}}},
         {"id":"reset","decision":"deny","conditions":{"domain":"argv","executable":"git","arguments":{"kind":"prefix","values":["reset"]}}},
         {"id":"unmodeled","decision":"ask","fallback":true,"conditions":{"domain":"argv","executable":"git","arguments":{"kind":"any"}}}
@@ -1713,7 +1713,8 @@ fn declared_directory_options_use_command_policy_and_preserve_raw_refusals() {
         .unwrap()
         .remove("directory_options");
     let undeclared = Candidate::from_yaml(
-        &json!({"schema_version":1,"packs":[{"id":"acme/git","version":"1.0.0","profile":"recommended","path":"git.yml"}]}).to_string(),
+        &json!({"schema_version":1,"packs":[{"id":"acme/git","version":"1.0.0","path":"git.yml"}]})
+            .to_string(),
     )
     .unwrap()
     .capture(&[document.to_string()], None)
@@ -1732,7 +1733,7 @@ fn declared_directory_options_use_command_policy_and_preserve_raw_refusals() {
     );
     for refusal in [None, Some("ask"), Some("deny")] {
         let custom = refusal.map(|decision| json!({"schema_version":1,"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"],"rules":[{"id":"raw-context","decision":decision,"conditions":{"domain":"argv","executable":"git","arguments":{"kind":"prefix","values":["-C"]}}}]}).to_string());
-        let mut config = json!({"schema_version":1,"packs":[{"id":"acme/git","version":"1.0.0","profile":"recommended","path":"git.yml"}]});
+        let mut config = json!({"schema_version":1,"packs":[{"id":"acme/git","version":"1.0.0","path":"git.yml"}]});
         if custom.is_some() {
             config["rules"] = json!("rules.yml");
         }
@@ -3691,8 +3692,8 @@ fn resolved_loop_transfers_preserve_explicit_policy_restrictions() {
             assert_eq!(result["decision"], decision, "{source}");
         }
     }
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/control","version":"1.0.0","description":"Acme loop restrictions","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1","fallback-rules-v1"],"rules":[{"id":"transfer","decision":"ask","fallback":true,"conditions":{"domain":"argv","executable":{"one_of":["break","continue"]},"arguments":{"kind":"any"}}}]}).to_string();
-    let candidate = Candidate::from_yaml("schema_version: 1\npacks:\n  - id: acme/control\n    version: 1.0.0\n    profile: recommended\n    path: control.json\n").unwrap();
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/control","version":"1.0.0","description":"Acme loop restrictions","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1","fallback-rules-v1"],"rules":[{"id":"transfer","decision":"ask","fallback":true,"conditions":{"domain":"argv","executable":{"one_of":["break","continue"]},"arguments":{"kind":"any"}}}]}).to_string();
+    let candidate = Candidate::from_yaml("schema_version: 1\npacks:\n  - id: acme/control\n    version: 1.0.0\n    path: control.json\n").unwrap();
     let evaluator = Evaluator::new(vec![(
         Scope::Project,
         candidate.capture(&[pack], None).unwrap(),
@@ -5384,7 +5385,7 @@ fn container_local_web_restrictions_apply_to_explicit_argv_permissions() {
 
 fn same_named_pack_fixture(id: &str, capabilities: &Value, rules: &Value) -> String {
     json!({
-        "schema_version": 1, "kind": "pack", "id": id, "version": "1.0.0",
+        "schema_version": 2, "kind": "pack", "id": id, "version": "1.0.0",
         "description": "Container policy fixture", "license": "MIT",
         "maintainers": ["Acme"], "engines": {"shield": env!("CARGO_PKG_VERSION")},
         "capabilities": capabilities, "rules": rules,
@@ -5419,11 +5420,11 @@ fn same_named_docker_pack_cannot_apply_container_defaults() {
         "canonic/docker",
         &json!(["argument-rules-v1", "structured-rules-v1"]),
         &json!([
-            {"id":"exec-context","decision":{"loose":"allow","recommended":"allow","strict":"ask"},
+            {"id":"exec-context","decision":"allow",
              "conditions":{"domain":"argv","executable":"docker","arguments":{"kind":"prefix","values":["--context","acme","exec","app"]}}},
             {"id":"exec-trusted-context","decision":"allow",
              "conditions":{"domain":"argv","executable":"docker","arguments":{"kind":"prefix","values":["--context","acme","exec","app"]}}},
-            {"id":"run-context","decision":{"loose":"allow","recommended":"allow","strict":"ask"},
+            {"id":"run-context","decision":"allow",
              "conditions":{"domain":"argv","executable":"docker","arguments":{"kind":"prefix","values":["--context","acme","run","--rm","--entrypoint","wget"]}}},
             {"id":"host-review","decision":"ask",
              "conditions":{"domain":"argv","executable":"docker","arguments":{"kind":"risk_tokens","prefix":[],"any_of":["--privileged"]}}},
@@ -5438,7 +5439,7 @@ fn same_named_docker_pack_cannot_apply_container_defaults() {
     .unwrap()
     .to_string();
     let candidate = Candidate::from_yaml(
-        "schema_version: 1\nrules: rules.json\npacks:\n  - id: canonic/baseline\n    version: 1.0.0\n    profile: recommended\n    path: baseline.json\n    registry_identity: example\n  - id: canonic/docker\n    version: 1.0.0\n    profile: recommended\n    path: docker.json\n    registry_identity: example\n",
+        "schema_version: 1\nrules: rules.json\npacks:\n  - id: canonic/baseline\n    version: 1.0.0\n    path: baseline.json\n    registry_identity: example\n  - id: canonic/docker\n    version: 1.0.0\n    path: docker.json\n    registry_identity: example\n",
     )
     .unwrap();
     let evaluator = Evaluator::new(vec![(
@@ -5525,9 +5526,9 @@ fn published_docker_and_baseline_packs_preserve_container_policy() {
             registry.join(format!("packs/canonic/baseline/{version}/pack.yml")),
         )
         .unwrap();
-        let evaluator = |profile, baseline_override, docker_override| {
+        let evaluator = |baseline_override, docker_override| {
             let candidate = Candidate::from_yaml(&format!(
-                "schema_version: 1\nrules: rules.json\npacks:\n  - id: canonic/baseline\n    version: {version}\n    profile: {profile}\n    path: baseline.yml\n    registry_identity: main\n    overrides: {baseline_override}\n  - id: canonic/docker\n    version: 0.1.0\n    profile: {profile}\n    path: docker.yml\n    registry_identity: main\n    overrides: {docker_override}\n    variables:\n      docker_contexts: [acme]\n",
+                "schema_version: 1\nrules: rules.json\npacks:\n  - id: canonic/baseline\n    version: {version}\n    path: baseline.yml\n    registry_identity: main\n    overrides: {baseline_override}\n  - id: canonic/docker\n    version: 0.1.0\n    path: docker.yml\n    registry_identity: main\n    overrides: {docker_override}\n    settings:\n      docker_contexts: [acme]\n",
             ))
             .unwrap();
             Evaluator::new(vec![(
@@ -5538,33 +5539,13 @@ fn published_docker_and_baseline_packs_preserve_container_policy() {
             )])
             .unwrap()
         };
-        let recommended = evaluator("recommended", "{}", "{}");
+        let reviewed = evaluator("{}", "{}");
         let loopback = if version == "0.17.0" { "allow" } else { "ask" };
-        assert_published_container_cases(&recommended, cwd, version);
-        assert_published_container_fetches(&recommended, cwd, version, loopback);
-        assert_container_yield_evidence(&recommended, cwd);
-        assert_container_read_argument_requirement(&recommended, cwd);
+        assert_published_container_cases(&reviewed, cwd, version);
+        assert_published_container_fetches(&reviewed, cwd, version, loopback);
+        assert_container_yield_evidence(&reviewed, cwd);
+        assert_container_read_argument_requirement(&reviewed, cwd);
         if version == "0.17.0" {
-            let strict = evaluator("strict", "{}", "{}");
-            let result = analyze(
-                "docker --context acme exec app wget --help",
-                Dialect::Posix,
-                cwd,
-                cwd,
-                &strict,
-            )
-            .unwrap();
-            assert_eq!(result["decision"], "ask");
-            let operations = result["operations"].as_array().unwrap();
-            for program in ["docker", "wget"] {
-                assert!(
-                    operations.iter().any(|operation| {
-                        operation["request"]["executable"] == program
-                            && operation["decision"] == "ask"
-                    }),
-                    "{program} should still ask in Strict"
-                );
-            }
             for (baseline, docker, source) in [
                 (
                     "{read-cat: {on_unmet: ask}}",
@@ -5582,7 +5563,7 @@ fn published_docker_and_baseline_packs_preserve_container_policy() {
                     "docker --context acme exec app wget --help",
                 ),
             ] {
-                let overridden = evaluator("recommended", baseline, docker);
+                let overridden = evaluator(baseline, docker);
                 let result = analyze(source, Dialect::Posix, cwd, cwd, &overridden).unwrap();
                 assert_eq!(result["decision"], "ask", "{source}");
             }
@@ -5643,33 +5624,31 @@ fn reviewed_baselines_keep_checked_reader_globs_order_invariant() {
     for (version, registry) in [("0.21.3", public.join("..")), ("0.21.4", public)] {
         let path = registry.join(format!("packs/canonic/baseline/{version}/pack.yml"));
         let baseline = std::fs::read_to_string(path).unwrap();
-        for profile in ["loose", "recommended", "strict"] {
-            let candidate = Candidate::from_yaml(&format!(
-                "schema_version: 1\npacks:\n  - id: canonic/baseline\n    version: {version}\n    profile: {profile}\n    path: baseline.yml\n    registry_identity: main\n",
-            ))
-            .unwrap();
-            let evaluator = Evaluator::new(vec![(
-                Scope::Project,
-                candidate
-                    .capture(std::slice::from_ref(&baseline), None)
-                    .unwrap(),
-            )])
-            .unwrap();
-            // Each glob matches two files, so the order-invariance check runs.
-            for (source, expected) in [
-                ("cat src/*.txt", "allow"),
-                ("head -n 1 src/*.txt", "allow"),
-                ("tail -n 1 src/*.txt", "allow"),
-                ("wc -l src/*.txt", "allow"),
-                ("wc --libxo=json src/*.txt", "deny"),
-                ("tail -5F src/*.txt", "deny"),
-            ] {
-                let result = analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
-                assert_eq!(
-                    result["decision"], expected,
-                    "{version} {profile}: {source}: {result}"
-                );
-            }
+        let candidate = Candidate::from_yaml(&format!(
+            "schema_version: 1\npacks:\n  - id: canonic/baseline\n    version: {version}\n    path: baseline.yml\n    registry_identity: main\n",
+        ))
+        .unwrap();
+        let evaluator = Evaluator::new(vec![(
+            Scope::Project,
+            candidate
+                .capture(std::slice::from_ref(&baseline), None)
+                .unwrap(),
+        )])
+        .unwrap();
+        // Each glob matches two files, so the order-invariance check runs.
+        for (source, expected) in [
+            ("cat src/*.txt", "allow"),
+            ("head -n 1 src/*.txt", "allow"),
+            ("tail -n 1 src/*.txt", "allow"),
+            ("wc -l src/*.txt", "allow"),
+            ("wc --libxo=json src/*.txt", "deny"),
+            ("tail -5F src/*.txt", "deny"),
+        ] {
+            let result = analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
+            assert_eq!(
+                result["decision"], expected,
+                "{version}: {source}: {result}"
+            );
         }
     }
 }
@@ -5698,12 +5677,10 @@ fn baseline_0_21_4_retries_directory_options_and_cd() {
 packs:
   - id: canonic/baseline
     version: 0.21.4
-    profile: recommended
     path: baseline.yml
     registry_identity: main
   - id: canonic/git
     version: 0.12.5
-    profile: recommended
     path: git.yml
     registry_identity: main
 ",
@@ -5805,21 +5782,19 @@ fn assert_docker_read_fixture(
     let project = assert_fs::TempDir::new().unwrap();
     let project_path = project.path().canonicalize().unwrap();
     let cwd = project_path.to_str().unwrap();
-    let evaluator_for_contexts = |packs: &[String], variables: &str| {
+    let evaluator_for_contexts = |packs: &[String], settings: &str| {
         let candidate = Candidate::from_yaml(&format!(
             "schema_version: 1
 packs:
   - id: canonic/baseline
     version: {baseline_version}
-    profile: recommended
     path: baseline.yml
     registry_identity: main
   - id: canonic/docker
     version: {docker_version}
-    profile: recommended
     path: docker.yml
     registry_identity: main
-{variables}",
+{settings}",
         ))
         .unwrap();
         Evaluator::new(vec![(
@@ -5828,7 +5803,7 @@ packs:
         )])
         .unwrap()
     };
-    let contexts = "    variables:\n      docker_contexts: [acme]\n";
+    let contexts = "    settings:\n      docker_contexts: [acme]\n";
     let trusted_contexts = format!("{contexts}      docker_trusted_exec_contexts: [acme]\n");
     let evaluator = evaluator_for_contexts(&packs, contexts);
     assert_docker_cat_reads(&evaluator_for_contexts(&packs, ""), &evaluator, cwd);

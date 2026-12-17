@@ -1,7 +1,7 @@
 //! Bounded nonauthorizing source identity and selected agent-feedback changes.
 use super::{CustomDocument, PackDocument};
 use crate::policy::{
-    CustomRules, Pack, Profile,
+    CustomRules, Pack,
     rules::{Precondition, Rule, Unmet},
 };
 use ring::digest::{Context, SHA256};
@@ -9,7 +9,7 @@ use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 use std::io::{self, Write};
 mod decisions;
-pub(crate) use decisions::custom_bound;
+pub(crate) use decisions::{Bound, custom_bound};
 
 pub(crate) const WORK_BYTES: usize = 16 * 1024 * 1024;
 const ENTRY_BYTES: usize = 2 * 1024 * 1024;
@@ -171,7 +171,6 @@ fn capture(hash: Hash, success: bool) -> Option<SourceIdentity> {
 pub(in crate::policy) fn source_pack(document: &PackDocument) -> Option<SourceIdentity> {
     let _trace = shield_trace::span("comparison.source_identity");
     let PackDocument {
-        retained_legacy,
         schema_version,
         kind,
         id,
@@ -185,7 +184,7 @@ pub(in crate::policy) fn source_pack(document: &PackDocument) -> Option<SourceId
         invocations,
         command_sets,
         dependencies,
-        variables,
+        settings,
         preconditions,
         directory_options,
         mcp_integrations,
@@ -202,7 +201,6 @@ pub(in crate::policy) fn source_pack(document: &PackDocument) -> Option<SourceId
     }
     let mut ok = hash.value(&(
         (
-            retained_legacy,
             schema_version,
             kind,
             id,
@@ -217,7 +215,7 @@ pub(in crate::policy) fn source_pack(document: &PackDocument) -> Option<SourceId
             invocations,
             command_sets,
             dependencies,
-            variables,
+            settings,
             directory_options,
             mcp_integrations,
             rules.len(),
@@ -296,9 +294,9 @@ pub(crate) struct Inspection {
     pub(crate) remaining: usize,
     pub(crate) unavailable_reason: Option<&'static str>,
 }
-fn sources(packs: &[(&Pack, Profile)], custom: &[&CustomRules]) -> Option<Vec<SourceIdentity>> {
+fn sources(packs: &[&Pack], custom: &[&CustomRules]) -> Option<Vec<SourceIdentity>> {
     let mut sources = Vec::new();
-    for (pack, _) in packs {
+    for pack in packs {
         sources.push(pack.comparison_source.clone()?);
     }
     for custom in custom {
@@ -377,12 +375,12 @@ struct Entry<'a> {
     feedback: Feedback<'a>,
 }
 fn entries<'a>(
-    packs: &'a [(&'a Pack, Profile)],
+    packs: &'a [&'a Pack],
     custom: &'a [&'a CustomRules],
 ) -> impl Iterator<Item = Entry<'a>> + 'a {
     packs
         .iter()
-        .flat_map(|(pack, _)| {
+        .flat_map(|pack| {
             pack.document
                 .rules
                 .iter()
@@ -425,9 +423,9 @@ impl Write for Bounded {
     }
 }
 pub(crate) fn inspect(
-    before_packs: &[(&Pack, Profile)],
+    before_packs: &[&Pack],
     before_custom: &[&CustomRules],
-    after_packs: &[(&Pack, Profile)],
+    after_packs: &[&Pack],
     after_custom: &[&CustomRules],
 ) -> Inspection {
     let before = sources(before_packs, before_custom);
@@ -563,18 +561,18 @@ fn entry_row(
 mod tests {
     use super::*;
     #[test]
-    fn source_identity_keeps_variable_declarations_and_original_activation_tests() {
-        let original = json!({"schema_version":1,"kind":"pack","id":"acme/variables","version":"0.1.0","description":"Acme variable proof","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1","variables-v1"],"variables":{"target":{"type":"string","description":"Original declaration","default":"read"}},"rules":[{"id":"inspect","when":[{"var":"target","set":true}],"reason":"Before","decision":"allow","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":[{"var":"target"}]}}}]});
+    fn source_identity_keeps_setting_declarations_and_original_activation_tests() {
+        let original = json!({"schema_version":2,"kind":"pack","id":"acme/settings","version":"0.1.0","description":"Acme setting proof","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1","settings-v1"],"settings":{"target":{"type":"string","description":"Original declaration","default":"read"}},"rules":[{"id":"inspect","when":[{"setting":"target","set":true}],"reason":"Before","decision":"allow","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":[{"setting":"target"}]}}}]});
         let before = Pack::from_yaml(&original.to_string()).unwrap();
-        assert!(before.document.variables.is_empty());
+        assert!(before.document.settings.is_empty());
         assert!(before.document.rules[0].when.is_none());
         for field in ["declaration", "when"] {
             let mut changed = original.clone();
             changed["rules"][0]["reason"] = json!("After");
             if field == "declaration" {
-                changed["variables"]["target"]["description"] = json!("Different declaration");
+                changed["settings"]["target"]["description"] = json!("Different declaration");
             } else {
-                changed["rules"][0]["when"] = json!([{"var":"target","equals":"read"}]);
+                changed["rules"][0]["when"] = json!([{"setting":"target","equals":"read"}]);
             }
             let after = Pack::from_yaml(&changed.to_string()).unwrap();
             assert_eq!(

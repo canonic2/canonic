@@ -1,5 +1,5 @@
-//! Exercises closure choices, source isolation, profile propagation and refusal
-//! through the shared resolver with profiles as its level.
+//! Exercises closure choices, source isolation and refusal through the shared
+//! resolver with the unit level packs use.
 use super::*;
 use resolution::{Error, Selection, resolve};
 
@@ -9,22 +9,22 @@ fn id(pack: &str) -> Instance {
         pack: format!("acme/{pack}").parse().expect("pack"),
     }
 }
-fn root(pack: &str, requirement: &str, profile: Profile) -> Root<Profile> {
+fn root(pack: &str, requirement: &str) -> Root<()> {
     Root {
         instance: id(pack),
         requirement: requirement.parse().expect("requirement"),
         pin: None,
-        level: profile,
+        level: (),
     }
 }
-fn release(pack: &str, version: &str, dependencies: Vec<Dependency<Profile>>) -> Release<Profile> {
+fn release(pack: &str, version: &str, dependencies: Vec<Dependency<()>>) -> Release<()> {
     Release {
         instance: id(pack),
         version: version.parse().expect("version"),
         dependencies,
     }
 }
-fn edge(pack: &str, requirement: &str) -> Dependency<Profile> {
+fn edge(pack: &str, requirement: &str) -> Dependency<()> {
     Dependency {
         pack: id(pack).pack,
         registry: None,
@@ -35,14 +35,13 @@ fn edge(pack: &str, requirement: &str) -> Dependency<Profile> {
 fn enrolled() -> BTreeSet<String> {
     BTreeSet::from(["acme-source".into()])
 }
-fn summary(result: &[Selection<'_, Profile>]) -> Vec<(String, String, Profile, bool)> {
+fn summary(result: &[Selection<'_, ()>]) -> Vec<(String, String, bool)> {
     result
         .iter()
         .map(|s| {
             (
                 s.release.instance.pack.to_string(),
                 s.release.version.to_string(),
-                s.level,
                 s.direct,
             )
         })
@@ -50,41 +49,33 @@ fn summary(result: &[Selection<'_, Profile>]) -> Vec<(String, String, Profile, b
 }
 
 #[test]
-fn profiles_are_ordered_levels_and_declarations_map_each_parent_profile() {
-    assert!(Profile::Loose < Profile::Recommended && Profile::Recommended < Profile::Strict);
+fn declarations_parse_source_and_requirement_and_refuse_profile_mappings() {
     let declaration: Declaration = serde_json::from_value(serde_json::json!({
-        "pack":"acme/c","requirement":"^1","registry":"foreign",
-        "profiles":{"loose":"recommended","recommended":"strict","strict":"strict"}
+        "pack":"acme/c","requirement":"^1","registry":"foreign"
     }))
     .expect("declaration");
     let parsed = declaration.parsed().expect("dependency");
-    assert_eq!(
-        parsed.levels,
-        Some(vec![Profile::Recommended, Profile::Strict, Profile::Strict])
-    );
+    assert_eq!(parsed.levels, None);
     assert_eq!(parsed.registry.as_deref(), Some("foreign"));
     for (field, value) in [
         ("pack", serde_json::json!("acme")),
         ("requirement", serde_json::json!("not a range")),
         ("requirement", serde_json::json!("1".repeat(4097))),
-        (
-            "profiles",
-            serde_json::json!({"loose":"strict","recommended":"loose","strict":"strict"}),
-        ),
     ] {
         let mut altered = serde_json::to_value(&declaration).expect("encoded");
         altered[field] = value;
         let altered: Declaration = serde_json::from_value(altered).expect("declaration");
         assert_eq!(altered.parsed().expect_err(field), Error::Invalid);
     }
+    let mut profiled = serde_json::to_value(&declaration).expect("encoded");
+    profiled["profiles"] =
+        serde_json::json!({"loose":"recommended","recommended":"strict","strict":"strict"});
+    assert!(serde_json::from_value::<Declaration>(profiled).is_err());
 }
 
 #[test]
 fn highest_compatible_closure_backtracks_and_is_order_independent() {
-    let roots = vec![
-        root("a", "*", Profile::Recommended),
-        root("b", "*", Profile::Strict),
-    ];
+    let roots = vec![root("a", "*"), root("b", "*")];
     let mut catalog = vec![
         release("a", "2.0.0", vec![edge("c", "^2")]),
         release("a", "1.0.0", vec![edge("c", "^1")]),
@@ -95,9 +86,9 @@ fn highest_compatible_closure_backtracks_and_is_order_independent() {
         release("unused", "9.0.0", vec![]),
     ];
     let expected = vec![
-        ("acme/a".into(), "1.0.0".into(), Profile::Recommended, true),
-        ("acme/b".into(), "1.0.0".into(), Profile::Strict, true),
-        ("acme/c".into(), "1.1.0".into(), Profile::Strict, false),
+        ("acme/a".into(), "1.0.0".into(), true),
+        ("acme/b".into(), "1.0.0".into(), true),
+        ("acme/c".into(), "1.1.0".into(), false),
     ];
     assert_eq!(
         summary(&resolve(&roots, &catalog, &enrolled()).expect("closure")),
@@ -113,10 +104,7 @@ fn highest_compatible_closure_backtracks_and_is_order_independent() {
 
 #[test]
 fn pins_and_conflicting_constraints_refuse_without_partial_results() {
-    let mut roots = vec![
-        root("a", "*", Profile::Recommended),
-        root("c", "^1", Profile::Recommended),
-    ];
+    let mut roots = vec![root("a", "*"), root("c", "^1")];
     roots[0].pin = Some("2.0.0".parse().expect("pin"));
     let catalog = vec![
         release("a", "2.0.0", vec![edge("c", "^2")]),
@@ -139,34 +127,8 @@ fn pins_and_conflicting_constraints_refuse_without_partial_results() {
 }
 
 #[test]
-fn profiles_propagate_after_all_parents_and_preserve_explicit_roots() {
-    let roots = vec![
-        root("a", "*", Profile::Strict),
-        root("b", "*", Profile::Loose),
-    ];
-    let mut mapping = edge("c", "*");
-    mapping.levels = Some(vec![Profile::Recommended, Profile::Strict, Profile::Strict]);
-    let catalog = vec![
-        release("a", "1.0.0", vec![edge("b", "*")]),
-        release("b", "1.0.0", vec![mapping]),
-        release("c", "1.0.0", vec![edge("d", "*")]),
-        release("d", "1.0.0", vec![]),
-    ];
-    assert_eq!(
-        resolve(&roots, &catalog, &enrolled()).expect_err("explicit weak b"),
-        Error::LevelConflict(id("b"))
-    );
-    let result = resolve(&roots[..1], &catalog, &enrolled()).expect("inherited closure");
-    assert!(result.iter().all(|s| s.level == Profile::Strict));
-    let loose = vec![root("b", "*", Profile::Loose)];
-    let result = resolve(&loose, &catalog, &enrolled()).expect("mapped");
-    assert_eq!(result[1].level, Profile::Recommended);
-    assert_eq!(result[2].level, Profile::Recommended);
-}
-
-#[test]
 fn cycles_and_self_cycles_refuse_but_unused_cycles_do_not() {
-    let roots = vec![root("a", "*", Profile::Recommended)];
+    let roots = vec![root("a", "*")];
     for edges in [vec![edge("a", "*")], vec![edge("b", "*")]] {
         let catalog = vec![
             release("a", "1.0.0", edges),
@@ -191,7 +153,7 @@ fn cycles_and_self_cycles_refuse_but_unused_cycles_do_not() {
 
 #[test]
 fn dependencies_use_parent_source_and_foreign_sources_need_enrollment() {
-    let roots = vec![root("a", "*", Profile::Recommended)];
+    let roots = vec![root("a", "*")];
     let mut foreign = release("c", "9.0.0", vec![]);
     foreign.instance.registry = "foreign".into();
     let mut catalog = vec![
@@ -223,11 +185,7 @@ fn prereleases_require_exact_requirements() {
         release("a", "0.9.0", vec![]),
     ];
     for requirement in ["*", ">=1.0.0-beta.1", "^1.0.0-beta.1"] {
-        let result = resolve(
-            &[root("a", requirement, Profile::Recommended)],
-            &catalog,
-            &enrolled(),
-        );
+        let result = resolve(&[root("a", requirement)], &catalog, &enrolled());
         if requirement == "*" {
             assert_eq!(
                 result.expect("stable")[0].release.version.to_string(),
@@ -238,12 +196,7 @@ fn prereleases_require_exact_requirements() {
         }
     }
     assert_eq!(
-        resolve(
-            &[root("a", "=1.0.0-beta.1", Profile::Recommended)],
-            &catalog,
-            &enrolled()
-        )
-        .expect("exact")[0]
+        resolve(&[root("a", "=1.0.0-beta.1")], &catalog, &enrolled()).expect("exact")[0]
             .release
             .version
             .to_string(),
@@ -253,16 +206,10 @@ fn prereleases_require_exact_requirements() {
 
 #[test]
 fn invalid_metadata_and_bounds_refuse() {
-    let roots = vec![root("a", "*", Profile::Recommended)];
+    let roots = vec![root("a", "*")];
     let good = release("a", "1.0.0", vec![]);
     assert_eq!(
         resolve(&roots, &[good.clone(), good.clone()], &enrolled()).expect_err("duplicate"),
-        Error::Invalid
-    );
-    let mut invalid = release("a", "1.0.0", vec![edge("b", "*")]);
-    invalid.dependencies[0].levels = Some(vec![Profile::Strict, Profile::Loose, Profile::Strict]);
-    assert_eq!(
-        resolve(&roots, &[invalid], &enrolled()).expect_err("ordering"),
         Error::Invalid
     );
     assert_eq!(
@@ -270,7 +217,7 @@ fn invalid_metadata_and_bounds_refuse() {
         Error::Limit
     );
     assert!(
-        resolve::<Profile>(&[], &[], &enrolled())
+        resolve::<()>(&[], &[], &enrolled())
             .expect("empty")
             .is_empty()
     );
@@ -278,7 +225,7 @@ fn invalid_metadata_and_bounds_refuse() {
 
 #[test]
 fn exact_prerelease_pins_do_not_relax_dependency_prerelease_constraints() {
-    let mut pinned = root("b", "*", Profile::Recommended);
+    let mut pinned = root("b", "*");
     pinned.pin = Some("1.0.0-beta.1".parse().expect("pin"));
     let mut catalog = vec![
         release("a", "1.0.0", vec![edge("b", ">=1.0.0-beta.1")]),
@@ -297,7 +244,7 @@ fn exact_prerelease_pins_do_not_relax_dependency_prerelease_constraints() {
         resolve(&[incompatible], &catalog, &enrolled()).expect_err("pin outside range"),
         Error::Conflict
     );
-    let roots = vec![root("a", "*", Profile::Recommended), pinned];
+    let roots = vec![root("a", "*"), pinned];
     assert_eq!(
         resolve(&roots, &catalog, &enrolled()).expect_err("dependency range"),
         Error::Conflict
@@ -313,7 +260,7 @@ fn exact_prerelease_pins_do_not_relax_dependency_prerelease_constraints() {
 
 #[test]
 fn public_resolution_bounds_reachable_closure_and_backtracking_work() {
-    let roots = vec![root("a00", "*", Profile::Recommended)];
+    let roots = vec![root("a00", "*")];
     let catalog: Vec<_> = (0..65)
         .map(|i| {
             release(
@@ -331,10 +278,8 @@ fn public_resolution_bounds_reachable_closure_and_backtracking_work() {
         resolve(&roots, &catalog, &enrolled()).expect_err("closure bound"),
         Error::Limit
     );
-    let mut roots: Vec<_> = (0..14)
-        .map(|i| root(&format!("a{i:02}"), "*", Profile::Recommended))
-        .collect();
-    roots.push(root("z", "*", Profile::Recommended));
+    let mut roots: Vec<_> = (0..14).map(|i| root(&format!("a{i:02}"), "*")).collect();
+    roots.push(root("z", "*"));
     let catalog: Vec<_> = (0..14)
         .flat_map(|i| {
             [

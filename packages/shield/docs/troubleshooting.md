@@ -20,6 +20,7 @@ remain available when you choose to use them directly.
 | A pack proposal reports `candidate_error` | [Inconsistent pack candidate](#a-pack-proposal-reports-candidate_error) |
 | Requests fail naming the compiled policy folder | [Compiled cache](#the-compiled-policy-cache-cannot-load) |
 | Initialization fails while downloading | [Baseline acquisition](#initialization-cannot-download-the-baseline) |
+| A pack, pack selection or lock is refused as unsupported | [Re-add packs in pack format 2](#a-pack-or-pack-selection-is-refused-as-unsupported) |
 | Shield's project folder was moved or copied | [Portable policy](#the-project-was-moved-or-copied) |
 | A change cannot obtain confirmation | [Terminal confirmation](#terminal-confirmation-is-unavailable) |
 | The hook says Codex cannot request approval | [In-session approval connection](#the-hook-says-codex-cannot-request-approval) |
@@ -336,7 +337,7 @@ request or an appropriate policy change instead. See
 ## A read-only GitHub GraphQL query is blocked
 
 1. Use `shield pack list` and `shield pack show PACK_SELECTOR` to check the
-   installed GitHub pack's version, profile, and `repository` setting.
+   installed GitHub pack's version and `repository` setting.
 2. Open the recorded request with `shield history show ENTRY`. Check the
    matching rule or failed requirement. When a repository-root rule applies,
    check every query root for the same listed owner and repository. Shield
@@ -358,7 +359,7 @@ Deny rule.
 In a project with [legacy policy](policy-files.md#migrate-a-legacy-project),
 also check the default mode and the session's mode with `shield status`. Codex
 setup there defaults to `allow-asks`, which lets valid Ask requests proceed,
-including unmatched requests and Strict-profile Asks. A session switched to
+including unmatched requests and pack rules that Ask. A session switched to
 `allow-asks` or `allow-all` does the same on any host. History still records
 the Ask and the `mode`, without individual operator approval. To hold one
 session to policy, switch it to `deny-asks` ([session modes](session-modes.md)).
@@ -419,10 +420,41 @@ or choose another with `shield mcp setup --cache-dir /absolute/path`. See
 
 ## Initialization cannot download the baseline
 
-Initialization with `--profile` needs the pinned main registry. Check the
+Initialization with `--baseline` needs the pinned main registry. Check the
 reported connection or verification error. Failed acquisition leaves a new
 project unenrolled. Retry the requested setup after resolving that cause.
 See [first setup](getting-started.md).
+
+## A pack or pack selection is refused as unsupported
+
+Shield reads permission packs in pack format 2. Each pack rule has one
+decision, and packs declare `settings`. Shield can't load packs saved by an
+older Shield, so pack commands report **The project's packs need re-adding**
+and agent requests ask until you re-add them. The message starts with one of
+these:
+
+- `unsupported pack format 1`: an installed pack was written for an older
+  Shield.
+- ``pack selections name a `profile` or `variables` ``: a selection in
+  `config.yml` or `config.local.yml` records a profile or uses the older
+  `variables` key.
+- `unsupported lock format`: Shield's saved review state, or a pending policy
+  proposal, records pack profiles.
+
+To recover:
+
+1. Note each installed pack and the values of its `variables`, which you
+   supply again as settings.
+2. Edit `.shield/config.yml` and `.shield/config.local.yml`: delete the
+   `packs` and `disabled` entries, or leave `packs: []`.
+3. Re-add each pack with `shield pack add PACK_REFERENCE`, which installs a
+   registry release in pack format 2, and confirm the review. Supply the
+   values from step 1 when Shield asks for settings, or with `--set`.
+
+A pack whose registry has no release in pack format 2 cannot be installed
+until its publisher releases one. Your custom rules need no change. To change
+one pack rule's decision, use a
+[rule override](local-registry.md#pack-settings-and-rule-overrides).
 
 ## Terminal confirmation is unavailable
 

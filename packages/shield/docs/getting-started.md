@@ -35,8 +35,8 @@ If your agent already has Shield's MCP tools, it can prepare the same setup
 review in the conversation. See [agent setup](project-mcp.md#initialize-from-an-agent-session)
 for that route, including Hub-managed publication.
 
-To include the signed Baseline pack and its Strict profile during first setup,
-run `shield setup --profile strict`. This option needs access to the main
+To include the signed Baseline pack during first setup, run
+`shield setup --baseline`. This option needs access to the main
 registry. Your agent host handles permissions when Shield has no applicable
 rule or access grant. Declare which paths Shield should allow or exclude in
 [the project policy](policy-files.md#declare-project-access).

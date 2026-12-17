@@ -1,4 +1,4 @@
-//! Pack variable declarations, typed values, setup wording and `when` activation tests.
+//! Pack setting declarations, typed values, setup wording and `when` activation tests.
 pub mod executables;
 pub(crate) mod order;
 
@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_VARIABLES: usize = 64;
+const MAX_SETTINGS: usize = 64;
 const MAX_TESTS: usize = 16;
 const MAX_MEMBERS: usize = 256;
 
-/// Value type of a pack variable.
+/// Value type of a pack setting.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -80,6 +80,13 @@ pub struct Declaration {
     #[serde(rename = "type")]
     pub kind: Kind,
     pub description: String,
+    /// A short heading that gathers related settings in setup and inspection.
+    #[serde(
+        default,
+        deserialize_with = "crate::policy::rules::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub group: Option<String>,
     #[serde(
         default,
         deserialize_with = "crate::policy::rules::present",
@@ -161,7 +168,7 @@ pub struct Declaration {
     pub setup: Option<Setup>,
 }
 
-/// Pack-authored wording for a variable's setup question.
+/// Pack-authored wording for a setting's setup question.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setup {
@@ -209,12 +216,12 @@ pub fn valid_name(name: &str) -> bool {
 
 /// Validate a pack's declarations, including defaults and suggestions.
 pub(crate) fn validate(declarations: &BTreeMap<String, Declaration>) -> Result<(), Error> {
-    if declarations.len() > MAX_VARIABLES {
+    if declarations.len() > MAX_SETTINGS {
         return Err(Error::Limit);
     }
     for (name, declaration) in declarations {
         if !valid_name(name) {
-            return Err(Error::Contract("invalid variable name"));
+            return Err(Error::Contract("invalid setting name"));
         }
         declaration.validate()?;
         if let Some(setup) = &declaration.setup {
@@ -224,7 +231,7 @@ pub(crate) fn validate(declarations: &BTreeMap<String, Declaration>) -> Result<(
     Ok(())
 }
 
-/// Require `ask_when` tests to name only variables declared before their own,
+/// Require `ask_when` tests to name only settings declared before their own,
 /// in the pack's source `order`, so answers never depend on later questions.
 pub(crate) fn validate_order(
     declarations: &BTreeMap<String, Declaration>,
@@ -238,10 +245,10 @@ pub(crate) fn validate_order(
             .unwrap_or_default();
         if tests
             .iter()
-            .any(|test| !order[..position].iter().any(|n| n == test.variable()))
+            .any(|test| !order[..position].iter().any(|n| n == test.setting()))
         {
             return Err(Error::Contract(
-                "ask_when tests only variables declared earlier",
+                "ask_when tests only settings declared earlier",
             ));
         }
     }
@@ -265,32 +272,32 @@ impl Setup {
                 .as_ref()
                 .is_some_and(|t| t.trim().is_empty() || t.len() > max || t.contains('\0'))
             {
-                return Err(Error::Contract("invalid variable setup text"));
+                return Err(Error::Contract("invalid setting setup text"));
             }
         }
         if (self.value.is_some() || self.placeholder.is_some()) && !declaration.typed() {
             return Err(Error::Contract(
-                "setup value and placeholder apply to typed variables",
+                "setup value and placeholder apply to typed settings",
             ));
         }
         if self.unset.is_some() && declaration.required() {
-            return Err(Error::Contract("required variables cannot be left unset"));
+            return Err(Error::Contract("required settings cannot be left unset"));
         }
         if let Some(placeholder) = &self.placeholder
             && crate::evidence::redact(&mut json!(placeholder))
         {
             return Err(Error::Contract(
-                "variable placeholders cannot contain credentials",
+                "setting placeholders cannot contain credentials",
             ));
         }
         if let Some(tests) = &self.ask_when {
             if declaration.required() {
                 return Err(Error::Contract(
-                    "ask_when needs an optional variable or a default",
+                    "ask_when needs an optional setting or a default",
                 ));
             }
-            if tests.iter().any(|test| test.variable() == name) {
-                return Err(Error::Contract("ask_when cannot test its own variable"));
+            if tests.iter().any(|test| test.setting() == name) {
+                return Err(Error::Contract("ask_when cannot test its own setting"));
             }
             validate_tests(tests, declarations)?;
         }
@@ -299,7 +306,7 @@ impl Setup {
 }
 
 impl Declaration {
-    /// Whether activation refuses while the variable has no value.
+    /// Whether activation refuses while the setting has no value.
     #[must_use]
     pub fn required(&self) -> bool {
         self.required == Some(true) && self.default.is_none()
@@ -362,11 +369,18 @@ impl Declaration {
             }
         }
         if self.description.trim().is_empty() || self.description.len() > 512 {
-            return Err(Error::Contract("invalid variable description"));
+            return Err(Error::Contract("invalid setting description"));
+        }
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|g| g.trim().is_empty() || g.len() > 64 || g.contains(['\0', '\n']))
+        {
+            return Err(Error::Contract("invalid setting group"));
         }
         let only = |present: bool, kind: bool| {
             if present && !kind {
-                Err(Error::Contract("variable field does not apply to its type"))
+                Err(Error::Contract("setting field does not apply to its type"))
             } else {
                 Ok(())
             }
@@ -388,7 +402,7 @@ impl Declaration {
                 let items = self
                     .items
                     .as_ref()
-                    .ok_or(Error::Contract("list variables declare items"))?;
+                    .ok_or(Error::Contract("list settings declare items"))?;
                 match items.kind {
                     Kind::Choice if items.matcher.is_none() && items.max_length.is_none() => {
                         members(items.values.as_ref())?;
@@ -451,24 +465,24 @@ impl Declaration {
             Kind::String => string(value, self.matcher.as_ref(), self.max_length)?,
             Kind::Boolean => {
                 if !value.is_boolean() {
-                    return Err(Error::Contract("variable value has the wrong type"));
+                    return Err(Error::Contract("setting value has the wrong type"));
                 }
             }
             Kind::Path => {
                 let path = value
                     .as_str()
-                    .ok_or(Error::Contract("variable value has the wrong type"))?;
+                    .ok_or(Error::Contract("setting value has the wrong type"))?;
                 if path.len() > 4096 {
-                    return Err(Error::Contract("variable value is too long"));
+                    return Err(Error::Contract("setting value is too long"));
                 }
                 if std::path::Path::new(path).is_absolute() {
                     if self.within != Some(Within::Anywhere) {
-                        return Err(Error::Contract("path variable must stay in the project"));
+                        return Err(Error::Contract("path setting must stay in the project"));
                     }
                     normalized(absolute_body(path))?;
                 } else {
                     if !project_relative(path) {
-                        return Err(Error::Contract("path variable must stay in the project"));
+                        return Err(Error::Contract("path setting must stay in the project"));
                     }
                     normalized(path)?;
                 }
@@ -477,7 +491,7 @@ impl Declaration {
                 let value = self.normalize(value);
                 let items = value
                     .as_array()
-                    .ok_or(Error::Contract("variable value has the wrong type"))?;
+                    .ok_or(Error::Contract("setting value has the wrong type"))?;
                 let (min, max) = self.bounds();
                 if items.len() < min || items.len() > max {
                     return Err(Error::Contract("list value is outside its bounds"));
@@ -492,9 +506,7 @@ impl Declaration {
             }
         }
         if crate::evidence::redact(&mut value.clone()) {
-            return Err(Error::Contract(
-                "variable values cannot contain credentials",
-            ));
+            return Err(Error::Contract("setting values cannot contain credentials"));
         }
         Ok(())
     }
@@ -519,7 +531,7 @@ impl Declaration {
     }
 
     /// The value in its declared shape: a list item written alone, such as a
-    /// binding made before the variable became a list, is a one-item list.
+    /// binding made before the setting became a list, is a one-item list.
     #[must_use]
     pub fn normalize(&self, value: &Value) -> Value {
         match (self.kind, value) {
@@ -633,7 +645,7 @@ pub fn render(value: &Value) -> String {
 }
 
 fn members(values: Option<&Vec<String>>) -> Result<(), Error> {
-    let values = values.ok_or(Error::Contract("choice variables declare values"))?;
+    let values = values.ok_or(Error::Contract("choice settings declare values"))?;
     if values.is_empty() || values.len() > MAX_MEMBERS {
         return Err(Error::Contract("choice values must contain 1-256 entries"));
     }
@@ -651,7 +663,7 @@ fn members(values: Option<&Vec<String>>) -> Result<(), Error> {
 
 fn text_constraints(matcher: Option<&Value>, max_length: Option<usize>) -> Result<(), Error> {
     if max_length.is_some_and(|max| !(1..=1024).contains(&max)) {
-        return Err(Error::Contract("invalid variable max_length"));
+        return Err(Error::Contract("invalid setting max_length"));
     }
     if let Some(selector) = matcher {
         selectors::text(selector, false)?;
@@ -667,22 +679,22 @@ fn choice(values: &[String], value: &Value) -> Result<(), Error> {
     {
         Ok(())
     } else {
-        Err(Error::Contract("variable value is not a declared choice"))
+        Err(Error::Contract("setting value is not a declared choice"))
     }
 }
 
 fn string(value: &Value, matcher: Option<&Value>, max_length: Option<usize>) -> Result<(), Error> {
     let text = value
         .as_str()
-        .ok_or(Error::Contract("variable value has the wrong type"))?;
+        .ok_or(Error::Contract("setting value has the wrong type"))?;
     if text.is_empty() || text.contains('\0') || text.len() > max_length.unwrap_or(256) {
-        return Err(Error::Contract("variable text is empty or too long"));
+        return Err(Error::Contract("setting text is empty or too long"));
     }
     if let Some(selector) = matcher {
         let mut store = patterns::Store::default();
         store.collect(&json!({ "match": selector }), "argv")?;
         if !selectors::matches(selector, text, &store)? {
-            return Err(Error::Contract("variable value does not satisfy its match"));
+            return Err(Error::Contract("setting value does not satisfy its match"));
         }
     }
     Ok(())
@@ -695,7 +707,7 @@ fn normalized(path: &str) -> Result<(), Error> {
             .split(|character| character == '/' || (cfg!(windows) && character == '\\'))
             .any(|part| matches!(part, "" | "." | ".."))
     {
-        return Err(Error::Contract("path variables are normalized paths"));
+        return Err(Error::Contract("path settings are normalized paths"));
     }
     Ok(())
 }
@@ -731,7 +743,7 @@ mod windows_paths {
     use super::*;
 
     #[test]
-    fn windows_variables_reject_relative_escape_and_accept_native_absolute_paths() {
+    fn windows_settings_reject_relative_escape_and_accept_native_absolute_paths() {
         let project: Declaration =
             serde_json::from_value(json!({"type":"path","description":"Acme input"})).unwrap();
         let anywhere: Declaration = serde_json::from_value(
@@ -760,11 +772,11 @@ mod windows_paths {
     }
 }
 
-/// One `when` test on a variable of the owning pack.
+/// One `when` test on a setting of the owning pack.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Test {
-    var: String,
+    setting: String,
     #[serde(
         default,
         deserialize_with = "crate::policy::rules::present",
@@ -808,8 +820,8 @@ pub(crate) fn validate_tests(
     }
     for test in tests {
         let declaration = declarations
-            .get(&test.var)
-            .ok_or(Error::Contract("when names an undeclared variable"))?;
+            .get(&test.setting)
+            .ok_or(Error::Contract("when names an undeclared setting"))?;
         let operators = [
             test.set.is_some(),
             test.equals.is_some(),
@@ -825,7 +837,7 @@ pub(crate) fn validate_tests(
             // the whole list: a lone item would never match and silently
             // disable what the test guards.
             if declaration.kind == Kind::List && !value.is_array() {
-                return Err(Error::Contract("equals on a list variable takes a list"));
+                return Err(Error::Contract("equals on a list setting takes a list"));
             }
             declaration.check(value)?;
         }
@@ -844,7 +856,7 @@ pub(crate) fn validate_tests(
         }
         if let Some(item) = &test.contains {
             if declaration.kind != Kind::List {
-                return Err(Error::Contract("contains tests list variables"));
+                return Err(Error::Contract("contains tests list settings"));
             }
             declaration.check(&json!([item]))?;
         }
@@ -879,8 +891,8 @@ impl Test {
     }
 
     #[must_use]
-    pub fn variable(&self) -> &str {
-        &self.var
+    pub fn setting(&self) -> &str {
+        &self.setting
     }
 }
 
@@ -891,13 +903,13 @@ impl Test {
     reason = "independent capability flags that are OR-ed across substitutions"
 )]
 pub(crate) struct Usage {
-    /// A `split` component projection (`variable-parts-v1`).
+    /// A `split` component projection (`setting-parts-v1`).
     pub(crate) parts: bool,
-    /// A `prefix` assembled from literal and variable parts (`variable-prefixes-v1`).
+    /// A `prefix` assembled from literal and setting parts (`setting-prefixes-v1`).
     pub(crate) prefixes: bool,
-    /// An `exact` text assembled from literal and variable parts (`variable-exact-parts-v1`).
+    /// An `exact` text assembled from literal and setting parts (`setting-exact-parts-v1`).
     pub(crate) exact_parts: bool,
-    /// A `requires_any` branch repeated per list item (`variable-list-branches-v1`).
+    /// A `requires_any` branch repeated per list item (`setting-list-branches-v1`).
     pub(crate) list_branches: bool,
 }
 
@@ -911,7 +923,7 @@ impl std::ops::BitOrAssign for Usage {
 }
 
 /// Message for a projection of a list outside a `requires_any` branch.
-const LIST_PROJECTION: &str = "split, prefix and exact parts take a string or choice variable, or a list variable inside a precondition's requires_any branch";
+const LIST_PROJECTION: &str = "split, prefix and exact parts take a string or choice setting, or a list setting inside a precondition's requires_any branch";
 
 const MAX_PREFIX_PARTS: usize = 16;
 
@@ -942,9 +954,9 @@ fn substitute_joined(
     if parts.is_empty() || parts.len() > MAX_PREFIX_PARTS {
         return Err(Error::Contract("prefix and exact parts list 1-16 parts"));
     }
-    // Exact parts have already been recognized by their variable reference.
+    // Exact parts have already been recognized by their setting reference.
     if kind == "prefix" && !parts.iter().any(|part| reference(part).is_some()) {
-        return Err(Error::Contract("prefix parts need a variable reference"));
+        return Err(Error::Contract("prefix parts need a setting reference"));
     }
     let mut pending = false;
     for part in parts.iter_mut() {
@@ -953,7 +965,7 @@ fn substitute_joined(
         }
         let Some(name) = reference(part).map(str::to_owned) else {
             return Err(Error::Contract(
-                "prefix and exact parts are literal text or variable references",
+                "prefix and exact parts are literal text or setting references",
             ));
         };
         usage.parts |= substitute(part, domain, resolve, unset, sample)?.parts;
@@ -974,7 +986,7 @@ fn substitute_joined(
     Ok(Some(usage))
 }
 
-/// Replace variable selectors, recording unset names and returning the source
+/// Replace setting selectors, recording unset names and returning the source
 /// features used. Unset selectors remain in place so the caller can treat the
 /// whole entry as inactive. Sample resolution checks the projection's shape and
 /// type without requiring representative text to split.
@@ -1006,7 +1018,7 @@ pub(crate) fn substitute(
                         text.split(separator.as_str())
                             .nth(*index)
                             .filter(|part| !part.is_empty())
-                            .ok_or(Error::Contract("variable part is missing or empty"))?
+                            .ok_or(Error::Contract("setting part is missing or empty"))?
                     };
                     json!(projected)
                 } else {
@@ -1057,7 +1069,7 @@ pub(crate) fn substitute(
     Ok(usage)
 }
 
-/// Names referenced through `{var}` selectors, without changing the tree.
+/// Names referenced through `{setting}` selectors, without changing the tree.
 pub(crate) fn references(value: &Value, domain: &str, names: &mut BTreeSet<String>) {
     walk(value, domain, &mut |node| {
         let name = reference(node).or_else(|| optional_reference(node));
@@ -1074,7 +1086,7 @@ pub(crate) fn references(value: &Value, domain: &str, names: &mut BTreeSet<Strin
 
 /// `{prefix: [PART, ...]}` or `{exact: [PART, ...]}`: a text selector whose
 /// operand lists parts, with its kind. A typed `exact` value, such as an MCP
-/// field's literal array, is parts only when it references a variable.
+/// field's literal array, is parts only when it references a setting.
 fn joined_operand(node: &Value) -> Option<(&'static str, &Vec<Value>)> {
     let fields = node.as_object().filter(|fields| fields.len() == 1)?;
     if let Some(parts) = fields.get("prefix").and_then(Value::as_array) {
@@ -1105,7 +1117,7 @@ pub(crate) fn projections(value: &Value, domain: &str, names: &mut BTreeSet<Stri
     });
 }
 
-/// Visit every selector position of a predicate tree that may hold a variable
+/// Visit every selector position of a predicate tree that may hold a setting
 /// reference; `visit` returns true when it consumed the node.
 fn walk(value: &Value, domain: &str, visit: &mut dyn FnMut(&Value) -> bool) {
     if visit(value) {
@@ -1148,7 +1160,7 @@ fn walk(value: &Value, domain: &str, visit: &mut dyn FnMut(&Value) -> bool) {
 const FIELD_MAPS: [&str; 3] = ["fields", "connection", "request_fields"];
 
 /// A field predicate whose `exact` value, alone or under `not`, is a typed
-/// JSON literal. Its arrays are compared as written, so `{var: …}` inside one
+/// JSON literal. Its arrays are compared as written, so `{setting: …}` inside one
 /// must not be read as a joined `exact` part list.
 fn typed_literal(predicate: &Value) -> bool {
     predicate.get("exact").is_some() || predicate.get("not").is_some()
@@ -1157,7 +1169,7 @@ fn typed_literal(predicate: &Value) -> bool {
 fn reference(value: &Value) -> Option<&str> {
     let fields = value.as_object()?;
     if fields.len() == 1 || (fields.len() == 2 && fields.contains_key("split")) {
-        fields.get("var")?.as_str()
+        fields.get("setting")?.as_str()
     } else {
         None
     }
@@ -1192,12 +1204,12 @@ fn part(value: &Value) -> Result<Option<(String, usize)>, Error> {
     )))
 }
 
-/// The variable named by `{var: name, unset: ...}`, an option value match that
-/// states what an unset variable means. Only `unset: any` is valid.
+/// The setting named by `{setting: name, unset: ...}`, an option value match that
+/// states what an unset setting means. Only `unset: any` is valid.
 pub(crate) fn optional_reference(value: &Value) -> Option<&str> {
     let fields = value.as_object()?;
     if fields.len() == 2 && fields.contains_key("unset") {
-        fields.get("var")?.as_str()
+        fields.get("setting")?.as_str()
     } else {
         None
     }

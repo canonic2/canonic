@@ -249,7 +249,7 @@ fn a_change_too_large_for_the_form_refuses_before_replacing_a_pending_review() {
 /// the form shows those settings, so inline arguments don't bound its size.
 #[test]
 fn local_connection_settings_count_toward_the_form_and_stay_out_of_the_changes_report() {
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/cloud","version":"1.0.0",
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/cloud","version":"1.0.0",
         "description":"Acme cloud","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
         "capabilities":["structured-rules-v1","mcp-integrations-v1"],"rules":[],
         "mcp_integrations":{"cloud":{"transport":"stdio","fields":{"/command":{"exact":"acme-connector"}}}}});
@@ -259,7 +259,7 @@ fn local_connection_settings_count_toward_the_form_and_stay_out_of_the_changes_r
                 "args":vec!["acme-personal-".repeat(70); count]},
             "agents":{"claude":"cloud"},"packs":{"acme/cloud":"cloud"}}}});
         let bundle = Bundle::capture_layers(
-            "schema_version: 1\npacks:\n  - id: acme/cloud\n    version: 1.0.0\n    profile: recommended\n    path: pack.yml\n",
+            "schema_version: 1\npacks:\n  - id: acme/cloud\n    version: 1.0.0\n    path: pack.yml\n",
             Some(&local.to_string()),
             &[pack.to_string()],
             None,

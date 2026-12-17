@@ -392,13 +392,13 @@ pub(crate) fn join(
 /// # Errors
 /// Rejects conflicting declarations.
 pub(crate) fn selected(
-    packs: &[(&crate::policy::Pack, crate::policy::Profile)],
+    packs: &[&crate::policy::Pack],
     customs: &[&crate::policy::CustomRules],
 ) -> Result<Vec<DirectoryOption>, Error> {
     combine(
         packs
             .iter()
-            .map(|(pack, _)| {
+            .map(|pack| {
                 (
                     Source::Pack(&pack.document.id),
                     pack.document.directory_options.as_slice(),

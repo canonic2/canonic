@@ -166,7 +166,7 @@ pub struct PackTest {
     /// Local permission pack to validate and test.
     #[arg(long)]
     pub pack: PathBuf,
-    /// Companion packs composed under the same fixture profile; repeat as needed.
+    /// Companion packs composed with the tested pack; repeat as needed.
     #[arg(long)]
     pub with_pack: Vec<PathBuf>,
     /// Versioned YAML or JSON decision fixtures; repeat for multiple files.

@@ -24,7 +24,7 @@ fn init_in_a_clone_needs_no_review_and_creates_no_activation() {
     fs::write(clone.path().join(".shield/config.yml"), config).unwrap();
     fs::write(clone.path().join(".shield/rules.yml"), rules).unwrap();
     // JSON mode has no terminal: init succeeds because there is nothing to review.
-    let report = initialize_in_cache(clone.path(), None, true, None, None).unwrap();
+    let report = initialize_in_cache(clone.path(), None, true, None, false).unwrap();
     assert_ne!(report["project_id"], before.project_id);
     assert!(report["policy_files"]["digest"].is_string(), "{report}");
     let saved: Value =
@@ -2005,7 +2005,7 @@ fn project_setup_fresh_mutation_requires_an_operator_terminal() {
         root.path(),
         super::ProjectSetup {
             agents: &agents,
-            profile: None,
+            baseline: false,
             remove: false,
             dry_run: false,
             json_mode: true,
@@ -2028,7 +2028,7 @@ fn project_setup_dry_run_and_remove_preview_without_mutating() {
             root,
             super::ProjectSetup {
                 agents,
-                profile: None,
+                baseline: false,
                 remove,
                 dry_run: true,
                 json_mode,

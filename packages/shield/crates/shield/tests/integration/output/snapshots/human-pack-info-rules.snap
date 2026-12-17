@@ -7,6 +7,6 @@ $ shield pack info acme/test
 Checking registry metadata…
 acme/test 0.1.0 · registry acme · 1 rule
 Acme integration fixture
-  Preview profile choices · 1 rules
+  Review Acme writes · 1 rules
 Inspect rule pages: shield pack info acme/test --view rules
 --- exit 0

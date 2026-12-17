@@ -1,7 +1,7 @@
 //! Project artifact selection metadata without authorization.
 
 use super::{Artifact, Lock, LockedPack};
-use crate::policy::{self, Error, Profile, Scope};
+use crate::policy::{self, Error, Scope};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
@@ -147,10 +147,8 @@ impl Effective {
         !self.scopes[0].lock.document.codex_prefixes_disabled
     }
 
-    pub(super) fn selections(&self) -> impl Iterator<Item = (&str, Profile)> {
-        self.packs
-            .iter()
-            .map(|pack| (pack.selection.id.as_str(), pack.selection.profile))
+    pub(super) fn selections(&self) -> impl Iterator<Item = &str> {
+        self.packs.iter().map(|pack| pack.selection.id.as_str())
     }
 
     /// Fingerprint of canonical project metadata and all retained artifact identities.

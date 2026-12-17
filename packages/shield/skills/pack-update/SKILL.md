@@ -18,7 +18,7 @@ pack update notice after the current task.
 - For all direct packs, including pins, omit `reference`.
 
 Shield fetches the catalog metadata it needs, resolves compatible dependencies,
-and preserves the profile and pin mode at the resulting versions. If a release
+and preserves settings, overrides and pin mode at the resulting versions. If a release
 needs settings, let the user fill in Shield's form. If it returns `unchanged`,
 report that and stop. When a known newer release is held back, use `pack_info`
 to check compatibility and report the blocker.

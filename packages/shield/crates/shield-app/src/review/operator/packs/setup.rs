@@ -3,7 +3,7 @@
 //! ordinary review and confirmation activate them.
 use super::super::terminal::{Step, Terminal};
 use crate::{
-    policy::{self, model::variables::Declaration},
+    policy::{self, model::settings::Declaration},
     review::Error,
     review::inspection::Settings,
 };
@@ -15,12 +15,12 @@ pub(in crate::review::operator) use overrides::walk as walk_overrides;
 
 pub(in crate::review::operator) use crate::review::packs::settings::{Edits, apply};
 
-/// Which variables the guided walk asks for.
+/// Which settings the guided walk asks for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::review::operator) enum Walk {
-    /// Every declared variable whose question applies, in declaration order.
+    /// Every declared setting whose question applies, in declaration order.
     All,
-    /// Only required variables that have no value.
+    /// Only required settings that have no value.
     Missing,
 }
 
@@ -70,7 +70,7 @@ pub(in crate::review::operator) fn walk(
     options: Options,
     navigation: &mut Navigation,
 ) -> Result<Step<()>, Error> {
-    let flow = Flow::new(artifact, settings.effective().variables, options.scope)?;
+    let flow = Flow::new(artifact, settings.effective().settings, options.scope)?;
     let Navigation { answers, history } = navigation;
     let mut next = 0;
     let mut stage = Stage::Questions;
@@ -192,8 +192,8 @@ fn bind_answers(
                 });
         settings.edit(local, |binding| {
             match answer {
-                Some(value) => binding.variables.insert(name.clone(), value.clone()),
-                None => binding.variables.remove(name),
+                Some(value) => binding.settings.insert(name.clone(), value.clone()),
+                None => binding.settings.remove(name),
             };
             Ok(())
         })?;
@@ -201,7 +201,7 @@ fn bind_answers(
         if (!local || answer.is_none())
             && let Some(overlay) = settings.local.as_mut()
         {
-            overlay.variables.remove(name);
+            overlay.settings.remove(name);
             overlay.unset.retain(|n| n != name);
         }
     }
@@ -250,10 +250,10 @@ impl Flow {
             .unwrap_or_default();
         in_scope
             && tests.iter().all(|test| {
-                let variable = test.variable();
+                let setting = test.setting();
                 let value = answers
-                    .get(variable)
-                    .map_or_else(|| self.current.get(variable), Option::as_ref);
+                    .get(setting)
+                    .map_or_else(|| self.current.get(setting), Option::as_ref);
                 test.holds(value)
             })
     }
@@ -287,7 +287,7 @@ impl Flow {
                     let _ = write!(
                         kept,
                         "\n{name} keeps {} because its question does not apply.",
-                        policy::model::variables::render(value)
+                        policy::model::settings::render(value)
                     );
                 }
             }
@@ -433,7 +433,7 @@ fn suggests_local(settings: &Settings, name: &str, declaration: &Declaration) ->
     let current = settings.layer(name);
     declaration.executable_paths()
         || current == "local"
-        || (current != "project" && declaration.layer() == policy::model::variables::Layer::Local)
+        || (current != "project" && declaration.layer() == policy::model::settings::Layer::Local)
 }
 
 #[cfg(test)]
@@ -446,7 +446,7 @@ mod tests {
         let declarations: Vec<(String, Declaration)> = serde_json::from_value(json!([
             ["tools", {"type":"list","description":"Tool paths","layer":"local",
                 "items":{"type":"string"},"discover":[{"path_search":"tool"}]}],
-            ["profile", {"type":"string","description":"Profile"}],
+            ["region", {"type":"string","description":"Region"}],
         ]))
         .unwrap();
         let mut settings = Settings {
@@ -456,27 +456,27 @@ mod tests {
         let paths = json!([crate::test_support::absolute("/opt/acme/bin/tool")]);
         let mut answers = Answers::from([("tools".into(), Some(paths.clone()))]);
         assert!(!asks_place(&settings, &declarations, &answers));
-        answers.insert("profile".into(), Some(json!("development")));
+        answers.insert("region".into(), Some(json!("development")));
         assert!(asks_place(&settings, &declarations, &answers));
         bind_answers(&mut settings, &declarations, &answers, Place::Project).unwrap();
-        assert!(!settings.shared.variables.contains_key("tools"));
-        assert_eq!(settings.shared.variables["profile"], "development");
+        assert!(!settings.shared.settings.contains_key("tools"));
+        assert_eq!(settings.shared.settings["region"], "development");
         let local = settings.local.unwrap();
-        assert_eq!(local.variables["tools"], paths);
-        assert!(!local.variables.contains_key("profile"));
+        assert_eq!(local.settings["tools"], paths);
+        assert!(!local.settings.contains_key("region"));
     }
 
     #[test]
     fn a_list_item_saved_alone_shows_the_same_dependent_questions_as_a_list() {
-        let pack = json!({"schema_version":1,"kind":"pack","id":"acme/build","version":"0.1.0",
+        let pack = json!({"schema_version":2,"kind":"pack","id":"acme/build","version":"0.1.0",
             "description":"Acme build","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":"*"},
-            "capabilities":["structured-rules-v1","argument-rules-v1","variables-v1"],
-            "variables":{
+            "capabilities":["structured-rules-v1","argument-rules-v1","settings-v1"],
+            "settings":{
                 "tools":{"type":"list","description":"Build tools","items":{"type":"string"},"max_items":4},
                 "target":{"type":"string","description":"Make target",
-                    "setup":{"ask_when":[{"var":"tools","contains":"make"}]}}},
+                    "setup":{"ask_when":[{"setting":"tools","contains":"make"}]}}},
             "rules":[{"id":"tools","decision":"allow",
-                "conditions":{"domain":"argv","executable":{"var":"tools"},"arguments":{"kind":"any"}}}]})
+                "conditions":{"domain":"argv","executable":{"setting":"tools"},"arguments":{"kind":"any"}}}]})
         .to_string();
         let (name, declaration) = {
             let flow = Flow::new(&pack, BTreeMap::new(), Walk::All).unwrap();

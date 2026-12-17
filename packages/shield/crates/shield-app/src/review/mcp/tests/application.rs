@@ -4,14 +4,14 @@ use super::*;
 #[test]
 fn mcp_connection_default_changes_are_detected_without_declaration_edits() {
     let config = json!({"schema_version":1,"packs":[{
-        "id":"acme/cloud","version":"1.0.0","profile":"recommended","path":"pack.yml"
+        "id":"acme/cloud","version":"1.0.0","path":"pack.yml"
     }],"mcp":{"cloud":{
         "transport":{"type":"defaults","pack":"acme/cloud","integration":"cloud"},
         "agents":{"codex":"cloud"},"packs":{"acme/cloud":"cloud"}
     }}})
     .to_string();
     let candidate = |command: &str| {
-        let pack = json!({"schema_version":1,"kind":"pack","id":"acme/cloud","version":"1.0.0",
+        let pack = json!({"schema_version":2,"kind":"pack","id":"acme/cloud","version":"1.0.0",
             "description":"Acme cloud","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
             "capabilities":["structured-rules-v1","mcp-integrations-v1"],"rules":[],
             "mcp_integrations":{"cloud":{"transport":"stdio","fields":{"/command":{"exact":command}},"defaults":{"type":"stdio","command":command}}}
@@ -752,7 +752,7 @@ fn host_approved_pack_add_configuration_update_and_removal_share_the_operator_pi
     context.agent = Some("claude".into());
     let source = assert_fs::TempDir::new().unwrap();
     let directory = source.path().canonicalize().unwrap();
-    let rules = json!([{"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"var":"tool"},"arguments":{"kind":"any"}}}]);
+    let rules = json!([{"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"setting":"tool"},"arguments":{"kind":"any"}}}]);
     tools_release(&directory, "1.0.0", &rules);
     Store::open(root.path()).unwrap().update(&context, &|| Ok(()), |state| {
         state.operator["sources"]["acme-tools"] = json!({"identity":crate::policy::fingerprint(directory.to_str().unwrap().as_bytes()),"location":directory,"key":null});
@@ -775,7 +775,7 @@ fn host_approved_pack_add_configuration_update_and_removal_share_the_operator_pi
         if change["kind"] == "pack_add" {
             assert_eq!(packs["before"], json!([]));
             assert_eq!(packs["after"][0]["rule_count"], 1);
-            // The variable-dependent rule is inactive until configured.
+            // The setting-dependent rule is inactive until configured.
             assert_eq!(comparison["relation"], "equivalent");
             assert!(comparison["expansion"].is_null());
         } else if change["kind"] == "pack_configure" {

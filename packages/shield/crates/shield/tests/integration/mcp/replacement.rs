@@ -25,7 +25,7 @@ fn installed_mcp_worker_prepares_pack_updates_after_reconnect() {
     let mut releases = Vec::new();
     let mut release = |version: &str| {
         let path = format!("pack-{version}.json");
-        let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":version,
+        let pack = json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":version,
             "description":"Acme tools","license":"UNLICENSED","maintainers":["Acme"],
             "engines":{"shield":"*"},"capabilities":["structured-rules-v1"],"rules":[]})
         .to_string();
@@ -47,10 +47,7 @@ fn installed_mcp_worker_prepares_pack_updates_after_reconnect() {
             &["registry", "add", "acme", registry.path().to_str().unwrap()],
             "yes\n",
         ),
-        (
-            &["pack", "add", "acme/acme/tools", "--profile", "strict"],
-            "yes\n",
-        ),
+        (&["pack", "add", "acme/acme/tools"], "yes\n"),
     ] {
         let result = crate::operator::interactive(&project, args, answers);
         assert_eq!(result["code"], 0, "{result}");
@@ -121,7 +118,7 @@ fn installed_mcp_worker_prepares_pack_updates_after_reconnect() {
     let packs = crate::operator::query(&project, &["pack", "list"]);
     assert_eq!(packs["packs"][0]["version"], "1.0.0", "{packs}");
     assert_eq!(packs["packs"][0]["digest"], installed_digest, "{packs}");
-    assert_eq!(packs["packs"][0]["profile"], "strict", "{packs}");
+    assert!(packs["packs"][0].get("profile").is_none(), "{packs}");
     disconnect(server);
     let worker_plans = fs::read_dir(project.path().join("diagnostics"))
         .unwrap()

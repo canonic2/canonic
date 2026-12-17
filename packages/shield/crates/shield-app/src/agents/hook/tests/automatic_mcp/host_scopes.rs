@@ -12,7 +12,7 @@ pub(super) fn check() {
 
 fn unsupported_aliases() {
     for agent in ["claude", "codex"] {
-        let (_root, context) = fixture("recommended");
+        let (_root, context) = fixture();
         let root = Path::new(&context.project_root);
         configure(root, agent, "Acme", "acme-connector");
         assert_eq!(
@@ -48,7 +48,7 @@ fn unsupported_aliases() {
 
 fn hyphenated_aliases() {
     for agent in ["claude", "codex"] {
-        let (_root, context) = fixture("recommended");
+        let (_root, context) = fixture();
         let root = Path::new(&context.project_root);
         let (path, source) = configure(root, agent, "acme-browser", "acme-connector");
         let namespace = if agent == "codex" {
@@ -124,7 +124,7 @@ fn hyphenated_aliases() {
             }
         }
     }
-    let (_root, context) = configured_alias_fixture("recommended", Some("acme-browser"), None, 1);
+    let (_root, context) = configured_alias_fixture(Some("acme-browser"), None, 1);
     let root = Path::new(&context.project_root);
     configure(root, "codex", "acme-browser", "acme-connector");
     assert_decision(
@@ -146,7 +146,7 @@ fn hyphenated_aliases() {
 }
 
 fn collisions() {
-    let (_root, context) = fixture("recommended");
+    let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     for agent in ["claude", "codex"] {
         // The controls prove the same hook call would otherwise allow docs.
@@ -219,7 +219,7 @@ fn claude_state(root: &Path, trusted: bool) -> Value {
 }
 
 fn claude() {
-    let (_root, context) = fixture("recommended");
+    let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     let nested = root.join("sub");
     fs::create_dir_all(nested.join(".claude")).unwrap();
@@ -267,7 +267,7 @@ fn claude() {
 fn claude_hub_workspace() {
     use crate::agents::hub_workspace::tests::{register, write_private};
     use std::os::unix::fs::PermissionsExt;
-    let (_root, context) = fixture("recommended");
+    let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     let state_path = std::path::PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap())
         .join(".claude.json");
@@ -570,7 +570,7 @@ fn claude_user_approvals(root: &Path, nested: &Path) {
 }
 
 fn codex() {
-    let (_root, context) = fixture("recommended");
+    let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     let nested = root.join("sub");
     fs::create_dir_all(nested.join(".codex")).unwrap();
@@ -650,7 +650,7 @@ fn codex() {
 #[cfg(unix)]
 fn codex_hub_workspace() {
     use crate::agents::hub_workspace::tests::{register, write_private};
-    let (_root, context) = fixture("recommended");
+    let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     let user =
         std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("config.toml");
@@ -769,7 +769,7 @@ fn codex_hub_workspace() {
 fn codex_hub_workspace() {}
 
 fn reserved() {
-    let (_root, context) = fixture("recommended");
+    let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     for agent in ["claude", "codex"] {
         for alias in [

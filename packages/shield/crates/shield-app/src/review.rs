@@ -65,7 +65,7 @@ pub(crate) enum Error {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Policy(#[from] policy::Error),
-    #[error("dependency resolution refused: {}", dependency_refusal(.0))]
+    #[error("dependency resolution refused: {0}")]
     Dependency(#[from] canonic_registry_kit::resolution::Error),
     #[error("pack {pack} is required by {dependents:?}")]
     RequiredPack {
@@ -304,6 +304,22 @@ impl Error {
         }
     }
 
+    /// A refusal of project state saved before pack format 2: an old pack,
+    /// lock or pack selection, which only re-adding the packs recovers.
+    pub(crate) fn pack_format(&self) -> Option<&policy::Error> {
+        let error = match self {
+            Self::PolicyFiles(cause) => cause.downcast_ref::<Self>()?,
+            other => other,
+        };
+        match error {
+            Self::Policy(
+                error @ (policy::Error::Format { .. }
+                | policy::Error::Contract(crate::configuration::PROFILE_SELECTIONS)),
+            ) => Some(error),
+            _ => None,
+        }
+    }
+
     /// The engine mismatch of an error from loading the project's policy
     /// files, for callers that load only those files.
     pub(crate) fn engine_mismatch_in_files(&self) -> Option<EngineMismatch<'_>> {
@@ -377,17 +393,6 @@ fn superseded_text(by: Option<&str>) -> String {
             "proposal {id} from this interaction replaced this one. Call policy_show with proposal_id {id} and apply its apply_arguments if it is still pending"
         ),
         None => "a newer proposal from this interaction replaced this one. Find it with policy_show and apply its apply_arguments if it is still pending".into(),
-    }
-}
-
-/// Resolver refusals in Shield's terms: dependency levels are protection profiles.
-fn dependency_refusal(error: &canonic_registry_kit::resolution::Error) -> String {
-    match error {
-        canonic_registry_kit::resolution::Error::LevelConflict(instance) => format!(
-            "explicit profile conflicts with dependency requirements: Instance {{ registry: {:?}, pack: \"{}\" }}",
-            instance.registry, instance.pack
-        ),
-        other => other.to_string(),
     }
 }
 

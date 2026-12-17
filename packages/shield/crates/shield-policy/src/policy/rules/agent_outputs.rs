@@ -1,6 +1,6 @@
 //! Agent-specific outputs a rule asks for, such as Codex command prefixes,
 //! each checked against the rule's own conditions.
-use crate::policy::{Decision, Error, Profile, rules::Rule};
+use crate::policy::{Decision, Error, rules::Rule};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -69,7 +69,7 @@ pub(in crate::policy) fn validate_executable_prefixes(
 
 /// Whole-tool decisions an MCP integration declares, separate from call rules.
 /// Each agent's setup writes them as that host's own per-tool settings.
-pub(crate) type ToolPermissions = BTreeMap<String, super::Decisions>;
+pub(crate) type ToolPermissions = BTreeMap<String, Decision>;
 
 /// The Claude-only form published packs declare. It stays Claude's alone:
 /// its reviewers approved it for Claude, not for every agent.
@@ -102,13 +102,12 @@ pub(crate) fn validate_tool_permissions(permissions: &ToolPermissions) -> Result
             "MCP tool permissions must name 1 to 2048 tools",
         ));
     }
-    for (tool, decision) in permissions {
+    for tool in permissions.keys() {
         if !valid_claude_mcp_tool(tool) {
             return Err(Error::Contract(
                 "MCP tool permission requires an exact unqualified tool name",
             ));
         }
-        decision.validate(true, false)?;
     }
     Ok(())
 }
@@ -314,16 +313,12 @@ impl Agents {
     }
 }
 
-/// The Codex prefixes of an active rule that allows under `profile`.
-pub(in crate::policy) fn codex_prefixes(
-    rule: &Rule,
-    owner: &str,
-    profile: Profile,
-) -> Vec<CodexPrefix> {
+/// The Codex prefixes of an active rule that allows.
+pub(in crate::policy) fn codex_prefixes(rule: &Rule, owner: &str) -> Vec<CodexPrefix> {
     let Some(agents) = &rule.agents else {
         return Vec::new();
     };
-    if rule.decision.selected(profile) != Decision::Allow {
+    if rule.decision != Decision::Allow {
         return Vec::new();
     }
     agents
@@ -446,7 +441,7 @@ mod tests {
             }
             crate::policy::Pack::from_yaml(
                 &json!({
-                    "schema_version": 1, "kind": "pack", "id": "acme/tools", "version": "1.0.0",
+                    "schema_version": 2, "kind": "pack", "id": "acme/tools", "version": "1.0.0",
                     "description": "Acme commands", "license": "MIT", "maintainers": ["Acme"],
                     "engines": {"shield": env!("CARGO_PKG_VERSION")},
                     "capabilities": capabilities, "codex_executable_prefixes": prefixes,
@@ -505,7 +500,7 @@ mod tests {
         let pack = |prefixes: Value, capabilities: Vec<&str>| {
             crate::policy::Pack::from_yaml(
                 &json!({
-                    "schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0",
+                    "schema_version":2,"kind":"pack","id":"acme/tools","version":"1.0.0",
                     "description":"Acme commands","license":"MIT","maintainers":["Acme"],
                     "engines":{"shield":"*"},"capabilities":capabilities,
                     "codex_executable_prefixes":prefixes,"rules":[],
@@ -652,7 +647,7 @@ mod tests {
             ["acme", "logs", ["tail", "filter"], "--follow"]
         ]));
         allowed.agents.as_ref().unwrap().validate(&allowed).unwrap();
-        let prefixes = codex_prefixes(&allowed, "acme/tools", Profile::Recommended);
+        let prefixes = codex_prefixes(&allowed, "acme/tools");
         assert_eq!(
             prefixes
                 .iter()
@@ -673,11 +668,8 @@ mod tests {
         assert!(!prefixes[0].covers("acme", &["logs"]));
 
         let mut asking = allowed;
-        asking.decision = serde_json::from_value(json!("ask")).unwrap();
-        assert_eq!(
-            codex_prefixes(&asking, "acme/tools", Profile::Recommended),
-            []
-        );
+        asking.decision = Decision::Ask;
+        assert_eq!(codex_prefixes(&asking, "acme/tools"), []);
 
         for prefixes in [
             // Wider than the rule: it would cover every `acme logs` command.

@@ -2,7 +2,7 @@
 //! the predicates they use: argv grammars, patterns, selectors, resource
 //! evidence, directory options and agent outputs.
 use super::{
-    Decision, Error, Match, Profile,
+    Decision, Error, Match,
     model::Matcher,
     resolution::{
         diagnostics::{RuleReference, TextField},
@@ -51,46 +51,12 @@ pub(crate) const VERIFIED_MAIN_CHECKOUT: &str = "verified_main_checkout";
 /// accept repository folders in a verified main checkout.
 pub(crate) const ARGUMENT_PATH_GIT_FILE: &str = "argument-path-git-file-v1";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum Decisions {
-    Scalar(Decision),
-    Profiles(Profiles),
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Profiles {
-    loose: Decision,
-    recommended: Decision,
-    strict: Decision,
-}
-impl Decisions {
-    pub(crate) fn selected(&self, profile: Profile) -> Decision {
-        match self {
-            Self::Scalar(v) => *v,
-            Self::Profiles(p) => match profile {
-                Profile::Loose => p.loose,
-                Profile::Recommended => p.recommended,
-                Profile::Strict => p.strict,
-            },
-        }
+/// An unmet requirement branch never grants what its requirement guards.
+pub(crate) fn validate_unmet(decision: Decision) -> Result<(), Error> {
+    if decision == Decision::Allow {
+        return Err(Error::Contract("an unmet branch cannot allow"));
     }
-    pub(crate) fn validate(&self, pack: bool, unmet: bool) -> Result<(), Error> {
-        if matches!(self, Self::Profiles(_)) && !pack {
-            return Err(Error::Contract("custom decision must be scalar"));
-        }
-        let [a, b, c] =
-            [Profile::Loose, Profile::Recommended, Profile::Strict].map(|p| self.selected(p));
-        if a > b || b > c || (unmet && a == Decision::Allow) {
-            return Err(Error::Contract(
-                "invalid decision profile ordering or unmet allowance",
-            ));
-        }
-        Ok(())
-    }
-    fn allows(&self) -> bool {
-        self.selected(Profile::Loose) == Decision::Allow
-    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -131,7 +97,7 @@ impl Guidance {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Unmet {
-    pub decision: Decisions,
+    pub decision: Decision,
     #[serde(
         default,
         deserialize_with = "present",
@@ -183,7 +149,7 @@ pub struct Rule {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) command_set: Option<String>,
-    pub decision: Decisions,
+    pub decision: Decision,
     pub conditions: Value,
     #[serde(
         default,
@@ -222,13 +188,13 @@ pub struct Rule {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) fallback: Option<bool>,
-    /// Pack-only activation tests, removed when variables resolve.
+    /// Pack-only activation tests, removed when settings resolve.
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub(crate) when: Option<Vec<super::variables::Test>>,
+    pub(crate) when: Option<Vec<super::settings::Test>>,
     /// Agent-specific outputs, such as a Codex prefix rule.
     #[serde(
         default,
@@ -297,12 +263,11 @@ impl Rule {
             return Err(Error::Contract("invalid rule identity"));
         }
         if self.when.is_some() {
-            return Err(Error::Contract("when is resolved from pack variables"));
+            return Err(Error::Contract("when is resolved from pack settings"));
         }
         if crate::json::encoded_len(self).map_err(|_| Error::Syntax)? > 2 * 1024 * 1024 {
             return Err(Error::Limit);
         }
-        self.decision.validate(pack, false)?;
         if self
             .reason
             .as_ref()
@@ -317,7 +282,7 @@ impl Rule {
             return Err(Error::Contract("requirements require on_unmet"));
         }
         if let Some(unmet) = &self.on_unmet {
-            unmet.decision.validate(pack, true)?;
+            validate_unmet(unmet.decision)?;
             if let Some(guidance) = unmet.guidance() {
                 guidance.validate()?;
             }
@@ -433,7 +398,7 @@ impl Rule {
         let scoped_operand = project_file_operands && operands["min"].as_u64().unwrap_or(0) > 0;
         if self.trust_execution != Some(true)
             || self.conditions["domain"] != "argv"
-            || !self.decision.allows()
+            || self.decision != Decision::Allow
             || self.fallback.is_some()
             || agent_outputs::literals(&self.conditions["executable"]).is_none()
             || (cwd["within"]["root"] != "project" && cwd["exact"]["root"] != "project")
@@ -488,7 +453,7 @@ impl Rule {
                 &self.conditions,
                 domain,
                 false,
-                self.decision.allows(),
+                self.decision == Decision::Allow,
             )?;
             if let Some(requirements) = &self.requirements {
                 if requirements
@@ -501,7 +466,7 @@ impl Rule {
                     requirements,
                     domain,
                     true,
-                    self.decision.allows(),
+                    self.decision == Decision::Allow,
                 )?;
             }
             let has = |key| {
@@ -524,10 +489,10 @@ impl Rule {
             if domain == "web" && !self.conditions["action"].is_string() {
                 return Err(Error::Contract("web action must be literal"));
             }
-            if self.decision.allows() && accepts_hostname_resolution(&self.conditions) {
+            if self.decision == Decision::Allow && accepts_hostname_resolution(&self.conditions) {
                 validation::validate_hostname_request(&self.conditions)?;
             }
-            if domain == "shell" && self.decision.allows() {
+            if domain == "shell" && self.decision == Decision::Allow {
                 let exact = |field: &str| {
                     self.conditions[field].get("exact").is_some()
                         || self
@@ -541,7 +506,7 @@ impl Rule {
                     ));
                 }
             }
-            if domain == "file" && self.decision.allows() {
+            if domain == "file" && self.decision == Decision::Allow {
                 self.validate_file_coverage()?;
             }
         }
@@ -1059,10 +1024,8 @@ pub(super) fn legacy_read(request: &super::Request, facts: &Facts<'_>) -> bool {
 }
 
 impl Rule {
-    fn exact_matches(&self, facts: &Facts<'_>, profile: Profile) -> Result<bool, Error> {
-        if self.decision.selected(profile) == Decision::Allow
-            && (!facts.known_cwd || !facts.known_arguments)
-        {
+    fn exact_matches(&self, facts: &Facts<'_>) -> Result<bool, Error> {
+        if self.decision == Decision::Allow && (!facts.known_cwd || !facts.known_arguments) {
             return Ok(false);
         }
         // Connection facts are evaluator evidence, not submitted input.
@@ -1083,12 +1046,11 @@ impl Rule {
         facts: &Facts<'_>,
         patterns: &dyn Provider,
         source: &str,
-        profile: Profile,
         tier: u8,
     ) -> Result<Option<Match>, Error> {
         if matches!(facts.input, Input::Web {action, conditions, ..}
             if action == "request" && crate::http_client::local::uses_hostname_resolution(conditions))
-            && self.decision.selected(profile) == Decision::Allow
+            && self.decision == Decision::Allow
             && self.conditions["domain"] != "exact_request"
             && !accepts_hostname_resolution(&self.conditions)
         {
@@ -1121,7 +1083,7 @@ impl Rule {
                 .map(|specificity| Match {
                     source: source.into(),
                     rule_id: self.id.clone(),
-                    decision: self.decision.selected(profile),
+                    decision: self.decision,
                     reason: self.reason.clone().unwrap_or_default(),
                     specificity,
                     applied: false,
@@ -1153,19 +1115,14 @@ impl Rule {
         {
             return Ok(None);
         }
-        self.matching_current(facts, patterns, source, profile, tier)
+        self.matching_current(facts, patterns, source, tier)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "builds one complete match record from every field it carries"
-    )]
     fn matching_current(
         &self,
         facts: &Facts<'_>,
         patterns: &dyn Provider,
         source: &str,
-        profile: Profile,
         tier: u8,
     ) -> Result<Option<Match>, Error> {
         if let Some(expiry) = &self.expires_at {
@@ -1175,7 +1132,7 @@ impl Rule {
             }
         }
         if self.conditions["domain"] == "exact_request" {
-            if !self.exact_matches(facts, profile)? {
+            if !self.exact_matches(facts)? {
                 return Ok(None);
             }
         } else if !domain_matches(&self.conditions, facts.input, patterns)?
@@ -1191,7 +1148,7 @@ impl Rule {
         if !facts.known_arguments && requirements.get("arguments").is_some() {
             failures.push(Failure::new("arguments", "evidence_unavailable"));
         }
-        if self.decision.allows()
+        if self.decision == Decision::Allow
             && self.conditions["domain"] == "argv"
             && (self.conditions.get("targets").is_some() || requirements.get("targets").is_some())
             && (!facts.known_arguments
@@ -1207,13 +1164,9 @@ impl Rule {
         let met = failures.is_empty();
         let branch = if met { "met" } else { "unmet" };
         let decision = if met {
-            self.decision.selected(profile)
+            self.decision
         } else {
-            self.on_unmet
-                .as_ref()
-                .ok_or(Error::Syntax)?
-                .decision
-                .selected(profile)
+            self.on_unmet.as_ref().ok_or(Error::Syntax)?.decision
         };
         if decision == Decision::Allow && !facts.known_arguments {
             return Ok(None);

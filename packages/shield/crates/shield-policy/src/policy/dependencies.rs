@@ -1,14 +1,13 @@
 //! Owns pack `dependencies` declarations and their conversion to registry resolution.
 //!
-//! Resolution itself belongs to `canonic_registry_kit::resolution`; profiles are its
-//! ordered level, so dependencies inherit or map a parent's profile.
+//! Resolution itself belongs to `canonic_registry_kit::resolution`. Packs have
+//! no selection levels, so every edge resolves with the kit's unit level.
 
-use super::{Error, Pack, Profile};
-use canonic_registry_kit::resolution::{self, Dependency, Instance, Level, Release, Root};
+use super::{Error, Pack};
+use canonic_registry_kit::resolution::{self, Dependency, Instance, Release, Root};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub(crate) mod profile_comparison;
 #[cfg(test)]
 mod tests;
 
@@ -27,31 +26,6 @@ pub struct Declaration {
         skip_serializing_if = "Option::is_none"
     )]
     pub registry: Option<String>,
-    /// Optional complete monotonic parent-profile mapping.
-    #[serde(
-        default,
-        deserialize_with = "super::rules::present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub profiles: Option<Mapping>,
-}
-
-/// Required dependency profile for each of the three parent profiles.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Mapping {
-    /// Requirement from a loose parent.
-    pub loose: Profile,
-    /// Requirement from a recommended parent.
-    pub recommended: Profile,
-    /// Requirement from a strict parent.
-    pub strict: Profile,
-}
-
-impl Level for Profile {
-    fn all() -> &'static [Self] {
-        &[Self::Loose, Self::Recommended, Self::Strict]
-    }
 }
 
 impl Declaration {
@@ -59,14 +33,12 @@ impl Declaration {
     ///
     /// # Errors
     /// Returns an error for an invalid dependency source, selector or version requirement.
-    pub fn parsed(&self) -> Result<Dependency<Profile>, resolution::Error> {
+    pub fn parsed(&self) -> Result<Dependency<()>, resolution::Error> {
         Dependency::parse(
             &self.pack,
             &self.requirement,
             self.registry.as_deref(),
-            self.profiles
-                .as_ref()
-                .map(|p| vec![p.loose, p.recommended, p.strict]),
+            None,
         )
     }
 }
@@ -95,14 +67,14 @@ pub(super) fn declarations<'de, D: serde::Deserializer<'de>>(
 }
 
 /// Requires a manual candidate's packs to form their own complete closure.
-pub(crate) fn validate_packs(packs: &[(&Pack, Profile)]) -> Result<(), Error> {
-    if !packs.iter().any(|(p, _)| !p.dependencies().is_empty()) {
+pub(crate) fn validate_packs(packs: &[&Pack]) -> Result<(), Error> {
+    if !packs.iter().any(|p| !p.dependencies().is_empty()) {
         return Ok(());
     }
     let mut releases = Vec::new();
     let mut roots = Vec::new();
     let mut enrolled = BTreeSet::new();
-    for (pack, profile) in packs {
+    for pack in packs {
         let parts: Vec<_> = pack.id().split('/').collect();
         let (registry, name) = match parts.as_slice() {
             [publisher, name] => ("candidate".to_owned(), format!("{publisher}/{name}")),
@@ -126,7 +98,7 @@ pub(crate) fn validate_packs(packs: &[(&Pack, Profile)]) -> Result<(), Error> {
                 .parse()
                 .map_err(|_| Error::Contract("invalid dependency version"))?,
             pin: Some(version.clone()),
-            level: *profile,
+            level: (),
         });
         releases.push(Release {
             instance,

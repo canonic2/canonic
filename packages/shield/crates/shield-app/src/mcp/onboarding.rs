@@ -20,11 +20,7 @@ use std::{
 
 const INSTRUCTIONS: &str = "Use setup to connect Shield. The user reviews changes in this session. Follow the returned action.";
 
-type PrepareOnboarding = fn(
-    &std::path::Path,
-    Option<crate::policy::Profile>,
-    &[String],
-) -> Result<Onboarding, review::Error>;
+type PrepareOnboarding = fn(&std::path::Path, bool, &[String]) -> Result<Onboarding, review::Error>;
 
 struct Bootstrap {
     input: Arc<ReviewContext>,
@@ -50,10 +46,10 @@ fn tool() -> Tool {
     let integrations = review::integrations::integration_ids().collect::<Vec<_>>();
     Tool::new(
         "init",
-        "Initialize Shield and its agent integration in this connection's project after human confirmation. The optional profile selects the verified Baseline pack. Existing policy is preserved. Use agents: [\"hub\"] for Hub publication, or native agent IDs without hub.",
+        "Initialize Shield and its agent integration in this connection's project after human confirmation. Set baseline to add the verified Baseline pack. Existing policy is preserved. Use agents: [\"hub\"] for Hub publication, or native agent IDs without hub.",
         json!({"type":"object","additionalProperties":false,"properties":{
             "agents":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string","enum":integrations}},
-            "profile":{"type":"string","enum":["loose","recommended","strict"]}},"required":["agents"]}),
+            "baseline":{"type":"boolean"}},"required":["agents"]}),
     ).with_annotations(Annotations { read_only_hint: Some(false), destructive_hint: Some(false), idempotent_hint: Some(true), open_world_hint: Some(true), ..Annotations::default() })
 }
 
@@ -278,9 +274,8 @@ impl Bootstrap {
         } else {
             agents
         };
-        let profile = serde_json::from_value(call.arguments["profile"].clone())
-            .map_err(|_| review::Error::Invalid("invalid Baseline profile"))?;
-        let plan = (self.prepare)(&self.input.project, profile, &agents)?;
+        let baseline = call.arguments["baseline"] == true;
+        let plan = (self.prepare)(&self.input.project, baseline, &agents)?;
         Ok((plan, agents))
     }
 

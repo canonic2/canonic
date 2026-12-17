@@ -2,7 +2,7 @@
 source: tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
-Change a selection's variable values and rule overrides, after confirmation
+Change a selection's settings and rule overrides, after confirmation
 
 Usage: shield pack configure [OPTIONS] <REFERENCE>
 
@@ -11,9 +11,9 @@ Arguments:
 
 Options:
       --project <PROJECT>              Select a project; otherwise discover the nearest enrolled ancestor
-      --set <NAME=VALUE>               Bind a variable; a value starting with [ is a JSON list. Repeatable
+      --set <NAME=VALUE>               Set a pack setting; a value starting with [ is a JSON list. Repeatable
       --json                           Print one JSON result; commands that change policy refuse JSON mode
-      --unset <NAME>                   Remove a variable value. Repeatable
+      --unset <NAME>                   Remove a setting's value. Repeatable
       --debug-log-dir <DEBUG_LOG_DIR>  Write private per-process diagnostics in this directory (also `SHIELD_DEBUG_LOG_DIR`)
       --override <ID=VALUE>            Override a rule: `off`, `allow`, `ask`, `deny`, `on_unmet:ask` or `on_unmet:deny`. Repeatable
       --clear-override <ID>            Remove a rule override. Repeatable

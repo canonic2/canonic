@@ -3,18 +3,15 @@ use super::*;
 use resolution::compiled;
 use serde_json::{Value, json};
 
-fn old_pack(rows: &[Value]) -> String {
-    json!({"schema_version":2,"id":"acme/legacy","version":"0.1.0",
-        "description":"Acme policy","license":"MIT","maintainers":["Acme"],
-        "engine":"^0.1","capabilities":["argv-v1","possible-effects-v1"],
-        "rules":rows})
-    .to_string()
+/// A retained prerelease custom-rules document; version 2 admits effect matchers.
+fn old_custom(rows: &[Value]) -> String {
+    json!({"schema_version":2,"rules":rows}).to_string()
 }
 
 fn old_row(executable: &str, args: &[String], decision: &str) -> Value {
-    json!({"id":"read","matcher":{"executable":executable,
+    json!({"id":"read","scope":"project","matcher":{"executable":executable,
         "arguments":{"kind":"exact","values":args}},"reason":"Acme policy",
-        "profiles":{"loose":decision,"recommended":decision,"strict":decision}})
+        "decision":decision})
 }
 
 fn read_request() -> Request {
@@ -60,12 +57,16 @@ fn exact_customs(conditions: &Value, decision: &str) -> [(&'static str, CustomRu
 }
 
 fn broad_pack(decision: &str) -> Pack {
-    Pack::from_yaml(&json!({"schema_version":1,"kind":"pack","id":"acme/broad",
-        "version":"0.1.0","description":"Acme policy","license":"MIT","maintainers":["Acme"],
-        "engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1"],
-        "rules":[{"id":"broad","decision":{"loose":decision,"recommended":decision,"strict":decision},
-            "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}}]
-    }).to_string()).unwrap()
+    Pack::from_yaml(
+        &json!({"schema_version":2,"kind":"pack","id":"acme/broad",
+            "version":"0.1.0","description":"Acme policy","license":"MIT","maintainers":["Acme"],
+            "engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1"],
+            "rules":[{"id":"broad","decision":decision,
+                "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}}]
+        })
+        .to_string(),
+    )
+    .unwrap()
 }
 
 fn working_file_variants(cwd: &str) -> [Option<crate::location::WorkingFiles>; 3] {
@@ -104,10 +105,7 @@ fn check_read(
         container_read: None,
         effects: None,
     };
-    let selections: Vec<_> = packs
-        .iter()
-        .map(|pack| (pack, Profile::Recommended))
-        .collect();
+    let selections: Vec<_> = packs.iter().collect();
     let customs: Vec<_> = custom.iter().collect();
     let reference = evaluate_facts(
         &selections,
@@ -121,15 +119,7 @@ fn check_read(
     )
     .unwrap();
     assert_eq!(reference.decision, expected);
-    let plan = compiled::Plan::compile(
-        packs
-            .into_iter()
-            .map(|pack| (pack, Profile::Recommended))
-            .collect(),
-        custom,
-        json!({}),
-    )
-    .unwrap();
+    let plan = compiled::Plan::compile(packs, custom, json!({})).unwrap();
     for loaded in [
         compiled::Plan::load(plan.bytes().to_vec()).unwrap(),
         compiled::Plan::load_authenticated(plan.bytes().to_vec()).unwrap(),
@@ -144,18 +134,18 @@ fn check_read(
 fn historical_compiled_sdk_read_keeps_argv_decisions_and_exact_scope() {
     let request = read_request();
     for (authored, expected) in [("allow", Decision::Allow), ("deny", Decision::Deny)] {
-        let source = old_pack(&[old_row(&request.executable, &request.arguments, authored)]);
+        let source = old_custom(&[old_row(&request.executable, &request.arguments, authored)]);
         check_read(
-            vec![Pack::from_retained_yaml(&source).unwrap()],
-            None,
+            vec![],
+            Some(CustomRules::from_retained_yaml(&source).unwrap()),
             expected,
             &request,
         );
         let mut other = request.clone();
         other.arguments[0].push_str(".other");
         check_read(
-            vec![Pack::from_retained_yaml(&source).unwrap()],
-            None,
+            vec![],
+            Some(CustomRules::from_retained_yaml(&source).unwrap()),
             Decision::Ask,
             &other,
         );
@@ -171,10 +161,10 @@ fn historical_compiled_sdk_allow_cannot_override_current_file_deny() {
             "arguments":{"kind":"exact","values":request.arguments}}
     }]})
     .to_string();
-    let current = json!({"schema_version":1,"kind":"pack","id":"acme/current",
+    let current = json!({"schema_version":2,"kind":"pack","id":"acme/current",
         "version":"0.1.0","description":"Acme policy","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":"*"},"capabilities":["structured-rules-v1","location-v1"],
-        "rules":[{"id":"deny-read","decision":{"loose":"deny","recommended":"deny","strict":"deny"},
+        "rules":[{"id":"deny-read","decision":"deny",
             "conditions":{"domain":"file","action":"read"}}]})
     .to_string();
     check_read(
@@ -191,28 +181,36 @@ fn historical_compiled_unmatched_effect_rule_still_requires_review() {
     let mut effect = old_row("acme", &[], "deny");
     effect["id"] = json!("network");
     effect["matcher"]["possible_effects"] = json!(["network"]);
-    let source = old_pack(&[
+    let source = old_custom(&[
         old_row(&request.executable, &request.arguments, "allow"),
         effect,
     ]);
     check_read(
-        vec![Pack::from_retained_yaml(&source).unwrap()],
-        None,
+        vec![],
+        Some(CustomRules::from_retained_yaml(&source).unwrap()),
         Decision::Ask,
         &request,
     );
 }
 
 #[test]
-fn historical_compiled_empty_pack_retains_its_original_header_limits() {
-    let mut source: Value = serde_json::from_str(&old_pack(&[])).unwrap();
-    source["maintainers"] = json!(["M".repeat(4096), "M".repeat(4096)]);
-    source["version"] = json!(format!("0.1.0+{}", "a".repeat(200)));
-    let pack = Pack::from_retained_yaml(&source.to_string()).unwrap();
-    let plan =
-        compiled::Plan::compile(vec![(pack, Profile::Recommended)], None, json!({})).unwrap();
-    assert!(compiled::Plan::load(plan.bytes().to_vec()).is_ok());
-    assert!(compiled::Plan::load_authenticated(plan.bytes().to_vec()).is_ok());
+fn historical_pack_sources_are_refused_with_the_pack_format_recovery() {
+    let source = json!({"schema_version":2,"id":"acme/legacy","version":"0.1.0",
+        "description":"Acme policy","license":"MIT","maintainers":["Acme"],
+        "engine":"^0.1","capabilities":["argv-v1"],"rules":[]})
+    .to_string();
+    let error = Pack::from_retained_yaml(&source).err().unwrap();
+    assert!(
+        matches!(
+            error,
+            Error::Format {
+                what: "pack",
+                found: 2
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("shield pack add"), "{error}");
 }
 
 #[test]
@@ -241,10 +239,6 @@ fn historical_partial_facts_preserve_original_abstention_for_all_decisions() {
     ] {
         let mut matcher = old_row("rm", &[], authored);
         matcher["matcher"]["arguments"] = json!({"kind":"any"});
-        let pack_source = old_pack(&[matcher.clone()]);
-        matcher.as_object_mut().unwrap().remove("profiles");
-        matcher["scope"] = json!("project");
-        matcher["decision"] = json!(authored);
         let custom_source = json!({"schema_version":1,"rules":[matcher]}).to_string();
         let normalized_source = json!({"schema_version":1,"rules":[{
             "schema_version":1,"id":"remove","decision":authored,
@@ -253,7 +247,6 @@ fn historical_partial_facts_preserve_original_abstention_for_all_decisions() {
         }]})
         .to_string();
         for (kind, source) in [
-            ("pack", &pack_source),
             ("matcher", &custom_source),
             ("normalized", &normalized_source),
         ] {
@@ -272,18 +265,10 @@ fn historical_partial_facts_preserve_original_abstention_for_all_decisions() {
                     container_read: None,
                     effects: None,
                 };
-                let packs = if kind == "pack" {
-                    vec![Pack::from_retained_yaml(source).unwrap()]
-                } else {
-                    vec![]
-                };
-                let custom =
-                    (kind != "pack").then(|| CustomRules::from_retained_yaml(source).unwrap());
-                let selections: Vec<_> = packs.iter().map(|p| (p, Profile::Recommended)).collect();
-                let customs: Vec<_> = custom.iter().collect();
+                let custom = CustomRules::from_retained_yaml(source).unwrap();
                 let reference = evaluate_facts(
-                    &selections,
-                    &customs,
+                    &[],
+                    &[&custom],
                     &request,
                     &facts,
                     false,
@@ -299,15 +284,7 @@ fn historical_partial_facts_preserve_original_abstention_for_all_decisions() {
                     "{kind} {authored} cwd={known_cwd} arguments={known_arguments}"
                 );
                 assert_eq!(reference.matches.is_empty(), !complete);
-                let plan = compiled::Plan::compile(
-                    packs
-                        .into_iter()
-                        .map(|p| (p, Profile::Recommended))
-                        .collect(),
-                    custom,
-                    json!({}),
-                )
-                .unwrap();
+                let plan = compiled::Plan::compile(vec![], Some(custom), json!({})).unwrap();
                 for loaded in [
                     compiled::Plan::load(plan.bytes().to_vec()).unwrap(),
                     compiled::Plan::load_authenticated(plan.bytes().to_vec()).unwrap(),
@@ -426,9 +403,12 @@ fn historical_exact_mcp_requests_ignore_resolved_connection_only() {
 
 #[test]
 fn historical_exact_requests_keep_current_and_compiled_parity_with_working_files() {
-    let mut effect = old_row("unrelated", &[], "deny");
-    effect["matcher"]["possible_effects"] = json!(["network"]);
-    let effect_pack = Pack::from_retained_yaml(&old_pack(&[effect])).unwrap();
+    let effect_pack = Pack::from_yaml(&json!({"schema_version":2,"kind":"pack","id":"acme/effects",
+        "version":"0.1.0","description":"Acme policy","license":"MIT","maintainers":["Acme"],
+        "engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1","possible-effects-v1"],
+        "rules":[{"id":"network","decision":"deny",
+            "conditions":{"domain":"argv","executable":"unrelated","arguments":{"kind":"any"},"possible_effects":["network"]}}]
+    }).to_string()).unwrap();
     let request = Request {
         executable: "acme".into(),
         arguments: vec!["read".into()],
@@ -457,10 +437,7 @@ fn historical_exact_requests_keep_current_and_compiled_parity_with_working_files
         let pack = broad_pack(opposite);
         for (family, custom) in exact_customs(&conditions, authored) {
             let plan = compiled::Plan::compile(
-                vec![
-                    (pack.clone(), Profile::Recommended),
-                    (effect_pack.clone(), Profile::Recommended),
-                ],
+                vec![pack.clone(), effect_pack.clone()],
                 Some(custom.clone()),
                 json!({}),
             )
@@ -488,10 +465,7 @@ fn historical_exact_requests_keep_current_and_compiled_parity_with_working_files
                     effects: None,
                 };
                 let reference = evaluate_facts(
-                    &[
-                        (&pack, Profile::Recommended),
-                        (&effect_pack, Profile::Recommended),
-                    ],
+                    &[&pack, &effect_pack],
                     &[&custom],
                     &request,
                     &facts,

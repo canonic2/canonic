@@ -4,21 +4,20 @@ use crate::configuration::{Bundle, Evaluator};
 use serde_json::{Value, json};
 
 fn pack() -> Value {
-    json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Composed override fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1","argument-rules-v1"],"rules":[{"id":"inspect","decision":"allow","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["status"]}}}]})
+    json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Composed override fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1","argument-rules-v1"],"rules":[{"id":"inspect","decision":"allow","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["status"]}}}]})
 }
 
 fn snapshots(
     pack: &Value,
     overrides: Value,
-    variables: Value,
+    settings: Value,
     local: Option<Value>,
     custom: Option<Value>,
 ) -> Vec<(Scope, Snapshot)> {
-    let mut selection =
-        json!({"id":"acme/tools","version":"1.0.0","profile":"recommended","path":"tools.yml"});
+    let mut selection = json!({"id":"acme/tools","version":"1.0.0","path":"tools.yml"});
     selection["overrides"] = overrides;
-    if variables.is_object() {
-        selection["variables"] = variables;
+    if settings.is_object() {
+        selection["settings"] = settings;
     }
     let mut config = json!({"schema_version":1,"packs":[selection]});
     if custom.is_some() {
@@ -74,11 +73,11 @@ fn override_reactivation_and_local_clear_prove_composed_expansion() {
 }
 
 #[test]
-fn override_widening_respects_variable_activation() {
+fn override_widening_respects_setting_activation() {
     let mut source = pack();
-    source["capabilities"] = json!(["structured-rules-v1", "argument-rules-v1", "variables-v1"]);
-    source["variables"] = json!({"tool":{"type":"choice","description":"Tool","values":["acme"]}});
-    source["rules"][0]["conditions"]["executable"] = json!({"var":"tool"});
+    source["capabilities"] = json!(["structured-rules-v1", "argument-rules-v1", "settings-v1"]);
+    source["settings"] = json!({"tool":{"type":"choice","description":"Tool","values":["acme"]}});
+    source["rules"][0]["conditions"]["executable"] = json!({"setting":"tool"});
     let inactive = snapshots(&source, json!({"inspect":"deny"}), Value::Null, None, None);
     let relaxed = snapshots(&source, json!({"inspect":"allow"}), Value::Null, None, None);
     let report = compare_policy(&inactive, &relaxed).unwrap();
@@ -127,8 +126,8 @@ fn custom_specificity_and_other_pack_restrictions_mask_entry_relaxation() {
     restriction["rules"][0]["decision"] = json!("deny");
     let composed = |override_decision: &str| {
         let config = json!({"schema_version":1,"packs":[
-            {"id":"acme/tools","version":"1.0.0","profile":"recommended","path":"tools.yml","overrides":{"inspect":override_decision}},
-            {"id":"acme/restriction","version":"1.0.0","profile":"recommended","path":"restriction.yml"}
+            {"id":"acme/tools","version":"1.0.0","path":"tools.yml","overrides":{"inspect":override_decision}},
+            {"id":"acme/restriction","version":"1.0.0","path":"restriction.yml"}
         ]});
         vec![(
             Scope::Project,

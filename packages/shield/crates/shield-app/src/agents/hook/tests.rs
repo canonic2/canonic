@@ -2821,12 +2821,12 @@ fn pack_for_another_shield_version_refusal_names_versions_and_recovery() {
     let (root, _) = fixture();
     fs::write(
         root.path().join(".shield/config.yml"),
-        "schema_version: 1\npacks:\n- id: acme/tools\n  version: 1.0.0\n  profile: recommended\n  path: tools.yml\n",
+        "schema_version: 1\npacks:\n- id: acme/tools\n  version: 1.0.0\n  path: tools.yml\n",
     )
     .unwrap();
     fs::write(
         root.path().join(".shield/tools.yml"),
-        json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0",
+        json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"1.0.0",
             "description":"Acme tools","license":"MIT","maintainers":["Acme"],
             "engines":{"shield":">9999.0.0"},"capabilities":["structured-rules-v1"],"rules":[]})
         .to_string(),
@@ -3029,7 +3029,7 @@ fn invalid_policy_missing_artifacts_require_exact_review_and_name_the_fix() {
     fs::write(
         root.path().join(".shield/config.yml"),
         format!(
-            "schema_version: 1\npacks:\n- id: acme/missing\n  version: \"1.0.0\"\n  profile: recommended\n  path: cache/{digest}.yml\nrules: custom.json\n"
+            "schema_version: 1\npacks:\n- id: acme/missing\n  version: \"1.0.0\"\n  path: cache/{digest}.yml\nrules: custom.json\n"
         ),
     )
     .unwrap();

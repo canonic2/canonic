@@ -89,7 +89,7 @@ fn change() -> Value {
         ),
         (
             "pack_add",
-            json!({"reference":string(),"profile":{"enum":["loose","recommended","strict"]},"layer":layer()}),
+            json!({"reference":string(),"layer":layer()}),
             vec!["reference"],
         ),
         ("pack_update", json!({"reference":string()}), vec![]),
@@ -372,8 +372,8 @@ pub(super) fn proposal_examples() -> Value {
         {"change":crate::proposal_draft::web_fetch("http://localhost:3000/health").expect("valid example URL"),
             "agent_reason":"Allow recurring GET/HEAD requests to local servers on any port, without following redirects."},
         {"changes":[
-            {"kind":"pack_add","reference":"acme/git","profile":"recommended","layer":"local"},
-            {"kind":"pack_add","reference":"acme/node","profile":"recommended","layer":"local"}
+            {"kind":"pack_add","reference":"acme/git","layer":"local"},
+            {"kind":"pack_add","reference":"acme/node","layer":"local"}
         ],"agent_reason":"Example only: inspect both packs before proposing them together. Use guided pack_add when settings need user input."}
     ])
 }
@@ -586,7 +586,7 @@ fn policy_inventory() -> Vec<Definition> {
         pack_configure(),
         (
             "pack_update",
-            "Prepare an update of one installed pack or all direct packs, including pins. Preserve pin mode and profiles. Append @version for an exact release. Set review: true to request human confirmation.",
+            "Prepare an update of one installed pack or all direct packs, including pins. Preserve pin mode. Append @version for an exact release. Set review: true to request human confirmation.",
             || {
                 object(
                     json!({"reference":string(),"idempotency_key":id(),"agent_reason":string()}),
@@ -855,11 +855,11 @@ fn rule_inventory() -> Vec<Definition> {
 fn pack_add() -> Definition {
     (
         "pack_add",
-        "Prepare 1-16 packs and their dependencies. Supply known typed settings through set or collect required and requested values. Keep saved choices and default new packs to Recommended. Set review: true to request human confirmation.",
+        "Prepare 1-16 packs and their dependencies. Supply known typed settings through set or collect required and requested values. Keep saved choices. Set review: true to request human confirmation.",
         || {
-            let variables =
+            let settings =
                 json!({"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":id()});
-            let selection = json!({"reference":string(),"profile":{"enum":["loose","recommended","strict"],"description":"New selections default to recommended; installed selections keep their profile."},"variables":variables,"set":{"type":"object","maxProperties":64}});
+            let selection = json!({"reference":string(),"settings":settings,"set":{"type":"object","maxProperties":64}});
             let mut properties = selection.clone();
             properties["layer"] = layer();
             properties["layer"]["description"] = json!(
@@ -868,9 +868,9 @@ fn pack_add() -> Definition {
             properties["packs"] = json!({"type":"array","minItems":1,"maxItems":16,"items":object(selection, &["reference"])});
             let mut schema = object(properties, &[]);
             schema["if"] = json!({"required":["packs"]});
-            schema["then"] = json!({"not":{"anyOf":[{"required":["reference"]},{"required":["profile"]},{"required":["variables"]},{"required":["set"]}]}});
+            schema["then"] = json!({"not":{"anyOf":[{"required":["reference"]},{"required":["settings"]},{"required":["set"]}]}});
             schema["else"] = json!({"required":["reference"]});
-            schema["examples"] = json!([{"packs":[{"reference":"acme/git"},{"reference":"acme/node","variables":["manager"]}],"layer":"local"}]);
+            schema["examples"] = json!([{"packs":[{"reference":"acme/git"},{"reference":"acme/node","settings":["manager"]}],"layer":"local"}]);
             schema
         },
     )
@@ -929,10 +929,10 @@ fn pack_configure() -> Definition {
         "Prepare pack settings with set, unset, override and clear_override, or gather selected settings in a form. Omit edits to use declared executable discovery or guided settings. Discovered exact paths are local. Set review: true to request human confirmation.",
         || {
             let mut schema = object(
-                json!({"reference":string(),"variables":{"type":"array","minItems":1,"maxItems":16,"items":id()},"set":{"type":"object","maxProperties":64},"unset":{"type":"array","maxItems":64,"items":string()},"override":{"type":"object","maxProperties":1024},"clear_override":{"type":"array","maxItems":1024,"items":string()},"layer":layer(),"idempotency_key":id(),"agent_reason":string()}),
+                json!({"reference":string(),"settings":{"type":"array","minItems":1,"maxItems":16,"items":id()},"set":{"type":"object","maxProperties":64},"unset":{"type":"array","maxItems":64,"items":string()},"override":{"type":"object","maxProperties":1024},"clear_override":{"type":"array","maxItems":1024,"items":string()},"layer":layer(),"idempotency_key":id(),"agent_reason":string()}),
                 &["reference"],
             );
-            schema["if"] = json!({"required":["variables"]});
+            schema["if"] = json!({"required":["settings"]});
             let direct = [
                 "set",
                 "unset",
@@ -951,11 +951,11 @@ fn pack_configure() -> Definition {
 fn pack_info() -> Definition {
     (
         "pack_info",
-        "Inspect pack permissions and setup. Summary/settings include declared variables and pack_add arguments. Exact rule_id accepts view=rules or no view, without filters or paging. Installs nothing.",
+        "Inspect pack permissions and setup. Summary/settings include declared settings and pack_add arguments. Exact rule_id accepts view=rules or no view, without filters or paging. Installs nothing.",
         || {
             let mut schema = object(
                 paging(
-                    json!({"reference":string(),"view":{"enum":["summary","rules","settings"],"default":"summary"},"section":{"enum":["variables","preconditions","dependencies","mcp_integrations","invocations","command_sets","permission_groups"]},"query":{"type":"string","minLength":1,"maxLength":4096,"description":"Filter rule IDs and reasons in the rules view."},"rule_id":id()}),
+                    json!({"reference":string(),"view":{"enum":["summary","rules","settings"],"default":"summary"},"section":{"enum":["settings","preconditions","dependencies","mcp_integrations","invocations","command_sets","permission_groups"]},"query":{"type":"string","minLength":1,"maxLength":4096,"description":"Filter rule IDs and reasons in the rules view."},"rule_id":id()}),
                 ),
                 &["reference"],
             );

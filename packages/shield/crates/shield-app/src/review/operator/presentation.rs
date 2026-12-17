@@ -784,7 +784,7 @@ mod tests {
                 page: crate::cli::public::PageArgs::default(),
             },
         });
-        let value = json!({"packs":[{"id":"acme/node","version":"1.0.0","profile":"recommended"}],
+        let value = json!({"packs":[{"id":"acme/node","version":"1.0.0"}],
         "pack_updates":{"availability":"available","fresh_total":1,"items":[{
             "reference":"main/acme/node","installed_version":"1.0.0","available_version":"2.0.0","freshness":"fresh"
         }]}});
@@ -796,7 +796,7 @@ mod tests {
         );
         insta::assert_snapshot!(rendered, @"
         stdout:
-        acme/node 1.0.0 · recommended
+        acme/node 1.0.0
         Pack updates available: main/acme/node 1.0.0 → 2.0.0.
         stderr:
         Run shield pack update to review compatible updates.

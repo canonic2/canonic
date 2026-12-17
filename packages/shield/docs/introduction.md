@@ -39,13 +39,14 @@ permissions. See
 | --- | --- |
 | Policy | The rules and settings used for a project. |
 | Permission pack | A reusable collection of rules, such as Baseline. |
-| Profile | A pack's Loose, Recommended, or Strict decision choices. |
+| Pack setting | A value a pack asks your project for, such as the package manager it uses. |
 | Custom rule | A project-specific rule, such as allowing one test command. |
 | Registry | A source of packs. Shield includes the `main` registry. |
 | Integration | The hooks and MCP connection registered with an agent. |
 
 A pack contains policy data; installing it does not install the tool it describes.
-Profiles select pack decisions and do not configure an agent's sandbox.
+Pack settings tailor a pack's checks to your project and do not configure an
+agent's sandbox.
 
 ## You review permission changes
 

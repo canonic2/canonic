@@ -20,10 +20,9 @@ impl Serialize for Selections<'_> {
             let LockedPack {
                 id,
                 version,
-                profile,
                 artifact,
             } = selection;
-            sequence.serialize_element(&(id, version, profile, ArtifactPath(artifact)))?;
+            sequence.serialize_element(&(id, version, ArtifactPath(artifact)))?;
         }
         sequence.end()
     }
@@ -115,7 +114,7 @@ pub(super) fn custom_decision_bound(
     before: &[(Scope, Snapshot)],
     after: &[(Scope, Snapshot)],
     budget: usize,
-) -> Option<policy::dependencies::profile_comparison::Bound> {
+) -> Option<policy::feedback::Bound> {
     let ([(first_scope, first)], [(second_scope, second)]) = (before, after) else {
         return None;
     };

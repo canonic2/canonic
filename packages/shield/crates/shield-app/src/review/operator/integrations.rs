@@ -105,9 +105,13 @@ use crate::review::integrations::setup::{prepare, prepare_initial};
 use crate::review::integrations::{MAX_CONFIG, setup::prepare_with};
 
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent `shield setup` flags"
+)]
 pub(super) struct ProjectSetup<'a> {
     pub(super) agents: &'a [String],
-    pub(super) profile: Option<crate::policy::Profile>,
+    pub(super) baseline: bool,
     pub(super) remove: bool,
     pub(super) dry_run: bool,
     pub(super) json_mode: bool,
@@ -117,7 +121,7 @@ pub(super) struct ProjectSetup<'a> {
 pub(super) fn project_setup(root: &Path, options: ProjectSetup<'_>) -> Result<Value, Error> {
     let ProjectSetup {
         agents,
-        profile,
+        baseline,
         remove,
         dry_run,
         json_mode,
@@ -151,14 +155,14 @@ pub(super) fn project_setup(root: &Path, options: ProjectSetup<'_>) -> Result<Va
         }
         let agents = project_agents(root, &Value::Null, agents, json_mode || dry_run)?;
         if dry_run {
-            let plan = review::initialization::Onboarding::prepare(root, profile, &agents)?;
+            let plan = review::initialization::Onboarding::prepare(root, baseline, &agents)?;
             let mut preview = plan.review().clone();
             preview["dry_run"] = json!(true);
             return Ok(preview);
         }
         let mut terminal = Terminal::required(json_mode)?;
         terminal.progress("Preparing Shield setup for review…")?;
-        let plan = review::initialization::Onboarding::prepare(root, profile, &agents)?;
+        let plan = review::initialization::Onboarding::prepare(root, baseline, &agents)?;
         terminal.confirm_admin(plan.review(), &root.to_string_lossy())?;
         let receipt = plan.commit(checkpoint, "cli", cache_dir)?;
         return Ok(review::setup::receipt(root, receipt, "initialized"));
@@ -176,7 +180,7 @@ pub(super) fn project_setup(root: &Path, options: ProjectSetup<'_>) -> Result<Va
     let mut args = json!({});
     if !agents.is_empty() {
         args["agents"] = json!(agents);
-    } else if !dry_run && profile.is_none() {
+    } else if !dry_run && !baseline {
         if json_mode {
             if review::integrations::setup::resume_confirmed(&context)? {
                 return Ok(review::setup::receipt(
@@ -193,8 +197,8 @@ pub(super) fn project_setup(root: &Path, options: ProjectSetup<'_>) -> Result<Va
             args["agents"] = json!(project_agents(root, &metadata, agents, false)?);
         }
     }
-    if let Some(profile) = profile {
-        args["profile"] = json!(profile);
+    if baseline {
+        args["baseline"] = json!(true);
     }
     let plan = review::admin::prepare(&context, review::setup::TOOL, &args, checkpoint)?;
     if dry_run {
@@ -247,7 +251,7 @@ pub(super) fn initialize_in_cache(
     choice: Option<IntegrationChoice>,
     json_mode: bool,
     cache_dir: Option<&Path>,
-    baseline: Option<crate::policy::Profile>,
+    baseline: bool,
 ) -> Result<Value, Error> {
     let root = start.canonicalize()?;
     // The policy files are the policy: a folder that has them, such as a clone,
@@ -382,7 +386,7 @@ pub(in crate::review) fn json_setup(root: &Path, agents: &[String]) -> Result<Va
         root,
         ProjectSetup {
             agents,
-            profile: None,
+            baseline: false,
             remove: false,
             dry_run: false,
             json_mode: true,

@@ -11,7 +11,7 @@ fn automatic_mcp_notice(candidate: &Value) -> Option<&'static str> {
     candidate["packs"].as_array().into_iter().flatten()
         .filter_map(|source| crate::policy::parse::<Value>(source.as_str()?).ok())
         .any(|pack| pack["mcp_integrations"].as_object().is_some_and(|integrations| !integrations.is_empty()))
-        .then_some("Pack profiles apply automatically to matching configured MCP servers, including servers configured later.")
+        .then_some("Pack rules apply automatically to matching configured MCP servers, including servers configured later.")
 }
 
 pub(super) fn review(value: &Value) -> Option<String> {
@@ -280,11 +280,10 @@ fn changes(changes: &Value, candidate: &Value) -> Vec<String> {
         .map(|change| {
             let id = label(&change["id"]);
             let details = || {
-                let mut text = format!(
-                    "{} profile · {}",
-                    label(&change["profile"]),
-                    rules.get(&id).map_or("0 rules", String::as_str)
-                );
+                let mut text = rules
+                    .get(&id)
+                    .map_or("0 rules", String::as_str)
+                    .to_owned();
                 if change["dependency"] == true {
                     text.push_str(" · dependency");
                 } else if let Some(mode) = change["mode"].as_str() {
@@ -303,11 +302,6 @@ fn changes(changes: &Value, candidate: &Value) -> Vec<String> {
                     label(&change["from"]),
                     label(&change["version"]),
                     details()
-                ),
-                (Some("pack"), Some("profile")) => format!(
-                    "~ {id} profile {} → {}",
-                    label(&change["from"]),
-                    label(&change["profile"])
                 ),
                 (Some("pack"), Some("mode")) => format!(
                     "~ {id} {} → {}",
@@ -349,7 +343,7 @@ fn changes(changes: &Value, candidate: &Value) -> Vec<String> {
                     label(&change["before"]),
                     label(&change["after"])
                 ),
-                (Some("variable" | "override"), _) => setting(change),
+                (Some("setting" | "override"), _) => setting(change),
                 (Some("pack"), Some("disabled")) => format!("- {id} (turned off locally)"),
                 _ => format!("~ {}", label(&change["kind"])),
             };
@@ -362,9 +356,9 @@ fn changes(changes: &Value, candidate: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A variable value or rule override of one pack selection.
+/// A setting value or rule override of one pack selection.
 fn setting(change: &Value) -> String {
-    let what = if change["kind"] == "variable" {
+    let what = if change["kind"] == "setting" {
         format!("{} {}", label(&change["id"]), label(&change["name"]))
     } else {
         format!(
@@ -418,7 +412,7 @@ pub(super) fn rule(rule: &Value) -> String {
     format!(
         "{}: {} {}",
         label(&rule["id"]),
-        decision(&rule["decision"]),
+        label(&rule["decision"]),
         rule_conditions(rule)
     )
 }
@@ -435,18 +429,6 @@ pub(super) fn rule_conditions(rule: &Value) -> String {
         let _ = write!(text, " · invocation group {group}");
     }
     text
-}
-
-/// A decision, or the decision for each profile.
-pub(super) fn decision(value: &Value) -> String {
-    match value.as_object() {
-        Some(profiles) => profiles
-            .iter()
-            .map(|(profile, decision)| format!("{profile} {}", label(decision)))
-            .collect::<Vec<_>>()
-            .join(", "),
-        None => label(value),
-    }
 }
 
 /// What a rule matches, in a few words.
@@ -712,10 +694,9 @@ fn active_policy(value: &Value) -> String {
         let selection = &pack["selection"];
         let _ = writeln!(
             output,
-            "  {} {} · {}",
+            "  {} {}",
             pack_name(&selection["id"]),
-            label(&selection["version"]),
-            label(&selection["profile"])
+            label(&selection["version"])
         );
     }
     let rules = value["project_rules"]["rules"]
@@ -782,11 +763,7 @@ pub(super) fn rules(value: &Value) -> String {
         } else {
             label(&row["source"]["id"])
         };
-        let decision = if row["effective_decision"].is_null() {
-            decision(&row["decision"])
-        } else {
-            label(&row["effective_decision"])
-        };
+        let decision = label(&row["decision"]);
         let _ = writeln!(
             output,
             "  {:<width$}  {decision:<5}  {} · {source}",
@@ -838,20 +815,13 @@ fn done(change: &Value) -> String {
         ""
     };
     let text = match (change["kind"].as_str(), change["change"].as_str()) {
-        (Some("pack"), Some("added")) => format!(
-            "Added {id} {} · {} profile{dependency}",
-            label(&change["version"]),
-            label(&change["profile"])
-        ),
+        (Some("pack"), Some("added")) => {
+            format!("Added {id} {}{dependency}", label(&change["version"]))
+        }
         (Some("pack"), Some("removed")) => format!("Removed {id} {}", label(&change["version"])),
         (Some("pack"), Some("updated")) => format!(
             "Updated {id} to {} (was {})",
             label(&change["version"]),
-            label(&change["from"])
-        ),
-        (Some("pack"), Some("profile")) => format!(
-            "Changed {id} to the {} profile (was {})",
-            label(&change["profile"]),
             label(&change["from"])
         ),
         (Some("pack"), Some("mode")) => format!(
@@ -873,10 +843,10 @@ fn done(change: &Value) -> String {
             };
             format!("{verb} rule {}", label(&change["rule"]["id"]))
         }
-        (Some("variable"), Some("removed")) => {
+        (Some("setting"), Some("removed")) => {
             format!("Unset {} {}", label(&change["id"]), label(&change["name"]))
         }
-        (Some("variable"), _) => format!(
+        (Some("setting"), _) => format!(
             "Set {} {} to {}",
             label(&change["id"]),
             label(&change["name"]),
@@ -936,20 +906,20 @@ mod tests {
     }
 
     fn pack(change: &str) -> Value {
-        json!({"kind":"pack","change":change,"id":"acme/git","version":"1.1.0","from":"1.0.0","profile":"strict","dependency":false,"digest":"0123456789abcdef".repeat(4)})
+        json!({"kind":"pack","change":change,"id":"acme/git","version":"1.1.0","from":"1.0.0","dependency":false,"digest":"0123456789abcdef".repeat(4)})
     }
 
     #[test]
     fn change_reviews_list_each_change_and_one_permission_example() {
         let witness = json!({"request":{"executable":"acme","arguments":["write"]},"before":{"decision":"ask"},"after":{"decision":"deny"}});
         let text = review(&json!({"operation":"change policy",
-            "changes":[pack("added"),pack("profile"),{"kind":"rule","change":"added","rule":{"id":"status","decision":"allow","conditions":{"domain":"argv","executable":"git","arguments":{"kind":"exact","values":["status"]}}}}],
+            "changes":[pack("added"),pack("updated"),{"kind":"rule","change":"added","rule":{"id":"status","decision":"allow","conditions":{"domain":"argv","executable":"git","arguments":{"kind":"exact","values":["status"]}}}}],
             "candidate":{"packs":[json!({"id":"acme/git","rules":[{},{}]}).to_string()]},
             "comparison":{"relation":"restrictive","restriction":witness}}))
         .expect("review");
         assert_eq!(
             text,
-            "Change policy\n  + acme/git 1.1.0 · strict profile · 2 rules · digest 0123456789ab\n  ~ acme/git profile 1.0.0 → strict\n  + rule status: allow git status\n  Permissions: stricter, for example acme write: ask → deny\n"
+            "Change policy\n  + acme/git 1.1.0 · 2 rules · digest 0123456789ab\n  ~ acme/git 1.0.0 → 1.1.0 · 2 rules · digest 0123456789ab\n  + rule status: allow git status\n  Permissions: stricter, for example acme write: ask → deny\n"
         );
     }
 
@@ -960,7 +930,7 @@ mod tests {
         let candidate = |schema| {
             json!({
                 "config":json!({"schema_version":schema,
-                    "packs":[{"id":"acme/tools","version":"1.0.0","profile":"strict","path":"tools.yml"}],
+                    "packs":[{"id":"acme/tools","version":"1.0.0","path":"tools.yml"}],
                     "access_paths":{"read":[reference]},
                     "default_mode":{"codex":"allow-asks"}}).to_string(),
                 "local_config":json!({"schema_version":1,
@@ -986,7 +956,7 @@ mod tests {
         for expected in [
             "schema version 2",
             "keep the project, managed workspaces and agent working folders",
-            "acme/tools 1.0.0 with profile strict (shared)",
+            "Keep acme/tools 1.0.0 (shared)",
             "codex allow-asks (shared)",
             "codex block (local only)",
             "argv grants",
@@ -1106,7 +1076,7 @@ mod tests {
     #[test]
     fn receipts_list_a_few_changes_or_count_many() {
         let few = receipt(&json!({"committed":true,"changes":[pack("added")]}));
-        assert_eq!(few, "Added acme/git 1.1.0 · strict profile\n");
+        assert_eq!(few, "Added acme/git 1.1.0\n");
         let many = receipt(
             &json!({"committed":true,"changes":[pack("added"),pack("added"),pack("added"),pack("added")]}),
         );
@@ -1121,7 +1091,7 @@ mod tests {
     fn rules_show_one_line_each_with_their_source() {
         let text = rules(&json!({"rules":[
             {"id":"status","decision":"allow","source":"custom","conditions":{"domain":"argv","executable":"git","arguments":{"kind":"exact","values":["status"]}}},
-            {"id":"mutation","decision":{"loose":"allow","strict":"deny"},"effective_decision":"deny","source":{"id":"acme/test"},"conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"prefix","values":["write"]}}}]}));
+            {"id":"mutation","decision":"deny","source":{"id":"acme/test"},"conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"prefix","values":["write"]}}}]}));
         assert_eq!(
             text,
             "2 rules in the active policy\n  status    allow  git status · project rule\n  mutation  deny   acme write … · acme/test\n"

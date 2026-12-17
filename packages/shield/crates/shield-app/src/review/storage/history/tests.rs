@@ -1149,7 +1149,7 @@ fn compacted_guidance_keeps_exact_requests_or_omits_them() {
 
 #[test]
 fn compacted_decision_matches_keep_override_provenance() {
-    let provenance = json!({"profile":"recommended","source":"local","default_decision":"deny","before_override":"ask","final_decision":"allow","override_layer":"local"});
+    let provenance = json!({"source":"local","default_decision":"deny","before_override":"ask","final_decision":"allow","override_layer":"local"});
     let event = bound_event(
         json!({"kind":"decision","details":{"evaluation":{"explanation":{
             "padding":"x".repeat(9000),"matches":[{"source":"acme/tools","rule_id":"status","decision":"allow","applied":true,"decision_provenance":provenance}]

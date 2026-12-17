@@ -10,9 +10,10 @@ fn installation_prompts_render_without_acquisition_or_policy_changes() {
         messages[0]["params"]["protocolVersion"] = json!(version);
         messages.extend([
             json!({"jsonrpc":"2.0","id":10,"method":"prompts/list","params":{}}),
-            json!({"jsonrpc":"2.0","id":11,"method":"prompts/get","params":{"name":"install_pack","arguments":{"reference":"unregistered/acme/example","profile":"strict","layer":"local"}}}),
+            json!({"jsonrpc":"2.0","id":11,"method":"prompts/get","params":{"name":"install_pack","arguments":{"reference":"unregistered/acme/example","layer":"local"}}}),
             json!({"jsonrpc":"2.0","id":12,"method":"prompts/get","params":{"name":"install_pack","arguments":{"reference":"acme/example","layer":"wrong"}}}),
             json!({"jsonrpc":"2.0","id":13,"method":"prompts/get","params":{"name":"install_pack","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":14,"method":"prompts/get","params":{"name":"install_pack","arguments":{"reference":"acme/example","profile":"strict"}}}),
         ]);
         let outputs = exchange(server, &messages);
         assert_eq!(
@@ -24,10 +25,10 @@ fn installation_prompts_render_without_acquisition_or_policy_changes() {
         assert!(
             text.contains("pack_add")
                 && text.contains("policy_apply")
-                && text.contains("strict")
                 && text.contains("local")
+                && !text.contains("profile")
         );
-        for id in [12, 13] {
+        for id in [12, 13, 14] {
             assert_eq!(reply(&outputs, &json!(id))["error"]["code"], -32602);
         }
         assert_eq!(project.revision(), before);

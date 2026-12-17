@@ -51,8 +51,8 @@ For client implementation, see [transport details](#responses-and-transport-life
 
 A project connection launched with `shield mcp serve` also works before the
 project has Shield configuration. Call `setup` with no arguments to use the
-detected publisher or agent. Supply `agents` to choose targets and `profile`
-to select Baseline with that profile. Review and confirm
+detected publisher or agent. Supply `agents` to choose targets and
+`baseline: true` to add the Baseline pack. Review and confirm
 the captured setup in the host. A failed
 baseline download, declined review or unavailable confirmation initializes
 nothing. When confirmation is unavailable, `error.operator_action` gives the
@@ -392,8 +392,8 @@ approval in the form:
 - `pack-update`: ask your agent to update the installed packs. It refreshes
   release metadata, prepares one on-demand update of installed packs, including
   pins, and tells you each version change and which commands now decide
-  differently before you approve it. Profiles and pin modes are preserved at the
-  reviewed versions. A release that needs a newer Shield is reported rather than
+  differently before you approve it. Settings, overrides and pin modes are
+  preserved at the reviewed versions. A release that needs a newer Shield is reported rather than
   installed; no pack updates automatically.
 
 The server also publishes the `install_pack` prompt through
@@ -416,8 +416,9 @@ with a slash, as in `main/canonic/node`. To inspect an installed
 `pack:<uuid>` selector from `pack_list`, use `pack_show`.
 
 Call `pack_info` with a `reference` for a compact summary: the selected release
-and provenance, description, rule count, declared outcomes for each profile,
-permission groups, variables, preconditions and dependencies. Repeated command
+and provenance, description, rule count, declared outcomes (`outcomes`, with
+rule and unmet-requirement outcomes and examples), permission groups with their
+`decision` and `on_unmet_decision`, settings, preconditions and dependencies. Repeated command
 variants share an explanation and count. These are declared rule outcomes;
 conditions, requirements, configuration and other active policy still apply.
 The summary contains no full rule bodies and stays within 16 KiB. Large summaries
@@ -428,17 +429,17 @@ and optionally `query` to filter rule IDs and reasons. Rule listings default to
 50 entries per page; `limit` accepts 1–100. Continue with `next_cursor` and the
 same reference, view and query. A `rule_id` accepts `view: "rules"` or no view,
 without filters or paging. Rule pages include only their referenced shared
-definitions. Use `view: "settings"` with `section` to page variables,
+definitions. Use `view: "settings"` with `section` to page settings,
 preconditions, dependencies, MCP integrations, invocations or command sets.
 Without a section, settings preview at most 16 items per collection and name
 the route to the rest. Permission groups use `section: "permission_groups"`.
 
 Summary and settings results include `setup`: whether configuration is available,
 installation arguments, and a `settings_arguments_template` for requesting
-settings with `pack_add.variables`. Replace the placeholder with only declared
+settings with `pack_add.settings`. Replace the placeholder with only declared
 names needed for the user's request. Missing required values are collected
-automatically; unrequested optional values stay unchanged. Inspect each variable's
-type and constraints; known values unsupported by forms can be supplied through
+automatically; unrequested optional values stay unchanged. Inspect each setting's
+type, group and constraints; known values unsupported by forms can be supplied through
 the selection's typed `set` object.
 If a release has no settings, installation cannot add a requested
 target restriction. Do not offer an unrestricted pack as a scoped installation.
@@ -453,7 +454,7 @@ restriction keeps the pack's defaults for unrequested optional settings. If the 
 release cannot represent the restriction, the agent should explain that gap.
 
 For a pack declaring an optional `manager` setting, request it with
-`{"reference":"acme/settings","variables":["manager"]}`. The user supplies
+`{"reference":"acme/settings","settings":["manager"]}`. The user supplies
 the value in the form; one final approval writes the installation and setting
 together. Use only names declared by the selected release; do not guess fields
 or search general rule-authoring docs for undeclared pack settings.
@@ -477,8 +478,7 @@ following shape. Replace `PACK_REFERENCE` with the exact reference you reviewed:
 
 ```json
 {
-  "reference": "PACK_REFERENCE",
-  "profile": "recommended"
+  "reference": "PACK_REFERENCE"
 }
 ```
 
@@ -494,53 +494,51 @@ needs fresh preparation. See the [review reference](#proposals-and-operator-revi
 Ask the agent to inspect the registry pack with `pack_info`, then call `pack_add`:
 
 ```json
-{"reference":"acme/settings","profile":"recommended","layer":"project"}
+{"reference":"acme/settings","layer":"project"}
 ```
 
-For a new pack, omitted `profile` selects `recommended`; omitted `layer` selects
-`project`. Use `local` for a personal installation. Existing selections keep their
-profile unless one is supplied explicitly. Local batches refuse explicit profiles
-for packs installed before the batch; requested variable values use local overlays.
+Omitted `layer` selects `project`. Use `local` for a personal installation;
+requested setting values then use local overlays.
 
 Shield resolves and verifies the packs and their dependencies, then asks for required
 settings that have neither a value nor a declared default. Fields identify their
-pack and variable; field keys such as `setting_0` are private to that form. Answer
+pack and setting; field keys such as `setting_0` are private to that form. Answer
 every field explicitly. To ask about optional settings during installation, pass
-`variables` with the exact names from `pack_info`'s `settings` view. Requested
-variables are asked even when they already have a value or declared default;
+`settings` with the exact names from `pack_info`'s `settings` view. Requested
+settings are asked even when they already have a value or declared default;
 other optional settings remain unchanged. For example:
 
 ```json
-{"reference":"acme/settings","variables":["manager"]}
+{"reference":"acme/settings","settings":["manager"]}
 ```
 
 Use `packs` to install up to 16 selections together. Each selection accepts
-`reference`, optional `profile` and optional `variables`. The top-level `layer`
-applies to every selection and its newly added dependencies:
+`reference`, optional `settings` and an optional `set` object of known values.
+The top-level `layer` applies to every selection and its newly added dependencies:
 
 ```json
 {
   "packs": [
-    {"reference":"acme/git","profile":"recommended"},
-    {"reference":"acme/settings","variables":["manager"]}
+    {"reference":"acme/git"},
+    {"reference":"acme/settings","settings":["manager"]}
   ],
   "layer":"local"
 }
 ```
 
-Supply either a single `reference` with its `profile` and `variables`, or `packs`;
+Supply either a single `reference` with its `settings` and `set`, or `packs`;
 do not mix those selection fields. Select each installed pack only once, including
 when it is also another selection's dependency. Required dependency settings
-and requested variables appear in one form, with shared dependencies asked once.
+and requested settings appear in one form, with shared dependencies asked once.
 The response contains one proposal for one final approval and one write.
 If no required or requested input needs answering, preparation opens no settings
-form. Unknown variable names or a failed selection leave no partial proposal.
+form. Unknown setting names or a failed selection leave no partial proposal.
 Installed settings can also be changed later with `pack_configure`.
 
 The form retains the exact acquired releases. A registry change while it is open
 does not substitute another release. A changed project policy or review context
 requires a new `pack_add` call and fresh answers. Submission prepares the exact
-pack versions, profiles, values and scope for approval. With `review: true`,
+pack versions, values and scope for approval. With `review: true`,
 Shield requests approval or returns the next `review_action`. Otherwise use
 `policy_review` when ready. Declining, dismissing or failing to open the settings
 form creates no proposal. If any `pack_add`
@@ -556,7 +554,7 @@ interactions into separately reviewed changes within these bounds.
 
 Hosts supporting MCP prompts can also discover `install_pack` through
 `prompts/list` and retrieve it with `prompts/get`. Its string arguments are
-`reference` (required), `profile` and `layer`. It supplies a conversation starter
+`reference` (required) and `layer`. It supplies a conversation starter
 for this workflow. Its tools require an enrolled-project MCP connection; a
 discovery-only connection can retrieve the prompt but cannot install a pack.
 Retrieving it performs no acquisition, proposal creation or approval; the
@@ -594,7 +592,7 @@ On a connection that supports in-session approval, call `pack_update` with `{}` 
 update all direct packs, including pins, or with `{"reference":"gate"}` to update
 one selection and its dependencies. Use `{"reference":"main/canonic/gate@0.2.7"}`
 to request an exact release. Call `pack_update` directly for a known selection.
-It fetches the catalog metadata it needs. Profiles and pin modes are retained,
+It fetches the catalog metadata it needs. Settings, overrides and pin modes are retained,
 and applying changes requires review and approval. Call `pack_remove` with
 `{"reference":"gate"}` to remove one project selection using the same dependency
 checks as `shield pack remove`. Pass `layer: local` with an explicit reference
@@ -627,16 +625,16 @@ list.
 When settings need your input, an agent can call the `pack_configure` tool to
 show a form and prepare a proposal from your answers. First inspect
 the installed pack with `pack_show` and its `reference` selector to find its
-variable definitions. For an installed Acme pack declaring these variables,
+setting definitions. For an installed Acme pack declaring these settings,
 the tool arguments look like:
 
 ```json
-{"reference":"acme/settings","variables":["manager","regions"],"layer":"project"}
+{"reference":"acme/settings","settings":["manager","regions"],"layer":"project"}
 ```
 
-`variables` selects 1–16 distinct declared names. `layer` is `project` by
+`settings` selects 1–16 distinct declared names. `layer` is `project` by
 default; `local` writes personal configuration when the proposal is approved.
-An unknown variable returns `invalid_input`; inspect the installed selection
+An unknown setting returns `invalid_input`; inspect the installed selection
 with `pack_list` to find its declared names before retrying.
 Forms support text/path values, booleans, single choices and lists of choices.
 Free-text lists use the direct settings arguments described below instead.
@@ -687,7 +685,7 @@ the CLI's operations as JSON fields: `set`, `unset`, `override` and
 ```
 
 To remove those choices, use `{"reference":"acme/settings","unset":["manager"],"clear_override":["build"]}`.
-Do not mix direct settings with `variables`, which selects a user-input form.
+Do not mix direct values with `settings`, which selects a user-input form.
 Both modes require approval before writing policy.
 
 `policy_propose` accepts one tagged `change` or a `changes` array of
@@ -699,7 +697,7 @@ supersession links, and an ASCII `idempotency_key` of 1–128 characters.
 | --- | --- |
 | `rule_add`, `rule_edit`, `rule_remove` | Add, replace, or remove a custom rule. |
 | `pack_add`, `pack_update`, `pack_remove` | Install, update, or remove a pack and its dependencies. |
-| `pack_configure` | Set variables or rule overrides on an installed pack. |
+| `pack_configure` | Set settings or rule overrides on an installed pack. |
 | `access_path_add`, `access_path_remove` | Add or remove one absolute read/write directory. |
 
 Pack updates retain the selections' existing scope. The other changes accept
@@ -732,7 +730,7 @@ The `policy_propose` change with `kind: "pack_configure"` requires an installed 
 
 Pack proposals use CLI resolution and verified acquisition. They require enrolled
 sources and capture the full compatible dependency set for offline confirmation.
-Pins and explicit profiles are preserved. Removal prunes unused dependencies;
+Pins, settings and overrides are preserved. Removal prunes unused dependencies;
 a required pack returns `dependency_required` with its dependents. Packs cannot
 enroll sources or change trust keys. See
 [registry workflows](local-registry.md#updating-and-removing-dependency-packs).
@@ -765,7 +763,7 @@ After an upgrade, inspect a still-live proposal with `policy_show` to get its
 current approval arguments. Known older cached summaries are rebuilt from the retained
 proposal; obsolete arguments are refused rather than accepted with a different review.
 
-The host confirmation describes pack/profile, rule, setting, or folder changes.
+The host confirmation describes pack, rule, setting, or folder changes.
 It shows permissions and comparison limits, including before/after matching
 scope and removed restrictions. Supplied rule names are labeled as such;
 shortened or omitted constraints are identified.
@@ -1147,7 +1145,7 @@ For `mcp` input, `server` is the server name the calling agent uses, such as
 server automatically, Shield reads the calling agent's MCP settings from the
 request's cwd, applies the pack's rules as the agent's hook does and returns the
 match in `data.mcp_match`, including the configured alias, the settings scope
-and the matched pack, version, profile and integration. Use
+and the matched pack, version and integration. Use
 `data.mcp_match.server` for a custom rule's `conditions.server`. For example,
 an automatically matched alias `acme` uses `host:acme` in the rule and
 `acme` in the diagnostic input. The match describes the observed settings.
@@ -1224,7 +1222,7 @@ different arguments is refused. To retry, correct the change if the message
 asks for it, and use a new `idempotency_key`. Messages are limited to 4 KiB.
 A longer synchronous message is cut at a character boundary and marked with
 `…` before the task's recovery.
-For pack diagnostics, the reason precedes the variable list so it remains
+For pack diagnostics, the reason precedes the setting list so it remains
 visible when the list is shortened.
 
 `interrupted` means the preparing process stopped before it finished.

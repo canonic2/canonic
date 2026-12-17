@@ -182,7 +182,7 @@ fn project_setup_without_forms_returns_the_operator_action() {
     let reply = transport.call(
         json!(2),
         "setup",
-        &json!({"agents":["hub"],"profile":"strict"}),
+        &json!({"agents":["hub"],"baseline":true}),
     );
     assert_eq!(
         data(&reply)["error"]["code"],
@@ -191,8 +191,18 @@ fn project_setup_without_forms_returns_the_operator_action() {
     );
     assert_eq!(
         data(&reply)["error"]["operator_action"],
-        json!({"command":"shield","argv":["--project",root.path().canonicalize().unwrap(),"setup","--agent","hub","--profile","strict"]})
+        json!({"command":"shield","argv":["--project",root.path().canonicalize().unwrap(),"setup","--agent","hub","--baseline"]})
     );
+    // Setup and init take no profile argument.
+    for (id, tool) in [(3, "setup"), (4, "init")] {
+        let refused = transport.call(
+            json!(id),
+            tool,
+            &json!({"agents":["hub"],"profile":"strict"}),
+        );
+        assert_eq!(refused["result"]["isError"], true, "{tool}: {refused}");
+        assert!(refused.to_string().contains("profile"), "{tool}: {refused}");
+    }
     assert!(!root.path().join(".shield").exists());
     assert!(!root.path().join(".hub/mcp/shield.yml").exists());
     transport.close().1.unwrap();
@@ -268,7 +278,7 @@ fn first_run_decline_and_unavailable_confirmation_leave_no_shield_files() {
         } else {
             json!({})
         });
-        let reply = transport.call(json!(2), "init", &json!({"agents":["hub"]}));
+        let reply = transport.call(json!(2), "init", &json!({"agents":["hub"],"baseline":true}));
         let reply = if accept_forms {
             assert_eq!(reply["method"], "elicitation/create", "{reply}");
             transport

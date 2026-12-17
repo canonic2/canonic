@@ -10,7 +10,7 @@ use super::{project as state, registries};
 use crate::review::inspection::Settings;
 use crate::{
     configuration::Bundle,
-    policy::{self, Profile},
+    policy,
     review::{Context, Error},
 };
 use canonic_registry_kit::{
@@ -181,11 +181,12 @@ fn candidate_artifact(
             matches_entry(&pack, entry)?;
             Ok(Some(bytes))
         }
-        Err(policy::Error::Syntax | policy::Error::Contract(_) | policy::Error::Engine { .. })
-            if unsupported_release(&bytes) =>
-        {
-            Ok(None)
-        }
+        Err(
+            policy::Error::Syntax
+            | policy::Error::Contract(_)
+            | policy::Error::Engine { .. }
+            | policy::Error::Format { .. },
+        ) if unsupported_release(&bytes) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
@@ -221,7 +222,7 @@ fn unsupported_release(bytes: &str) -> bool {
     let Ok(header) = policy::parse::<ReleaseHeader>(bytes) else {
         return false;
     };
-    if header.schema_version != json!(1) || header.kind != json!("pack") {
+    if header.schema_version != json!(policy::PACK_FORMAT) || header.kind != json!("pack") {
         return true;
     }
     let unknown_capability = header
@@ -466,7 +467,7 @@ pub(super) fn show(context: &Context, reference: &str) -> Result<Value, Error> {
     );
     for field in [
         "rules",
-        "variables",
+        "settings",
         "preconditions",
         "dependencies",
         "mcp_integrations",
@@ -482,23 +483,18 @@ pub(super) fn show(context: &Context, reference: &str) -> Result<Value, Error> {
     Ok(value)
 }
 pub(super) fn search(context: &Context, query: &str) -> Result<Value, Error> {
-    let profiles = json!(["loose", "recommended", "strict"]);
     let effective = registries::effective(Some(context))?;
     let (alias, name) = search_query(&effective, query)?;
     let (alias, source) = registry(&effective, alias.as_deref())?;
     let catalog = registries::checked_catalog(context, &source)?;
-    Ok(
-        json!({"source":alias,"source_identity":source.identity(),"packs":catalog.search(&name),"profiles":profiles}),
-    )
+    Ok(json!({"source":alias,"source_identity":source.identity(),"packs":catalog.search(&name)}))
 }
 
 pub(super) fn info(context: &Context, query: &str) -> Result<Value, Error> {
-    let profiles = json!(["loose", "recommended", "strict"]);
     let (alias, source, reference) = resolve(context, query)?;
     let mut catalog = registries::checked_catalog(context, &source)?;
     let version = reference.version.as_ref();
-    let mut result =
-        json!({"source":alias,"source_identity":source.identity(),"packs":[],"profiles":profiles});
+    let mut result = json!({"source":alias,"source_identity":source.identity(),"packs":[]});
     let id = match catalog.lookup(&reference.pack) {
         Ok(id) => id,
         Err(LookupError::Missing) => return Err(Error::Missing),
@@ -540,9 +536,12 @@ pub(super) fn info(context: &Context, query: &str) -> Result<Value, Error> {
     let bytes = registries::artifact(&context.fetcher, &source, selected)?;
     match policy::Pack::from_yaml(&bytes) {
         Ok(pack) => matches_entry(&pack, selected)?,
-        Err(policy::Error::Syntax | policy::Error::Contract(_) | policy::Error::Engine { .. })
-            if unsupported_release(&bytes) =>
-        {
+        Err(
+            policy::Error::Syntax
+            | policy::Error::Contract(_)
+            | policy::Error::Engine { .. }
+            | policy::Error::Format { .. },
+        ) if unsupported_release(&bytes) => {
             // A release this Shield cannot read reports only what it requires.
             let header = policy::parse::<ReleaseHeader>(&bytes)?;
             let engines = if header.engines.is_null() {
@@ -561,7 +560,7 @@ pub(super) fn info(context: &Context, query: &str) -> Result<Value, Error> {
     for field in [
         "invocations",
         "command_sets",
-        "variables",
+        "settings",
         "preconditions",
         "dependencies",
         "mcp_integrations",
@@ -576,9 +575,7 @@ pub(super) fn info(context: &Context, query: &str) -> Result<Value, Error> {
 }
 
 pub(super) fn rule_view(row: &Value) -> Value {
-    let mut rule = crate::review::inspection::public_pack_rule(row, &json!("recommended"));
-    rule["profile_decisions"] = row["decision"].clone();
-    rule
+    crate::review::inspection::public_pack_rule(row)
 }
 pub(super) fn rebuild(
     candidate: &Value,
@@ -610,7 +607,7 @@ fn rebuilt_selections(
                 || format!("cache/{}.yml", row["digest"].as_str().unwrap_or_default()),
                 str::to_owned,
             );
-        let mut selection = json!({"id":row["id"],"registry_identity":row["source_identity"],"version":row["version"],"profile":row["profile"],"path":path});
+        let mut selection = json!({"id":row["id"],"registry_identity":row["source_identity"],"version":row["version"],"path":path});
         let mut binding = binding(row, earlier, artifact)?;
         let local = local_selection(row, previous);
         let mut overlay = if local {
@@ -621,24 +618,24 @@ fn rebuilt_selections(
         if !local
             && let (Some(earlier), Some(artifact)) = (earlier, artifact)
             && earlier["version"] != row["version"]
-            && row.get("variables").is_none()
-            && !binding.variables.is_empty()
+            && row.get("settings").is_none()
+            && !binding.settings.is_empty()
         {
             // A pack can replace a scalar setting with a local path list.
             // Move carried-forward values in the same reviewed pack update.
             for (name, declaration) in policy::declarations(artifact)? {
                 if declaration.executable_paths()
-                    && let Some(value) = binding.variables.remove(&name)
+                    && let Some(value) = binding.settings.remove(&name)
                 {
                     let overlay = overlay.get_or_insert_with(Default::default);
                     if !overlay.unset.contains(&name) {
-                        overlay.variables.entry(name).or_insert(value);
+                        overlay.settings.entry(name).or_insert(value);
                     }
                 }
             }
         }
-        if !binding.variables.is_empty() {
-            selection["variables"] = json!(binding.variables);
+        if !binding.settings.is_empty() {
+            selection["settings"] = json!(binding.settings);
         }
         if !binding.overrides.is_empty() {
             selection["overrides"] = json!(binding.overrides);
@@ -813,23 +810,23 @@ fn overlay(
         return Ok(None);
     }
     let mut overlay: crate::configuration::layers::Overlay = serde_json::from_value(source)
-        .map_err(|_| Error::Invalid("invalid local variables or overrides"))?;
+        .map_err(|_| Error::Invalid("invalid local settings or overrides"))?;
     if row.get("local").is_none()
         && let Some(artifact) = artifact
     {
         let mut kept = policy::Binding {
-            variables: overlay.variables.clone(),
+            settings: overlay.settings.clone(),
             overrides: overlay.overrides.clone(),
         };
         policy::retain_declared(artifact, &mut kept)?;
         let declared = policy::declarations(artifact)?;
-        overlay.variables = kept.variables;
+        overlay.settings = kept.settings;
         overlay.overrides = kept.overrides;
         overlay.unset.retain(|name| declared.contains_key(name));
     }
     Ok((!overlay.is_empty()).then_some(overlay))
 }
-/// A row's variable values and overrides: its own when present, otherwise the
+/// A row's setting values and overrides: its own when present, otherwise the
 /// previous configuration's for the same selection. Names and IDs the pack
 /// artifact no longer declares are dropped; review reports the difference.
 fn binding(
@@ -839,20 +836,20 @@ fn binding(
 ) -> Result<policy::Binding, Error> {
     let fields = |from: &Value| {
         let mut source = json!({});
-        for field in ["variables", "overrides"] {
+        for field in ["settings", "overrides"] {
             if !from[field].is_null() {
                 source[field] = from[field].clone();
             }
         }
         serde_json::from_value::<policy::Binding>(source)
-            .map_err(|_| Error::Invalid("invalid pack variables or overrides"))
+            .map_err(|_| Error::Invalid("invalid pack settings or overrides"))
     };
     // The operator's own values stay as given, so capture reports invalid ones.
-    if row.get("variables").is_some() || row.get("overrides").is_some() {
+    if row.get("settings").is_some() || row.get("overrides").is_some() {
         return fields(row);
     }
     let mut binding = earlier.map_or_else(|| Ok(policy::Binding::default()), fields)?;
-    if (!binding.variables.is_empty() || !binding.overrides.is_empty())
+    if (!binding.settings.is_empty() || !binding.overrides.is_empty())
         && let Some(artifact) = artifact
     {
         policy::retain_declared(artifact, &mut binding)?;
@@ -884,7 +881,7 @@ pub(super) fn prepare_configure(
 
 /// Carry a selection's values and overrides, by layer, into the next rebuild.
 pub(super) fn bind(row: &mut Value, settings: &Settings) {
-    row["variables"] = json!(settings.shared.variables);
+    row["settings"] = json!(settings.shared.settings);
     row["overrides"] = json!(settings.shared.overrides);
     if let Some(overlay) = &settings.local {
         row["local"] = json!(overlay);
@@ -896,7 +893,7 @@ pub(super) fn bind(row: &mut Value, settings: &Settings) {
 pub(super) fn unbind(rows: &mut [Value]) {
     for row in rows {
         if let Some(fields) = row.as_object_mut() {
-            fields.remove("variables");
+            fields.remove("settings");
             fields.remove("overrides");
             fields.remove("local");
         }
@@ -904,16 +901,14 @@ pub(super) fn unbind(rows: &mut [Value]) {
 }
 
 /// Add a selection; with `local`, the selection and dependencies it newly
-/// brings in belong to the local layer. Without `profile`, a new selection
-/// uses Recommended; an installed selection keeps its own.
+/// brings in belong to the local layer.
 pub(super) fn prepare_add(
     context: &Context,
     before: &crate::review::model::State,
     reference: &str,
-    profile: Option<Profile>,
     local: bool,
 ) -> Result<(Value, Value), Error> {
-    let (candidate, meta) = prepare_add_unconfigured(context, before, reference, profile, local)?;
+    let (candidate, meta) = prepare_add_unconfigured(context, before, reference, local)?;
     let selected = addition_selection(&meta, &before.settings, reference)?;
     let (candidate, mut meta) =
         discovery::candidate(&state::root(context), candidate, meta, Some(selected))?;
@@ -926,10 +921,9 @@ pub(super) fn prepare_add_unconfigured(
     context: &Context,
     before: &crate::review::model::State,
     reference: &str,
-    profile: Option<Profile>,
     local: bool,
 ) -> Result<(Value, Value), Error> {
-    let (candidate, meta) = prepare_shared_add(context, before, reference, profile)?;
+    let (candidate, meta) = prepare_shared_add(context, before, reference)?;
     add_layer(before, candidate, meta, local)
 }
 
@@ -960,7 +954,6 @@ pub(super) fn add_layer(
             .find(|old| old["selector"] == row["selector"])
             .is_none_or(|old| {
                 old["version"] != row["version"]
-                    || old["profile"] != row["profile"]
                     || old["direct"] != row["direct"]
                     || old["pinned"] != row["pinned"]
             })
@@ -1025,7 +1018,6 @@ pub(in crate::review) fn repair_disabled_metadata(
                 return Err(policy::Error::ArtifactMismatch.into());
             }
             let mut row = row.clone();
-            row["profile"] = entry["profile"].clone();
             row.as_object_mut()
                 .ok_or(Error::Invalid("invalid pack metadata"))?
                 .remove("layer");
@@ -1073,7 +1065,6 @@ fn retain_disabled_metadata(
             .find(|row| same_selection(entry, row) && row["version"] == entry["version"])
             .ok_or(Error::Invalid("disabled pack metadata missing"))?)
         .clone();
-        row["profile"] = entry["profile"].clone();
         row.as_object_mut()
             .ok_or(Error::Invalid("invalid pack metadata"))?
             .remove("layer");
@@ -1164,13 +1155,7 @@ fn refresh_after_mutation(
             .map(|row| {
                 let mut row = row.clone();
                 if let Some(fields) = row.as_object_mut() {
-                    for field in [
-                        "incoming",
-                        "dependencies",
-                        "variables",
-                        "overrides",
-                        "local",
-                    ] {
+                    for field in ["incoming", "dependencies", "settings", "overrides", "local"] {
                         fields.remove(field);
                     }
                 }
@@ -1199,7 +1184,6 @@ fn prepare_shared_add(
     context: &Context,
     before: &crate::review::model::State,
     reference: &str,
-    profile: Option<Profile>,
 ) -> Result<(Value, Value), Error> {
     let mut meta = state::metadata(before);
     let pinned = reference.contains('@');
@@ -1216,9 +1200,6 @@ fn prepare_shared_add(
             let rows = meta["installed"]
                 .as_array_mut()
                 .ok_or(Error::Invalid("installed packs missing"))?;
-            if let Some(profile) = profile {
-                rows[index]["profile"] = json!(profile);
-            }
             let artifacts: Vec<String> =
                 serde_json::from_value(before.candidates["project"]["packs"].clone())
                     .map_err(|_| Error::Invalid("pack artifacts missing"))?;
@@ -1247,34 +1228,18 @@ fn prepare_shared_add(
         .position(|r| r["source_identity"] == source.identity() && r["id"] == json!(entry.id));
     if let Some(index) = index.filter(|_| !pinned) {
         // An installed selection added without a version keeps its version and pin mode.
-        if let Some(profile) = profile {
-            rows[index]["profile"] = json!(profile);
-        }
         rows[index]["direct"] = json!(true);
         return closure::prepare(context, before, meta, &artifacts, index, false, None);
     }
-    let (selector, chosen) = if let Some(index) = index {
+    let selector = if let Some(index) = index {
         if rows[index]["version"] == json!(entry.version) && artifacts[index] != bytes {
             return Err(Error::Invalid("same pack release has different bytes"));
         }
-        (
-            rows[index]["selector"].clone(),
-            profile.map_or_else(|| rows[index]["profile"].clone(), |p| json!(p)),
-        )
+        rows[index]["selector"].clone()
     } else {
-        if profile.is_none()
-            && super::uses_explicit_policy(std::path::Path::new(&context.project_root))
-        {
-            return Err(Error::Invalid(
-                "choose a profile for the new pack selection",
-            ));
-        }
-        (
-            new_selector(before, source.identity(), &entry.id),
-            json!(profile.unwrap_or(Profile::Recommended)),
-        )
+        new_selector(before, source.identity(), &entry.id)
     };
-    let row = json!({"selector":selector,"id":entry.id,"version":entry.version,"profile":chosen,"source_alias":alias,"source_identity":source.identity(),"source":source,"digest":entry.sha256,"pinned":pinned,"direct":true});
+    let row = json!({"selector":selector,"id":entry.id,"version":entry.version,"source_alias":alias,"source_identity":source.identity(),"source":source,"digest":entry.sha256,"pinned":pinned,"direct":true});
     let target = index.unwrap_or(rows.len());
     let floating = index.is_none() && !pinned;
     if let Some(index) = index {
@@ -1389,15 +1354,10 @@ pub(super) fn prepare_change(
     change: &super::changes::Change,
 ) -> Result<(Value, Value), Error> {
     match change {
-        super::changes::Change::PackAdd {
-            reference,
-            profile,
-            layer,
-        } => prepare_add(
+        super::changes::Change::PackAdd { reference, layer } => prepare_add(
             context,
             before,
             reference,
-            *profile,
             *layer == Some(super::changes::Layer::Local),
         ),
         super::changes::Change::PackUpdate { reference } => {

@@ -1,5 +1,4 @@
 //! Canonical operator command families; transports are hidden integration plumbing.
-use crate::policy::Profile;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 mod sdk;
@@ -49,9 +48,9 @@ pub enum PublicCommand {
         /// Setup scope; Shield integrations are project scoped and reject user scope.
         #[arg(long, value_enum, default_value_t = Scope::Project)]
         scope: Scope,
-        /// Select the Baseline pack and its profile for a new project.
-        #[arg(long, value_enum, conflicts_with = "remove")]
-        profile: Option<Profile>,
+        /// Add the Baseline pack to a new project.
+        #[arg(long, conflicts_with = "remove")]
+        baseline: bool,
         /// Remove the selected agents' hooks, MCP server and permission settings.
         #[arg(long)]
         remove: bool,
@@ -68,11 +67,11 @@ pub enum PublicCommand {
         #[arg(long, conflicts_with = "agents")]
         no_setup: bool,
         /// Compatibility flag for initialization without Baseline.
-        #[arg(long, hide = true, conflicts_with = "baseline_profile")]
+        #[arg(long, hide = true, conflicts_with = "baseline")]
         no_baseline: bool,
-        /// Select the Baseline pack and its profile for the new project.
-        #[arg(long = "profile", value_enum, value_name = "PROFILE")]
-        baseline_profile: Option<Profile>,
+        /// Add the Baseline pack to the new project.
+        #[arg(long)]
+        baseline: bool,
     },
     /// Show policy, integrations and pending requests.
     Status(InspectionArgs),
@@ -515,14 +514,11 @@ pub enum PackCommand {
     },
     /// Show an installed selection, its rules and source.
     Show { reference: String },
-    /// Install a permission pack or change its profile, after confirmation.
+    /// Install a permission pack, after confirmation.
     Add {
         /// Pack name, registry/name, publisher/name, or exact @version.
         reference: String,
-        /// Select a profile; otherwise keep the saved profile or use Recommended.
-        #[arg(long, value_enum)]
-        profile: Option<Profile>,
-        /// Bind a pack variable instead of the guided walk; repeatable.
+        /// Set a pack setting instead of the guided walk; repeatable.
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
         /// Add the pack to this checkout's local configuration.
@@ -540,14 +536,14 @@ pub enum PackCommand {
         #[arg(long)]
         local: bool,
     },
-    /// Change a selection's variable values and rule overrides, after confirmation.
+    /// Change a selection's settings and rule overrides, after confirmation.
     Configure {
         /// Installed pack name or `pack:<uuid>` selector.
         reference: String,
-        /// Bind a variable; a value starting with [ is a JSON list. Repeatable.
+        /// Set a pack setting; a value starting with [ is a JSON list. Repeatable.
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
-        /// Remove a variable value. Repeatable.
+        /// Remove a setting's value. Repeatable.
         #[arg(long = "unset", value_name = "NAME")]
         unset: Vec<String>,
         /// Override a rule: `off`, `allow`, `ask`, `deny`, `on_unmet:ask` or `on_unmet:deny`. Repeatable.
@@ -566,12 +562,12 @@ pub enum PackCommand {
         #[command(flatten)]
         page: PageArgs,
     },
-    /// Show a pack's available releases and profiles from its registry.
+    /// Show a pack's available releases, settings and rules from its registry.
     Info {
         reference: String,
         #[arg(long, value_parser=["summary","rules","settings"], default_value="summary")]
         view: String,
-        #[arg(long, value_parser=["variables","preconditions","dependencies","mcp_integrations","invocations","command_sets","permission_groups"])]
+        #[arg(long, value_parser=["settings","preconditions","dependencies","mcp_integrations","invocations","command_sets","permission_groups"])]
         section: Option<String>,
         #[command(flatten)]
         page: PageArgs,
@@ -970,6 +966,40 @@ mod mcp_setup_tests {
             }
         ));
         assert!(Cli::try_parse_from(["shield", "setup", "--yes"]).is_err());
+    }
+
+    #[test]
+    fn baseline_is_a_flag_and_pack_profiles_are_unknown_arguments() {
+        for (args, expected) in [
+            (vec!["shield", "setup", "--baseline"], true),
+            (vec!["shield", "setup"], false),
+        ] {
+            let cli = Cli::try_parse_from(&args).unwrap();
+            let PublicCommand::Setup { baseline, .. } = cli.command else {
+                panic!("Expected setup")
+            };
+            assert_eq!(baseline, expected, "{args:?}");
+        }
+        let cli = Cli::try_parse_from(["shield", "init", "--baseline"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            PublicCommand::Init { baseline: true, .. }
+        ));
+        assert!(Cli::try_parse_from(["shield", "setup", "--baseline", "--remove"]).is_err());
+        for args in [
+            vec!["shield", "pack", "add", "acme/tools", "--profile", "strict"],
+            vec!["shield", "setup", "--profile", "strict"],
+            vec!["shield", "init", "--profile", "strict"],
+        ] {
+            let Err(error) = Cli::try_parse_from(&args) else {
+                panic!("{args:?} must be refused")
+            };
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{args:?}"
+            );
+        }
     }
 
     #[test]

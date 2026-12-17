@@ -1,9 +1,5 @@
 //! The pack entries an override can name, described for people choosing one.
-use super::super::{
-    Decision, Profile,
-    model::PackDocument,
-    rules::{Decisions, Rule},
-};
+use super::super::{Decision, model::PackDocument, rules::Rule};
 
 /// What an override can change on one entry, matching its validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,10 +32,7 @@ pub(in crate::policy) fn list(document: &PackDocument) -> Vec<Target> {
     let preconditions = document.preconditions.iter().map(|p| Target {
         id: p.id.clone(),
         kind: Kind::Precondition,
-        detail: format!(
-            "pack-wide check · otherwise {}",
-            decisions(&p.on_unmet.decision)
-        ),
+        detail: format!("pack-wide check · otherwise {}", name(p.on_unmet.decision)),
     });
     let members = document.command_sets.iter().flat_map(|(set, members)| {
         members.iter().map(move |(command, id)| Target {
@@ -52,9 +45,9 @@ pub(in crate::policy) fn list(document: &PackDocument) -> Vec<Target> {
 }
 
 fn rule_detail(rule: &Rule) -> String {
-    let mut detail = decisions(&rule.decision);
+    let mut detail = name(rule.decision).to_owned();
     if let Some(unmet) = &rule.on_unmet {
-        detail = format!("{detail}, otherwise {}", decisions(&unmet.decision));
+        detail = format!("{detail}, otherwise {}", name(unmet.decision));
     }
     let about = rule.reason.clone().or_else(|| {
         rule.conditions["executable"]
@@ -67,23 +60,10 @@ fn rule_detail(rule: &Rule) -> String {
     }
 }
 
-/// One decision, or each profile's when they differ.
-fn decisions(decisions: &Decisions) -> String {
-    let name = |d: Decision| match d {
+fn name(decision: Decision) -> &'static str {
+    match decision {
         Decision::Allow => "allow",
         Decision::Ask => "ask",
         Decision::Deny => "deny",
-    };
-    let [loose, recommended, strict] =
-        [Profile::Loose, Profile::Recommended, Profile::Strict].map(|p| decisions.selected(p));
-    if loose == recommended && recommended == strict {
-        name(recommended).into()
-    } else {
-        format!(
-            "loose {} · recommended {} · strict {}",
-            name(loose),
-            name(recommended),
-            name(strict)
-        )
     }
 }

@@ -1,5 +1,5 @@
 //! `{{name}}` placeholders in pack reasons and guidance, rendered during preparation.
-use crate::policy::{Error, model::variables};
+use crate::policy::{Error, model::settings};
 
 /// Whether text contains anything a template parser would read.
 pub(crate) fn templated(text: &str) -> bool {
@@ -25,7 +25,7 @@ pub(crate) fn render(
             .find("}}")
             .ok_or(Error::Contract("unbalanced template braces"))?;
         let name = &tail[..close];
-        if !variables::valid_name(name) {
+        if !settings::valid_name(name) {
             return Err(Error::Contract("invalid template placeholder"));
         }
         match lookup(name)? {

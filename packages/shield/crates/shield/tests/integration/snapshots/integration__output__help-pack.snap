@@ -9,13 +9,13 @@ Usage: shield pack [OPTIONS] <COMMAND>
 Commands:
   list       List installed packs
   show       Show an installed selection, its rules and source
-  add        Install a permission pack or change its profile, after confirmation
+  add        Install a permission pack, after confirmation
   update     Update one selection or all direct selections, including pinned packs, after confirmation
   restore    Restore missing locked pack artifacts to this machine without changing policy
   remove     Remove an installed selection after reviewing its effects
-  configure  Change a selection's variable values and rule overrides, after confirmation
+  configure  Change a selection's settings and rule overrides, after confirmation
   search     Search the default or named source without installing policy
-  info       Show a pack's available releases and profiles from its registry
+  info       Show a pack's available releases, settings and rules from its registry
   help       Print this message or the help of the given subcommand(s)
 
 Options:
