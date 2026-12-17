@@ -134,6 +134,15 @@ impl State {
     pub(super) fn filesystem_mutation(&mut self) {
         self.filesystem_unknown = true;
         self.directories_only = false;
+        self.edits_only = false;
+    }
+
+    /// A literal sed edit in place that creates nothing: later names observed
+    /// absent stay absent, but `cd` targets may have been replaced.
+    pub(super) fn in_place_edit(&mut self) {
+        let only = !self.filesystem_unknown || self.edits_only;
+        self.filesystem_mutation();
+        self.edits_only = only;
     }
 
     /// A literal `mkdir`: later `cd` targets may exist only once it runs, but
@@ -142,6 +151,14 @@ impl State {
         let only = !self.filesystem_unknown || self.directories_only;
         self.filesystem_mutation();
         self.directories_only = only;
+    }
+
+    /// Opening an output can create a name, but it does not rename the shell's
+    /// already observed directory, and it creates no link, so a preceding
+    /// `mkdir` alone keeps `directories_only`.
+    pub(super) fn output_opening(&mut self) {
+        self.filesystem_unknown = true;
+        self.edits_only = false;
     }
 }
 

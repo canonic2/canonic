@@ -643,7 +643,23 @@ redirections or variable assignments, it is checked through an agent hook, and
 it keeps no backup and writes no `w` file, sed creates nothing it could then
 edit, so a named input that does not exist adds no target. A backup or `w` file could create a later
 input, and so could anything else the command runs, so in those cases a missing
-input leaves the edit unmodeled. `-iSUFFIX` means the same to both. Rules decide these targets like any
+input leaves the edit unmodeled. `-iSUFFIX` means the same to both.
+
+A missing name that only GNU sed would edit, such as `s/a/b/` in
+`sed -i '' 's/a/b/' notes.txt`, also adds no target in a longer command when
+every earlier step is one of these:
+
+- a step Shield knows changes no files, such as `cd`, `echo` or a read-only
+  `sed` or `sort`, as in `cd docs && sed -i '' 's/a/b/' notes.txt`;
+- another such edit with no backup or `w` file, as in
+  `sed -i '' 's/a/b/' a.txt && sed -i '' 's/c/d/' b.txt`.
+
+After any other step, including `sed -i.bak`, `ln`, an output redirection and
+commands such as `grep` or `git status`, the missing name leaves the edit
+unmodeled. So does running the edit in a loop, a pipeline or a background job,
+or after a `cd` that follows an edit. Run the edit as its own command instead.
+
+Rules decide these targets like any
 other read or write, so an Allow limited to project reads does not cover an
 edit. The `e` command and flag, blocks and GNU's `*` backup
 suffixes remain unmodeled; awk supports print statements of

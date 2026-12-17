@@ -18,6 +18,10 @@ pub(super) struct State {
     /// Every mutation behind `filesystem_unknown` was a literal `mkdir`, which
     /// only adds real directories: no link, rename or removal.
     pub(super) directories_only: bool,
+    /// Every mutation behind `filesystem_unknown` was a literal sed edit in
+    /// place that creates nothing: it only renames regular files over names
+    /// that exist, so no absent name appears.
+    pub(super) edits_only: bool,
     pub(super) environment_unknown: bool,
     pub(super) functions: BTreeMap<String, Vec<FunctionBinding>>,
     pub(super) defined_functions: std::collections::BTreeSet<String>,
@@ -93,8 +97,11 @@ impl State {
         self.cwd_failure = Some(failure);
         self.directories_only = (self.directories_only || !self.filesystem_unknown)
             && (other.directories_only || !other.filesystem_unknown);
+        self.edits_only = (self.edits_only || !self.filesystem_unknown)
+            && (other.edits_only || !other.filesystem_unknown);
         self.filesystem_unknown |= other.filesystem_unknown;
         self.directories_only &= self.filesystem_unknown;
+        self.edits_only &= self.filesystem_unknown;
         self.environment_unknown |= other.environment_unknown;
         if self.brace_expansion != other.brace_expansion {
             self.brace_expansion = None;

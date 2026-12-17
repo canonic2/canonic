@@ -17,6 +17,10 @@ pub enum FileSearch {
 }
 
 #[derive(Clone, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent observations about one request, each set by its own owner"
+)]
 pub struct WorkingFiles {
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
@@ -42,6 +46,12 @@ pub struct WorkingFiles {
     pub sole_operation: bool,
     /// An earlier or concurrent shell operation may create or redirect inputs.
     pub filesystem_unknown: bool,
+    /// Every operation behind `filesystem_unknown` was a sed edit in place
+    /// that creates nothing, so a name observed absent is still absent.
+    pub absences_hold: bool,
+    /// A loop around this operation can run it again after its later steps, so
+    /// a name observed absent may exist by then.
+    pub repeated: bool,
     /// The adapter verified a names-only host file search.
     pub file_search: FileSearch,
     pub stdin: StdinSource,

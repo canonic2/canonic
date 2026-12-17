@@ -850,6 +850,10 @@ impl Analysis<'_> {
             .as_deref()
             .filter(|_| !state.cwd_unknown && !actions.is_empty())
         else {
+            // An output whose file is unresolved can still create a name.
+            if !redirect.operator.starts_with('<') || redirect.operator == "<>" {
+                state.output_opening();
+            }
             self.record(
                 Operation::new(
                     Coverage::Redirection,
@@ -902,11 +906,7 @@ impl Analysis<'_> {
             )?;
         }
         if actions.contains(&"write") {
-            // Opening a regular output can change later observations, but it
-            // does not rename the shell's already observed directory, and it
-            // creates no link, so a preceding `mkdir` alone keeps
-            // `directories_only`.
-            state.filesystem_unknown = true;
+            state.output_opening();
         }
         Ok(decision)
     }
@@ -1316,6 +1316,10 @@ impl Analysis<'_> {
         // one launched with a changed environment, may link or rename paths.
         let creates_directories =
             words[0] == "mkdir" && launch.assignments.is_none() && !state.environment_unknown;
+        // A sed edit in place that creates nothing only replaces existing names.
+        let edits_in_place = launch.assignments.is_none()
+            && !state.environment_unknown
+            && crate::location::text_creates_no_names(&words[0], &words[1..]);
         // Logical `cd .` changes to `$PWD` by name, so after a possible
         // mutation it is a fresh target like any other.
         let same_directory =
@@ -1543,6 +1547,9 @@ impl Analysis<'_> {
         } else if creates_directories {
             state.directory_creation();
             state.command_outcomes();
+        } else if edits_in_place {
+            state.in_place_edit();
+            state.command_outcomes();
         } else if filesystem_may_change(words, syntax_check) {
             state.filesystem_mutation();
             state.command_outcomes();
@@ -1560,8 +1567,14 @@ impl Analysis<'_> {
         // `cd` changes only PWD and OLDPWD, so the reported environment still
         // describes later commands.
         let environment_known = !state.environment_unknown;
-        let changed = (state.filesystem_unknown || !environment_known || piped).then(|| {
+        // Loop bodies are visited without the state their later steps leave.
+        let repeated = self.frames.iter().any(control::Frame::repeats);
+        let known = !state.filesystem_unknown && environment_known && !piped && !repeated;
+        let changed = (!known).then(|| {
             let mut scope = self.working_files.cloned().unwrap_or_default();
+            scope.repeated |= repeated;
+            scope.absences_hold = (!scope.filesystem_unknown || scope.absences_hold)
+                && (!state.filesystem_unknown || state.edits_only);
             scope.filesystem_unknown |= state.filesystem_unknown;
             if piped {
                 scope.stdin = crate::location::StdinSource::Pipe;
@@ -2027,7 +2040,16 @@ impl Analysis<'_> {
                     LiteralLaunch::default(),
                 )?
             } else {
-                self.unknown_arguments(span, words, &external)?
+                let decision = self.unknown_arguments(span, words, &external)?;
+                // As for a plain command, unknown operands can name links.
+                if words[0]
+                    .literal
+                    .as_ref()
+                    .is_none_or(|name| filesystem_may_change(std::slice::from_ref(name), false))
+                {
+                    external.filesystem_mutation();
+                }
+                decision
             });
             state.join(&external);
         }

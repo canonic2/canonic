@@ -329,7 +329,15 @@ impl Analysis<'_> {
         self.frames
             .push(control::Frame::new(control::Kind::Process));
         let result = self.visit(node, state, depth);
-        self.frames.pop();
+        // A path that exits ends only this process. The files it changed
+        // outlive it, unlike its variables and directory.
+        if self
+            .frames
+            .pop()
+            .is_some_and(|frame| frame.changed_filesystem())
+        {
+            state.filesystem_mutation();
+        }
         result
     }
 

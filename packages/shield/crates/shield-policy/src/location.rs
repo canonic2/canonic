@@ -30,7 +30,9 @@ pub use targets::rg_lists_names;
 pub use targets::search_paths;
 pub(crate) use targets::{container_grep_read, container_read};
 mod text;
-pub(crate) use text::read_sources as text_read_sources;
+pub(crate) use text::{
+    creates_no_names as text_creates_no_names, read_sources as text_read_sources,
+};
 pub mod touch;
 #[cfg(windows)]
 mod windows;
@@ -512,10 +514,10 @@ pub fn text_read_only(executable: &str, arguments: &[&str]) -> bool {
 #[must_use]
 pub fn mixed_read_paths(executable: &str, arguments: &[&str], cwd: &Path) -> Vec<(PathBuf, bool)> {
     let arguments: Vec<_> = arguments.iter().map(|arg| (*arg).to_owned()).collect();
-    let targets = text::collect(executable, &arguments, cwd, false, false).or_else(|| {
+    let targets = text::collect(executable, &arguments, cwd, false, false, false).or_else(|| {
         let leaf = Path::new(executable).file_name()?.to_str()?;
         matches!(leaf, "cp" | "ln")
-            .then(|| targets::argv(executable, &arguments, cwd, false, false))
+            .then(|| targets::argv(executable, &arguments, cwd, false, false, false))
     });
     targets
         .into_iter()
@@ -1361,6 +1363,10 @@ impl Observer {
             .as_ref()
             .is_some_and(|scope| scope.sole_operation);
         let stable = !self.filesystem_unknown();
+        let absences_hold = self
+            .working_files
+            .as_ref()
+            .is_none_or(|scope| !scope.repeated && (stable || scope.absences_hold));
         let piped = self
             .working_files
             .as_ref()
@@ -1372,7 +1378,9 @@ impl Observer {
                     .then(|| targets::piped_rg(&self.input, &self.cwd, stable))
                     .flatten()
             })
-            .unwrap_or_else(|| targets::collect(&self.input, &self.cwd, alone, stable))
+            .unwrap_or_else(|| {
+                targets::collect(&self.input, &self.cwd, alone, stable, absences_hold)
+            })
     }
 
     pub(crate) fn ensure_budget(&self) -> Result<(), Error> {
@@ -1881,7 +1889,7 @@ mod tests {
                 "--",
                 "README.md",
             ]);
-            let targets = targets::collect(&input, cwd, true, true);
+            let targets = targets::collect(&input, cwd, true, true, false);
             assert!(targets.complete, "{pager}");
             assert_eq!(targets.items.len(), 2, "{pager}");
             for (target, name) in targets.items.iter().zip(["review.diff", "details.diff"]) {
@@ -1902,7 +1910,7 @@ mod tests {
         ] {
             let mut args = leading.to_vec();
             args.extend(["diff", "HEAD", "--output=review.diff"]);
-            let targets = targets::collect(&git_input(&args), cwd, true, true);
+            let targets = targets::collect(&git_input(&args), cwd, true, true, false);
             assert!(targets.complete, "{args:?}");
             assert_eq!(targets.items.len(), 1, "{args:?}");
             assert_eq!(targets.items[0].path, cwd.join("review.diff"));
@@ -1918,7 +1926,7 @@ mod tests {
         ] {
             let mut args = leading.to_vec();
             args.extend(["diff", "HEAD", "--output=review.diff"]);
-            let targets = targets::collect(&git_input(&args), cwd, true, true);
+            let targets = targets::collect(&git_input(&args), cwd, true, true, false);
             assert!(!targets.complete, "{args:?}");
         }
     }
@@ -1934,7 +1942,7 @@ mod tests {
             let mut args = vec!["diff", "HEAD"];
             args.extend_from_slice(prefix);
             args.push("--output=review.diff");
-            let targets = targets::collect(&git_input(&args), cwd, true, true);
+            let targets = targets::collect(&git_input(&args), cwd, true, true, false);
             assert!(targets.complete, "{args:?}");
             assert_eq!(targets.items.len(), 1, "{args:?}");
             assert_eq!(targets.items[0].path, cwd.join("review.diff"));
@@ -1974,7 +1982,7 @@ mod tests {
             ),
             (&["diff", "--output=review.diff"][..], false),
         ] {
-            let targets = targets::collect(&git_input(args), cwd, true, stable);
+            let targets = targets::collect(&git_input(args), cwd, true, stable, false);
             assert!(!targets.complete, "{args:?}, stable={stable}");
         }
     }
@@ -1985,7 +1993,7 @@ mod tests {
         std::fs::write(root.join("README.md"), "acme").unwrap();
         std::fs::write(root.join("NOTES.md"), "acme").unwrap();
         let complete =
-            |args: &[&str]| targets::collect(&git_input(args), &root, true, true).complete;
+            |args: &[&str]| targets::collect(&git_input(args), &root, true, true, false).complete;
         // A revision with an existing or `:/` pathspec cannot be a direct
         // comparison: Git refuses it before reading when one file is missing.
         for args in [
@@ -2094,7 +2102,7 @@ mod tests {
         fs::create_dir(cwd.join("docs")).unwrap();
         fs::write(cwd.join("README.md"), "Acme").unwrap();
         let shape = |input: &Input, stable: bool| {
-            let targets = targets::collect(input, &cwd, false, stable);
+            let targets = targets::collect(input, &cwd, false, stable, false);
             let items = targets
                 .items
                 .iter()

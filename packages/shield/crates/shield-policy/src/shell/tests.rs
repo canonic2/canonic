@@ -3275,6 +3275,10 @@ fn zsh_and_dash_child_scripts_are_read_only_where_posix_parsing_matches() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one filesystem fixture and policy cover every order of edits and other steps"
+)]
 fn missing_sed_inputs_are_absent_only_when_nothing_else_in_the_request_can_create_them() {
     use crate::{configuration::Candidate, policy::Scope};
     let root = assert_fs::TempDir::new().unwrap();
@@ -3286,7 +3290,8 @@ fn missing_sed_inputs_are_absent_only_when_nothing_else_in_the_request_can_creat
     "rules":[
         {"id":"sed","decision":"allow","conditions":{"domain":"argv","executable":"sed","arguments":{"kind":"any"}},
             "requirements":{"targets":[within("read"), within("write")]},"on_unmet":{"decision":"ask"}},
-        {"id":"ln","decision":"allow","conditions":{"domain":"argv","executable":"ln","arguments":{"kind":"any"}}}
+        {"id":"ln","decision":"allow","conditions":{"domain":"argv","executable":"ln","arguments":{"kind":"any"}}},
+        {"id":"true","decision":"allow","conditions":{"domain":"argv","executable":"true","arguments":{"kind":"any"}}}
     ]});
     let candidate =
         Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.json\n").unwrap();
@@ -3296,7 +3301,7 @@ fn missing_sed_inputs_are_absent_only_when_nothing_else_in_the_request_can_creat
     )])
     .unwrap();
     let scope = crate::location::WorkingFiles::default();
-    let decide = |source: &str| {
+    let preview = |source: &str| {
         analyze_with_working_files(
             source,
             Dialect::Bash,
@@ -3307,13 +3312,53 @@ fn missing_sed_inputs_are_absent_only_when_nothing_else_in_the_request_can_creat
             &|| Ok(()),
             Some(&scope),
         )
-        .unwrap()["decision"]
-            .clone()
+        .unwrap()
     };
-    assert_eq!(decide("sed -i '' 's/a/b/' notes.txt"), "allow");
-    // A link created first would let sed read another file into the project.
+    let decide = |source: &str| preview(source)["decision"].clone();
+    std::fs::create_dir(root.path().join("sub")).unwrap();
+    std::fs::write(root.path().join("sub/g.md"), "a\nc\n").unwrap();
+    // BSD scripts that GNU would edit as files stay absent while no earlier
+    // operation changed the tree.
     for source in [
+        "sed -i '' 's/a/b/' notes.txt",
+        "cd . && sed -i '' 's/a/b/g' notes.txt",
+        // Windows reads `/old/d` as relative to the current drive.
+        #[cfg(unix)]
+        "cd . && sed -i '' '/old/d' notes.txt",
+        // Windows does not resolve `cd`, and `|` is not valid in its file names.
+        #[cfg(unix)]
+        "cd sub && sed -i '' -e 's|a|b|' -e 's|c|d|' g.md",
+        // Earlier edits in place that create nothing only replace existing names.
+        "sed -i '' 's/a/b/' notes.txt && sed -i '' 's/c/d/' sub/g.md",
+        "sed -i '' -e 's/a/b/' notes.txt; sed -i '' -e 's/c/d/' sub/g.md && sed -i '' 'p' notes.txt",
+        // Files a wildcard names are inputs of both readings; the script is not.
+        #[cfg(unix)]
+        "sed -i '' 's/a/b/' *.txt",
+        #[cfg(unix)]
+        "cd sub && sed -i '' -e 's/a/b/' *.md",
+        #[cfg(unix)]
+        "sed -i '' 's/a/b/' *.txt && sed -i '' 's/c/d/' sub/g.md",
+    ] {
+        assert_eq!(decide(source), "allow", "{source}");
+    }
+    #[cfg(unix)]
+    let _outside = {
+        let outside = assert_fs::TempDir::new().unwrap();
+        std::fs::write(outside.path().join("secret"), "token").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret"), root.path().join("s|x|y|"))
+            .unwrap();
+        outside
+    };
+    for source in [
+        // GNU edits that existing input, reading through its link.
+        #[cfg(unix)]
+        "cd . && sed -i '' 's|x|y|' notes.txt",
+        // A link created first would let sed read another file into the project.
         "ln -s /acme/secret k; sed -i.bak 's/x/y/' k",
+        "sed -i '' 's/a/b/' notes.txt && ln -s /acme/secret p; sed -i '' p notes.txt",
+        // An earlier backup or `w` file creates a name.
+        "sed -i.bak 's/a/b/' notes.txt && sed -i '' 's/c/d/' sub/g.md",
+        "sed -n 'w q' notes.txt && sed -i '' 's/c/d/' sub/g.md",
         "ln -s /acme/secret p; sed -i '' p notes.txt",
         "ln -s /acme/secret k & sed -i '' 's/a/b/' k",
         "sed -i '' 's/a/b/' k 2>/dev/null",
@@ -3323,6 +3368,74 @@ fn missing_sed_inputs_are_absent_only_when_nothing_else_in_the_request_can_creat
     ] {
         assert_eq!(decide(source), "ask", "{source}");
     }
+    // The whole request can also ask for other reasons, such as a function call.
+    let last_edit = |source: &str| {
+        let result = preview(source);
+        let operations = result["operations"].as_array().unwrap();
+        operations
+            .iter()
+            .rfind(|op| op["request"]["executable"] == "sed")
+            .unwrap()["decision"]
+            .clone()
+    };
+    // An early exit, an unresolved input and descriptor copies create nothing.
+    for source in [
+        "(true && exit); sed -i '' p notes.txt",
+        "true < \"$P\"; sed -i '' p notes.txt",
+        "true >/dev/null 2>&1; sed -i '' p notes.txt",
+    ] {
+        assert_eq!(last_edit(source), "allow", "{source}");
+    }
+    // The edit itself asks when another step can create its input first.
+    for source in [
+        // A later iteration runs the edit after the link exists.
+        "while true; do sed -i '' p notes.txt; ln -s /acme/secret p; done",
+        "until sed -i '' p notes.txt; do ln -s /acme/secret p; done",
+        "while true; do while true; do sed -i '' p notes.txt; done; ln -s /acme/secret p; done",
+        "while true; do (sed -i '' p notes.txt); (ln -s /acme/secret p); done",
+        "f() { sed -i '' p notes.txt; }; while true; do f; ln -s /acme/secret p; done",
+        "for ((;;)); do sed -i '' p notes.txt; ln -s /acme/secret p; done",
+        "for i in 1 2; do sed -i '' p notes.txt; ln -s /acme/secret p; done",
+        "for i in $X; do sed -i '' p notes.txt; ln -s /acme/secret p; done",
+        // The link can appear while the edit starts.
+        "sed -i '' p notes.txt & ln -s /acme/secret p",
+        "sed -i '' p notes.txt | ln -s /acme/secret p",
+        "ln -s /acme/secret p | sed -i '' p notes.txt",
+        "{ sed -i '' p notes.txt; } & ln -s /acme/secret p",
+        "sed -i '' p notes.txt > >(ln -s /acme/secret p)",
+        // A function or subshell body changes the tree for later steps.
+        "f() { ln -s /acme/secret p; }; f; sed -i '' p notes.txt",
+        "f() { sed -i '' p notes.txt; ln -s /acme/secret p; }; f; f",
+        "(ln -s /acme/secret p); sed -i '' p notes.txt",
+        "(true; ln -s /acme/secret p) && (sed -i '' p notes.txt)",
+        // The subshell's link remains on a path that exits early.
+        "(true && { ln -s /acme/secret p; exit; }); sed -i '' p notes.txt",
+        "(if true; then ln -s /acme/secret p; exit; fi); sed -i '' p notes.txt",
+        // `ln` may be the external program, with operands that are unknown.
+        "if true; then ln() { :; }; fi; ln -s /acme/secret \"$P\"; sed -i '' p notes.txt",
+        // Only one branch links, and an edit in place precedes the change.
+        "if true; then sed -i '' 's/a/b/' notes.txt; else ln -s /acme/secret p; fi; sed -i '' p notes.txt",
+        "sed -i '' 's/a/b/' notes.txt; echo x > p; sed -i '' p notes.txt",
+        "echo x >& p; sed -i '' p notes.txt",
+        "echo x > \"$P\"; sed -i '' p notes.txt",
+        // A wildcard that matches nothing names a missing input of both readings.
+        "sed -i '' p *.none",
+        "while true; do sed -i '' p *.txt; ln -s /acme/secret p; done",
+        // An edit whose wildcard is unresolved may have any effect.
+        "sed -i '' p notes.txt; sed -i '' p *.txt; sed -i '' p notes.txt",
+    ] {
+        assert_eq!(last_edit(source), "ask", "{source}");
+    }
+    // An earlier edit keeps absences, but never lets a later wildcard expand.
+    let result = preview("sed -i '' p sub/g.md && sed -i '' p *.txt");
+    assert_eq!(result["decision"], "ask", "{result}");
+    let operations = result["operations"].as_array().unwrap();
+    assert!(
+        !operations.last().unwrap()["request"]["arguments"]
+            .to_string()
+            .contains("notes.txt"),
+        "{result}"
+    );
 }
 
 #[test]

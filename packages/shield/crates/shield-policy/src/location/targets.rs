@@ -131,8 +131,15 @@ fn container_grep_requires_explicit_nonrecursive_file_operands() {
 
 /// `alone` reports that the request runs no other operation, which lets a
 /// missing in-place input count as absent; see [`super::text::collect`].
-/// `stable` means shell effects have not invalidated missing-path observations.
-pub(super) fn collect(input: &Input, cwd: &Path, alone: bool, stable: bool) -> Targets {
+/// `stable` means shell effects have not invalidated missing-path observations;
+/// `absences_hold` that no other operation can have created an absent name.
+pub(super) fn collect(
+    input: &Input,
+    cwd: &Path,
+    alone: bool,
+    stable: bool,
+    absences_hold: bool,
+) -> Targets {
     match input {
         Input::File {
             action,
@@ -153,7 +160,7 @@ pub(super) fn collect(input: &Input, cwd: &Path, alone: bool, stable: bool) -> T
             executable,
             arguments,
             ..
-        } => argv(executable, arguments, cwd, alone, stable),
+        } => argv(executable, arguments, cwd, alone, stable, absences_hold),
         _ => Targets {
             items: vec![],
             complete: false,
@@ -168,6 +175,7 @@ pub(super) fn argv(
     cwd: &Path,
     alone: bool,
     stable: bool,
+    absences_hold: bool,
 ) -> Targets {
     if let Some(file) = super::node_check_file(
         executable,
@@ -175,7 +183,9 @@ pub(super) fn argv(
     ) {
         return resources("read", &[file.into()], None, false, false, false, cwd);
     }
-    if let Some(targets) = super::text::collect(executable, arguments, cwd, alone, stable) {
+    if let Some(targets) =
+        super::text::collect(executable, arguments, cwd, alone, stable, absences_hold)
+    {
         return targets;
     }
     let path = Path::new(executable);

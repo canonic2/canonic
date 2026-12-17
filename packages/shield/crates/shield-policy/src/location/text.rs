@@ -96,14 +96,30 @@ impl Parsed {
     /// that a later operand could name. In that case it only renames output
     /// onto existing inputs, so a missing input is reported, not edited.
     fn input_files(&self, missing: &dyn Fn(&str) -> bool) -> Vec<&String> {
-        let creates_nothing =
-            self.writes.is_empty() && self.in_place.as_deref().is_some_and(str::is_empty);
+        let creates_nothing = self.creates_nothing();
         self.operands
             .iter()
             .filter(|operand| operand.as_str() != "-")
             .filter(|operand| !creates_nothing || !missing(operand))
             .chain(&self.data_files)
             .collect()
+    }
+
+    fn creates_nothing(&self) -> bool {
+        self.writes.is_empty() && self.in_place.as_deref().is_some_and(str::is_empty)
+    }
+
+    /// Whether `operand` is an input only of this GNU reading, while BSD's
+    /// reading of the same words takes it as its script or an option. GNU
+    /// edits it with an empty script and creates nothing, so it rewrites an
+    /// existing file unchanged and skips a missing one.
+    fn phantom(&self, operand: &str) -> bool {
+        self.creates_nothing()
+            && self.script.as_deref().is_none_or(str::is_empty)
+            && self
+                .alternative
+                .as_ref()
+                .is_some_and(|bsd| !bsd.operands.iter().any(|input| input == operand))
     }
 
     /// Every input file either reading edits or reads.
@@ -119,7 +135,11 @@ impl Parsed {
 /// The filter's footprint at `cwd`. When `alone`, the request runs no other
 /// operation that could create a file first, so an in-place input that is
 /// certainly absent names no target. Otherwise, as for any other lstat
-/// failure or a present non-regular input, the footprint is incomplete.
+/// failure or a present non-regular input, the footprint is incomplete. A
+/// missing phantom input, one that only GNU sed edits while BSD sed reads it
+/// as its script, is also absent when `absences_hold`: outside a loop, when no
+/// earlier operation changed the tree, as after `cd`, or each one that did was
+/// an edit in place that creates nothing.
 /// Read-only filters retain missing operands as read targets: the shared path
 /// resolver still checks their ancestors, links, read roots and exclusions.
 /// This requires that no earlier shell operation could create the input
@@ -131,6 +151,7 @@ pub(super) fn collect(
     cwd: &Path,
     alone: bool,
     stable: bool,
+    absences_hold: bool,
 ) -> Option<Targets> {
     let parsed = parse(executable, arguments)?;
     let mut complete = parsed.complete
@@ -139,7 +160,7 @@ pub(super) fn collect(
             .iter()
             .all(|(_, path)| super::native_operand(Path::new(path)));
     let missing = |operand: &str| {
-        alone
+        (alone || absences_hold && parsed.phantom(operand))
             && fs::symlink_metadata(cwd.join(operand))
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     };
@@ -230,6 +251,20 @@ pub(crate) fn read_sources(
     }
     let sources: Vec<_> = parsed.files().into_iter().map(|(_, path)| path).collect();
     (!sources.is_empty()).then_some(sources)
+}
+
+/// Whether the filter is a modeled sed edit in place that keeps no backup and
+/// writes no `w` file in either reading. It renames regular files only over
+/// inputs that exist, so it creates no name and no link.
+pub(crate) fn creates_no_names(executable: &str, arguments: &[String]) -> bool {
+    parse(executable, arguments).is_some_and(|parsed| {
+        parsed.complete
+            && parsed.creates_nothing()
+            && parsed
+                .alternative
+                .as_deref()
+                .is_none_or(Parsed::creates_nothing)
+    })
 }
 
 /// Whether the filter has modeled read-only effects.
@@ -746,7 +781,7 @@ mod tests {
     /// The footprint when earlier shell operations may have changed the tree,
     /// so only `alone` can make a missing input absent.
     fn collect(executable: &str, arguments: &[String], cwd: &Path, alone: bool) -> Option<Targets> {
-        super::collect(executable, arguments, cwd, alone, false)
+        super::collect(executable, arguments, cwd, alone, false, false)
     }
 
     #[test]
@@ -763,13 +798,20 @@ mod tests {
                 .unwrap()
                 .complete
         );
-        let stable = super::collect("sort", &arguments, root.path(), false, true).unwrap();
+        let stable = super::collect("sort", &arguments, root.path(), false, true, false).unwrap();
         assert!(stable.complete);
         assert_eq!(stable.items[0].path, root.path().join("missing.txt"));
+        // Earlier edits in place keep absences, but a read-only filter still
+        // needs `stable`.
+        assert!(
+            !super::collect("sort", &arguments, root.path(), false, false, true)
+                .unwrap()
+                .complete
+        );
         // A missing in-place input still needs a standalone request.
         let edit = vec!["-i".into(), "s/a/b/".into(), "missing.txt".into()];
         assert!(
-            !super::collect("sed", &edit, root.path(), false, true)
+            !super::collect("sed", &edit, root.path(), false, true, true)
                 .unwrap()
                 .complete
         );
@@ -1031,25 +1073,63 @@ mod tests {
     }
 
     #[test]
-    fn a_sole_bsd_style_sed_edit_writes_only_its_existing_input() {
+    fn a_bsd_style_sed_edit_writes_only_its_existing_input_unless_a_script_may_exist() {
+        let arguments = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
         let root = assert_fs::TempDir::new().unwrap();
-        std::fs::write(root.path().join("notes.txt"), "a").unwrap();
-        let words: Vec<String> = ["-i", "", "s/a/b/", "notes.txt"]
-            .iter()
-            .map(|w| (*w).to_owned())
-            .collect();
-        // GNU's input `s/a/b/` is absent; only a request without other
-        // operations may treat it as such.
-        assert!(!collect("sed", &words, root.path(), false).unwrap().complete);
-        let targets = collect("sed", &words, root.path(), true).unwrap();
-        assert!(targets.complete);
-        let entries: Vec<_> = targets
-            .items
-            .iter()
-            .map(|t| (t.action, t.path.clone()))
-            .collect();
         let notes = root.path().join("notes.txt");
-        assert_eq!(entries, [("read", notes.clone()), ("write", notes)]);
+        std::fs::write(&notes, "a").unwrap();
+        for words in [
+            arguments(&["-i", "", "s/a/b/", "notes.txt"]),
+            arguments(&["-i", "", "-e", "s/a/b/", "notes.txt"]),
+        ] {
+            // GNU's inputs `s/a/b/` and `-e` are absent, and stay absent when
+            // the edit is alone or no other operation can have created them.
+            for flags in [[true, false], [false, true]] {
+                let [alone, held] = flags;
+                let targets =
+                    super::collect("sed", &words, root.path(), alone, false, held).unwrap();
+                let entries: Vec<_> = targets
+                    .items
+                    .iter()
+                    .map(|t| (t.action, t.path.clone()))
+                    .collect();
+                assert!(targets.complete, "{words:?} {flags:?}");
+                assert_eq!(
+                    entries,
+                    [("read", notes.clone()), ("write", notes.clone())],
+                    "{words:?} {flags:?}"
+                );
+            }
+            // Another operation could have made one a link to read, such as a
+            // later step of a loop whose body changes nothing before the edit.
+            let targets = super::collect("sed", &words, root.path(), false, true, false).unwrap();
+            assert!(!targets.complete, "{words:?}");
+            assert!(
+                targets
+                    .unavailable
+                    .iter()
+                    .all(|(path, code)| *code == "edit_input_absent" && *path != notes),
+                "{words:?}"
+            );
+        }
+        // The edit's own missing input still needs a standalone request.
+        let words = arguments(&["-i", "", "s/a/b/", "gone.txt"]);
+        assert!(
+            !super::collect("sed", &words, root.path(), false, true, true)
+                .unwrap()
+                .complete
+        );
+        // A phantom that exists is edited, and stays a checked target.
+        std::fs::write(root.path().join("p"), "a").unwrap();
+        let words = arguments(&["-i", "", "p", "notes.txt"]);
+        let targets = super::collect("sed", &words, root.path(), false, true, false).unwrap();
+        assert!(targets.complete);
+        assert!(
+            targets
+                .items
+                .iter()
+                .any(|t| t.action == "write" && t.path == root.path().join("p"))
+        );
     }
 
     #[test]
