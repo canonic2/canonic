@@ -619,33 +619,12 @@ pub(crate) fn prepare(
     installed: Installed,
     pick: Option<Picker<'_>>,
 ) -> Result<Prepared> {
-    if args.remove
-        && (!args.agents.is_empty() || !args.servers.is_empty() || args.repair_hooks || args.adopt)
-    {
-        return Err(Error::InvalidSelection(
-            "--remove withdraws every entry at this scope; it takes no --agent, --server, --adopt or --repair-hooks"
-                .into(),
-        ));
-    }
+    check_removal(args)?;
     let (root, marker) = locate(cli, args.scope)?;
-    let mut finished = None;
-    if let Some(pending) = unfinished::assess(&root, Some(environment))? {
-        if args.dry_run {
-            return Ok(Prepared::Report(json!({
-                "root": root.path,
-                "scope": root.scope,
-                "unfinished_publication": pending.review(),
-                "notes": ["`hub setup` finishes or discards this publication first, then reviews the publication again"],
-                "applied": false,
-            })));
-        }
-        if !pending.finishable() {
-            return Ok(Prepared::Discard(Box::new(pending)));
-        }
-        let review = pending.review();
-        pending.finish(environment)?;
-        finished = Some(review);
-    }
+    let finished = match settle_unfinished(&root, args, environment)? {
+        Ok(finished) => finished,
+        Err(prepared) => return Ok(prepared),
+    };
     let scoped = !args.servers.is_empty();
     let onboarding = if args.remove || scoped {
         if args.remove && marker.is_some() {
@@ -739,6 +718,47 @@ pub(crate) fn prepare(
         runtime_config: cli.config.clone(),
         onboarding,
     })))
+}
+
+/// Refuse `--remove` combined with a selection: it withdraws every entry.
+fn check_removal(args: &SetupArgs) -> Result<()> {
+    if args.remove
+        && (!args.agents.is_empty() || !args.servers.is_empty() || args.repair_hooks || args.adopt)
+    {
+        return Err(Error::InvalidSelection(
+            "--remove withdraws every entry at this scope; it takes no --agent, --server, --adopt or --repair-hooks"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Finish a publication an earlier run left unfinished and return its review.
+/// A dry run reports it instead, and one that can't be finished is returned
+/// for discarding; either way `prepare` returns that result unchanged.
+fn settle_unfinished(
+    root: &Root,
+    args: &SetupArgs,
+    environment: &Environment,
+) -> Result<std::result::Result<Option<Value>, Prepared>> {
+    let Some(pending) = unfinished::assess(root, Some(environment))? else {
+        return Ok(Ok(None));
+    };
+    if args.dry_run {
+        return Ok(Err(Prepared::Report(json!({
+            "root": root.path,
+            "scope": root.scope,
+            "unfinished_publication": pending.review(),
+            "notes": ["`hub setup` finishes or discards this publication first, then reviews the publication again"],
+            "applied": false,
+        }))));
+    }
+    if !pending.finishable() {
+        return Ok(Err(Prepared::Discard(Box::new(pending))));
+    }
+    let review = pending.review();
+    pending.finish(environment)?;
+    Ok(Ok(Some(review)))
 }
 
 /// Ask once on first use. Only --select reopens a saved choice.

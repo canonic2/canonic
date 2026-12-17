@@ -2363,10 +2363,6 @@ fn pause_managed_grant(project: &Path) -> PathBuf {
 
 #[cfg(target_os = "macos")]
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one grant's approved, paused and widened checkouts on one project"
-)]
 fn managed_checkout_continues_the_projects_reviewed_managed_mcp_grant() {
     let mut manager = Manager::new();
     let home = manager.project.with_file_name("home");

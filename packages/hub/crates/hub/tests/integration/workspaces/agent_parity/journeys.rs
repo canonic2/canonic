@@ -3,7 +3,7 @@ use super::*;
 
 /// Check the executable on PATH independently of the development target and
 /// any running MCP connection. Only preview, since release builds ignore
-/// HUB_TEST_USER_DIR. Never start a manager or publish agent settings.
+/// `HUB_TEST_USER_DIR`. Never start a manager or publish agent settings.
 #[test]
 #[ignore = "requires an installed Hub CLI"]
 fn installed_cli_and_new_mcp_session_preview_the_same_project() {

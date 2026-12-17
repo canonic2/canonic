@@ -368,6 +368,7 @@ fn plugin_source<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<String>, D::Error> {
     use sha2::{Digest, Sha256};
+    use std::fmt::Write;
     let plugin = Option::<Value>::deserialize(deserializer)?;
     let Some(value) = plugin else {
         return Ok(None);
@@ -376,7 +377,6 @@ fn plugin_source<'de, D: serde::Deserializer<'de>>(
         return Ok(Some(source));
     }
     let source = include_str!("shield-opencode-v1.mjs");
-    use std::fmt::Write;
     let mut digest = String::with_capacity(64);
     for byte in Sha256::digest(source.as_bytes()) {
         write!(digest, "{byte:02x}").map_err(serde::de::Error::custom)?;

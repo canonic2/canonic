@@ -712,7 +712,7 @@ impl State {
 
     fn codex_offset(&self) -> usize {
         self.observed_offset()
-            .max(self.codex_frame.saturating_sub(self.start) as usize)
+            .max(usize::try_from(self.codex_frame.saturating_sub(self.start)).unwrap_or(usize::MAX))
     }
 
     /// Advances the observation watermark past all retained bytes and clears

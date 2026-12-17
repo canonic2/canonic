@@ -442,6 +442,35 @@ fn discard_review(review: &Value) -> String {
     )
 }
 
+/// The enforcement and permission notices and skipped agents that end a review.
+fn notice_lines(value: &Value) -> Vec<String> {
+    let mut lines = strings(&value["enforcement_notices"])
+        .filter(|notice| {
+            value["shield"]["status"].is_null()
+                || *notice != super::publication::SHIELD_AUTHORITY_NOTICE
+        })
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    lines.extend(strings(&value["permission_notices"]).map(str::to_owned));
+    let notices_shown = value["permission_notices"].as_array().map_or(0, Vec::len) as u64;
+    let more_notices = value["permission_notices_total"]
+        .as_u64()
+        .unwrap_or(0)
+        .saturating_sub(notices_shown);
+    if more_notices > 0 {
+        lines.push(format!(
+            "{more_notices} more permission notices. See details."
+        ));
+    }
+    let skipped = value["agents_skipped"].as_array().map_or(0, Vec::len);
+    if skipped > 0 {
+        lines.push(format!(
+            "Skipped {skipped} unsupported agent(s); see details."
+        ));
+    }
+    lines
+}
+
 pub(crate) fn human(review: &Value) -> String {
     if review["state"] == "disabled" {
         return "Agent integrations are off. Use hub setup --select to choose agents.".into();
@@ -518,31 +547,7 @@ pub(crate) fn human(review: &Value) -> String {
         let inspection = value["inspection"].as_str().unwrap_or(INSPECTION);
         lines.push(format!("Details: {inspection}"));
     }
-    lines.extend(
-        strings(&value["enforcement_notices"])
-            .filter(|notice| {
-                value["shield"]["status"].is_null()
-                    || *notice != super::publication::SHIELD_AUTHORITY_NOTICE
-            })
-            .map(str::to_owned),
-    );
-    lines.extend(strings(&value["permission_notices"]).map(str::to_owned));
-    let notices_shown = value["permission_notices"].as_array().map_or(0, Vec::len) as u64;
-    let more_notices = value["permission_notices_total"]
-        .as_u64()
-        .unwrap_or(0)
-        .saturating_sub(notices_shown);
-    if more_notices > 0 {
-        lines.push(format!(
-            "{more_notices} more permission notices. See details."
-        ));
-    }
-    let skipped = value["agents_skipped"].as_array().map_or(0, Vec::len);
-    if skipped > 0 {
-        lines.push(format!(
-            "Skipped {skipped} unsupported agent(s); see details."
-        ));
-    }
+    lines.extend(notice_lines(&value));
     lines
         .join("\n")
         .chars()
