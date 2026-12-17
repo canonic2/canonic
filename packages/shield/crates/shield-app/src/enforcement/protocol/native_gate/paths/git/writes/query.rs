@@ -6,12 +6,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Where inspection Git runs: its folder and, for a verified explicit layout,
+/// the repository and worktree the submitted command named.
+#[derive(Clone, Copy)]
+pub(super) struct Repo<'a> {
+    pub(super) base: &'a Path,
+    pub(super) layout: Option<(&'a Path, &'a Path)>,
+}
+
 pub(in crate::enforcement::protocol::native_gate::paths::git) fn worktree_root(
     base: &Path,
 ) -> Option<std::path::PathBuf> {
     let deadline = Instant::now() + Duration::from_secs(2);
     crate::diagnostics::trace::count("git.worktree_root_queries", 1);
-    let mut discover = command(base)?;
+    let mut discover = command(Repo { base, layout: None })?;
     discover.args(["rev-parse", "--path-format=absolute", "--show-toplevel"]);
     let text = stdout(discover, deadline)?;
     let text = text.strip_suffix('\n')?;
@@ -30,7 +38,7 @@ pub(in crate::enforcement::protocol::native_gate::paths::git) fn all_commits(
     names: &[&str],
 ) -> bool {
     let deadline = Instant::now() + Duration::from_secs(2);
-    let Some(mut check) = command(base) else {
+    let Some(mut check) = command(Repo { base, layout: None }) else {
         return false;
     };
     check.args(["cat-file", "--batch-check=%(objecttype)"]);
@@ -47,29 +55,43 @@ pub(in crate::enforcement::protocol::native_gate::paths::git) fn all_commits(
         })
 }
 
-/// The inspection Git, running in `base`; None when the host has none.
+/// The inspection Git, running in `repo`; None when the host has none.
 #[cfg(not(windows))]
 #[expect(
     clippy::unnecessary_wraps,
     reason = "Windows can lack a usable Git; both share one signature"
 )]
-fn command(base: &Path) -> Option<Command> {
+fn command(repo: Repo<'_>) -> Option<Command> {
     let mut command = Command::new(crate::execution::GIT_EXECUTABLE);
     command
-        .current_dir(base)
+        .current_dir(repo.base)
         .env_clear()
         .args(crate::execution::GIT_SETTINGS);
+    if let Some((git_dir, work_tree)) = repo.layout {
+        command
+            .arg("--git-dir")
+            .arg(git_dir)
+            .arg("--work-tree")
+            .arg(work_tree);
+    }
     configure(&mut command, "/dev/null");
     Some(command)
 }
 
 #[cfg(windows)]
-fn command(base: &Path) -> Option<Command> {
+fn command(repo: Repo<'_>) -> Option<Command> {
     let mut command = shield_native::windows_git_command().ok()?;
     command
         .arg("-C")
-        .arg(shield_native::windows_git_path(base).ok()?)
+        .arg(shield_native::windows_git_path(repo.base).ok()?)
         .args(shield_native::GIT_SETTINGS.map(|setting| setting.replace("/dev/null", "NUL")));
+    if let Some((git_dir, work_tree)) = repo.layout {
+        command
+            .arg("--git-dir")
+            .arg(shield_native::windows_git_path(git_dir).ok()?)
+            .arg("--work-tree")
+            .arg(shield_native::windows_git_path(work_tree).ok()?);
+    }
     configure(&mut command, "NUL");
     Some(command)
 }
@@ -207,7 +229,7 @@ fn execute_with(
     Some((status?, bytes, total))
 }
 
-pub(super) fn run(base: &Path, owner: &Path, root: &Path, query: &Query) -> Option<bool> {
+pub(super) fn run(base: Repo<'_>, owner: &Path, root: &Path, query: &Query) -> Option<bool> {
     let deadline = Instant::now() + Duration::from_secs(2);
     let paths = match query {
         Query::Diff { paths, .. }
@@ -262,7 +284,7 @@ pub(super) fn run(base: &Path, owner: &Path, root: &Path, query: &Query) -> Opti
 /// against its base, the working tree it merges into against that base (where
 /// a rename can carry a stashed edit), and any untracked-file parent.
 fn stash(
-    base: &Path,
+    base: Repo<'_>,
     reference: &str,
     paths: &[std::path::PathBuf],
     deadline: Instant,
@@ -321,7 +343,7 @@ const REBASE_COMMITS: usize = 500;
 /// applying, dropping or stopping (exec, merge, label, reset, update-ref), the
 /// apply backend's patch queue, or unreadable state is unknown.
 fn rebase(
-    base: &Path,
+    base: Repo<'_>,
     step: RebaseStep,
     paths: &[std::path::PathBuf],
     deadline: Instant,
@@ -447,7 +469,7 @@ fn object_id(word: &str) -> bool {
 /// each commit and its first parent (a root commit is unknown), then one
 /// `git diff-tree --stdin` over every commit and parent-to-`HEAD` pair.
 fn touched(
-    base: &Path,
+    base: Repo<'_>,
     ids: &[&str],
     paths: &[std::path::PathBuf],
     deadline: Instant,
@@ -490,7 +512,7 @@ fn touched(
 }
 
 fn diff(
-    base: &Path,
+    base: Repo<'_>,
     options: &[&str],
     revisions: &[impl AsRef<std::ffi::OsStr>],
     paths: &[std::path::PathBuf],

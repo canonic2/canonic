@@ -719,6 +719,9 @@ struct Invocation<'a> {
     execution_override: bool,
     /// Only directory and output globals leave fixed Git inspection equivalent.
     ordinary: bool,
+    /// Like `ordinary`, also admitting `--git-dir` and `--work-tree`, which
+    /// inspection can repeat when they name a verified layout.
+    layout_ordinary: bool,
     layout: Layout<'a>,
 }
 
@@ -807,14 +810,16 @@ impl<'a> Invocation<'a> {
             } else if VALUED_GLOBALS.contains(&word) {
                 let value = *arguments.get(index + 1)?;
                 layout.record(word, value);
-                elsewhere |= ["--git-dir", "--work-tree"].contains(&word);
-                ordinary = false;
+                let relocates = ["--git-dir", "--work-tree"].contains(&word);
+                elsewhere |= relocates;
+                ordinary &= relocates;
                 index += 2;
             } else if (name != word && VALUED_GLOBALS.contains(&name))
                 || FLAG_GLOBALS.contains(&word)
                 || name == "--exec-path"
             {
-                elsewhere |= ["--git-dir", "--work-tree"].contains(&name);
+                let relocates = name != word && ["--git-dir", "--work-tree"].contains(&name);
+                elsewhere |= relocates;
                 elsewhere |= word == "--bare";
                 if let Some((_, value)) = word.split_once('=') {
                     layout.record(name, value);
@@ -822,19 +827,21 @@ impl<'a> Invocation<'a> {
                 layout.unverified |=
                     matches!(name, "--bare" | "--glob-pathspecs" | "--icase-pathspecs");
                 execution_override |= name == "--exec-path";
-                ordinary &= [
-                    "--no-pager",
-                    "-P",
-                    "-p",
-                    "--paginate",
-                    "--no-optional-locks",
-                    "--no-advice",
-                ]
-                .contains(&word);
+                ordinary &= relocates
+                    || [
+                        "--no-pager",
+                        "-P",
+                        "-p",
+                        "--paginate",
+                        "--no-optional-locks",
+                        "--no-advice",
+                    ]
+                    .contains(&word);
                 index += 1;
             } else if word.starts_with('-') {
                 return None;
             } else {
+                let relocated = layout.git_dir.is_some() || layout.work_tree.is_some();
                 return Some(Self {
                     arguments,
                     subcommand: word,
@@ -842,7 +849,8 @@ impl<'a> Invocation<'a> {
                     directories,
                     elsewhere,
                     execution_override,
-                    ordinary,
+                    ordinary: ordinary && !relocated,
+                    layout_ordinary: ordinary,
                     layout,
                 });
             }
@@ -863,9 +871,10 @@ impl<'a> Invocation<'a> {
             .fold(cwd.to_path_buf(), |base, directory| {
                 resolved(directory, &base)
             });
-        let explicit_worktree = cwd_known
+        let (explicit_git_dir, explicit_worktree) = cwd_known
             .then(|| self.explicit_worktree(root, &base))
-            .flatten();
+            .flatten()
+            .unzip();
         Reach {
             root,
             base,
@@ -873,23 +882,23 @@ impl<'a> Invocation<'a> {
             known: cwd_known && !self.elsewhere,
             root_query: self.ordinary,
             worktree: OnceCell::new(),
+            explicit_git_dir,
             explicit_worktree,
             scope_known: !self.layout.unverified && !self.execution_override,
         }
     }
 
-    /// A worktree named by one `--git-dir` and one `--work-tree` inside the
-    /// project that contains Git's working directory.
-    fn explicit_worktree(&self, root: &Path, base: &Path) -> Option<PathBuf> {
+    /// The repository and worktree named by one `--git-dir` and one
+    /// `--work-tree` inside the project that contains Git's working directory.
+    fn explicit_worktree(&self, root: &Path, base: &Path) -> Option<(PathBuf, PathBuf)> {
         if self.execution_override {
             return None;
         }
         let (metadata, tree) = self.explicit_layout()?;
+        let git_dir = resolved(metadata, base);
         let worktree = resolved(tree, base);
-        (resolved(metadata, base).starts_with(root)
-            && worktree.starts_with(root)
-            && base.starts_with(&worktree))
-        .then_some(worktree)
+        (git_dir.starts_with(root) && worktree.starts_with(root) && base.starts_with(&worktree))
+            .then_some((git_dir, worktree))
     }
 }
 
@@ -943,6 +952,8 @@ struct Reach<'a> {
     /// Whether the submitted globals permit literal top-pathspec narrowing.
     root_query: bool,
     worktree: OnceCell<Option<PathBuf>>,
+    /// Set with `explicit_worktree` for a verified `--git-dir`/`--work-tree` pair.
+    explicit_git_dir: Option<PathBuf>,
     explicit_worktree: Option<PathBuf>,
     scope_known: bool,
 }
@@ -980,6 +991,13 @@ impl Reach<'_> {
         self.explicit_worktree
             .as_deref()
             .or_else(|| self.worktree())
+    }
+
+    /// The verified explicit repository and worktree inspection Git must name.
+    fn explicit_layout(&self) -> Option<(&Path, &Path)> {
+        self.explicit_git_dir
+            .as_deref()
+            .zip(self.explicit_worktree.as_deref())
     }
 
     /// Literal pathspecs use Git's cwd, or the discovered worktree for top magic.

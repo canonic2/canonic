@@ -357,6 +357,84 @@ fn git(root: &Path, arguments: &[&str]) -> String {
 }
 
 #[test]
+fn verified_explicit_layouts_ask_git_in_that_layout() {
+    let (_folder, root) = project();
+    let entry = root.join(".gate/repos/public");
+    std::fs::create_dir_all(&entry).unwrap();
+    git(&entry, &["init", "-q"]);
+    let layout = ["--git-dir=.gate/repos/public/.git", "--work-tree=."];
+    let in_layout = |rest: &[&str]| git(&root, &[&layout[..], rest].concat());
+    std::fs::write(root.join("src/app.txt"), "Acme source\n").unwrap();
+    in_layout(&["add", "--", ".shield", "src"]);
+    in_layout(&["commit", "-q", "-m", "Acme base"]);
+    in_layout(&["switch", "-q", "-c", "acme-source"]);
+    std::fs::write(root.join("src/app.txt"), "Acme topic\n").unwrap();
+    in_layout(&["commit", "-q", "-am", "Acme source change"]);
+    in_layout(&["switch", "-q", "-c", "acme-policy", "main"]);
+    std::fs::write(
+        root.join(".shield/config.yml"),
+        "schema_version: 1\n# Acme\n",
+    )
+    .unwrap();
+    in_layout(&["commit", "-q", "-am", "Acme policy change"]);
+    in_layout(&["switch", "-q", "main"]);
+    let level = |rest: &[&str], cwd: &Path| {
+        let arguments = [&layout[..], rest].concat();
+        policy_files(&arguments, &root, cwd, true, guard()).0
+    };
+    for spelled in [
+        &["--git-dir", ".gate/repos/public/.git", "--work-tree", "."][..],
+        &layout,
+    ] {
+        let arguments = [spelled, &["rebase", "acme-source"]].concat();
+        assert_eq!(
+            policy_files(&arguments, &root, &root, true, guard()).0,
+            Protection::None,
+            "{arguments:?}"
+        );
+    }
+    assert_eq!(level(&["merge", "acme-source"], &root), Protection::None);
+    assert_eq!(
+        level(&["reset", "--hard", "acme-source"], &root),
+        Protection::None
+    );
+    // A change to the policy files, a pull and an unverified layout still ask.
+    assert_eq!(
+        level(&["rebase", "acme-policy"], &root),
+        Protection::Undetermined
+    );
+    assert_eq!(
+        level(&["pull", "--rebase", "origin", "main"], &root),
+        Protection::Undetermined
+    );
+    let outside = assert_fs::TempDir::new().unwrap();
+    let outside = outside.path().canonicalize().unwrap();
+    let foreign = format!("--git-dir={}", outside.join(".git").display());
+    assert_eq!(
+        policy_files(
+            &[&foreign, "--work-tree=.", "rebase", "acme-source"],
+            &root,
+            &root,
+            true,
+            guard()
+        )
+        .0,
+        Protection::Undetermined
+    );
+    assert_eq!(
+        policy_files(
+            &["--git-dir=.gate/repos/public/.git", "rebase", "acme-source"],
+            &root,
+            &root,
+            true,
+            guard()
+        )
+        .0,
+        Protection::Undetermined
+    );
+}
+
+#[test]
 fn root_pathspecs_resolve_from_the_git_worktree_including_gate_entries() {
     let (_folder, root) = project();
     let entry = root.join(".gate/repos/public");

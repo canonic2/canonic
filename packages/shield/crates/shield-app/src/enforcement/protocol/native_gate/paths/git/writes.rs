@@ -36,14 +36,16 @@ pub(super) fn policy_files(
     cwd_known: bool,
     guard: Guard<'_>,
 ) -> Finding {
-    policy_files_with(
-        arguments,
-        root,
-        cwd,
-        cwd_known,
-        guard,
-        &|target, question| query::run(&target.base, root, target.worktree()?, question),
-    )
+    policy_files_with(arguments, root, cwd, cwd_known, guard, &ask_git)
+}
+
+/// Answers a query with read-only Git in the target's folder and layout.
+fn ask_git(target: &Target, question: &Query) -> Option<bool> {
+    let repo = query::Repo {
+        base: &target.base,
+        layout: target.reach.explicit_layout(),
+    };
+    query::run(repo, target.reach.root, target.worktree()?, question)
 }
 
 /// Answers a [`Query`] in a folder: whether it finds a change, None when
@@ -80,9 +82,7 @@ pub(super) fn unknown(arguments: &[&str]) -> Finding {
 }
 
 pub(super) fn inspect(invocation: &Invocation<'_>, reach: &Reach<'_>) -> super::super::Inspection {
-    inspect_with(invocation, reach, &|target, question| {
-        query::run(&target.base, reach.root, target.worktree()?, question)
-    })
+    inspect_with(invocation, reach, &ask_git)
 }
 
 fn inspect_with(
@@ -103,7 +103,8 @@ fn inspect_with(
             )
             .collect(),
         base: reach.base.clone(),
-        known: reach.known,
+        // A verified explicit layout names where Git runs as surely as discovery.
+        known: reach.known || reach.explicit_layout().is_some(),
         reach,
         mapped: std::cell::OnceCell::new(),
         file: crate::layout::config_file(root),
@@ -124,10 +125,12 @@ fn inspect_with(
     if paths.0 != Protection::None {
         return super::super::Inspection::plain(paths);
     }
+    let ordinary =
+        invocation.ordinary || (invocation.layout_ordinary && reach.explicit_layout().is_some());
     super::super::Inspection::plain(settle(
         tree::plan(&target, invocation.subcommand, rest),
         &target,
-        invocation.ordinary,
+        ordinary,
         ask,
     ))
 }
@@ -462,7 +465,7 @@ impl Target<'_> {
         result
     }
     fn worktree(&self) -> Option<&Path> {
-        self.reach.worktree()
+        self.reach.read_worktree()
     }
 
     fn paths(&self) -> &[PathBuf] {
