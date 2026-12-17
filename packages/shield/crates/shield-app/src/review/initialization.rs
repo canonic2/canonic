@@ -137,13 +137,9 @@ pub(crate) struct Onboarding {
 
 impl Onboarding {
     #[cfg(all(test, unix))]
-    pub(crate) fn fixture(
-        root: &Path,
-        profile: Option<crate::policy::Profile>,
-        agents: &[String],
-    ) -> Result<Self, Error> {
-        if profile.is_none() && !crate::layout::discovery_root(root) {
-            return Self::prepare(root, None, agents);
+    pub(crate) fn fixture(root: &Path, baseline: bool, agents: &[String]) -> Result<Self, Error> {
+        if !baseline && !crate::layout::discovery_root(root) {
+            return Self::prepare(root, false, agents);
         }
         Self::with_plan(
             root,
@@ -152,23 +148,18 @@ impl Onboarding {
         )
     }
 
-    pub(crate) fn prepare(
-        root: &Path,
-        profile: Option<crate::policy::Profile>,
-        agents: &[String],
-    ) -> Result<Self, Error> {
+    pub(crate) fn prepare(root: &Path, baseline: bool, agents: &[String]) -> Result<Self, Error> {
         if crate::layout::discovery_root(root) {
             return Err(Error::Invalid(
                 "project already initialized; use setup to inspect or repair the registration",
             ));
         }
         let plan = Self::integration(root, agents)?;
-        let initial = profile
-            .map(|profile| {
-                super::packs::bootstrap::acquire(root, profile, &super::registries::fetcher())
-            })
-            .transpose()?
-            .unwrap_or_default();
+        let initial = if baseline {
+            super::packs::bootstrap::acquire(root, &super::registries::fetcher())?
+        } else {
+            super::packs::bootstrap::Initial::default()
+        };
         Self::with_plan(root, plan, initial)
     }
 

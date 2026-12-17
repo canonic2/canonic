@@ -11,7 +11,7 @@ by default. The table uses that location.
 
 | File | Committed | Holds |
 | --- | --- | --- |
-| `.shield/config.yml` | Yes | Selected packs and profiles, pack settings, connections, shared settings |
+| `.shield/config.yml` | Yes | Selected packs, pack settings and rule overrides, connections, shared settings |
 | `.shield/rules.yml` | Yes | Your project's custom rules |
 | `.shield/shield.lock` | Yes | The exact pack releases the configuration selects |
 | `.shield/config.local.yml` | Ignored by default | Your own settings and pack values, layered over `config.yml` |
@@ -162,7 +162,7 @@ Shield can add and record it again. Repair malformed settings before retrying.
 `shield status` and `shield doctor` identify legacy project policy. Run
 `shield policy migrate --dry-run --json` to inspect the planned change, then
 `shield policy migrate` to review and confirm the exact candidate. Migration
-keeps selected packs and profiles, authored rules, and shared and local
+keeps selected packs and their settings, authored rules, and shared and local
 ownership. Existing configured roots become explicit grants. Session and
 default modes and legacy argv grants stop applying to the project. Explicit
 policy supports [temporary policy batches](session-grants.md) and
@@ -195,7 +195,7 @@ Change policy with the commands, which show the change, ask you to confirm it
 once in the terminal and write the files:
 
 ```sh
-shield pack add acme/node --profile recommended
+shield pack add acme/node
 shield rule add
 shield policy review
 ```
@@ -298,5 +298,14 @@ hook opens the project, writes any settings an earlier version held into
 `config.local.yml`, and keeps a private recovery copy. Existing approvals keep
 their scope, expiry and single use. `shield status` reports the conversion for
 seven days.
+
+Shield reads permission packs in pack format 2 and pack selections without a
+profile. It refuses a pack in format 1, a pack selection in `config.yml` or
+`config.local.yml` that names a `profile` or `variables`, and saved review
+state that records pack profiles, and the message names the recovery: delete
+the `packs` and `disabled` entries from both configuration files, then re-add
+each pack with `shield pack add`, which installs registry releases in pack
+format 2. See
+[troubleshooting](troubleshooting.md#a-pack-or-pack-selection-is-refused-as-unsupported).
 
 For recovery by symptom, use [troubleshooting](troubleshooting.md).

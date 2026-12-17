@@ -25,7 +25,6 @@ pub struct ResolvedMcp {
 pub struct McpMatch {
     pack: String,
     version: String,
-    profile: crate::policy::Profile,
     integration: String,
 }
 
@@ -90,8 +89,7 @@ impl Plan {
                 {
                     continue;
                 }
-                for (tool, decision) in permissions {
-                    let decision = decision.selected(pack.profile);
+                for (tool, &decision) in permissions {
                     decisions
                         .entry(tool.clone())
                         .and_modify(|current| *current = (*current).max(decision))
@@ -178,7 +176,6 @@ impl Plan {
                     resolved.matches.push(McpMatch {
                         pack: pack.document.id.clone(),
                         version: pack.document.version.clone(),
-                        profile: pack.profile,
                         integration: name.clone(),
                     });
                 }

@@ -124,7 +124,7 @@ fn manifest(sources: &Path, digest: &str) -> Option<Value> {
     Some(Value::Object(candidate)).filter(|candidate| candidate["config"].is_string())
 }
 
-/// Each selected pack by identity, with its version and profile.
+/// Each selected pack by identity, with its version and settings.
 fn packs(candidate: &Value) -> BTreeMap<String, Value> {
     let Ok(merged) = crate::configuration::layers::merged(candidate) else {
         return BTreeMap::new();
@@ -138,11 +138,15 @@ fn packs(candidate: &Value) -> BTreeMap<String, Value> {
                 Some(registry) => format!("{registry}/{}", row["id"].as_str().unwrap_or("?")),
                 None => row["id"].as_str().unwrap_or("?").to_owned(),
             };
-            let layer = if row["layer"] == "local" { "local" } else { "project" };
+            let layer = if row["layer"] == "local" {
+                "local"
+            } else {
+                "project"
+            };
             (
                 format!("{id} ({layer})"),
-                json!({"version":row["version"],"profile":row["profile"],
-                    "variables":row["variables"],"overrides":row["overrides"],"local":row["local"]}),
+                json!({"version":row["version"],
+                    "settings":row["settings"],"overrides":row["overrides"],"local":row["local"]}),
             )
         })
         .collect()

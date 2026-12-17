@@ -6,7 +6,8 @@ use canonic_registry_kit::{
 };
 use std::time::Duration;
 
-fn historical_installed(context: &Context) -> (State, Vec<Value>, Vec<String>) {
+/// Two installed packs recovered from the project files, each asking for `git status`.
+fn project_files_installed(context: &Context) -> (State, Vec<Value>, Vec<String>) {
     let mut before =
         crate::review::storage::Store::open(std::path::Path::new(&context.project_root))
             .unwrap()
@@ -17,24 +18,18 @@ fn historical_installed(context: &Context) -> (State, Vec<Value>, Vec<String>) {
     let mut artifacts = Vec::new();
     let mut locks = Vec::new();
     for name in ["keep", "remove"] {
-        // The actual old matcher/profile schema, including the obsolete engine
-        // range, must remain usable only as exact retained source.
-        let bytes = json!({"schema_version":1,"id":format!("acme/{name}"),"version":"0.1.0",
-            "description":"Historical maintenance fixture","license":"MIT","maintainers":["Acme"],
-            "engine":"^0.1.0","capabilities":["argv-v1"],"rules":[{
-                "id":"inspect","matcher":{"executable":"git","arguments":{"kind":"exact","values":["status"]}},
-                "reason":"Inspect","profiles":{"loose":"allow","recommended":"ask","strict":"deny"}}]}).to_string();
-        assert!(
-            Pack::from_yaml(&bytes).is_err(),
-            "fresh acquisition stays strict"
-        );
+        let bytes = json!({"schema_version":2,"kind":"pack","id":format!("acme/{name}"),"version":"0.1.0",
+            "description":"Acme maintenance fixture","license":"MIT","maintainers":["Acme"],
+            "engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1"],"rules":[{
+                "id":"inspect","decision":"ask","reason":"Inspect",
+                "conditions":{"domain":"argv","executable":"git","arguments":{"kind":"exact","values":["status"]}}}]}).to_string();
         let digest = policy::fingerprint(bytes.as_bytes());
         let path = format!("{name}.yml");
-        selections.push(json!({"id":format!("acme/{name}"),"registry_identity":"main","version":"0.1.0","profile":"recommended","path":path}));
-        locks.push(json!({"id":format!("main/acme/{name}"),"version":"0.1.0","profile":"recommended","artifact":{"path":path,"digest":digest}}));
+        selections.push(json!({"id":format!("acme/{name}"),"registry_identity":"main","version":"0.1.0","path":path}));
+        locks.push(json!({"id":format!("main/acme/{name}"),"version":"0.1.0","artifact":{"path":path,"digest":digest}}));
         rows.push(
             json!({"selector":format!("pack:{name}"),"id":format!("acme/{name}"),
-            "version":"0.1.0","profile":"recommended","source_identity":"main",
+            "version":"0.1.0","source_identity":"main",
             "source_alias":"project-files","digest":digest,"direct":true,"pinned":true}),
         );
         artifacts.push(bytes);
@@ -42,15 +37,15 @@ fn historical_installed(context: &Context) -> (State, Vec<Value>, Vec<String>) {
     let config = json!({"schema_version":1,"packs":selections}).to_string();
     before.candidates.insert("project".into(), json!({"schema_version":1,"kind":"candidate-bundle",
         "trust":"unverified","config":config,"packs":artifacts,"rules":null,
-        "lock":{"schema_version":1,"kind":"local-candidate","config_digest":policy::fingerprint(config.as_bytes()),"packs":locks,"rules":null}}));
+        "lock":{"schema_version":2,"kind":"local-candidate","config_digest":policy::fingerprint(config.as_bytes()),"packs":locks,"rules":null}}));
     before.operator["installed"] = json!(rows);
     (before, rows, artifacts)
 }
 
 #[test]
-fn historical_installed_packs_support_removal_and_offline_profile_changes() {
+fn installed_packs_support_removal_and_offline_rebuilds() {
     let (_root, context) = crate::review::tests::enrolled();
-    let (mut before, rows, artifacts) = historical_installed(&context);
+    let (mut before, rows, artifacts) = project_files_installed(&context);
     let (candidate, meta) = mutations::remove(&before, "acme/remove").unwrap();
     assert_eq!(candidate["packs"], json!([artifacts[0]]));
     assert_eq!(meta["installed"].as_array().unwrap().len(), 1);
@@ -59,12 +54,10 @@ fn historical_installed_packs_support_removal_and_offline_profile_changes() {
     assert_eq!(meta["installed"][0]["dependencies"], json!([]));
     before.candidates.insert("project".into(), candidate);
     before.operator = meta.clone();
-    let mut strict = meta;
-    strict["installed"][0]["profile"] = json!("strict");
     let (candidate, meta) = prepare(
         &context,
         &before,
-        strict,
+        meta,
         &[artifacts[0].clone()],
         0,
         false,
@@ -73,7 +66,7 @@ fn historical_installed_packs_support_removal_and_offline_profile_changes() {
     .unwrap();
     assert_eq!(candidate["packs"], json!([artifacts[0]]));
     assert_eq!(meta["installed"][0]["selector"], "pack:keep");
-    assert_eq!(meta["installed"][0]["profile"], "strict");
+    assert!(meta["installed"][0].get("profile").is_none());
     let bundle: crate::configuration::Bundle = serde_json::from_value(candidate).unwrap();
     let evaluator = crate::configuration::Evaluator::new(vec![(
         policy::Scope::Project,
@@ -88,7 +81,7 @@ fn historical_installed_packs_support_removal_and_offline_profile_changes() {
     };
     assert_eq!(
         evaluator.evaluate(&request).unwrap().decision,
-        policy::Decision::Deny
+        policy::Decision::Ask
     );
     let mut changed = rows[0].clone();
     changed["digest"] = json!("0".repeat(64));
@@ -99,35 +92,27 @@ fn historical_installed_packs_support_removal_and_offline_profile_changes() {
 }
 
 #[test]
-fn local_profile_replacement_and_removal_preserve_the_shared_configuration_and_lock() {
+fn local_readd_and_removal_preserve_the_shared_configuration_and_lock() {
     let (_root, context) = crate::review::tests::enrolled();
-    let (mut before, _, _) = historical_installed(&context);
-    // Normalize the historical fixture into a complete, captured bundle.
+    let (mut before, _, _) = project_files_installed(&context);
+    // Normalize the fixture into a complete, captured bundle.
     let rows = before.operator["installed"].as_array_mut().unwrap();
     let bytes: Vec<String> =
         serde_json::from_value(before.candidates["project"]["packs"].clone()).unwrap();
     let source = super::super::rebuild(&before.candidates["project"], rows, &bytes, None).unwrap();
     before.candidates.insert("project".into(), source.clone());
-    let shared: Value = policy::parse(source["config"].as_str().unwrap()).unwrap();
+    // Adding an installed pack again in the local layer changes nothing.
     let (candidate, metadata) =
-        super::super::prepare_add(&context, &before, "acme/keep", Some(Profile::Strict), true)
-            .unwrap();
-    assert_eq!(
-        policy::parse::<Value>(candidate["config"].as_str().unwrap()).unwrap(),
-        shared
-    );
-    assert_eq!(candidate["disabled"], json!([bytes[0]]));
-    let local: Value = policy::parse(candidate["local_config"].as_str().unwrap()).unwrap();
-    assert_eq!(local["packs"].as_array().unwrap().len(), 1);
-    assert_eq!(local["packs"][0]["profile"], "strict");
+        super::super::prepare_add(&context, &before, "acme/keep", true).unwrap();
+    assert_eq!(candidate, source);
+    assert!(candidate.get("local_config").is_none());
+    assert!(candidate.get("disabled").is_none());
     let files =
         crate::review::publication::projections::projections(&source, &before.operator).unwrap();
     let changed =
         crate::review::publication::projections::projections(&candidate, &metadata).unwrap();
     assert_eq!(changed["shield.lock"], files["shield.lock"]);
     assert_eq!(changed["config.yml"], files["config.yml"]);
-    before.candidates.insert("project".into(), candidate);
-    before.operator = metadata;
     let (removed, metadata) = super::super::prepare_remove_local(&before, "acme/keep").unwrap();
     let local: Value = policy::parse(removed["local_config"].as_str().unwrap()).unwrap();
     assert_eq!(local["packs"][0]["disabled"], true);
@@ -141,8 +126,8 @@ fn local_profile_replacement_and_removal_preserve_the_shared_configuration_and_l
 #[test]
 fn a_local_release_replacement_retains_the_exact_shared_artifact() {
     let (_root, context) = crate::review::tests::enrolled();
-    let (before, _, bytes) = historical_installed(&context);
-    let replacement = json!({"schema_version":1,"kind":"pack","id":"acme/keep","version":"2.0.0","description":"Acme replacement","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]}).to_string();
+    let (before, _, bytes) = project_files_installed(&context);
+    let replacement = json!({"schema_version":2,"kind":"pack","id":"acme/keep","version":"2.0.0","description":"Acme replacement","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]}).to_string();
     let mut artifacts = bytes.clone();
     artifacts[0] = replacement.clone();
     let mut metadata = before.operator.clone();
@@ -181,7 +166,7 @@ fn a_local_release_replacement_retains_the_exact_shared_artifact() {
 #[test]
 fn legacy_disabled_metadata_is_recovered_without_changing_the_shared_lock() {
     let (_root, context) = crate::review::tests::enrolled();
-    let (mut before, _, artifacts) = historical_installed(&context);
+    let (mut before, _, artifacts) = project_files_installed(&context);
     let (candidate, metadata) = super::super::prepare_remove_local(&before, "acme/remove").unwrap();
     before.candidates.insert("project".into(), candidate);
     before.operator = metadata;
@@ -205,8 +190,7 @@ fn legacy_disabled_metadata_is_recovered_without_changing_the_shared_lock() {
     )
     .unwrap();
     let (candidate, metadata) =
-        super::super::prepare_add(&context, &before, "acme/keep", Some(Profile::Strict), true)
-            .unwrap();
+        super::super::prepare_add(&context, &before, "acme/keep", true).unwrap();
     let recovered = metadata["disabled"]
         .as_array()
         .unwrap()
@@ -259,13 +243,13 @@ fn legacy_disabled_metadata_is_recovered_without_changing_the_shared_lock() {
 #[test]
 fn local_removal_disables_shared_selections_and_removes_local_only_selections() {
     let (_root, context) = crate::review::tests::enrolled();
-    let (before, _, bytes) = historical_installed(&context);
+    let (before, _, bytes) = project_files_installed(&context);
     let (candidate, metadata) = super::super::prepare_remove_local(&before, "acme/remove").unwrap();
     let shared: Value = policy::parse(candidate["config"].as_str().unwrap()).unwrap();
     assert_eq!(shared["packs"].as_array().unwrap().len(), 2);
     assert_eq!(candidate["disabled"], json!([bytes[1]]));
     assert_eq!(metadata["installed"].as_array().unwrap().len(), 1);
-    let (mut local_before, _, _) = historical_installed(&context);
+    let (mut local_before, _, _) = project_files_installed(&context);
     local_before.operator["installed"][1]["layer"] = json!("local");
     let rows = local_before.operator["installed"].as_array_mut().unwrap();
     let mut original = before.candidates["project"].clone();
@@ -282,9 +266,9 @@ fn local_removal_disables_shared_selections_and_removes_local_only_selections() 
 #[test]
 fn local_dependency_graph_changes_preserve_the_complete_shared_lock() {
     let (_root, context) = crate::review::tests::enrolled();
-    let (mut before, _, _) = historical_installed(&context);
+    let (mut before, _, _) = project_files_installed(&context);
     let artifact = |name: &str, parent: bool| {
-        let mut pack = json!({"schema_version":1,"kind":"pack","id":format!("acme/{name}"),"version":"1.0.0","description":"Acme graph fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]});
+        let mut pack = json!({"schema_version":2,"kind":"pack","id":format!("acme/{name}"),"version":"1.0.0","description":"Acme graph fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]});
         if parent {
             pack["capabilities"] = json!(["structured-rules-v1", "dependencies-v1"]);
             pack["dependencies"] = json!([{"pack":"acme/child","requirement":"^1"}]);
@@ -293,14 +277,14 @@ fn local_dependency_graph_changes_preserve_the_complete_shared_lock() {
     };
     let bytes = vec![artifact("root", true), artifact("child", false)];
     let config = json!({"schema_version":1,"packs":[
-        {"id":"acme/root","registry_identity":"main","version":"1.0.0","profile":"recommended","path":"root.yml"},
-        {"id":"acme/child","registry_identity":"main","version":"1.0.0","profile":"recommended","path":"child.yml"}
+        {"id":"acme/root","registry_identity":"main","version":"1.0.0","path":"root.yml"},
+        {"id":"acme/child","registry_identity":"main","version":"1.0.0","path":"child.yml"}
     ]});
     let source =
         json!(crate::configuration::Bundle::capture(&config.to_string(), &bytes, None).unwrap());
     before.candidates.insert("project".into(), source.clone());
     before.operator["installed"] = json!(["root", "child"].iter().enumerate().map(|(index, name)| {
-        json!({"selector":format!("pack:{name}"),"id":format!("acme/{name}"),"source_identity":"main","source_alias":"main","version":"1.0.0","profile":"recommended","digest":policy::fingerprint(bytes[index].as_bytes()),"direct":index == 0,"pinned":true})
+        json!({"selector":format!("pack:{name}"),"id":format!("acme/{name}"),"source_identity":"main","source_alias":"main","version":"1.0.0","digest":policy::fingerprint(bytes[index].as_bytes()),"direct":index == 0,"pinned":true})
     }).collect::<Vec<_>>());
     super::super::refresh_shared_metadata(&source, &mut before.operator).unwrap();
     let shared_lock = crate::review::publication::projections::projections(
@@ -313,7 +297,7 @@ fn local_dependency_graph_changes_preserve_the_complete_shared_lock() {
     let mut added_bytes = bytes.clone();
     added_bytes.push(mine.clone());
     let mut added_meta = before.operator.clone();
-    added_meta["installed"].as_array_mut().unwrap().push(json!({"selector":"pack:mine","id":"acme/mine","source_identity":"main","source_alias":"main","version":"1.0.0","profile":"recommended","digest":policy::fingerprint(mine.as_bytes()),"direct":true,"pinned":true}));
+    added_meta["installed"].as_array_mut().unwrap().push(json!({"selector":"pack:mine","id":"acme/mine","source_identity":"main","source_alias":"main","version":"1.0.0","digest":policy::fingerprint(mine.as_bytes()),"direct":true,"pinned":true}));
     added_meta["installed"][1]["incoming"] = json!([
         {"parent":"acme/root","registry_identity":"main","requirement":"^1"},
         {"parent":"acme/mine","registry_identity":"main","requirement":"^1"}
@@ -340,17 +324,8 @@ fn local_dependency_graph_changes_preserve_the_complete_shared_lock() {
     );
     before.candidates.insert("project".into(), candidate);
     before.operator = metadata;
-    let (candidate, metadata) =
-        super::super::prepare_add(&context, &before, "acme/root", Some(Profile::Strict), true)
-            .unwrap();
-    assert_eq!(metadata["disabled"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        crate::review::publication::projections::projections(&candidate, &metadata).unwrap()["shield.lock"],
-        shared_lock
-    );
-    before.candidates.insert("project".into(), candidate);
-    before.operator = metadata;
     let (candidate, metadata) = super::super::prepare_remove_local(&before, "acme/root").unwrap();
+    assert_eq!(metadata["disabled"].as_array().unwrap().len(), 2);
     assert_eq!(
         crate::review::publication::projections::projections(&candidate, &metadata).unwrap()["shield.lock"],
         shared_lock
@@ -362,9 +337,9 @@ fn local_dependency_graph_changes_preserve_the_complete_shared_lock() {
 }
 
 #[test]
-fn historical_installed_pack_configuration_preserves_sources_and_applies_overrides() {
+fn installed_pack_configuration_preserves_sources_and_applies_overrides() {
     let (_root, context) = crate::review::tests::enrolled();
-    let (mut before, _, artifacts) = historical_installed(&context);
+    let (mut before, _, artifacts) = project_files_installed(&context);
     // Remove the other matching pack so a disabled rule has an observable effect.
     let (candidate, meta) = mutations::remove(&before, "acme/remove").unwrap();
     before.candidates.insert("project".into(), candidate);
@@ -420,14 +395,14 @@ fn builtin_tracking_root_acquires_and_selects_a_verified_new_release() {
     entries.push(json!({"id":"acme/inspect","version":"0.1.0","path":"obsolete.json","sha256":policy::fingerprint(obsolete.as_bytes())}));
     let mut previous = None;
     for version in ["1.0.0", "2.0.0"] {
-        let bytes = json!({"schema_version":1,"kind":"pack","id":"acme/inspect","version":version,"description":"Acme update fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]}).to_string();
+        let bytes = json!({"schema_version":2,"kind":"pack","id":"acme/inspect","version":version,"description":"Acme update fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]}).to_string();
         let digest = policy::fingerprint(bytes.as_bytes());
         let path = format!("inspect-{version}.json");
         server.set(&path, Response::ok(bytes.clone()));
         entries.push(json!({"id":"acme/inspect","version":version,"path":path,"sha256":digest}));
         if previous.is_none() {
             previous = Some((
-                json!({"id":"acme/inspect","version":version,"digest":digest,"source_identity":"main","source":source,"direct":true,"profile":"strict","pinned":false}),
+                json!({"id":"acme/inspect","version":version,"digest":digest,"source_identity":"main","source":source,"direct":true,"pinned":false}),
                 bytes,
             ));
         }
@@ -455,7 +430,7 @@ fn builtin_tracking_root_acquires_and_selects_a_verified_new_release() {
             instance: instance.clone(),
             requirement: "*".parse().unwrap(),
             pin: None,
-            level: Profile::Strict,
+            level: (),
         }],
         Acquisition {
             exact_versions: BTreeMap::new(),
@@ -473,13 +448,12 @@ fn builtin_tracking_root_acquires_and_selects_a_verified_new_release() {
         instance,
         requirement: "*".parse().expect("requirement"),
         pin: None,
-        level: Profile::Strict,
+        level: (),
     }];
     let selected = resolution::resolve(&roots, &releases, &BTreeSet::from(["main".into()]))
         .expect("tracking update");
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].release.version.to_string(), "2.0.0");
-    assert_eq!(selected[0].level, Profile::Strict);
     assert!(selected[0].direct);
     let requests = server.requests();
     assert_eq!(

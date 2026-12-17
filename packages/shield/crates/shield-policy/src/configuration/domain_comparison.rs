@@ -1,17 +1,11 @@
 //! Owns bounded literal-request domain comparison and unverified evidence.
 
 use super::{Comparison, Effective, Snapshot, compare, evaluation::Prepared};
-use crate::policy::{self, Error, Request, Scope, resolution::partition};
+use crate::policy::{self, Error, Request, Scope, feedback::Bound, resolution::partition};
 use serde::Serialize;
+mod bounds;
 mod feedback;
-mod profiles;
 mod symbolic;
-
-#[derive(Clone, Copy)]
-enum Proof {
-    Profile,
-    Symbolic,
-}
 
 #[cfg(test)]
 mod override_tests;
@@ -145,7 +139,7 @@ fn comparison(
     } else {
         partition::build_all(&packs, &customs)?
     };
-    // Equality of every selected artifact byte fingerprint and profile proves
+    // Equality of every selected artifact byte fingerprint proves
     // the same deterministic decision function without partitioning effects.
     // This is a model proof; it cannot authenticate artifacts or tool semantics.
     let identical = first_validation.revision == second_validation.revision
@@ -163,19 +157,12 @@ fn comparison(
     }
     let custom_bound = custom_bound
         .filter(|_| regions.incomplete == Some(partition::Incomplete::UnsupportedSemanticDomain));
-    let profile_bound = if custom_bound.is_none() {
-        profiles::prepare(&first, &second, fixed, &mut regions)?
-    } else {
-        None
-    };
-    let symbolic = if profile_bound.is_none() && custom_bound.is_none() {
+    let symbolic = if custom_bound.is_none() {
         symbolic::prepare(&first, &second, fixed, &mut regions)?
     } else {
         None
     };
-    let decision_bound = custom_bound
-        .or(profile_bound)
-        .or(symbolic.map(|(bound, _)| bound));
+    let decision_bound = custom_bound.or(symbolic.map(|(bound, _)| bound));
     // Preconditions or other rule domains leave no complete partition; the
     // command rules still give example requests, decided by both full
     // policies, so the review can show real changes. The result stays incomplete.
@@ -185,7 +172,7 @@ fn comparison(
         regions.requests = examples(&packs, &customs, fixed);
     }
     let (expansion, restriction) = witnesses(&first, &second, before, after, &regions.requests)?;
-    if profiles::finish(decision_bound, expansion.is_some(), restriction.is_some())? {
+    if bounds::finish(decision_bound, expansion.is_some(), restriction.is_some())? {
         regions.incomplete = None;
     }
     // Partitions and bounds cover commands as written. A directory option
@@ -201,7 +188,6 @@ fn comparison(
         Findings {
             regions,
             custom_bound,
-            profile_bound,
             symbolic,
             decision_bound,
             normalized,
@@ -214,10 +200,9 @@ fn comparison(
 
 struct Findings {
     regions: partition::Partition,
-    custom_bound: Option<policy::dependencies::profile_comparison::Bound>,
-    profile_bound: Option<policy::dependencies::profile_comparison::Bound>,
-    symbolic: Option<(policy::dependencies::profile_comparison::Bound, usize)>,
-    decision_bound: Option<policy::dependencies::profile_comparison::Bound>,
+    custom_bound: Option<Bound>,
+    symbolic: Option<(Bound, usize)>,
+    decision_bound: Option<Bound>,
     normalized: bool,
     semantic_identity: bool,
     expansion: Option<Comparison>,
@@ -235,7 +220,6 @@ fn literal_report(
     let Findings {
         regions,
         custom_bound,
-        profile_bound,
         symbolic,
         decision_bound,
         normalized,
@@ -254,15 +238,17 @@ fn literal_report(
             },
             "selected-condition-decision-bound-v1",
         )
-    } else {
-        report_model(
-            profile_bound
-                .map(|_| Proof::Profile)
-                .or(symbolic.map(|_| Proof::Symbolic)),
-            semantic_identity,
-            regions.semantic,
-            fixed.is_some(),
+    } else if symbolic.is_some() {
+        (
+            if fixed.is_some() {
+                "argv-v1-symbolic-bound-possible-effects-v2-fixed-context"
+            } else {
+                "argv-v1-symbolic-bound-possible-effects-v2-all-contexts"
+            },
+            "argv-symbolic-possible-effects-bound-v1",
         )
+    } else {
+        report_model(semantic_identity, regions.semantic, fixed.is_some())
     };
     let result = DomainComparison {
         feedback_changes,
@@ -278,7 +264,7 @@ fn literal_report(
         coverage,
         algorithm,
         limits: partition::limits(),
-        decision_bound: decision_bound.map(profiles::label),
+        decision_bound: decision_bound.map(bounds::label),
         symbolic_regions: symbolic.map(|(_, count)| count),
         host_os: std::env::consts::OS,
         cwd: fixed.map(|(cwd, _)| cwd.into()),
@@ -368,7 +354,7 @@ fn has_normalized(first: &Prepared<'_>, second: &Prepared<'_>) -> bool {
             .packs
             .iter()
             .chain(&second.packs)
-            .any(|(pack, _)| pack.has_mcp_integrations())
+            .any(|pack| pack.has_mcp_integrations())
         || first
             .custom
             .iter()
@@ -380,7 +366,7 @@ fn has_normalized(first: &Prepared<'_>, second: &Prepared<'_>) -> bool {
 /// completeness, so a small sample keeps a proposal within its tool deadline
 /// even with large packs.
 fn examples(
-    packs: &[(&policy::Pack, policy::Profile)],
+    packs: &[&policy::Pack],
     customs: &[&policy::CustomRules],
     fixed: Option<(&str, &str)>,
 ) -> Vec<Request> {
@@ -388,7 +374,7 @@ fn examples(
     let mut requests = partition::examples(packs, customs, fixed);
     requests.truncate(MAX_EXAMPLES);
     let budget = partition::witness_budget(packs, customs).min(MAX_EXAMPLES);
-    profiles::augment(&mut requests, budget);
+    bounds::augment(&mut requests, budget);
     requests.truncate(MAX_EXAMPLES);
     requests
 }
@@ -419,46 +405,25 @@ fn witnesses(
     Ok((expansion, restriction))
 }
 
-fn report_model(
-    proof: Option<Proof>,
-    identity: bool,
-    semantic: bool,
-    fixed: bool,
-) -> (&'static str, &'static str) {
-    match (proof, identity, semantic, fixed) {
-        (Some(Proof::Symbolic), _, _, true) => (
-            "argv-v1-symbolic-bound-possible-effects-v2-fixed-context",
-            "argv-symbolic-possible-effects-bound-v1",
-        ),
-        (Some(Proof::Symbolic), _, _, false) => (
-            "argv-v1-symbolic-bound-possible-effects-v2-all-contexts",
-            "argv-symbolic-possible-effects-bound-v1",
-        ),
-        (Some(Proof::Profile), _, _, true) => (
-            "argv-v1-profile-bound-possible-effects-v2-fixed-context",
-            "selected-artifact-profile-bound-v1",
-        ),
-        (Some(Proof::Profile), _, _, false) => (
-            "argv-v1-profile-bound-possible-effects-v2-all-contexts",
-            "selected-artifact-profile-bound-v1",
-        ),
-        (_, true, _, true) => (
+fn report_model(identity: bool, semantic: bool, fixed: bool) -> (&'static str, &'static str) {
+    match (identity, semantic, fixed) {
+        (true, _, true) => (
             "argv-v1-identical-selected-policy-possible-effects-v2-fixed-context",
             "selected-artifact-identity-v1",
         ),
-        (_, true, _, false) => (
+        (true, _, false) => (
             "argv-v1-identical-selected-policy-possible-effects-v2-all-contexts",
             "selected-artifact-identity-v1",
         ),
-        (_, _, true, true) => (
+        (_, true, true) => (
             "argv-v1-exact-possible-effects-v2-fixed-context",
             "argv-exact-effects-trie-v2",
         ),
-        (_, _, true, false) => (
+        (_, true, false) => (
             "argv-v1-exact-possible-effects-v2-all-contexts",
             "context-argv-exact-effects-trie-v2",
         ),
-        (_, _, _, true) => ("argv-v1-fixed-context", "argv-trie-v1"),
+        (_, _, true) => ("argv-v1-fixed-context", "argv-trie-v1"),
         _ => ("argv-v1-all-contexts", "context-argv-trie-v1"),
     }
 }
@@ -473,7 +438,7 @@ fn normalized_comparison(
     fixed: Option<(&str, &str)>,
     feedback_changes: policy::feedback::Summary,
     identity_status: &'static str,
-    bound: Option<policy::dependencies::profile_comparison::Bound>,
+    bound: Option<Bound>,
 ) -> Result<DomainComparison, Error> {
     let mut result = DomainComparison {
         feedback_changes,
@@ -488,7 +453,7 @@ fn normalized_comparison(
         } else {
             "unsupported-normalized-domain"
         },
-        decision_bound: bound.map(profiles::label),
+        decision_bound: bound.map(bounds::label),
         symbolic_regions: None,
         limits: partition::limits(),
         host_os: std::env::consts::OS,

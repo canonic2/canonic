@@ -4,7 +4,7 @@ use crate::{
     policy,
     review::{Error, inspection::Settings},
 };
-use policy::model::variables::{Declaration, executables::Candidate};
+use policy::model::settings::{Declaration, executables::Candidate};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -160,7 +160,7 @@ fn bind(
     let effective = settings.effective();
     let mut discovered = std::collections::BTreeMap::new();
     for (name, declaration) in policy::ordered_declarations(artifact)? {
-        if effective.variables.contains_key(&name)
+        if effective.settings.contains_key(&name)
             || settings
                 .local
                 .as_ref()
@@ -176,7 +176,7 @@ fn bind(
         return Ok(false);
     }
     settings.edit(true, |binding| {
-        binding.variables.extend(discovered);
+        binding.settings.extend(discovered);
         Ok(())
     })?;
     Ok(true)
@@ -228,13 +228,13 @@ mod tests {
     }
 
     fn artifact() -> String {
-        json!({"schema_version":1,"kind":"pack","id":"acme/rust","version":"1.0.0",
+        json!({"schema_version":2,"kind":"pack","id":"acme/rust","version":"1.0.0",
             "description":"Acme","license":"MIT","maintainers":["Acme"],
             "engines":{"shield":env!("CARGO_PKG_VERSION")},
-            "capabilities":["structured-rules-v1","argument-rules-v1","variables-v1","executable-discovery-v1"],
-            "variables":{"cargo_executable":{"type":"string","description":"Acme cargo","layer":"local",
+            "capabilities":["structured-rules-v1","argument-rules-v1","settings-v1","executable-discovery-v1"],
+            "settings":{"cargo_executable":{"type":"string","description":"Acme cargo","layer":"local",
                 "discover":[{"env":"CARGO_HOME","path":"bin/cargo"},{"home":".cargo/bin/cargo"}]}},
-            "rules":[{"id":"build","conditions":{"domain":"argv","executable":{"var":"cargo_executable"},
+            "rules":[{"id":"build","conditions":{"domain":"argv","executable":{"setting":"cargo_executable"},
                 "arguments":{"kind":"exact","values":["build"]}},"decision":"allow"}]
         }).to_string()
     }
@@ -266,9 +266,9 @@ mod tests {
         std::os::unix::fs::symlink("rustup", &cargo).unwrap();
         let mut settings = empty();
         assert!(bind(&artifact(), &mut settings, Some(&home), &|_| None).unwrap());
-        assert!(settings.shared.variables.is_empty());
+        assert!(settings.shared.settings.is_empty());
         assert_eq!(
-            settings.local.as_ref().unwrap().variables["cargo_executable"],
+            settings.local.as_ref().unwrap().settings["cargo_executable"],
             json!(cargo)
         );
         assert!(!bind(&artifact(), &mut settings, Some(&home), &|_| None).unwrap());
@@ -291,7 +291,7 @@ mod tests {
         let env = |name: &str| (name == "CARGO_HOME").then(|| custom.clone());
         bind(&artifact(), &mut settings, Some(&home), &env).unwrap();
         assert_eq!(
-            settings.effective().variables["cargo_executable"],
+            settings.effective().settings["cargo_executable"],
             json!(custom.join("bin/cargo"))
         );
         let saved = settings.clone();
@@ -333,7 +333,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!("executable-path-lists-v1"));
-        source["variables"]["cargo_executable"] = json!({
+        source["settings"]["cargo_executable"] = json!({
             "type":"list","description":"Acme cargo","layer":"local",
             "items":{"type":"string"},"max_items":4,
             "discover":[{"home":".cargo/bin/cargo"},{"path_search":"cargo"}]
@@ -341,9 +341,9 @@ mod tests {
         let source = source.to_string();
         let mut settings = empty();
         assert!(super::bind(&source, &mut settings, Some(&home), &scope, &env).unwrap());
-        assert!(settings.shared.variables.is_empty());
+        assert!(settings.shared.settings.is_empty());
         assert_eq!(
-            settings.effective().variables["cargo_executable"],
+            settings.effective().settings["cargo_executable"],
             json!([first.join("cargo"), second.join("cargo")])
         );
         assert!(!super::bind(&source, &mut settings, Some(&home), &scope, &env).unwrap());
@@ -352,7 +352,7 @@ mod tests {
             .local
             .as_mut()
             .unwrap()
-            .variables
+            .settings
             .insert("cargo_executable".into(), json!(second.join("cargo")));
         assert!(!super::bind(&source, &mut explicit, Some(&home), &scope, &env).unwrap());
     }
@@ -409,7 +409,7 @@ mod tests {
         policy::Pack::from_yaml(&source).unwrap();
         let mut bounds: Value = policy::parse(&source).unwrap();
         for count in [0, 17] {
-            bounds["variables"]["cargo_executable"]["discover"] =
+            bounds["settings"]["cargo_executable"]["discover"] =
                 json!(vec![json!({"home":"bin/cargo"}); count]);
             assert!(
                 policy::Pack::from_yaml(&bounds.to_string()).is_err(),
@@ -420,10 +420,9 @@ mod tests {
         for change in ["shared", "parent", "capability"] {
             let mut pack = original.clone();
             match change {
-                "shared" => pack["variables"]["cargo_executable"]["layer"] = json!("project"),
+                "shared" => pack["settings"]["cargo_executable"]["layer"] = json!("project"),
                 "parent" => {
-                    pack["variables"]["cargo_executable"]["discover"][1]["home"] =
-                        json!("../cargo");
+                    pack["settings"]["cargo_executable"]["discover"][1]["home"] = json!("../cargo");
                 }
                 _ => pack["capabilities"]
                     .as_array_mut()

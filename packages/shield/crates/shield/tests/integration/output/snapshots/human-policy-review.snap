@@ -5,7 +5,7 @@ expression: text
 $ shield policy review
 --- terminal
 Active policy · revision [SHORT-DIGEST]
-  acme/parent 0.1.0 · strict
-  acme/test 0.1.0 · strict
+  acme/parent 0.1.0
+  acme/test 0.1.0
 Policy → Finish inspection
 --- exit 0

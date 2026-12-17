@@ -1,13 +1,13 @@
 //! Comparison-only effect overapproximation through the ordinary authority resolver.
 
 use crate::effects::{Effect, Hints};
-use crate::policy::{CustomRules, Decision, Error, Knowledge, Pack, Profile, Request};
+use crate::policy::{CustomRules, Decision, Error, Knowledge, Pack, Request};
 use std::collections::BTreeSet;
 
-pub(crate) fn effects(packs: &[(&Pack, Profile)], customs: &[&CustomRules]) -> Vec<Effect> {
+pub(crate) fn effects(packs: &[&Pack], customs: &[&CustomRules]) -> Vec<Effect> {
     packs
         .iter()
-        .flat_map(|(pack, _)| {
+        .flat_map(|pack| {
             pack.document
                 .rules
                 .iter()
@@ -30,7 +30,7 @@ pub(crate) fn effects(packs: &[(&Pack, Profile)], customs: &[&CustomRules]) -> V
 
 /// Never exposed as request evaluation: only the decision participates in a proof.
 pub(crate) fn decision(
-    packs: &[(&Pack, Profile)],
+    packs: &[&Pack],
     customs: &[&CustomRules],
     request: &Request,
     effects: &[Effect],

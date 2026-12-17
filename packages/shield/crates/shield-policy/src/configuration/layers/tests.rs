@@ -6,16 +6,16 @@ use crate::policy::{Decision, Request, Scope};
 
 fn shared() -> Value {
     json!({"schema_version":1,"packs":[
-        {"id":"acme/aws","registry_identity":"acme","version":"1.0.0","profile":"recommended","path":"cache/aws.yml","variables":{"region":"eu"},"overrides":{"list":"ask"}},
-        {"id":"acme/git","registry_identity":"acme","version":"1.0.0","profile":"strict","path":"cache/git.yml"}
+        {"id":"acme/aws","registry_identity":"acme","version":"1.0.0","path":"cache/aws.yml","settings":{"region":"eu"},"overrides":{"list":"ask"}},
+        {"id":"acme/git","registry_identity":"acme","version":"1.0.0","path":"cache/git.yml"}
     ],"rules":"rules.yml","access_paths":{"read":[crate::test_support::absolute("/srv/acme")]}})
 }
 
 fn local() -> Value {
     json!({"schema_version":1,"packs":[
-        {"id":"acme/aws","variables":{"profile":"acme-read-only"},"unset":["region"],"clear_overrides":["list"]},
+        {"id":"acme/aws","settings":{"profile":"acme-read-only"},"unset":["region"],"clear_overrides":["list"]},
         {"id":"acme/git","disabled":true},
-        {"id":"acme/personal","registry_identity":"acme","version":"2.0.0","profile":"loose","path":"cache/personal.yml","variables":{"editor":"vim"}}
+        {"id":"acme/personal","registry_identity":"acme","version":"2.0.0","path":"cache/personal.yml","settings":{"editor":"vim"}}
     ],"rules":"rules.local.yml","access_paths":{"write":[crate::test_support::absolute("/srv/scratch")]}})
 }
 
@@ -35,7 +35,7 @@ fn merging_and_splitting_preserve_each_layer() {
             .unwrap();
     let packs = merged["packs"].as_array().unwrap();
     assert_eq!(packs.len(), 2);
-    assert_eq!(packs[0]["local"]["variables"]["profile"], "acme-read-only");
+    assert_eq!(packs[0]["local"]["settings"]["profile"], "acme-read-only");
     assert_eq!(packs[0]["local"]["unset"], json!(["region"]));
     assert_eq!(packs[1]["id"], "acme/personal");
     assert_eq!(packs[1]["layer"], "local");
@@ -63,7 +63,7 @@ fn merging_and_splitting_preserve_each_layer() {
 fn a_disabled_selection_keeps_its_place_in_the_shared_list() {
     let mut three = shared();
     three["packs"].as_array_mut().unwrap().push(
-        json!({"id":"acme/node","registry_identity":"acme","version":"1.0.0","profile":"recommended","path":"cache/node.yml"}),
+        json!({"id":"acme/node","registry_identity":"acme","version":"1.0.0","path":"cache/node.yml"}),
     );
     let local = json!({"schema_version":1,"packs":[{"id":"acme/git","disabled":true}]});
     let (shared_source, local_source) = (three.to_string(), local.to_string());
@@ -86,7 +86,7 @@ fn a_disabled_selection_keeps_its_place_in_the_shared_list() {
 #[test]
 fn a_complete_local_selection_replaces_a_shared_release_and_roundtrips_as_one_entry() {
     let local = json!({"schema_version":1,"packs":[
-        {"id":"acme/aws","version":"2.0.0","profile":"strict","path":"cache/aws-local.yml","variables":{"region":"us"}}
+        {"id":"acme/aws","version":"2.0.0","path":"cache/aws-local.yml","settings":{"region":"us"}}
     ]});
     let (shared_source, local_source) = (shared().to_string(), local.to_string());
     let merged = merge(&shared_source, Some(&local_source)).unwrap();
@@ -127,22 +127,21 @@ fn local_entries_that_cannot_merge_refuse() {
     twin["packs"][1]["registry_identity"] = json!("other");
     for (base, entry) in [
         (shared(), json!({"id":"acme/aws","version":"2.0.0"})),
-        (shared(), json!({"id":"acme/aws","profile":"loose"})),
         (
             shared(),
-            json!({"id":"acme/aws","version":"2.0.0","profile":"strict","path":"cache/a.yml","disabled":true}),
+            json!({"id":"acme/aws","version":"2.0.0","path":"cache/a.yml","disabled":true}),
         ),
-        (shared(), json!({"id":"acme/missing","variables":{"a":"b"}})),
+        (shared(), json!({"id":"acme/missing","settings":{"a":"b"}})),
         (
             shared(),
-            json!({"id":"acme/new","version":"1.0.0","profile":"loose","path":"cache/n.yml","disabled":true}),
+            json!({"id":"acme/new","version":"1.0.0","path":"cache/n.yml","disabled":true}),
         ),
         (
             shared(),
-            json!({"id":"acme/new","version":"1.0.0","profile":"loose","path":"cache/n.yml","unset":["a"]}),
+            json!({"id":"acme/new","version":"1.0.0","path":"cache/n.yml","unset":["a"]}),
         ),
         (shared(), json!({"id":"acme/aws","unknown":true})),
-        (twin, json!({"id":"acme/aws","variables":{"a":"b"}})),
+        (twin, json!({"id":"acme/aws","settings":{"a":"b"}})),
     ] {
         let document = json!({"schema_version":1,"packs":[entry]});
         assert!(
@@ -154,17 +153,34 @@ fn local_entries_that_cannot_merge_refuse() {
 }
 
 #[test]
+fn local_selections_naming_a_profile_or_variables_refuse_with_the_recovery() {
+    for entry in [
+        json!({"id":"acme/aws","profile":"loose"}),
+        json!({"id":"acme/aws","variables":{"region":"us"}}),
+        json!({"id":"acme/new","version":"1.0.0","profile":"loose","path":"cache/n.yml"}),
+        json!({"id":"acme/git","disabled":true,"profile":"strict"}),
+    ] {
+        let document = json!({"schema_version":1,"packs":[entry]});
+        let error = merge(&shared().to_string(), Some(&document.to_string())).unwrap_err();
+        assert!(
+            matches!(&error, Error::Contract(reason) if *reason == crate::configuration::PROFILE_SELECTIONS),
+            "{document}: {error:?}"
+        );
+    }
+}
+
+#[test]
 fn several_local_entries_for_one_selection_refuse() {
-    let personal = json!({"id":"acme/personal","version":"2.0.0","profile":"loose","path":"cache/personal.yml"});
+    let personal = json!({"id":"acme/personal","version":"2.0.0","path":"cache/personal.yml"});
     for entries in [
         // Two overlays of one shared selection would replace each other.
-        json!([{"id":"acme/aws","variables":{"a":"b"}},{"id":"acme/aws","overrides":{"list":"deny"}}]),
-        json!([{"id":"acme/aws","variables":{"a":"b"}},{"id":"acme/aws","registry_identity":"acme","unset":["region"]}]),
+        json!([{"id":"acme/aws","settings":{"a":"b"}},{"id":"acme/aws","overrides":{"list":"deny"}}]),
+        json!([{"id":"acme/aws","settings":{"a":"b"}},{"id":"acme/aws","registry_identity":"acme","unset":["region"]}]),
         // A disabled selection named again.
-        json!([{"id":"acme/git","disabled":true},{"id":"acme/git","variables":{"a":"b"}}]),
+        json!([{"id":"acme/git","disabled":true},{"id":"acme/git","settings":{"a":"b"}}]),
         json!([{"id":"acme/git","disabled":true},{"id":"acme/git","disabled":true}]),
         // A local-only selection named again, as an overlay or a second selection.
-        json!([personal.clone(),{"id":"acme/personal","variables":{"a":"b"}}]),
+        json!([personal.clone(),{"id":"acme/personal","settings":{"a":"b"}}]),
         json!([personal.clone(), personal.clone()]),
     ] {
         let document = json!({"schema_version":1,"packs":entries});
@@ -179,18 +195,18 @@ fn several_local_entries_for_one_selection_refuse() {
 #[test]
 fn overlays_apply_and_recover_the_difference_between_layers() {
     let shared: policy::Binding = serde_json::from_value(
-        json!({"variables":{"region":"eu","tool":"make"},"overrides":{"list":"ask","lint":"off"}}),
+        json!({"settings":{"region":"eu","tool":"make"},"overrides":{"list":"ask","lint":"off"}}),
     )
     .unwrap();
     let overlay: Overlay = serde_json::from_value(
-        json!({"variables":{"tool":"just","profile":"ro"},"unset":["region"],"overrides":{"lint":"deny"},"clear_overrides":["list"]}),
+        json!({"settings":{"tool":"just","profile":"ro"},"unset":["region"],"overrides":{"lint":"deny"},"clear_overrides":["list"]}),
     )
     .unwrap();
     let mut effective = shared.clone();
     overlay.apply(&mut effective);
     assert_eq!(
         json!(effective),
-        json!({"variables":{"tool":"just","profile":"ro"},"overrides":{"lint":"deny"}})
+        json!({"settings":{"tool":"just","profile":"ro"},"overrides":{"lint":"deny"}})
     );
     assert_eq!(Overlay::between(&shared, &effective), overlay);
     assert!(Overlay::between(&shared, &shared).is_empty());
@@ -198,10 +214,10 @@ fn overlays_apply_and_recover_the_difference_between_layers() {
 
 #[test]
 fn local_values_bind_the_effective_selection_and_change_the_revision() {
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1","variables-v1"],
-        "variables":{"tool":{"type":"choice","description":"Tool","values":["make","just"]}},
-        "rules":[{"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"var":"tool"},"arguments":{"kind":"any"}}}]}).to_string();
-    let shared = json!({"schema_version":1,"packs":[{"id":"acme/tools","version":"1.0.0","profile":"recommended","path":"cache/tools.yml","variables":{"tool":"make"}}]}).to_string();
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1","settings-v1"],
+        "settings":{"tool":{"type":"choice","description":"Tool","values":["make","just"]}},
+        "rules":[{"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"setting":"tool"},"arguments":{"kind":"any"}}}]}).to_string();
+    let shared = json!({"schema_version":1,"packs":[{"id":"acme/tools","version":"1.0.0","path":"cache/tools.yml","settings":{"tool":"make"}}]}).to_string();
     let decide = |merged: &str, executable: &str| {
         let snapshot = Candidate::from_yaml(merged)
             .unwrap()
@@ -223,7 +239,7 @@ fn local_values_bind_the_effective_selection_and_change_the_revision() {
     let (make, before) = decide(&shared, "make");
     assert_eq!(make, Decision::Allow);
     let local =
-        json!({"schema_version":1,"packs":[{"id":"acme/tools","variables":{"tool":"just"}}]})
+        json!({"schema_version":1,"packs":[{"id":"acme/tools","settings":{"tool":"just"}}]})
             .to_string();
     let merged = merge(&shared, Some(&local)).unwrap();
     let (just, after) = decide(&merged, "just");
@@ -234,29 +250,19 @@ fn local_values_bind_the_effective_selection_and_change_the_revision() {
 
 #[test]
 fn override_decision_provenance_survives_preparation_and_compiled_reload() {
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme provenance fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1","argument-rules-v1"],
-        "rules":[{"id":"status","decision":{"loose":"allow","recommended":"ask","strict":"deny"},"conditions":{"domain":"argv","executable":"git","arguments":{"kind":"any"}}}]}).to_string();
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme provenance fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1","argument-rules-v1"],
+        "rules":[{"id":"status","decision":"ask","conditions":{"domain":"argv","executable":"git","arguments":{"kind":"any"}}}]}).to_string();
     let request = Request {
         executable: "git".into(),
         arguments: vec!["status".into()],
         cwd: crate::test_support::absolute("/acme").into_owned(),
         project: crate::test_support::absolute("/acme").into_owned(),
     };
-    for (project, local, profile, source, authored, before, final_decision, layer) in [
-        (
-            json!({}),
-            None,
-            "recommended",
-            "pack",
-            "ask",
-            "ask",
-            "ask",
-            Value::Null,
-        ),
+    for (project, local, source, authored, before, final_decision, layer) in [
+        (json!({}), None, "pack", "ask", "ask", "ask", Value::Null),
         (
             json!({"status":"deny"}),
             None,
-            "recommended",
             "project",
             "ask",
             "ask",
@@ -266,7 +272,6 @@ fn override_decision_provenance_survives_preparation_and_compiled_reload() {
         (
             json!({"status":"deny"}),
             Some(json!({"id":"acme/tools","overrides":{"status":"allow"}})),
-            "recommended",
             "local",
             "ask",
             "deny",
@@ -276,27 +281,26 @@ fn override_decision_provenance_survives_preparation_and_compiled_reload() {
         (
             json!({"status":"deny"}),
             Some(json!({"id":"acme/tools","clear_overrides":["status"]})),
-            "recommended",
             "pack",
             "ask",
             "ask",
             "ask",
             Value::Null,
         ),
+        // A complete local selection replaces the shared one and its overrides.
         (
             json!({"status":"deny"}),
             Some(
-                json!({"id":"acme/tools","version":"1.0.0","profile":"strict","path":"local.yml","overrides":{"status":"allow"}}),
+                json!({"id":"acme/tools","version":"1.0.0","path":"local.yml","overrides":{"status":"allow"}}),
             ),
-            "strict",
             "local",
-            "deny",
-            "deny",
+            "ask",
+            "ask",
             "allow",
             json!("local"),
         ),
     ] {
-        let shared = json!({"schema_version":1,"packs":[{"id":"acme/tools","version":"1.0.0","profile":"recommended","path":"tools.yml","overrides":project}]}).to_string();
+        let shared = json!({"schema_version":1,"packs":[{"id":"acme/tools","version":"1.0.0","path":"tools.yml","overrides":project}]}).to_string();
         let local = local.map(|entry| json!({"schema_version":1,"packs":[entry]}).to_string());
         let merged = merge(&shared, local.as_deref()).unwrap();
         let disabled = if policy::parse::<Value>(&merged).unwrap()["disabled"].is_array() {
@@ -325,7 +329,7 @@ fn override_decision_provenance_survives_preparation_and_compiled_reload() {
             );
         }
         let evidence = &direct["evaluation"]["matches"][0]["decision_provenance"];
-        assert_eq!(evidence["profile"], profile);
+        assert!(evidence.get("profile").is_none(), "{evidence}");
         assert_eq!(evidence["source"], source);
         assert_eq!(evidence["default_decision"], authored);
         assert_eq!(evidence["before_override"], before);
@@ -336,8 +340,8 @@ fn override_decision_provenance_survives_preparation_and_compiled_reload() {
 
 #[test]
 fn a_local_override_reactivating_a_shared_off_entry_names_its_absent_previous_decision() {
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme provenance fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1","argument-rules-v1"],"rules":[{"id":"status","decision":"ask","conditions":{"domain":"argv","executable":"git","arguments":{"kind":"any"}}}]}).to_string();
-    let shared = json!({"schema_version":1,"packs":[{"id":"acme/tools","version":"1.0.0","profile":"recommended","path":"tools.yml","overrides":{"status":"off"}}]}).to_string();
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme provenance fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1","argument-rules-v1"],"rules":[{"id":"status","decision":"ask","conditions":{"domain":"argv","executable":"git","arguments":{"kind":"any"}}}]}).to_string();
+    let shared = json!({"schema_version":1,"packs":[{"id":"acme/tools","version":"1.0.0","path":"tools.yml","overrides":{"status":"off"}}]}).to_string();
     let local =
         json!({"schema_version":1,"packs":[{"id":"acme/tools","overrides":{"status":"allow"}}]})
             .to_string();
@@ -355,6 +359,6 @@ fn a_local_override_reactivating_a_shared_off_entry_names_its_absent_previous_de
     let evaluation = serde_json::to_value(evaluator.evaluate(&request).unwrap()).unwrap();
     assert_eq!(
         evaluation["evaluation"]["matches"][0]["decision_provenance"],
-        json!({"profile":"recommended","source":"local","default_decision":"ask","before_override":null,"final_decision":"allow","override_layer":"local"})
+        json!({"source":"local","default_decision":"ask","before_override":null,"final_decision":"allow","override_layer":"local"})
     );
 }

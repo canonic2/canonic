@@ -84,6 +84,18 @@ fn report(command: &PublicCommand, error: &Error) -> Report {
         report.help.push(format!("{}.", mismatch.recovery()));
         return report;
     }
+    if let Some(refusal) = error.pack_format() {
+        let mut report = Report::new(
+            "The project's packs need re-adding",
+            "Shield cannot load packs saved before pack format 2; agent requests ask until they are re-added.",
+            &[],
+        );
+        report
+            .help
+            .push(format!("{}.", crate::policy::PACK_FORMAT_RECOVERY));
+        report.details = refusal.to_string();
+        return report;
+    }
     let mut result = classify(command, error);
     result.details = match error {
         Error::Cancelled => String::new(),
@@ -330,10 +342,10 @@ fn dependency(error: &canonic_registry_kit::resolution::Error) -> Report {
         }
         _ => Report::detailed(
             "Pack dependencies could not be resolved",
-            "No complete selection can be installed under the requested versions, profiles and enrolled sources.",
+            "No complete selection can be installed under the requested versions and enrolled sources.",
             &[
-                "Check versions and profiles with shield pack info and shield pack list, then retry.",
-                "Resolve version/profile conflicts or enroll the required source, then retry.",
+                "Check versions with shield pack info and shield pack list, then retry.",
+                "Resolve version conflicts or enroll the required source, then retry.",
             ],
         ),
     }
@@ -367,7 +379,7 @@ fn policy(error: &crate::policy::Error) -> Report {
             "Policy needs correction",
             "The supplied policy does not satisfy Shield's structured v1 contract.",
             &[
-                "Inspect the policy's rule, profile and requirement fields.",
+                "Inspect the policy's rule, setting and requirement fields.",
                 "Validate the corrected files before confirming the change.",
             ],
         ),
@@ -710,7 +722,7 @@ mod tests {
             agents: vec![],
             no_setup: false,
             no_baseline: false,
-            baseline_profile: None,
+            baseline: false,
         }
     }
     fn pack(command: PackCommand) -> PublicCommand {
@@ -883,7 +895,6 @@ mod tests {
             PublicCommand::Status(crate::cli::public::InspectionArgs::default()),
             pack(PackCommand::Add {
                 reference: "acme/git".into(),
-                profile: None,
                 set: vec![],
                 local: false,
             }),

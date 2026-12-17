@@ -1,5 +1,5 @@
 //! Bounded branch decision origins retained independently of resolved rules.
-use crate::policy::{Decision, Override, Profile, model::PackDocument, rules::Decisions};
+use crate::policy::{Decision, Override, model::PackDocument};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -26,7 +26,6 @@ pub(crate) enum Source {
 /// Decision evidence for one matched branch, including unchanged defaults.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Evidence {
-    profile: Profile,
     source: Source,
     default_decision: Decision,
     before_override: Option<Decision>,
@@ -49,8 +48,8 @@ impl Evidence {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Original {
-    met: Option<Decisions>,
-    unmet: Option<Decisions>,
+    met: Option<Decision>,
+    unmet: Option<Decision>,
     effective: Override,
     project: Option<Override>,
     layer: Layer,
@@ -63,14 +62,14 @@ pub(in crate::policy) fn capture(
     let rules = document.rules.iter().map(|rule| {
         (
             rule.id.as_str(),
-            Some(rule.decision.clone()),
-            rule.on_unmet.as_ref().map(|branch| branch.decision.clone()),
+            Some(rule.decision),
+            rule.on_unmet.as_ref().map(|branch| branch.decision),
         )
     });
     let gates = document
         .preconditions
         .iter()
-        .map(|gate| (gate.id.as_str(), None, Some(gate.on_unmet.decision.clone())));
+        .map(|gate| (gate.id.as_str(), None, Some(gate.on_unmet.decision)));
     rules
         .chain(gates)
         .filter_map(|(id, met, unmet)| {
@@ -127,19 +126,12 @@ fn branch(overridden: &Override, unmet: bool) -> Option<Decision> {
 
 pub(in crate::policy) fn evidence(
     original: Option<&Original>,
-    profile: Profile,
     unmet: bool,
     final_decision: Decision,
 ) -> Evidence {
     let default_decision = original
-        .and_then(|original| {
-            if unmet {
-                original.unmet.as_ref()
-            } else {
-                original.met.as_ref()
-            }
-        })
-        .map_or(final_decision, |decisions| decisions.selected(profile));
+        .and_then(|original| if unmet { original.unmet } else { original.met })
+        .unwrap_or(final_decision);
     let project = original.and_then(|original| original.project.as_ref());
     let before_override = if project == Some(&Override::Off) {
         None
@@ -159,7 +151,6 @@ pub(in crate::policy) fn evidence(
         })
         .unwrap_or(Source::Pack);
     Evidence {
-        profile,
         source,
         default_decision,
         before_override,

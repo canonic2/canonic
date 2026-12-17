@@ -310,7 +310,7 @@ fn reviewed_baselines_check_find_exec_through_their_wc_rule() {
             fs::read_to_string(registry.join(format!("packs/canonic/baseline/{version}/pack.yml")))
                 .unwrap();
         let config = format!(
-            "schema_version: 1\npacks:\n  - id: canonic/baseline\n    version: {version}\n    profile: recommended\n    path: baseline.yml\n    registry_identity: example\n"
+            "schema_version: 1\npacks:\n  - id: canonic/baseline\n    version: {version}\n    path: baseline.yml\n    registry_identity: example\n"
         );
         let candidate = Candidate::from_yaml(&config)
             .unwrap()

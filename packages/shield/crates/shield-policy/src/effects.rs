@@ -11,7 +11,7 @@ mod git;
 #[cfg(test)]
 mod tests;
 
-/// Reusable possible-effect predicates. These carry no allow/deny/profile values.
+/// Reusable possible-effect predicates. These carry no allow/deny values.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]
 pub enum Effect {
@@ -135,7 +135,7 @@ impl Hints {
     pub(crate) fn private_input_view(&self) -> impl serde::Serialize + '_ {
         evidence::PrivateInput(self)
     }
-    /// Test a possible effect without choosing a permission or profile.
+    /// Test a possible effect without choosing a permission.
     #[must_use]
     pub fn may(&self, effect: Effect) -> bool {
         self.effects.contains(&effect)

@@ -1,22 +1,45 @@
 //! Frozen matcher documents from the historical policy engine.
 use super::*;
-use crate::policy::{CustomRules, Pack as PreparedPack, Profile, Request, evaluate};
+use crate::policy::{CustomRules, Pack as PreparedPack, Request, evaluate};
 
+/// A retained project custom-rule matcher row.
 fn row(id: &str, kind: &str, values: &[&str], decision: &str) -> Value {
     let arguments = if kind == "any" {
         json!({"kind":kind})
     } else {
         json!({"kind":kind,"values":values})
     };
-    json!({"id":id,"matcher":{"executable":"acme","arguments":arguments},
+    json!({"id":id,"scope":"project","decision":decision,
+        "matcher":{"executable":"acme","arguments":arguments},"reason":"Acme test policy"})
+}
+
+/// A prerelease pack: no `kind`, matcher rows with per-profile decisions.
+fn historical_pack(rows: &[Value]) -> Value {
+    json!({"schema_version":1,"id":"acme/test","version":"0.1.0",
+        "description":"Acme test pack","license":"MIT","maintainers":["Acme"],
+        "engine":">=0.1.0, <0.2.0","capabilities":["argv-v1"],"rules":rows})
+}
+
+fn profiled_row(id: &str, decision: &str) -> Value {
+    json!({"id":id,"matcher":{"executable":"acme","arguments":{"kind":"any"}},
         "reason":"Acme test policy","profiles":{
             "loose":decision,"recommended":decision,"strict":decision}})
 }
 
-fn document(rows: &[Value]) -> Value {
-    json!({"schema_version":1,"id":"acme/test","version":"0.1.0",
-        "description":"Acme test pack","license":"MIT","maintainers":["Acme"],
-        "engine":">=0.1.0, <0.2.0","capabilities":["argv-v1"],"rules":rows})
+fn assert_pack_format<T>(result: Result<T, Error>, found: u64) {
+    match result {
+        Err(error @ Error::Format { what: "pack", .. }) => {
+            assert!(
+                matches!(error, Error::Format { found: f, .. } if f == found),
+                "{error:?}"
+            );
+            let message = error.to_string();
+            assert!(message.contains("pack format 2"), "{message}");
+            assert!(message.contains("shield pack add"), "{message}");
+        }
+        Err(other) => panic!("expected a pack format refusal, got {other:?}"),
+        Ok(_) => panic!("expected a pack format refusal, got a prepared document"),
+    }
 }
 
 fn request(arguments: &[&str]) -> Request {
@@ -33,21 +56,33 @@ fn request(arguments: &[&str]) -> Request {
 }
 
 #[test]
-fn historical_display_reports_unsupported_without_changing_retained_runtime_support() {
-    let source = document(&[row("inspect", "exact", &["read"], "allow")]).to_string();
-    assert!(PreparedPack::from_retained_yaml(&source).is_ok());
-    assert!(
-        crate::policy::inspect_pack_rule(&source, "inspect")
-            .unwrap_err()
-            .to_string()
-            .contains("historical pack display")
-    );
-    assert!(
-        crate::policy::inspect_resolution(&source, &crate::policy::Binding::default())
-            .unwrap_err()
-            .to_string()
-            .contains("historical pack display")
-    );
+fn historical_packs_are_refused_with_the_pack_format_recovery_everywhere() {
+    let mut schema_two = historical_pack(&[profiled_row("network", "deny")]);
+    schema_two["schema_version"] = json!(2);
+    schema_two["capabilities"] = json!(["argv-v1", "possible-effects-v1"]);
+    schema_two["rules"][0]["matcher"]["possible_effects"] = json!(["network"]);
+    let mut schema_three = historical_pack(&[profiled_row("read", "allow")]);
+    schema_three["schema_version"] = json!(3);
+    schema_three["capabilities"] = json!(["argv-v1", "dependencies-v1"]);
+    schema_three["dependencies"] = json!([{"pack":"acme/base","requirement":"^0.1"}]);
+    for (source, found) in [
+        (historical_pack(&[profiled_row("inspect", "allow")]), 1),
+        (schema_two, 2),
+        (schema_three, 3),
+    ] {
+        let source = source.to_string();
+        assert_pack_format(PreparedPack::from_retained_yaml(&source), found);
+        assert!(PreparedPack::from_yaml(&source).is_err());
+        assert_pack_format(crate::policy::inspect_pack_rule(&source, "inspect"), found);
+        assert_pack_format(
+            crate::policy::inspect_resolution(&source, &crate::policy::Binding::default()),
+            found,
+        );
+    }
+}
+
+#[test]
+fn historical_custom_display_reports_unsupported_without_changing_retained_runtime_support() {
     let custom = json!({"schema_version":1,"rules":[{"id":"inspect","scope":"project","decision":"allow","matcher":{"executable":"acme","arguments":{"kind":"exact","values":["read"]}},"reason":"Inspect Acme"}]}).to_string();
     assert!(super::custom(&custom).is_ok());
     assert!(
@@ -59,25 +94,21 @@ fn historical_display_reports_unsupported_without_changing_retained_runtime_supp
 }
 
 #[test]
-fn retained_matcher_sources_keep_exact_digest_and_acquisition_stays_strict() {
-    let source = document(&[row("read", "exact", &["read", "a b"], "allow")]).to_string();
-    assert!(PreparedPack::from_yaml(&source).is_err());
-    let pack = PreparedPack::from_retained_yaml(&source).unwrap();
-    assert_eq!(pack.digest, crate::policy::fingerprint(source.as_bytes()));
+fn retained_matcher_sources_keep_exact_digest_and_argument_matching() {
+    let source =
+        json!({"schema_version":1,"rules":[row("read", "exact", &["read", "a b"], "allow")]})
+            .to_string();
+    let rules = CustomRules::from_retained_yaml(&source).unwrap();
+    assert_eq!(rules.digest, crate::policy::fingerprint(source.as_bytes()));
     for (args, decision) in [
         (vec!["read", "a b"], Decision::Allow),
         (vec!["read", "a", "b"], Decision::Ask),
         (vec!["read", "a b", "--dangerous"], Decision::Ask),
     ] {
         assert_eq!(
-            evaluate(
-                std::slice::from_ref(&pack),
-                None,
-                Profile::Recommended,
-                &request(&args)
-            )
-            .unwrap()
-            .decision,
+            evaluate(&[], Some(&rules), &request(&args))
+                .unwrap()
+                .decision,
             decision
         );
     }
@@ -85,14 +116,7 @@ fn retained_matcher_sources_keep_exact_digest_and_acquisition_stays_strict() {
 
 #[test]
 fn historical_custom_context_and_specificity_survive_translation() {
-    let custom = |id: &str, decision: &str| {
-        let mut r = row(id, "exact", &["read"], decision);
-        let object = r.as_object_mut().unwrap();
-        object.remove("profiles");
-        object.insert("scope".into(), json!("project"));
-        object.insert("decision".into(), json!(decision));
-        r
-    };
+    let custom = |id: &str, decision: &str| row(id, "exact", &["read"], decision);
     let broad = custom("unscoped", "deny");
     let mut narrow = custom("scoped", "allow");
     narrow["matcher"]["cwd"] = json!(request(&[]).cwd);
@@ -102,9 +126,7 @@ fn historical_custom_context_and_specificity_survive_translation() {
     assert_eq!(rules.digest, crate::policy::fingerprint(source.as_bytes()));
     let req = request(&["read"]);
     assert_eq!(
-        evaluate(&[], Some(&rules), Profile::Recommended, &req)
-            .unwrap()
-            .decision,
+        evaluate(&[], Some(&rules), &req).unwrap().decision,
         Decision::Allow
     );
     let other = Request {
@@ -112,25 +134,19 @@ fn historical_custom_context_and_specificity_survive_translation() {
         ..req
     };
     assert_eq!(
-        evaluate(&[], Some(&rules), Profile::Recommended, &other)
-            .unwrap()
-            .decision,
+        evaluate(&[], Some(&rules), &other).unwrap().decision,
         Decision::Deny
     );
 }
 
 #[test]
 fn retained_decoder_rejects_unknown_or_modern_documents_missing_required_fields() {
-    let base = document(&[row("read", "exact", &["read"], "allow")]);
-    for (field, value) in [
-        ("schema_version", json!(4)),
-        ("capabilities", json!(["structured-rules-v1"])),
-        ("engine", json!("nonsense")),
-        ("unknown", json!(true)),
-    ] {
+    let base = json!({"schema_version":1,"rules":[row("read", "exact", &["read"], "allow")]});
+    assert!(CustomRules::from_retained_yaml(&base.to_string()).is_ok());
+    for (field, value) in [("schema_version", json!(4)), ("unknown", json!(true))] {
         let mut changed = base.clone();
         changed[field] = value;
-        assert!(PreparedPack::from_retained_yaml(&changed.to_string()).is_err());
+        assert!(CustomRules::from_retained_yaml(&changed.to_string()).is_err());
     }
     let modern = json!({"schema_version":1,"rules":[{
         "id":"read","decision":"allow","conditions":{"domain":"argv","executable":"acme"}
@@ -138,10 +154,8 @@ fn retained_decoder_rejects_unknown_or_modern_documents_missing_required_fields(
     assert!(CustomRules::from_retained_yaml(&modern.to_string()).is_err());
     for (scope, mandatory) in [("user", false), ("organization", true), ("project", true)] {
         let mut r = row("guard", "any", &[], "deny");
-        r.as_object_mut().unwrap().remove("profiles");
         r["scope"] = json!(scope);
         r["mandatory"] = json!(mandatory);
-        r["decision"] = json!("deny");
         assert!(
             CustomRules::from_retained_yaml(&json!({"schema_version":1,"rules":[r]}).to_string())
                 .is_err()
@@ -150,39 +164,13 @@ fn retained_decoder_rejects_unknown_or_modern_documents_missing_required_fields(
 }
 
 #[test]
-fn retained_pack_header_accepts_exact_historical_metadata_limits() {
-    let mut source = document(&[]);
-    source["maintainers"] = json!(["M".repeat(4096), "M".repeat(4096)]);
-    source["version"] = json!(format!("0.1.0+{}", "a".repeat(200)));
-    let pack = PreparedPack::from_retained_yaml(&source.to_string()).unwrap();
-    assert_eq!(pack.version(), source["version"].as_str().unwrap());
-    let mut descriptor = pack.document.descriptor(|_| true);
-    descriptor.validate().unwrap();
-    descriptor.retained_legacy = false;
-    assert!(descriptor.validate().is_err());
-}
-
-#[test]
-fn historical_dependency_schema_and_effect_declarations_remain_exact() {
-    let mut source = document(&[row("read", "exact", &["read"], "allow")]);
-    source["schema_version"] = json!(3);
-    source["capabilities"] = json!(["argv-v1", "dependencies-v1"]);
-    source["dependencies"] = json!([{"pack":"acme/base","requirement":"^0.1"}]);
-    assert_eq!(
-        PreparedPack::from_retained_yaml(&source.to_string())
-            .unwrap()
-            .dependencies()
-            .len(),
-        1
-    );
-    source["dependencies"] = Value::Null;
-    assert!(PreparedPack::from_retained_yaml(&source.to_string()).is_err());
-    source = document(&[row("network", "any", &[], "deny")]);
-    source["rules"][0]["matcher"]["possible_effects"] = json!(["network"]);
-    assert!(PreparedPack::from_retained_yaml(&source.to_string()).is_err());
+fn historical_custom_effect_matchers_require_schema_two() {
+    let mut effect = row("network", "any", &[], "deny");
+    effect["matcher"]["possible_effects"] = json!(["network"]);
+    let mut source = json!({"schema_version":1,"rules":[effect]});
+    assert!(CustomRules::from_retained_yaml(&source.to_string()).is_err());
     source["schema_version"] = json!(2);
-    source["capabilities"] = json!(["argv-v1", "possible-effects-v1"]);
-    assert!(PreparedPack::from_retained_yaml(&source.to_string()).is_ok());
+    assert!(CustomRules::from_retained_yaml(&source.to_string()).is_ok());
 }
 
 #[test]
@@ -202,22 +190,15 @@ fn reviewed_normalization_preserves_context_and_requires_explicit_capability() {
     );
     let parsed = CustomRules::from_yaml(&normalized.to_string()).unwrap();
     assert_eq!(
-        evaluate(
-            &[],
-            Some(&parsed),
-            Profile::Recommended,
-            &request(&["read"])
-        )
-        .unwrap()
-        .decision,
+        evaluate(&[], Some(&parsed), &request(&["read"]))
+            .unwrap()
+            .decision,
         Decision::Allow
     );
     let mut other = request(&["read"]);
     other.project = std::env::temp_dir().to_string_lossy().into_owned();
     assert_eq!(
-        evaluate(&[], Some(&parsed), Profile::Recommended, &other)
-            .unwrap()
-            .decision,
+        evaluate(&[], Some(&parsed), &other).unwrap().decision,
         Decision::Ask
     );
     let mut undeclared = normalized.clone();
@@ -244,25 +225,15 @@ fn original_normalized_project_rules_keep_nullable_fields_and_source_identity() 
     let rules = CustomRules::from_retained_yaml(&source).unwrap();
     assert_eq!(rules.digest, crate::policy::fingerprint(source.as_bytes()));
     assert_eq!(
-        evaluate(
-            &[],
-            Some(&rules),
-            Profile::Recommended,
-            &request(&["read", "a b"])
-        )
-        .unwrap()
-        .decision,
+        evaluate(&[], Some(&rules), &request(&["read", "a b"]))
+            .unwrap()
+            .decision,
         Decision::Allow
     );
     assert_eq!(
-        evaluate(
-            &[],
-            Some(&rules),
-            Profile::Recommended,
-            &request(&["write"])
-        )
-        .unwrap()
-        .decision,
+        evaluate(&[], Some(&rules), &request(&["write"]))
+            .unwrap()
+            .decision,
         Decision::Ask
     );
     let normalized = crate::policy::normalize_retained_custom(&source).unwrap();
@@ -309,46 +280,13 @@ fn historical_normalized_expiry_uses_original_calendar_validation() {
 }
 
 #[test]
-fn schema_three_dependencies_keep_the_exact_original_nested_fields() {
-    let mut source = document(&[]);
-    source["schema_version"] = json!(3);
-    source["capabilities"] = json!(["argv-v1", "dependencies-v1"]);
-    let dependency = json!({"pack":"acme/base","requirement":"^0.1","registry":"acme-source",
-        "profiles":{"loose":"loose","recommended":"recommended","strict":"strict"}});
-    source["dependencies"] = json!([dependency.clone()]);
-    let retained = PreparedPack::from_retained_yaml(&source.to_string()).unwrap();
-    let declaration = &retained.dependencies()[0];
-    assert_eq!(declaration.registry.as_deref(), Some("acme-source"));
-    assert_eq!(
-        declaration.profiles.as_ref().unwrap().strict,
-        Profile::Strict
-    );
-    for (field, value) in [
-        ("unknown", json!(true)),
-        ("registry", Value::Null),
-        ("profiles", Value::Null),
-        (
-            "profiles",
-            json!({"loose":"loose","recommended":"recommended","strict":"strict","future":"allow"}),
-        ),
-    ] {
-        source["dependencies"] = json!([dependency.clone()]);
-        source["dependencies"][0][field] = value;
-        assert!(
-            PreparedPack::from_retained_yaml(&source.to_string()).is_err(),
-            "{field}"
-        );
-    }
-}
-
-#[test]
 fn historical_source_size_limit_is_the_original_one_mib() {
-    let source = document(&[]).to_string();
+    let source = json!({"schema_version":1,"rules":[]}).to_string();
     let exact = format!("{}{}", source, " ".repeat(1_048_576 - source.len()));
-    assert!(PreparedPack::from_retained_yaml(&exact).is_ok());
+    assert!(CustomRules::from_retained_yaml(&exact).is_ok());
     let oversized = format!("{exact} ");
     assert!(matches!(
-        PreparedPack::from_retained_yaml(&oversized),
+        CustomRules::from_retained_yaml(&oversized),
         Err(Error::Limit)
     ));
 }
@@ -384,7 +322,7 @@ fn retained_yaml_decoding_preserves_typed_plain_scalar_text() {
     ] {
         let retained = CustomRules::from_retained_yaml(source).unwrap();
         for rules in [&current, &retained] {
-            let result = evaluate(&[], Some(rules), Profile::Recommended, &request(&[])).unwrap();
+            let result = evaluate(&[], Some(rules), &request(&[])).unwrap();
             assert_eq!(result.decision, Decision::Allow);
             assert_eq!(result.matches[0].reason, "true");
         }

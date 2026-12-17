@@ -36,8 +36,8 @@ impl Fixture {
         TrustedRoot::bootstrap(&source, &payload, &signed).unwrap();
         server.set("trust/roots/1.json", Response::ok(payload));
         server.set("trust/roots/1.sig", Response::ok(signed));
-        let pack=json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme trust fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1","argument-rules-v1"],"rules":[{"id":"inspect","decision":"allow","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["status"]}}}]}).to_string();
-        let config=json!({"schema_version":1,"packs":[{"id":"acme/tools","registry_identity":source.identity(),"version":"1.0.0","profile":"recommended","path":"tools.yml"}]}).to_string();
+        let pack=json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme trust fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1","argument-rules-v1"],"rules":[{"id":"inspect","decision":"allow","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["status"]}}}]}).to_string();
+        let config=json!({"schema_version":1,"packs":[{"id":"acme/tools","registry_identity":source.identity(),"version":"1.0.0","path":"tools.yml"}]}).to_string();
         let bundle =
             crate::configuration::Bundle::capture(&config, std::slice::from_ref(&pack), None)
                 .unwrap();
@@ -46,7 +46,7 @@ impl Fixture {
         context.fetcher = Server::fetcher(Duration::from_secs(10));
         Store::open(project.path()).unwrap().update_checkpoint(&context,&||Ok(()),|state|{
             state.operator["sources"]["acme"]=json!(source);
-            state.operator["installed"]=json!([{"selector":"pack:123e4567-e89b-42d3-a456-426614174000","id":"acme/tools","version":"1.0.0","profile":"recommended","digest":crate::policy::fingerprint(pack.as_bytes()),"source_identity":source.identity(),"source_alias":"acme","source":source,"pinned":true,"direct":true}]);
+            state.operator["installed"]=json!([{"selector":"pack:123e4567-e89b-42d3-a456-426614174000","id":"acme/tools","version":"1.0.0","digest":crate::policy::fingerprint(pack.as_bytes()),"source_identity":source.identity(),"source_alias":"acme","source":source,"pinned":true,"direct":true}]);
             Ok(json!({}))
         }).unwrap();
         std::fs::write(project.path().join(".shield/config.yml"), &config).unwrap();

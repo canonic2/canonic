@@ -70,7 +70,7 @@ fn sources(transport: &Transport) -> Value {
 }
 
 fn pack(name: &str, dependencies: &Value) -> String {
-    json!({"schema_version":1,"kind":"pack","id":format!("acme/{name}"),"version":"1.0.0",
+    json!({"schema_version":2,"kind":"pack","id":format!("acme/{name}"),"version":"1.0.0",
         "description":"Acme enrollment fixture","license":"UNLICENSED","maintainers":["Acme"],
         "engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1","dependencies-v1"],
         "dependencies":dependencies,"rules":[]}).to_string()
@@ -160,8 +160,7 @@ fn dependency_roundtrip(agent: &str, modern: bool) {
         &signed_source(&upstream, "acme-upstream"),
         modern,
     );
-    let change =
-        json!({"change":{"kind":"pack_add","reference":"upstream/acme/parent","profile":"strict"}});
+    let change = json!({"change":{"kind":"pack_add","reference":"upstream/acme/parent"}});
     let blocked = transport.call(json!(20), "policy_propose", &change);
     let error = &blocked["result"]["structuredContent"]["error"];
     assert_eq!(error["operator_route"], "registry_add", "{blocked}");

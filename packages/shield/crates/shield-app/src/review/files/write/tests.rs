@@ -278,7 +278,7 @@ fn proposal_texts_refuse_a_pack_neither_they_nor_the_store_hold() {
         crate::review::integrations::project_sources::from_texts(&shield, &|name| {
             (name == "config.yml").then(|| {
                 format!(
-                    "schema_version: 1\npacks:\n- id: acme/missing\n  version: \"1.0.0\"\n  profile: strict\n  path: {missing}\n"
+                    "schema_version: 1\npacks:\n- id: acme/missing\n  version: \"1.0.0\"\n  path: {missing}\n"
                 )
             })
         })

@@ -138,7 +138,7 @@ fn executable_location_compiled_and_direct_explain_resolved_requirements() {
     }
 
     let pack = Pack::from_yaml(&executable_location_pack().to_string()).unwrap();
-    let plan = Plan::compile(vec![(pack.clone(), Profile::Recommended)], None, json!({})).unwrap();
+    let plan = Plan::compile(vec![pack.clone()], None, json!({})).unwrap();
     let loaded = Plan::load(plan.bytes().to_vec()).unwrap();
     let check = |token: &str, known_cwd, code, decision| {
         let request = Request {
@@ -173,7 +173,7 @@ fn executable_location_compiled_and_direct_explain_resolved_requirements() {
             effects: None,
         };
         let expected = policy::evaluate_facts(
-            &[(&pack, Profile::Recommended)],
+            &[&pack],
             &[],
             &request,
             &facts,
@@ -224,7 +224,7 @@ fn executable_location_compiled_and_direct_explain_resolved_requirements() {
 }
 
 fn sources() -> (String, String) {
-    let rule = |id, arguments, decision| json!({"id":id,"reason":"Acme inspection","conditions":{"domain":"argv","executable":"acme","arguments":arguments},"decision":{"loose":decision,"recommended":decision,"strict":decision}});
+    let rule = |id, arguments, decision| json!({"id":id,"reason":"Acme inspection","conditions":{"domain":"argv","executable":"acme","arguments":arguments},"decision":decision});
     let mut rows = vec![
         rule("broad", json!({"kind":"any"}), "ask"),
         rule(
@@ -249,7 +249,7 @@ fn sources() -> (String, String) {
         ),
     ];
     rows[2]["conditions"]["arguments"] = json!({"kind":"exact","values":["read", "context-bound"]});
-    let pack = json!({"schema_version":1,"id":"acme/a","version":"0.1.0","description":"Acme","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1"],"rules":rows,"kind":"pack"}).to_string();
+    let pack = json!({"schema_version":2,"id":"acme/a","version":"0.1.0","description":"Acme","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1"],"rules":rows,"kind":"pack"}).to_string();
     let custom = json!({"schema_version":1,"rules":[{"id":"custom","decision":"allow","reason":"Acme custom","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["read","custom"]}}},{"id":"custom-risk","decision":"deny","reason":"Acme custom risk","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"prefix","values":["read","custom","risk"]}}}],"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"]}).to_string();
     (pack, custom)
 }
@@ -303,12 +303,7 @@ fn finite_executable_choices_preserve_aliases_patterns_denies_and_unknown_contex
 fn assert_executable_evidence(pack: &Value, executables: &[&str]) {
     let text = pack.to_string();
     let reference = Pack::from_yaml(&text).unwrap();
-    let plan = Plan::compile(
-        vec![(Pack::from_yaml(&text).unwrap(), Profile::Recommended)],
-        None,
-        json!({}),
-    )
-    .unwrap();
+    let plan = Plan::compile(vec![Pack::from_yaml(&text).unwrap()], None, json!({})).unwrap();
     let loaded = Plan::load(plan.bytes().to_vec()).unwrap();
     for &executable in executables {
         for arguments in [vec!["read"], vec!["read", "secret"], vec!["restricted"]] {
@@ -320,7 +315,7 @@ fn assert_executable_evidence(pack: &Value, executables: &[&str]) {
                     project: crate::test_support::absolute("/acme").into_owned(),
                 };
                 let expected = crate::policy::evaluate_selected_context(
-                    &[(&reference, Profile::Recommended)],
+                    &[&reference],
                     &[],
                     &request,
                     false,
@@ -354,10 +349,7 @@ fn unrelated_finite_executable_rules_do_not_require_full_rule_decoding() {
         "conditions":{"domain":"argv","executable":{"one_of":["acme","/usr/bin/acme"]},"arguments":{"kind":"any"}}
     }));
     let plan = Plan::compile(
-        vec![(
-            Pack::from_yaml(&pack.to_string()).unwrap(),
-            Profile::Recommended,
-        )],
+        vec![Pack::from_yaml(&pack.to_string()).unwrap()],
         None,
         json!({}),
     )
@@ -380,7 +372,7 @@ fn unrelated_finite_executable_rules_do_not_require_full_rule_decoding() {
 fn compiled_metadata_requires_current_policy_schema_and_document_kind() {
     let (source, custom_source) = sources();
     let plan = Plan::compile(
-        vec![(Pack::from_yaml(&source).unwrap(), Profile::Recommended)],
+        vec![Pack::from_yaml(&source).unwrap()],
         Some(CustomRules::from_yaml(&custom_source).unwrap()),
         json!({}),
     )
@@ -388,12 +380,12 @@ fn compiled_metadata_requires_current_policy_schema_and_document_kind() {
     let length = read_number(plan.bytes(), 8).unwrap();
     let original: Value = serde_json::from_slice(&plan.bytes()[HEADER..HEADER + length]).unwrap();
     for pointer in ["/packs/0/document", "/custom/document"] {
-        let kind = if pointer.starts_with("/packs") {
-            "junk"
+        let (kind, version) = if pointer.starts_with("/packs") {
+            ("junk", 1)
         } else {
-            "broken"
+            ("broken", 2)
         };
-        for (field, invalid) in [("schema_version", json!(2)), ("kind", json!(kind))] {
+        for (field, invalid) in [("schema_version", json!(version)), ("kind", json!(kind))] {
             let mut metadata = original.clone();
             metadata.pointer_mut(pointer).unwrap()[field] = invalid;
             let encoded = serde_json::to_vec(&metadata).unwrap();
@@ -416,7 +408,7 @@ fn persisted_postings_preserve_complete_reference_evidence_and_unknown_context()
     let reference = Pack::from_yaml(&source).unwrap();
     let custom = CustomRules::from_yaml(&custom_source).unwrap();
     let plan = Plan::compile(
-        vec![(Pack::from_yaml(&source).unwrap(), Profile::Recommended)],
+        vec![Pack::from_yaml(&source).unwrap()],
         Some(CustomRules::from_yaml(&custom_source).unwrap()),
         json!({}),
     )
@@ -446,7 +438,7 @@ fn persisted_postings_preserve_complete_reference_evidence_and_unknown_context()
                     project: crate::test_support::absolute("/acme").into_owned(),
                 };
                 let expected = policy::evaluate_evidence(
-                    &[(&reference, Profile::Recommended)],
+                    &[&reference],
                     &[&custom],
                     &request,
                     false,
@@ -509,18 +501,14 @@ fn environment_field_patterns_decide_alike_through_plans_and_sources() {
     // Variables named like selector keys stay data; their selectors are patterns.
     let fields =
         json!({"regex":{"glob":"acme-*"},"exact":{"regex":"^v[0-9]$"},"ACME_MODE":"literal"});
-    let source = json!({"schema_version":1,"id":"acme/env","version":"0.1.0","description":"Acme","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1","glob-v1","regex-v1"],"kind":"pack",
+    let source = json!({"schema_version":2,"id":"acme/env","version":"0.1.0","description":"Acme","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1","glob-v1","regex-v1"],"kind":"pack",
         "rules":[{"id":"env","decision":"allow","reason":"Acme environment","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["read"]},"environment":{"fields":fields}}}]}).to_string();
     let reference = Pack::from_yaml(&source).unwrap();
     let plan = Plan::load(
-        Plan::compile(
-            vec![(Pack::from_yaml(&source).unwrap(), Profile::Recommended)],
-            None,
-            json!({}),
-        )
-        .unwrap()
-        .bytes()
-        .to_vec(),
+        Plan::compile(vec![Pack::from_yaml(&source).unwrap()], None, json!({}))
+            .unwrap()
+            .bytes()
+            .to_vec(),
     )
     .unwrap();
     let request = Request {
@@ -582,7 +570,7 @@ fn environment_field_patterns_decide_alike_through_plans_and_sources() {
             effects: None,
         };
         let expected = policy::evaluate_facts(
-            &[(&reference, Profile::Recommended)],
+            &[&reference],
             &[],
             &request,
             &facts,
@@ -611,12 +599,7 @@ fn environment_field_patterns_decide_alike_through_plans_and_sources() {
 #[test]
 fn truncated_overflowed_reordered_and_trailing_images_are_refused() {
     let (source, _) = sources();
-    let plan = Plan::compile(
-        vec![(Pack::from_yaml(&source).unwrap(), Profile::Loose)],
-        None,
-        json!({}),
-    )
-    .unwrap();
+    let plan = Plan::compile(vec![Pack::from_yaml(&source).unwrap()], None, json!({})).unwrap();
     let original = plan.bytes();
     for length in [0, 7, 15, original.len() - 1] {
         assert!(Plan::load(original[..length].to_vec()).is_err());
@@ -657,6 +640,6 @@ fn valid_wide_unreachable_argv_rules_are_retained_without_changing_source_admiss
     value["rules"][0]["conditions"]["arguments"] =
         json!({"kind":"exact","values":vec!["a".repeat(4096);32]});
     let pack = Pack::from_yaml(&value.to_string()).unwrap();
-    let plan = Plan::compile(vec![(pack, Profile::Recommended)], None, json!({})).unwrap();
+    let plan = Plan::compile(vec![pack], None, json!({})).unwrap();
     assert!(Plan::load(plan.bytes().to_vec()).is_ok());
 }

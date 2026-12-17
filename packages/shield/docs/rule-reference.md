@@ -14,8 +14,8 @@ first rule, start with the [rule-writing guide](policy-rules.md).
 
 ## Document format
 
-Shield accepts UTF-8 JSON or a single YAML document using `schema_version: 1`.
-Keys must be strings. Unknown fields, duplicate keys, unsupported capabilities,
+Shield accepts UTF-8 JSON or a single YAML document. Project custom rules use
+`schema_version: 1`; permission packs use `schema_version: 2`. Keys must be strings. Unknown fields, duplicate keys, unsupported capabilities,
 and YAML anchors and aliases are rejected. Omit optional source fields instead
 of setting them to null; exact-request payloads can retain their supplied null
 values. Documents support no environment interpolation, command substitution,
@@ -23,7 +23,7 @@ or includes.
 
 | Field | Project custom rules | Permission pack |
 | --- | --- | --- |
-| `schema_version` | Required integer `1`. | Required integer `1`. |
+| `schema_version` | Required integer `1`. | Required integer `2`. |
 | `kind` | Required `custom`. | Required `pack`. |
 | `capabilities` | Required list of exactly the capabilities used. | Same. |
 | `rules` | Required array with unique rule IDs; may be empty. | Same. |
@@ -32,7 +32,7 @@ or includes.
 | `description`, `license`, `maintainers` | Not accepted. | Required nonempty description, license text, and nonempty maintainer list. |
 | `engines` | Not accepted. | Required object containing only `shield`, with its supported semantic-version requirement. |
 | `dependencies` | Not accepted. | Optional dependency declarations; see [packs](local-registry.md#pack-dependencies). |
-| `variables`, `preconditions` | Not accepted. | Optional declarations; see [pack variables](policy-rules.md#pack-variables-preconditions-and-templates). |
+| `settings`, `preconditions` | Not accepted. | Optional declarations; see [pack settings](policy-rules.md#pack-settings-preconditions-and-templates). |
 | `invocations`, `command_sets` | Not accepted. | Optional shared bodies; see [rule reuse](policy-rules.md#share-rule-bodies-in-a-pack). |
 | `code_variables` | Not accepted. | Optional environment variables that act as code for the pack's tool; see [environment assignments](policy-rules.md#environment-assignments). |
 
@@ -44,7 +44,7 @@ operator identity, or cache root. A saved edit applies to the next request.
 | Field | Meaning |
 | --- | --- |
 | `id` | Required stable identifier, unique within the document: 1–128 ASCII bytes, beginning with a letter or digit, then letters, digits, `.`, `_`, `:`, or `-`. |
-| `decision` | Required `allow`, `ask`, or `deny`. Pack rules may instead map all three profiles: `loose`, `recommended`, `strict`. |
+| `decision` | Required `allow`, `ask`, or `deny`. |
 | `conditions` | Required object with a `domain` and the predicates that make this rule apply. |
 | `requirements` | Optional nonempty object of additional predicates, all of which must be verified for the successful decision. |
 | `on_unmet` | Required exactly when `requirements` is present; an `ask` or `deny` decision with optional `message` and `alternatives`. |
@@ -53,7 +53,7 @@ operator identity, or cache root. A saved edit applies to the next request.
 | `expires_at` | Optional quoted UTC timestamp for custom rules; an expired rule contributes nothing. |
 | `fallback` | Pack-only `true`; lets this rule yield to regular decisions from other packs. |
 | `invocation`, `command_set` | Pack-only references to shared definitions; `command_set` requires `invocation`. |
-| `when` | Pack-only activation tests on declared variables. |
+| `when` | Pack-only activation tests on declared settings. |
 | `trust_execution` | Optional `true` on a bounded Allow argv rule. See [trusted execution](policy-rules.md#trust-a-bounded-command-that-executes-code). |
 | `agents` | Agent-specific outputs; see [Codex prefix rules](policy-rules.md#codex-prefix-rules). |
 
@@ -250,7 +250,7 @@ Location checks are filesystem observations at policy evaluation time. The
 native hooks return a decision to the host, which still owns launch and can
 resolve the filename again. Paths, symlinks, and marker files can change
 between those events. Shield admits this predicate only in ordinary Ask and
-Deny rules, with the same restriction across all profiles.
+Deny rules.
 
 ### Command environment
 
@@ -492,7 +492,7 @@ with optional `required`, `nullable` and `cursor` booleans defaulting to false.
 Every modeled field and argument must be declared; aliases do not replace actual
 field names. Missing required scope values and unknown modeled traversals fail. A cursor
 declaration must be optional, nullable and `{scalar: string}`. Pack text selectors
-can use prepared variable projections. Source models contain no executable code
+can use prepared setting projections. Source models contain no executable code
 or live schema queries. Invalid models make the policy files invalid; exhausted analysis
 limits block rather than falling back to an allowance.
 Rules using this predicate cannot export `agents.codex.prefixes`: a command
@@ -643,14 +643,14 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `invocation-groups-v1`, `command-sets-v1` | References to their respective shared pack definitions. |
 | `prefix-leading-v1` | Leading options on a prefix argument selector. |
 | `interleaved-leading-v1` | `interleaved: true` in a `leading` grammar, on `prefix` or `options` selectors. |
-| `variables-v1` | Pack variables, variable selectors, or activation tests. |
-| `variable-parts-v1` | Literal parts of string/choice variables selected with `split`. |
-| `variable-prefixes-v1` | A `prefix` text selector joined from literal text and string/choice variables. |
-| `variable-exact-parts-v1` | An `exact` text selector joined from literal text and string/choice variables, matching only the whole joined text. |
-| `variable-list-branches-v1` | A precondition `requires_any` branch that splits a list variable or uses it as a prefix part, repeated once per item. |
+| `settings-v1` | Pack settings, setting selectors, or activation tests. |
+| `setting-parts-v1` | Literal parts of string/choice settings selected with `split`. |
+| `setting-prefixes-v1` | A `prefix` text selector joined from literal text and string/choice settings. |
+| `setting-exact-parts-v1` | An `exact` text selector joined from literal text and string/choice settings, matching only the whole joined text. |
+| `setting-list-branches-v1` | A precondition `requires_any` branch that splits a list setting or uses it as a prefix part, repeated once per item. |
 | `preconditions-v1` | Pack preconditions. |
 | `directory-options-v1` | Directory option declarations. |
-| `templates-v1` | Variable templates in pack explanation text. |
+| `templates-v1` | Setting templates in pack explanation text. |
 | `agent-outputs-v1` | Agent-specific rule outputs. |
 | `mcp-integrations-v1` | Pack MCP integration definitions and defaults. |
 | `mcp-connection-facts-v1` | Typed `connection` predicates over reviewed MCP facts. |

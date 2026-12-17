@@ -1491,7 +1491,7 @@ mod portable_policy_guards {
         std::fs::create_dir_all(cwd.join("policy")).unwrap();
         std::fs::write(
             cwd.join("policy/acme.yml"),
-            "schema_version: 1\nrules: custom.yml\npacks:\n- id: acme/read\n  registry_identity: main\n  version: 1.0.0\n  profile: recommended\n  path: vendor/acme-read.yml\n",
+            "schema_version: 1\nrules: custom.yml\npacks:\n- id: acme/read\n  registry_identity: main\n  version: 1.0.0\n  path: vendor/acme-read.yml\n",
         )
         .unwrap();
         std::fs::write(

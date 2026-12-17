@@ -900,7 +900,7 @@ fn needs_input_form(call: &ToolCall) -> bool {
                 .any(|key| call.arguments.get(key).is_none()))
         || (call.name == "pack_remove" && call.arguments.get("reference").is_none())
         || (call.name == "pack_configure"
-            && (call.arguments.get("variables").is_some()
+            && (call.arguments.get("settings").is_some()
                 || !["set", "unset", "override", "clear_override"]
                     .iter()
                     .any(|key| call.arguments.get(key).is_some())))

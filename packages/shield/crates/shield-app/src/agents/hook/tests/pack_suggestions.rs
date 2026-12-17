@@ -88,12 +88,12 @@ fn advice<'a>(value: &'a Value, agent: &str) -> &'a str {
 fn a_temporary_executable_has_no_pack_binding_advice() {
     use std::os::unix::fs::PermissionsExt;
 
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/rust","version":"1.0.0",
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/rust","version":"1.0.0",
         "description":"Acme Rust tools","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
-        "capabilities":["structured-rules-v1","argument-rules-v1","location-v1","access-paths-v1","regex-v1","variables-v1"],
-        "variables":{"cargo_executable":{"type":"string","description":"Acme cargo path","layer":"local","match":{"regex":"/[^\\r\\n]+/cargo"}}},
-        "rules":[{"id":"format","conditions":{"domain":"argv","executable":{"var":"cargo_executable"},"arguments":{"kind":"exact","values":["fmt"]},"cwd":{"within":{"root":"write"}}},
-            "decision":{"loose":"allow","recommended":"allow","strict":"ask"}}]}).to_string();
+        "capabilities":["structured-rules-v1","argument-rules-v1","location-v1","access-paths-v1","regex-v1","settings-v1"],
+        "settings":{"cargo_executable":{"type":"string","description":"Acme cargo path","layer":"local","match":{"regex":"/[^\\r\\n]+/cargo"}}},
+        "rules":[{"id":"format","conditions":{"domain":"argv","executable":{"setting":"cargo_executable"},"arguments":{"kind":"exact","values":["fmt"]},"cwd":{"within":{"root":"write"}}},
+            "decision":"allow"}]}).to_string();
     let external = assert_fs::TempDir::new().unwrap();
     let cargo = external.path().join("cargo");
     fs::write(&cargo, "#!/bin/sh\nexit 0\n").unwrap();
@@ -131,9 +131,11 @@ fn check_installed_executable_setting(
     cargo: &Path,
     trusted: bool,
 ) {
-    for (profile, expected) in [("recommended", trusted), ("strict", false)] {
+    {
+        let expected = trusted;
         let root = assert_fs::TempDir::new().unwrap();
-        let config = json!({"schema_version":1,"packs":[{"id":id,"version":version,"path":"rust.yml","profile":profile}]});
+        let config =
+            json!({"schema_version":1,"packs":[{"id":id,"version":version,"path":"rust.yml"}]});
         let bundle = Bundle::capture(&config.to_string(), &[pack.to_owned()], None).unwrap();
         let context = review::mcp::initialize_fixture(root.path(), &bundle);
         let root = Path::new(&context.project_root);
@@ -353,7 +355,7 @@ fn proposed_pack_keeps_the_enrolled_registry_and_publisher_identity() {
     let source =
         canonic_registry_kit::source::Source::local(&registry.path().canonicalize().unwrap())
             .unwrap();
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/runtime","version":"1.0.0",
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/runtime","version":"1.0.0",
         "description":"Acme runtime fixture","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1"],
         "rules":[{"id":"inspect","decision":"allow","conditions":{"domain":"argv","executable":"npm","arguments":{"kind":"exact","values":["--version"]}}}]}).to_string();

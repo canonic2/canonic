@@ -163,7 +163,7 @@ fn reviews_name_rules_files_that_lose_comments_before_confirmation() {
 #[test]
 fn pack_and_folder_changes_keep_config_comments_and_local_changes_stay_local() {
     let (root, context, connection) = commented();
-    let build = json!({"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"var":"tool"},"arguments":{"kind":"any"}}});
+    let build = json!({"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"setting":"tool"},"arguments":{"kind":"any"}}});
     let _source = install_tools(&root, &context, &connection, &json!([build]));
     let installed = file(&root, "config.yml");
     assert!(
@@ -184,7 +184,7 @@ fn pack_and_folder_changes_keep_config_comments_and_local_changes_stay_local() {
     let configured = file(&root, "config.yml");
     assert_eq!(comments(&configured), comments(CONFIG), "{configured}");
     assert!(
-        configured.contains("  variables:\n    tool: make\n"),
+        configured.contains("  settings:\n    tool: make\n"),
         "{configured}"
     );
     assert_eq!(decide(root.path(), "make"), crate::policy::Decision::Allow);

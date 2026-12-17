@@ -112,10 +112,9 @@ fn initialization(value: &Value) -> (String, bool) {
     for pack in rows(&value["packs"]) {
         let _ = writeln!(
             out,
-            "Install {} {} with the {} profile.",
+            "Install {} {}.",
             label(&pack["id"]),
-            label(&pack["version"]),
-            label(&pack["profile"])
+            label(&pack["version"])
         );
     }
     if value["policy"].is_object() {

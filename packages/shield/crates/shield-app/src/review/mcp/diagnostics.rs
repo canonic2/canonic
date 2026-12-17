@@ -471,12 +471,13 @@ mod tests {
             ("acme/known", Some("known-origin")),
             ("acme/missing", None),
         ] {
-            let mut selection = json!({"id":id,"version":"1.0.0","profile":"recommended","path":format!("{}.yml", id.replace('/', "-"))});
+            let mut selection =
+                json!({"id":id,"version":"1.0.0","path":format!("{}.yml", id.replace('/', "-"))});
             if let Some(origin) = origin {
                 selection["registry_identity"] = json!(origin);
             }
             selections.push(selection);
-            packs.push(json!({"schema_version":1,"kind":"pack","id":id,"version":"1.0.0",
+            packs.push(json!({"schema_version":2,"kind":"pack","id":id,"version":"1.0.0",
                 "description":"Acme diagnostic reference fixture","license":"MIT","maintainers":["Acme"],
                 "engines":{"shield":env!("CARGO_PKG_VERSION")},
                 "capabilities":["argument-rules-v1","requirements-v1","structured-rules-v1"],

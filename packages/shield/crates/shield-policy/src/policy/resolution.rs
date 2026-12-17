@@ -1,22 +1,23 @@
 //! Resolution family: compiled plans, the executable index, partitions,
 //! invocation routes, normalized input, provenance and resolver evidence.
 //!
-//! This file folds pack variables, `when` tests, templates and rule overrides
+//! This file folds pack settings, `when` tests, templates and rule overrides
 //! into ordinary rules and preconditions before validation, so evaluation never
-//! sees a variable.
+//! sees a setting.
 use super::{
     Decision, Error,
     model::{
-        PackDocument, templates,
-        variables::{self, Declaration, Test},
+        PackDocument,
+        settings::{self, Declaration, Test},
+        templates,
     },
-    rules::{Decisions, MAX_ALTERNATIVES, Precondition, Rule},
+    rules::{MAX_ALTERNATIVES, Precondition, Rule},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// List variables bound to one item while resolving a repeated branch.
+/// List settings bound to one item while resolving a repeated branch.
 type Items = BTreeMap<String, Value>;
 
 pub mod compiled;
@@ -39,9 +40,9 @@ const MAX_OVERRIDES: usize = 1024;
 /// Per-selection values and overrides applied when a pack is prepared.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Binding {
-    /// Bound values by declared variable name.
+    /// Bound values by declared setting name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub variables: BTreeMap<String, Value>,
+    pub settings: BTreeMap<String, Value>,
     /// Rule, precondition and member overrides by source ID.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub overrides: BTreeMap<String, Override>,
@@ -49,7 +50,7 @@ pub struct Binding {
 
 impl Binding {
     pub(crate) fn is_empty(&self) -> bool {
-        self.variables.is_empty() && self.overrides.is_empty()
+        self.settings.is_empty() && self.overrides.is_empty()
     }
 }
 
@@ -136,22 +137,22 @@ pub(crate) struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) variables: BTreeMap<String, Value>,
+    pub(crate) settings: BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) overridden: Option<Override>,
 }
 
 /// Whether a source document needs resolution before ordinary validation.
 pub(super) fn dynamic(document: &PackDocument) -> bool {
-    !document.variables.is_empty()
+    !document.settings.is_empty()
         || !document.preconditions.is_empty()
         || document.templates_enabled()
         || document.rules.iter().any(|rule| {
             let mut names = BTreeSet::new();
             let domain = rule.conditions["domain"].as_str().unwrap_or_default();
-            variables::references(&rule.conditions, domain, &mut names);
+            settings::references(&rule.conditions, domain, &mut names);
             if let Some(requirements) = &rule.requirements {
-                variables::references(requirements, domain, &mut names);
+                settings::references(requirements, domain, &mut names);
             }
             rule.when.is_some() || !names.is_empty()
         })
@@ -159,8 +160,8 @@ pub(super) fn dynamic(document: &PackDocument) -> bool {
 
 /// Capabilities that a dynamic source document uses beyond its resolved rules.
 pub(super) struct Features {
-    pub(super) variables: bool,
-    pub(super) selectors: variables::Usage,
+    pub(super) settings: bool,
+    pub(super) selectors: settings::Usage,
     pub(super) templates: bool,
     pub(super) patterns: BTreeSet<String>,
 }
@@ -168,32 +169,32 @@ pub(super) struct Features {
 /// Resolve every entry with representative values, all activation tests holding,
 /// so the result exercises every entry through ordinary validation.
 pub(super) fn sample(document: &PackDocument) -> Result<(PackDocument, Features), Error> {
-    variables::validate(&document.variables)?;
+    settings::validate(&document.settings)?;
     let values = document
-        .variables
+        .settings
         .iter()
         .map(|(name, declaration)| (name.clone(), declaration.normalize(&declaration.sample())))
         .collect();
     let mut resolver = Resolver {
-        declarations: &document.variables,
+        declarations: &document.settings,
         values: &values,
         templates: document.templates_enabled(),
         sample: true,
         used: Used {
-            variables: !document.variables.is_empty(),
+            settings: !document.settings.is_empty(),
             templates: false,
-            features: variables::Usage::default(),
+            features: settings::Usage::default(),
         },
     };
     let output = resolver.document(document.clone(), &BTreeMap::new(), &mut Vec::new())?;
     Ok((
         output,
         Features {
-            variables: resolver.used.variables,
+            settings: resolver.used.settings,
             selectors: resolver.used.features,
             templates: resolver.used.templates,
             patterns: document
-                .variables
+                .settings
                 .values()
                 .fold(BTreeSet::new(), |mut found, d| {
                     d.capabilities(&mut found);
@@ -204,20 +205,20 @@ pub(super) fn sample(document: &PackDocument) -> Result<(PackDocument, Features)
 }
 
 /// Resolve a validated source document with one selection's binding. Required
-/// variables without a value are reported as unset entries of kind `variable`.
+/// settings without a value are reported as unset entries of kind `setting`.
 pub(super) fn resolve(
     document: PackDocument,
     binding: &Binding,
 ) -> Result<(PackDocument, Vec<Entry>), Error> {
     let mut values = BTreeMap::new();
     let mut missing = Vec::new();
-    for name in binding.variables.keys() {
-        if !document.variables.contains_key(name) {
-            return Err(Error::binding(name, "binding names an undeclared variable"));
+    for name in binding.settings.keys() {
+        if !document.settings.contains_key(name) {
+            return Err(Error::binding(name, "binding names an undeclared setting"));
         }
     }
-    for (name, declaration) in &document.variables {
-        if let Some(value) = binding.variables.get(name) {
+    for (name, declaration) in &document.settings {
+        if let Some(value) = binding.settings.get(name) {
             declaration.check(value).map_err(|error| match error {
                 Error::Contract(reason) => Error::binding(name, reason),
                 other => other,
@@ -228,15 +229,15 @@ pub(super) fn resolve(
         } else if declaration.required() {
             missing.push(Entry {
                 id: name.clone(),
-                kind: "variable",
+                kind: "setting",
                 state: "unset",
                 reason: Some("required".into()),
-                variables: BTreeMap::new(),
+                settings: BTreeMap::new(),
                 overridden: None,
             });
         }
     }
-    let declarations = document.variables.clone();
+    let declarations = document.settings.clone();
     let mut resolver = Resolver {
         declarations: &declarations,
         values: &values,
@@ -259,9 +260,9 @@ struct Resolver<'a> {
 
 #[derive(Default)]
 struct Used {
-    variables: bool,
+    settings: bool,
     templates: bool,
-    features: variables::Usage,
+    features: settings::Usage,
 }
 
 enum Activity {
@@ -279,7 +280,7 @@ impl Resolver<'_> {
                 fn references(value: &Value, names: &mut BTreeSet<String>) {
                     match value {
                         Value::Object(fields) => {
-                            if let Some(name) = fields.get("var").and_then(Value::as_str) {
+                            if let Some(name) = fields.get("setting").and_then(Value::as_str) {
                                 names.insert(name.into());
                             }
                             for child in fields.values() {
@@ -294,9 +295,9 @@ impl Resolver<'_> {
                         _ => {}
                     }
                 }
-                references(defaults, &mut integration.default_variables);
+                references(defaults, &mut integration.default_settings);
                 let available = self.connection_defaults(defaults).map_err(|error| {
-                    error.in_resolution(name, "defaults", &integration.default_variables)
+                    error.in_resolution(name, "defaults", &integration.default_settings)
                 })?;
                 if available {
                     // Samples establish transport shape, not endpoint validity:
@@ -327,7 +328,7 @@ impl Resolver<'_> {
                         kind: "member",
                         state: "off",
                         reason: Some(format!("member of {set} turned off")),
-                        variables: BTreeMap::new(),
+                        settings: BTreeMap::new(),
                         overridden: Some(Override::Off),
                     });
                 }
@@ -382,7 +383,7 @@ impl Resolver<'_> {
                         ..
                     }) = &overridden
                     {
-                        precondition.on_unmet.decision = Decisions::Scalar(*decision);
+                        precondition.on_unmet.decision = *decision;
                     }
                     entries.push(self.active(&precondition.id, "precondition", &names, overridden));
                     document.preconditions.push(precondition);
@@ -403,7 +404,7 @@ impl Resolver<'_> {
             .invocations
             .retain(|name, _| invocations.contains(name));
         document.command_sets.retain(|name, _| sets.contains(name));
-        document.variables.clear();
+        document.settings.clear();
         Ok(document)
     }
 
@@ -419,7 +420,7 @@ impl Resolver<'_> {
             kind,
             state: "active",
             reason: None,
-            variables: names
+            settings: names
                 .iter()
                 .filter_map(|n| self.values.get(n).map(|v| (n.clone(), v.clone())))
                 .collect(),
@@ -477,18 +478,18 @@ impl Resolver<'_> {
     /// Typed whole-value references, never textual command interpolation.
     fn connection_defaults(&mut self, value: &mut Value) -> Result<bool, Error> {
         match value {
-            Value::Object(fields) if fields.contains_key("var") => {
+            Value::Object(fields) if fields.contains_key("setting") => {
                 if fields.len() != 1 {
-                    return Err(Error::Contract("MCP default reference has only var"));
+                    return Err(Error::Contract("MCP default reference has only setting"));
                 }
-                let name = fields["var"].as_str().ok_or(Error::Syntax)?;
+                let name = fields["setting"].as_str().ok_or(Error::Syntax)?;
                 if !self.declarations.contains_key(name) {
                     return Err(Error::binding(
                         name,
-                        "MCP defaults name an undeclared variable",
+                        "MCP defaults name an undeclared setting",
                     ));
                 }
-                self.used.variables = true;
+                self.used.settings = true;
                 let Some(resolved) = self.values.get(name) else {
                     return Ok(false);
                 };
@@ -573,11 +574,11 @@ impl Resolver<'_> {
         let mut projected = BTreeSet::new();
         for branch in branches {
             let mut names = BTreeSet::new();
-            variables::projections(&branch, domain, &mut names);
+            settings::projections(&branch, domain, &mut names);
             names.retain(|name| {
                 self.declarations
                     .get(name)
-                    .is_some_and(|d| d.kind == variables::Kind::List)
+                    .is_some_and(|d| d.kind == settings::Kind::List)
             });
             // The declared bounds cap the copies, so check them before
             // building any combination: bound items never exceed them.
@@ -634,28 +635,25 @@ impl Resolver<'_> {
         let mut trees = trees;
         for (field, tree, _) in &mut trees {
             let mut referenced = BTreeSet::new();
-            variables::references(tree, domain, &mut referenced);
+            settings::references(tree, domain, &mut referenced);
             self.optional_checks(tree, domain, &mut names)
                 .map_err(|error| error.in_resolution(id, field, &referenced))?;
         }
         let mut unset = BTreeSet::new();
         for (field, tree, items) in trees {
             let mut referenced = BTreeSet::new();
-            variables::references(tree, domain, &mut referenced);
+            settings::references(tree, domain, &mut referenced);
             if referenced.is_empty() {
                 continue;
             }
-            self.used.variables = true;
+            self.used.settings = true;
             let lookup = |name: &str| -> Result<Option<Value>, Error> {
                 let declaration = self
                     .declarations
                     .get(name)
-                    .ok_or_else(|| Error::binding(name, "reference to an undeclared variable"))?;
-                if declaration.kind == variables::Kind::Boolean {
-                    return Err(Error::binding(
-                        name,
-                        "boolean variables cannot be selectors",
-                    ));
+                    .ok_or_else(|| Error::binding(name, "reference to an undeclared setting"))?;
+                if declaration.kind == settings::Kind::Boolean {
+                    return Err(Error::binding(name, "boolean settings cannot be selectors"));
                 }
                 if let Some(item) = items.get(name) {
                     return Ok(Some(item.clone()));
@@ -666,7 +664,7 @@ impl Resolver<'_> {
                     .and_then(|value| declaration.selector(value)))
             };
             self.used.features |=
-                variables::substitute(tree, domain, &lookup, &mut unset, self.sample)
+                settings::substitute(tree, domain, &lookup, &mut unset, self.sample)
                     .map_err(|error| error.in_resolution(id, field, &referenced))?;
             names.extend(referenced);
         }
@@ -680,16 +678,13 @@ impl Resolver<'_> {
                 let mut lookup = |name: &str| -> Result<Option<String>, Error> {
                     referenced.insert(name.to_owned());
                     if !self.declarations.contains_key(name) {
-                        return Err(Error::binding(
-                            name,
-                            "template names an undeclared variable",
-                        ));
+                        return Err(Error::binding(name, "template names an undeclared setting"));
                     }
                     names.insert(name.to_owned());
                     Ok(if self.sample {
                         Some("x".into())
                     } else {
-                        self.values.get(name).map(variables::render)
+                        self.values.get(name).map(settings::render)
                     })
                 };
                 let rendered = templates::render(text, &mut lookup)
@@ -726,19 +721,16 @@ impl Resolver<'_> {
         names: &mut BTreeSet<String>,
     ) -> Result<Option<Activity>, Error> {
         if let Some(tests) = when {
-            let tested = tests
-                .iter()
-                .map(|test| test.variable().to_owned())
-                .collect();
+            let tested = tests.iter().map(|test| test.setting().to_owned()).collect();
             self.tests(tests)
                 .map_err(|error| error.in_resolution(id, "when", &tested))?;
-            self.used.variables = true;
+            self.used.settings = true;
             for test in tests {
-                names.insert(test.variable().to_owned());
-                if !self.sample && !test.holds(self.values.get(test.variable())) {
+                names.insert(test.setting().to_owned());
+                if !self.sample && !test.holds(self.values.get(test.setting())) {
                     return Ok(Some(Activity::Inactive(format!(
                         "when test on {} does not hold",
-                        test.variable()
+                        test.setting()
                     ))));
                 }
             }
@@ -747,7 +739,7 @@ impl Resolver<'_> {
     }
 
     /// Resolve the optional checks of every option grammar in a predicate tree:
-    /// `{var, unset: any}` value matches and requirement items with `when`.
+    /// `{setting, unset: any}` value matches and requirement items with `when`.
     fn optional_checks(
         &mut self,
         value: &mut Value,
@@ -786,21 +778,21 @@ impl Resolver<'_> {
     }
 
     fn tests(&self, tests: &[Test]) -> Result<(), Error> {
-        variables::validate_tests(tests, self.declarations).map_err(|error| {
+        settings::validate_tests(tests, self.declarations).map_err(|error| {
             // Locate a refused test only on the error path. Cardinality errors
             // still describe the complete field rather than a valid member.
             for test in tests {
                 if let Err(Error::Contract(reason)) =
-                    variables::validate_tests(std::slice::from_ref(test), self.declarations)
+                    settings::validate_tests(std::slice::from_ref(test), self.declarations)
                 {
-                    return Error::binding(test.variable(), reason);
+                    return Error::binding(test.setting(), reason);
                 }
             }
             error
         })
     }
 
-    /// An unset variable drops the value match; a set one becomes a plain reference.
+    /// An unset setting drops the value match; a set one becomes a plain reference.
     fn option_values(
         &mut self,
         grammar: &mut serde_json::Map<String, Value>,
@@ -816,7 +808,7 @@ impl Resolver<'_> {
                 };
                 let Some(name) = declaration
                     .get("match")
-                    .and_then(variables::optional_reference)
+                    .and_then(settings::optional_reference)
                     .map(str::to_owned)
                 else {
                     continue;
@@ -827,16 +819,16 @@ impl Resolver<'_> {
                 let declared = self
                     .declarations
                     .get(&name)
-                    .ok_or_else(|| Error::binding(&name, "reference to an undeclared variable"))?;
-                if declared.kind == variables::Kind::Boolean {
+                    .ok_or_else(|| Error::binding(&name, "reference to an undeclared setting"))?;
+                if declared.kind == settings::Kind::Boolean {
                     return Err(Error::binding(
                         &name,
-                        "boolean variables cannot be selectors",
+                        "boolean settings cannot be selectors",
                     ));
                 }
-                self.used.variables = true;
+                self.used.settings = true;
                 if self.sample || self.values.contains_key(&name) {
-                    declaration.insert("match".into(), serde_json::json!({ "var": name }));
+                    declaration.insert("match".into(), serde_json::json!({ "setting": name }));
                 } else {
                     declaration.remove("match");
                 }
@@ -876,9 +868,9 @@ impl Resolver<'_> {
             let tests: Vec<Test> =
                 serde_json::from_value(when.clone()).map_err(|_| Error::Syntax)?;
             self.tests(&tests)?;
-            self.used.variables = true;
-            names.extend(tests.iter().map(|t| t.variable().to_owned()));
-            if self.sample || tests.iter().all(|t| t.holds(self.values.get(t.variable()))) {
+            self.used.settings = true;
+            names.extend(tests.iter().map(|t| t.setting().to_owned()));
+            if self.sample || tests.iter().all(|t| t.holds(self.values.get(t.setting()))) {
                 kept.push(Value::String(name.clone()));
             }
         }
@@ -897,7 +889,7 @@ fn off(id: &str, kind: &'static str) -> Entry {
         kind,
         state: "off",
         reason: Some("turned off by an override".into()),
-        variables: BTreeMap::new(),
+        settings: BTreeMap::new(),
         overridden: Some(Override::Off),
     }
 }
@@ -908,7 +900,7 @@ fn inactive(id: &str, kind: &'static str, reason: String) -> Entry {
         kind,
         state: "inactive",
         reason: Some(reason),
-        variables: BTreeMap::new(),
+        settings: BTreeMap::new(),
         overridden: None,
     }
 }
@@ -916,17 +908,17 @@ fn inactive(id: &str, kind: &'static str, reason: String) -> Entry {
 fn apply_rule(rule: &mut Rule, change: &Override) {
     match change {
         Override::Off => {}
-        Override::Decision(decision) => rule.decision = Decisions::Scalar(*decision),
+        Override::Decision(decision) => rule.decision = *decision,
         Override::Branches { decision, on_unmet } => {
             if let Some(decision) = decision {
-                rule.decision = Decisions::Scalar(*decision);
+                rule.decision = *decision;
             }
             if let (Some(decision), Some(unmet)) = (on_unmet, rule.on_unmet.as_mut()) {
-                unmet.decision = Decisions::Scalar(*decision);
+                unmet.decision = *decision;
             }
         }
     }
-    if rule.decision.selected(super::Profile::Loose) != Decision::Allow {
+    if rule.decision != Decision::Allow {
         rule.trust_execution = None;
     }
 }

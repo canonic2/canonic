@@ -1,14 +1,14 @@
-//! Exercises config-driven profiles, scoped overrides, retained artifacts, and revisions.
+//! Exercises config-driven selections, scoped overrides, retained artifacts, and revisions.
 
 use super::*;
-use crate::{configuration::Candidate, policy::Profile};
+use crate::configuration::Candidate;
 use serde_json::{Value, json};
 
-fn snapshot(selections: &[(&str, &str, Profile, &str)], custom: Option<&str>) -> Snapshot {
-    let packs: Vec<_> = selections.iter().map(|(id,version,_,operation)| {
-        json!({"schema_version":1,"id":id,"version":version,"description":"Acme","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1"],"rules":[{"id":"operation","reason":"Acme operation","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":[operation]}},"decision":{"loose":"allow","recommended":"ask","strict":"deny"}}],"kind":"pack"}).to_string()
+fn snapshot(selections: &[(&str, &str, Decision, &str)], custom: Option<&str>) -> Snapshot {
+    let packs: Vec<_> = selections.iter().map(|(id,version,decision,operation)| {
+        json!({"schema_version":2,"id":id,"version":version,"description":"Acme","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1"],"rules":[{"id":"operation","reason":"Acme operation","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":[operation]}},"decision":decision}],"kind":"pack"}).to_string()
     }).collect();
-    let mut config = json!({"schema_version":1,"packs":selections.iter().map(|(id,version,profile,_)|json!({"id":id,"version":version,"profile":profile,"path":format!("packs/{}.yml",id.split('/').next_back().expect("pack name"))})).collect::<Vec<_>>()});
+    let mut config = json!({"schema_version":1,"packs":selections.iter().map(|(id,version,_,_)|json!({"id":id,"version":version,"path":format!("packs/{}.yml",id.split('/').next_back().expect("pack name"))})).collect::<Vec<_>>()});
     if custom.is_some() {
         config["rules"] = json!("rules.yml");
     }
@@ -41,7 +41,7 @@ fn prepared_evaluator_preserves_all_candidate_evidence_across_requests() {
     let inputs = vec![(
         Scope::Project,
         snapshot(
-            &[("acme/test", "0.1.0", Profile::Loose, "write")],
+            &[("acme/test", "0.1.0", Decision::Allow, "write")],
             Some(&custom(Scope::Project, Decision::Allow)),
         ),
     )];
@@ -641,8 +641,7 @@ fn reviewed_baseline_catch_all_yields_to_directory_options_in_later_releases() {
     let decide = |id: &str, registry: Option<&str>, version: &str, catch_all: &Value| {
         let pack =
             policy::baseline::tests::source(id, version, &[catch_all.clone(), added.clone()]);
-        let mut selection =
-            json!({"id":id,"version":version,"profile":"recommended","path":"baseline.yml"});
+        let mut selection = json!({"id":id,"version":version,"path":"baseline.yml"});
         if let Some(registry) = registry {
             selection["registry_identity"] = json!(registry);
         }
@@ -1359,13 +1358,13 @@ fn outside_checks_the_whole_read_union_and_exact_checks_each_member() {
 }
 
 #[test]
-fn independent_pack_profiles_and_nonmatching_abstention_use_shared_evaluator() {
+fn independent_packs_and_nonmatching_abstention_use_shared_evaluator() {
     let inputs = [(
         Scope::Project,
         snapshot(
             &[
-                ("acme/first", "0.1.0", Profile::Loose, "write"),
-                ("acme/second", "0.1.0", Profile::Strict, "other"),
+                ("acme/first", "0.1.0", Decision::Allow, "write"),
+                ("acme/second", "0.1.0", Decision::Deny, "other"),
             ],
             None,
         ),
@@ -1383,8 +1382,9 @@ fn independent_pack_profiles_and_nonmatching_abstention_use_shared_evaluator() {
         Decision::Ask
     );
     let result = value(&evaluate(&inputs, &request("write")).unwrap());
-    assert_eq!(result["evaluation"]["packs"][0]["profile"], "loose");
-    assert_eq!(result["evaluation"]["packs"][1]["profile"], "strict");
+    assert_eq!(result["evaluation"]["packs"][0]["id"], "acme/first");
+    assert_eq!(result["evaluation"]["packs"][1]["id"], "acme/second");
+    assert!(result["evaluation"]["packs"][0].get("profile").is_none());
     assert_eq!(result["trust"], "unverified");
 }
 
@@ -1433,7 +1433,7 @@ fn published_baselines(public: &std::path::Path) -> Vec<(semver::Version, String
 }
 
 /// `git -C` folder, arguments, and the plain command's decision there under
-/// Git 0.12.5's recommended profile: in-project reads allow, a push asks, a
+/// Git 0.12.5's policy: in-project reads allow, a push asks, a
 /// rebase allows (`base-rebase`) and a hard reset asks (`discarding-reset`).
 /// Git's log rule has no folder limit, so outside and protected folders are
 /// only compared with the plain command; the native protected-path guard is
@@ -1583,7 +1583,7 @@ fn published_baselines_keep_git_directory_options_and_checked_find_exec() {
     );
     for (version, baseline) in releases {
         let config = format!(
-            "schema_version: 1\npacks:\n  - id: canonic/baseline\n    version: {version}\n    profile: recommended\n    path: baseline.yml\n    registry_identity: main\n  - id: canonic/git\n    version: 0.12.5\n    profile: recommended\n    path: git.yml\n    registry_identity: main\n"
+            "schema_version: 1\npacks:\n  - id: canonic/baseline\n    version: {version}\n    path: baseline.yml\n    registry_identity: main\n  - id: canonic/git\n    version: 0.12.5\n    path: git.yml\n    registry_identity: main\n"
         );
         let candidate = Candidate::from_yaml(&config).unwrap();
         let mut packs = [baseline, git.clone()];

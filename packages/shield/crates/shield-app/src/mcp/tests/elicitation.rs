@@ -53,7 +53,7 @@ fn prepared_with_options(
 }
 
 fn args() -> Value {
-    json!({"reference":"acme/settings","variables":["manager","regions","enabled","label"]})
+    json!({"reference":"acme/settings","settings":["manager","regions","enabled","label"]})
 }
 fn values() -> Value {
     json!({"manager":"just","regions":["east","west"],"enabled":true,"label":"Acme"})
@@ -135,7 +135,7 @@ fn pack_verbs_direct_configure_prepares_without_a_settings_form() {
             json!(11),
             "pack_configure",
             &json!({
-                "reference":"acme/settings", "variables":["manager"], "set":{"manager":"just"}
+                "reference":"acme/settings", "settings":["manager"], "set":{"manager":"just"}
             }),
         );
         assert_eq!(
@@ -149,7 +149,7 @@ fn pack_verbs_direct_configure_prepares_without_a_settings_form() {
 }
 
 #[test]
-fn pack_forms_unknown_variables_refuse_before_asking_or_preparing() {
+fn pack_forms_unknown_settings_refuse_before_asking_or_preparing() {
     let (transport, project) = prepared("claude", &json!({"elicitation":{"form":{}}}));
     let before = project.revision();
     let count = proposals(&project);
@@ -157,13 +157,13 @@ fn pack_forms_unknown_variables_refuse_before_asking_or_preparing() {
         json!(10),
         "pack_configure",
         &json!({
-            "reference":"acme/settings","variables":["manager","missing"]
+            "reference":"acme/settings","settings":["manager","missing"]
         }),
     );
     assert_eq!(result["id"], 10, "{result}");
     assert_eq!(data(&result)["error"]["code"], "invalid_input", "{result}");
     let message = data(&result)["error"]["message"].as_str().unwrap();
-    assert!(message.contains("unknown variable") && message.contains("pack_list"));
+    assert!(message.contains("unknown setting") && message.contains("pack_list"));
     assert!(!message.contains("policy_propose"));
     assert_eq!(project.revision(), before);
     assert_eq!(proposals(&project), count);
@@ -427,7 +427,7 @@ fn pack_forms_earliest_revision_preserves_primitive_forms_and_refuses_multiple_c
     let form = transport.call(
         json!(11),
         "pack_configure",
-        &json!({"reference":"acme/settings","variables":["manager","enabled","label"]}),
+        &json!({"reference":"acme/settings","settings":["manager","enabled","label"]}),
     );
     assert_eq!(form["method"], "elicitation/create", "{form}");
     assert!(form["params"].get("mode").is_none());

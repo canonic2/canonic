@@ -5,7 +5,7 @@ use super::{
     terminal::{Step, Terminal},
 };
 use crate::{
-    policy::{self, Profile},
+    policy,
     review::{
         Context, Error,
         inspection::Settings,
@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 pub(super) fn add(
     context: &Context,
     reference: &str,
-    profile: Option<Profile>,
     set: &[String],
     local: bool,
     json_mode: bool,
@@ -33,7 +32,7 @@ pub(super) fn add(
         local,
         ..setup::Edits::default()
     };
-    let (candidate, meta) = prepare_add(context, &before, reference, profile, local)?;
+    let (candidate, meta) = prepare_add(context, &before, reference, local)?;
     let target = (!set.is_empty())
         .then(|| crate::review::packs::addition_selection(&meta, &before.settings, reference))
         .transpose()?;
@@ -49,7 +48,7 @@ pub(super) fn add(
     finish(context, &before, candidate, meta, &mut tty, &base)
 }
 
-/// Change one installed selection's variable values and rule overrides: the
+/// Change one installed selection's setting values and rule overrides: the
 /// command-line edits when given, otherwise the guided walk.
 pub(super) fn configure(
     context: &Context,

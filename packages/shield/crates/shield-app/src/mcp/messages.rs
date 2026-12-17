@@ -302,21 +302,19 @@ fn pack_lead(data: &Value) -> String {
     }
     match data["view"].as_str() {
         Some("summary") => {
-            let outcomes = &data["profiles"]["recommended"]["rule_outcomes"];
+            let outcomes = &data["outcomes"]["rule_outcomes"];
             format!(
-                "{pack}: {} rules; the recommended profile declares {} Allow, {} Ask and {} Deny outcomes.{}",
+                "{pack}: {} rules declaring {} Allow, {} Ask and {} Deny outcomes.{}",
                 count(&data["rule_count"]),
                 count(&outcomes["allow"]),
                 count(&outcomes["ask"]),
                 count(&outcomes["deny"]),
-                pack_examples(&data["profiles"]["recommended"]["examples"])
+                pack_examples(&data["outcomes"]["examples"])
             )
         }
         Some("settings") => format!(
-            "{pack} settings: {} variables, {} preconditions.",
-            data["variables"]
-                .as_object()
-                .map_or(0, serde_json::Map::len),
+            "{pack} settings: {} settings, {} preconditions.",
+            data["settings"].as_object().map_or(0, serde_json::Map::len),
             data["preconditions"].as_array().map_or(0, Vec::len)
         ),
         _ => format!(
@@ -363,7 +361,7 @@ fn pack_examples(examples: &Value) -> String {
             let _ = write!(text, " {label} examples: {}.", descriptions.join("; "));
         }
     }
-    text.push_str(" Declared outcomes are not unconditional: conditions and other policy apply. Ask follows host approval or the agent's default mode. Inspect the intended profile.");
+    text.push_str(" Declared outcomes are not unconditional: conditions and other policy apply. Ask follows host approval or the agent's default mode.");
     text
 }
 
@@ -526,10 +524,10 @@ mod tests {
     #[test]
     fn pack_summary_explains_allowances_and_retained_approval_boundaries() {
         let data = json!({"view":"summary","selected_release":{"id":"acme/runtime","version":"1.0.0"},
-            "profiles":{"recommended":{"rule_outcomes":{"allow":1,"ask":2,"deny":1},"examples":{
+            "outcomes":{"rule_outcomes":{"allow":1,"ask":2,"deny":1},"examples":{
                 "allow":[{"description":"Inspect installed dependencies.","conditional":true,"on_unmet_decision":"deny"}],
                 "ask":[{"description":"Adding dependencies can run their code."},{"description":"Tests execute project code."}],
-                "deny":[{"description":"Configuration writes require operator control."}]}}}});
+                "deny":[{"description":"Configuration writes require operator control."}]}}});
         let text = summary("pack_info", None, &json!({"data":data}));
         for expected in [
             "Allow examples: Inspect installed dependencies",
@@ -538,7 +536,6 @@ mod tests {
             "Deny examples: Configuration writes",
             "not unconditional",
             "default mode",
-            "intended profile",
             "conditional; unmet requirements: Deny",
         ] {
             assert!(text.contains(expected), "{text}");
@@ -551,8 +548,8 @@ mod tests {
         for (data, lead) in [
             (
                 json!({"view":"summary","selected_release":release,"rule_count":3,
-                    "profiles":{"recommended":{"rule_outcomes":{"allow":1,"ask":2,"deny":0}}}}),
-                "acme/runtime 1.0.0: 3 rules; the recommended profile declares 1 Allow, 2 Ask and 0 Deny outcomes.",
+                    "outcomes":{"rule_outcomes":{"allow":1,"ask":2,"deny":0}}}),
+                "acme/runtime 1.0.0: 3 rules declaring 1 Allow, 2 Ask and 0 Deny outcomes.",
             ),
             (
                 json!({"selected_release":release,"rules":[{}],"next_cursor":"acme-cursor"}),

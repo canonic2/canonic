@@ -1,4 +1,5 @@
-//! Frozen codecs for authenticated, retained prerelease policy sources.
+//! Frozen codecs for authenticated, retained prerelease custom-rule sources,
+//! and the refusal of pack sources in formats this Shield no longer reads.
 //!
 //! The historical documents are validated before translation. Their source bytes
 //! remain the digest identity; these codecs do not acquire or rewrite policy.
@@ -7,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-mod dependencies;
 mod normalized;
 #[cfg(test)]
 mod tests;
@@ -20,31 +20,6 @@ pub(in crate::policy) struct Authority {
     pub(in crate::policy) matcher: model::Matcher,
     pub(in crate::policy) scope: Option<Scope>,
     pub(in crate::policy) mandatory: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Pack {
-    schema_version: u8,
-    id: String,
-    version: String,
-    description: String,
-    license: String,
-    maintainers: Vec<String>,
-    engine: String,
-    capabilities: Vec<String>,
-    rules: Vec<PackRule>,
-    #[serde(default, deserialize_with = "dependencies::declarations")]
-    dependencies: Option<Vec<dependencies::Declaration>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PackRule {
-    id: String,
-    matcher: model::Matcher,
-    reason: String,
-    profiles: rules::Profiles,
 }
 
 #[derive(Deserialize)]
@@ -97,69 +72,22 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value, input: &str) -> Result<T
         .or_else(|_| crate::policy::parse(input))
 }
 
+/// Decode a retained pack source in the current pack format. Prerelease packs
+/// without a `kind`, and every earlier `schema_version`, carried profiles and
+/// variables; they are refused with the recovery instead of being translated.
 pub(in crate::policy) fn pack(input: &str) -> Result<model::PackDocument, Error> {
     let (value, historical) = source(input)?;
-    if !historical {
-        return decode(value, input);
+    let found = value["schema_version"].as_u64();
+    if historical
+        || (value["kind"] == "pack"
+            && found.is_some_and(|found| found != u64::from(crate::policy::PACK_FORMAT)))
+    {
+        return Err(Error::Format {
+            what: "pack",
+            found: found.unwrap_or(0),
+        });
     }
-    let source: Pack = decode(value, input)?;
-    source.validate()?;
-    let mut rules = Vec::with_capacity(source.rules.len());
-    for row in source.rules {
-        let decisions = rules::Decisions::Profiles(row.profiles);
-        rules.push(translate(
-            &row.id,
-            row.matcher,
-            &row.reason,
-            &decisions,
-            None,
-        )?);
-    }
-    let mut capabilities = BTreeSet::from(["structured-rules-v1".to_owned()]);
-    for row in &rules {
-        row.capabilities(&mut capabilities);
-    }
-    if source.dependencies.is_some() {
-        capabilities.insert("dependencies-v1".into());
-    }
-    // Metadata stays descriptive. Compatibility of the old engine requirement
-    // was established when these exact source bytes entered retained state.
-    let mut value = json!({
-        "schema_version":1,"kind":"pack","id":source.id,"version":source.version,
-        "description":source.description,"license":source.license,
-        "maintainers":source.maintainers,"engines":{"shield":"*"},
-        "capabilities":capabilities,"rules":[]
-    });
-    if let Some(dependencies) = source.dependencies {
-        value["dependencies"] = serde_json::to_value(dependencies).map_err(|_| Error::Syntax)?;
-    }
-    let mut document: model::PackDocument =
-        serde_json::from_value(value).map_err(|_| Error::Syntax)?;
-    document.retained_legacy = true;
-    document.rules = rules;
-    document.validate_resolved()?;
-    Ok(document)
-}
-
-/// Recheck historical descriptive header limits after authenticated compilation.
-pub(in crate::policy) fn validate_header(document: &model::PackDocument) -> Result<(), Error> {
-    let current = serde_json::to_value(document).map_err(|_| Error::Syntax)?;
-    let dependencies = current.get("dependencies");
-    let mut old = json!({
-        "schema_version":if dependencies.is_some() { 3 } else { 1 },
-        "id":current["id"],"version":current["version"],
-        "description":current["description"],"license":current["license"],
-        "maintainers":current["maintainers"],"engine":current["engines"]["shield"],
-        "capabilities":if dependencies.is_some() {
-            vec!["argv-v1", "dependencies-v1"]
-        } else { vec!["argv-v1"] },
-        "rules":[]
-    });
-    if let Some(dependencies) = dependencies {
-        old["dependencies"] = dependencies.clone();
-    }
-    let source: Pack = serde_json::from_value(old).map_err(|_| Error::Syntax)?;
-    source.validate()
+    decode(value, input)
 }
 
 pub(in crate::policy) fn custom(input: &str) -> Result<model::CustomDocument, Error> {
@@ -196,7 +124,7 @@ pub(in crate::policy) fn custom(input: &str) -> Result<model::CustomDocument, Er
             &row.id,
             row.matcher,
             &row.reason,
-            &rules::Decisions::Scalar(row.decision),
+            row.decision,
             Some(row.scope),
         )?);
     }
@@ -207,7 +135,7 @@ fn translate(
     id: &str,
     matcher: model::Matcher,
     reason: &str,
-    decision: &rules::Decisions,
+    decision: Decision,
     scope: Option<Scope>,
 ) -> Result<rules::Rule, Error> {
     let value = serde_json::to_value(&matcher).map_err(|_| Error::Syntax)?;
@@ -230,14 +158,14 @@ fn translate(
 }
 
 /// The source feature carries a matcher, never a caller-chosen rank or tier.
+/// Only retained custom rules carry one.
 pub(in crate::policy) fn validate_authority(rule: &rules::Rule, pack: bool) -> Result<(), Error> {
     let Some(authority) = &rule.legacy else {
         return Ok(());
     };
-    if authority.mandatory || authority.scope != if pack { None } else { Some(Scope::Project) } {
+    if pack || authority.mandatory || authority.scope != Some(Scope::Project) {
         return Err(Error::Contract("unsupported historical matcher authority"));
     }
-    rule.decision.validate(pack, false)?;
     let reason = rule.reason.as_deref().ok_or(Error::Contract(
         "historical matcher requires its original reason",
     ))?;
@@ -247,7 +175,7 @@ pub(in crate::policy) fn validate_authority(rule: &rules::Rule, pack: bool) -> R
         &rule.id,
         authority.matcher.clone(),
         reason,
-        &rule.decision,
+        rule.decision,
         authority.scope,
     )?;
     if serde_json::to_value(rule).map_err(|_| Error::Syntax)?
@@ -256,83 +184,6 @@ pub(in crate::policy) fn validate_authority(rule: &rules::Rule, pack: bool) -> R
         return Err(Error::Contract(
             "historical matcher must preserve its exact rule",
         ));
-    }
-    Ok(())
-}
-
-impl Pack {
-    fn validate(&self) -> Result<(), Error> {
-        if !matches!(self.schema_version, 1..=3)
-            || (self.schema_version == 3) != self.dependencies.is_some()
-        {
-            return Err(Error::Contract("unsupported historical pack schema"));
-        }
-        let expected = match self.schema_version {
-            1 => vec!["argv-v1"],
-            2 => vec!["argv-v1", "possible-effects-v1"],
-            _ if self.capabilities.iter().any(|c| c == "possible-effects-v1") => {
-                vec!["argv-v1", "possible-effects-v1", "dependencies-v1"]
-            }
-            _ => vec!["argv-v1", "dependencies-v1"],
-        };
-        if self.capabilities != expected {
-            return Err(Error::Contract("unsupported historical capabilities"));
-        }
-        let segments: Vec<_> = self.id.split('/').collect();
-        if segments.len() != 2 || !segments.iter().all(|s| identifier(s)) {
-            return Err(Error::Contract("pack ID must be namespace/name"));
-        }
-        for value in [
-            &self.version,
-            &self.engine,
-            &self.description,
-            &self.license,
-        ] {
-            text(value)?;
-        }
-        semver::Version::parse(&self.version)
-            .map_err(|_| Error::Contract("invalid pack version"))?;
-        semver::VersionReq::parse(&self.engine)
-            .map_err(|_| Error::Contract("invalid engine requirement"))?;
-        if self.maintainers.is_empty() || self.maintainers.len() > 32 {
-            return Err(Error::Contract("one to 32 maintainers required"));
-        }
-        for maintainer in &self.maintainers {
-            text(maintainer)?;
-        }
-        validate_dependencies(self.dependencies.as_deref())?;
-        let mut ids = BTreeSet::new();
-        rule_count(self.rules.len())?;
-        for row in &self.rules {
-            validate_rule(&row.id, &row.reason, &row.matcher, &mut ids)?;
-            rules::Decisions::Profiles(row.profiles.clone()).validate(true, false)?;
-            if row.matcher.semantic()
-                && !self.capabilities.iter().any(|c| c == "possible-effects-v1")
-            {
-                return Err(Error::Contract(
-                    "effect predicates require possible-effects-v1",
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
-fn validate_dependencies(dependencies: Option<&[dependencies::Declaration]>) -> Result<(), Error> {
-    let mut seen = BTreeSet::new();
-    if let Some(dependencies) = dependencies {
-        if dependencies.len() > 64 {
-            return Err(Error::Limit);
-        }
-        for dependency in dependencies {
-            dependency
-                .current()
-                .parsed()
-                .map_err(|_| Error::Contract("invalid dependency declaration"))?;
-            if !seen.insert((&dependency.registry, &dependency.pack)) {
-                return Err(Error::Contract("duplicate dependency identity"));
-            }
-        }
     }
     Ok(())
 }

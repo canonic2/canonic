@@ -1,5 +1,22 @@
 # Shield changelog
 
+## Unreleased
+
+### Permission packs
+
+- **Breaking:** packs no longer have Loose, Recommended and Strict profiles. Every pack rule has one decision, `allow`, `ask` or `deny`, and each pack behaves as its Recommended profile did. To change one rule's decision for a project, use a rule override with `shield pack configure --override`.
+- **Breaking:** pack `variables` are now `settings`. Packs declare a `settings` section and select values with `{setting: NAME}`, in selectors and in `when` tests. The capabilities are renamed to match: `settings-v1`, `setting-parts-v1`, `setting-prefixes-v1`, `setting-exact-parts-v1` and `setting-list-branches-v1`.
+- **Breaking:** packs use pack format 2 (`schema_version: 2`). Shield refuses packs in format 1, pack selections that name a `profile` or `variables`, and saved review state that records profiles, and pack commands report that the project's packs need re-adding. To recover, delete the `packs` and `disabled` entries from `.shield/config.yml` and `.shield/config.local.yml`, then re-add each pack with `shield pack add` from registry releases in pack format 2, supplying its settings again. Custom rules are unchanged.
+- Pack dependencies no longer map profiles; each dependency applies its own rules.
+- A pack setting can declare a `group`, a short heading that gathers related settings. Setup questions show it before the setting's name, and `pack_info` lists it with each setting.
+
+### Setup and MCP
+
+- `shield setup --baseline` and `shield init --baseline` add the Baseline pack to a new project, replacing `--profile`. The MCP `setup` and `init` tools take `baseline: true`.
+- `shield pack add` has no `--profile` option. The MCP `pack_add` and `pack_configure` tools take `settings`, the names of settings to ask about, in place of `variables`, and `pack_add` takes no `profile`.
+- `pack_info` summaries report `outcomes` in place of per-profile outcomes, and permission groups report one `decision` and `on_unmet_decision`.
+- `shield __internal test-pack` fixture files use `schema_version: 2`, with no `profile` in cases and `settings` in place of `variables`.
+
 ## 0.86.0
 
 ### Agent folder access

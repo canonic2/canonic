@@ -42,8 +42,6 @@ pub(super) enum Change {
     },
     PackAdd {
         reference: String,
-        #[serde(default, deserialize_with = "present")]
-        profile: Option<policy::Profile>,
         #[serde(
             default,
             deserialize_with = "present",
@@ -952,8 +950,8 @@ fn explicit_access_migration_preserves_the_authored_layers() {
 #[cfg(test)]
 #[test]
 fn migration_keeps_the_project_in_pack_roots() {
-    let config = "schema_version: 1\npacks: [{id: acme/files, version: '0.1.0', profile: recommended, path: pack.yml}]\n";
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/files","version":"0.1.0",
+    let config = "schema_version: 1\npacks: [{id: acme/files, version: '0.1.0', path: pack.yml}]\n";
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/files","version":"0.1.0",
         "description":"Acme file policy","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
         "capabilities":["structured-rules-v1","argument-rules-v1","location-v1","access-paths-v1","requirements-v1"],
         "rules":[{"id":"remove","decision":"allow","conditions":{"domain":"argv","executable":"rm","arguments":{"kind":"any"}},
@@ -996,7 +994,8 @@ fn migration_keeps_the_project_in_pack_roots() {
     assert_eq!(decide(after), policy::Decision::Allow);
     let change = &diff::between(&json!({}), &original, &json!({}), &candidate)[0];
     assert!(change.get("implicit_location_roots_removed").is_none());
-    assert_eq!(change["selected_packs"][0]["profile"], "recommended");
+    assert_eq!(change["selected_packs"][0]["id"], "acme/files");
+    assert!(change["selected_packs"][0].get("profile").is_none());
     assert!(change["shared_access"].is_null());
 }
 

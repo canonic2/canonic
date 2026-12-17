@@ -13,7 +13,7 @@ that produced a decision.
 - [What is Shield?](introduction.md) explains project policy, agent enforcement,
   and what Shield checks.
 - [Understand policy decisions](policy-decisions.md) explains Allow, Ask and
-  Deny, profiles, and how the host handles a decision.
+  Deny, pack settings, and how the host handles a decision.
 - [Shield in the terminal](operator-experience.md) covers reviews, controls,
   and JSON output.
 

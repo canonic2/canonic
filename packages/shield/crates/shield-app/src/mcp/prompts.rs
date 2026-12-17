@@ -16,11 +16,6 @@ pub(super) fn catalog() -> Result<PromptCatalog, PromptError> {
             true,
             "Registry pack reference to inspect and install.",
         ),
-        (
-            "profile",
-            false,
-            "loose, recommended or strict; omitted uses recommended for a new pack.",
-        ),
         ("layer", false, "project or local; omitted uses project."),
     ] {
         let mut argument = PromptArgument::new(name, required);
@@ -35,18 +30,17 @@ pub(super) fn render(call: &PromptCall) -> Outcome {
     for (name, value) in &call.arguments {
         if value.trim().is_empty()
             || value.contains('\0')
-            || (name == "profile" && !["loose", "recommended", "strict"].contains(&value.as_str()))
             || (name == "layer" && !["project", "local"].contains(&value.as_str()))
         {
             return Outcome::Method(Err(RpcError::new(
                 rpc::INVALID_PARAMS,
-                "Supply a nonempty pack reference and a supported profile/layer",
+                "Supply a nonempty pack reference and a supported layer",
             )));
         }
         arguments[name] = json!(value);
     }
     let text = format!(
-        "Install a Shield pack with these base pack_add arguments: {arguments}\nUse an enrolled project connection; discovery-only connections need shield init and reconnection first. {} Call pack_add with selected variables, review the inactive proposal, then copy apply_arguments unchanged to policy_apply for approval. Stop on decline or dismissal. Retrieving this prompt changes nothing.",
+        "Install a Shield pack with these base pack_add arguments: {arguments}\nUse an enrolled project connection; discovery-only connections need shield init and reconnection first. {} Call pack_add with selected settings, review the inactive proposal, then copy apply_arguments unchanged to policy_apply for approval. Stop on decline or dismissal. Retrieving this prompt changes nothing.",
         crate::proposal_draft::PACK_SETUP_GUIDANCE
     );
     match GetPromptResult::new(

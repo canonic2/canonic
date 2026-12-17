@@ -153,8 +153,7 @@ fn graphql_subtree_checks_every_root_without_a_descendant_inventory() {
         request
             .arguments
             .extend(extra.iter().copied().map(str::to_owned));
-        let reference =
-            policy::evaluate(&[], Some(&rules), policy::Profile::Recommended, &request).unwrap();
+        let reference = policy::evaluate(&[], Some(&rules), &request).unwrap();
         assert_eq!(reference.decision, expected, "{query}");
         let compiled = plan.evaluate(&request, &|| Ok(()), true, true).unwrap();
         assert_eq!(json!(compiled), json!(reference), "{query}");
@@ -241,9 +240,7 @@ fn graphql_pagination_rejects_cursor_references_inside_query_objects() {
             if paginate {
                 request.arguments.push("--paginate".into());
             }
-            let reference =
-                policy::evaluate(&[], Some(&rules), policy::Profile::Recommended, &request)
-                    .unwrap();
+            let reference = policy::evaluate(&[], Some(&rules), &request).unwrap();
             assert_eq!(
                 reference.decision, expected,
                 "{query} paginate={paginate} predicate={predicate}"
@@ -287,13 +284,7 @@ fn graphql_policy_admits_reads_and_rejects_neighboring_scope_escapes() {
         (r"mutation { field }", Decision::Deny),
         (r"{ field(input:{x:1,x:2}) }", Decision::Deny),
     ] {
-        let result = policy::evaluate(
-            &[],
-            Some(&rules),
-            policy::Profile::Recommended,
-            &request(query),
-        )
-        .unwrap();
+        let result = policy::evaluate(&[], Some(&rules), &request(query)).unwrap();
         assert_eq!(result.decision, expected, "{query}");
     }
 }
@@ -309,16 +300,12 @@ fn graphql_variables_operation_selection_and_cursor_are_verified() {
         "--paginate".into(),
     ]);
     assert_eq!(
-        policy::evaluate(&[], Some(&rules), policy::Profile::Recommended, &r)
-            .unwrap()
-            .decision,
+        policy::evaluate(&[], Some(&rules), &r).unwrap().decision,
         Decision::Allow
     );
     r.arguments[3] = r.arguments[3].replace("owner:$owner", "owner:$endCursor");
     assert_eq!(
-        policy::evaluate(&[], Some(&rules), policy::Profile::Recommended, &r)
-            .unwrap()
-            .decision,
+        policy::evaluate(&[], Some(&rules), &r).unwrap().decision,
         Decision::Deny
     );
 }
@@ -331,9 +318,7 @@ fn graphql_cursor_does_not_admit_an_undeclared_argument() {
     );
     r.arguments.push("--paginate".into());
     assert_eq!(
-        policy::evaluate(&[], Some(&rules), policy::Profile::Recommended, &r)
-            .unwrap()
-            .decision,
+        policy::evaluate(&[], Some(&rules), &r).unwrap().decision,
         Decision::Deny
     );
 }
@@ -385,7 +370,7 @@ fn graphql_recognizable_commands_without_applicable_predicates_do_no_analysis() 
 }
 
 fn pack() -> policy::Pack {
-    policy::Pack::from_yaml(&json!({"schema_version":1,"kind":"pack","id":"acme/graphql","version":"0.1.0",
+    policy::Pack::from_yaml(&json!({"schema_version":2,"kind":"pack","id":"acme/graphql","version":"0.1.0",
         "description":"Read fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},
         "capabilities":["structured-rules-v1","argument-rules-v1","graphql-v1","preconditions-v1"],
         "preconditions":[{"id":"scope","conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"prefix","values":["api"]}},
@@ -398,12 +383,7 @@ fn pack() -> policy::Pack {
 #[test]
 fn graphql_compiled_and_reference_share_analysis_and_preserve_complete_decision_evidence() {
     let source = pack();
-    let plan = policy::resolution::compiled::Plan::compile(
-        vec![(pack(), policy::Profile::Recommended)],
-        None,
-        json!({}),
-    )
-    .unwrap();
+    let plan = policy::resolution::compiled::Plan::compile(vec![pack()], None, json!({})).unwrap();
     let loaded = policy::resolution::compiled::Plan::load(plan.bytes().to_vec()).unwrap();
     for query in [
         r#"{repository(owner:"acme",name:"web"){nameWithOwner}}"#,
@@ -411,13 +391,7 @@ fn graphql_compiled_and_reference_share_analysis_and_preserve_complete_decision_
     ] {
         let r = request(query);
         take_counts();
-        let expected = policy::evaluate(
-            std::slice::from_ref(&source),
-            None,
-            policy::Profile::Recommended,
-            &r,
-        )
-        .unwrap();
+        let expected = policy::evaluate(std::slice::from_ref(&source), None, &r).unwrap();
         let counts = take_counts();
         assert_eq!(counts[0], 1);
         assert_eq!(counts[1], 1);
@@ -431,12 +405,7 @@ fn graphql_compiled_and_reference_share_analysis_and_preserve_complete_decision_
 
 #[test]
 fn graphql_unrelated_commands_do_not_decode_parse_or_load_models() {
-    let plan = policy::resolution::compiled::Plan::compile(
-        vec![(pack(), policy::Profile::Recommended)],
-        None,
-        json!({}),
-    )
-    .unwrap();
+    let plan = policy::resolution::compiled::Plan::compile(vec![pack()], None, json!({})).unwrap();
     let plan =
         policy::resolution::compiled::Plan::load_authenticated(plan.bytes().to_vec()).unwrap();
     for (executable, args) in [
@@ -460,12 +429,7 @@ fn graphql_unrelated_commands_do_not_decode_parse_or_load_models() {
 
 #[test]
 fn graphql_unsupported_results_are_reused_without_parsing_or_model_loading() {
-    let plan = policy::resolution::compiled::Plan::compile(
-        vec![(pack(), policy::Profile::Recommended)],
-        None,
-        json!({}),
-    )
-    .unwrap();
+    let plan = policy::resolution::compiled::Plan::compile(vec![pack()], None, json!({})).unwrap();
     let mut r = request("{viewer{login}}");
     r.arguments
         .extend(["--input".into(), "request.json".into()]);
@@ -480,13 +444,8 @@ fn graphql_unsupported_results_are_reused_without_parsing_or_model_loading() {
 #[test]
 fn graphql_analysis_limits_block_instead_of_falling_back_and_cancellation_propagates() {
     let r = request(&format!("{}name{}", "{field ".repeat(80), "}".repeat(80)));
-    assert!(policy::evaluate(&[], Some(&custom()), policy::Profile::Recommended, &r).is_err());
-    let plan = policy::resolution::compiled::Plan::compile(
-        vec![(pack(), policy::Profile::Recommended)],
-        None,
-        json!({}),
-    )
-    .unwrap();
+    assert!(policy::evaluate(&[], Some(&custom()), &r).is_err());
+    let plan = policy::resolution::compiled::Plan::compile(vec![pack()], None, json!({})).unwrap();
     assert!(
         plan.evaluate(
             &request("{viewer{login}}"),
@@ -718,8 +677,7 @@ fn graphql_directives_and_operation_names_preserve_scope_in_source_and_compiled_
                 .arguments
                 .extend(["-f".into(), format!("operationName={operation}")]);
         }
-        let reference =
-            policy::evaluate(&[], Some(&rules), policy::Profile::Recommended, &request).unwrap();
+        let reference = policy::evaluate(&[], Some(&rules), &request).unwrap();
         let compiled = plan.evaluate(&request, &|| Ok(()), true, true).unwrap();
         assert_eq!(
             reference.decision, expected,
@@ -878,7 +836,7 @@ fn graphql_mutations_take_the_strictest_listed_class_in_source_and_compiled_plan
         let mut request = request(&query);
         request.arguments.extend(extra.iter().map(|a| (*a).to_owned()));
         let reference =
-            policy::evaluate(&[], Some(&rules), policy::Profile::Recommended, &request).unwrap();
+            policy::evaluate(&[], Some(&rules), &request).unwrap();
         assert_eq!(reference.decision, expected, "{query} {extra:?}");
         let compiled = plan.evaluate(&request, &|| Ok(()), true, true).unwrap();
         assert_eq!(json!(compiled), json!(reference), "{query} {extra:?}");

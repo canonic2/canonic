@@ -10,13 +10,13 @@ fn history_registry() -> SignedRegistry {
     let mut registry = SignedRegistry::new("acme");
     for index in 0..70 {
         let version = format!("1.0.{index}");
-        let bytes=json!({"schema_version":1,"kind":"pack","id":"acme/parent","version":version,
+        let bytes=json!({"schema_version":2,"kind":"pack","id":"acme/parent","version":version,
             "description":"Acme indexed fixture","license":"UNLICENSED","maintainers":["Acme"],
             "engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1","dependencies-v1"],
             "dependencies":[{"pack":"acme/child","requirement":"=1.0.0"}],"rules":[]}).to_string();
         registry.release("acme/parent", &version, bytes.as_bytes());
     }
-    let bytes=json!({"schema_version":1,"kind":"pack","id":"acme/child","version":"1.0.0",
+    let bytes=json!({"schema_version":2,"kind":"pack","id":"acme/child","version":"1.0.0",
         "description":"Acme child","license":"UNLICENSED","maintainers":["Acme"],
         "engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]}).to_string();
     registry.release("acme/child", "1.0.0", bytes.as_bytes());
@@ -56,7 +56,7 @@ fn indexed_registry_installs_old_pin_with_transitive_dependencies() {
         &connection,
         "policy_propose",
         &json!({"change":{"kind":"pack_add",
-        "reference":"hosted/acme/parent@1.0.3","profile":"strict"},"idempotency_key":"indexed-pin"}),
+        "reference":"hosted/acme/parent@1.0.3"},"idempotency_key":"indexed-pin"}),
         &|| Ok(()),
     );
     assert!(proposal["error"].is_null(), "{proposal}");
@@ -74,7 +74,7 @@ fn indexed_registry_installs_old_pin_with_transitive_dependencies() {
         rows.iter()
             .any(|row| row["id"] == "acme/child" && row["version"] == "1.0.0")
     );
-    assert!(rows.iter().all(|row| row["profile"] == "strict"));
+    assert!(rows.iter().all(|row| row.get("profile").is_none()));
     let requests = registry.server().requests();
     assert_eq!(
         requests
@@ -85,7 +85,7 @@ fn indexed_registry_installs_old_pin_with_transitive_dependencies() {
         "a direct pin's dependency downloads only its required artifact across 130 versions"
     );
     let unsupported =
-        json!({"schema_version":1,"kind":"pack","id":"acme/parent","version":"1.0.70",
+        json!({"schema_version":2,"kind":"pack","id":"acme/parent","version":"1.0.70",
         "description":"Acme future engine","license":"UNLICENSED","maintainers":["Acme"],
         "engines":{"shield":">=99.0.0"},"capabilities":["structured-rules-v1"],"rules":[]})
         .to_string();
@@ -112,7 +112,7 @@ fn indexed_registry_installs_old_pin_with_transitive_dependencies() {
         &connection,
         "policy_propose",
         &json!({"change":{"kind":"pack_add",
-        "reference":"hosted/acme/parent","profile":"strict"},"idempotency_key":"indexed-fallback"}),
+        "reference":"hosted/acme/parent"},"idempotency_key":"indexed-fallback"}),
         &|| Ok(()),
     );
     assert!(proposal["error"].is_null(), "{proposal}");

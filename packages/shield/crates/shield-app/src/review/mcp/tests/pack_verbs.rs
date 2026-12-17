@@ -236,7 +236,7 @@ fn pack_verbs_configure_supports_cli_values_and_rule_overrides_without_a_form() 
         &context,
         &connection,
         &json!([
-            {"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"var":"tool"},"arguments":{"kind":"any"}}}
+            {"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"setting":"tool"},"arguments":{"kind":"any"}}}
         ]),
     );
     for (index, arguments) in [
@@ -267,10 +267,10 @@ fn pack_verbs_configure_supports_cli_values_and_rule_overrides_without_a_form() 
             serde_saphyr::from_str(active.candidates["project"]["config"].as_str().unwrap())
                 .unwrap();
         if index == 0 {
-            assert_eq!(config["packs"][0]["variables"], json!({"tool":"make"}));
+            assert_eq!(config["packs"][0]["settings"], json!({"tool":"make"}));
             assert!(config["packs"][0]["overrides"].get("build").is_some());
         } else {
-            assert!(config["packs"][0].get("variables").is_none());
+            assert!(config["packs"][0].get("settings").is_none());
             assert!(config["packs"][0].get("overrides").is_none());
         }
     }
@@ -282,7 +282,11 @@ fn pack_verbs_configure_supports_cli_values_and_rule_overrides_without_a_form() 
         ("pack_configure", json!({"reference":"acme/tools"})),
         (
             "pack_configure",
-            json!({"reference":"acme/tools","variables":["tool"],"set":{"tool":"make"}}),
+            json!({"reference":"acme/tools","settings":["tool"],"set":{"tool":"make"}}),
+        ),
+        (
+            "pack_configure",
+            json!({"reference":"acme/tools","variables":["tool"]}),
         ),
     ] {
         assert_eq!(

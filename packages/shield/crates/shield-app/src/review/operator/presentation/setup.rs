@@ -60,10 +60,9 @@ pub(super) fn review(value: &Value) -> Option<String> {
                 for pack in packs {
                     let _ = writeln!(
                         output,
-                        "  {} {} · {} profile",
+                        "  {} {}",
                         label(&pack["id"]),
-                        label(&pack["version"]),
-                        label(&pack["profile"])
+                        label(&pack["version"])
                     );
                 }
             } else {
@@ -140,20 +139,18 @@ pub(super) fn protection(value: &Value) -> String {
 pub(super) fn policy(output: &mut String, value: &Value) {
     let _ = writeln!(output, "Policy");
     let config = crate::configuration::layers::merged(&value["policy"]).unwrap_or_default();
-    let selections = &config["packs"];
     let packs = value["policy"]["packs"].as_array();
     if packs.is_none_or(Vec::is_empty) {
         let _ = writeln!(output, "  No permission packs");
     }
-    for (index, bytes) in packs.into_iter().flatten().enumerate() {
+    for bytes in packs.into_iter().flatten() {
         let Some(text) = bytes.as_str() else { continue };
         let pack = crate::policy::parse::<Value>(text).unwrap_or_default();
         let _ = writeln!(
             output,
-            "  {} {} · {} profile · {} · digest {}",
+            "  {} {} · {} · digest {}",
             label(&pack["id"]),
             label(&pack["version"]),
-            label(&selections[index]["profile"]),
             super::packs::rule_count(&pack),
             &crate::policy::fingerprint(text.as_bytes())[..12]
         );

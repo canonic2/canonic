@@ -88,7 +88,7 @@ impl PackQuestion {
             return Err(Error::Invalid("choose project or local layer"));
         }
         let installed = packs::installed(context, reference)?;
-        if args.get("variables").is_none() && discovers_executables(&installed["artifact"]) {
+        if args.get("settings").is_none() && discovers_executables(&installed["artifact"]) {
             let installation = packs::installation::Installation::discover(context, reference)?;
             return Self::captured(
                 "pack_configure",
@@ -97,38 +97,38 @@ impl PackQuestion {
                 "discovered executables",
             );
         }
-        let all_names: Vec<Value> = installed["artifact"]["variables"]
+        let all_names: Vec<Value> = installed["artifact"]["settings"]
             .as_object()
             .into_iter()
             .flatten()
             .map(|(name, _)| json!(name))
             .collect();
-        let names = match args.get("variables") {
+        let names = match args.get("settings") {
             Some(value) => value
                 .as_array()
-                .ok_or(Error::Invalid("select variable names"))?,
+                .ok_or(Error::Invalid("select setting names"))?,
             None => &all_names,
         };
-        if names.len() > 16 || (args.get("variables").is_some() && names.is_empty()) {
-            return Err(Error::Invalid("select 1-16 variables"));
+        if names.len() > 16 || (args.get("settings").is_some() && names.is_empty()) {
+            return Err(Error::Invalid("select 1-16 settings"));
         }
         let mut properties = json!({});
         let mut seen = BTreeSet::new();
         for name in names {
             let name = name
                 .as_str()
-                .ok_or(Error::Invalid("invalid variable name"))?;
+                .ok_or(Error::Invalid("invalid setting name"))?;
             if !seen.insert(name) {
-                return Err(Error::Invalid("duplicate variable name"));
+                return Err(Error::Invalid("duplicate setting name"));
             }
-            let declaration = installed["artifact"]["variables"].get(name).ok_or(
-                Error::Invalid("unknown variable; inspect pack_list for this installed pack's variable definitions"),
+            let declaration = installed["artifact"]["settings"].get(name).ok_or(
+                Error::Invalid("unknown setting; inspect pack_list for this installed pack's setting definitions"),
             )?;
-            properties[name] = field(declaration, name)?;
+            properties[name] = field(declaration, None, name)?;
         }
         let mut names = names.clone();
         let mut overrides = BTreeMap::new();
-        if args.get("variables").is_none() {
+        if args.get("settings").is_none() {
             use crate::policy::resolution::targets::Kind;
             let artifact = serde_json::to_string(&installed["artifact"])
                 .map_err(|_| Error::Invalid("pack artifact missing"))?;
@@ -153,7 +153,7 @@ impl PackQuestion {
         }
         if names.len() > 16 {
             return Err(Error::Invalid(
-                "guided configuration supports at most 16 fields; select variables or use direct edits",
+                "guided configuration supports at most 16 fields; select settings or use direct edits",
             ));
         }
         let question = question(
@@ -178,13 +178,10 @@ impl PackQuestion {
     }
 
     fn installation(context: &Context, args: &Value) -> Result<Self, Error> {
-        fields(
-            args,
-            &["reference", "profile", "variables", "set", "packs", "layer"],
-        )?;
+        fields(args, &["reference", "settings", "set", "packs", "layer"])?;
         let selections: Vec<packs::installation::Selection> = if let Some(packs) = args.get("packs")
         {
-            if ["reference", "profile", "variables", "set"]
+            if ["reference", "settings", "set"]
                 .iter()
                 .any(|key| args.get(key).is_some())
             {
@@ -245,10 +242,8 @@ impl PackQuestion {
         let mut properties = json!({});
         let mut names = Vec::new();
         for setting in &installation.settings {
-            properties[&setting.key] = field(
-                &setting.declaration,
-                &format!("{}: {}", setting.pack, setting.name),
-            )?;
+            properties[&setting.key] =
+                field(&setting.declaration, Some(&setting.pack), &setting.name)?;
             names.push(json!(setting.key));
         }
         let question = question(
@@ -296,7 +291,7 @@ impl PackQuestion {
                 "agent_reason":"Pack review prepared through guided MCP input; final approval required."
             });
             if self.tool == "pack_update"
-                || (self.tool == "pack_configure" && self.arguments.get("variables").is_none())
+                || (self.tool == "pack_configure" && self.arguments.get("settings").is_none())
             {
                 if let Some(key) = self.arguments.get("idempotency_key") {
                     proposal["idempotency_key"] = key.clone();
@@ -319,7 +314,7 @@ impl PackQuestion {
             } else {
                 proposal["change"] = self.configuration_change(values)?;
             }
-            // A bare guided configure on a pack without variables is an
+            // A bare guided configure on a pack without settings is an
             // unchanged inspection, rather than an invalid empty edit.
             if self.installation.is_none()
                 && ["set", "override", "clear_override"].iter().all(|key| {
@@ -397,8 +392,8 @@ impl PackQuestion {
 }
 
 fn discovers_executables(artifact: &Value) -> bool {
-    artifact["variables"].as_object().is_some_and(|variables| {
-        variables
+    artifact["settings"].as_object().is_some_and(|settings| {
+        settings
             .values()
             .any(|declaration| declaration.get("discover").is_some())
     })
@@ -409,7 +404,7 @@ fn configuration_fields(args: &Value) -> Result<(), Error> {
         args,
         &[
             "reference",
-            "variables",
+            "settings",
             "layer",
             "idempotency_key",
             "agent_reason",
@@ -424,19 +419,21 @@ fn configuration_fields(args: &Value) -> Result<(), Error> {
     let metadata: changes::Input =
         serde_json::from_value(metadata).map_err(|_| Error::Invalid("invalid proposal fields"))?;
     changes::validate_input(&metadata)?;
-    if args.get("variables").is_some()
+    if args.get("settings").is_some()
         && ["idempotency_key", "agent_reason"]
             .iter()
             .any(|key| args.get(key).is_some())
     {
         return Err(Error::Invalid(
-            "variable forms do not accept proposal metadata",
+            "setting forms do not accept proposal metadata",
         ));
     }
     Ok(())
 }
 
-fn field(declaration: &Value, title: &str) -> Result<Value, Error> {
+/// A form field for one setting, titled like the terminal question:
+/// `pack: group · name`, leaving out the parts that are absent.
+fn field(declaration: &Value, pack: Option<&str>, name: &str) -> Result<Value, Error> {
     let mut field = match declaration["type"].as_str() {
         Some("choice") => json!({"type":"string","enum":declaration["values"]}),
         Some("boolean") => json!({"type":"boolean"}),
@@ -447,11 +444,18 @@ fn field(declaration: &Value, title: &str) -> Result<Value, Error> {
                     "maxItems":declaration["max_items"].as_u64().unwrap_or(256)}),
         _ => {
             return Err(Error::Invalid(
-                "variable cannot be represented as an MCP form; use shield pack add or shield pack configure in the terminal",
+                "setting cannot be represented as an MCP form; use shield pack add or shield pack configure in the terminal",
             ));
         }
     };
-    field["title"] = json!(title);
+    let setting = match declaration["group"].as_str() {
+        Some(group) => format!("{group} · {name}"),
+        None => name.to_owned(),
+    };
+    field["title"] = json!(match pack {
+        Some(pack) => format!("{pack}: {setting}"),
+        None => setting,
+    });
     field["description"] = declaration["description"].clone();
     // Defaults are deliberately omitted: every selected field needs an explicit answer.
     Ok(field)
@@ -463,4 +467,25 @@ fn question(properties: Value, names: &[Value], message: &str) -> Result<Request
     let form = Form::new(schema)
         .map_err(|_| Error::Invalid("pack settings exceed the supported MCP form contract"))?;
     Request::form(message, form).map_err(|_| Error::Invalid("cannot construct pack settings form"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::field;
+    use serde_json::json;
+
+    #[test]
+    fn setting_fields_are_titled_like_the_terminal_question() {
+        let grouped = json!({"type":"string","group":"Acme tools","description":"Tool"});
+        let plain = json!({"type":"string","description":"Tool"});
+        let title =
+            |declaration, pack| field(declaration, pack, "selection").unwrap()["title"].clone();
+        assert_eq!(
+            title(&grouped, Some("acme/c")),
+            "acme/c: Acme tools · selection"
+        );
+        assert_eq!(title(&plain, Some("acme/c")), "acme/c: selection");
+        assert_eq!(title(&grouped, None), "Acme tools · selection");
+        assert_eq!(title(&plain, None), "selection");
+    }
 }

@@ -46,6 +46,7 @@ impl Error {
                 | policy::Error::Resolution { .. }
                 | policy::Error::Binding { .. },
             ) => "invalid-contract",
+            Self::Policy(policy::Error::Format { .. }) => "unsupported-format",
         }
     }
 }
@@ -115,16 +116,17 @@ struct Cases {
 #[serde(deny_unknown_fields)]
 struct Case {
     name: String,
-    profile: policy::Profile,
     argv: Option<Vec<String>>,
     input: Option<policy::resolution::normalized::Input>,
     expected: policy::Decision,
     #[serde(default)]
-    variables: BTreeMap<String, Value>,
+    settings: BTreeMap<String, Value>,
     #[serde(default)]
     mcp: crate::mcp_connections::Connections,
 }
 
+/// The fixture case format. Format 1 cases named a pack profile.
+const FIXTURE_FORMAT: u8 = 2;
 const MAX_FIXTURE_FILES: usize = 16;
 const MAX_FIXTURE_CASES: usize = 1024;
 
@@ -189,7 +191,7 @@ pub(crate) fn test_pack(input: &crate::cli::PackTest) -> Result<(Value, u8), Fix
     let mut files = Vec::new();
     for path in &input.cases {
         let evaluate = |case: &Case| -> Result<_, Error> {
-            let key = (case.profile, json!([case.variables, case.mcp]).to_string());
+            let key = json!([case.settings, case.mcp]).to_string();
             let at_capacity = engines.len() == MAX_FIXTURE_CASES;
             let engine = match engines.entry(key) {
                 Entry::Occupied(entry) => entry.into_mut(),
@@ -234,6 +236,10 @@ fn fixture_file(
     mut evaluate: impl FnMut(&Case) -> Result<(policy::Decision, Option<Value>), Error>,
     output: Option<&mut ReportBudget>,
 ) -> Result<(Value, bool), Error> {
+    #[derive(Deserialize)]
+    struct Header {
+        schema_version: Option<Value>,
+    }
     let mut output = output
         .map(|budget| {
             // Preserve each supplied path's identity in the JSON report.
@@ -245,8 +251,18 @@ fn fixture_file(
         .transpose()?;
     let source = read_bounded(path, *input_left)?;
     *input_left -= source.len();
+    if policy::parse::<Header>(&source)
+        .is_ok_and(|header| header.schema_version.is_some_and(|v| v != FIXTURE_FORMAT))
+    {
+        return Err(policy::Error::Contract(
+            "fixture files use schema_version 2: cases name no profile and bind `settings`",
+        )
+        .into());
+    }
     let cases: Cases = policy::parse(&source)?;
-    if cases.schema_version != 1 || cases.cases.is_empty() || cases.cases.len() > MAX_FIXTURE_CASES
+    if cases.schema_version != FIXTURE_FORMAT
+        || cases.cases.is_empty()
+        || cases.cases.len() > MAX_FIXTURE_CASES
     {
         return Err(policy::Error::Contract("unsupported fixture version or case count").into());
     }
@@ -263,9 +279,10 @@ fn fixture_file(
         let (actual, evaluation) = evaluate(&case)?;
         let matches = actual == case.expected;
         passed &= matches;
-        let mut result = json!({"name":case.name,"profile":case.profile,"expected":case.expected,"actual":actual,"passed":matches});
-        if !case.variables.is_empty() {
-            result["variables"] = json!(case.variables);
+        let mut result =
+            json!({"name":case.name,"expected":case.expected,"actual":actual,"passed":matches});
+        if !case.settings.is_empty() {
+            result["settings"] = json!(case.settings);
         }
         if let Some(evaluation) = evaluation {
             result["evaluation"] = evaluation;
@@ -316,21 +333,28 @@ fn fixture_engine(
     packs: &[Pack],
     case: &Case,
 ) -> Result<crate::configuration::Evaluator, policy::Error> {
-    let selections = packs.iter().enumerate().map(|(index, pack)| {
-        let mut selection = json!({"id":pack.id(),"version":pack.version(),"profile":case.profile,"path":format!("pack{index}.yml")});
-        if index == 0 && !case.variables.is_empty() {
-            let (local, project): (serde_json::Map<_, _>, serde_json::Map<_, _>) = case.variables.iter()
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .partition(|(name, _)| pack.executable_path_variables().contains(name));
-            if !project.is_empty() {
-                selection["variables"] = json!(project);
+    let selections = packs
+        .iter()
+        .enumerate()
+        .map(|(index, pack)| {
+            let mut selection =
+                json!({"id":pack.id(),"version":pack.version(),"path":format!("pack{index}.yml")});
+            if index == 0 && !case.settings.is_empty() {
+                let (local, project): (serde_json::Map<_, _>, serde_json::Map<_, _>) = case
+                    .settings
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .partition(|(name, _)| pack.executable_path_settings().contains(name));
+                if !project.is_empty() {
+                    selection["settings"] = json!(project);
+                }
+                if !local.is_empty() {
+                    selection["local"] = json!({"settings":local});
+                }
             }
-            if !local.is_empty() {
-                selection["local"] = json!({"variables":local});
-            }
-        }
-        selection
-    }).collect::<Vec<_>>();
+            selection
+        })
+        .collect::<Vec<_>>();
     let config = json!({"schema_version":1,"packs":selections,"mcp":case.mcp}).to_string();
     let snapshot = crate::configuration::Candidate::from_yaml(&config)?.capture(sources, None)?;
     crate::configuration::Evaluator::new(vec![(policy::Scope::Project, snapshot)])

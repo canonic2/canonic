@@ -3,14 +3,9 @@ use super::{label, plural, policy, short};
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt::Write};
 
-/// One installed pack: identity, version, profile and how it was selected.
+/// One installed pack: identity, version and how it was selected.
 fn installed(row: &Value, rows: &[Value]) -> String {
-    let mut text = format!(
-        "{} {} · {}",
-        label(&row["id"]),
-        label(&row["version"]),
-        label(&row["profile"])
-    );
+    let mut text = format!("{} {}", label(&row["id"]), label(&row["version"]));
     if row["direct"] == false {
         let parents: Vec<_> = row["incoming"]
             .as_array()
@@ -210,7 +205,7 @@ pub(super) fn info(value: &Value) -> String {
             "  {}  {} · {}",
             label(&rule["id"]),
             policy::rule_conditions(rule),
-            policy::decision(&rule["profile_decisions"])
+            label(&rule["decision"])
         );
     }
     let _ = writeln!(
@@ -229,13 +224,13 @@ mod tests {
     #[test]
     fn installed_packs_name_dependencies_and_disambiguate_duplicates() {
         let text = list(&json!({"packs":[
-            {"id":"acme/parent","version":"0.1.0","profile":"strict","direct":true,"pinned":true},
-            {"id":"acme/test","version":"0.1.0","profile":"strict","direct":false,"incoming":[{"parent":"acme/parent"}]},
-            {"id":"acme/dup","version":"1.0.0","profile":"loose","direct":true,"source_alias":"a","selector":"pack:1"},
-            {"id":"acme/dup","version":"2.0.0","profile":"loose","direct":true,"source_alias":"b","selector":"pack:2"}]}));
+            {"id":"acme/parent","version":"0.1.0","direct":true,"pinned":true},
+            {"id":"acme/test","version":"0.1.0","direct":false,"incoming":[{"parent":"acme/parent"}]},
+            {"id":"acme/dup","version":"1.0.0","direct":true,"source_alias":"a","selector":"pack:1"},
+            {"id":"acme/dup","version":"2.0.0","direct":true,"source_alias":"b","selector":"pack:2"}]}));
         assert_eq!(
             text,
-            "acme/parent 0.1.0 · strict · pinned\nacme/test 0.1.0 · strict · dependency of acme/parent\nacme/dup 1.0.0 · loose · from a · pack:1\nacme/dup 2.0.0 · loose · from b · pack:2\n"
+            "acme/parent 0.1.0 · pinned\nacme/test 0.1.0 · dependency of acme/parent\nacme/dup 1.0.0 · from a · pack:1\nacme/dup 2.0.0 · from b · pack:2\n"
         );
     }
 

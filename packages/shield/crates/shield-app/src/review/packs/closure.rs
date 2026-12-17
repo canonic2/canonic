@@ -2,7 +2,7 @@
 pub(super) mod mutations;
 use super::{candidate_artifact_for, new_selector, rebuild, registries};
 use crate::{
-    policy::{self, Pack, Profile},
+    policy::{self, Pack},
     review::{Context, Error, model::State},
 };
 use canonic_registry_kit::{
@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 mod tests;
 
-type Release = resolution::Release<Profile>;
-type Selection<'a> = resolution::Selection<'a, Profile>;
+type Release = resolution::Release<()>;
+type Selection<'a> = resolution::Selection<'a, ()>;
 type Artifacts = BTreeMap<(Instance, semver::Version), (Value, String)>;
 
 struct Acquisition {
@@ -143,8 +143,7 @@ pub(super) fn prepare(
                 } else {
                     Some(release.version.clone())
                 },
-                level: serde_json::from_value(row["profile"].clone())
-                    .map_err(|_| Error::Invalid("profile invalid"))?,
+                level: (),
             });
         }
         artifacts.insert(
@@ -196,13 +195,13 @@ fn acquire_closure(
     context: &Context,
     registered: Option<&Effective>,
     rows: &[Value],
-    roots: &[Root<Profile>],
+    roots: &[Root<()>],
     mut acquisition: Acquisition,
     releases: &mut Vec<Release>,
     artifacts: &mut Artifacts,
 ) -> Result<BTreeSet<Instance>, Error> {
     // Constrain candidate inventory rather than inventing a direct root.
-    // Dependency roles/profiles and all incoming requirements remain derived.
+    // Dependency roles and all incoming requirements remain derived.
     releases
         .retain(|release| acquisition.matches_exact_version(&release.instance, &release.version));
     let current = if registered.is_none() && !acquisition.offline {
@@ -328,7 +327,7 @@ fn refresh_known(
     loaded: &Release,
     acquired: &BTreeSet<Instance>,
     locked: &BTreeSet<Instance>,
-    roots: &[Root<Profile>],
+    roots: &[Root<()>],
     known: &mut BTreeSet<Instance>,
 ) {
     for dependency in dependencies(loaded) {
@@ -345,7 +344,7 @@ fn refresh_known(
 
 fn known_instances(
     releases: &[Release],
-    roots: &[Root<Profile>],
+    roots: &[Root<()>],
     mut mutable: BTreeSet<Instance>,
     locked: &BTreeSet<Instance>,
     offline: bool,
@@ -455,7 +454,6 @@ fn render(
             row["selector"] =
                 new_selector(before, &release.instance.registry, &release.instance.pack);
         }
-        row["profile"] = json!(selection.level);
         row["direct"] = json!(selection.direct);
         row["dependencies"] = json!(Pack::from_retained_yaml(&bytes)?.dependencies());
         chosen_rows.push(row);

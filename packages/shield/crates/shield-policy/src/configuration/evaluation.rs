@@ -7,7 +7,7 @@ use crate::policy::rules::command_environment::Assignments;
 use crate::policy::rules::directories::{self, DirectoryOption};
 use crate::policy::rules::resources::{ContainerRead, Resources};
 use crate::policy::{
-    self, CustomRules, Decision, DockerRuntime, Error, Pack, Profile, Request, Scope,
+    self, CustomRules, Decision, DockerRuntime, Error, Pack, Request, Scope,
     resolution::normalized::Context,
 };
 use serde::Serialize;
@@ -685,20 +685,15 @@ impl Evaluator {
             None => effective,
         };
         let revision = effective.revision()?;
-        let selections: std::collections::BTreeMap<_, _> = effective
-            .selections()
-            .map(|(id, profile)| (id.to_owned(), profile))
-            .collect();
-        let packs = snapshot
+        let selections: std::collections::BTreeSet<_> = effective.selections().collect();
+        if snapshot
             .packs
-            .into_iter()
-            .map(|pack| {
-                let profile = *selections
-                    .get(pack.id())
-                    .ok_or(Error::Contract("missing selected artifact"))?;
-                Ok((pack, profile))
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
+            .iter()
+            .any(|pack| !selections.contains(pack.id()))
+        {
+            return Err(Error::Contract("missing selected artifact"));
+        }
+        let packs = snapshot.packs;
         let plan = policy::resolution::compiled::Plan::compile(
             packs,
             snapshot.custom,
@@ -1066,16 +1061,16 @@ pub fn evaluate(
     Prepared::new(inputs)?.evaluate(request)
 }
 
-/// Refuse a candidate retaining a pack whose required variable is unset,
-/// naming the selection and variable.
+/// Refuse a candidate retaining a pack whose required setting is unset,
+/// naming the selection and setting.
 fn refuse_unset_required(snapshot: &Snapshot) -> Result<(), Error> {
     match snapshot
         .packs
         .iter()
         .find_map(|p| p.unset_required().next().map(|v| (p.id(), v)))
     {
-        Some((pack, variable)) => {
-            Err(Error::binding(variable, "a required pack variable is unset").in_selection(pack))
+        Some((pack, setting)) => {
+            Err(Error::binding(setting, "a required pack setting is unset").in_selection(pack))
         }
         None => Ok(()),
     }
@@ -1084,7 +1079,7 @@ fn refuse_unset_required(snapshot: &Snapshot) -> Result<(), Error> {
 /// Borrowed selected artifacts plus complete metadata for repeated pure evaluation.
 pub(super) struct Prepared<'a> {
     pub(super) effective: Effective,
-    pub(super) packs: Vec<(&'a Pack, Profile)>,
+    pub(super) packs: Vec<&'a Pack>,
     pub(super) custom: Vec<&'a CustomRules>,
     pub(super) directory_options: Vec<DirectoryOption>,
 }
@@ -1097,13 +1092,13 @@ impl<'a> Prepared<'a> {
         refuse_unset_required(snapshot)?;
         let effective = compose(&[(*scope, snapshot.lock.clone())])?;
         let mut packs = Vec::new();
-        for (id, profile) in effective.selections() {
+        for id in effective.selections() {
             let pack = snapshot
                 .packs
                 .iter()
                 .find(|pack| pack.id() == id)
                 .ok_or(Error::Contract("effective selection has no retained pack"))?;
-            packs.push((pack, profile));
+            packs.push(pack);
         }
         let custom: Vec<_> = snapshot.custom.iter().collect();
         let directory_options = directories::selected(&packs, &custom)?;

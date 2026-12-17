@@ -29,7 +29,7 @@ impl Local {
         json!({"identity":self.identity,"location":self.root.path().canonicalize().unwrap(),"key":null})
     }
     fn publish(&mut self, name: &str, version: &str, edges: Value) {
-        let pack = json!({"schema_version":1,"id":format!("acme/{name}"),"version":version,"description":"Acme cross-source fixture","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":edges,"rules":[],"kind":"pack"}).to_string();
+        let pack = json!({"schema_version":2,"id":format!("acme/{name}"),"version":version,"description":"Acme cross-source fixture","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":edges,"rules":[],"kind":"pack"}).to_string();
         let path = format!("{name}-{version}.json");
         std::fs::write(self.root.path().join(&path), &pack).unwrap();
         let entry = json!({"id":format!("acme/{name}"),"version":version,"path":path,"sha256":crate::policy::fingerprint(pack.as_bytes())});
@@ -82,7 +82,7 @@ fn add(context: &Context, connection: &Connection, reference: &str, key: &str) {
     commit_pack_change(
         context,
         connection,
-        json!({"kind":"pack_add","reference":reference,"profile":"strict"}),
+        json!({"kind":"pack_add","reference":reference}),
         key,
     );
 }
@@ -158,7 +158,7 @@ fn cross_source_add_captures_colliding_names_transitive_edges_and_offline_remova
     let added = pack_change(
         &context,
         &connection,
-        json!({"kind":"pack_add","reference":"a/acme/parent","profile":"strict"}),
+        json!({"kind":"pack_add","reference":"a/acme/parent"}),
         "closure",
     );
     assert_eq!(added["error"], Value::Null, "{added}");
@@ -180,7 +180,7 @@ fn cross_source_add_captures_colliding_names_transitive_edges_and_offline_remova
         children[1]["source_identity"]
     );
     assert_ne!(children[0]["selector"], children[1]["selector"]);
-    assert!(rows.iter().all(|r| r["profile"] == "strict"));
+    assert!(rows.iter().all(|r| r.get("profile").is_none()));
     for child in &children {
         assert_eq!(child["incoming"][0]["parent"], "acme/bridge");
         assert_eq!(
@@ -276,7 +276,7 @@ fn exact_dependency_updates_preserve_dependency_role_and_every_parent_constraint
         let rows = after.operator["installed"].as_array().unwrap();
         let updated = rows.iter().find(|row| row["id"] == "acme/child").unwrap();
         assert_eq!(updated["version"], version);
-        for field in ["selector", "direct", "pinned", "profile", "source_identity"] {
+        for field in ["selector", "direct", "pinned", "source_identity"] {
             assert_eq!(updated[field], child[field], "{field}");
         }
         assert_eq!(updated["incoming"].as_array().unwrap().len(), 2);
@@ -359,7 +359,7 @@ fn pinned_pack_updates_are_on_demand_reviewed_and_honor_exact_versions() {
         let after = read(&context);
         for row in after.operator["installed"].as_array().unwrap() {
             assert_eq!(row["pinned"], true);
-            assert_eq!(row["profile"], "strict");
+            assert!(row.get("profile").is_none());
             let expected = if row["id"] == "acme/fixed" {
                 if target == "selector-version" {
                     "1.1.0"
@@ -381,7 +381,7 @@ fn pinned_pack_updates_are_on_demand_reviewed_and_honor_exact_versions() {
     }
 }
 
-/// Explicit updates preserve profiles and pin mode while moving every root;
+/// Explicit updates preserve source identity and pin mode while moving every root;
 /// the shared bridge keeps both incoming constraints.
 fn assert_refreshed_rows(before: &review::model::State, after: &review::model::State) {
     for row in after.operator["installed"].as_array().unwrap() {
@@ -392,7 +392,6 @@ fn assert_refreshed_rows(before: &review::model::State, after: &review::model::S
             .find(|r| r["selector"] == row["selector"])
             .unwrap();
         assert_eq!(row["source_identity"], old["source_identity"]);
-        assert_eq!(row["profile"], old["profile"]);
         assert_eq!(row["pinned"], old["pinned"]);
         assert_eq!(
             row["version"],
@@ -516,7 +515,7 @@ fn cross_source_bare_add_acquires_from_the_default_source_beside_another_sources
         .iter()
         .find(|row| row["selector"] == retained["selector"])
         .unwrap();
-    for field in ["source_identity", "version", "direct", "pinned", "profile"] {
+    for field in ["source_identity", "version", "direct", "pinned"] {
         assert_eq!(kept[field], retained[field], "{field}: {kept}");
     }
     let added = rows
@@ -556,7 +555,7 @@ fn cross_source_guided_add_keeps_default_registry_scoping() {
             let before = read(&context);
             let retained = before.operator["installed"][0].clone();
             assert_eq!(retained["source_identity"], json!(b.identity));
-            let selection = json!({"reference":reference,"profile":"recommended"});
+            let selection = json!({"reference":reference});
             let arguments = if batch {
                 json!({"packs":[selection]})
             } else {
@@ -590,7 +589,7 @@ fn cross_source_guided_add_keeps_default_registry_scoping() {
                 .find(|row| row["source_identity"] == a.identity)
                 .unwrap();
             assert_eq!(added["id"], "acme/child");
-            assert_eq!(added["profile"], "recommended");
+            assert!(added.get("profile").is_none());
             assert_eq!(added["pinned"], pinned);
             review::operator::commit_proposal_fixture(
                 &context,
@@ -667,36 +666,26 @@ fn cross_source_enrollment_and_artifact_failures_preserve_policy_and_pending_pro
         drop(a);
         drop(b);
         // Existing locks remain usable without registrations or their source directories.
-        add(&context, &connection, "acme/parent", "offline-profile");
+        add(&context, &connection, "acme/parent", "offline-readd");
     }
 }
 
 #[test]
 fn cross_source_unenrolled_identities_and_cycles_refuse_initial_installation() {
-    for failure in ["identity", "alias", "cycle", "profile", "version"] {
+    for failure in ["identity", "alias", "cycle", "version"] {
         let (_root, context, connection) = fixture();
         let (mut a, mut b) = sources(&context);
         match failure {
             "identity" => a.publish("parent", "1.0.0", edge("unenrolled", "bridge", "^1")),
             "alias" => a.publish("parent", "1.0.0", edge("b", "bridge", "^1")),
             "cycle" => b.publish("child", "1.0.0", edge(&a.identity, "parent", "^1")),
-            "version" => a.publish("parent", "1.0.0", edge(&b.identity, "bridge", "^9")),
-            _ => {
-                add(&context, &connection, "b/acme/child", "direct");
-                let child = read(&context).operator["installed"][0]["selector"].clone();
-                commit_pack_change(
-                    &context,
-                    &connection,
-                    json!({"kind":"pack_add","reference":child,"profile":"loose"}),
-                    "weaken",
-                );
-            }
+            _ => a.publish("parent", "1.0.0", edge(&b.identity, "bridge", "^9")),
         }
         let before = read(&context);
         let failed = pack_change(
             &context,
             &connection,
-            json!({"kind":"pack_add","reference":"a/acme/parent","profile":"strict"}),
+            json!({"kind":"pack_add","reference":"a/acme/parent"}),
             "failed",
         );
         assert!(failed["error"].is_object(), "{failure}: {failed}");
@@ -736,7 +725,6 @@ fn cross_source_add_preserves_unrelated_roots_without_refreshing_their_sources()
         .find(|r| r["selector"] == before["selector"])
         .unwrap();
     assert_eq!(standalone["version"], before["version"]);
-    assert_eq!(standalone["profile"], before["profile"]);
     assert_eq!(standalone["source"], before["source"]);
     assert_eq!(after.operator["installed"].as_array().unwrap().len(), 5);
 }

@@ -4,7 +4,7 @@ expression: text
 ---
 $ shield pack list
 --- terminal
-acme/parent 0.1.0 · recommended
-acme/test 0.1.0 · recommended · dependency of acme/parent
+acme/parent 0.1.0
+acme/test 0.1.0 · dependency of acme/parent
 Pack updates available: acme/acme/parent 0.1.0 → 0.2.0.
 --- exit 0

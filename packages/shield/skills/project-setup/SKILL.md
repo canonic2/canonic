@@ -13,8 +13,8 @@ existing policy, packs, settings and agent selections.
 
 1. Call `setup` on a fresh or enrolled connection. Omit `agents` to reuse saved
    choices or detect the publisher or native agent. Ask the user to choose when
-   discovery is ambiguous. Supply `profile` only when the user selects Baseline
-   with that profile for a new project.
+   discovery is ambiguous. Supply `baseline: true` only when the user selects
+   Baseline for a new project.
    Let the user confirm material changes. If the host cannot show the review,
    ask the user to run the returned operator command.
 2. Follow the returned `next` action and its arguments. For a Hub project, call
@@ -50,7 +50,7 @@ workflow and report the required host reload precisely.
 When the user asks to allow the project's development commands, inventory their
 effects and use the reviewed steps below. Add only what is missing; preserve
 existing packs and rules. Requested pack installation uses the user's selected
-pack, profile and settings rather than a repository-wide inventory.
+pack and settings rather than a repository-wide inventory.
 
 ## 1. Read the current policy
 
@@ -99,8 +99,8 @@ is set up differently; judge the code, not the name.
 2. Tell the user the packs to install, one line each with its reference and
    what it covers, for example: acme/rust — cargo, rustfmt and Clippy for
    the Rust crates.
-3. Call `pack_add` with all of them in `packs` and `review: true`, using the default profile.
-   Request optional `variables` only when the project needs one; the form
+3. Call `pack_add` with all of them in `packs` and `review: true`.
+   Request optional `settings` only when the project needs one; the form
    collects required settings.
 4. Follow any returned `review_action` and wait for the human confirmation
    outcome. The host prompt supplies the decision.
@@ -115,7 +115,7 @@ Skip installation when no pack is missing.
    the returned review action if there is a proposal.
 2. For custom installations outside the pack's discovery locations, use the
    exact executable paths from the development commands or the user's tool
-   configuration. Check the pack's variable declarations. Where a pack accepts
+   configuration. Check the pack's setting declarations. Where a pack accepts
    a list, collect distinct paths for each tool and retain its existing paths.
    Prepare one `pack_configure` change per affected selection with `set` and
    `layer: local`. Follow the ordinary policy review before saving the paths to

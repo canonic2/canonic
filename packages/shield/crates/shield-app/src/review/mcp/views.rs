@@ -375,15 +375,15 @@ mod tests {
     fn resolution_memos_are_selection_bound_admitted_and_disposable() {
         let root = assert_fs::TempDir::new().unwrap();
         let source = json!({
-            "schema_version":1,"kind":"pack","id":"acme/inspection","version":"0.1.0",
+            "schema_version":2,"kind":"pack","id":"acme/inspection","version":"0.1.0",
             "description":"Acme inspection","license":"MIT","maintainers":["Acme"],
             "engines":{"shield":"*"},
-            "capabilities":["structured-rules-v1","argument-rules-v1","variables-v1"],
-            "variables":{"target":{"type":"string","description":"Selected target"}},
-            "rules":[{"id":"inspect","decision":"allow","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":[{"var":"target"}]}}}]
+            "capabilities":["structured-rules-v1","argument-rules-v1","settings-v1"],
+            "settings":{"target":{"type":"string","description":"Selected target"}},
+            "rules":[{"id":"inspect","decision":"allow","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":[{"setting":"target"}]}}}]
         }).to_string();
         let config = json!({"schema_version":1,"packs":[
-            {"id":"acme/inspection","version":"0.1.0","profile":"recommended","path":"pack.json","variables":{"target":"status"}}
+            {"id":"acme/inspection","version":"0.1.0","path":"pack.json","settings":{"target":"status"}}
         ]}).to_string();
         let bundle =
             configuration::Bundle::capture(&config, std::slice::from_ref(&source), None).unwrap();

@@ -188,10 +188,12 @@ fn policy_file_conflicts_are_visible_in_status_and_doctor() {
 fn pack_for_another_shield_version_names_both_versions_and_recovery() {
     let root = TempDir::new().unwrap();
     root.child(".shield/config.yml")
-        .write_str("schema_version: 1\npacks:\n- id: acme/tools\n  version: 1.0.0\n  profile: recommended\n  path: tools.yml\n")
+        .write_str(
+            "schema_version: 1\npacks:\n- id: acme/tools\n  version: 1.0.0\n  path: tools.yml\n",
+        )
         .unwrap();
     root.child(".shield/tools.yml")
-        .write_str(r#"{"schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme tools","license":"MIT","maintainers":["Acme"],"engines":{"shield":">9999.0.0"},"capabilities":["structured-rules-v1"],"rules":[]}"#)
+        .write_str(r#"{"schema_version":2,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme tools","license":"MIT","maintainers":["Acme"],"engines":{"shield":">9999.0.0"},"capabilities":["structured-rules-v1"],"rules":[]}"#)
         .unwrap();
     let command = |args: &[&str]| {
         let mut cmd = cargo_bin_cmd!("shield");
@@ -653,11 +655,11 @@ fn guided_add_asks_setup_questions_in_declaration_order_and_reasks_refused_value
     let root = TempDir::new().expect("project");
     let source = TempDir::new().expect("registry");
     // Raw text keeps `profile` before `endpoint`; by name, endpoint would come first.
-    let pack = r#"{"schema_version":1,"kind":"pack","id":"acme/cloud","version":"0.1.0","description":"Acme cloud","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1","variables-v1"],
-        "variables":{
+    let pack = r#"{"schema_version":2,"kind":"pack","id":"acme/cloud","version":"0.1.0","description":"Acme cloud","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1","settings-v1"],
+        "settings":{
           "profile":{"type":"string","description":"Read-only profile","max_length":20,"setup":{"question":"Restrict the profile?","unset":"Any profile","value":"Only this profile","placeholder":"acme-read-only"}},
-          "endpoint":{"type":"string","description":"Endpoint","setup":{"unset":"Any endpoint","ask_when":[{"var":"profile","set":true}]}}},
-        "rules":[{"id":"cloud","decision":"allow","conditions":{"domain":"argv","executable":"acme-cloud","arguments":{"kind":"sequence","prefix":[{"var":"profile"}],"rest":{"kind":"any"}}}}]}"#;
+          "endpoint":{"type":"string","description":"Endpoint","setup":{"unset":"Any endpoint","ask_when":[{"setting":"profile","set":true}]}}},
+        "rules":[{"id":"cloud","decision":"allow","conditions":{"domain":"argv","executable":"acme-cloud","arguments":{"kind":"sequence","prefix":[{"setting":"profile"}],"rest":{"kind":"any"}}}}]}"#;
     source.child("pack.json").write_str(pack).expect("artifact");
     let digest = fixture_digest(pack.as_bytes());
     source.child("catalog.json").write_str(&json!({"schema_version":1,"packs":[{"id":"acme/cloud","version":"0.1.0","path":"pack.json","sha256":digest}]}).to_string()).expect("catalog");
@@ -666,17 +668,7 @@ fn guided_add_asks_setup_questions_in_declaration_order_and_reasks_refused_value
     let registered = interactive(&root, &["registry", "add", "acme", source_path], "yes\n");
     assert_eq!(registered["code"], 0, "{registered}");
     // Installation skips optional setup. Configure walks those questions.
-    let added = interactive(
-        &root,
-        &[
-            "pack",
-            "add",
-            "acme/cloud@0.1.0",
-            "--profile",
-            "recommended",
-        ],
-        "yes\n",
-    );
+    let added = interactive(&root, &["pack", "add", "acme/cloud@0.1.0"], "yes\n");
     assert_eq!(added["code"], 0, "{added}");
     let config = std::fs::read_to_string(root.path().join(".shield/config.yml")).expect("config");
     let config: Value = serde_saphyr::from_str(&config).expect("config YAML");
@@ -686,7 +678,7 @@ fn guided_add_asks_setup_questions_in_declaration_order_and_reasks_refused_value
         .iter()
         .find(|p| p["id"] == "acme/cloud")
         .expect("selection");
-    assert!(selection.get("variables").is_none());
+    assert!(selection.get("settings").is_none());
     // Replace the refused profile in the same form, then leave the endpoint
     // unset. Save as suggested and mark the rule. Escape in its step returns
     // to the list with the mark kept, so Enter opens it again.
@@ -694,7 +686,7 @@ fn guided_add_asks_setup_questions_in_declaration_order_and_reasks_refused_value
         "@{}",
         json!([
             {"keys":"2acme-read-only-profile-too-long\r"},
-            {"wait":"variable text is empty or too long", "keys":"\r\u{7}acme-read-only\r"},
+            {"wait":"setting text is empty or too long", "keys":"\r\u{7}acme-read-only\r"},
             {"keys":"1"}, {"keys":"\r"}, {"keys":"\r"},
             {"keys":" \r"}, {"keys":"\u{1b}"}, {"keys":"\r"}, {"keys":"\r"}, "yes"
         ])
@@ -709,7 +701,7 @@ fn guided_add_asks_setup_questions_in_declaration_order_and_reasks_refused_value
         .iter()
         .find(|p| p["id"] == "acme/cloud")
         .expect("selection");
-    assert_eq!(selection["variables"], json!({"profile": "acme-read-only"}));
+    assert_eq!(selection["settings"], json!({"profile": "acme-read-only"}));
     assert_eq!(selection["overrides"], json!({"cloud": "off"}));
     // Back on the first question cancels and changes nothing.
     let before = std::fs::read_to_string(root.path().join(".shield/config.yml")).expect("config");
@@ -741,7 +733,7 @@ fn guided_add_asks_setup_questions_in_declaration_order_and_reasks_refused_value
         .iter()
         .find(|p| p["id"] == "acme/cloud")
         .expect("selection");
-    assert_eq!(selection["variables"], json!({"profile": "acme-other"}));
+    assert_eq!(selection["settings"], json!({"profile": "acme-other"}));
     assert_eq!(selection["overrides"], json!({"cloud": "off"}));
 }
 
@@ -754,10 +746,10 @@ fn guided_add_back_revisits_answered_packs_across_a_pack_without_questions() {
     for name in ["a", "b", "c"] {
         let id = format!("acme/{name}");
         let path = format!("{name}.json");
-        let mut pack = json!({"schema_version":1,"kind":"pack","id":id,"version":"0.1.0",
+        let mut pack = json!({"schema_version":2,"kind":"pack","id":id,"version":"0.1.0",
             "description":"Acme setup fixture","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":"*"},
-            "capabilities":["structured-rules-v1","argument-rules-v1","variables-v1"],
-            "variables":{"selection":{"type":"choice","description":"Select a value",
+            "capabilities":["structured-rules-v1","argument-rules-v1","settings-v1"],
+            "settings":{"selection":{"type":"choice","description":"Select a value",
                 "required":name != "b","values":["original","changed"]}},
             "rules":[{"id":"inspect","decision":"allow","conditions":{"domain":"argv","executable":format!("acme-{name}"),"arguments":{"kind":"any"}}}]});
         if name == "a" {
@@ -766,6 +758,10 @@ fn guided_add_back_revisits_answered_packs_across_a_pack_without_questions() {
                 .unwrap()
                 .push(json!("dependencies-v1"));
             pack["dependencies"] = json!([{"pack":"acme/b","requirement":"^0.1"},{"pack":"acme/c","requirement":"^0.1"}]);
+        }
+        // A grouped setting names its group in the question title.
+        if name == "c" {
+            pack["settings"]["selection"]["group"] = json!("Acme tools");
         }
         let bytes = pack.to_string();
         source.child(&path).write_str(&bytes).unwrap();
@@ -786,25 +782,21 @@ fn guided_add_back_revisits_answered_packs_across_a_pack_without_questions() {
         "@{}",
         json!([
             {"wait":"acme/a: selection","keys":"1"},
-            {"wait":"acme/c: selection","keys":"\u{1b}"},
+            {"wait":"acme/c: Acme tools · selection","keys":"\u{1b}"},
             {"wait":"acme/a: selection","keys":"2"},
-            {"wait":"acme/c: selection","keys":"1"},
+            {"wait":"acme/c: Acme tools · selection","keys":"1"},
             "yes"
         ])
     );
-    let added = interactive(
-        &root,
-        &["pack", "add", "acme/a@0.1.0", "--profile", "recommended"],
-        &answers,
-    );
+    let added = interactive(&root, &["pack", "add", "acme/a@0.1.0"], &answers);
     assert_eq!(added["code"], 0, "{added}");
     let config = std::fs::read_to_string(root.path().join(".shield/config.yml")).unwrap();
     let config: Value = serde_saphyr::from_str(&config).unwrap();
     let packs = config["packs"].as_array().unwrap();
-    let variables = |id: &str| &packs.iter().find(|pack| pack["id"] == id).unwrap()["variables"];
-    assert_eq!(variables("acme/a"), &json!({"selection":"changed"}));
-    assert!(variables("acme/b").is_null());
-    assert_eq!(variables("acme/c"), &json!({"selection":"original"}));
+    let settings = |id: &str| &packs.iter().find(|pack| pack["id"] == id).unwrap()["settings"];
+    assert_eq!(settings("acme/a"), &json!({"selection":"changed"}));
+    assert!(settings("acme/b").is_null());
+    assert_eq!(settings("acme/c"), &json!({"selection":"original"}));
 }
 
 #[test]
@@ -816,7 +808,7 @@ fn guided_rule_overrides_mark_a_filtered_rule_with_space() {
     let rules: Vec<Value> = (0..10)
         .map(|n| json!({"id": format!("tool-{n}"), "decision": "allow", "conditions": {"domain": "argv", "executable": format!("acme-x{n}"), "arguments": {"kind": "any"}}}))
         .collect();
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"0.1.0","description":"Acme tools","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1"],"rules":rules}).to_string();
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"0.1.0","description":"Acme tools","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1"],"rules":rules}).to_string();
     source
         .child("pack.json")
         .write_str(&pack)
@@ -827,17 +819,7 @@ fn guided_rule_overrides_mark_a_filtered_rule_with_space() {
     let source_path = source.path().to_str().expect("fixture path");
     let registered = interactive(&root, &["registry", "add", "acme", source_path], "yes\n");
     assert_eq!(registered["code"], 0, "{registered}");
-    let added = interactive(
-        &root,
-        &[
-            "pack",
-            "add",
-            "acme/tools@0.1.0",
-            "--profile",
-            "recommended",
-        ],
-        "yes\n",
-    );
+    let added = interactive(&root, &["pack", "add", "acme/tools@0.1.0"], "yes\n");
     assert_eq!(added["code"], 0, "{added}");
     // Typing narrows the list to one rule; Space marks it with the filter
     // visible and Enter confirms the marked set, then Off is chosen for it.
@@ -868,7 +850,7 @@ fn going_back_through_rule_overrides_keeps_an_existing_override() {
     let rules: Vec<Value> = (0..2)
         .map(|n| json!({"id": format!("tool-{n}"), "decision": "allow", "conditions": {"domain": "argv", "executable": format!("acme-x{n}"), "arguments": {"kind": "any"}}}))
         .collect();
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"0.1.0","description":"Acme tools","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1"],"rules":rules}).to_string();
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"0.1.0","description":"Acme tools","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1"],"rules":rules}).to_string();
     source
         .child("pack.json")
         .write_str(&pack)
@@ -879,17 +861,7 @@ fn going_back_through_rule_overrides_keeps_an_existing_override() {
     let source_path = source.path().to_str().expect("fixture path");
     let registered = interactive(&root, &["registry", "add", "acme", source_path], "yes\n");
     assert_eq!(registered["code"], 0, "{registered}");
-    let added = interactive(
-        &root,
-        &[
-            "pack",
-            "add",
-            "acme/tools@0.1.0",
-            "--profile",
-            "recommended",
-        ],
-        "yes\n",
-    );
+    let added = interactive(&root, &["pack", "add", "acme/tools@0.1.0"], "yes\n");
     assert_eq!(added["code"], 0, "{added}");
     let denied = interactive(
         &root,
@@ -934,11 +906,11 @@ fn going_back_through_rule_overrides_keeps_an_existing_override() {
 fn pack_add_saves_required_local_answer_in_local_policy() {
     let root = TempDir::new().expect("project");
     let source = TempDir::new().expect("registry");
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"0.1.0",
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"0.1.0",
         "description":"Acme tools","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":"*"},
-        "capabilities":["structured-rules-v1","argument-rules-v1","variables-v1"],
-        "variables":{"tool":{"type":"string","description":"Machine-specific executable","required":true,"layer":"local"}},
-        "rules":[{"id":"tool","decision":"allow","conditions":{"domain":"argv","executable":{"var":"tool"},"arguments":{"kind":"any"}}}]})
+        "capabilities":["structured-rules-v1","argument-rules-v1","settings-v1"],
+        "settings":{"tool":{"type":"string","description":"Machine-specific executable","required":true,"layer":"local"}},
+        "rules":[{"id":"tool","decision":"allow","conditions":{"domain":"argv","executable":{"setting":"tool"},"arguments":{"kind":"any"}}}]})
     .to_string();
     source.child("pack.json").write_str(&pack).unwrap();
     source.child("catalog.json").write_str(&json!({"schema_version":1,"packs":[{
@@ -950,36 +922,20 @@ fn pack_add_saves_required_local_answer_in_local_policy() {
         "yes\n",
     );
     assert_eq!(registered["code"], 0, "{registered}");
-    let before = query(&root, &["status"]);
-    let missing_profile = interactive(&root, &["pack", "add", "acme/tools"], "");
-    assert_eq!(missing_profile["code"], 1, "{missing_profile}");
-    assert!(
-        missing_profile["stderr"]
-            .as_str()
-            .unwrap()
-            .contains("Choose a profile"),
-        "{missing_profile}"
-    );
-    assert_eq!(query(&root, &["status"])["active"], before["active"]);
-    let installed = interactive(
-        &root,
-        &["pack", "add", "acme/tools", "--profile", "recommended"],
-        "acme-machine\nyes\n",
-    );
+    let installed = interactive(&root, &["pack", "add", "acme/tools"], "acme-machine\nyes\n");
     assert_eq!(installed["code"], 0, "{installed}");
     let shared = std::fs::read_to_string(root.path().join(".shield/config.yml")).unwrap();
     let local = std::fs::read_to_string(root.path().join(".shield/config.local.yml")).unwrap();
     assert!(!shared.contains("acme-machine"), "{shared}");
     assert!(local.contains("acme-machine"), "{local}");
-    assert_eq!(
-        query(&root, &["pack", "list"])["packs"][0]["profile"],
-        "recommended"
-    );
+    let listed = &query(&root, &["pack", "list"])["packs"][0];
+    assert_eq!(listed["id"], "acme/tools");
+    assert!(listed.get("profile").is_none(), "{listed}");
 }
 
 #[test]
 #[cfg(any(unix, windows))]
-fn local_registration_install_profile_change_and_offline_removal_are_atomic() {
+fn local_registration_install_offline_readd_and_removal_are_atomic() {
     let root = TempDir::new().expect("project");
     let source = TempDir::new().expect("registry");
     let path = super::policy::candidate(&source);
@@ -990,15 +946,11 @@ fn local_registration_install_profile_change_and_offline_removal_are_atomic() {
     let source_path = source.path().to_str().expect("fixture path");
     let registered = interactive(&root, &["registry", "add", "acme", source_path], "yes\n");
     assert_eq!(registered["code"], 0, "{registered}");
-    let installed = interactive(
-        &root,
-        &["pack", "add", "acme/test@0.1.0", "--profile", "loose"],
-        "yes\n",
-    );
+    let installed = interactive(&root, &["pack", "add", "acme/test@0.1.0"], "yes\n");
     assert_eq!(installed["code"], 0, "{installed}");
     let packs = query(&root, &["pack", "list"]);
     assert_eq!(packs["packs"][0]["pinned"], true);
-    assert_eq!(packs["packs"][0]["profile"], "loose");
+    assert!(packs["packs"][0].get("profile").is_none(), "{packs}");
     let selector = packs["packs"][0]["selector"]
         .as_str()
         .expect("stable selection");
@@ -1006,12 +958,9 @@ fn local_registration_install_profile_change_and_offline_removal_are_atomic() {
         interactive(&root, &["registry", "remove", "acme"], "yes\n")["code"],
         0
     );
-    let changed = interactive(
-        &root,
-        &["pack", "add", selector, "--profile", "strict"],
-        "yes\n",
-    );
-    assert_eq!(changed["code"], 0, "{changed}");
+    // Adding the installed selection again works offline and changes nothing.
+    let readded = interactive(&root, &["pack", "add", selector], "yes\n");
+    assert_eq!(readded["code"], 0, "{readded}");
     assert_eq!(query(&root, &["pack", "list"])["packs"][0]["pinned"], true);
     let before = query(&root, &["status"])["active"].clone();
     assert_eq!(
@@ -1031,6 +980,69 @@ fn local_registration_install_profile_change_and_offline_removal_are_atomic() {
         &[] as &[Value]
     );
 }
+
+#[test]
+#[cfg(any(unix, windows))]
+fn a_project_holding_a_format_one_pack_follows_its_recovery() {
+    let root = TempDir::new().expect("project");
+    let source = TempDir::new().expect("registry");
+    let path = super::policy::candidate(&source);
+    let bytes = std::fs::read_to_string(path.path()).expect("artifact");
+    let digest = fixture_digest(bytes.as_bytes());
+    source.child("catalog.json").write_str(&json!({"schema_version":1,"packs":[{"id":"acme/test","version":"0.1.0","path":"pack.json","sha256":digest}]}).to_string()).expect("catalog");
+    assert_eq!(interactive(&root, &["init"], "yes\n")["code"], 0);
+    let source_path = source.path().to_str().expect("fixture path");
+    let registered = interactive(&root, &["registry", "add", "acme", source_path], "yes\n");
+    assert_eq!(registered["code"], 0, "{registered}");
+    let installed = interactive(&root, &["pack", "add", "acme/test@0.1.0"], "yes\n");
+    assert_eq!(installed["code"], 0, "{installed}");
+    // An older Shield stored the same pack in format 1.
+    let old = bytes.replacen("\"schema_version\":2", "\"schema_version\":1", 1);
+    assert_ne!(old, bytes);
+    let old_digest = fixture_digest(old.as_bytes());
+    let shield = root.path().join(".shield");
+    std::fs::write(shield.join(format!("cache/{old_digest}.yml")), &old).expect("old pack");
+    for name in ["config.yml", "shield.lock"] {
+        let text = std::fs::read_to_string(shield.join(name)).expect("project file");
+        assert!(text.contains(&digest), "{name}: {text}");
+        std::fs::write(shield.join(name), text.replace(&digest, &old_digest)).expect("old file");
+    }
+    // Every pack command names the refusal and the recovery, in JSON and text.
+    let output = cargo_bin_cmd!("shield")
+        .args(["pack", "list", "--json", "--project"])
+        .arg(root.path())
+        .env("HOME", super::fixture_home(root.path()))
+        .env("USERPROFILE", super::fixture_home(root.path()))
+        .env("LOCALAPPDATA", super::fixture_home(root.path()))
+        .output()
+        .expect("pack list runs");
+    assert!(!output.status.success());
+    let refused: Value = serde_json::from_slice(&output.stdout).expect("JSON error");
+    let message = refused["error"]["message"].as_str().expect("message");
+    assert!(message.contains("unsupported pack format 1"), "{refused}");
+    assert!(
+        refused["error"]["recovery"][0]
+            .as_str()
+            .is_some_and(|step| step.starts_with("Delete the `packs` and `disabled` entries")),
+        "{refused}"
+    );
+    let readd = interactive(&root, &["pack", "add", "acme/test@0.1.0"], "yes\n");
+    assert_eq!(readd["code"], 1, "{readd}");
+    let text = readd["stderr"].as_str().expect("stderr");
+    assert!(
+        text.contains("The project's packs need re-adding"),
+        "{text}"
+    );
+    assert!(text.contains("shield pack add"), "{text}");
+    // Following the recovery re-adds the pack and makes the policy files valid again.
+    std::fs::write(shield.join("config.yml"), "schema_version: 2\npacks: []\n").expect("edit");
+    let readded = interactive(&root, &["pack", "add", "acme/test@0.1.0"], "yes\n");
+    assert_eq!(readded["code"], 0, "{readded}");
+    let packs = query(&root, &["pack", "list"]);
+    assert_eq!(packs["packs"][0]["id"], "acme/test", "{packs}");
+    assert_eq!(packs["packs"][0]["digest"], digest, "{packs}");
+}
+
 #[test]
 fn old_public_commands_and_unattended_mutations_are_refused() {
     let root = TempDir::new().expect("fixture");
@@ -1249,7 +1261,7 @@ fn previous_binary_unreceipted_checkpoint_upgrades_in_place() {
 
 #[test]
 #[cfg(any(unix, windows))]
-fn registry_short_refs_preserve_pins_profiles_and_unchanged_activation() {
+fn registry_short_refs_preserve_pins_and_unchanged_activation() {
     let root = TempDir::new().expect("project");
     let source = TempDir::new().expect("registry");
     let pack = super::policy::candidate(&source);
@@ -1264,29 +1276,15 @@ fn registry_short_refs_preserve_pins_profiles_and_unchanged_activation() {
             "company",
             source.path().to_str().expect("path"),
         ],
-        vec![
-            "pack",
-            "add",
-            "company/test@0.1.0",
-            "--profile",
-            "recommended",
-        ],
+        vec!["pack", "add", "company/test@0.1.0"],
     ] {
         confirmed(&root, &args);
     }
-    confirmed(
-        &root,
-        &["pack", "add", "company/test", "--profile", "strict"],
-    );
+    let before = query(&root, &["status"])["active"].clone();
+    confirmed(&root, &["pack", "add", "company/test"]);
     let packs = query(&root, &["pack", "list"]);
     assert_eq!(packs["packs"][0]["pinned"], true);
     assert_eq!(packs["packs"][0]["version"], "0.1.0");
-    assert_eq!(packs["packs"][0]["profile"], "strict");
-    let before = query(&root, &["status"])["active"].clone();
-    confirmed(
-        &root,
-        &["pack", "add", "company/test", "--profile", "strict"],
-    );
     assert_eq!(query(&root, &["status"])["active"], before);
     let other = TempDir::new().expect("other source");
     other.child("pack.json").write_binary(&bytes).expect("pack");
@@ -1302,20 +1300,14 @@ fn registry_short_refs_preserve_pins_profiles_and_unchanged_activation() {
             other.path().to_str().expect("source"),
         ],
         vec!["registry", "default", "company"],
-        vec![
-            "pack",
-            "add",
-            "other/test@0.1.0",
-            "--profile",
-            "recommended",
-        ],
+        vec!["pack", "add", "other/test@0.1.0"],
     ] {
         confirmed(&root, &args);
     }
     let before = query(&root, &["status"])["active"].clone();
     // A bare add names the default source, so only company's row is a match;
-    // it is already strict, so nothing changes.
-    confirmed(&root, &["pack", "add", "test", "--profile", "strict"]);
+    // it is already installed, so nothing changes.
+    confirmed(&root, &["pack", "add", "test"]);
     assert_eq!(query(&root, &["status"])["active"], before);
     // An installed reference spans every source and reports both instances.
     let result = interactive(&root, &["pack", "update", "test"], "yes\n");
@@ -1351,7 +1343,7 @@ fn init_from_project_files_writes_a_portable_lock() {
                 .write_binary(&std::fs::read(pack.path()).expect("pack"))
                 .expect("project pack");
             root.child(".shield/config.yml")
-                .write_str(r#"{"schema_version":1,"packs":[{"id":"acme/test","version":"0.1.0","profile":"recommended","path":"packs/test.json"}]}"#)
+                .write_str(r#"{"schema_version":1,"packs":[{"id":"acme/test","version":"0.1.0","path":"packs/test.json"}]}"#)
                 .expect("config");
             let result = interactive(&root, &["init", "--no-baseline"], "yes\n");
             assert_eq!(result["code"], 0, "{result}");
@@ -1532,12 +1524,7 @@ fn trace_terminal_pack_and_rule_changes_with_fresh_and_aged_state() {
             assert_eq!(result["code"], 0, "{result}");
             confirmed(&root, &["rule", "remove", &id]);
         }
-        trace_terminal_edit(
-            &root,
-            age,
-            &["pack", "add", "fixture/parent", "--profile", "recommended"],
-            "yes\n",
-        );
+        trace_terminal_edit(&root, age, &["pack", "add", "fixture/parent"], "yes\n");
         trace_terminal_edit(
             &root,
             age,
@@ -1612,7 +1599,7 @@ pub(super) fn local_dependency_source() -> TempDir {
     let child: Value =
         serde_json::from_slice(&std::fs::read(child_file.path()).expect("child")).expect("pack");
     let mut parent = child.clone();
-    parent["schema_version"] = json!(1);
+    parent["schema_version"] = json!(2);
     parent["id"] = json!("acme/parent");
     parent["capabilities"] = json!(["structured-rules-v1", "dependencies-v1"]);
     parent["rules"] = json!([]);
@@ -1690,7 +1677,7 @@ fn cross_source_cli_reviews_foreign_updates_and_prunes_offline() {
         assert_eq!(interactive(&root, &args, "yes\n")["code"], 0);
     }
     let before = query(&root, &["status"])["active"].clone();
-    let add = ["pack", "add", "a/acme/parent", "--profile", "recommended"];
+    let add = ["pack", "add", "a/acme/parent"];
     let unregistered = interactive(&root, &add, "yes\n");
     assert_eq!(unregistered["code"], 1, "{unregistered}");
     assert_eq!(query(&root, &["status"])["active"], before);
@@ -1742,7 +1729,6 @@ fn cross_source_cli_reviews_foreign_updates_and_prunes_offline() {
         .unwrap();
     assert_eq!(after["version"], "0.1.1");
     assert_eq!(after["source_identity"], identity);
-    assert_eq!(after["profile"], child["profile"]);
     drop(a);
     drop(b);
     assert_eq!(
@@ -1768,13 +1754,7 @@ fn dependency_update_cli_reviews_all_changes_and_preserves_cancelled_activation(
     for args in [
         vec!["init", "--no-baseline"],
         vec!["registry", "add", "acme", source.path().to_str().unwrap()],
-        vec![
-            "pack",
-            "add",
-            "acme/acme/parent",
-            "--profile",
-            "recommended",
-        ],
+        vec!["pack", "add", "acme/acme/parent"],
     ] {
         assert_eq!(interactive(&root, &args, "yes\n")["code"], 0);
     }
@@ -1812,7 +1792,6 @@ fn dependency_update_cli_reviews_all_changes_and_preserves_cancelled_activation(
             .find(|r| r["id"] == row["id"])
             .unwrap();
         assert_eq!(row["selector"], previous["selector"]);
-        assert_eq!(row["profile"], previous["profile"]);
     }
     let active = query(&root, &["status"])["active"].clone();
     assert_eq!(interactive(&root, &["pack", "update"], "yes\n")["code"], 0);
@@ -1837,7 +1816,7 @@ fn assert_lock_names_source_by_identity(root: &TempDir, source: &TempDir) {
 
 #[test]
 #[cfg(any(unix, windows))]
-fn local_dependency_installation_reviews_complete_closure_preserves_profiles_and_works_offline() {
+fn local_dependency_installation_reviews_complete_closure_and_works_offline() {
     let root = TempDir::new().expect("project");
     let source = local_dependency_source();
     for args in [
@@ -1853,13 +1832,7 @@ fn local_dependency_installation_reviews_complete_closure_preserves_profiles_and
         assert_eq!(result["code"], 0, "{result}");
     }
     let before = query(&root, &["status"])["active"].clone();
-    let add = [
-        "pack",
-        "add",
-        "acme/acme/parent",
-        "--profile",
-        "recommended",
-    ];
+    let add = ["pack", "add", "acme/acme/parent"];
     let cancelled = interactive(&root, &add, "no\n");
     assert_eq!(cancelled["code"], 130, "{cancelled}");
     assert_eq!(query(&root, &["status"])["active"], before);
@@ -1885,18 +1858,6 @@ fn local_dependency_installation_reviews_complete_closure_preserves_profiles_and
     let parent_selector = parent["selector"].as_str().expect("selector");
     let child_selector = child["selector"].as_str().expect("selector");
     let before = query(&root, &["status"])["active"].clone();
-    let conflict = interactive(
-        &root,
-        &["pack", "add", child_selector, "--profile", "loose"],
-        "yes\n",
-    );
-    assert_eq!(conflict["code"], 1, "{conflict}");
-    assert!(
-        conflict["stderr"]
-            .as_str()
-            .expect("error")
-            .contains("profile conflicts")
-    );
     assert_eq!(interactive(&root, &["pack", "update"], "yes\n")["code"], 0);
     let required = interactive(&root, &["pack", "remove", child_selector], "yes\n");
     assert_eq!(required["code"], 1);
@@ -1907,22 +1868,19 @@ fn local_dependency_installation_reviews_complete_closure_preserves_profiles_and
         0
     );
     drop(source);
-    let changed = interactive(
-        &root,
-        &["pack", "add", parent_selector, "--profile", "strict"],
-        "yes\n",
-    );
-    assert_eq!(changed["code"], 0, "{changed}");
-    let locked: Value = serde_json::from_slice(
-        &std::fs::read(root.path().join(".shield/shield.lock")).expect("lock"),
-    )
-    .expect("json");
+    // Adding the installed parent again works offline and keeps the lock.
+    let lock_before = std::fs::read(root.path().join(".shield/shield.lock")).expect("lock");
+    let readded = interactive(&root, &["pack", "add", parent_selector], "yes\n");
+    assert_eq!(readded["code"], 0, "{readded}");
+    let lock_after = std::fs::read(root.path().join(".shield/shield.lock")).expect("lock");
+    assert_eq!(lock_after, lock_before);
+    let locked: Value = serde_json::from_slice(&lock_after).expect("json");
     assert!(
         locked["packs"]
             .as_array()
             .expect("rows")
             .iter()
-            .all(|r| r["profile"] == "strict")
+            .all(|r| r.get("profile").is_none())
     );
     assert_eq!(locked["packs"][0]["selector"], parent["selector"]);
     let active = query(&root, &["status"])["active"].clone();
@@ -1963,13 +1921,7 @@ fn inspected_project() -> (TempDir, TempDir) {
             "company",
             source.path().to_str().expect("path"),
         ],
-        vec![
-            "pack",
-            "add",
-            "company/test@0.1.0",
-            "--profile",
-            "recommended",
-        ],
+        vec!["pack", "add", "company/test@0.1.0"],
     ] {
         let result = interactive(&root, &args, "yes\n");
         assert_eq!(result["code"], 0, "{result}");
@@ -2062,7 +2014,7 @@ fn every_mutation_refuses_json_before_preparing_anything() {
     let location = source.path().to_str().expect("path");
     let before = files(root.path());
     for args in [
-        vec!["pack", "add", "company/test@0.1.0", "--profile", "strict"],
+        vec!["pack", "add", "company/test@0.1.0"],
         vec!["pack", "update"],
         vec!["pack", "update", "test"],
         vec!["pack", "remove", "test"],

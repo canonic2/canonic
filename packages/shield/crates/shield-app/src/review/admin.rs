@@ -80,7 +80,8 @@ enum Input {
     ProjectSetup {
         #[serde(default)]
         agents: Vec<String>,
-        profile: Option<crate::policy::Profile>,
+        #[serde(default)]
+        baseline: bool,
     },
 }
 
@@ -534,7 +535,7 @@ fn prepare_operation(
             repair_hooks,
             pending,
         )?,
-        Input::ProjectSetup { agents, profile } => project_setup(context, &agents, profile)?,
+        Input::ProjectSetup { agents, baseline } => project_setup(context, &agents, baseline)?,
     })
 }
 
@@ -624,11 +625,11 @@ pub(super) fn registration_conflict(error: &Error) -> bool {
 fn project_setup(
     context: &Context,
     agents: &[String],
-    profile: Option<crate::policy::Profile>,
+    baseline: bool,
 ) -> Result<(Operation, Value), Error> {
-    if profile.is_some() {
+    if baseline {
         return Err(Error::Invalid(
-            "setup profiles apply only to a new project; use pack configuration to change the active profile",
+            "setup adds Baseline only to a new project; use pack add to install it in this one",
         ));
     }
     let root = Path::new(&context.project_root);

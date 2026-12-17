@@ -29,7 +29,7 @@ fn accept_admin_review(
 #[ignore = "run by parent with isolated agent configuration homes"]
 fn automatic_mcp_matching_large_admin_fixture() {
     for mode in ["apply", "decline", "stale", "changed_arguments"] {
-        let (_root, mut context) = fixture("recommended");
+        let (_root, mut context) = fixture();
         context.surface = "mcp".into();
         context.agent = Some("codex".into());
         context.connection_id = Some(format!("admin-{mode}"));
@@ -176,7 +176,7 @@ fn managed_workspace_locations_fixture() {
         {"id":"gate-push","decision":"ask","conditions":{"domain":"mcp","server":"host:gate","tool":"push"}}
     ]});
     let bundle = Bundle::capture(
-        "schema_version: 1\npacks: [{id: acme/connector, version: 1.0.0, profile: recommended, path: pack.yml}]\nrules: rules.yml\n",
+        "schema_version: 1\npacks: [{id: acme/connector, version: 1.0.0, path: pack.yml}]\nrules: rules.yml\n",
         &[pack()],
         Some(&rules.to_string()),
     )
@@ -409,7 +409,7 @@ fn gate_main_checkout_hook(checkout: &Path) -> impl Fn(&str, &Path, &Value) -> V
             "requirements":requirements,"on_unmet":{"decision":"ask"}})
     };
     let pack = json!({
-        "schema_version":1,"kind":"pack","id":"canonic/gate","version":"1.0.0",
+        "schema_version":2,"kind":"pack","id":"canonic/gate","version":"1.0.0",
         "description":"Gate scope fixture","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":"*"},
         "capabilities":["structured-rules-v1","mcp-integrations-v1","requirements-v1",
@@ -442,7 +442,7 @@ fn gate_main_checkout_hook(checkout: &Path) -> impl Fn(&str, &Path, &Value) -> V
         json!({"id":"checkout-deny","decision":"deny","conditions":{"domain":"file","action":"write"}}),
     ]).unwrap();
     let bundle = Bundle::capture(
-        "schema_version: 1\npacks: [{id: canonic/gate, version: 1.0.0, profile: recommended, path: pack.yml}]\nrules: rules.yml\n",
+        "schema_version: 1\npacks: [{id: canonic/gate, version: 1.0.0, path: pack.yml}]\nrules: rules.yml\n",
         &[pack.to_string()],
         Some(&checkout_rules.to_string()),
     )
@@ -493,8 +493,7 @@ fn automatic_mcp_matching_preview_fixture() {
         {"id":"policy-server","decision":"allow",
             "conditions":{"domain":"mcp","server":"host:acme","tool":"custom_status"}}
     ]});
-    let (_root, mut context) =
-        configured_alias_fixture("recommended", None, Some(&custom.to_string()), 1);
+    let (_root, mut context) = configured_alias_fixture(None, Some(&custom.to_string()), 1);
     let root = Path::new(&context.project_root).to_path_buf();
     let preview = |context: &review::Context, server: &str, tool: &str, query: &str| {
         let args = json!({"input":{"kind":"mcp","server":server,"tool":tool,
@@ -547,7 +546,7 @@ fn automatic_mcp_matching_preview_fixture() {
 #[test]
 #[ignore = "run by parent with isolated agent configuration homes"]
 fn automatic_mcp_matching_review_fixture() {
-    let (_root, context) = fixture("recommended");
+    let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     for agent in ["claude", "codex"] {
         let path = if agent == "codex" {
@@ -716,7 +715,7 @@ fn claude_semantic_scope_checks(context: &review::Context) {
 #[test]
 #[ignore = "run by parent with isolated HOME and no Claude configuration override"]
 fn automatic_mcp_matching_default_home_fixture() {
-    let (_root, context) = fixture("recommended");
+    let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
     fs::create_dir_all(home.join(".claude")).unwrap();
@@ -743,7 +742,7 @@ fn automatic_mcp_matching_default_home_fixture() {
 }
 
 fn pack() -> String {
-    json!({"schema_version":1,"kind":"pack","id":"acme/connector","version":"1.0.0",
+    json!({"schema_version":2,"kind":"pack","id":"acme/connector","version":"1.0.0",
         "description":"Acme permissions","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
         "capabilities":["structured-rules-v1","mcp-integrations-v1","regex-v1","requirements-v1"],
         "mcp_integrations":{"connector":{"transport":"stdio","fields":{
@@ -751,7 +750,7 @@ fn pack() -> String {
             "/args":{"exact":["mcp","serve"]}}},
             "remote":{"transport":"http","fields":{"/url":{"text":"https://cloud.example.com/mcp"}}}},
         "rules":[
-            {"id":"docs","decision":{"loose":"allow","recommended":"allow","strict":"ask"},
+            {"id":"docs","decision":"allow",
                 "conditions":{"domain":"mcp","server":{"one_of":["connector","remote"]},"tool":"docs_search"},
                 "requirements":{"fields":{"/query":{"text":"rename"}}},"on_unmet":{"decision":"deny"}},
             {"id":"delete","decision":"deny","conditions":{"domain":"mcp","server":{"one_of":["connector","remote"]},"tool":"delete"}},
@@ -759,23 +758,22 @@ fn pack() -> String {
         ]}).to_string()
 }
 
-fn fixture(profile: &str) -> (assert_fs::TempDir, review::Context) {
-    configured_fixture(profile, false)
+fn fixture() -> (assert_fs::TempDir, review::Context) {
+    configured_fixture(false)
 }
 
-fn configured_fixture(profile: &str, managed: bool) -> (assert_fs::TempDir, review::Context) {
-    configured_alias_fixture(profile, managed.then_some("acme"), None, 1)
+fn configured_fixture(managed: bool) -> (assert_fs::TempDir, review::Context) {
+    configured_alias_fixture(managed.then_some("acme"), None, 1)
 }
 
 fn configured_alias_fixture(
-    profile: &str,
     managed: Option<&str>,
     custom: Option<&str>,
     schema_version: u8,
 ) -> (assert_fs::TempDir, review::Context) {
     let root = assert_fs::TempDir::new().unwrap();
     fs::create_dir_all(root.path().join(".codex")).unwrap();
-    let mut config = json!({"schema_version":schema_version,"packs":[{"id":"acme/connector","version":"1.0.0","profile":profile,"path":"pack.yml"}]});
+    let mut config = json!({"schema_version":schema_version,"packs":[{"id":"acme/connector","version":"1.0.0","path":"pack.yml"}]});
     if let Some(alias) = managed {
         config["mcp"] = json!({"stable":{"transport":{"type":"stdio","command":"acme-connector","args":["mcp","serve"]},"agents":{"codex":alias},"packs":{"acme/connector":"connector"}}});
     }
@@ -875,7 +873,7 @@ fn assert_decision(value: &Value, agent: &str, expected: &str) {
 #[test]
 #[ignore = "run by parent with isolated agent configuration homes"]
 fn claude_accept_edits_leaves_unverified_mcp_allow_to_host_fixture() {
-    let (_folder, context) = configured_alias_fixture("recommended", None, None, 2);
+    let (_folder, context) = configured_alias_fixture(None, None, 2);
     let root = Path::new(&context.project_root);
     configure(root, "claude", "acme", "another-connector");
     let adapter = find("claude").unwrap();
@@ -919,7 +917,7 @@ fn claude_accept_edits_leaves_unverified_mcp_allow_to_host_fixture() {
     assert_eq!(fs::read_to_string(&configuration).unwrap(), original);
 }
 
-fn http_checks(root: &Path, agent: &str, profile: &str) {
+fn http_checks(root: &Path, agent: &str) {
     for url in [
         "https://cloud.example.com/mcp",
         "https://other.example.com/mcp",
@@ -940,11 +938,7 @@ fn http_checks(root: &Path, agent: &str, profile: &str) {
         fs::write(&path, &source).unwrap();
         let result = call(root, agent, "remote_alias", "docs_search", "rename");
         if url == "https://cloud.example.com/mcp" {
-            assert_decision(
-                &result,
-                agent,
-                if profile == "strict" { "ask" } else { "allow" },
-            );
+            assert_decision(&result, agent, "allow");
             assert_decision(
                 &call(root, agent, "remote_alias", "delete", "rename"),
                 agent,
@@ -979,14 +973,14 @@ fn http_checks(root: &Path, agent: &str, profile: &str) {
 #[test]
 #[ignore = "run by parent with isolated agent configuration homes"]
 fn automatic_mcp_matching_callbacks_fixture() {
-    for profile in ["recommended", "strict"] {
-        let (_root, context) = fixture(profile);
+    {
+        let (_root, context) = fixture();
         let root = Path::new(&context.project_root);
         for agent in ["claude", "codex"] {
-            http_checks(root, agent, profile);
+            http_checks(root, agent);
             for alias in ["acme_first", "renamed_connector", "1password-mcp"] {
                 let (path, before) = configure(root, agent, alias, "acme-connector");
-                let expected = if profile == "strict" { "ask" } else { "allow" };
+                let expected = "allow";
                 assert_decision(
                     &call(root, agent, alias, "docs_search", "rename"),
                     agent,
@@ -1053,7 +1047,7 @@ fn automatic_mcp_matching_callbacks_fixture() {
 #[test]
 #[ignore = "run by parent with isolated agent configuration homes"]
 fn automatic_mcp_explicit_policy_fixture() {
-    let (_root, context) = configured_alias_fixture("recommended", None, None, 2);
+    let (_root, context) = configured_alias_fixture(None, None, 2);
     let root = Path::new(&context.project_root);
     assert!(review::uses_explicit_policy(root));
     let agent = "codex";
@@ -1097,7 +1091,7 @@ fn automatic_mcp_explicit_policy_fixture() {
 #[ignore = "run by parent with isolated agent configuration homes"]
 fn automatic_mcp_explicit_policy_binding_drift_fixture() {
     for managed in [None, Some("acme")] {
-        let (_root, context) = configured_alias_fixture("recommended", managed, None, 2);
+        let (_root, context) = configured_alias_fixture(managed, None, 2);
         let root = Path::new(&context.project_root);
         configure(root, "codex", "acme", "acme-connector");
         assert_decision(
@@ -1199,7 +1193,7 @@ fn automatic_mcp_matching_cost_fixture() {
         time::{Duration, Instant},
     };
     for managed in [true, false] {
-        let (_root, context) = configured_fixture("recommended", managed);
+        let (_root, context) = configured_fixture(managed);
         let root = Path::new(&context.project_root);
         configure(root, "codex", "acme", "acme-connector");
         assert_decision(
@@ -1275,7 +1269,7 @@ fn automatic_mcp_matching_cost_fixture() {
 #[test]
 #[ignore = "run by parent with isolated agent configuration homes"]
 fn automatic_mcp_matching_scopes_fixture() {
-    let (_root, context) = fixture("recommended");
+    let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     for agent in ["claude", "codex"] {
         let (project, source) = configure(root, agent, "acme", "acme-connector");
@@ -1366,7 +1360,7 @@ fn observation_isolation_check(context: &review::Context) {
         .resolve_mcp("host:acme", &connections, "host-project")
         .unwrap();
     assert!(observed.facts(&json!({})).unwrap().get("id").is_none());
-    let (_other_root, other) = fixture("recommended");
+    let (_other_root, other) = fixture();
     let other_project = crate::runtime::Project::open(Path::new(&other.project_root)).unwrap();
     let other_snapshot = other_project.snapshot().unwrap();
     let request = crate::policy::Request {

@@ -4,7 +4,6 @@ use crate::review::packs;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-const PROFILES: [&str; 3] = ["loose", "recommended", "strict"];
 const SUMMARY_BYTES: usize = 16 * 1024;
 
 pub(super) fn inspect(context: &Context, args: &Value) -> Result<Value, Error> {
@@ -37,7 +36,7 @@ pub(super) fn inspect(context: &Context, args: &Value) -> Result<Value, Error> {
     let mut data = packs::info(context, reference)?;
     data["reference"] = json!(reference);
     for field in [
-        "variables",
+        "settings",
         "mcp_integrations",
         "invocations",
         "command_sets",
@@ -112,7 +111,7 @@ fn rules(context: &Context, args: &Value, mut data: Value) -> Result<Value, Erro
             });
     }
     for field in [
-        "variables",
+        "settings",
         "preconditions",
         "dependencies",
         "packs",
@@ -134,7 +133,7 @@ fn settings(
     reference: &str,
 ) -> Result<Value, Error> {
     const FIELDS: [&str; 6] = [
-        "variables",
+        "settings",
         "preconditions",
         "dependencies",
         "mcp_integrations",
@@ -142,7 +141,7 @@ fn settings(
         "command_sets",
     ];
     let mut settings = json!({"view":"settings","reference":reference,"selected_release":data["selected_release"],
-        "variables":data["variables"],"preconditions":data["preconditions"],"dependencies":data["dependencies"],"mcp_integrations":data["mcp_integrations"],"invocations":data["invocations"],"command_sets":data["command_sets"],"setup":setup(data,reference)});
+        "settings":data["settings"],"preconditions":data["preconditions"],"dependencies":data["dependencies"],"mcp_integrations":data["mcp_integrations"],"invocations":data["invocations"],"command_sets":data["command_sets"],"setup":setup(data,reference)});
     if let Some(section) = text(args, "section")? {
         if !FIELDS.contains(&section) {
             return Err(Error::Invalid("invalid settings section"));
@@ -180,18 +179,6 @@ fn page_args(args: &Value) -> Value {
     args.clone()
 }
 
-fn decision(value: &Value, profile: &str) -> Value {
-    if value.is_string() {
-        value.clone()
-    } else {
-        value[profile].clone()
-    }
-}
-
-fn declared(rule: &Value) -> &Value {
-    rule.get("profile_decisions").unwrap_or(&rule["decision"])
-}
-
 fn counts() -> Value {
     json!({"allow":0,"ask":0,"deny":0})
 }
@@ -212,31 +199,22 @@ fn excerpt(value: &Value, length: usize) -> Value {
     })
 }
 
-fn profile_summary(rules: &[Value]) -> Value {
-    let mut profiles = json!({});
-    for profile in PROFILES {
-        let mut met = counts();
-        let mut unmet = counts();
-        for rule in rules {
-            increment(&mut met, &decision(declared(rule), profile));
-            increment(
-                &mut unmet,
-                &decision(&rule["on_unmet"]["decision"], profile),
-            );
-        }
-        profiles[profile] = json!({"rule_outcomes":met,"unmet_requirement_outcomes":unmet,
-            "examples":profile_examples(rules,profile)});
+fn outcome_summary(rules: &[Value]) -> Value {
+    let mut met = counts();
+    let mut unmet = counts();
+    for rule in rules {
+        increment(&mut met, &rule["decision"]);
+        increment(&mut unmet, &rule["on_unmet"]["decision"]);
     }
-    profiles
+    json!({"rule_outcomes":met,"unmet_requirement_outcomes":unmet,"examples":examples(rules)})
 }
 
 // Examples explain the pack's declared boundaries, not effective permission.
 // Sample each outcome independently of the group listing's order and limit.
-fn profile_examples(rules: &[Value], profile: &str) -> Value {
+fn examples(rules: &[Value]) -> Value {
     let mut examples = json!({"allow":[],"ask":[],"deny":[]});
     for rule in rules {
-        let outcome = decision(declared(rule), profile);
-        let Some(rows) = outcome
+        let Some(rows) = rule["decision"]
             .as_str()
             .and_then(|key| examples.get_mut(key))
             .and_then(Value::as_array_mut)
@@ -255,7 +233,7 @@ fn profile_examples(rules: &[Value], profile: &str) -> Value {
         rows.push(json!({"rule_id":rule["id"],"description":description,
             "conditional":rule.get("requirements").is_some() || rule.get("when").is_some(),
             "fallback":rule["fallback"] == true,
-            "on_unmet_decision":decision(&rule["on_unmet"]["decision"],profile)}));
+            "on_unmet_decision":rule["on_unmet"]["decision"]}));
     }
     examples
 }
@@ -267,25 +245,25 @@ fn permission_groups(rules: &[Value]) -> Result<Vec<Value>, Error> {
     for rule in rules {
         let key = json!([
             rule["reason"],
-            declared(rule),
+            rule["decision"],
             rule["on_unmet"],
             rule.get("requirements").is_some(),
             rule.get("when").is_some(),
             rule["fallback"]
         ])
         .to_string();
-        let group = groups.entry(key).or_insert_with(|| {
+        let group = groups.entry(key).or_insert_with_key(|key| {
             json!({
-            "id":crate::policy::fingerprint(json!([rule["reason"],declared(rule),rule["on_unmet"],rule.get("requirements").is_some(),rule.get("when").is_some(),rule["fallback"]]).to_string().as_bytes()),
+            "id":crate::policy::fingerprint(key.as_bytes()),
             "description":excerpt(rule.get("reason").unwrap_or(&rule["id"]),240),
-            "profile_decisions":declared(rule),"rule_count":0,"example_rule_ids":[],
+            "decision":rule["decision"],"rule_count":0,"example_rule_ids":[],
             "conditional":rule.get("requirements").is_some() || rule.get("when").is_some()})
         });
         if rule["fallback"] == true {
             group["fallback"] = json!(true);
         }
         if !rule["on_unmet"].is_null() {
-            group["on_unmet_decisions"] = rule["on_unmet"]["decision"].clone();
+            group["on_unmet_decision"] = rule["on_unmet"]["decision"].clone();
         }
         group["rule_count"] = json!(group["rule_count"].as_u64().unwrap_or_default() + 1);
         let ids = group["example_rule_ids"]
@@ -299,15 +277,15 @@ fn permission_groups(rules: &[Value]) -> Result<Vec<Value>, Error> {
 }
 
 fn settings_summary(data: &Value, missing: &mut Vec<&'static str>) -> Value {
-    let mut variables = json!({});
-    let definitions = data["variables"].as_object();
+    let mut settings = json!({});
+    let definitions = data["settings"].as_object();
     for (name, value) in definitions.into_iter().flatten().take(8) {
-        variables[name] = json!({"type":value["type"],"description":excerpt(&value["description"],160),
-            "default":value["default"],"values":value["values"],"required":value["required"] == true,
-            "match":value["match"],"setup":value["setup"]});
+        settings[name] = json!({"type":value["type"],"description":excerpt(&value["description"],160),
+            "group":value["group"],"default":value["default"],"values":value["values"],
+            "required":value["required"] == true,"match":value["match"],"setup":value["setup"]});
     }
     if definitions.is_some_and(|items| items.len() > 8) {
-        missing.push("variables");
+        missing.push("settings");
     }
     let preconditions = data["preconditions"]
         .as_array()
@@ -318,20 +296,20 @@ fn settings_summary(data: &Value, missing: &mut Vec<&'static str>) -> Value {
         .map(|rule| {
             json!({
         "id":rule["id"],"when":rule["when"],
-        "on_unmet_decisions":rule["on_unmet"]["decision"],
+        "on_unmet_decision":rule["on_unmet"]["decision"],
         "message":excerpt(&rule["on_unmet"]["message"],160)})
         })
         .collect();
     if preconditions.len() > 8 {
         missing.push("preconditions");
     }
-    json!({"variables":variables,"precondition_count":preconditions.len(),
+    json!({"settings":settings,"precondition_count":preconditions.len(),
         "mcp_integrations":data["mcp_integrations"].as_object().map_or_default(|definitions|definitions.keys().collect::<Vec<_>>()),
         "preconditions":guards,"dependencies":data["dependencies"]})
 }
 
 fn setup(data: &Value, reference: &str) -> Value {
-    let names: Vec<_> = data["variables"]
+    let names: Vec<_> = data["settings"]
         .as_object()
         .into_iter()
         .flatten()
@@ -346,7 +324,7 @@ fn setup(data: &Value, reference: &str) -> Value {
     }});
     if !names.is_empty() {
         result["settings_arguments_template"] =
-            json!({"reference":reference,"variables":["<declared-variable-name>"]});
+            json!({"reference":reference,"settings":["<declared-setting-name>"]});
     }
     result
 }
@@ -365,10 +343,10 @@ fn summary(data: &Value, reference: &str) -> Result<Value, Error> {
         "source_identity":data["source_identity"],"selected_release":data["selected_release"],
         "description":excerpt(&data["description"],512),"compatibility":data["compatibility"],
         "release_count":data["packs"].as_array().map_or(0,Vec::len),
-        "rule_count":rules.len(),"profiles":profile_summary(rules),
+        "rule_count":rules.len(),"outcomes":outcome_summary(rules),
         "permission_group_count":group_count,"permission_groups":groups,
         "missing":missing,"truncated":!missing.is_empty(),
-        "scope":"Declared rule outcomes. Effective permissions also depend on conditions, requirements, variable bindings, preconditions and other active policy.",
+        "scope":"Declared rule outcomes. Effective permissions also depend on conditions, requirements, settings, preconditions and other active policy.",
         "inspect_rules":{"reference":reference,"view":"rules","limit":50},
         "inspect_settings":{"reference":reference,"view":"settings"},
         "setup":setup(data,reference),
@@ -383,7 +361,7 @@ fn summary(data: &Value, reference: &str) -> Result<Value, Error> {
                 .clone(),
         );
     for field in [
-        "variables",
+        "settings",
         "preconditions",
         "dependencies",
         "mcp_integrations",
@@ -413,21 +391,19 @@ fn summary(data: &Value, reference: &str) -> Result<Value, Error> {
 fn bound_summary(result: &mut Value) -> Result<(), Error> {
     // Never replace a large summary with an unbounded full document.
     if !crate::json::fits(&result, SUMMARY_BYTES) {
-        for profile in PROFILES {
-            result["profiles"][profile]
-                .as_object_mut()
-                .map(|row| row.remove("examples"));
-        }
+        result["outcomes"]
+            .as_object_mut()
+            .map(|row| row.remove("examples"));
         result["missing"]
             .as_array_mut()
             .ok_or(Error::Invalid("invalid summary"))?
-            .push(json!("profile_examples"));
+            .push(json!("examples"));
         result["truncated"] = json!(true);
         if crate::json::fits(&result, SUMMARY_BYTES) {
             return Ok(());
         }
         for field in [
-            "variables",
+            "settings",
             "preconditions",
             "dependencies",
             "permission_groups",

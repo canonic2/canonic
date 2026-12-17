@@ -10,7 +10,7 @@ fn stdin_wc() -> Value {
         "executable":{"one_of":["wc","/bin/wc","/usr/bin/wc"]},
         "arguments":{"kind":"options","prefix":[],"flags":["-c","-l","-m","-w"],
             "values":[],"operands":false}},
-        "decision":{"loose":"allow","recommended":"allow","strict":"allow"}})
+        "decision":"allow"})
 }
 
 fn catch_all() -> Value {
@@ -31,7 +31,7 @@ pub(crate) fn source(id: &str, version: &str, rules: &[Value]) -> String {
             capabilities.insert("fallback-rules-v1".into());
         }
     }
-    json!({"schema_version":1,"kind":"pack","id":id,"version":version,
+    json!({"schema_version":2,"kind":"pack","id":id,"version":version,
         "description":"Acme","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":env!("CARGO_PKG_VERSION")},
         "capabilities":capabilities,"rules":rules})

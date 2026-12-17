@@ -167,7 +167,7 @@ pub enum Transport {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Integration {
     #[serde(skip)]
-    pub(crate) default_variables: std::collections::BTreeSet<String>,
+    pub(crate) default_settings: std::collections::BTreeSet<String>,
     pub(crate) transport: String,
     pub(crate) fields: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -507,7 +507,7 @@ impl Integration {
             .defaults
             .as_ref()
             .ok_or(Error::Contract("MCP integration declares no defaults"))?;
-        let error = |reason| Error::mcp_defaults(name, &self.default_variables, reason);
+        let error = |reason| Error::mcp_defaults(name, &self.default_settings, reason);
         let transport: Transport = serde_json::from_value(defaults.clone()).map_err(|_| {
             error("expected a transport with string command/URL, string-array args and string-map env")
         })?;
@@ -543,14 +543,14 @@ impl Integration {
                 .validate()
                 .map_err(|error| match error {
                     Error::Contract(reason) => {
-                        Error::mcp_defaults(name, &self.default_variables, reason)
+                        Error::mcp_defaults(name, &self.default_settings, reason)
                     }
                     other => other,
                 })?;
             if !policy::matches_mcp_fields(&self.fields, defaults)? {
                 return Err(Error::mcp_defaults(
                     name,
-                    &self.default_variables,
+                    &self.default_settings,
                     "defaults do not match their declared integration",
                 ));
             }

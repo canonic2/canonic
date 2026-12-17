@@ -24,7 +24,7 @@ pub(super) fn offer(
                 .pack_offer_instruction()
                 .map_or_else(String::new, |text| format!("{text}\n"));
             Some(format!(
-                "{instruction}The `{name}` rule pack advertises this command; profiles may still ask or deny it. Inspect pack_info for {reference} before offering it: describe examples of Allow and retained Ask/Deny outcomes for the proposed profile, including conditional outcomes. Do not promise that installing a pack removes prompts for every advertised command. Use this short name with the user and the full reference in tools. {}",
+                "{instruction}The `{name}` rule pack advertises this command; its rules may still ask or deny it. Inspect pack_info for {reference} before offering it: describe examples of Allow and retained Ask/Deny outcomes, including conditional outcomes. Do not promise that installing a pack removes prompts for every advertised command. Use this short name with the user and the full reference in tools. {}",
                 proposal_draft::offer(&proposal_draft::arguments(
                     &proposal_draft::pack(reference),
                     entry

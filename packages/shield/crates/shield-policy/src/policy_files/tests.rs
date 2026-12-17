@@ -176,7 +176,6 @@ schema_version: 1
 packs:
 - id: acme/node # runtime
   version: 1.0.0
-  profile: recommended
   path: cache/node.yml
 rules: rules.yml
 access_paths:
@@ -184,16 +183,20 @@ access_paths:
   - /srv/acme # shared fixtures
 ";
     let (_, written) = edited(config, |target| {
-        target["packs"][0]["profile"] = json!("strict");
+        target["packs"][0]["path"] = json!("cache/node-local.yml");
         target["packs"]
             .as_array_mut()
             .expect("packs")
-            .push(json!({"id":"acme/git","version":"2.0.0","profile":"recommended","path":"cache/git.yml"}));
+            .push(json!({"id":"acme/git","version":"2.0.0","path":"cache/git.yml"}));
         target["access_paths"]["write"] = json!(["/srv/acme-out"]);
     });
     assert!(!written.rendered);
     assert_eq!(comments(&written.text), comments(config));
-    assert!(written.text.contains("  profile: strict\n"));
+    assert!(
+        written.text.contains("  path: cache/node-local.yml\n"),
+        "{}",
+        written.text
+    );
     assert!(written.text.contains("- id: acme/git\n"));
     assert!(
         written.text.contains("  write:\n  - /srv/acme-out\n"),

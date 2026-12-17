@@ -54,7 +54,7 @@ fn policy(policy: Policy) -> Bundle {
         "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["list"]}}},
         {"id":"acme-tool","decision":"allow","conditions":{"domain":"argv","executable":tool,
             "arguments":{"kind":"exact","values":["inspect"]}}}]);
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/fixture","version":"1.0.0",
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/fixture","version":"1.0.0",
         "description":"Acme MCP fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
         "capabilities":["agent-outputs-v1","argument-rules-v1","structured-rules-v1",
             "codex-executable-prefixes-v1","codex-home-executable-prefixes-v1",
@@ -63,7 +63,7 @@ fn policy(policy: Policy) -> Bundle {
         "mcp_integrations":{"edit":{"transport":"stdio","fields":{"/command":{"exact":"acme-connector"}},
             "permissions":{"image_edit":"allow","image_view":"ask","image_delete":"deny"}}}});
     let mut config = json!({"schema_version":schema,"packs":[
-        {"id":"acme/fixture","version":"1.0.0","profile":"recommended","path":"acme.yml"}]});
+        {"id":"acme/fixture","version":"1.0.0","path":"acme.yml"}]});
     if schema == 2 {
         config["access_paths"] = json!({"write":["."]});
     }

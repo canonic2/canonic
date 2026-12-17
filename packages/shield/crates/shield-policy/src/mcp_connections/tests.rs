@@ -24,7 +24,7 @@ fn windows_mcp_environment_refuses_case_collisions_before_launch_review() {
 }
 
 fn pack() -> String {
-    json!({"schema_version":1,"kind":"pack","id":"acme/cloud","version":"1.0.0","description":"Acme cloud permissions","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
+    json!({"schema_version":2,"kind":"pack","id":"acme/cloud","version":"1.0.0","description":"Acme cloud permissions","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
         "capabilities":["structured-rules-v1","argument-rules-v1","mcp-integrations-v1"],
         "mcp_integrations":{"cloud":{"transport":"http","fields":{"/url":{"exact":"https://cloud.example.com/mcp"}}}},
         "rules":[{"id":"cli","decision":"allow","conditions":{"domain":"argv","executable":"acme-cloud","arguments":{"kind":"any"}}},
@@ -145,15 +145,16 @@ fn mcp_tool_permissions_reach_every_agent_and_claude_only_declarations_stay_clau
 }
 
 #[test]
-fn mcp_tool_permissions_compile_profiles_and_conflicts_without_changing_call_rules() {
+fn mcp_tool_permissions_compile_decisions_and_conflicts_without_changing_call_rules() {
     let first = pack_with_permissions(&json!({"inspect":"deny","delete":"allow",
-        "profiled":{"loose":"allow","recommended":"ask","strict":"deny"},"both":"ask","overlap":"allow"}));
+        "asked":"ask","both":"ask","overlap":"allow"}));
     let mut second = pack_with_claude_permissions(&json!({"both":"allow","overlap":"deny"}));
     second["id"] = json!("acme/other");
     let mut document = config(json!({"project-cloud":connection()}));
-    document["packs"].as_array_mut().unwrap().push(
-        json!({"id":"acme/other","version":"1.0.0","profile":"recommended","path":"other.yml"}),
-    );
+    document["packs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"acme/other","version":"1.0.0","path":"other.yml"}));
     let image = Evaluator::new(vec![(
         Scope::Project,
         Candidate::from_yaml(&document.to_string())
@@ -169,7 +170,7 @@ fn mcp_tool_permissions_compile_profiles_and_conflicts_without_changing_call_rul
         let expected = BTreeMap::from([
             ("inspect".into(), Deny),
             ("delete".into(), Allow),
-            ("profiled".into(), Ask),
+            ("asked".into(), Ask),
             ("both".into(), Ask),
             ("overlap".into(), Deny),
         ]);
@@ -200,7 +201,7 @@ fn mcp_tool_permissions_compile_profiles_and_conflicts_without_changing_call_rul
     }
 }
 fn config(mcp: Value) -> Value {
-    let mut document = json!({"schema_version":1,"packs":[{"id":"acme/cloud","version":"1.0.0","profile":"recommended","path":"pack.yml"}]});
+    let mut document = json!({"schema_version":1,"packs":[{"id":"acme/cloud","version":"1.0.0","path":"pack.yml"}]});
     document["mcp"] = mcp;
     document
 }
@@ -305,7 +306,7 @@ fn automatic_mcp_matching_observations_cannot_cross_policy_revisions() {
             "project",
         )
         .unwrap();
-    config["packs"][0]["profile"] = json!("strict");
+    config["access_paths"] = json!({"deny_read":[".env"]});
     let second = evaluator(&config).unwrap();
     let root = crate::test_support::absolute("/acme");
     let request = policy::Request {
@@ -343,8 +344,8 @@ fn automatic_mcp_matching_composes_all_installed_packs_and_conflicting_mappings_
     let mut connection = connection();
     connection["packs"] = json!({});
     let config = json!({"schema_version":1,"packs":[
-        {"id":"acme/cloud","version":"1.0.0","profile":"recommended","path":"first.yml"},
-        {"id":"acme/restrictions","version":"1.0.0","profile":"recommended","path":"second.yml"}
+        {"id":"acme/cloud","version":"1.0.0","path":"first.yml"},
+        {"id":"acme/restrictions","version":"1.0.0","path":"second.yml"}
     ],"mcp":{"my-project-server":connection}});
     let build = |first: &Value, second: &Value| {
         Evaluator::new(vec![(
@@ -563,40 +564,40 @@ fn mcp_defaults_validation_rejects_bad_shapes_before_any_project_binding() {
     for (kind, invalid) in [
         ("string", json!(42)),
         ("string", json!(["acme-private-value"])),
-        ("list", json!({"var":"setting"})),
-        ("boolean", json!({"var":"setting"})),
+        ("list", json!({"setting":"setting"})),
+        ("boolean", json!({"setting":"setting"})),
     ] {
         let mut source: Value = policy::parse(&pack()).unwrap();
         source["capabilities"]
             .as_array_mut()
             .unwrap()
-            .push(json!("variables-v1"));
+            .push(json!("settings-v1"));
         let mut declaration = json!({"type":kind,"description":"Connector setting"});
         if kind == "list" {
             declaration["items"] = json!({"type":"string"});
         }
-        source["variables"] = json!({"setting":declaration});
+        source["settings"] = json!({"setting":declaration});
         source["mcp_integrations"]["cloud"] = json!({"transport":"stdio","fields":{"/command":{"exact":"acme-connector"}},
-            "defaults":{"type":"stdio","command":"acme-connector","env":{"OPTIONAL":{"var":"setting"},"X":invalid}}});
+            "defaults":{"type":"stdio","command":"acme-connector","env":{"OPTIONAL":{"setting":"setting"},"X":invalid}}});
         // OPTIONAL is unset: ordinary resolution would discard these defaults.
         let error = policy::Pack::from_yaml(&source.to_string())
             .err()
             .expect("invalid defaults must fail pack admission");
         assert!(
-            matches!(&error, Error::McpDefaults { integration, variables, .. }
-            if integration == "cloud" && variables == &["setting"]),
+            matches!(&error, Error::McpDefaults { integration, settings, .. }
+            if integration == "cloud" && settings == &["setting"]),
             "{error}"
         );
         assert!(!error.to_string().contains("acme-private-value"));
     }
-    // Static defaults use the same named diagnostic, without inventing a variable.
+    // Static defaults use the same named diagnostic, without inventing a setting.
     let mut source: Value = policy::parse(&pack()).unwrap();
     source["mcp_integrations"]["cloud"] = json!({"transport":"stdio","fields":{"/command":{"exact":"acme-connector"}},
         "defaults":{"type":"stdio","command":"acme-connector","env":{"X":42}}});
     let error = policy::Pack::from_yaml(&source.to_string()).err().unwrap();
     assert!(
-        matches!(&error, Error::McpDefaults { integration, variables, .. }
-        if integration == "cloud" && variables.is_empty()),
+        matches!(&error, Error::McpDefaults { integration, settings, .. }
+        if integration == "cloud" && settings.is_empty()),
         "{error}"
     );
 }
@@ -607,13 +608,13 @@ fn mcp_defaults_validation_accepts_typed_lists_and_unbound_endpoint_strings() {
     source["capabilities"]
         .as_array_mut()
         .unwrap()
-        .push(json!("variables-v1"));
-    source["variables"] = json!({"args":{"type":"list","description":"Connector arguments","items":{"type":"string"}}});
+        .push(json!("settings-v1"));
+    source["settings"] = json!({"args":{"type":"list","description":"Connector arguments","items":{"type":"string"}}});
     source["mcp_integrations"]["cloud"] = json!({"transport":"stdio","fields":{"/command":{"exact":"acme-connector"}},
-        "defaults":{"type":"stdio","command":"acme-connector","args":{"var":"args"}}});
+        "defaults":{"type":"stdio","command":"acme-connector","args":{"setting":"args"}}});
     assert!(policy::Pack::from_yaml(&source.to_string()).is_ok());
     let binding = policy::Binding {
-        variables: std::collections::BTreeMap::from([(
+        settings: std::collections::BTreeMap::from([(
             "args".into(),
             json!(["--profile", "acme-ro"]),
         )]),
@@ -628,12 +629,12 @@ fn mcp_defaults_validation_accepts_typed_lists_and_unbound_endpoint_strings() {
             env: BTreeMap::new()
         }
     );
-    source["variables"] = json!({"endpoint":{"type":"string","description":"Cloud endpoint"}});
+    source["settings"] = json!({"endpoint":{"type":"string","description":"Cloud endpoint"}});
     source["mcp_integrations"]["cloud"] = json!({"transport":"http","fields":{"/url":{"exact":"https://cloud.example.com/mcp"}},
-        "defaults":{"type":"http","url":{"var":"endpoint"}}});
+        "defaults":{"type":"http","url":{"setting":"endpoint"}}});
     assert!(policy::Pack::from_yaml(&source.to_string()).is_ok());
     let binding = policy::Binding {
-        variables: std::collections::BTreeMap::from([(
+        settings: std::collections::BTreeMap::from([(
             "endpoint".into(),
             json!("https://cloud.example.com/mcp"),
         )]),
@@ -648,10 +649,10 @@ fn defaults_use_typed_pack_values_and_local_sources_remain_local() {
     source["capabilities"]
         .as_array_mut()
         .unwrap()
-        .push(json!("variables-v1"));
-    source["variables"] = json!({"endpoint":{"type":"string","description":"Cloud endpoint","default":"https://cloud.example.com/mcp"}});
+        .push(json!("settings-v1"));
+    source["settings"] = json!({"endpoint":{"type":"string","description":"Cloud endpoint","default":"https://cloud.example.com/mcp"}});
     source["mcp_integrations"]["cloud"]["defaults"] =
-        json!({"type":"http","url":{"var":"endpoint"}});
+        json!({"type":"http","url":{"setting":"endpoint"}});
     let mut document = config(json!({"project-cloud":connection()}));
     document["mcp"]["project-cloud"]["transport"] =
         json!({"type":"defaults","pack":"acme/cloud","integration":"cloud"});
@@ -674,9 +675,9 @@ fn defaults_use_typed_pack_values_and_local_sources_remain_local() {
     );
     assert!(!image.effective().mcp_connections()["project-cloud"].local);
     document["packs"][0]["local"] =
-        json!({"variables":{"endpoint":"https://cloud.example.com/mcp"}});
+        json!({"settings":{"endpoint":"https://cloud.example.com/mcp"}});
     assert!(build(&document).effective().mcp_connections()["project-cloud"].local);
-    source["variables"]["endpoint"]
+    source["settings"]["endpoint"]
         .as_object_mut()
         .unwrap()
         .remove("default");

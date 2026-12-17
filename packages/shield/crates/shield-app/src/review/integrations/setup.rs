@@ -1151,10 +1151,10 @@ mod tests {
 
     const PREFIX_FILE: &str = ".codex/rules/shield.rules";
 
-    fn github_fixture(profile: &str, overrides: &Value) -> configuration::Bundle {
+    fn github_fixture(list_decision: &str, overrides: &Value) -> configuration::Bundle {
         let list = json!([{"one_of":["issue","pr"]}, "list"]);
         let rules = json!([
-            {"id":"issue-pr-list","decision":{"loose":"allow","recommended":"allow","strict":"ask"},
+            {"id":"issue-pr-list","decision":list_decision,
              "agents":{"codex":{"prefixes":[["gh",["issue","pr"],"list"]]}},
              "conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"sequence","prefix":list,"rest":{"kind":"none"}}}},
             {"id":"read-options","decision":"allow",
@@ -1170,27 +1170,27 @@ mod tests {
              "conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"exact","values":["pr","list","-R","acme/repo","--json","blocked"]},
                   "cwd":{"exact":{"root":"project","path":"restricted"}}}}
         ]);
-        let pack = json!({"schema_version":1,"kind":"pack","id":"acme/github","version":"1.0.0",
+        let pack = json!({"schema_version":2,"kind":"pack","id":"acme/github","version":"1.0.0",
             "description":"Review GitHub list commands","license":"MIT","maintainers":["Acme"],
             "engines":{"shield":env!("CARGO_PKG_VERSION")},
             "capabilities":["agent-outputs-v1","argument-rules-v1","location-v1","structured-rules-v1"],"rules":rules});
         let config = json!({"schema_version":2,"packs":[{"id":"acme/github","version":"1.0.0",
-            "path":"github.yml","profile":profile,"overrides":overrides}],
+            "path":"github.yml","overrides":overrides}],
             "access_paths":{"write":["."],"deny_write":["excluded.txt"]}});
         configuration::Bundle::capture(&config.to_string(), &[pack.to_string()], None).unwrap()
     }
 
     #[test]
     fn explicit_codex_prefix_review_publishes_only_effective_pack_outputs() {
-        for (profile, override_, published) in [
-            ("recommended", json!({}), true),
-            ("strict", json!({}), false),
-            ("recommended", json!({"issue-pr-list":"ask"}), false),
-            ("recommended", json!({"issue-pr-list":"deny"}), false),
-            ("recommended", json!({"issue-pr-list":"off"}), false),
+        for (decision, override_, published) in [
+            ("allow", json!({}), true),
+            ("ask", json!({}), false),
+            ("allow", json!({"issue-pr-list":"ask"}), false),
+            ("allow", json!({"issue-pr-list":"deny"}), false),
+            ("allow", json!({"issue-pr-list":"off"}), false),
         ] {
             let root = assert_fs::TempDir::new().unwrap();
-            let bundle = github_fixture(profile, &override_);
+            let bundle = github_fixture(decision, &override_);
             let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
             let meta = review::project::metadata(&review::project::checkpoint(&context).unwrap());
             let mut plan = prepare(root.path(), &meta, IntegrationChoice::agent("codex")).unwrap();
@@ -1284,7 +1284,7 @@ mod tests {
         let root = Path::new(&project);
         let portable = "~/.local/bin/acme-tool";
         let absolute = path_in_home(&std::env::home_dir().unwrap());
-        let pack = json!({"schema_version":1,"kind":"pack","id":"acme/git","version":"1.0.0",
+        let pack = json!({"schema_version":2,"kind":"pack","id":"acme/git","version":"1.0.0",
         "description":"Decide Git and Acme tool invocations","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":env!("CARGO_PKG_VERSION")},
         "capabilities":["agent-outputs-v1","argument-rules-v1","codex-executable-prefixes-v1",
@@ -1307,7 +1307,7 @@ mod tests {
                 "arguments":{"kind":"exact","values":["private"]}}}
         ]});
         let config = json!({"schema_version":2,"packs":[{"id":"acme/git","version":"1.0.0",
-            "path":"git.yml","profile":"recommended"}],"access_paths":{"write":["."]}});
+            "path":"git.yml"}],"access_paths":{"write":["."]}});
         let path = root.join(PREFIX_FILE);
         let previous = path
             .exists()
@@ -1412,7 +1412,7 @@ mod tests {
         let options = read(json!("-R"));
         let mut scoped_options = read(json!({"name":"-R","match":"acme/repo"}));
         scoped_options["require_any"] = json!(["-R"]);
-        let pack = json!({"schema_version":1,"kind":"pack","id":"acme/github","version":"1.0.0",
+        let pack = json!({"schema_version":2,"kind":"pack","id":"acme/github","version":"1.0.0",
             "description":"Review explicitly scoped GitHub reads","license":"MIT","maintainers":["Acme"],
             "engines":{"shield":env!("CARGO_PKG_VERSION")},
             "capabilities":["agent-outputs-v1","argument-rules-v1","location-v1","preconditions-v1","structured-rules-v1"],
@@ -1424,7 +1424,7 @@ mod tests {
                     "arguments":{"kind":"exact","values":["issue","view","8","-R","acme/repo"]}},
                  "requires_any":[{"arguments":{"kind":"exact","values":["--help"]}}],"on_unmet":{"decision":"deny"}}]});
         let config = json!({"schema_version":2,"packs":[{"id":"acme/github","version":"1.0.0",
-            "path":"github.yml","profile":"recommended"}],"access_paths":{"write":["."]}});
+            "path":"github.yml"}],"access_paths":{"write":["."]}});
         let bundle =
             configuration::Bundle::capture(&config.to_string(), &[pack.to_string()], None).unwrap();
         let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
@@ -1457,7 +1457,7 @@ mod tests {
     #[test]
     fn explicit_codex_prefix_repair_requires_the_reviewed_file_change() {
         let root = assert_fs::TempDir::new().unwrap();
-        let bundle = github_fixture("recommended", &json!({}));
+        let bundle = github_fixture("allow", &json!({}));
         let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
         let meta = || review::project::metadata(&review::project::checkpoint(&context).unwrap());
         let plan = || prepare(root.path(), &meta(), IntegrationChoice::agent("codex")).unwrap();
@@ -1589,7 +1589,7 @@ mod tests {
     #[test]
     fn explicit_codex_prefix_opt_out_retires_the_file_without_forgetting_loaded_prefixes() {
         let root = assert_fs::TempDir::new().unwrap();
-        let bundle = github_fixture("recommended", &json!({}));
+        let bundle = github_fixture("allow", &json!({}));
         let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
         let setup = || {
             let meta = review::project::metadata(&review::project::checkpoint(&context).unwrap());

@@ -161,7 +161,6 @@ pub(in crate::review) fn shared_rows(candidate: &Value, meta: &Value) -> Result<
                         && (selection["registry_identity"].is_null()
                             || row["source_identity"] == selection["registry_identity"])
                         && (row["version"].is_null() || row["version"] == selection["version"])
-                        && (row["profile"].is_null() || row["profile"] == selection["profile"])
                 })
                 .cloned()
         })
@@ -293,7 +292,7 @@ mod tests {
 
     #[test]
     fn projection_paths_include_the_local_lock_only_for_local_selections() {
-        let selection = json!({"id":"acme/read","version":"1.0.0","profile":"recommended","path":"cache/acme.yml"});
+        let selection = json!({"id":"acme/read","version":"1.0.0","path":"cache/acme.yml"});
         for local in [false, true] {
             let candidate = json!({
                 "config": json!({"schema_version":1,"packs":[]}).to_string(),

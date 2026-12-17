@@ -21,13 +21,13 @@ pub(super) fn resolve(
                     "MCP defaults require the matching pack association",
                 ));
             }
-            let variables = captured[index].mcp_default_variables(integration)?;
+            let settings = captured[index].mcp_default_settings(integration)?;
             let selection = &selections[index];
             connection.local |= selection.layer.is_some()
                 || selection.local.as_ref().is_some_and(|l| {
-                    variables
+                    settings
                         .iter()
-                        .any(|v| l.variables.contains_key(v) || l.unset.contains(v))
+                        .any(|v| l.settings.contains_key(v) || l.unset.contains(v))
                 });
             connection.transport = captured[index].mcp_default(integration)?;
         }

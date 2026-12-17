@@ -135,11 +135,11 @@ without setting up an integration. Add `--dry-run` to see the review without
 writing anything, or `--remove` to uninstall agent integrations.
 `shield mcp setup` exposes the guided registration and removal options.
 
-New projects start with no packs. Use `shield setup --profile strict` to
-select the signed Baseline pack with its Strict profile. Download or
+New projects start with no packs. Use `shield setup --baseline` to
+select the signed Baseline pack. Download or
 verification failure leaves a new project unenrolled.
 
-Existing packs, rules, profiles, and removals are preserved. Use
+Existing packs, pack settings, rules, and removals are preserved. Use
 `shield pack remove baseline` for later removal. See
 [terminal controls](operator-experience.md).
 

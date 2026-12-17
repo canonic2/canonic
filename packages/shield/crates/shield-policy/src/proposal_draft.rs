@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// Shared installation guidance for startup, pack offers and conversation prompts.
-pub const PACK_SETUP_GUIDANCE: &str = "Inspect pack_info setup/settings before installation. Request declared optional variables needed for the user's restrictions with pack_add.variables; the form collects values. Omit unrequested optional settings. If unsupported, explain the gap instead of proposing broader permissions. Local storage does not restrict targets.";
+pub const PACK_SETUP_GUIDANCE: &str = "Inspect pack_info setup/settings before installation. Request declared optional settings needed for the user's restrictions with pack_add.settings; the form collects values. Omit unrequested optional settings. If unsupported, explain the gap instead of proposing broader permissions. Local storage does not restrict targets.";
 
 pub(crate) const UNMATCHED_RULE: &str =
     "If it should run without asking, propose a pack or rule that covers it with policy_propose.";
@@ -205,7 +205,7 @@ pub fn offer(arguments: &Value) -> String {
             .as_str()
             .map_or_else(String::new, |entry| format!(" Observed request {entry}."));
         return format!(
-            "{PACK_SETUP_GUIDANCE} Call pack_add with arguments {input} to collect settings; add selected variables to these base arguments. Review the proposal, then copy apply_arguments unchanged to policy_apply for approval.{observed}"
+            "{PACK_SETUP_GUIDANCE} Call pack_add with arguments {input} to collect settings; add selected settings to these base arguments. Review the proposal, then copy apply_arguments unchanged to policy_apply for approval.{observed}"
         );
     }
     let entry = arguments["source_entry_id"]

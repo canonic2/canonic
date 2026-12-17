@@ -32,7 +32,7 @@ fn operation_progress_reports_registry_acquisition_and_preserves_inactive_propos
     let (root, mut context) = review::tests::enrolled();
     context.agent = Some("claude".into());
     let source = assert_fs::TempDir::new().unwrap();
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/progress","version":"1.0.0",
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/progress","version":"1.0.0",
         "description":"Acme progress fixture","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]}).to_string();
     std::fs::write(source.path().join("pack.json"), &pack).unwrap();
@@ -53,7 +53,7 @@ fn operation_progress_reports_registry_acquisition_and_preserves_inactive_propos
     context.progress =
         Progress::new(move |_, stage| recorded.lock().unwrap().push(stage.message()));
     let input = serde_json::from_value(json!({"idempotency_key":"acme-core-acquire","change":{
-        "kind":"pack_add","reference":"acme/acme/progress","profile":"recommended"}}))
+        "kind":"pack_add","reference":"acme/acme/progress"}}))
     .unwrap();
     review::tests::propose(&context, &input, &|| Ok(())).unwrap();
     for expected in [
@@ -69,7 +69,7 @@ fn operation_progress_reports_registry_acquisition_and_preserves_inactive_propos
     }
     assert!(transport.receive()["result"].is_object());
     let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
-        "name":"policy_propose","arguments":{"idempotency_key":"acme-wire-acquire","change":{"kind":"pack_add","reference":"acme/acme/progress","profile":"recommended"}},"_meta":{"progressToken":"acme-acquire"}}});
+        "name":"policy_propose","arguments":{"idempotency_key":"acme-wire-acquire","change":{"kind":"pack_add","reference":"acme/acme/progress"}},"_meta":{"progressToken":"acme-acquire"}}});
     let (response, progress) = crate::mcp::tests::progress::collect(&transport, &request);
     crate::mcp::tests::progress::assert_progress(&progress, &json!("acme-acquire"));
     assert_eq!(response["result"]["isError"], false, "{response}");

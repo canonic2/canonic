@@ -4,14 +4,16 @@ Shield returns Allow, Ask, or Deny for a request. The agent host then handles
 that decision using its integration and permission settings. For example,
 Codex can let an Ask proceed, while its sandbox can still block an Allow.
 
-## Packs, profiles, and custom rules
+## Packs, settings, and custom rules
 
 A permission pack contains reusable rules for a tool or workflow. Installing
 one adds policy data, not the tool itself.
 
-Each pack has a Loose, Recommended, or Strict profile. The author declares the
-decisions; stricter profiles cannot be more permissive. Inspect those decisions
-before choosing a profile.
+The pack's author declares one decision for each rule: Allow, Ask, or Deny.
+Inspect those decisions before installing a pack. A pack can declare settings,
+such as the package manager a project uses, that tailor its checks to your
+project, and a rule override can turn one of its rules off or change its
+decision.
 
 Custom rules express project-specific choices, such as allowing one command or
 requiring an argument. They can tighten or relax pack decisions, but cannot
@@ -157,8 +159,8 @@ An explicitly empty `--entrypoint` resets the image default, so Shield checks
 the positional program directly.
 
 With the Docker pack's `docker_trusted_exec_contexts` opt-in, an allowed direct
-`docker exec` on an explicitly selected trusted context can proceed in Loose and
-Recommended when only fallback review remains, including Baseline's refusal of
+`docker exec` on an explicitly selected trusted context can proceed when only
+fallback review remains, including Baseline's refusal of
 a program that no rule classifies. Explicit Ask and Deny decisions
 still apply to the program and to descendants Shield can analyze, such as commands
 in a literal `sh -c` script or a supported `env` or `sudo` launch. The outer

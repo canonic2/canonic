@@ -6,8 +6,8 @@ print results directly. For setup, follow [your first project](getting-started.m
 ## What initialization reviews
 
 `shield init` asks which agent integrations to connect, then shows the policy
-and settings changes for confirmation. `shield init --profile strict` selects
-the Baseline pack with the Strict profile. Existing pack selections are preserved.
+and settings changes for confirmation. `shield init --baseline` also selects
+the Baseline pack. Existing pack selections are preserved.
 
 The baseline comes from the pinned main registry, regardless of your default
 source. Its artifacts, dependencies, and catalog checkpoint are written together;
@@ -48,7 +48,7 @@ reports, and tiny terminal regions cannot confirm. Set `NO_COLOR` for monochrome
 output. Native terminal behavior is verified on macOS.
 
 Reviews list what changes: packs added (`+`), removed (`-`) or changed (`~`)
-with their version, profile, rule count and short digest, custom rules, access
+with their version, rule count and short digest, custom rules, access
 paths, and how command decisions change, with one example of a stricter or
 broader decision. Initialization and setup reviews name the project, agents,
 Shield binary, hook changes, and permission changes. Repeated file changes
@@ -75,14 +75,14 @@ operator UI or emit human presentation.
 
 | Command | Workflow |
 | --- | --- |
-| `setup [--agent AGENT]... [--remove] [--dry-run]` | Initialize, repeat, repair or remove Shield using saved or detected choices |
-| `init` | Review project configuration, select agents, confirm enrollment |
+| `setup [--agent AGENT]... [--baseline] [--remove] [--dry-run]` | Initialize, repeat, repair or remove Shield using saved or detected choices; `--baseline` adds the Baseline pack to a new project |
+| `init [--baseline]` | Review project configuration, select agents, confirm enrollment |
 | `mcp setup [--agent AGENT]... [--remove] [--pending review\|cancel] [--dry-run]` | Install, repair or remove project hooks/MCP integrations; omission opens guided selection or resumes confirmed work; pending reviews conflicts or cancellation; removal keeps unselected agents; restart/trust the agent after registration changes |
 | `status`, `doctor` | Inspect the policy files, history, registrations and reported problems |
-| `pack search`, `pack info` | Discover releases and inspect source, compatibility, profiles and rules before installation |
-| `pack add`, `pack update`, `pack remove` | Review resolved changes before Shield writes them. `pack add` defaults new selections to Recommended and preserves saved profiles. Specify `--profile` to change it. An unqualified update includes all direct selections, including pins. |
+| `pack search`, `pack info` | Discover releases and inspect source, compatibility, settings and rules before installation |
+| `pack add`, `pack update`, `pack remove` | Review resolved changes before Shield writes them. `pack add` asks for the pack's settings. An unqualified update includes all direct selections, including pins. |
 | `pack list`, `pack show` | List retained selections or inspect their exact source and artifact |
-| `pack configure` | Set a selection's variable values and rule overrides, guided or with `--set`, `--unset`, `--override` and `--clear-override` |
+| `pack configure` | Set a selection's setting values and rule overrides, guided or with `--set`, `--unset`, `--override` and `--clear-override` |
 | `registry list/add/remove/default [--scope user]` | Inspect or confirm project or user discovery changes independently of installed policy |
 | `policy show`, `policy review`, `policy reject ID` | Inspect policy and proposal outcomes; review a live proposal or history settings; reject a pending proposal |
 | `policy evaluate INPUT`, `policy compare --after SELECTOR` | Preview normalized requests or compare immutable policy snapshots without execution |

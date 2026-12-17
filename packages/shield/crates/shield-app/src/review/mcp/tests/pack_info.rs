@@ -7,18 +7,18 @@ fn available(context: &Context, root: &assert_fs::TempDir) -> assert_fs::TempDir
     let rules: Vec<_> = (0..120).map(|index| json!({
         "id":format!("inspect-{index:03}"),"reason":"Inspect Acme metadata.",
         "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":[format!("inspect-{index}")]}},
-        "decision":{"loose":"allow","recommended":"ask","strict":"deny"}
+        "decision":"ask"
     })).chain([json!({"id":"install","reason":"Trust Acme local dependency installation.",
         "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["install"]}},
-        "decision":{"loose":"allow","recommended":"allow","strict":"ask"},
+        "decision":"allow",
         "requirements":{"cwd":{"within":{"root":"project"}}},
         "on_unmet":{"decision":"deny","message":"Use the project directory."}})]).collect();
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/runtime","version":"1.0.0",
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/runtime","version":"1.0.0",
         "description":"Acme metadata and local installs.","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":env!("CARGO_PKG_VERSION")},
-        "capabilities":["argument-rules-v1","location-v1","requirements-v1","structured-rules-v1","variables-v1","preconditions-v1","templates-v1"],
-        "variables":{"manager":{"type":"choice","description":"Select the Acme manager.","values":["acme","other"]}},
-        "preconditions":[{"id":"selected-manager","when":[{"var":"manager","equals":"acme"}],
+        "capabilities":["argument-rules-v1","location-v1","requirements-v1","structured-rules-v1","settings-v1","preconditions-v1","templates-v1"],
+        "settings":{"manager":{"type":"choice","description":"Select the Acme manager.","group":"Tooling","values":["acme","other"]}},
+        "preconditions":[{"id":"selected-manager","when":[{"setting":"manager","equals":"acme"}],
             "conditions":{"domain":"argv","executable":{"one_of":["acme","other"]}},
             "requires_any":[{"executable":"acme"}],"on_unmet":{"decision":"deny","message":"Use {{manager}}."}}],
         "rules":rules}).to_string();
@@ -39,7 +39,7 @@ fn available(context: &Context, root: &assert_fs::TempDir) -> assert_fs::TempDir
 }
 
 #[test]
-fn pack_info_summarizes_profiles_and_groups_without_returning_full_rules() {
+fn pack_info_summarizes_outcomes_and_groups_without_returning_full_rules() {
     let (root, context, connection) = fixture();
     let _source = available(&context, &root);
     let result = invoke(
@@ -52,38 +52,49 @@ fn pack_info_summarizes_profiles_and_groups_without_returning_full_rules() {
     let data = &result["data"];
     assert_eq!(data["rule_count"], 121);
     assert_eq!(data["permission_group_count"], 2);
+    assert!(data.get("profiles").is_none(), "{data}");
+    let outcomes = &data["outcomes"];
     assert_eq!(
-        data["profiles"]["recommended"]["rule_outcomes"],
+        outcomes["rule_outcomes"],
         json!({"allow":1,"ask":120,"deny":0})
     );
     assert_eq!(
-        data["profiles"]["strict"]["unmet_requirement_outcomes"]["deny"],
-        1
+        outcomes["unmet_requirement_outcomes"],
+        json!({"allow":0,"ask":0,"deny":1})
     );
     assert!(data.get("rules").is_none());
     assert_eq!(data["truncated"], false);
     assert!(result.to_string().len() < 8 * 1024);
     assert_eq!(data["selected_release"]["id"], "acme/runtime");
-    let examples = &data["profiles"]["recommended"]["examples"];
+    let examples = &outcomes["examples"];
     assert_eq!(examples["allow"][0]["rule_id"], "install");
     assert_eq!(examples["allow"][0]["conditional"], true);
     assert_eq!(examples["allow"][0]["on_unmet_decision"], "deny");
     assert_eq!(examples["ask"].as_array().unwrap().len(), 1);
     assert_eq!(examples["ask"][0]["description"], "Inspect Acme metadata.");
-    assert_eq!(
-        data["profiles"]["strict"]["examples"]["deny"][0]["rule_id"],
-        "inspect-000"
+    assert_eq!(examples["deny"], json!([]));
+    // Permission groups carry the pack's single declared outcome.
+    let groups = data["permission_groups"].as_array().unwrap();
+    let install = groups
+        .iter()
+        .find(|group| group["example_rule_ids"][0] == "install")
+        .unwrap();
+    assert_eq!(install["decision"], "allow");
+    assert_eq!(install["on_unmet_decision"], "deny");
+    assert!(
+        groups
+            .iter()
+            .any(|group| group["decision"] == "ask" && group["rule_count"] == 120)
     );
-    assert_eq!(
-        data["variables"]["manager"]["values"],
-        json!(["acme", "other"])
-    );
+    let manager = &data["settings"]["manager"];
+    assert_eq!(manager["values"], json!(["acme", "other"]));
+    assert_eq!(manager["group"], "Tooling");
     assert_eq!(data["precondition_count"], 1);
-    assert_eq!(data["preconditions"][0]["on_unmet_decisions"], "deny");
+    assert_eq!(data["preconditions"][0]["on_unmet_decision"], "deny");
     assert_eq!(data["setup"]["settings_available"], true);
     assert_eq!(
         data["setup"]["settings_arguments_template"],
-        json!({"reference":"tools/acme/runtime","variables":["<declared-variable-name>"]})
+        json!({"reference":"tools/acme/runtime","settings":["<declared-setting-name>"]})
     );
     let state = Store::open(root.path()).unwrap().read().unwrap();
     assert!(state.proposals.is_empty());
@@ -96,9 +107,9 @@ fn pack_info_setup_template_does_not_select_required_optional_or_list_settings()
     let source = available(&context, &root);
     let path = source.path().join("runtime.json");
     let mut pack: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    pack["variables"]["required_flag"] =
+    pack["settings"]["required_flag"] =
         json!({"type":"boolean","description":"Required flag","required":true});
-    pack["variables"]["labels"] =
+    pack["settings"]["labels"] =
         json!({"type":"list","description":"Optional labels","items":{"type":"string"}});
     let bytes = pack.to_string();
     std::fs::write(&path, &bytes).unwrap();
@@ -119,7 +130,7 @@ fn pack_info_setup_template_does_not_select_required_optional_or_list_settings()
         assert!(setup.get("settings_arguments").is_none());
         assert_eq!(
             setup["settings_arguments_template"],
-            json!({"reference":"tools/acme/runtime","variables":["<declared-variable-name>"]})
+            json!({"reference":"tools/acme/runtime","settings":["<declared-setting-name>"]})
         );
         let message = setup["message"].as_str().unwrap();
         assert!(message.contains("not ready-to-call"), "{message}");
@@ -128,7 +139,7 @@ fn pack_info_setup_template_does_not_select_required_optional_or_list_settings()
             "{message}"
         );
         assert!(message.contains("Unsupported form types"), "{message}");
-        assert_eq!(result["data"]["variables"]["labels"]["type"], "list");
+        assert_eq!(result["data"]["settings"]["labels"]["type"], "list");
     }
 }
 
@@ -138,10 +149,10 @@ fn pack_info_without_settings_explains_that_installation_cannot_add_scope() {
     let source = available(&context, &root);
     let path = source.path().join("runtime.json");
     let mut pack: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    pack.as_object_mut().unwrap().remove("variables");
+    pack.as_object_mut().unwrap().remove("settings");
     pack.as_object_mut().unwrap().remove("preconditions");
     pack["capabilities"].as_array_mut().unwrap().retain(|cap| {
-        !["variables-v1", "preconditions-v1", "templates-v1"]
+        !["settings-v1", "preconditions-v1", "templates-v1"]
             .iter()
             .any(|removed| cap == removed)
     });
@@ -226,7 +237,10 @@ fn pack_info_filters_pages_reacquires_evidence_and_selects_exact_rules() {
         exact["data"]["rule"]["conditions"]["arguments"]["values"],
         json!(["install"])
     );
-    assert_eq!(exact["data"]["rule"]["effective_on_unmet_decision"], "deny");
+    assert_eq!(
+        exact["data"]["rule"]["on_unmet"]["decision"], "deny",
+        "{exact}"
+    );
     let guard = invoke(
         &context,
         &connection,
@@ -247,10 +261,10 @@ fn pack_info_filters_pages_reacquires_evidence_and_selects_exact_rules() {
         settings["data"]["preconditions"][0]["requires_any"],
         json!([{"executable":"acme"}])
     );
-    assert_eq!(settings["data"]["variables"]["manager"]["type"], "choice");
+    assert_eq!(settings["data"]["settings"]["manager"]["type"], "choice");
     assert_eq!(
         settings["data"]["setup"]["settings_arguments_template"],
-        json!({"reference":"tools/acme/runtime","variables":["<declared-variable-name>"]})
+        json!({"reference":"tools/acme/runtime","settings":["<declared-setting-name>"]})
     );
     let missing = invoke(
         &context,
@@ -319,10 +333,7 @@ fn large_pack_info_marks_omissions_and_preserves_complete_outcome_counts() {
     );
     assert_eq!(result["data"]["rule_count"], 181);
     assert_eq!(result["data"]["permission_group_count"], 62);
-    assert_eq!(
-        result["data"]["profiles"]["recommended"]["rule_outcomes"]["ask"],
-        180
-    );
+    assert_eq!(result["data"]["outcomes"]["rule_outcomes"]["ask"], 180);
 }
 
 #[test]

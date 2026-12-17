@@ -7,7 +7,7 @@
 //! `disabled`, and local rules and roots under `local_rules` and
 //! `local_access_paths`. Without a local file it is the shared document itself.
 use super::{AccessPaths, AccessPathsDocument};
-use crate::policy::{self, Error, Override, Profile};
+use crate::policy::{self, Error, Override};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ mod tests;
 #[serde(deny_unknown_fields)]
 pub struct Overlay {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub variables: BTreeMap<String, Value>,
+    pub settings: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unset: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -38,9 +38,9 @@ impl Overlay {
     /// Apply this overlay to a shared binding.
     pub fn apply(&self, binding: &mut policy::Binding) {
         for name in &self.unset {
-            binding.variables.remove(name);
+            binding.settings.remove(name);
         }
-        binding.variables.extend(self.variables.clone());
+        binding.settings.extend(self.settings.clone());
         for id in &self.clear_overrides {
             binding.overrides.remove(id);
         }
@@ -51,15 +51,15 @@ impl Overlay {
     #[must_use]
     pub fn between(shared: &policy::Binding, effective: &policy::Binding) -> Self {
         let mut overlay = Self::default();
-        for (name, value) in &effective.variables {
-            if shared.variables.get(name) != Some(value) {
-                overlay.variables.insert(name.clone(), value.clone());
+        for (name, value) in &effective.settings {
+            if shared.settings.get(name) != Some(value) {
+                overlay.settings.insert(name.clone(), value.clone());
             }
         }
         overlay.unset = shared
-            .variables
+            .settings
             .keys()
-            .filter(|name| !effective.variables.contains_key(*name))
+            .filter(|name| !effective.settings.contains_key(*name))
             .cloned()
             .collect();
         for (id, change) in &effective.overrides {
@@ -129,11 +129,9 @@ struct LocalEntry {
     #[serde(default)]
     version: Option<String>,
     #[serde(default)]
-    profile: Option<Profile>,
-    #[serde(default)]
     path: Option<String>,
     #[serde(default)]
-    variables: BTreeMap<String, Value>,
+    settings: BTreeMap<String, Value>,
     #[serde(default)]
     overrides: BTreeMap<String, Override>,
     #[serde(default)]
@@ -154,13 +152,13 @@ fn same(entry: &Value, id: &str, registry: Option<&str>) -> bool {
 /// Refuses invalid local documents, entries that match no shared selection yet
 /// lack a complete selection, entries that match several, entries naming a
 /// selection an earlier entry already named, and shared
-/// selections whose version, profile or path a local entry tries to change.
+/// selections whose version or path a local entry tries to change.
 pub fn merge(shared: &str, local: Option<&str>) -> Result<String, Error> {
     let Some(local) = local else {
         return Ok(shared.to_owned());
     };
     let mut document: Value = policy::parse(shared)?;
-    let local: LocalDocument = policy::parse(local)?;
+    let local: LocalDocument = super::decode_layer(local)?;
     let explicit = match local.schema_version {
         1 => false,
         2 if document["schema_version"] == 2 => true,
@@ -210,7 +208,7 @@ pub fn merge(shared: &str, local: Option<&str>) -> Result<String, Error> {
         match matches.as_slice() {
             [index] => {
                 named.push(*index);
-                if entry.version.is_some() || entry.profile.is_some() || entry.path.is_some() {
+                if entry.version.is_some() || entry.path.is_some() {
                     if entry.registry_identity.is_none() {
                         entry.registry_identity = packs[*index]["registry_identity"]
                             .as_str()
@@ -227,7 +225,7 @@ pub fn merge(shared: &str, local: Option<&str>) -> Result<String, Error> {
                     continue;
                 }
                 let overlay = Overlay {
-                    variables: entry.variables,
+                    settings: entry.settings,
                     unset: entry.unset,
                     overrides: entry.overrides,
                     clear_overrides: entry.clear_overrides,
@@ -265,24 +263,22 @@ pub fn merge(shared: &str, local: Option<&str>) -> Result<String, Error> {
 }
 
 fn complete(entry: LocalEntry) -> Result<Value, Error> {
-    let (Some(version), Some(profile), Some(path)) = (entry.version, entry.profile, entry.path)
-    else {
+    let (Some(version), Some(path)) = (entry.version, entry.path) else {
         return Err(Error::Contract(
-            "a local selection requires version, profile and path",
+            "a local selection requires version and path",
         ));
     };
     if entry.disabled || !entry.unset.is_empty() || !entry.clear_overrides.is_empty() {
         return Err(Error::Contract(
-            "local selections hold their own variables and overrides",
+            "local selections hold their own settings and overrides",
         ));
     }
-    let mut selection =
-        json!({"id":entry.id,"version":version,"profile":profile,"path":path,"layer":"local"});
+    let mut selection = json!({"id":entry.id,"version":version,"path":path,"layer":"local"});
     if let Some(registry) = entry.registry_identity {
         selection["registry_identity"] = json!(registry);
     }
-    if !entry.variables.is_empty() {
-        selection["variables"] = json!(entry.variables);
+    if !entry.settings.is_empty() {
+        selection["settings"] = json!(entry.settings);
     }
     if !entry.overrides.is_empty() {
         selection["overrides"] = json!(entry.overrides);

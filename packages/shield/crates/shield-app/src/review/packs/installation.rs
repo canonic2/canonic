@@ -10,9 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[serde(deny_unknown_fields)]
 pub(in crate::review) struct Selection {
     pub(in crate::review) reference: String,
-    pub(in crate::review) profile: Option<policy::Profile>,
     #[serde(default)]
-    pub(in crate::review) variables: Vec<String>,
+    pub(in crate::review) settings: Vec<String>,
     #[serde(default)]
     pub(in crate::review) set: BTreeMap<String, Value>,
 }
@@ -27,16 +26,16 @@ pub(in crate::review) struct Setting {
     index: usize,
 }
 
-fn requested_variables(selection: &Selection) -> Result<BTreeSet<String>, Error> {
+fn requested_settings(selection: &Selection) -> Result<BTreeSet<String>, Error> {
     let mut names = BTreeSet::new();
-    for name in &selection.variables {
+    for name in &selection.settings {
         if selection.set.contains_key(name) {
             return Err(Error::Invalid(
-                "a supplied variable cannot also be requested",
+                "a supplied setting cannot also be requested",
             ));
         }
         if !names.insert(name.clone()) {
-            return Err(Error::Invalid("select each variable only once"));
+            return Err(Error::Invalid("select each setting only once"));
         }
     }
     Ok(names)
@@ -56,7 +55,7 @@ pub(crate) struct Installation {
 
 impl Installation {
     /// Repair missing executable bindings with one frozen policy review, rather
-    /// than an input form for every variable and rule in a development pack.
+    /// than an input form for every setting and rule in a development pack.
     pub(in crate::review) fn discover(context: &Context, reference: &str) -> Result<Self, Error> {
         let before = crate::review::project::load(context)?;
         let scope = super::discovery::Scope::for_candidate(
@@ -111,13 +110,8 @@ impl Installation {
         let mut supplied = Vec::new();
         let mut changes = Vec::new();
         for selection in selections {
-            let (candidate, metadata) = super::prepare_add_unconfigured(
-                context,
-                &before,
-                &selection.reference,
-                selection.profile,
-                false,
-            )?;
+            let (candidate, metadata) =
+                super::prepare_add_unconfigured(context, &before, &selection.reference, false)?;
             let rows = metadata["installed"]
                 .as_array()
                 .ok_or(Error::Invalid("installed packs missing"))?;
@@ -127,15 +121,12 @@ impl Installation {
                 .as_str()
                 .ok_or(Error::Invalid("pack selector missing"))?
                 .to_owned();
-            let names = requested_variables(selection)?;
+            let names = requested_settings(selection)?;
             if requested.insert(selector.clone(), names).is_some() {
                 return Err(Error::Invalid("select each pack only once"));
             }
             supplied.push((selector, &selection.set));
             let mut change = json!({"kind":"pack_add","reference":selection.reference});
-            if let Some(profile) = selection.profile {
-                change["profile"] = json!(profile);
-            }
             if local {
                 change["layer"] = json!("local");
             }
@@ -324,11 +315,11 @@ fn collect_settings(
                 .any(|name| !declarations.iter().any(|(declared, _)| declared == name))
         }) {
             return Err(Error::Invalid(
-                "unknown variable; inspect pack_info settings before installation",
+                "unknown setting; inspect pack_info settings before installation",
             ));
         }
         for (name, declaration) in declarations {
-            if (declaration.required() && !binding.variables.contains_key(&name))
+            if (declaration.required() && !binding.settings.contains_key(&name))
                 || requested.is_some_and(|names| names.contains(&name))
             {
                 settings.push(Setting {

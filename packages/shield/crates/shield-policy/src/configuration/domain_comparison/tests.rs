@@ -71,16 +71,16 @@ fn same_condition_custom_bound_refuses_changed_predicates_or_opposed_requirement
 }
 
 #[test]
-fn precondition_feedback_identity_preserves_selected_profiles() {
-    let mut pack = json!({"schema_version":1,"kind":"pack","id":"acme/feedback","version":"0.1.0","description":"Acme feedback fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1","preconditions-v1"],"rules":[{"id":"allow","decision":{"loose":"allow","recommended":"ask","strict":"deny"},"conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}}],"preconditions":[{"id":"safe","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}},"requires_any":[{"arguments":{"kind":"prefix","values":["safe"]}}],"reason":"Before gate","on_unmet":{"decision":"deny","message":"Before message","alternatives":["Before alternative"]}}]});
-    let capture = |source: &Value, profile: &str| {
-        Candidate::from_yaml(&json!({"schema_version":1,"packs":[{"id":"acme/feedback","version":"0.1.0","profile":profile,"path":"pack.json"}]}).to_string()).unwrap().capture(&[source.to_string()],None).unwrap()
+fn precondition_feedback_identity_keeps_rule_decisions() {
+    let mut pack = json!({"schema_version":2,"kind":"pack","id":"acme/feedback","version":"0.1.0","description":"Acme feedback fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1","preconditions-v1"],"rules":[{"id":"allow","decision":"ask","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}}],"preconditions":[{"id":"safe","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}},"requires_any":[{"arguments":{"kind":"prefix","values":["safe"]}}],"reason":"Before gate","on_unmet":{"decision":"deny","message":"Before message","alternatives":["Before alternative"]}}]});
+    let capture = |source: &Value| {
+        Candidate::from_yaml(&json!({"schema_version":1,"packs":[{"id":"acme/feedback","version":"0.1.0","path":"pack.json"}]}).to_string()).unwrap().capture(&[source.to_string()],None).unwrap()
     };
-    let before = [(Scope::Project, capture(&pack, "recommended"))];
+    let before = [(Scope::Project, capture(&pack))];
     pack["preconditions"][0]["reason"] = json!("After gate");
     pack["preconditions"][0]["on_unmet"]["message"] = json!("After message");
     pack["preconditions"][0]["on_unmet"]["alternatives"] = json!(["After alternative"]);
-    let after = [(Scope::Project, capture(&pack, "recommended"))];
+    let after = [(Scope::Project, capture(&pack))];
     let report = serde_json::to_value(compare_policy(&before, &after).unwrap()).unwrap();
     assert_eq!(
         report["algorithm"],
@@ -90,9 +90,10 @@ fn precondition_feedback_identity_preserves_selected_profiles() {
         report["feedback_changes"]["entries"][0]["entry_kind"],
         "precondition"
     );
-    let changed_profile = [(Scope::Project, capture(&pack, "loose"))];
+    pack["rules"][0]["decision"] = json!("allow");
+    let changed_decision = [(Scope::Project, capture(&pack))];
     assert_ne!(
-        serde_json::to_value(compare_policy(&before, &changed_profile).unwrap()).unwrap()["algorithm"],
+        serde_json::to_value(compare_policy(&before, &changed_decision).unwrap()).unwrap()["algorithm"],
         "selected-permission-structure-identity-v1"
     );
 }
@@ -243,8 +244,8 @@ fn guidance_permission_identity_preserves_local_source_composition() {
 
 #[test]
 fn identical_pack_artifacts_with_changed_access_paths_cannot_prove_equivalence() {
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/files","version":"0.1.0","description":"Acme file policy","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1","location-v1","access-paths-v1","requirements-v1"],"rules":[{"id":"remove","decision":"allow","conditions":{"domain":"argv","executable":"rm","arguments":{"kind":"any"}},"requirements":{"targets":{"action":"remove","all":{"within":{"root":"write"}}}},"on_unmet":{"decision":"deny"}}]}).to_string();
-    let mut config = json!({"schema_version":1,"packs":[{"id":"acme/files","version":"0.1.0","profile":"recommended","path":"pack.yml"}]});
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/files","version":"0.1.0","description":"Acme file policy","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1","location-v1","access-paths-v1","requirements-v1"],"rules":[{"id":"remove","decision":"allow","conditions":{"domain":"argv","executable":"rm","arguments":{"kind":"any"}},"requirements":{"targets":{"action":"remove","all":{"within":{"root":"write"}}}},"on_unmet":{"decision":"deny"}}]}).to_string();
+    let mut config = json!({"schema_version":1,"packs":[{"id":"acme/files","version":"0.1.0","path":"pack.yml"}]});
     let before = [(
         Scope::Project,
         Candidate::from_yaml(&config.to_string())
@@ -346,10 +347,10 @@ fn identical_selected_effect_policies_have_a_classifier_independent_identity_pro
 }
 
 #[test]
-fn semantic_profile_changes_have_universal_bounds_and_real_shared_resolver_witnesses() {
-    let pack = json!({"schema_version":1,"id":"acme/effects","version":"0.1.0","description":"Acme effects","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","possible-effects-v1","structured-rules-v1"],"rules":[{"id":"network","reason":"Acme network","conditions":{"domain":"argv","executable":"git","arguments":{"kind":"any"},"possible_effects":["network"]},"decision":{"loose":"allow","recommended":"ask","strict":"deny"}}],"kind":"pack"});
-    let capture = |profile: &str, custom: Option<Value>| {
-        let config = json!({"schema_version":1,"packs":[{"id":"acme/effects","version":"0.1.0","profile":profile,"path":"pack.json"}],"rules":"rules.json"});
+fn changed_pack_decisions_have_real_shared_resolver_witnesses() {
+    let capture = |decision: &str, custom: Option<Value>| {
+        let pack = json!({"schema_version":2,"id":"acme/effects","version":"0.1.0","description":"Acme effects","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","possible-effects-v1","structured-rules-v1"],"rules":[{"id":"network","reason":"Acme network","conditions":{"domain":"argv","executable":"git","arguments":{"kind":"any"},"possible_effects":["network"]},"decision":decision}],"kind":"pack"});
+        let config = json!({"schema_version":1,"packs":[{"id":"acme/effects","version":"0.1.0","path":"pack.json"}],"rules":"rules.json"});
         let custom = custom
             .unwrap_or_else(|| json!({"schema_version":1,"rules":[],"kind":"custom","capabilities":["structured-rules-v1"]}))
             .to_string();
@@ -361,9 +362,8 @@ fn semantic_profile_changes_have_universal_bounds_and_real_shared_resolver_witne
                 .unwrap(),
         )]
     };
-    let loose = capture("loose", None);
-    let recommended = capture("recommended", None);
-    let strict = capture("strict", None);
+    let recommended = capture("ask", None);
+    let strict = capture("deny", None);
     for fixed in [false, true] {
         let compare = |a: &[(Scope, Snapshot)], b: &[(Scope, Snapshot)]| {
             if fixed {
@@ -372,7 +372,7 @@ fn semantic_profile_changes_have_universal_bounds_and_real_shared_resolver_witne
                 compare_policy(a, b).unwrap()
             }
         };
-        let equivalent = compare(&loose, &recommended);
+        let equivalent = compare(&recommended, &capture("ask", None));
         assert!(equivalent.complete);
         assert_eq!(equivalent.relation, Relation::Equivalent);
         let restrictive = compare(&recommended, &strict);
@@ -385,14 +385,12 @@ fn semantic_profile_changes_have_universal_bounds_and_real_shared_resolver_witne
         assert_eq!(compare(&strict, &recommended).relation, Relation::Expansive);
     }
     let custom = json!({"schema_version":1,"rules":[{"id":"override","decision":"deny","reason":"Acme override","conditions":{"domain":"argv","executable":"git","arguments":{"kind":"any"}}}],"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"]});
-    let before = capture("recommended", Some(custom.clone()));
-    let after = capture("strict", Some(custom));
+    let before = capture("ask", Some(custom.clone()));
+    let after = capture("deny", Some(custom));
+    // A project rule shadowing the changed pack rule leaves every decision equal.
     let shadowed = result(&before, &after);
-    assert!(!shadowed.complete);
-    assert_eq!(shadowed.relation, Relation::Unknown);
-    let encoded = serde_json::to_value(shadowed).unwrap();
-    assert_eq!(encoded["decision_bound"], "non-expansive");
-    assert_eq!(encoded["incomplete_reason"], "strict-witness-not-found");
+    assert_eq!(shadowed.relation, Relation::Equivalent);
+    assert!(shadowed.expansion.is_none() && shadowed.restriction.is_none());
 }
 
 fn effect_snapshot(
@@ -411,8 +409,8 @@ fn effect_snapshot(
     let doc = json!({"schema_version":1,"rules":[{"id":"operation","decision":decision,"reason":reason,"conditions":{"domain":"argv","executable":tool,"arguments":arguments,"possible_effects":effects}}],"kind":"custom","capabilities":["argument-rules-v1","possible-effects-v1","structured-rules-v1"]});
     // A neutral pack keeps these fixtures on the general symbolic comparison
     // path rather than the custom-only same-predicate decision proof.
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/neutral","version":"0.1.0","description":"Acme neutral fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]}).to_string();
-    let candidate = Candidate::from_yaml("schema_version: 1\npacks:\n  - id: acme/neutral\n    version: 0.1.0\n    profile: recommended\n    path: pack.json\nrules: rules.yml\n").unwrap();
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/neutral","version":"0.1.0","description":"Acme neutral fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]}).to_string();
+    let candidate = Candidate::from_yaml("schema_version: 1\npacks:\n  - id: acme/neutral\n    version: 0.1.0\n    path: pack.json\nrules: rules.yml\n").unwrap();
     [(
         Scope::Project,
         candidate.capture(&[pack], Some(&doc.to_string())).unwrap(),

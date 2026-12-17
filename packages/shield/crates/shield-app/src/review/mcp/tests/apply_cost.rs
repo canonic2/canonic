@@ -18,7 +18,7 @@ pub(super) fn pack_fixture() -> Bundle {
         for bytes in candidate["packs"].as_array().unwrap() {
             let bytes = bytes.as_str().unwrap();
             let pack: Value = crate::policy::parse(bytes).unwrap();
-            selections.push(json!({"id":pack["id"],"version":pack["version"],"profile":"recommended","path":format!("cache/fixture-{}.yml", packs.len())}));
+            selections.push(json!({"id":pack["id"],"version":pack["version"],"path":format!("cache/fixture-{}.yml", packs.len())}));
             packs.push(bytes.to_owned());
         }
     }

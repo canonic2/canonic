@@ -346,8 +346,8 @@ fn first_runtime_use_keeps_diagnostic_handles() {
 
 #[test]
 fn contextual_resolution_refusals_preserve_safe_mcp_invalid_input_messages() {
-    let names = std::collections::BTreeSet::from(["profile".into()]);
-    let error = crate::policy::Error::Contract("template names an undeclared variable")
+    let names = std::collections::BTreeSet::from(["region".into()]);
+    let error = crate::policy::Error::Contract("template names an undeclared setting")
         .in_resolution("inspect", "guidance.message", &names)
         .in_selection("pack:acme-selection");
     let (code, message) = error_fields(&error.into());
@@ -356,7 +356,7 @@ fn contextual_resolution_refusals_preserve_safe_mcp_invalid_input_messages() {
         "pack:acme-selection",
         "inspect",
         "guidance.message",
-        "profile",
+        "region",
     ] {
         assert!(message.contains(identifier), "{message}");
     }
@@ -567,8 +567,8 @@ fn dependency_registry(
 ) -> assert_fs::TempDir {
     let source = assert_fs::TempDir::new().unwrap();
     let directory = source.path().canonicalize().unwrap();
-    let parent = json!({"schema_version":1,"id":"acme/parent","version":"1.0.0","description":"Acme dependency fixture","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":dependencies,"rules":[],"kind":"pack"}).to_string();
-    let child = json!({"schema_version":1,"id":"acme/child","version":"1.0.0","description":"Acme child","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1"],"rules":[{"id":"read","reason":"Acme profile fixture","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["read"]}},"decision":{"loose":"allow","recommended":"ask","strict":"deny"}}],"kind":"pack"}).to_string();
+    let parent = json!({"schema_version":2,"id":"acme/parent","version":"1.0.0","description":"Acme dependency fixture","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["dependencies-v1","structured-rules-v1"],"dependencies":dependencies,"rules":[],"kind":"pack"}).to_string();
+    let child = json!({"schema_version":2,"id":"acme/child","version":"1.0.0","description":"Acme child","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1"],"rules":[{"id":"read","reason":"Acme dependency fixture","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["read"]}},"decision":"ask"}],"kind":"pack"}).to_string();
     std::fs::write(directory.join("parent.yml"), &parent).unwrap();
     std::fs::write(directory.join("child.yml"), &child).unwrap();
     let catalog = json!({"schema_version":1,"packs":[{"id":"acme/parent","version":"1.0.0","path":"parent.yml","sha256":crate::policy::fingerprint(parent.as_bytes())},{"id":"acme/child","version":"1.0.0","path":"child.yml","sha256":if corrupt { "0".repeat(64) } else { crate::policy::fingerprint(child.as_bytes()) }}]});
@@ -990,7 +990,7 @@ fn dependency_updates_capture_atomic_closures_preserve_rules_and_reject_stale_re
             .find(|r| r["id"] == row["id"])
             .unwrap();
         assert_eq!(row["selector"], old["selector"]);
-        assert_eq!(row["profile"], old["profile"]);
+        assert!(row.get("profile").is_none());
     }
     // A second proposal is stale once the complete update is committed.
     let mut independent = context.clone();
@@ -1276,7 +1276,7 @@ fn dependency_proposals_capture_complete_verified_closures_and_activate_once() {
     let source = dependency_registry(
         &root,
         &context,
-        &json!([{"pack":"acme/child","requirement":"^1","profiles":{"loose":"recommended","recommended":"strict","strict":"strict"}}]),
+        &json!([{"pack":"acme/child","requirement":"^1"}]),
         false,
     );
     let before = Store::open(root.path()).unwrap().read().unwrap();
@@ -1290,7 +1290,7 @@ fn dependency_proposals_capture_complete_verified_closures_and_activate_once() {
     let installed = row.candidate_metadata["installed"].as_array().unwrap();
     assert_eq!(installed.len(), 2);
     let child = installed.iter().find(|p| p["id"] == "acme/child").unwrap();
-    assert_eq!(child["profile"], "strict");
+    assert!(child.get("profile").is_none());
     assert_eq!(child["direct"], false);
     assert_eq!(child["incoming"][0]["requirement"], "^1");
     assert_eq!(row.candidate["packs"].as_array().unwrap().len(), 2);
@@ -1303,7 +1303,15 @@ fn dependency_proposals_capture_complete_verified_closures_and_activate_once() {
     review::operator::commit_proposal_fixture(&context, row.id.as_str()).unwrap();
     assert!(review::operator::commit_proposal_fixture(&context, row.id.as_str()).is_err());
     let result = invoke(&context, &connection, "policy_evaluate", request(&context));
-    assert_eq!(result["data"]["decision"], "deny", "{result}");
+    assert_eq!(result["data"]["decision"], "ask", "{result}");
+    assert!(
+        result["data"]["explanation"]["matches"]
+            .as_array()
+            .is_some_and(|rows| rows
+                .iter()
+                .any(|row| row["rule_id"] == "read" && row["applied"] == true)),
+        "{result}"
+    );
     let locked: Value =
         serde_json::from_slice(&std::fs::read(root.path().join(".shield/shield.lock")).unwrap())
             .unwrap();
@@ -2559,8 +2567,8 @@ fn proposals_without_a_key_dedupe_identical_retries_and_keep_changes_apart() {
 }
 
 fn tools_release(source: &Path, version: &str, rules: &Value) {
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":version,"description":"Acme tools","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1","variables-v1"],
-        "variables":{"tool":{"type":"choice","description":"Build tool agents use","values":["make","just"]}},"rules":rules}).to_string();
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":version,"description":"Acme tools","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1","settings-v1"],
+        "settings":{"tool":{"type":"choice","description":"Build tool agents use","values":["make","just"]}},"rules":rules}).to_string();
     let path = format!("tools-{version}.yml");
     std::fs::write(source.join(&path), &pack).unwrap();
     let catalog_path = source.join("catalog.json");
@@ -2618,7 +2626,7 @@ fn explicit_session_policy_resolves_pack_selection_settings_and_overrides_withou
     std::fs::write(&config, original).unwrap();
     let source = assert_fs::TempDir::new().unwrap();
     let directory = source.path().canonicalize().unwrap();
-    let build = json!({"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"var":"tool"},"arguments":{"kind":"any"}}});
+    let build = json!({"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"setting":"tool"},"arguments":{"kind":"any"}}});
     let lint = json!({"id":"lint","decision":"deny","conditions":{"domain":"argv","executable":"lint","arguments":{"kind":"any"}}});
     tools_release(&directory, "1.0.0", &json!([build, lint]));
     let store = Store::open(root).unwrap();
@@ -2627,7 +2635,7 @@ fn explicit_session_policy_resolves_pack_selection_settings_and_overrides_withou
         Ok(json!({}))
     }).unwrap();
     let proposal = crate::review::session_grants::propose(&context, &json!({"changes":[
-        {"kind":"pack_add","reference":"acme-tools/acme/tools","profile":"recommended"},
+        {"kind":"pack_add","reference":"acme-tools/acme/tools"},
         {"kind":"pack_configure","reference":"acme/tools","set":{"tool":"make"},"override":{"lint":"ask"}}
     ]})).unwrap();
     let transport = crate::mcp::tests::Transport::start(
@@ -2652,7 +2660,7 @@ fn explicit_session_policy_resolves_pack_selection_settings_and_overrides_withou
         .collect();
     assert!(
         entries.iter().any(|entry| {
-            entry["kind"] == "variable" && entry["name"] == "tool" && entry["after"] == "make"
+            entry["kind"] == "setting" && entry["name"] == "tool" && entry["after"] == "make"
         }),
         "{entries:?}"
     );
@@ -2660,7 +2668,7 @@ fn explicit_session_policy_resolves_pack_selection_settings_and_overrides_withou
         entries.iter().any(|entry| {
             entry["kind"] == "override"
                 && entry["name"] == "lint"
-                && entry["profile_default"]["decision"] == "deny"
+                && entry["pack_default"]["decision"] == "deny"
                 && entry["after"] == "ask"
                 && entry["widens"] == true
         }),
@@ -2707,7 +2715,7 @@ fn pack_configure_binds_values_and_overrides_that_survive_updates_until_stale() 
     let (root, context, connection) = fixture();
     let source = assert_fs::TempDir::new().unwrap();
     let directory = source.path().canonicalize().unwrap();
-    let build = json!({"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"var":"tool"},"arguments":{"kind":"any"}}});
+    let build = json!({"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"setting":"tool"},"arguments":{"kind":"any"}}});
     let lint = json!({"id":"lint","decision":"deny","conditions":{"domain":"argv","executable":"lint","arguments":{"kind":"any"}}});
     tools_release(&directory, "1.0.0", &json!([build, lint]));
     Store::open(root.path()).unwrap().update(&context, &|| Ok(()), |state| {
@@ -2779,7 +2787,7 @@ fn pack_configure_binds_values_and_overrides_that_survive_updates_until_stale() 
         .unwrap()
         .clone();
     assert_eq!(
-        build_row["resolution"]["variables"]["tool"], "make",
+        build_row["resolution"]["settings"]["tool"], "make",
         "{build_row}"
     );
     assert_eq!(
@@ -2797,9 +2805,9 @@ fn pack_configure_binds_values_and_overrides_that_survive_updates_until_stale() 
     let config: Value =
         serde_saphyr::from_str(active.candidates["project"]["config"].as_str().unwrap()).unwrap();
     assert_eq!(config["packs"][0]["version"], "1.1.0");
-    assert_eq!(config["packs"][0]["variables"], json!({"tool":"make"}));
+    assert_eq!(config["packs"][0]["settings"], json!({"tool":"make"}));
     assert!(config["packs"][0].get("overrides").is_none(), "{config}");
-    assert!(active.operator["installed"][0].get("variables").is_none());
+    assert!(active.operator["installed"][0].get("settings").is_none());
     assert_eq!(decide(root.path(), "make"), crate::policy::Decision::Allow);
 }
 
@@ -2812,9 +2820,9 @@ fn assert_override_expansion(summary: &Value) {
 }
 
 #[test]
-fn pack_configure_refusal_names_the_variable_without_its_value() {
+fn pack_configure_refusal_names_the_setting_without_its_value() {
     let (root, context, connection) = fixture();
-    let build = json!({"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"var":"tool"},"arguments":{"kind":"any"}}});
+    let build = json!({"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"setting":"tool"},"arguments":{"kind":"any"}}});
     let _source = install_tools(&root, &context, &connection, &json!([build]));
     let refused = pack_change(
         &context,
@@ -2824,14 +2832,14 @@ fn pack_configure_refusal_names_the_variable_without_its_value() {
     );
     assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
     let message = refused["error"]["message"].as_str().unwrap();
-    assert!(message.contains("variable tool"), "{message}");
+    assert!(message.contains("setting tool"), "{message}");
     assert!(!message.contains("acme-secret-tool"), "{message}");
 }
 
 #[test]
 fn local_layer_changes_bind_personal_values_rules_roots_and_packs() {
     let (root, context, connection) = fixture();
-    let build = json!({"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"var":"tool"},"arguments":{"kind":"any"}}});
+    let build = json!({"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"setting":"tool"},"arguments":{"kind":"any"}}});
     let _source = install_tools(&root, &context, &connection, &json!([build]));
     commit_pack_change(
         &context,
@@ -2849,9 +2857,9 @@ fn local_layer_changes_bind_personal_values_rules_roots_and_packs() {
     assert_eq!(decide(root.path(), "make"), crate::policy::Decision::Ask);
     let active = Store::open(root.path()).unwrap().read().unwrap();
     let merged = crate::configuration::layers::merged(&active.candidates["project"]).unwrap();
-    assert_eq!(merged["packs"][0]["variables"], json!({"tool":"make"}));
+    assert_eq!(merged["packs"][0]["settings"], json!({"tool":"make"}));
     assert_eq!(
-        merged["packs"][0]["local"]["variables"],
+        merged["packs"][0]["local"]["settings"],
         json!({"tool":"just"})
     );
     let rules = invoke(&context, &connection, "rule_list", json!({}));
@@ -2927,7 +2935,7 @@ fn local_layer_changes_bind_personal_values_rules_roots_and_packs() {
     let active = Store::open(root.path()).unwrap().read().unwrap();
     let merged = crate::configuration::layers::merged(&active.candidates["project"]).unwrap();
     assert_eq!(
-        merged["packs"][0]["local"]["variables"],
+        merged["packs"][0]["local"]["settings"],
         json!({"tool":"just"})
     );
     assert_eq!(decide(root.path(), "just"), crate::policy::Decision::Ask);

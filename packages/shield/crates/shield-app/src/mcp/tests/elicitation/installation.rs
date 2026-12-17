@@ -47,7 +47,7 @@ fn fresh_with_transport(
     let mut pack: Value =
         serde_json::from_str(include_str!("../../../../fixtures/elicitation/pack.yml")).unwrap();
     if required {
-        for declaration in pack["variables"].as_object_mut().unwrap().values_mut() {
+        for declaration in pack["settings"].as_object_mut().unwrap().values_mut() {
             declaration["required"] = json!(true);
             declaration.as_object_mut().unwrap().remove("default");
         }
@@ -109,7 +109,7 @@ fn operation_progress_continues_after_legacy_settings_without_approving_activati
     let (transport, project, _source) = fresh(false, VERSION, &json!({"elicitation":{"form":{}}}));
     let revision = project.revision();
     let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
-        "name":"pack_add","arguments":{"reference":"fixture/acme/settings","variables":["manager"]},
+        "name":"pack_add","arguments":{"reference":"fixture/acme/settings","settings":["manager"]},
         "_meta":{"progressToken":"acme-install"}}});
     let (form, before) = crate::mcp::tests::progress::collect(&transport, &request);
     assert_eq!(form["method"], "elicitation/create", "{form}");
@@ -139,7 +139,7 @@ fn pack_installation_batch_collects_optional_and_required_settings_and_activates
     let mut child = root.clone();
     child["id"] = json!("acme/child");
     child["dependencies"] = json!([]);
-    child["variables"] =
+    child["settings"] =
         json!({"label":{"type":"string","description":"Required label","required":true}});
     publish(
         &source,
@@ -150,7 +150,7 @@ fn pack_installation_batch_collects_optional_and_required_settings_and_activates
     );
     let before = project.revision();
     let form = transport.call(json!(10), "pack_add", &json!({
-        "packs":[{"reference":"fixture/acme/settings","variables":["manager"]},{"reference":"fixture/acme/child","profile":"strict","variables":["label"]}],
+        "packs":[{"reference":"fixture/acme/settings","settings":["manager"]},{"reference":"fixture/acme/child","settings":["label"]}],
         "layer":"local"
     }));
     assert_eq!(form["method"], "elicitation/create", "{form}");
@@ -183,10 +183,10 @@ fn pack_installation_batch_collects_optional_and_required_settings_and_activates
         .iter()
         .find(|row| row["id"] == "acme/settings")
         .unwrap();
-    assert_eq!(root["variables"], json!({"manager":"just"}));
+    assert_eq!(root["settings"], json!({"manager":"just"}));
     let child = rows.iter().find(|row| row["id"] == "acme/child").unwrap();
-    assert_eq!(child["profile"], "strict");
-    assert_eq!(child["variables"], json!({"label":"Acme"}));
+    assert!(child.get("profile").is_none());
+    assert_eq!(child["settings"], json!({"label":"Acme"}));
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn pack_installation_batch_reduces_three_installations_to_one_publication() {
         );
         let selections: Vec<_> = ["first", "second", "third"]
             .into_iter()
-            .map(|name| json!({"reference":format!("fixture/acme/{name}"),"variables":["manager"]}))
+            .map(|name| json!({"reference":format!("fixture/acme/{name}"),"settings":["manager"]}))
             .collect();
         let calls = if batch {
             vec![json!({"packs":selections})]
@@ -246,7 +246,7 @@ fn pack_installation_batch_reduces_three_installations_to_one_publication() {
         assert_eq!(rows.len(), 3);
         assert!(
             rows.iter()
-                .all(|row| row["variables"] == json!({"manager":"just"}))
+                .all(|row| row["settings"] == json!({"manager":"just"}))
         );
         assert!(transport.close().1.is_ok());
         eprintln!(
@@ -265,7 +265,7 @@ fn pack_installation_explicit_optional_setting_overrides_default_only_after_appr
     let form = transport.call(
         json!(10),
         "pack_add",
-        &json!({"reference":"fixture/acme/settings","variables":["manager"]}),
+        &json!({"reference":"fixture/acme/settings","settings":["manager"]}),
     );
     assert_eq!(form["method"], "elicitation/create", "{form}");
     assert_eq!(
@@ -286,7 +286,7 @@ fn pack_installation_explicit_optional_setting_overrides_default_only_after_appr
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(config["packs"][0]["variables"], json!({"manager":"just"}));
+    assert_eq!(config["packs"][0]["settings"], json!({"manager":"just"}));
 }
 
 #[test]
@@ -294,7 +294,7 @@ fn pack_installation_optional_repository_setting_prepares_scope_before_final_app
     let (transport, project, source) = fresh(false, VERSION, &json!({"elicitation":{"form":{}}}));
     let mut pack: Value =
         serde_json::from_str(&std::fs::read_to_string(source.join("pack.yml")).unwrap()).unwrap();
-    pack["variables"] = json!({"repository":{"type":"string","description":"Optional exact owner/repository; omit for no restriction","match":{"regex":"[a-z]+/[a-z]+"}}});
+    pack["settings"] = json!({"repository":{"type":"string","description":"Optional exact owner/repository; omit for no restriction","match":{"regex":"[a-z]+/[a-z]+"}}});
     pack["capabilities"]
         .as_array_mut()
         .unwrap()
@@ -305,7 +305,7 @@ fn pack_installation_optional_repository_setting_prepares_scope_before_final_app
         .push(json!("regex-v1"));
     pack["rules"] = json!([{"id":"inspect","conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"any"}},"decision":"allow"}]);
     pack["preconditions"] = json!([{"id":"repository","conditions":{"domain":"argv","executable":"gh"},
-        "requires_any":[{"arguments":{"kind":"exact","values":["repo","view","-R",{"var":"repository"}]}}],"on_unmet":{"decision":"deny"}}]);
+        "requires_any":[{"arguments":{"kind":"exact","values":["repo","view","-R",{"setting":"repository"}]}}],"on_unmet":{"decision":"deny"}}]);
     publish(&source, &[("pack.yml", pack.to_string())]);
     let before = project.revision();
     let unscoped = transport.call(
@@ -317,7 +317,7 @@ fn pack_installation_optional_repository_setting_prepares_scope_before_final_app
     let form = transport.call(
         json!(11),
         "pack_add",
-        &json!({"reference":"fixture/acme/settings","variables":["repository"]}),
+        &json!({"reference":"fixture/acme/settings","settings":["repository"]}),
     );
     assert_eq!(form["method"], "elicitation/create", "{form}");
     let key = form["params"]["requestedSchema"]["properties"]
@@ -355,10 +355,13 @@ fn pack_installation_batch_refuses_invalid_selections_without_partial_proposals(
         json!({"packs":vec![json!({"reference":"fixture/acme/settings"});17]}),
         json!({"packs":[{"reference":"fixture/acme/settings"}],"reference":"fixture/acme/settings"}),
         json!({"packs":[{"reference":"fixture/acme/settings"}],"profile":"strict"}),
+        json!({"reference":"fixture/acme/settings","profile":"recommended"}),
+        json!({"packs":[{"reference":"fixture/acme/settings","profile":"strict"}]}),
+        json!({"reference":"fixture/acme/settings","variables":["manager"]}),
         json!({"packs":[{"reference":"fixture/acme/settings"},{"reference":"fixture/acme/settings"}]}),
         json!({"packs":[{"reference":"fixture/acme/settings"},{"reference":"fixture/acme/missing"}]}),
-        json!({"packs":[{"reference":"fixture/acme/settings","variables":["missing"]}]}),
-        json!({"reference":"fixture/acme/settings","variables":["manager","manager"]}),
+        json!({"packs":[{"reference":"fixture/acme/settings","settings":["missing"]}]}),
+        json!({"reference":"fixture/acme/settings","settings":["manager","manager"]}),
     ] {
         let (transport, project, _) = fresh(false, VERSION, &json!({"elicitation":{"form":{}}}));
         let before = project.revision();
@@ -425,8 +428,8 @@ fn pack_installation_batch_decline_cancel_and_stale_input_leave_no_pack_proposal
             json!(10),
             "pack_add",
             &json!({"packs":[
-                {"reference":"fixture/acme/settings","variables":["manager"]},
-                {"reference":"fixture/acme/other","variables":["manager"]}
+                {"reference":"fixture/acme/settings","settings":["manager"]},
+                {"reference":"fixture/acme/other","settings":["manager"]}
             ]}),
         );
         assert_eq!(form["method"], "elicitation/create", "{form}");
@@ -477,7 +480,7 @@ fn pack_installation_batch_bounds_requested_settings_across_all_selections() {
             serde_json::from_str(&std::fs::read_to_string(source.join("pack.yml")).unwrap())
                 .unwrap();
         let names: Vec<_> = (0..fields).map(|i| format!("flag_{i}")).collect();
-        root["variables"] = json!(
+        root["settings"] = json!(
             names
                 .iter()
                 .map(|name| (
@@ -499,8 +502,8 @@ fn pack_installation_batch_bounds_requested_settings_across_all_selections() {
             json!(10),
             "pack_add",
             &json!({"packs":[
-                {"reference":"fixture/acme/settings","variables":names},
-                {"reference":"fixture/acme/other","variables":names}
+                {"reference":"fixture/acme/settings","settings":names},
+                {"reference":"fixture/acme/other","settings":names}
             ]}),
         );
         if fields == 8 {
@@ -529,7 +532,7 @@ fn pack_installation_allows_sixteen_missing_settings_but_refuses_seventeen_witho
         let mut pack: Value =
             serde_json::from_str(&std::fs::read_to_string(source.join("pack.yml")).unwrap())
                 .unwrap();
-        pack["variables"] = json!(
+        pack["settings"] = json!(
             (0..count)
                 .map(|i| (
                     format!("value_{i}"),
@@ -608,7 +611,7 @@ fn pack_installation_above_four_mib_preserves_capture_and_separate_approval() {
             &std::fs::read_to_string(folder.join("config.local.yml")).unwrap(),
         )
         .unwrap();
-        assert_eq!(local["packs"][0]["variables"], values());
+        assert_eq!(local["packs"][0]["settings"], values());
     }
 }
 
@@ -654,7 +657,7 @@ fn pack_installation_pending_sources_share_a_connection_budget() {
 }
 
 #[test]
-fn pack_installation_local_batch_preserves_shared_profiles_and_prepares_replacements() {
+fn pack_installation_local_batch_preserves_shared_selections() {
     let (transport, project, source) = fresh(false, VERSION, &json!({"elicitation":{"form":{}}}));
     let root: Value =
         serde_json::from_str(&std::fs::read_to_string(source.join("pack.yml")).unwrap()).unwrap();
@@ -678,40 +681,38 @@ fn pack_installation_local_batch_preserves_shared_profiles_and_prepares_replacem
     let folder = std::path::Path::new(&project.review.project_root).join(".shield");
     let shared_before = std::fs::read(folder.join("config.yml")).unwrap();
     let revision = project.revision();
-    for profile in ["recommended", "strict"] {
-        for existing_first in [true, false] {
-            let existing = json!({"reference":"fixture/acme/settings","profile":profile});
-            let new = json!({"reference":"fixture/acme/child"});
-            let packs = if existing_first {
-                json!([existing, new])
-            } else {
-                json!([new, existing])
-            };
-            let prepared = transport.call(
-                json!(12),
-                "pack_add",
-                &json!({"packs":packs,"layer":"local"}),
-            );
-            assert!(data(&prepared)["error"].is_null(), "{prepared}");
-            assert_eq!(project.revision(), revision);
-            assert_eq!(
-                std::fs::read(folder.join("config.yml")).unwrap(),
-                shared_before
-            );
-            let withdrawn = transport.call(
-                json!(120),
-                "policy_withdraw",
-                &json!({"proposal_id":data(&prepared)["data"]["proposal_id"]}),
-            );
-            assert!(data(&withdrawn)["error"].is_null(), "{withdrawn}");
-        }
+    for existing_first in [true, false] {
+        let existing = json!({"reference":"fixture/acme/settings"});
+        let new = json!({"reference":"fixture/acme/child"});
+        let packs = if existing_first {
+            json!([existing, new])
+        } else {
+            json!([new, existing])
+        };
+        let prepared = transport.call(
+            json!(12),
+            "pack_add",
+            &json!({"packs":packs,"layer":"local"}),
+        );
+        assert!(data(&prepared)["error"].is_null(), "{prepared}");
+        assert_eq!(project.revision(), revision);
+        assert_eq!(
+            std::fs::read(folder.join("config.yml")).unwrap(),
+            shared_before
+        );
+        let withdrawn = transport.call(
+            json!(120),
+            "policy_withdraw",
+            &json!({"proposal_id":data(&prepared)["data"]["proposal_id"]}),
+        );
+        assert!(data(&withdrawn)["error"].is_null(), "{withdrawn}");
     }
-    // Without a profile, an existing selection can still receive personal values.
+    // An existing selection can still receive personal values.
     let form = transport.call(
         json!(13),
         "pack_add",
         &json!({
-            "packs":[{"reference":"fixture/acme/settings","variables":["manager"]},
+            "packs":[{"reference":"fixture/acme/settings","settings":["manager"]},
                 {"reference":"fixture/acme/child"}],"layer":"local"
         }),
     );
@@ -731,7 +732,7 @@ fn pack_installation_local_batch_preserves_shared_profiles_and_prepares_replacem
         .iter()
         .find(|row| row["id"] == "acme/settings")
         .unwrap();
-    assert_eq!(overlay["variables"], json!({"manager":"just"}));
+    assert_eq!(overlay["settings"], json!({"manager":"just"}));
     assert!(overlay.get("profile").is_none());
 }
 
@@ -747,7 +748,7 @@ fn pack_installation_local_settings_for_an_existing_shared_dependency_use_its_ov
     root["dependencies"] = json!([{"pack":"acme/child","requirement":"^1.1"}]);
     let mut shared = root.clone();
     shared["id"] = json!("acme/shared");
-    shared["variables"] = json!({});
+    shared["settings"] = json!({});
     shared["capabilities"] = json!([
         "structured-rules-v1",
         "argument-rules-v1",
@@ -757,7 +758,7 @@ fn pack_installation_local_settings_for_an_existing_shared_dependency_use_its_ov
     let mut child = root.clone();
     child["id"] = json!("acme/child");
     child["dependencies"] = json!([]);
-    child["variables"] =
+    child["settings"] =
         json!({"enabled":{"type":"boolean","description":"Enable checks","default":false}});
     publish(
         &source,
@@ -778,7 +779,7 @@ fn pack_installation_local_settings_for_an_existing_shared_dependency_use_its_ov
     // replacement retains shared settings without rewriting the shared selection.
     let old_child = child.to_string();
     child["version"] = json!("1.1.0");
-    child["variables"]["manager"] = json!({"type":"choice","description":"Build manager","values":["make","just"],"required":true});
+    child["settings"]["manager"] = json!({"type":"choice","description":"Build manager","values":["make","just"],"required":true});
     publish(
         &source,
         &[
@@ -816,7 +817,7 @@ fn pack_installation_local_settings_for_an_existing_shared_dependency_use_its_ov
         .find(|row| row["id"] == "acme/child")
         .unwrap();
     assert_eq!(child["version"], "1.0.0");
-    assert_eq!(child["variables"], json!({"enabled":true}));
+    assert_eq!(child["settings"], json!({"enabled":true}));
     let local: Value =
         crate::policy::parse(&std::fs::read_to_string(folder.join("config.local.yml")).unwrap())
             .unwrap();
@@ -826,17 +827,17 @@ fn pack_installation_local_settings_for_an_existing_shared_dependency_use_its_ov
         .find(|row| row["id"] == "acme/child")
         .unwrap();
     assert_eq!(
-        overlay["variables"],
+        overlay["settings"],
         json!({"enabled":true,"manager":"just"})
     );
     assert_eq!(overlay["version"], "1.1.0");
-    assert_eq!(overlay["profile"], "recommended");
+    assert!(overlay.get("profile").is_none());
     assert!(overlay["path"].is_string());
     assert_eq!(
         local_rows
             .iter()
             .find(|row| row["id"] == "acme/settings")
-            .unwrap()["variables"],
+            .unwrap()["settings"],
         values()
     );
 }
@@ -849,7 +850,7 @@ fn pack_installation_retains_verified_artifacts_and_requires_separate_approval()
     let form = transport.call(
         json!(10),
         "pack_add",
-        &json!({"reference":"fixture/acme/settings","profile":"strict","layer":"local"}),
+        &json!({"reference":"fixture/acme/settings","layer":"local"}),
     );
     assert_eq!(form["method"], "elicitation/create", "{form}");
     assert_eq!(
@@ -882,7 +883,8 @@ fn pack_installation_retains_verified_artifacts_and_requires_separate_approval()
     .unwrap();
     assert!(local.contains("Acme") && local.contains("just"));
     let config: Value = crate::policy::parse(&local).unwrap();
-    assert_eq!(config["packs"][0]["profile"], "strict");
+    assert_eq!(config["packs"][0]["id"], "acme/settings");
+    assert!(config["packs"][0].get("profile").is_none());
 }
 
 #[test]
@@ -1023,7 +1025,7 @@ fn pack_installation_collects_dependency_settings_without_name_collisions() {
     let mut child = parent.clone();
     child["id"] = json!("acme/child");
     child["dependencies"] = json!([]);
-    child["variables"] = json!({"manager":{"type":"choice","description":"Child manager","values":["make","just"],"required":true}});
+    child["settings"] = json!({"manager":{"type":"choice","description":"Child manager","values":["make","just"],"required":true}});
     let parent = parent.to_string();
     let child = child.to_string();
     std::fs::write(source.join("pack.yml"), &parent).unwrap();
@@ -1062,7 +1064,7 @@ fn pack_installation_collects_dependency_settings_without_name_collisions() {
     let packs = config["packs"].as_array().unwrap();
     assert_eq!(packs.len(), 2);
     for pack in packs {
-        assert_eq!(pack["variables"]["manager"], "just");
+        assert_eq!(pack["settings"]["manager"], "just");
     }
 }
 
@@ -1088,7 +1090,7 @@ fn pack_installation_revalidates_values_and_rejects_unsupported_settings() {
     assert_eq!(proposals(&project), 0);
     let mut pack: Value =
         serde_json::from_str(&std::fs::read_to_string(source.join("pack.yml")).unwrap()).unwrap();
-    pack["variables"]["regions"]["items"] = json!({"type":"string"});
+    pack["settings"]["regions"]["items"] = json!({"type":"string"});
     let bytes = pack.to_string();
     std::fs::write(source.join("pack.yml"), &bytes).unwrap();
     std::fs::write(source.join("catalog.json"), json!({"schema_version":1,"packs":[{"id":"acme/settings","version":"1.0.0","path":"pack.yml","sha256":crate::policy::fingerprint(bytes.as_bytes())}]}).to_string()).unwrap();

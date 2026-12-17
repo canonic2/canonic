@@ -118,7 +118,7 @@ fn pack_update_worker_frames_prepare_installed_selections() {
     let proposal = transport.call(
         json!(10),
         "pack_add",
-        &json!({"reference":"fixture/acme/settings@1.0.0","profile":"strict"}),
+        &json!({"reference":"fixture/acme/settings@1.0.0"}),
     );
     approve(&transport, 11, &proposal);
     let mut pack: Value =
@@ -165,7 +165,7 @@ fn pack_update_worker_frames_prepare_installed_selections() {
     let rows = data(&list)["data"]["packs"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{list}");
     assert_eq!(rows[0]["version"], "1.1.0", "{list}");
-    assert_eq!(rows[0]["profile"], "strict", "{list}");
+    assert!(rows[0].get("profile").is_none(), "{list}");
     assert_eq!(rows[0]["pinned"], true, "{list}");
 }
 
@@ -249,7 +249,7 @@ fn prepare_replacement(
     approve(&transport, 11, &proposal);
     pack["version"] = json!("1.1.0");
     pack["engines"]["shield"] = json!(">=999.0.0");
-    pack["variables"]["target"] =
+    pack["settings"]["target"] =
         json!({"type":"string","description":"Required target","required":true});
     publish(&source, &[("new.yml", pack.to_string())]);
 

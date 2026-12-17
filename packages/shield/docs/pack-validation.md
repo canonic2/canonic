@@ -11,7 +11,7 @@ initialization or installation of the fictional `acme-check` tool is needed.
 Save this complete document as `pack.yml` in your example directory:
 
 ```yaml
-schema_version: 1
+schema_version: 2
 kind: pack
 id: acme/inspect
 version: 1.0.0
@@ -36,7 +36,7 @@ rules:
 ```
 
 This pack allows `acme-check verify`, denies `acme-check publish`, and returns
-Ask for other invocations. Scalar decisions apply to all profiles. `engines`
+Ask for other invocations. `engines`
 declares Shield 0.8 compatibility; use the range your own pack supports. A
 Shield outside that range refuses the pack, naming the pack, the requirement
 and its own version.
@@ -58,23 +58,20 @@ Save this complete fixture document as `cases.json` beside `pack.yml`:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "cases": [
     {
       "name": "verify-is-allowed",
-      "profile": "recommended",
       "argv": ["acme-check", "verify"],
       "expected": "allow"
     },
     {
       "name": "extra-option-does-not-match",
-      "profile": "recommended",
       "argv": ["acme-check", "verify", "--write"],
       "expected": "ask"
     },
     {
       "name": "publish-is-denied",
-      "profile": "recommended",
       "argv": ["acme-check", "publish"],
       "expected": "deny"
     }
@@ -110,10 +107,10 @@ entry has the supplied `path`, a `passed` flag, and a `cases` array in document
 order. The top-level `passed` is true when every file passes. With one file,
 the report has a top-level `cases` array.
 
-Each file uses schema version 1 and has 1–1,024 uniquely named cases. The
+Each file uses schema version 2 and has 1–1,024 uniquely named cases. The
 same name can appear in different files. Companion packs, `--details`, and
 `--request-path` apply to the whole invocation. Shield reuses the prepared
-evaluator when the profile, variable bindings and MCP connection map match.
+evaluator when the setting bindings and MCP connection map match.
 
 The combined fixture source and the batch JSON report are each capped at
 256 MiB. A batch supports up to 1,024 distinct evaluator configurations.
@@ -124,13 +121,13 @@ fixture file, the error names that file.
 ### Validate your own artifacts
 
 `validate` accepts repeated `--pack` paths and an optional `--rules` document.
-It checks each document's structure, capabilities, compatibility, and profile
-ordering. It does not check the complete dependency set, cross-document
-compatibility, or required variable bindings for activation.
+It checks each document's structure, capabilities and compatibility. It does
+not check the complete dependency set, cross-document compatibility, or
+required setting bindings for activation.
 
-`test-pack` evaluates each fixture under its selected profile. Add
-`--with-pack PATH` for companion packs under the same profile, up to 64 distinct
-pack identities. `variables` binds the primary pack; companions use defaults.
+`test-pack` evaluates each fixture case against the primary pack. Add
+`--with-pack PATH` for companion packs, up to 64 distinct pack identities.
+`settings` binds the primary pack; companions use defaults.
 
 ## Set the fixture context
 
@@ -145,20 +142,20 @@ Those checks, including extra-root behavior, need isolated enrolled projects.
 
 ### Fixture fields
 
-Use `schema_version: 1` and a nonempty `cases` array with at most 1,024 entries.
-Each case has the following fields:
+Use `schema_version: 2` and a nonempty `cases` array with at most 1,024 entries.
+A fixture file with another schema version is refused. Each case has the
+following fields:
 
 | Field | Meaning |
 | --- | --- |
 | `name` | Required nonempty case name, unique in this file. |
-| `profile` | Required `loose`, `recommended`, or `strict`. |
 | `argv` | Nonempty array containing the executable followed by its arguments. Use exactly one of `argv` or `input`. |
 | `input` | A normalized diagnostic request, such as the shell example below. Use exactly one of `argv` or `input`. |
 | `expected` | Required `allow`, `ask`, or `deny`. |
-| `variables` | Optional map binding the primary pack's variable values for this case. |
+| `settings` | Optional map binding the primary pack's setting values for this case. |
 
-Omitted variable bindings use declared defaults and are
-otherwise unset. Required variables without a binding or default refuse evaluator
+Omitted setting bindings use declared defaults and are
+otherwise unset. Required settings without a binding or default refuse evaluator
 preparation.
 
 ### Test a shell request
@@ -172,11 +169,10 @@ supplied value independently of its own process environment.
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "cases": [
     {
       "name": "inspection-pipeline",
-      "profile": "recommended",
       "input": {
         "kind": "shell",
         "source": "git status | head -20",
@@ -195,7 +191,8 @@ does not. Include changed options and paths that should Ask or Deny as well.
 
 ## Document requirements
 
-Policy documents use `schema_version: 1`, are bounded to 256 MiB, and reject
+Packs use `schema_version: 2` and custom rule documents use
+`schema_version: 1`. Both are bounded to 256 MiB and reject
 duplicate or unknown keys. Fixture documents use the same 256 MiB reader and shared parser budgets. Packs declare
 the capabilities their rules use, including structured rules, argument selectors,
 patterns, locations and requirements. Custom rules belong to the project.

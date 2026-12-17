@@ -297,7 +297,7 @@ pub(super) fn onboard(
     selected: Option<IntegrationChoice>,
     json_mode: bool,
     cache_dir: Option<&Path>,
-    baseline: Option<crate::policy::Profile>,
+    baseline: bool,
 ) -> Result<Value, Error> {
     let mut tty = Terminal::required(json_mode)?;
     tty.progress("Setting up Shield. Nothing is written until you confirm.")?;

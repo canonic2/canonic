@@ -5,18 +5,20 @@ use std::fs;
 
 const SETTINGS: &str = ".claude/settings.local.json";
 
-fn policy(profile: &str, alias: Option<&str>, version: &str) -> Bundle {
-    policy_in(profile, alias, version, false)
+/// `image_edit` is the pack's decision for that tool; empty selects no pack.
+fn policy(image_edit: &str, alias: Option<&str>, version: &str) -> Bundle {
+    policy_in(image_edit, alias, version, false)
 }
 
 /// `neutral` declares the agent-neutral `permissions` form instead of the
 /// Claude-only `agents.claude.permissions` form published packs use.
-fn policy_in(profile: &str, alias: Option<&str>, version: &str, neutral: bool) -> Bundle {
-    let mut pack = json!({"schema_version":1,"kind":"pack","id":"acme/fixture","version":version,
+fn policy_in(image_edit: &str, alias: Option<&str>, version: &str, neutral: bool) -> Bundle {
+    let installed = !image_edit.is_empty();
+    let mut pack = json!({"schema_version":2,"kind":"pack","id":"acme/fixture","version":version,
         "description":"Acme MCP fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
         "capabilities":["structured-rules-v1","mcp-integrations-v1","claude-mcp-permissions-v1"],"rules":[],
         "mcp_integrations":{"edit":{"transport":"stdio","fields":{"/command":{"exact":"acme-connector"}},
-            "agents":{"claude":{"permissions":{"image_edit":{"loose":"allow","recommended":"allow","strict":"deny"},
+            "agents":{"claude":{"permissions":{"image_edit":image_edit,
                 "image_view":"ask","image_delete":"deny","image_list":"allow"}}}}}});
     if version == "1.1.0" {
         pack["mcp_integrations"]["edit"]["agents"]["claude"]["permissions"]["image_edit"] =
@@ -28,10 +30,10 @@ fn policy_in(profile: &str, alias: Option<&str>, version: &str, neutral: bool) -
         integration.as_object_mut().unwrap().remove("agents");
         pack["capabilities"][2] = json!("mcp-tool-permissions-v1");
     }
-    let packs = if profile.is_empty() {
-        json!([])
+    let packs = if installed {
+        json!([{"id":"acme/fixture","version":version,"path":"acme.yml"}])
     } else {
-        json!([{"id":"acme/fixture","version":version,"profile":profile,"path":"acme.yml"}])
+        json!([])
     };
     let mut config = json!({"schema_version":1,"packs":packs});
     if let Some(alias) = alias {
@@ -39,20 +41,20 @@ fn policy_in(profile: &str, alias: Option<&str>, version: &str, neutral: bool) -
         config["mcp"] = json!({"acme":{"transport":{"type":"stdio","command":"acme-connector"},
             "agents":{"claude":if enabled { alias } else { "acme-images" }},"enabled":enabled}});
     }
-    let artifacts = if profile.is_empty() {
-        vec![]
-    } else {
+    let artifacts = if installed {
         vec![pack.to_string()]
+    } else {
+        vec![]
     };
     Bundle::capture(&config.to_string(), &artifacts, None).unwrap()
 }
 
-fn activate(context: &Context, profile: &str, alias: &str, version: &str) -> Value {
+fn activate(context: &Context, image_edit: &str, alias: &str, version: &str) -> Value {
     let before = state(context);
     review::files::write::commit_fixture(
         context,
         &before,
-        json!(policy(profile, Some(alias), version)),
+        json!(policy(image_edit, Some(alias), version)),
         before.operator.clone(),
         None,
     )
@@ -92,7 +94,7 @@ fn agent_neutral_permissions_publish_the_same_claude_entries() {
     let receipt = review::files::write::commit_fixture(
         &context,
         &before,
-        json!(policy_in("recommended", Some("acme-images"), "1.0.0", true)),
+        json!(policy_in("allow", Some("acme-images"), "1.0.0", true)),
         before.operator.clone(),
         None,
     )
@@ -134,7 +136,7 @@ fn claude_mcp_permissions_follow_activation_and_preserve_user_entries() {
     )
     .unwrap();
     apply_setup(&context, IntegrationChoice::agent("claude"));
-    let receipt = activate(&context, "recommended", "acme-images", "1.0.0");
+    let receipt = activate(&context, "allow", "acme-images", "1.0.0");
     assert_eq!(receipt["connection_publication"], "published", "{receipt}");
     let before = state(&context);
     let mut metadata = before.operator.clone();
@@ -183,7 +185,7 @@ fn claude_mcp_permissions_follow_activation_and_preserve_user_entries() {
         .push(json!("mcp__acme-images__image_delete"));
     fs::write(path.join(SETTINGS), with_duplicate.to_string()).unwrap();
 
-    activate(&context, "strict", "acme-images", "1.0.0");
+    activate(&context, "deny", "acme-images", "1.0.0");
     let strict = permissions(path);
     assert_eq!(
         strict["allow"],
@@ -196,7 +198,7 @@ fn claude_mcp_permissions_follow_activation_and_preserve_user_entries() {
             .contains(&json!("mcp__acme-images__image_edit"))
     );
 
-    activate(&context, "strict", "acme-images", "1.1.0");
+    activate(&context, "deny", "acme-images", "1.1.0");
     let replaced = permissions(path);
     assert_eq!(
         replaced["ask"],
@@ -215,7 +217,7 @@ fn claude_mcp_permissions_follow_activation_and_preserve_user_entries() {
         ])
     );
 
-    activate(&context, "recommended", "renamed", "1.1.0");
+    activate(&context, "allow", "renamed", "1.1.0");
     assert_eq!(
         permissions(path)["ask"],
         json!([
@@ -225,13 +227,13 @@ fn claude_mcp_permissions_follow_activation_and_preserve_user_entries() {
             "mcp__renamed__image_view"
         ])
     );
-    activate(&context, "recommended", "", "1.1.0");
+    activate(&context, "allow", "", "1.1.0");
     assert_eq!(
         permissions(path)["ask"],
         json!(["mcp__acme-images__image_edit", "Bash"])
     );
 
-    activate(&context, "recommended", "acme-images", "1.0.0");
+    activate(&context, "allow", "acme-images", "1.0.0");
     activate(&context, "", "acme-images", "1.0.0");
     assert_eq!(
         permissions(path),
@@ -274,7 +276,7 @@ fn claude_mcp_permissions_discovery_follows_the_reviewed_alias_and_transport() {
     };
     let root = assert_fs::TempDir::new().unwrap();
     let path = root.path();
-    let context = review::mcp::initialize_fixture(path, &policy("recommended", None, "1.0.0"));
+    let context = review::mcp::initialize_fixture(path, &policy("allow", None, "1.0.0"));
     servers("observed", "acme-connector");
     let before = state(&context);
     let planned = setup::prepare(path, &before.operator, IntegrationChoice::agent("claude"))
@@ -311,7 +313,7 @@ fn generic_resume_cannot_publish_a_superseded_claude_mcp_allow() {
     apply_setup(&context, IntegrationChoice::agent("claude"));
     let (pending, _) = stage_fixture(
         &context,
-        json!(policy("recommended", Some("acme-images"), "1.0.0")),
+        json!(policy("allow", Some("acme-images"), "1.0.0")),
     );
     let before = fs::read(path.join(SETTINGS)).unwrap();
     let metadata = state(&context).operator;
@@ -337,7 +339,7 @@ fn pack_activation_refuses_a_new_collision_with_an_unchanged_claude_alias() {
     apply_setup(&context, IntegrationChoice::agent("claude"));
     stage_fixture(
         &context,
-        json!(policy("recommended", Some("acme_images"), "1.0.0")),
+        json!(policy("allow", Some("acme_images"), "1.0.0")),
     );
     let shared = path.join(".mcp.json");
     let mut config: Value = serde_json::from_slice(&fs::read(&shared).unwrap()).unwrap();
@@ -364,7 +366,7 @@ fn pending_native_review_preserves_unrelated_settings() {
     apply_setup(&context, IntegrationChoice::agent("claude"));
     stage_fixture(
         &context,
-        json!(policy("recommended", Some("acme-images"), "1.0.0")),
+        json!(policy("allow", Some("acme-images"), "1.0.0")),
     );
     let mut current = settings(path);
     current["userSetting"] = json!(true);
@@ -392,7 +394,7 @@ fn cancelling_an_unwritten_native_plan_keeps_identical_user_entries() {
     apply_setup(&context, IntegrationChoice::agent("claude"));
     let (plan, _) = stage_fixture(
         &context,
-        json!(policy("recommended", Some("acme-images"), "1.0.0")),
+        json!(policy("allow", Some("acme-images"), "1.0.0")),
     );
     let exact = plan
         .files
@@ -420,7 +422,7 @@ fn cancelling_a_partial_native_removal_cannot_restore_an_allow() {
     let root = assert_fs::TempDir::new().unwrap();
     let path = root.path();
     let context =
-        review::mcp::initialize_fixture(path, &policy("recommended", Some("acme-images"), "1.0.0"));
+        review::mcp::initialize_fixture(path, &policy("allow", Some("acme-images"), "1.0.0"));
     apply_setup(&context, IntegrationChoice::agent("claude"));
     let (plan, _) = stage_fixture(&context, json!(policy("", Some("acme-images"), "1.0.0")));
     let key = publication::publication_key(&plan).unwrap().unwrap();
@@ -446,7 +448,7 @@ fn claude_mcp_permissions_coexist_with_hub_publication_and_remove_only_owned_ent
     let root = assert_fs::TempDir::new().unwrap();
     let path = root.path();
     let context =
-        review::mcp::initialize_fixture(path, &policy("recommended", Some("acme-images"), "1.0.0"));
+        review::mcp::initialize_fixture(path, &policy("allow", Some("acme-images"), "1.0.0"));
     fs::create_dir(path.join(".hub")).unwrap();
     fs::write(path.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
     fs::create_dir(path.join(".claude")).unwrap();

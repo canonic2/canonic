@@ -1,9 +1,9 @@
 //! Unranked pack gates: a failed precondition decides its pack before rules compete.
 use super::{
-    Check, Error, Facts, Match, Profile, RuleReference, TextField, Unmet, capabilities, checks,
+    Check, Error, Facts, Match, RuleReference, TextField, Unmet, capabilities, checks,
     domain_matches, predicates::Failure, valid_id, validation::validate_predicates,
 };
-use crate::policy::{normalized::Input, patterns::Provider, selectors, variables::Test};
+use crate::policy::{normalized::Input, patterns::Provider, selectors, settings::Test};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -101,7 +101,7 @@ impl Precondition {
         self.conditions["domain"].as_str().unwrap_or_default()
     }
 
-    /// Validate a resolved precondition; `{var}` and `when` must already be gone.
+    /// Validate a resolved precondition; `{setting}` and `when` must already be gone.
     pub(crate) fn validate(&self) -> Result<(), Error> {
         self.validate_for(false)
     }
@@ -157,7 +157,7 @@ impl Precondition {
                 validate_predicates(&whole, domain, false, false)?;
             }
         }
-        self.on_unmet.decision.validate(true, true)?;
+        super::validate_unmet(self.on_unmet.decision)?;
         if let Some(guidance) = self.on_unmet.guidance() {
             guidance.validate()?;
         }
@@ -200,7 +200,6 @@ impl Precondition {
         facts: &Facts<'_>,
         patterns: &dyn Provider,
         source: &str,
-        profile: Profile,
     ) -> Result<Option<Match>, Error> {
         if !domain_matches(&self.conditions, facts.input, patterns)?
             || !checks(&self.conditions, facts, patterns, false)?.is_empty()
@@ -253,7 +252,7 @@ impl Precondition {
         Ok(Some(Match {
             source: source.into(),
             rule_id: self.id.clone(),
-            decision: self.on_unmet.decision.selected(profile),
+            decision: self.on_unmet.decision,
             reason: self.reason.clone().unwrap_or_default(),
             specificity: 2,
             applied: false,

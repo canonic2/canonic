@@ -80,7 +80,7 @@ fn enroll_sources(
 ) -> (assert_fs::TempDir, Context) {
     let root = assert_fs::TempDir::new().unwrap();
     let mut config = json!({"schema_version":1,"packs":packs.iter().enumerate().map(|(i, (_, id, _))|
-        json!({"id":id,"version":"0.1.0","profile":"recommended","path":format!("pack-{i}.json")})
+        json!({"id":id,"version":"0.1.0","path":format!("pack-{i}.json")})
     ).collect::<Vec<_>>()});
     if custom.is_some() {
         config["rules"] = json!("rules.yml");
@@ -93,7 +93,7 @@ fn enroll_sources(
         .revision()
         .to_owned();
     let installed: Vec<_> = packs.iter().map(|(selector, id, source)|
-        json!({"selector":selector,"id":id,"version":"0.1.0","profile":"recommended","digest":crate::policy::fingerprint(source.as_bytes())})
+        json!({"selector":selector,"id":id,"version":"0.1.0","digest":crate::policy::fingerprint(source.as_bytes())})
     ).collect();
     Store::initialize_active(root.path(),candidates,&revision,json!({"sources":{},"default":null,"installed":installed,"projection":null,"compiled_cache_root":root.path().join("cache")})).unwrap();
     let mut context = review::open(root.path()).unwrap();
@@ -103,14 +103,14 @@ fn enroll_sources(
 }
 
 fn pack(rules: Value) -> Value {
-    let mut pack = json!({"schema_version":1,"kind":"pack","id":"acme/inspection","version":"0.1.0","description":"Acme inspection fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1"]});
+    let mut pack = json!({"schema_version":2,"kind":"pack","id":"acme/inspection","version":"0.1.0","description":"Acme inspection fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},"capabilities":["structured-rules-v1","argument-rules-v1"]});
     pack["rules"] = rules;
     pack
 }
 
 #[test]
 fn admitted_ten_thousand_rule_pack_round_trips_its_last_rule_through_mcp() {
-    let source = pack(json!((0..10_000).map(|n| json!({"id":format!("r{n}"),"conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"sequence","prefix":[format!("op{n}"),"inspect"],"rest":{"kind":"none"}}},"decision":{"loose":"allow","recommended":"allow","strict":"allow"},"reason":"Inspect Acme"})).collect::<Vec<_>>())).to_string();
+    let source = pack(json!((0..10_000).map(|n| json!({"id":format!("r{n}"),"conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"sequence","prefix":[format!("op{n}"),"inspect"],"rest":{"kind":"none"}}},"decision":"allow","reason":"Inspect Acme"})).collect::<Vec<_>>())).to_string();
     let (_root, context) = enroll(&source);
     let connection = mcp::Connection::new("inspection".into());
     let result = mcp::call(
@@ -125,7 +125,7 @@ fn admitted_ten_thousand_rule_pack_round_trips_its_last_rule_through_mcp() {
         result["data"]["conditions"]["arguments"]["prefix"],
         json!(["op9999", "inspect"])
     );
-    assert_eq!(result["data"]["effective_decision"], "allow");
+    assert_eq!(result["data"]["decision"], "allow");
     assert!(result["error"].is_null());
 }
 

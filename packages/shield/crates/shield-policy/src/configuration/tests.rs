@@ -5,11 +5,11 @@ use crate::policy::Scope;
 use serde_json::{Value, json};
 
 fn config() -> Value {
-    json!({"schema_version":1,"packs":[{"id":"acme/test","version":"0.1.0","profile":"recommended","path":"packs/test.yml"}],"rules":"rules.yml"})
+    json!({"schema_version":1,"packs":[{"id":"acme/test","version":"0.1.0","path":"packs/test.yml"}],"rules":"rules.yml"})
 }
 
 fn pack() -> String {
-    json!({"schema_version":1,"id":"acme/test","version":"0.1.0","description":"Acme","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[],"kind":"pack"}).to_string()
+    json!({"schema_version":2,"id":"acme/test","version":"0.1.0","description":"Acme","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[],"kind":"pack"}).to_string()
 }
 
 const RULES: &str =
@@ -25,18 +25,18 @@ fn executable_path_lists_preserve_rule_arguments_and_require_local_configuration
     source["capabilities"] = json!([
         "structured-rules-v1",
         "argument-rules-v1",
-        "variables-v1",
+        "settings-v1",
         "executable-discovery-v1",
         "executable-path-lists-v1"
     ]);
-    source["variables"] = json!({"tool_executable":{"type":"list","description":"Tool paths","layer":"local","items":{"type":"string"},"discover":[{"path_search":"tool"}]}});
+    source["settings"] = json!({"tool_executable":{"type":"list","description":"Tool paths","layer":"local","items":{"type":"string"},"discover":[{"path_search":"tool"}]}});
     source["rules"] = json!([
-        {"id":"inspect","decision":"allow","conditions":{"domain":"argv","executable":{"var":"tool_executable"},"arguments":{"kind":"exact","values":["inspect"]}}},
-        {"id":"write","decision":"deny","conditions":{"domain":"argv","executable":{"var":"tool_executable"},"arguments":{"kind":"exact","values":["write"]}}}
+        {"id":"inspect","decision":"allow","conditions":{"domain":"argv","executable":{"setting":"tool_executable"},"arguments":{"kind":"exact","values":["inspect"]}}},
+        {"id":"write","decision":"deny","conditions":{"domain":"argv","executable":{"setting":"tool_executable"},"arguments":{"kind":"exact","values":["write"]}}}
     ]);
     let source = [source.to_string()];
     let mut shared = config();
-    shared["packs"][0]["variables"] = json!({"tool_executable":[first, second]});
+    shared["packs"][0]["settings"] = json!({"tool_executable":[first, second]});
     assert!(matches!(
         Candidate::from_yaml(&shared.to_string())
             .unwrap()
@@ -49,9 +49,9 @@ fn executable_path_lists_preserve_rule_arguments_and_require_local_configuration
     shared["packs"][0]
         .as_object_mut()
         .unwrap()
-        .remove("variables");
+        .remove("settings");
     for paths in [json!(first), json!([first, second])] {
-        let local = json!({"schema_version":1,"packs":[{"id":"acme/test","variables":{"tool_executable":paths}}]});
+        let local = json!({"schema_version":1,"packs":[{"id":"acme/test","settings":{"tool_executable":paths}}]});
         let merged = layers::merge(&shared.to_string(), Some(&local.to_string())).unwrap();
         let snapshot = Candidate::from_yaml(&merged)
             .unwrap()
@@ -373,6 +373,53 @@ fn configuration_limits_and_duplicate_identities_are_enforced() {
 }
 
 #[test]
+fn retained_locks_from_an_older_format_are_refused_by_format() {
+    let bundle = Bundle::capture(&config().to_string(), &[pack()], Some(RULES)).unwrap();
+    let encoded: Value = serde_json::to_value(&bundle).unwrap();
+    let revision = recorded_revision(&encoded).unwrap();
+    assert_eq!(encoded["lock"]["schema_version"], LOCK_FORMAT);
+    for found in [1_u64, 3] {
+        let mut altered = encoded.clone();
+        altered["lock"]["schema_version"] = json!(found);
+        for error in [
+            recorded_revision(&altered).unwrap_err(),
+            recorded_effective(&altered, &revision).unwrap_err(),
+        ] {
+            assert!(
+                matches!(error, Error::Format { what: "lock", found: f } if f == found),
+                "{error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn selections_naming_a_profile_or_variables_are_refused_with_the_recovery() {
+    for (field, value) in [
+        ("profile", json!("recommended")),
+        ("variables", json!({"tool":"make"})),
+    ] {
+        let mut active = config();
+        active["packs"][0][field] = value.clone();
+        let mut disabled =
+            json!({"schema_version":1,"packs":[],"disabled":[config()["packs"][0].clone()]});
+        disabled["disabled"][0][field] = value;
+        for document in [active, disabled] {
+            let Err(error) = Candidate::from_yaml(&document.to_string()) else {
+                panic!("{document} accepted");
+            };
+            assert!(
+                matches!(&error, Error::Contract(reason) if *reason == PROFILE_SELECTIONS),
+                "{document}: {error:?}"
+            );
+            let message = error.to_string();
+            assert!(message.contains("settings"), "{message}");
+            assert!(message.contains("shield pack add"), "{message}");
+        }
+    }
+}
+
+#[test]
 fn locks_require_complete_valid_artifacts_with_exact_identity_and_version() {
     let candidate = Candidate::from_yaml(&config().to_string()).unwrap();
     assert!(candidate.capture(&[], Some(RULES)).is_err());
@@ -391,7 +438,7 @@ fn locks_require_complete_valid_artifacts_with_exact_identity_and_version() {
     Bundle::snapshot_from_json(encoded.as_bytes()).unwrap();
     for (key, value) in [
         ("approved", json!(true)),
-        ("schema_version", json!(2)),
+        ("schema_version", json!(1)),
         ("kind", json!("active")),
         ("config_digest", json!("fabricated")),
         ("packs", json!([])),
@@ -488,7 +535,7 @@ fn only_a_changed_pack_or_binding_is_parsed_again() {
     assert_eq!(counts(), (reused + 1, cached + 1));
     // The same bytes under another binding are never served from the cache.
     let bound = Binding {
-        variables: BTreeMap::from([("acme_value".to_owned(), json!("x"))]),
+        settings: BTreeMap::from([("acme_value".to_owned(), json!("x"))]),
         ..Binding::default()
     };
     assert!(parse_pack(&cache, &first, &bound, None).is_err());
@@ -529,16 +576,16 @@ fn parsed_pack_cache_evicts_revisions_by_expanded_data_size() {
     source["capabilities"] = json!([
         "structured-rules-v1",
         "argument-rules-v1",
-        "variables-v1",
+        "settings-v1",
         "preconditions-v1"
     ]);
-    source["variables"] = json!({
+    source["settings"] = json!({
         "commands":{"type":"list","description":"Commands","items":{"type":"string","max_length":64},"max_items":24}
     });
     let preconditions: Vec<_> = (0..8)
         .map(|i| {
             json!({"id":format!("gate-{i}"),
-                "conditions":{"domain":"argv","executable":{"var":"commands"},"arguments":{"kind":"any"}},
+                "conditions":{"domain":"argv","executable":{"setting":"commands"},"arguments":{"kind":"any"}},
                 "requires_any":[{"arguments":{"kind":"exact","values":["status"]}}],
                 "on_unmet":{"decision":"deny"}})
         })
@@ -546,7 +593,7 @@ fn parsed_pack_cache_evicts_revisions_by_expanded_data_size() {
     source["preconditions"] = json!(preconditions);
     let source = source.to_string();
     let bound = |count| Binding {
-        variables: BTreeMap::from([(
+        settings: BTreeMap::from([(
             "commands".to_owned(),
             json!(
                 (0..count)
@@ -618,18 +665,13 @@ fn fingerprints_bind_all_input_bytes_and_do_not_claim_approval() {
 }
 
 #[test]
-fn lock_order_is_canonical_and_per_pack_profiles_are_bound() {
+fn lock_order_is_canonical_and_entries_carry_no_profile() {
     let mut input = config();
     input.as_object_mut().unwrap().remove("rules");
     let mut second = input["packs"][0].clone();
     second["id"] = json!("acme/another");
-    second["profile"] = json!("strict");
     second["path"] = json!("packs/another.yml");
     input["packs"].as_array_mut().unwrap().push(second);
-    let snapshot = Candidate::from_yaml(&input.to_string())
-        .unwrap()
-        .capture(&[pack(), pack().replace("acme/test", "acme/another")], None)
-        .unwrap();
     let bundle = Bundle::capture(
         &input.to_string(),
         &[pack(), pack().replace("acme/test", "acme/another")],
@@ -638,20 +680,12 @@ fn lock_order_is_canonical_and_per_pack_profiles_are_bound() {
     .unwrap();
     let mut retained = serde_json::to_value(&bundle).unwrap();
     let value = &mut retained["lock"];
+    assert_eq!(value["schema_version"], LOCK_FORMAT);
     assert_eq!(value["packs"][0]["id"], "acme/another");
-    assert_eq!(value["packs"][0]["profile"], "strict");
-    assert_eq!(value["packs"][1]["profile"], "recommended");
+    assert_eq!(value["packs"][1]["id"], "acme/test");
+    assert!(value["packs"][0].get("profile").is_none());
     value["packs"].as_array_mut().unwrap().reverse();
     assert!(Bundle::from_json(retained.to_string().as_bytes()).is_err());
-    input["packs"][0]["profile"] = json!("loose");
-    let changed = Candidate::from_yaml(&input.to_string())
-        .unwrap()
-        .capture(&[pack(), pack().replace("acme/test", "acme/another")], None)
-        .unwrap();
-    assert_ne!(
-        snapshot.lock().revision().unwrap(),
-        changed.lock().revision().unwrap()
-    );
     let empty = Bundle::capture("schema_version: 1\npacks: []\n", &[], None).unwrap();
     let mut invalid = serde_json::to_value(&empty).unwrap();
     invalid["lock"]["packs"] = json!(null);
@@ -659,20 +693,19 @@ fn lock_order_is_canonical_and_per_pack_profiles_are_bound() {
 }
 
 #[test]
-fn dependency_candidates_require_complete_versions_profiles_and_source_identity() {
+fn dependency_candidates_require_complete_versions_and_source_identity() {
     let mut parent: Value = serde_json::from_str(&pack()).unwrap();
-    parent["schema_version"] = json!(1);
     parent["id"] = json!("acme/parent");
     parent["capabilities"] = json!(["structured-rules-v1", "dependencies-v1"]);
-    parent["dependencies"] = json!([{"pack":"acme/test","requirement":"^0.1","profiles":{"loose":"recommended","recommended":"strict","strict":"strict"}}]);
-    let mut config = json!({"schema_version":1,"packs":[{"id":"acme/parent","version":"0.1.0","registry_identity":"acme-source","profile":"recommended","path":"parent.yml"}]});
+    parent["dependencies"] = json!([{"pack":"acme/test","requirement":"^0.1"}]);
+    let mut config = json!({"schema_version":1,"packs":[{"id":"acme/parent","version":"0.1.0","registry_identity":"acme-source","path":"parent.yml"}]});
     assert!(
         Candidate::from_yaml(&config.to_string())
             .unwrap()
             .capture(&[parent.to_string()], None)
             .is_err()
     );
-    config["packs"].as_array_mut().unwrap().push(json!({"id":"acme/test","version":"0.1.0","registry_identity":"acme-source","profile":"strict","path":"child.yml"}));
+    config["packs"].as_array_mut().unwrap().push(json!({"id":"acme/test","version":"0.1.0","registry_identity":"acme-source","path":"child.yml"}));
     let bytes = [parent.to_string(), pack()];
     assert!(
         Candidate::from_yaml(&config.to_string())
@@ -680,14 +713,6 @@ fn dependency_candidates_require_complete_versions_profiles_and_source_identity(
             .capture(&bytes, None)
             .is_ok()
     );
-    config["packs"][1]["profile"] = json!("recommended");
-    assert!(
-        Candidate::from_yaml(&config.to_string())
-            .unwrap()
-            .capture(&bytes, None)
-            .is_err()
-    );
-    config["packs"][1]["profile"] = json!("strict");
     config["packs"][1]["registry_identity"] = json!("foreign-source");
     assert!(
         Candidate::from_yaml(&config.to_string())
@@ -705,31 +730,30 @@ fn dependency_candidates_require_complete_versions_profiles_and_source_identity(
         assert!(Pack::from_yaml(&parent.to_string()).is_err());
     }
     parent["dependencies"] = json!([]);
-    parent["schema_version"] = json!(1);
     parent["capabilities"] = json!(["structured-rules-v1"]);
     assert!(Pack::from_yaml(&parent.to_string()).is_err());
 }
 
-/// Asserts that `stage` refused `selection` for its unset required `tool` variable.
+/// Asserts that `stage` refused `selection` for its unset required `tool` setting.
 fn assert_unset_tool<T>(result: Result<T, Error>, selection: &str, stage: &str) {
     match result {
         Err(Error::Binding {
             selection: named,
-            variable,
+            setting,
             reason,
         }) => {
-            assert_eq!((named.as_str(), variable.as_str()), (selection, "tool"));
-            assert_eq!(reason, "a required pack variable is unset");
+            assert_eq!((named.as_str(), setting.as_str()), (selection, "tool"));
+            assert_eq!(reason, "a required pack setting is unset");
         }
-        _ => panic!("{stage} accepted an unset required variable"),
+        _ => panic!("{stage} accepted an unset required setting"),
     }
 }
 
 #[test]
 fn selection_bindings_resolve_the_captured_pack_and_change_its_revision() {
-    let source = json!({"schema_version":1,"id":"acme/test","version":"0.1.0","description":"Acme","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1","variables-v1"],"kind":"pack",
-        "variables":{"tool":{"type":"choice","description":"Build tool","values":["make","just"],"required":true}},
-        "rules":[{"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"var":"tool"},"arguments":{"kind":"any"}}}]}).to_string();
+    let source = json!({"schema_version":2,"id":"acme/test","version":"0.1.0","description":"Acme","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1","settings-v1"],"kind":"pack",
+        "settings":{"tool":{"type":"choice","description":"Build tool","values":["make","just"],"required":true}},
+        "rules":[{"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"setting":"tool"},"arguments":{"kind":"any"}}}]}).to_string();
     let request = |executable: &str| crate::policy::Request {
         executable: executable.into(),
         arguments: vec![],
@@ -738,7 +762,7 @@ fn selection_bindings_resolve_the_captured_pack_and_change_its_revision() {
     };
     let mut config = config();
     config.as_object_mut().unwrap().remove("rules");
-    // Capture keeps an unset required variable for setup to fill; activation refuses it.
+    // Capture keeps an unset required setting for setup to fill; activation refuses it.
     let unset = Candidate::from_yaml(&config.to_string())
         .unwrap()
         .capture(std::slice::from_ref(&source), None)
@@ -757,24 +781,24 @@ fn selection_bindings_resolve_the_captured_pack_and_change_its_revision() {
     );
     assert_unset_tool(Evaluator::new(inputs), &selection, "activation");
     let mut wrong = config.clone();
-    wrong["packs"][0]["variables"] = json!({"tool":"cargo"});
+    wrong["packs"][0]["settings"] = json!({"tool":"cargo"});
     match Candidate::from_yaml(&wrong.to_string())
         .unwrap()
         .capture(std::slice::from_ref(&source), None)
     {
         Err(Error::Binding {
             selection: named,
-            variable,
+            setting,
             ..
         }) => assert_eq!(
-            (named.as_str(), variable.as_str()),
+            (named.as_str(), setting.as_str()),
             (selection.as_str(), "tool")
         ),
         _ => panic!("capture accepted an invalid binding"),
     }
     let mut revisions = Vec::new();
     for tool in ["make", "just"] {
-        config["packs"][0]["variables"] = json!({"tool":tool});
+        config["packs"][0]["settings"] = json!({"tool":tool});
         let snapshot = Candidate::from_yaml(&config.to_string())
             .unwrap()
             .capture(std::slice::from_ref(&source), None)
@@ -793,10 +817,11 @@ fn selection_bindings_resolve_the_captured_pack_and_change_its_revision() {
     }
     assert_ne!(revisions[0], revisions[1]);
     for invalid in [
-        json!({"variables":{"tool":"cargo"}}),
-        json!({"variables":{"other":"make"}}),
-        json!({"variables":{"tool":"make"},"overrides":{"missing":"off"}}),
-        json!({"variables":null}),
+        json!({"settings":{"tool":"cargo"}}),
+        json!({"settings":{"other":"make"}}),
+        json!({"settings":{"tool":"make"},"overrides":{"missing":"off"}}),
+        json!({"settings":null}),
+        json!({"variables":{"tool":"make"}}),
     ] {
         let mut selection = config.clone();
         for (key, value) in invalid.as_object().unwrap() {
@@ -817,7 +842,6 @@ schema_version: 1
 packs:
 - id: acme/test # shared toolchain
   version: 0.1.0
-  profile: recommended
   path: packs/test.yml
 rules: rules.yml
 ";
@@ -999,13 +1023,15 @@ fn revising_a_bundle_edits_only_the_layer_that_changed() {
     assert_eq!(layers::merged(&revised).unwrap(), merged);
 
     let mut merged = layers::merged(&previous).unwrap();
-    merged["packs"][0]["profile"] = json!("strict");
+    merged["packs"][0]["registry_identity"] = json!("acme-source");
     let revised =
         json!(Bundle::revise(&previous, &merged, &[pack()], Some(RULES), None, &[]).unwrap());
-    assert_eq!(
-        revised["config"],
-        SHARED.replace("profile: recommended", "profile: strict")
+    let config = revised["config"].as_str().unwrap();
+    assert!(
+        config.contains("registry_identity: acme-source"),
+        "{config}"
     );
+    assert!(config.starts_with("# Acme team policy.\n"), "{config}");
     assert_eq!(revised["local_config"], local_source());
     assert_ne!(revised["lock"], previous["lock"]);
 }

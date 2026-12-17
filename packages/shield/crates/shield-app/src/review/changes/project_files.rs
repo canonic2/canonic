@@ -71,7 +71,6 @@ fn capture_with(before: &State, source: &mut Reader<'_>) -> Result<Capture, Erro
                     )
                 });
             let mut selection = original;
-            selection["profile"] = row["profile"].clone();
             if let Some(fields) = selection.as_object_mut() {
                 fields.remove("layer");
             }
@@ -220,8 +219,8 @@ mod tests {
     #[test]
     fn legacy_disabled_release_can_be_reenabled_by_local_file_adoption() {
         let root = assert_fs::TempDir::new().unwrap();
-        let artifact = json!({"schema_version":1,"kind":"pack","id":"acme/read","version":"1.0.0","description":"Retained source fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]}).to_string();
-        let source = json!({"schema_version":1,"rules":"rules.yml","packs":[{"id":"acme/read","registry_identity":"main","version":"1.0.0","profile":"recommended","path":"read.yml"}]}).to_string();
+        let artifact = json!({"schema_version":2,"kind":"pack","id":"acme/read","version":"1.0.0","description":"Retained source fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["structured-rules-v1"],"rules":[]}).to_string();
+        let source = json!({"schema_version":1,"rules":"rules.yml","packs":[{"id":"acme/read","registry_identity":"main","version":"1.0.0","path":"read.yml"}]}).to_string();
         let local = "schema_version: 1\npacks:\n  - id: acme/read\n    registry_identity: main\n    disabled: true\n";
         let rules =
             "schema_version: 1\nkind: custom\ncapabilities: [structured-rules-v1]\nrules: []\n";

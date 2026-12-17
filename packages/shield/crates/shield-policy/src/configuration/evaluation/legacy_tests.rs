@@ -2,8 +2,8 @@ use super::*;
 use crate::configuration::Candidate;
 use serde_json::{Value, json};
 
-fn capture(profile: &str) -> Snapshot {
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tool","version":"0.1.0",
+fn capture(registry: &str) -> Snapshot {
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/tool","version":"0.1.0",
         "description":"Acme tool","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":"*"},"capabilities":["argument-rules-v1","structured-rules-v1"],
         "rules":[{"id":"inspect","reason":"Inspect","decision":"allow",
@@ -11,7 +11,7 @@ fn capture(profile: &str) -> Snapshot {
             {"id":"destroy","reason":"Destroy","decision":"deny",
             "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["destroy"]}}}]}).to_string();
     let config = json!({"schema_version":1,"packs":[{"id":"acme/tool","version":"0.1.0",
-        "profile":profile,"path":"tool.yml","registry_identity":"acme-main"}]})
+        "path":"tool.yml","registry_identity":registry}]})
     .to_string();
     Candidate::from_yaml(&config)
         .unwrap()
@@ -31,7 +31,7 @@ fn original_effective(snapshot: &Snapshot) -> String {
 
 #[test]
 fn legacy_composition_keeps_original_pack_revision_and_compiled_roundtrip() {
-    let snapshot = capture("recommended");
+    let snapshot = capture("acme-main");
     let original = original_effective(&snapshot);
     let expected = policy::fingerprint(original.as_bytes());
     let normal = Evaluator::new(vec![(Scope::Project, snapshot.clone())]).unwrap();
@@ -70,14 +70,15 @@ fn legacy_composition_keeps_original_pack_revision_and_compiled_roundtrip() {
 
 #[test]
 fn legacy_composition_requires_exact_source_and_never_drops_other_scopes() {
-    let snapshot = capture("recommended");
+    let snapshot = capture("acme-main");
     let expected = policy::fingerprint(original_effective(&snapshot).as_bytes());
     assert!(
         Evaluator::new_for_revision(vec![(Scope::Project, snapshot.clone())], &"0".repeat(64))
             .is_err()
     );
     assert!(
-        Evaluator::new_for_revision(vec![(Scope::Project, capture("strict"))], &expected).is_err()
+        Evaluator::new_for_revision(vec![(Scope::Project, capture("acme-other"))], &expected)
+            .is_err()
     );
     assert!(
         Evaluator::new_for_revision(
@@ -93,7 +94,7 @@ fn legacy_composition_requires_exact_source_and_never_drops_other_scopes() {
 
 #[test]
 fn legacy_composition_rejects_nonempty_shadow_lists_and_keeps_normal_encoding() {
-    let snapshot = capture("recommended");
+    let snapshot = capture("acme-main");
     let normal = Evaluator::new(vec![(Scope::Project, snapshot.clone())]).unwrap();
     let restored =
         Evaluator::new_for_revision(vec![(Scope::Project, snapshot)], normal.revision()).unwrap();
@@ -102,7 +103,7 @@ fn legacy_composition_rejects_nonempty_shadow_lists_and_keeps_normal_encoding() 
         serde_json::to_string(restored.effective()).unwrap()
     );
     let mut historical: Value =
-        serde_json::from_str(&original_effective(&capture("recommended"))).unwrap();
+        serde_json::from_str(&original_effective(&capture("acme-main"))).unwrap();
     historical["packs"][0]["shadowed"] = json!([{"scope":"user"}]);
     assert!(serde_json::from_value::<Effective>(historical).is_err());
 }

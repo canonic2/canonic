@@ -1,42 +1,11 @@
-//! Profile proofs and concrete counterexamples use the shared resolver/classifier.
+//! Proved decision bounds, checked against concrete counterexamples from the
+//! shared resolver, and the extra probe requests that look for them.
 
-use super::{Prepared, partition};
-use crate::policy::{
-    Error, Request,
-    dependencies::profile_comparison::{self, Bound},
-};
+use crate::policy::{Error, Request, feedback::Bound};
 use std::collections::BTreeSet;
 
-pub(super) fn prepare(
-    first: &Prepared<'_>,
-    second: &Prepared<'_>,
-    fixed: Option<(&str, &str)>,
-    regions: &mut partition::Partition,
-) -> Result<Option<Bound>, Error> {
-    if regions.incomplete != Some(partition::Incomplete::UnsupportedSemanticDomain)
-        || first.effective.access_paths() != second.effective.access_paths()
-        || first.effective.explicit_access() != second.effective.explicit_access()
-    {
-        return Ok(None);
-    }
-    let Some(bound) =
-        profile_comparison::profiles(&first.packs, &second.packs, &first.custom, &second.custom)
-    else {
-        return Ok(None);
-    };
-    if bound == Bound::Equivalent {
-        regions.incomplete = None;
-        return Ok(Some(bound));
-    }
-    let packs: Vec<_> = first.packs.iter().chain(&second.packs).copied().collect();
-    let customs: Vec<_> = first.custom.iter().chain(&second.custom).copied().collect();
-    *regions = partition::shapes(&packs, &customs, fixed)?;
-    let limit = partition::witness_budget(&packs, &customs);
-    augment(&mut regions.requests, limit);
-    regions.incomplete = Some(partition::Incomplete::StrictWitnessNotFound);
-    Ok(Some(bound))
-}
-
+/// Whether a bound with these witnesses completes the comparison. A witness
+/// against the bound's direction means the proof was wrong.
 pub(super) fn finish(
     bound: Option<Bound>,
     expansion: bool,
@@ -44,10 +13,10 @@ pub(super) fn finish(
 ) -> Result<bool, Error> {
     match bound {
         Some(Bound::NonExpansive) if expansion => {
-            Err(Error::Contract("profile bound contradicted"))
+            Err(Error::Contract("decision bound contradicted"))
         }
         Some(Bound::NonRestrictive) if restriction => {
-            Err(Error::Contract("profile bound contradicted"))
+            Err(Error::Contract("decision bound contradicted"))
         }
         Some(Bound::NonExpansive) => Ok(restriction),
         Some(Bound::NonRestrictive) => Ok(expansion),

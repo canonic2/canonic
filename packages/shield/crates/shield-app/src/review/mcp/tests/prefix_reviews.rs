@@ -17,7 +17,7 @@ fn prefix_proposal(agent: &str, length: usize) -> (assert_fs::TempDir, Context, 
             )]
         })
         .collect::<Vec<_>>();
-    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0",
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/tools","version":"1.0.0",
         "description":"Acme commands","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
         "capabilities":["structured-rules-v1","codex-executable-prefixes-v1","codex-executable-prefixes-v2"],
         "rules":[],"codex_executable_prefixes":prefixes}).to_string();
@@ -39,7 +39,7 @@ fn prefix_proposal(agent: &str, length: usize) -> (assert_fs::TempDir, Context, 
         &context,
         &connection,
         "policy_propose",
-        json!({"change":{"kind":"pack_add","reference":"acme-tools/acme/tools","profile":"recommended"},"idempotency_key":"prefix-review"}),
+        json!({"change":{"kind":"pack_add","reference":"acme-tools/acme/tools"},"idempotency_key":"prefix-review"}),
     );
     (root, context, connection, result)
 }
