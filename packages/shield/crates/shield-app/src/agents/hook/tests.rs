@@ -6061,12 +6061,18 @@ fn a_sibling_checkouts_shield_state_in_an_approved_read_folder_reads_unless_deni
         );
         let bundle = Bundle::capture(&config, &[], None).unwrap();
         review::mcp::initialize_fixture(&root, &bundle);
+        // Agents name ordinary Windows paths, not canonical `\\?\` ones.
+        #[cfg(windows)]
+        let named = shield_native::windows_git_path(&state).unwrap();
+        #[cfg(not(windows))]
+        let named = state.display();
         // Content reads follow the developer's roots and denials.
         let mut content = vec![tool(&root, "claude", "Read", &json!({"file_path":state}))];
         for agent in ["claude", "codex"] {
-            content.push(call(&root, agent, &format!("cat '{}'", state.display())));
+            // Shield reads rg in both POSIX shells and PowerShell.
+            content.push(call(&root, agent, &format!("rg Acme '{named}'")));
             // Names follow ordinary policy whatever the denials say.
-            let listing = call(&root, agent, "ls ../acme-feature/.shield/state");
+            let listing = call(&root, agent, "rg --files ../acme-feature/.shield/state");
             assert_ne!(denial_decision(&listing), "deny", "{agent}: {listing}");
         }
         for reply in content {

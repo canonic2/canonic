@@ -98,11 +98,11 @@ pub(super) fn publish_hub(root: &Path, receipt: Value) -> Result<Value, Error> {
     Ok(result)
 }
 
+#[cfg(all(test, unix))]
+use crate::review::integrations::MAX_CONFIG;
 use crate::review::integrations::setup::prepare_approving;
 #[cfg(test)]
-use crate::review::integrations::setup::{prepare, prepare_initial};
-#[cfg(all(test, unix))]
-use crate::review::integrations::{MAX_CONFIG, setup::prepare_with};
+use crate::review::integrations::setup::{prepare, prepare_initial, prepare_with};
 
 #[derive(Clone, Copy)]
 #[expect(
