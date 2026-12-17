@@ -95,6 +95,8 @@ fn external_text_reads_and_approval_checks_bind_the_confirmed_root_identity() {
         )
         .is_err()
     );
+    // Another checkout's Shield files in an approved read folder read like
+    // any other file there; only deny_read closes them.
     fs::create_dir(read.join(".shield")).unwrap();
     fs::write(read.join(".shield/state.txt"), "Acme private state").unwrap();
     assert!(
@@ -104,7 +106,7 @@ fn external_text_reads_and_approval_checks_bind_the_confirmed_root_identity() {
             read.join(".shield/state.txt").to_str().unwrap(),
             &paths
         )
-        .is_err()
+        .is_ok()
     );
     fs::remove_file(&alias).unwrap();
     std::os::unix::fs::symlink(&outside, &alias).unwrap();
