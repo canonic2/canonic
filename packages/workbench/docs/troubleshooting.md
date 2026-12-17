@@ -358,6 +358,7 @@ See [Storybook troubleshooting](storybook.md#troubleshooting).
 | A font or image is missing in the first screenshot after loading | The runtime's copy was still loading assets. Take it again. |
 | Screenshots fail with an error | Read **Workbench: Show Log**. |
 | A preserved view says its storage was lost after the server restarted | Disk-only captured state belonged to the previous server session. Workbench reconnects for new work, but cannot restore that lost copy. **Restart** the artboard to start fresh; its previous interactions will not be restored. Images still held in memory remain usable. |
+| Screenshots say the browser runtime couldn't be downloaded | Workbench downloads it from GitHub the first time it starts. Check your connection or proxy settings, or install it yourself, offline if needed. See [Install the runtime yourself](extension.md#install-the-runtime-yourself). |
 | Screenshots say this copy of Workbench has no browser runtime | Check [packaged runtime support](extension.md#the-browser-runtime). You can still [export sources or a portable browser viewer](design-system-export.md). |
 
 See [What screenshots can and can't include](annotations-and-handoff.md#what-screenshots-can-and-cant-include).
