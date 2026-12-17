@@ -311,14 +311,53 @@ or creates `workbench.cmd` in `%USERPROFILE%\.local\bin` on Windows. Put that
 directory on `PATH` for your terminal and any agent that runs Workbench. Open a
 new terminal and run `workbench --version` to verify the version it finds. If
 the command is missing, open **Workbench: Show Log** and look for `command.link`
-messages. The extension leaves unrelated commands and links in place.
+messages. The extension leaves a command installed without VS Code, and any
+unrelated command or link, in place. On Windows, `workbench.cmd` can exist
+beside a command installed without VS Code; the installer puts its own folder
+first in your user `PATH`, so new terminals find the installed command.
 You can also run `workbench` directly from the installed extension's
 `server/bin/<platform>-<arch>/` folder. On Windows, the executable is `workbench.exe`.
 
 ## Running without VS Code
 
-Use the bundled `workbench` command to open a browser canvas without a running
-editor. For a new project, run `workbench setup` once. From the project folder, run
+### Install the command
+
+Workbench's command, with its MCP server for agents and its browser runtime,
+installs without an editor. On macOS or Linux, run:
+
+```sh
+curl -fsSL https://canonic.sh/workbench/install.sh | sh
+```
+
+On Windows, run this in PowerShell:
+
+```powershell
+irm -UseBasicParsing https://canonic.sh/workbench/install.ps1 | iex
+```
+
+The installer checks the archive for your computer against the release's
+SHA-256 before extracting it. On macOS and Linux it links `workbench` into
+`~/.local/bin` and reminds you when that folder isn't on your `PATH`. On
+Windows it adds Workbench to your user `PATH`; open a new PowerShell window to
+use it. Run `workbench --version` to verify the installation, and run the
+installer again to update.
+
+To install without the script, download the archive for your platform from the
+[release page](https://github.com/canonic2/canonic/releases), extract it into a
+folder you own, keep `bin/` and `share/` together, and add `bin/` to your
+`PATH`.
+
+To uninstall the command, close the sessions that use it, then remove what the
+installer added:
+
+- On macOS and Linux, delete `~/.local/bin/workbench` and
+  `~/.local/share/workbench`.
+- On Windows, delete `%LOCALAPPDATA%\Canonic\Workbench` and remove its entry
+  from your user `PATH`.
+
+### Open a project
+
+For a new project, run `workbench setup` once. From the project folder, run
 
 ```sh
 workbench start
