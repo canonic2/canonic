@@ -36,10 +36,12 @@ Check its platform requirements when choosing a download.
 
 ### Preview a page
 
-Follow [Your first Workbench page](https://canonic.sh/workbench/docs/getting-started/)
-to create a `workbench.yaml` and add a page. Run **Workbench: Open Canvas**
-from the Command Palette and switch between the two scenarios to check that
-the page shows each state.
+Open a folder in VS Code. Choose **Workbench → Start designing… → Create
+your first page**. Edit the heading in `welcome.html` and save. Switch from
+**Today** to **Complete** on the canvas.
+
+You can also open an existing HTML file, connect component previews or open
+a configured project directly. See [Your first Workbench page](https://canonic.sh/workbench/docs/getting-started/).
 
 ## Page sources
 

@@ -59,6 +59,11 @@ same in `.config/workbench.yaml` or a `--config` file as in a root
 `workbench.yaml`. [Local overrides](#local-overrides) come from the
 `workbench.local.yaml` beside the chosen manifest only.
 
+For a new folder run `workbench setup`. A name alone enables preview
+discovery. Add a collection for plain HTML, or let setup list the file with
+`workbench setup --page pages/home.html` when creating the manifest.
+Use `--project apps/web` to target one app inside a larger project.
+
 Commands that look for the project (`check`, `list`, `build`, `config show`,
 `page`, `view`, `image`, `manager` and `mcp serve`) walk up from the current
 folder and check both default locations in each folder before moving up;

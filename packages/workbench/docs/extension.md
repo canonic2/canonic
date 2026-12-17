@@ -39,8 +39,8 @@ The extension looks for `workbench.yaml` and `.config/workbench.yaml` in
 each open folder. It uses the root file when both exist. Each manifest
 describes one space or several when it lists [`spaces`](configuration.md#spaces).
 In a multi-root workspace, the first space shows unless the window last showed
-another. To show Workbench in a window whose open folders have no manifest,
-[add a space](spaces.md#add-a-space).
+another. With no project, open a folder and use **Start designing…** to
+[create a page or connect existing work](getting-started.md).
 
 Selecting Workbench or running **Workbench: Open Canvas** opens the tab
 immediately. It shows **Opening Workbench** while its server starts and the
@@ -53,9 +53,9 @@ ready. The canvas shows **Loading pages…** while reading its pages. Preview lo
 Later page changes mark the sidebar immediately and keep the previous preview
 visible for up to 200 ms; a ready replacement appears immediately.
 
-If the server cannot start, the tab says **Workbench couldn't start** and
-points to the Workbench log; reload the window to retry. Closing a loading tab
-keeps it closed when startup finishes.
+If startup fails, use **Retry** in the tab. Closing a loading tab keeps
+it closed. After a disconnect, copy any unsaved notes before choosing
+**Reconnect**. Saving a listed HTML file refreshes its canvas preview.
 
 ### Projects in a subfolder
 
@@ -84,6 +84,8 @@ port. See [Several spaces](spaces.md).
 
 | Command | Does |
 | --- | --- |
+| **Workbench: Start Designing…** | Creates an editable page, lists an HTML file or connects previews in a new project. |
+| **Workbench: Open Configuration** | Opens the current manifest. |
 | **Workbench: Open Canvas** | Opens the canvas in an editor tab. |
 | **Workbench: Open Canvas in Browser** | Opens the same canvas in your default browser. |
 | **Workbench: Copy Canvas URL** | Copies the canvas address, for a bookmark, a script, or an agent. |
@@ -269,19 +271,20 @@ files from a project too, see
 
 ## The Workbench command
 
-Open a trusted Workbench project in the editor once to set up the command.
+Open a trusted folder in the editor once to set up the command.
 The extension links its bundled executable in `~/.local/bin` on macOS and Linux,
 or creates `workbench.cmd` in `%USERPROFILE%\.local\bin` on Windows. Put that
 directory on `PATH` for your terminal and any agent that runs Workbench. Open a
 new terminal and run `workbench --version` to verify the version it finds. If
 the command is missing, open **Workbench: Show Log** and look for `command.link`
-messages. You can also run `workbench` directly from the installed extension's
+messages. The extension leaves unrelated commands and links in place.
+You can also run `workbench` directly from the installed extension's
 `server/bin/<platform>-<arch>/` folder. On Windows, the executable is `workbench.exe`.
 
 ## Running without VS Code
 
 Use the bundled `workbench` command to open a browser canvas without a running
-editor. From the project folder, run:
+editor. For a new project, run `workbench setup` once. From the project folder, run
 
 ```sh
 workbench start

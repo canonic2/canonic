@@ -113,17 +113,17 @@ curl -s "$WB/_workbench/stories?implementation=storybook&title=Components%2FButt
 - **The page on its own.** **Open on its own** opens the current page outside
   the workbench, which shows whether a problem is the page's or Workbench's.
 
-## The Workbench view doesn't appear
+## I can't see my page
 
-- Open a project folder with `workbench.yaml` or `.config/workbench.yaml`.
-  If the project is nested, open it or add it to the workspace directly. See
-  [Projects in a subfolder](extension.md#projects-in-a-subfolder).
-- In a multi-root workspace, every folder with a `workbench.yaml` adds its
-  spaces, but the view shows one at a time. Use the switcher at the top of the
-  view; see [Several spaces](spaces.md).
-- The workspace must be trusted. VS Code doesn't run Workbench in Restricted
-  Mode.
-- After installing or updating, run **Developer: Reload Window**.
+Open a trusted folder, then run **Workbench: Open Canvas**. In a new folder
+choose **Start designing…**. In a monorepo open the app folder or switch
+[spaces](spaces.md). For an empty list, use **Configure pages** to add HTML
+or save a `.workbench.ts` preview. Use **Open Configuration** to fix a
+manifest error, then save. If the server failed, choose **Retry** in the tab.
+
+If a capture is waiting, check that the page mounted, that its visible
+images load, and that it clears `aria-busy="true"` after loading.
+Use the canvas to check your design even if capture is unavailable.
 
 ## The canvas says there's a problem in workbench.yaml
 

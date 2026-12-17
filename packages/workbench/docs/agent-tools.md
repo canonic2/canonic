@@ -7,17 +7,17 @@ browser pages. `view set` is the command that changes the user's canvas.
 ## Connect an agent
 
 Check that your terminal and agent can find the
-[Workbench command](extension.md#the-workbench-command). Then run setup from a
-project folder (creating `workbench.yaml` and `workbench-env.d.ts` if missing,
-and registering your agents):
+[Workbench command](extension.md#the-workbench-command). In a project where
+Hub already publishes Workbench, use that connection. To configure agents,
+run this in the project folder.
 
 ```sh
-workbench setup
+workbench setup --select
 ```
 
-Pass `--no-agents` to initialize the project files without configuring agents,
-or use `workbench mcp setup` for registration-only management in an existing
-project. Choose the agents to configure and review the paths, launch command and tool
+Ordinary `workbench setup` prepares project files without changing agent
+settings. Use `workbench mcp setup` for registration only. Choose the agents
+to configure and review the paths, launch command and tool
 approvals before applying. Project scope is the default. A project configured
 for Hub offers a server definition for `hub`, which publishes it to the agents
 each developer selects. The picker shows the available agents and
@@ -51,18 +51,17 @@ hook, keeping other servers, settings and hooks. Rerun it to repair an owned
 registration without adding duplicate hooks. `--remove` removes the selected
 owned registration and hooks; equivalent hooks already present before setup
 remain unowned. It refuses conflicting external edits.
-An existing MCP registration created by another configurator is unowned and
-blocks setup even if it uses the same command. Use one configurator for the
-registration. To hand it over, disable the previous configurator's Workbench
-integration and remove its generated registration and prompt hook before running
-setup. For a prompt-hook conflict, align the existing group's fields with the
-requested definition or remove that group; setup preserves unrelated hooks.
+If all explicitly selected agents already have the exact Workbench launch
+entry, Workbench can use that connection without claiming ownership,
+installing hooks or changing permissions. Leave its management with the
+original publisher. If the entries differ, review the command, arguments
+and environment with that publisher before switching.
 `--scope user` explicitly chooses personal configuration, and `--project`
 selects another project. The launch command is `workbench mcp serve` in both
 scopes, so agents must find `workbench` on `PATH`.
 
-All Workbench tools are selected for approval by default where the host supports
-per-tool settings, including canvas-changing and interactive tools.
+Tool approvals are reviewed separately. `project_setup` can write files and
+is excluded from the default approval set.
 Existing saved choices remain in effect on repair and are labeled in the picker.
 Run `workbench setup --agent codex --reset-tool-permissions` to restore current
 defaults; add `--dry-run --json` to preview without writes. Reset conflicts with
@@ -98,7 +97,7 @@ load the update.
 Run `workbench mcp serve --check` to validate and print the installed tool
 catalog as JSON without opening the MCP transport or starting a project manager.
 
-Every MCP tool has a CLI command that runs the same operation. Add `--json`
+The CLI exposes the same operations. Add `--json`
 for its structured result. From your project root, pass a known page source
 path directly.
 
@@ -106,9 +105,18 @@ path directly.
 workbench page screenshot pages/pricing.html --size mobile --json
 ```
 
-Use `view_show` for "this page". It identifies the canvas the user used last
-and each artboard's target. Use `config_show` to find pages, scenarios, sizes
-and implementation lenses.
+For “this screen”, call `page_screenshot {}` to render the selected target
+privately. A private render starts from the configured state, so unsaved
+form input on the canvas won't appear. When multiple canvases are open,
+read `view_show` and confirm the target. `page_inspect`, `page_snapshot`,
+`page_console` and `page_check` also accept the current selection.
+`config_show` lists pages. Pass `page` for its scenarios, sizes and lenses
+or `details: true` for all variants. `page_list` lists open private sessions.
+
+For a new project, `project_setup` creates missing files in the connected
+folder. Use `dryRun: true` to preview changes, `starter: true` for an
+example, or `page` to list existing HTML in a new manifest. It never
+registers agents. Pass the returned target directly to `page_screenshot`.
 A target names a `page`, optionally a `space`, `scenario`, `artboard`,
 `iteration`, `lens`, and `size`. Use `width` and `height` instead of `size`
 for explicit CSS dimensions. The CLI takes these as flags. Set
@@ -189,7 +197,8 @@ workbench page snapshot pages/pricing.html --size mobile --json
 workbench page console pages/pricing.html --json
 ```
 
-`page_check` runs build, console and layout checks. Use
+`page_check` runs build, console and layout checks. A clean MCP result is
+`{"ok":true}`. Request `details: true` for the full report. Use
 `--checks build,console` to select checks. Problems carry a severity, message
 and target; compiler diagnostics include their source file and range when
 available. `ok` means there are no errors; warnings can still need review.

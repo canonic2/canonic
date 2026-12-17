@@ -114,8 +114,8 @@ the switcher as soon as you save either file.
 2. Choose the folder that holds the space's `workbench.yaml`.
 
 Workbench adds every space the folder's `workbench.yaml` describes and
-switches to the first. A folder without a `workbench.yaml` isn't added. Write
-one first; see [Write `workbench.yaml`](getting-started.md#2-write-workbenchyaml).
+switches to the first. For a folder with no manifest, open the folder in
+VS Code and [start designing](getting-started.md).
 
 The name in the switcher is the space's `name`, or, without one, the folder's
 name for a single-space file and the id for a space under `spaces`. A
@@ -142,8 +142,7 @@ Each space runs on its own [server](extension.md#the-server), with its own
 port, [start commands](configuration.md#start-commands), and [preview compiler](extension.md#the-preview-compiler).
 All spaces in a window share one [browser runtime](extension.md#the-browser-runtime).
 
-- A window's own space starts with the window.
-- Any other space starts the first time you switch to it, and keeps running
+- A space starts when you open it and keeps running
   after you switch away, so switching back is immediate.
 - Removing a space, deleting it from its `workbench.yaml`, or closing the
   window stops its server. Changing its `root` restarts it there the next
