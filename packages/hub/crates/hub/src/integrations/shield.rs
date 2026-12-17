@@ -460,20 +460,20 @@ fn recovery(status: &Value, root: &Path) -> Option<Value> {
     let permitted = match (server, tool, suffix) {
         (_, _, []) => true,
         ("shield", "mcp_setup", ["--pending", "review"]) => selection["pending"] == "review",
-        ("shield", "mcp_setup", args) => {
-            let args = if selection["repair"] == true {
-                args.strip_suffix(&["--repair"])?
+        ("shield", "mcp_setup", options) => {
+            let options = if selection["repair"] == true {
+                options.strip_suffix(&["--repair"])?
             } else {
-                args
+                options
             };
-            let args = if selection["remove"] == true {
-                args.strip_prefix(&["--remove"])?
+            let options = if selection["remove"] == true {
+                options.strip_prefix(&["--remove"])?
             } else {
-                args
+                options
             };
-            matches_agents(args, selection)
+            matches_agents(options, selection)
         }
-        ("hub", "setup", args) if selection["servers"] == json!(["shield"]) => match args {
+        ("hub", "setup", options) if selection["servers"] == json!(["shield"]) => match options {
             ["--server", "shield"] => true,
             ["--adopt", "--server", "shield"] => selection["adopt"] == true,
             ["--repair-hooks", "--server", "shield", agents @ ..] => {
@@ -501,9 +501,14 @@ fn matches_agents(args: &[&str], selection: &Value) -> bool {
     selection["agents"].as_array().is_some_and(|agents| {
         !agents.is_empty()
             && args.len() == 2 * agents.len()
-            && args.chunks_exact(2).zip(agents).all(|(pair, agent)| {
-                pair[0] == "--agent" && !pair[1].starts_with('-') && agent == pair[1]
-            })
+            && args
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(agents)
+                .all(|([flag, id], agent)| {
+                    *flag == "--agent" && !id.starts_with('-') && agent == id
+                })
     })
 }
 

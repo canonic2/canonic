@@ -1598,6 +1598,10 @@ fn write_codex_osc_7501_fixture(tools: &Path, received_prompt: &Path) {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one Codex terminal through its blocked, working and idle milestones"
+)]
 fn codex_terminal_osc_7501_milestones_report_blocked_working_and_idle() {
     let runtime = Runtime::new(json!({"version":2}));
     let tools = runtime.manager.temp().join("tools");
