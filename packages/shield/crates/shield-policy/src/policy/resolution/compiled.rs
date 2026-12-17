@@ -194,29 +194,12 @@ fn encode_custom(
     })
 }
 
-fn argv_batch_fields(rule: &Rule, read_targets: bool) -> bool {
+fn argv_batch_fields(rule: &Rule) -> bool {
     rule.conditions.as_object().is_some_and(|fields| {
         fields
             .keys()
             .all(|key| ["domain", "executable", "cwd", "arguments"].contains(&key.as_str()))
-    }) && rule.requirements.as_ref().is_none_or(|requirements| {
-        read_targets
-            && requirements
-                .as_object()
-                .is_some_and(|fields| fields.len() == 1)
-            && requirements["targets"]
-                .as_object()
-                .is_some_and(|targets| targets.len() == 2)
-            && requirements["targets"]["action"] == "read"
-            && requirements["targets"]["all"].is_object()
-    })
-}
-
-fn sole_regex(selector: &serde_json::Value) -> Option<&str> {
-    if selector.as_object()?.len() != 1 {
-        return None;
-    }
-    selector["regex"].as_str()
+    }) && rule.requirements.is_none()
 }
 
 impl Plan {
@@ -569,69 +552,11 @@ impl Plan {
                     _ => {}
                 }
             }
-            argv_batch_fields(rule, false)
+            argv_batch_fields(rule)
                 && rule
                     .conditions
                     .get("arguments")
                     .is_none_or(|grammar| grammar["kind"] == "any")
-        })
-    }
-
-    pub(crate) fn reader_glob_order_invariant(
-        &self,
-        executable: &str,
-        first_glob: usize,
-        checkpoint: &dyn Fn() -> Result<(), Error>,
-    ) -> Result<bool, Error> {
-        self.argv_batch_invariant(executable, checkpoint, |rule, reviewed| {
-            // Glob expansion already requires portable reader argv, and every
-            // expanded path starts with its directory, never `-`, so the
-            // indirect-effect guards cannot match one. The supplemental
-            // Baseline rules check each operand independently. An expansion
-            // consumed by a preceding value option (`tail -n dir/*`) goes
-            // unchecked, which is safe only because each of these rules'
-            // value options takes a number or keyword that the reader
-            // rejects before opening any file. A rule whose value option
-            // takes a path must not join this list.
-            if reviewed.contains(Behaviors::CONTAINER_READ)
-                && matches!(
-                    rule.id.as_str(),
-                    "read-cat-checked-operands"
-                        | "read-head-checked-operands"
-                        | "read-tail-checked-operands"
-                        | "read-wc-checked-operands"
-                        | "block-tail-indirect-effect"
-                        | "block-wc-indirect-effect"
-                )
-            {
-                return true;
-            }
-            if !argv_batch_fields(rule, true) {
-                return false;
-            }
-            let grammar = &rule.conditions["arguments"];
-            if grammar.is_null() || grammar["kind"] == "any" {
-                return true;
-            }
-            // Glob expansions emit non-option paths. Only a fixed prefix or
-            // an option value could consume one positionally. Model prefixes
-            // before expansion and values that cannot match file paths.
-            grammar["kind"] == "options"
-                && grammar.get("leading").is_none()
-                && grammar
-                    .get("optional_values")
-                    .is_none_or(|values| values.as_array().is_some_and(Vec::is_empty))
-                && grammar["prefix"].as_array().is_some_and(|prefix| {
-                    prefix
-                        .iter()
-                        .skip(first_glob)
-                        .all(|value| sole_regex(value) == Some("-[0-9]+"))
-                })
-                && grammar["values"].as_array().is_some_and(|values| {
-                    values.iter().all(|value| {
-                        matches!(sole_regex(&value["match"]), Some("[0-9]+" | "\\+?[0-9]+"))
-                    })
-                })
         })
     }
 

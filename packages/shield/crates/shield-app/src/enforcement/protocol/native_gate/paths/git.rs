@@ -580,10 +580,7 @@ fn output_content(invocation: &Invocation<'_>, reach: &Reach<'_>) -> Finding {
         "ls-files"
             if object_ids(rest)
                 && reach.guard.project_reads.is_none_or(|reads| {
-                    !reach
-                        .read_worktree()
-                        .unwrap_or(&reach.base)
-                        .starts_with(reads.root)
+                    !reads.readable(reach.read_worktree().unwrap_or(&reach.base))
                 }) =>
         {
             reach.scoped(&reach.pathspecs(rest, false), Scope::Folder)
@@ -649,7 +646,7 @@ fn filesystem_diff_reads(invocation: &Invocation<'_>, reach: &Reach<'_>) -> Opti
             && reach
                 .guard
                 .project_reads
-                .is_none_or(|reads| !path.starts_with(reads.root))
+                .is_none_or(|reads| !reads.readable(&path))
         {
             (Protection::Blocked, Some((*word).to_owned()))
         } else {
@@ -1044,7 +1041,7 @@ impl Reach<'_> {
         let located = classify(path, guard, Access::GitContent);
         if guard
             .project_reads
-            .is_some_and(|reads| path.starts_with(reads.root))
+            .is_some_and(|reads| reads.readable(path))
         {
             located
         } else {

@@ -65,9 +65,11 @@ pending requests and grant reviews you can still answer. Use
 `session_grant_revoke` to remove an active session grant.
 
 No mode opens Shield's own protections. `allow-all` keeps exactly what
-`shield disable` keeps: the `shield` operator CLI, shell syntax Shield cannot
-read, removals of protected paths, and anything that reaches Shield's state,
-history, cache, the per-user mode store or the policy files stay refused. Git
+`shield disable` keeps: `shield` commands that change settings or policy,
+shell syntax Shield cannot read, removals of protected paths, writes to
+Shield's state, history, cache, the per-user mode store or the policy files,
+and reads of them outside your approved folders stay refused. Reads inside
+the project and the folders you approved follow your read permission. Git
 commands that may replace the policy files keep their decision. Project read
 exclusions still refuse, and reads that require a sensitive-read approval still
 ask in the allow modes. A Codex command covered by a Shield-written

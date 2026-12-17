@@ -36,6 +36,8 @@ pub mod touch;
 mod windows;
 #[cfg(windows)]
 pub use windows::entry as windows_entry_identity;
+mod read_access;
+pub use read_access::{ReadAccess, resolve_existing};
 mod working_files;
 mod writers;
 pub use working_files::{FileSearch, StdinSource, WorkingFiles};

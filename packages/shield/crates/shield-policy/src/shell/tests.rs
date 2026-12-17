@@ -141,6 +141,8 @@ fn project_reader_globs_preserve_reader_and_path_policy() {
                 "operands":{"match":{"regex":".+"},"min":1}}},
             "requirements":{"targets":{"action":"read","all":{"within":{"root":"project"}}}},
             "on_unmet":{"decision":"deny","message":"Read inside the project."}}),
+        json!({"id":"listing","decision":"allow","conditions":{"domain":"argv",
+            "executable":{"one_of":["grep","ls"]},"arguments":{"kind":"any"}}}),
     ];
     let engine = |rules: &[Value]| {
         let document = crate::policy::rules::document(rules).unwrap().to_string();
@@ -153,11 +155,14 @@ fn project_reader_globs_preserve_reader_and_path_policy() {
     let evaluator = engine(&rules);
     let preview = |source| super::analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
 
-    let mixed = preview("wc -l README.md src/*");
-    assert_eq!(mixed["decision"], "allow", "{mixed}");
-    assert_eq!(mixed["coverage"], "project-reader-glob");
+    let arguments = |source| {
+        let result = preview(source);
+        assert_eq!(result["decision"], "allow", "{source}: {result}");
+        result["operations"][0]["request"]["arguments"].clone()
+    };
+    // Matches become the arguments the shell passes, in every command.
     assert_eq!(
-        mixed["operations"][0]["request"]["arguments"],
+        arguments("wc -l README.md src/*"),
         json!([
             "-l",
             "README.md",
@@ -166,21 +171,41 @@ fn project_reader_globs_preserve_reader_and_path_policy() {
             "src/two words.rs"
         ])
     );
-    for source in ["cat src/*.rs", "head -n 1 src/*", "tail -n 1 src/*"] {
+    assert_eq!(
+        arguments("ls src/t*"),
+        json!(["src/three.txt", "src/two words.rs"])
+    );
+    // A pattern that matches nothing reaches the program unchanged.
+    assert_eq!(
+        arguments("grep -r --include=*.yml acme src"),
+        json!(["-r", "--include=*.yml", "acme", "src"])
+    );
+    assert_eq!(arguments("wc -l src/?.rs"), json!(["-l", "src/?.rs"]));
+    for source in [
+        "cat src/*.rs",
+        "head -n 1 src/*",
+        "tail -n 1 src/*",
+        "wc -l src/../src/*",
+        "wc -l src/* && wc -l README.md",
+        "ls src/[ot]*",
+    ] {
         let result = preview(source);
         assert_eq!(result["decision"], "allow", "{source}: {result}");
     }
-    for source in [
-        "wc -l src/missing*",
-        "wc -l src/?.rs",
-        "wc -l src/.*",
-        "wc -l src/../src/*",
-        "wc -l src/* && wc -l README.md",
-        "wc -l --files0-from=src/list src/*",
-    ] {
+    // Bash may match `.` and `..`, and a later command may see files an
+    // earlier one created; neither is resolved.
+    for source in ["wc -l src/.*", "wc -l --files0-from=src/list src/*"] {
         let result = preview(source);
         assert_eq!(result["decision"], "ask", "{source}: {result}");
     }
+    let changed = preview("rm -f src/one.rs && wc -l src/*");
+    let operations = changed["operations"].as_array().unwrap();
+    assert!(
+        !operations.iter().any(|op| op["request"]["arguments"]
+            .to_string()
+            .contains("src/one.rs\",\"src/three")),
+        "{changed}"
+    );
     let settings = BTreeMap::from([("GLOBIGNORE".into(), "*.txt".into())]);
     let result = super::analyze_controlled(
         "wc -l src/*",
@@ -194,30 +219,34 @@ fn project_reader_globs_preserve_reader_and_path_policy() {
     .unwrap();
     assert_eq!(result["decision"], "ask", "{result}");
 
-    rules.push(json!({"id":"ordered-denial","decision":"deny",
+    // Rules decide the expanded arguments like any others.
+    rules.push(json!({"id":"expanded-denial","decision":"deny",
         "conditions":{"domain":"argv","executable":"wc","arguments":{"kind":"exact",
-            "values":["-l","src/two words.rs","src/three.txt","src/one.rs"]}}}));
-    let order_dependent =
-        super::analyze("wc -l src/*", Dialect::Bash, cwd, cwd, &engine(&rules)).unwrap();
-    assert_eq!(order_dependent["decision"], "ask", "{order_dependent}");
+            "values":["-l","src/one.rs","src/three.txt","src/two words.rs"]}}}));
+    let denied = super::analyze("wc -l src/*", Dialect::Bash, cwd, cwd, &engine(&rules)).unwrap();
+    assert_eq!(denied["decision"], "deny", "{denied}");
 
     let external = outside.path().join("external.txt");
     fs::write(&external, "external").unwrap();
-    symlink(external, root.path().join("src/external.txt")).unwrap();
+    symlink(&external, root.path().join("src/external.txt")).unwrap();
     assert_eq!(preview("wc -l src/*")["decision"], "deny");
     fs::remove_file(root.path().join("src/external.txt")).unwrap();
+    // Without dotglob, `*` skips names with a leading dot.
     fs::write(root.path().join("src/.hidden"), "hidden").unwrap();
-    assert_eq!(preview("wc -l src/*")["decision"], "ask");
-
+    assert!(!arguments("wc -l src/*").to_string().contains(".hidden"));
+    // Project folders read like any other, hidden or linked.
     let private = root.path().join(".private");
     fs::create_dir(&private).unwrap();
     fs::write(private.join("private-filename.txt"), "private").unwrap();
     symlink(&private, root.path().join("private-alias")).unwrap();
     for source in ["wc -l .private/*", "wc -l private-alias/*"] {
-        let result = preview(source);
-        assert_eq!(result["decision"], "ask", "{result}");
-        assert!(!result.to_string().contains("private-filename.txt"));
+        assert_eq!(preview(source)["decision"], "allow", "{source}");
     }
+    // A folder outside the read roots is never listed.
+    let source = format!("wc -l {}/*", outside.path().display());
+    let result = preview(&source);
+    assert_eq!(result["decision"], "ask", "{result}");
+    assert!(!result.to_string().contains("external.txt"), "{result}");
 }
 
 fn analyze(

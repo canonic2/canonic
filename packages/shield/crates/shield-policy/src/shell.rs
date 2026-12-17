@@ -245,7 +245,7 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         exit_bytes: 0,
     };
     let mut state = State::for_request(cwd, environment, dialect);
-    let decision = analysis.evaluate_root(&tree, &mut state)?;
+    let decision = analysis.visit(&tree, &mut state, 0)?;
     checkpoint()?;
     let result = Report::new(
         decision,
@@ -351,7 +351,6 @@ fn native_dialect(analysis: &Value) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RootArgv {
     StandaloneLiteral(structure::Span),
-    ReaderGlob,
     DirectList,
 }
 
@@ -445,51 +444,74 @@ fn inert_redirection(redirect: &structure::Redirection) -> Option<Coverage> {
 }
 
 impl Analysis<'_> {
-    fn evaluate_root(&mut self, tree: &Node, state: &mut State) -> Result<Decision, Error> {
-        let Some(arguments) = glob::reader_arguments(
-            tree,
-            self.dialect,
-            &self.context,
-            self.clients.reported,
-            self.working_files,
-            self.checkpoint,
-        )?
-        else {
-            return self.visit(tree, state, 0);
+    /// Expand unquoted pathname patterns as the shell will, from the folder
+    /// it lists now. A word stays unresolved when an earlier part of the
+    /// request may have changed the files or the working folder, or when its
+    /// matches cannot be established.
+    fn pathnames(
+        &self,
+        words: &[structure::Word],
+        state: &State,
+    ) -> Result<Option<Vec<structure::Word>>, Error> {
+        let [directory] = state.cwd_paths.as_slice() else {
+            return Ok(None);
         };
-        self.root_argv = Some(RootArgv::ReaderGlob);
-        let mut decision = self.literal_command(
-            arguments.span,
-            &arguments.words,
-            state,
-            0,
-            LiteralLaunch::default(),
-        )?;
-        if decision == Decision::Allow
-            && arguments.order_can_vary
-            && !self.evaluator.reader_glob_order_invariant(
-                &arguments.words[0],
-                arguments.first_glob,
-                self.checkpoint,
-            )?
+        if !matches!(self.dialect, Dialect::Bash | Dialect::Posix)
+            || state.cwd_unknown
+            || state.filesystem_unknown
+            || self
+                .working_files
+                .is_some_and(|scope| scope.filesystem_unknown)
+            || !words.iter().any(|word| glob::pattern(word).is_some())
         {
-            decision = Decision::Ask;
+            return Ok(None);
         }
-        if let [operation] = self.operations.as_mut_slice() {
-            operation.coverage = Coverage::ProjectReaderGlob;
-            operation.decision = decision;
-        } else {
-            // Keep every observed decision, but require review for effects the
-            // bounded single-reader model did not account for.
-            self.complete = false;
-            decision = self
-                .operations
-                .iter()
-                .fold(decision.max(Decision::Ask), |decision, op| {
-                    decision.max(op.decision)
-                });
+        let cwd = std::path::Path::new(&directory.physical);
+        let access = crate::location::ReadAccess::new(
+            std::path::Path::new(&self.context.project),
+            cwd,
+            self.evaluator.access_paths().clone(),
+        );
+        // A grep filter the shell would replace with file names is almost
+        // never meant; keep the rewrite that quotes it.
+        let grep_filter = expansion::quoted_grep_glob(words).is_some();
+        let mut size = directory.physical.len() + self.context.project.len();
+        let mut result = Vec::with_capacity(words.len());
+        for word in words {
+            let paths = match glob::pattern(word) {
+                Some(pattern) if glob::default_settings(self.clients.reported, pattern) => {
+                    crate::location::glob::expand(
+                        pattern,
+                        cwd,
+                        &access,
+                        self.working_files,
+                        self.checkpoint,
+                    )?
+                }
+                _ => None,
+            };
+            let Some(paths) = paths else {
+                size += word.raw.len();
+                result.push(word.clone());
+                continue;
+            };
+            if grep_filter && paths.first().is_some_and(|path| *path != word.raw) {
+                return Ok(None);
+            }
+            for path in paths {
+                size += path.len();
+                let mut resolved = word.clone();
+                resolved.literal = Some(path);
+                resolved.resolved = true;
+                result.push(resolved);
+            }
+            // Past the request bounds the pattern keeps its review and
+            // explicit-filename guidance instead of failing validation.
+            if result.len() > 257 || size > 65_536 {
+                return Ok(None);
+            }
         }
-        Ok(decision)
+        Ok(Some(result))
     }
 
     fn simple_command(
@@ -951,7 +973,10 @@ impl Analysis<'_> {
         // launches analyzed from here are treated as reading their own input.
         let piped = std::mem::take(&mut state.stdin_pipe);
         let written = words;
-        let resolved = positional_words(written, state, self.dialect, self.checkpoint)?;
+        let mut resolved = positional_words(written, state, self.dialect, self.checkpoint)?;
+        if let Some(expanded) = self.pathnames(&resolved, state)? {
+            resolved = expanded;
+        }
         let words = resolved.as_slice();
         if words.is_empty() {
             self.complete = false;
@@ -1170,8 +1195,10 @@ impl Analysis<'_> {
                         rewrite: expansion::quoted_grep_glob(words)
                             .map(ArgumentRewrite::QuoteGrepGlob)
                             .or_else(|| {
-                                glob::unresolved_reader_pattern(words)
-                                    .map(ArgumentRewrite::ListReaderFiles)
+                                words
+                                    .iter()
+                                    .find_map(glob::pattern)
+                                    .map(|pattern| ArgumentRewrite::ListFiles(pattern.to_owned()))
                             })
                             .or_else(|| {
                                 expansion::unresolved_quoted_variable(words)
@@ -1504,10 +1531,8 @@ impl Analysis<'_> {
         });
         let environment = self.clients.reported.filter(|_| {
             matches!(self.dialect, Dialect::Bash | Dialect::Posix)
-                && (matches!(
-                    self.root_argv,
-                    Some(RootArgv::StandaloneLiteral(_) | RootArgv::ReaderGlob)
-                ) || launch.list_execution_candidate)
+                && (matches!(self.root_argv, Some(RootArgv::StandaloneLiteral(_)))
+                    || launch.list_execution_candidate)
                 && environment_known
         });
         self.evaluator.evaluate_shell_argv(
@@ -2660,7 +2685,10 @@ fn literal_command_span(tree: &Node) -> Option<structure::Span> {
             words,
             redirections,
         } if redirections.is_empty()
-            && (words.iter().all(|word| word.literal.is_some())
+            // A pathname pattern runs nothing; it only becomes file names.
+            && (words
+                .iter()
+                .all(|word| word.literal.is_some() || glob::pattern(word).is_some())
                 || words
                     .first()
                     .and_then(|word| word.literal.as_deref())

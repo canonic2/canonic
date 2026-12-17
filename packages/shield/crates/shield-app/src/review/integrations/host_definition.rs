@@ -538,6 +538,10 @@ pub(in crate::review) fn committed(
 /// still hold the recorded content, and edited ones are rewritten only when
 /// the host is `selected`; a file Shield never wrote is never replaced. A
 /// `previous` definition for the other host is removed when `host` is written.
+#[expect(
+    clippy::too_many_lines,
+    reason = "plans both definition files in one ownership-checked pass"
+)]
 pub(in crate::review) fn prepare(
     host: &'static Host,
     root: &Path,

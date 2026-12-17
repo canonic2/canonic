@@ -96,6 +96,11 @@ access_paths:
   deny_write: [.shield/config.yml, .shield/rules.yml]
 ```
 
+Everything inside a readable folder can be read, including another
+checkout's `.shield/state/` and cache, and your own `~/.shield` folder if you
+list it. Only `deny_read` and Deny rules take reads away. Writes to Shield's
+state, cache and policy files stay protected in every folder.
+
 Grant entries use absolute native paths. A `.` entry names the project root,
 which is already included, so it changes nothing.
 Exclusions take project-relative or absolute paths and cover descendants, and

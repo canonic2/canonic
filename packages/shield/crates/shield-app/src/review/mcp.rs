@@ -1808,6 +1808,10 @@ fn review_tool(
 }
 
 /// Read-only listing and inspection tools.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one dispatch table for the read-only tools"
+)]
 fn inspection_tool(
     context: &Context,
     views: &mut views::Views,

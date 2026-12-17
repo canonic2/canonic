@@ -866,9 +866,6 @@ fn approved_folder_denial(approved: &Value, detail: &str, rule: &str) -> Option<
 fn operator_denial(receipt: &Value) -> Reply {
     let route = match receipt["operator_route"].as_str() {
         Some("hub-shield-confirmation") => return raw_deny("hub-shield-confirmation"),
-        Some("diagnostics") => {
-            "Use the doctor or status MCP tool for this connection. To inspect registration repair in another enrolled project, use mcp_setup_preview with that absolute project, explicit agents and repair: true. This preview writes nothing."
-        }
         Some("registration") => {
             "Use mcp_setup_preview with explicit agents and repair: true to inspect conflicting registrations, then mcp_setup for the user's exact confirmation. An absolute project can select another enrolled registration-repair target. Hub-managed hooks use hub setup --repair-hooks in the same project."
         }

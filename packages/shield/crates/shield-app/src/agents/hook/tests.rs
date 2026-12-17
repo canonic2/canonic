@@ -1128,19 +1128,8 @@ fn claude_reader_glob_checks_protected_matches_and_explains_unresolved_patterns(
     fs::write(src.join("one.rs"), "one").unwrap();
     assert_permitted(&call(root.path(), "claude", "wc -l src/*"), "claude");
 
-    let unresolved = call(root.path(), "claude", "wc -l src/missing*");
-    assert_eq!(
-        unresolved["hookSpecificOutput"]["permissionDecision"],
-        "ask"
-    );
-    assert!(
-        reason(&unresolved).contains("shell wildcard `src/missing*`"),
-        "{unresolved}"
-    );
-    assert!(
-        unresolved.to_string().contains("explicit filenames"),
-        "{unresolved}"
-    );
+    // Bash passes a pattern that matches nothing unchanged.
+    assert_permitted(&call(root.path(), "claude", "wc -l src/missing*"), "claude");
 
     std::os::unix::fs::symlink(root.path().join(".shield"), src.join("review")).unwrap();
     deny_fixture_reads(root.path(), &[".shield"]);
@@ -3971,25 +3960,30 @@ fn operator_cli_version_checks_follow_policy_without_opening_actions() {
 }
 
 #[test]
-fn operator_diagnostics_offer_administration_routes_without_session_grants() {
+fn read_only_shield_commands_follow_ordinary_policy_from_the_shell() {
     let (root, _) = fixture();
     for agent in ["claude", "codex"] {
         for command in [
             "shield --project /projects/acme doctor --json",
             "shield --no-debug-log doctor",
             "shield --debug-log-dir /tmp/acme status",
+            "shield rule list",
+            "shield setup --agent claude --dry-run",
         ] {
+            // The fixture has no rule for `shield`, so the host's ordinary
+            // unmatched handling applies; the operator boundary does not.
             let value = call(root.path(), agent, command);
-            assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
-            let context = value["hookSpecificOutput"]["additionalContext"]
-                .as_str()
-                .unwrap();
             assert!(
-                context.contains("doctor") && context.contains("mcp_setup"),
-                "{value}"
+                !value.to_string().contains("operator CLI"),
+                "{agent}: {command}: {value}"
             );
-            assert!(!context.contains("session_grant_propose"), "{value}");
         }
+        let change = call(root.path(), agent, "shield rule add");
+        assert_eq!(denial_decision(&change), "deny", "{agent}: {change}");
+        assert!(
+            change.to_string().contains("operator CLI"),
+            "{agent}: {change}"
+        );
     }
 }
 
@@ -6050,6 +6044,88 @@ fn explicit_file_search_leaves_names_to_the_host_and_denies_excluded_content() {
 }
 
 #[test]
+fn a_sibling_checkouts_shield_state_in_an_approved_read_folder_reads_unless_denied() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let parent = fixture.path().canonicalize().unwrap();
+    let sibling = parent.join("acme-feature");
+    fs::create_dir_all(sibling.join(".shield/state")).unwrap();
+    let state = sibling.join(".shield/state/history.txt");
+    fs::write(&state, "Acme").unwrap();
+    let denial = format!("[{}]", sibling.join(".shield/state").display());
+    for (project, deny, refused) in [("acme", "[]", false), ("acme-denied", &*denial, true)] {
+        let root = parent.join(project);
+        fs::create_dir_all(&root).unwrap();
+        let config = format!(
+            "schema_version: 2\npacks: []\naccess_paths:\n  read: [{}]\n  deny_read: {deny}\n",
+            parent.display()
+        );
+        let bundle = Bundle::capture(&config, &[], None).unwrap();
+        review::mcp::initialize_fixture(&root, &bundle);
+        // Content reads follow the developer's roots and denials.
+        let mut content = vec![tool(&root, "claude", "Read", &json!({"file_path":state}))];
+        for agent in ["claude", "codex"] {
+            content.push(call(&root, agent, &format!("cat '{}'", state.display())));
+            // Names follow ordinary policy whatever the denials say.
+            let listing = call(&root, agent, "ls ../acme-feature/.shield/state");
+            assert_ne!(denial_decision(&listing), "deny", "{agent}: {listing}");
+        }
+        for reply in content {
+            assert_eq!(denial_decision(&reply) == "deny", refused, "{reply}");
+            assert!(!reason(&reply).contains("review history"), "{reply}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn wildcards_resolve_like_bash_in_every_approved_read_root() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let parent = fixture.path().canonicalize().unwrap();
+    let root = parent.join("acme");
+    let registry = parent.join("acme-registry");
+    fs::create_dir_all(root.join("src/paths")).unwrap();
+    fs::create_dir_all(registry.join("packs/0.21.20")).unwrap();
+    fs::create_dir_all(registry.join("packs/0.21.21")).unwrap();
+    for file in ["src/paths.rs", "src/paths/git.rs", "src/paths/gate.rs"] {
+        fs::write(root.join(file), "Acme").unwrap();
+    }
+    let rules = crate::policy::rules::document(&[json!({
+        "id":"listing","decision":"allow",
+        "conditions":{"domain":"argv","executable":{"one_of":["wc","ls","grep"]},
+            "arguments":{"kind":"any"}},
+        "requirements":{"targets":{"action":"read","all":{"within":{"root":"read"}}}},
+        "on_unmet":{"decision":"deny","message":"Read approved paths."}
+    })])
+    .unwrap()
+    .to_string();
+    let config = format!(
+        "schema_version: 2\npacks: []\nrules: rules.yml\naccess_paths:\n  read: [{}]\n",
+        parent.display()
+    );
+    let bundle = Bundle::capture(&config, &[], Some(&rules)).unwrap();
+    review::mcp::initialize_fixture(&root, &bundle);
+    for agent in ["claude", "codex"] {
+        for source in [
+            "wc -l src/paths*.rs src/paths/*.rs".to_owned(),
+            format!("ls -d {}/packs/0.21.2*", registry.display()),
+            format!("grep -rl acme {} --include=*.yml", registry.display()),
+        ] {
+            let reply = call(&root, agent, &source);
+            let decision = denial_decision(&reply);
+            assert!(
+                decision.is_null() || decision == "allow",
+                "{agent} {source}: {reply}"
+            );
+        }
+    }
+    // A folder outside the read roots is never listed, so the rule's read
+    // check cannot pass there.
+    let denied = call(&root, "claude", "wc -l /etc/host*");
+    assert_eq!(denial_decision(&denied), "deny", "{denied}");
+    assert!(!denied.to_string().contains("/etc/hosts"), "{denied}");
+}
+
+#[test]
 fn claude_recursive_reads_use_the_decided_root_without_inspecting_descendants() {
     let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
@@ -7434,17 +7510,22 @@ fn grep_glob_rewrite_quotes_only_the_filter_value() {
         "claude",
     );
 
-    for source in [
+    let value = call(
+        root,
+        "claude",
         r#"grep -rn "$(printf acme)" src --include=*.ts"#,
-        "grep -r -- --include=*.ts src",
-    ] {
-        let value = call(root, "claude", source);
-        assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
-        assert!(
-            !reason(&value).contains("unquoted grep wildcard"),
-            "{value}"
-        );
-    }
+    );
+    assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(
+        !reason(&value).contains("unquoted grep wildcard"),
+        "{value}"
+    );
+    // After `--` the pattern is a search operand: the shell's expansion is
+    // what grep searches for, decided like any project read.
+    assert_permitted(
+        &call(root, "claude", "grep -r -- --include=*.ts src"),
+        "claude",
+    );
 
     let outside = assert_fs::TempDir::new().unwrap();
     let value = call(

@@ -179,14 +179,8 @@ pub struct Evaluator {
 }
 
 impl Evaluator {
-    pub(crate) fn reader_glob_order_invariant(
-        &self,
-        executable: &str,
-        first_glob: usize,
-        checkpoint: &dyn Fn() -> Result<(), Error>,
-    ) -> Result<bool, Error> {
-        self.plan
-            .reader_glob_order_invariant(executable, first_glob, checkpoint)
+    pub(crate) fn access_paths(&self) -> &super::AccessPaths {
+        self.effective.access_paths()
     }
 
     pub(crate) fn find_batch_invariant(
