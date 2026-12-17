@@ -74,16 +74,8 @@ fn unavailable(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one ordered description of every status and doctor finding"
-)]
 pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
     let coverage = &value["coverage"];
-    let published = coverage["installed_integrations"]
-        .as_array()
-        .is_some_and(|rows| rows.iter().any(|row| row["status"] == "installed"))
-        || coverage["legacy_interceptor"]["status"] == "installed";
     let project = &value["project_root"];
     let action = |tool: &'static str, argv: &[&str]| {
         project_action(project, "shield", tool, &json!({}), argv)
@@ -174,7 +166,17 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
     value["next_action"] = json!(guidance);
     value["summary"] = json!(summary);
     value["next"] = next;
-    value["enforcement_evidence"] = json!({
+    value["enforcement_evidence"] = enforcement_evidence(value, unwritable);
+    value["state"] = json!(state(value, unwritable, pending));
+}
+
+fn enforcement_evidence(value: &Value, unwritable: bool) -> Value {
+    let coverage = &value["coverage"];
+    let published = coverage["installed_integrations"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["status"] == "installed"))
+        || coverage["legacy_interceptor"]["status"] == "installed";
+    json!({
         "saved_policy":if value["policy_files"]["error"].is_string() {"unavailable"}
             else if value["enforcement"] == "disabled" {"disabled"} else {"enabled"},
         "published_hooks":if value["repair_needed"] == true && !unwritable
@@ -183,8 +185,11 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
             else if value["runtime_state"] == "absent" {"unchecked"} else {"absent"},
         "host_loading":"unchecked",
         "interception":"unchecked"
-    });
-    value["state"] = json!(if unwritable
+    })
+}
+
+fn state(value: &Value, unwritable: bool, pending: bool) -> &'static str {
+    if unwritable
         || value["policy_files"]["error"].is_string()
         || !value["path_access"]["error"].is_null()
     {
@@ -211,7 +216,7 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
         "mcp_only"
     } else {
         "unconfigured"
-    });
+    }
 }
 
 fn native_repair_action(value: &Value) -> Value {

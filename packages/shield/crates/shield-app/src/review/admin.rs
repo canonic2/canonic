@@ -117,13 +117,15 @@ pub(super) fn changed_files(files: &Value) -> impl Iterator<Item = &Value> {
         .filter(|file| file["before"] != file["after"])
 }
 
-/// Whether a setup review's only changed file creates the Codex prefix rules
-/// file. An ignore entry beside it counts as another change.
+/// Only a single rules file can use the abbreviated terminal review.
 pub(super) fn only_creates_codex_rules(files: &Value) -> bool {
+    creates_rules(changed_files(files))
+}
+
+fn creates_rules<'a>(mut changed: impl Iterator<Item = &'a Value>) -> bool {
     let Some(path) = integrations::prefix_rules::codex_path() else {
         return false;
     };
-    let mut changed = changed_files(files);
     changed.next().is_some_and(|file| {
         file["path"] == path && file["before"].is_null() && file["after"].is_string()
     }) && changed.next().is_none()
@@ -196,7 +198,13 @@ impl Prepared {
         plan.previous.is_some()
             && plan.previous == plan.desired
             && self.review["private_definition_access"].is_null()
-            && only_creates_codex_rules(&self.review["files"])
+            // Deferring the rules also defers their generated ignore file.
+            // An edit to an existing ignore file still requires review.
+            && creates_rules(changed_files(&self.review["files"]).filter(|file| {
+                !(file["path"] == integrations::prefix_rules::CODEX_RULES_IGNORE
+                    && file["before"].is_null()
+                    && file["after"] == integrations::prefix_rules::CODEX_RULES_IGNORE_NEW)
+            }))
             && super::uses_explicit_policy(Path::new(&self.root))
     }
 

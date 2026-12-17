@@ -6,26 +6,29 @@ use std::path::Path;
 
 mod index;
 mod retained;
+mod workspace;
 pub(in crate::review) use index::{ignored, require_untracked};
 pub(crate) use retained::Retained;
 pub(in crate::review) use retained::retain;
+pub(super) use workspace::seed_workspace;
 
 /// Shield never replaces a file it did not write; only moving it repairs this.
 const UNOWNED: &str =
     "agent prefix rules file is not Shield's; move it aside, then run shield mcp setup";
-pub(super) const CODEX_RULES_IGNORE: &str = ".codex/rules/.gitignore";
+pub(in crate::review) const CODEX_RULES_IGNORE: &str = ".codex/rules/.gitignore";
+/// The ignore file Shield creates when none exists.
+pub(in crate::review) const CODEX_RULES_IGNORE_NEW: &str = "/shield.rules\n";
 
 /// Install the ignore entry before publishing machine-specific rules. Retain
 /// existing entries and append after any patterns that could re-include it.
 fn home_prefix_ignore(root: &Path) -> Result<Option<files::Change>, Error> {
-    const ENTRY: &str = "/shield.rules";
     let before = files::read(root, CODEX_RULES_IGNORE)?;
     let source = before.as_deref().unwrap_or_default();
     if source
         .lines()
         .rev()
         .find(|line| !line.is_empty() && !line.starts_with('#'))
-        == Some(ENTRY)
+        == Some(CODEX_RULES_IGNORE_NEW.trim_end())
     {
         return Ok(None);
     }
@@ -34,7 +37,7 @@ fn home_prefix_ignore(root: &Path) -> Result<Option<files::Change>, Error> {
     } else {
         "\n"
     };
-    let after = format!("{source}{separator}{ENTRY}\n");
+    let after = format!("{source}{separator}{CODEX_RULES_IGNORE_NEW}");
     Ok(Some(files::Change {
         path: CODEX_RULES_IGNORE.into(),
         before,

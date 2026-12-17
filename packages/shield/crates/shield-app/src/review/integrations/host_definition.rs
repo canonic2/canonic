@@ -540,10 +540,6 @@ pub(in crate::review) fn committed(
 /// `previous` definition for the other host is removed when `host` is written.
 /// `selected` lists the direct installations handed over to this host, whose
 /// optional hooks the definition keeps.
-#[expect(
-    clippy::too_many_lines,
-    reason = "plans both definition files in one ownership-checked pass"
-)]
 pub(in crate::review) fn prepare(
     host: &'static Host,
     root: &Path,
@@ -632,39 +628,7 @@ pub(in crate::review) fn prepare(
     if current[0].is_some() && candidate.equivalent(&desired) {
         desired.shared = candidate.shared;
     } else {
-        // Existing shared scope wins over the receipt, which in turn wins
-        // over a selection hint. A fresh project never gets optional plugins
-        // merely because this build knows how to render them.
-        let actual = current[0]
-            .as_deref()
-            .and_then(|text| crate::policy::parse::<serde_json::Value>(text).ok());
-        let present = actual.as_ref().and_then(|value| value["hooks"].as_array());
-        let hinted = if current[0].is_none() && previous.is_none() {
-            crate::agents::hub_workspace::selected_agents(root)
-        } else {
-            Vec::new()
-        };
-        let handed_over = selected.unwrap_or_default();
-        let mut next: serde_json::Value =
-            crate::policy::parse(&desired.shared).map_err(|_| Error::Invalid(host.changed))?;
-        if let Some(hooks) = next["hooks"].as_array_mut() {
-            hooks.retain(|hook| match hook["agents"][0].as_str() {
-                // A handed-over direct installation moves into the definition.
-                Some(id @ ("copilot-cli" | "opencode")) => {
-                    handed_over.iter().any(|a| a == id)
-                        || match (present, previous) {
-                            (Some(rows), _) => {
-                                rows.iter().any(|old| old["agents"] == hook["agents"])
-                            }
-                            (None, Some(old)) => old.covers(id),
-                            _ => hinted.iter().any(|a| a == id),
-                        }
-                }
-                _ => true,
-            });
-        }
-        desired.shared =
-            crate::policy_files::render(&next).map_err(|_| Error::Invalid(host.changed))?;
+        retain_optional_hooks(root, previous, &current, selected, &mut desired)?;
     }
     let texts = desired.texts();
     for ((path, before), after) in paths.into_iter().zip(current).zip(texts) {
@@ -675,6 +639,46 @@ pub(in crate::review) fn prepare(
         });
     }
     Ok(Some(desired))
+}
+
+fn retain_optional_hooks(
+    root: &Path,
+    previous: Option<&Definition>,
+    current: &[Option<String>; 2],
+    handed_over: Option<&[String]>,
+    desired: &mut Definition,
+) -> Result<(), Error> {
+    let host = desired.host();
+    // Existing shared scope wins over the receipt, which in turn wins
+    // over a selection hint. A fresh project never gets optional plugins
+    // merely because this build knows how to render them.
+    let actual = current[0]
+        .as_deref()
+        .and_then(|text| crate::policy::parse::<serde_json::Value>(text).ok());
+    let present = actual.as_ref().and_then(|value| value["hooks"].as_array());
+    let selected = if current[0].is_none() && previous.is_none() {
+        crate::agents::hub_workspace::selected_agents(root)
+    } else {
+        Vec::new()
+    };
+    let mut next: serde_json::Value =
+        crate::policy::parse(&desired.shared).map_err(|_| Error::Invalid(host.changed))?;
+    if let Some(hooks) = next["hooks"].as_array_mut() {
+        hooks.retain(|hook| match hook["agents"][0].as_str() {
+            Some(id @ ("copilot-cli" | "opencode")) => {
+                handed_over.unwrap_or_default().iter().any(|a| a == id)
+                    || match (present, previous) {
+                        (Some(rows), _) => rows.iter().any(|old| old["agents"] == hook["agents"]),
+                        (None, Some(old)) => old.covers(id),
+                        _ => selected.iter().any(|a| a == id),
+                    }
+            }
+            _ => true,
+        });
+    }
+    desired.shared =
+        crate::policy_files::render(&next).map_err(|_| Error::Invalid(host.changed))?;
+    Ok(())
 }
 
 /// The owned definition's state: `installed`, `missing` or `changed`.

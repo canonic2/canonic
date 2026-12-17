@@ -530,10 +530,6 @@ fn inspection_page_schema() -> Value {
     )
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "a flat catalog of policy tool definitions"
-)]
 fn policy_inventory() -> Vec<Definition> {
     let mut tools: Vec<Definition> = vec![
         (
@@ -632,18 +628,22 @@ fn policy_inventory() -> Vec<Definition> {
             "Ask the person to approve one owned proposal in Shield's form. Use its opaque proposal_id. The server retains the reviewed data. The tool returns the applied outcome or refusal.",
             || object(json!({"proposal_id":id()}), &["proposal_id"]),
         ),
-        (
-            "policy_apply",
-            "Write a proposal to the policy files with per-call user approval. Copy its returned apply_arguments unchanged.",
-            || {
-                object(
-                    json!({"proposal_id":id(),"candidate_digest":string(),"changes":{"type":"array","maxItems":4096,"items":{"type":"object"}},"review":object(json!({"packs":{"type":"object"},"comparison":{"type":"object"}}), &["packs", "comparison"])}),
-                    &["proposal_id", "candidate_digest", "changes", "review"],
-                )
-            },
-        ),
+        policy_apply(),
     ]);
     tools
+}
+
+fn policy_apply() -> Definition {
+    (
+        "policy_apply",
+        "Write a proposal to the policy files with per-call user approval. Copy its returned apply_arguments unchanged.",
+        || {
+            object(
+                json!({"proposal_id":id(),"candidate_digest":string(),"changes":{"type":"array","maxItems":4096,"items":{"type":"object"}},"review":object(json!({"packs":{"type":"object"},"comparison":{"type":"object"}}), &["packs", "comparison"])}),
+                &["proposal_id", "candidate_digest", "changes", "review"],
+            )
+        },
+    )
 }
 
 fn pack_remove() -> Definition {

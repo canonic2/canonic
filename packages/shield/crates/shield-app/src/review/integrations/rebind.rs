@@ -46,7 +46,7 @@ fn resume_inner(context: &Context, initial: &State) -> Result<(), Error> {
     let Some(previous) = registration(&initial.operator)? else {
         // An adopted registration gets the agent outputs its policy produces.
         if adopt_host(context, initial)? {
-            agent_outputs::resume(context, None)?;
+            agent_outputs::after_adoption(context)?;
         }
         return Ok(());
     };
