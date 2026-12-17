@@ -44,6 +44,16 @@ impl Frame {
         }
     }
 
+    /// Whether its body can run again after its own later steps.
+    pub(super) fn repeats(&self) -> bool {
+        self.kind == Kind::Loop
+    }
+
+    /// Whether a path that left this scope early may have changed files.
+    pub(super) fn changed_filesystem(&self) -> bool {
+        self.exits.iter().any(|(_, exit)| exit.filesystem_unknown)
+    }
+
     pub(super) fn merge(self, state: &mut State) {
         for (_, mut exit) in self.exits {
             exit.stopped = false;
