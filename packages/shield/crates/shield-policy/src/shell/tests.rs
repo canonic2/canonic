@@ -249,6 +249,62 @@ fn project_reader_globs_preserve_reader_and_path_policy() {
     assert!(!result.to_string().contains("external.txt"), "{result}");
 }
 
+#[test]
+fn loop_reads_see_files_that_a_later_step_of_the_loop_changes() {
+    use crate::configuration::Candidate;
+    use crate::policy::Scope;
+
+    let root = assert_fs::TempDir::new().unwrap();
+    let cwd = root.path().to_str().unwrap();
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src/a.txt"), "a").unwrap();
+    let rules = [
+        json!({"id":"reader","decision":"allow","conditions":{"domain":"argv",
+            "executable":{"one_of":["cat","sort"]},"arguments":{"kind":"any"}},
+            "requirements":{"targets":{"action":"read","all":{"within":{"root":"project"}}}},
+            "on_unmet":{"decision":"deny"}}),
+        json!({"id":"other","decision":"allow","conditions":{"domain":"argv",
+            "executable":{"one_of":["ln","true","echo"]},"arguments":{"kind":"any"}}}),
+    ];
+    let document = crate::policy::rules::document(&rules).unwrap().to_string();
+    let candidate = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+        .unwrap()
+        .capture(&[], Some(&document))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, candidate)]).unwrap();
+    let decide = |source: &str| {
+        super::analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap()["decision"].clone()
+    };
+    // A later pass reads the link an earlier pass created, so the wildcard
+    // cannot be resolved from the files that exist before the loop.
+    for source in [
+        "while true; do cat src/*; ln -s /acme/secret src/z; done",
+        "until cat src/*; do ln -s /acme/secret src/z; done",
+        "while true; do cat src/*; (ln -s /acme/secret src/z); done",
+        "while true; do cat src/*; ln -s /acme/secret src/z & done",
+        "while true; do cat src/*; if true; then ln -s /acme/secret src/z; fi; done",
+        "while true; do cat src/*; echo x > src/z; done",
+        "for ((;;)); do cat src/*; ln -s /acme/secret src/z; done",
+        "for i in $X; do cat src/*; ln -s /acme/secret src/z; done",
+        "while true; do sort src/*; ln -s /acme/secret src/z; done",
+        "while true; do sort src/*; true < <(ln -s /acme/secret src/z); done",
+        "while true; do sort src/*; true <<EOF\n$(ln -s /acme/secret src/z)\nEOF\ndone",
+    ] {
+        assert_ne!(decide(source), "allow", "{source}");
+    }
+    // Loops whose steps are known to change no files still read the files
+    // that exist now. Like a sequence, a loop treats other commands, such as
+    // `cat`, as possible changes.
+    for source in [
+        "while true; do sort src/*; done",
+        "while true; do sort src/*; echo done; done",
+        "until true; do sort src/*; done",
+        "while true; do sort src/* <<EOF\nplain text\nEOF\ndone",
+    ] {
+        assert_eq!(decide(source), "allow", "{source}");
+    }
+}
+
 fn analyze(
     source: &str,
     dialect: Dialect,
