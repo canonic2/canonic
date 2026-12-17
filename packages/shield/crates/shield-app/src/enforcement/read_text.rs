@@ -62,13 +62,7 @@ impl Binding {
             return Err(());
         }
         let roots = crate::location::Observer::readable_roots(root, cwd, paths).ok_or(())?;
-        if canonical != path
-            || !roots.iter().any(|root| canonical.starts_with(root))
-            || (!canonical.starts_with(root)
-                && roots
-                    .iter()
-                    .any(|root| crate::layout::in_shield_files(root, &canonical)))
-        {
+        if canonical != path || !roots.iter().any(|root| canonical.starts_with(root)) {
             return Err(());
         }
         let metadata = fs::symlink_metadata(&canonical).map_err(|_| ())?;
@@ -413,10 +407,10 @@ mod private_namespace_tests {
     }
 
     #[test]
-    fn user_state_reads_stay_private_outside_the_project() {
+    fn user_state_reads_follow_the_developers_read_roots() {
         if !crate::test_support::isolated_home(concat!(
             module_path!(),
-            "::user_state_reads_stay_private_outside_the_project"
+            "::user_state_reads_follow_the_developers_read_roots"
         )) {
             return;
         }
@@ -433,6 +427,8 @@ mod private_namespace_tests {
         std::fs::write(ordinary.join("notes.txt"), "ordinary text").unwrap();
         let project = assert_fs::TempDir::new().unwrap();
         let root = project.path().canonicalize().unwrap();
+        // Listing the user's Shield folder as a read root opens it to reads;
+        // the developer closes it again with an explicit denial.
         let paths = serde_json::from_value(serde_json::json!({
             "read": [home.join(".shield"), ordinary],
         }))
@@ -443,6 +439,31 @@ mod private_namespace_tests {
                 &root,
                 private.join("profile.txt").to_str().unwrap(),
                 &paths
+            )
+            .is_ok()
+        );
+        let closed = serde_json::from_value(serde_json::json!({
+            "read": [home.join(".shield"), ordinary],
+            "deny_read": [home.join(".shield/sdk-read-profiles")],
+        }))
+        .unwrap();
+        assert!(
+            Binding::open_scoped(
+                &root,
+                &root,
+                private.join("profile.txt").to_str().unwrap(),
+                &closed
+            )
+            .is_err()
+        );
+        // Without a read root there, the user's Shield folder stays private.
+        let unlisted = serde_json::from_value(serde_json::json!({"read": [ordinary]})).unwrap();
+        assert!(
+            Binding::open_scoped(
+                &root,
+                &root,
+                private.join("profile.txt").to_str().unwrap(),
+                &unlisted
             )
             .is_err()
         );

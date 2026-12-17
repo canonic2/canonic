@@ -28,7 +28,6 @@ pub(crate) struct Report {
 pub(crate) enum ReportCoverage {
     SingleLiteralInvocation,
     StructuredLiteralOperations,
-    ProjectReaderGlob,
     Partial,
 }
 impl Report {
@@ -58,9 +57,6 @@ impl Report {
         )?;
         let coverage = if !complete || operations.iter().any(Operation::interpreter_needs_review) {
             ReportCoverage::Partial
-        } else if matches!(operations.as_slice(), [op] if op.coverage == Coverage::ProjectReaderGlob)
-        {
-            ReportCoverage::ProjectReaderGlob
         } else if matches!(structure, structure::Node::Command { .. })
             && !operations
                 .iter()
@@ -439,7 +435,6 @@ pub(crate) enum Coverage {
     ResolvedControlTransfer,
     Partial,
     LiteralArgv,
-    ProjectReaderGlob,
     ControlTransfer,
     IndirectExecution,
     UnvalidatedFindExec,
@@ -673,7 +668,7 @@ pub(super) enum Data {
 }
 pub(crate) enum ArgumentRewrite {
     QuoteGrepGlob(String),
-    ListReaderFiles(String),
+    ListFiles(String),
     ResolveVariable(String),
 }
 

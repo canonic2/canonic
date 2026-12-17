@@ -167,6 +167,7 @@ pub(in crate::review) fn prepare_with(
     )
 }
 
+#[derive(Clone, Copy)]
 enum Purpose {
     Initial,
     Review,
@@ -206,6 +207,10 @@ pub(in crate::review) fn current(
             .is_none())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one ordered setup planning sequence for every purpose"
+)]
 fn prepare_selection(
     root: &Path,
     meta: &Value,

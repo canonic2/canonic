@@ -530,6 +530,10 @@ fn inspection_page_schema() -> Value {
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "a flat catalog of policy tool definitions"
+)]
 fn policy_inventory() -> Vec<Definition> {
     let mut tools: Vec<Definition> = vec![
         (

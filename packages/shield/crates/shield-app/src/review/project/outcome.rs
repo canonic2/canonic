@@ -74,6 +74,10 @@ fn unavailable(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one ordered description of every status and doctor finding"
+)]
 pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
     let coverage = &value["coverage"];
     let published = coverage["installed_integrations"]

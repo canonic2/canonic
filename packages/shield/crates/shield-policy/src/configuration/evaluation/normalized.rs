@@ -391,11 +391,11 @@ fn reason(
     use Coverage as C;
     let rewrite =
         |message: &str, alternative: &str| (1, message.to_owned(), vec![alternative.to_owned()]);
-    if let Some(ArgumentRewrite::ListReaderFiles(pattern)) = operation.argument_rewrite() {
+    if let Some(ArgumentRewrite::ListFiles(pattern)) = operation.argument_rewrite() {
         return (!denied).then(|| {
             (
                 3,
-                format!("uses the shell wildcard `{pattern}`, whose files Shield could not verify"),
+                format!("uses the shell wildcard `{pattern}`, whose files Shield could not list"),
                 vec!["List the intended files, then retry with explicit filenames.".into()],
             )
         });
@@ -415,7 +415,7 @@ fn reason(
             "requires shell analysis review because Shield cannot inspect the code the interpreter runs. The arguments match an Allow rule".into(),
             vec!["For recurring trusted commands, use the pack's execution setting if available or review a bounded rule with trust_execution. For a one-off, request one-time approval.".into()],
         ),
-        _ if authored && !denied && !matches!(operation.coverage, C::LiteralArgv | C::ProjectReaderGlob) => return None,
+        _ if authored && !denied && operation.coverage != C::LiteralArgv => return None,
         C::IndirectExecution if operation.has_unresolved_docker_entrypoint() => (
             0,
             "uses an image whose entrypoint Shield cannot determine from the request".into(),
@@ -449,12 +449,7 @@ fn reason(
         C::ComputedAssignment => (2,"sets a shell variable from a value known only when it runs, so the user decides".into(),vec![]),
         C::BackgroundJobKill => (2,"signals a PID originating from a background job in this request; runtime ownership is unverified, so the user decides".into(),vec![]),
         C::RuntimeStatusArguments => (2,"uses an exit status known only when it runs, so the user decides".into(),vec![]),
-        C::ProjectReaderGlob if operation.evaluation()?.decision == Decision::Allow => (
-            3,
-            "uses a shell wildcard whose file order can affect the policy decision".into(),
-            vec!["List the intended files in the required order and retry with explicit filenames.".into()],
-        ),
-        C::LiteralArgv | C::ProjectReaderGlob => {
+        C::LiteralArgv => {
             let evaluated = operation.evaluation()?;
             if !denied && evaluated.unmatched_ask()
                 && let Some(PolicyRequest::Normalized(Input::Web { action, method: Some(method), .. })) = operation.policy_request()
@@ -503,9 +498,7 @@ fn item(
         && !assignment_arguments
         && !matches!(
             operation.coverage,
-            Coverage::BackgroundJobKill
-                | Coverage::RuntimeStatusArguments
-                | Coverage::ProjectReaderGlob
+            Coverage::BackgroundJobKill | Coverage::RuntimeStatusArguments
         )
         && let Some(request) = operation.request()
     {

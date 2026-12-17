@@ -528,8 +528,10 @@ grep -n -A1 PATTERN`, reads only its input and meets a read requirement. A
 recursive search reads every existing entry below each directory, hidden ones
 included, and follows no descendant links; without a path it checks the working
 directory. `--include`, `--exclude` and `--exclude-dir` are accepted but do not
-narrow the checked footprint. Quote the wildcard so grep receives it literally,
-for example `--include='*.prisma'`. Options can follow the operands, as in
+narrow the checked footprint. An unquoted `--include=*.prisma` reaches grep
+unchanged when no file in the working directory matches it, as in the shell;
+when a file does match, Shield asks you to quote the wildcard so grep receives
+it literally, for example `--include='*.prisma'`. Options can follow the operands, as in
 `grep -n PATTERN -A 45 FILE`, when the option and a separate value name no
 existing path; under `POSIXLY_CORRECT` grep would read those words as files.
 `-R`, BSD `-S`/`-O`, a bare `-C` or `--context`

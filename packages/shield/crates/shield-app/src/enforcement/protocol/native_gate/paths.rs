@@ -1,6 +1,6 @@
 //! Submitted path protection, with cwd evidence and explicit destructive operand roles.
 use super::{Path, Value};
-use crate::location::{lexical_path, native_name, native_path_within as within};
+use crate::location::{lexical_path, native_name, native_path_within as within, resolve_existing};
 use std::path::{Component, PathBuf};
 
 use crate::review::{
@@ -47,33 +47,40 @@ impl Guard<'_> {
             .is_some_and(|paths| paths.explicit_access)
     }
 
-    /// Whether the active project excludes any content from reads.
+    /// Whether the developer excludes any content from reads.
     fn denies_reads(self) -> bool {
         self.project_reads
-            .is_some_and(|reads| !reads.denied.is_empty())
+            .is_some_and(|reads| reads.access.denies_any())
     }
 }
 
+/// The shared read rule for one request, plus the native guard's own state.
 pub(super) struct ProjectReads<'a> {
     root: &'a Path,
-    denied: Vec<(&'a str, PathBuf, PathBuf)>,
+    access: crate::location::ReadAccess<'a>,
     explicit_access: bool,
     managed: std::cell::OnceCell<crate::agents::hub_workspace::ManagedRoots>,
 }
 
 impl<'a> ProjectReads<'a> {
-    pub(super) fn new(root: &'a Path, entries: &'a [String]) -> Self {
-        let denied = entries
-            .iter()
-            .map(|entry| {
-                let declared = root.join(crate::configuration::AccessPaths::exclusion_name(entry));
-                let resolved = resolve_existing(&declared);
-                (entry.as_str(), declared, resolved)
-            })
-            .collect();
+    /// The project alone as the approved read root, with these denials.
+    #[cfg(test)]
+    pub(super) fn new(root: &'a Path, entries: &[String]) -> Self {
+        let mut paths = crate::configuration::AccessPaths::default();
+        paths.deny_read = entries.to_vec();
+        Self::approved(root, root, paths)
+    }
+
+    /// Every read root the developer approved for this request: the project,
+    /// its `access_paths` folders and verified Hub sibling checkouts.
+    pub(super) fn approved(
+        root: &'a Path,
+        cwd: &'a Path,
+        paths: crate::configuration::AccessPaths,
+    ) -> Self {
         Self {
             root,
-            denied,
+            access: crate::location::ReadAccess::new(root, cwd, paths),
             explicit_access: false,
             managed: std::cell::OnceCell::new(),
         }
@@ -84,13 +91,13 @@ impl<'a> ProjectReads<'a> {
         self
     }
 
-    fn denies(&self, path: &Path, descendants: bool) -> Option<&'a str> {
-        self.denied.iter().find_map(|(entry, declared, resolved)| {
-            [declared, resolved]
-                .iter()
-                .any(|excluded| within(path, excluded) || (descendants && within(excluded, path)))
-                .then_some(*entry)
-        })
+    fn denies(&self, path: &Path, descendants: bool) -> Option<&str> {
+        self.access.denied(path, descendants)
+    }
+
+    /// Whether `path` is inside an approved read root.
+    pub(super) fn readable(&self, path: &Path) -> bool {
+        self.access.approved(path)
     }
 }
 
@@ -573,7 +580,9 @@ pub(super) fn operator_route(value: &Value, cwd: &Path) -> Option<&'static str> 
                     {
                         return Some("hub-shield-confirmation");
                     }
-                    if shield && (version_only(arguments) || help_only(arguments)) {
+                    if shield
+                        && (version_only(arguments) || help_only(arguments) || read_only(arguments))
+                    {
                         return None;
                     }
                     let server = arguments.as_array().is_some_and(|arguments| {
@@ -727,11 +736,64 @@ fn recovery_category(arguments: &Value) -> &'static str {
         command = words.next();
     }
     match (command, words.next()) {
-        (Some("doctor" | "status"), _) => "diagnostics",
         (Some("setup"), _) | (Some("mcp"), Some("setup" | "remove")) => "registration",
         (Some("rule" | "pack" | "policy"), _) => "policy",
         _ => "administration",
     }
+}
+
+/// Command groups that precede a verb in `shield <noun>... <verb>`.
+const OPERATOR_NOUNS: &[&str] = &[
+    "docs",
+    "docker",
+    "grant",
+    "history",
+    "mcp",
+    "mode",
+    "pack",
+    "policy",
+    "policy-draft",
+    "protection",
+    "registry",
+    "request",
+    "rule",
+    "sdk",
+    "session",
+    "suggestion",
+    "token",
+];
+
+/// Verbs that only show, check or preview and change nothing.
+const OPERATOR_READ_VERBS: &[&str] = &[
+    "compare", "doctor", "evaluate", "info", "inspect", "list", "read", "search", "show", "status",
+];
+
+/// A Shield command that changes nothing: an inspection verb, or any
+/// command's `--dry-run` preview. Agents run these from the shell like any
+/// other read-only program; ordinary policy and path guards still decide it.
+fn read_only(arguments: &Value) -> bool {
+    let Some(arguments) = arguments.as_array() else {
+        return false;
+    };
+    let mut words = arguments.iter().filter_map(Value::as_str);
+    if arguments
+        .iter()
+        .take_while(|word| *word != "--")
+        .any(|word| word == "--dry-run")
+    {
+        return true;
+    }
+    let verb = loop {
+        match words.next() {
+            Some("--project" | "--debug-log-dir" | "--cache-dir") => {
+                words.next();
+            }
+            Some(word) if word.starts_with('-') => {}
+            Some(word) if OPERATOR_NOUNS.contains(&word) => {}
+            other => break other,
+        }
+    };
+    verb.is_some_and(|verb| OPERATOR_READ_VERBS.contains(&verb))
 }
 
 /// Clap prints the top-level version and exits before running Shield.
@@ -1105,9 +1167,9 @@ fn denied_read(path: &Path, guard: Guard<'_>, descendants: bool) -> Finding {
 fn unverified_read(guard: Guard<'_>) -> Finding {
     guard
         .project_reads
-        .and_then(|reads| reads.denied.first())
+        .and_then(|reads| reads.access.first_denied())
         .map_or((Protection::None, None), |entry| {
-            (Protection::DeniedRead, Some(entry.0.to_owned()))
+            (Protection::DeniedRead, Some(entry.to_owned()))
         })
 }
 
@@ -1149,8 +1211,8 @@ pub(super) fn recursive_read(path: &str, cwd: &Path, guard: Guard<'_>, search: &
     }
 }
 
-// The active project supplies content exclusions. The existing protections
-// still own changes to policy and settings and access outside the project.
+// The shared read rule decides reads inside approved read roots. The fixed
+// protections own changes to policy and settings and reads outside them.
 fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     if access.reads_content()
         && guard
@@ -1159,17 +1221,15 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     {
         return Protection::DeniedRead;
     }
-    // Project reads precede every fixed path group; only explicit exclusions
-    // restrict them. Mutating accesses never take this branch.
-    // The project root is canonical, but a host may submit an alias of it,
-    // such as macOS /var for /private/var. Callers classify the resolved path
-    // too, so an alias gains no access its target lacks. A relative path names
-    // a file in some other repository; Shield's own folder must not resolve it.
+    // Reads inside any approved read root precede every fixed path group,
+    // including Shield's own state and the user's Shield folder; only the
+    // developer's explicit denials restrict them. Mutating accesses never
+    // take this branch. Callers classify the resolved path too, so an alias
+    // gains no access its target lacks.
     if access.follows_project_reads()
-        && guard.project_reads.is_some_and(|reads| {
-            within(path, reads.root)
-                || path.is_absolute() && within(&resolve_existing(path), reads.root)
-        })
+        && guard
+            .project_reads
+            .is_some_and(|reads| reads.readable(path))
     {
         return Protection::None;
     }
@@ -1299,8 +1359,8 @@ fn project_runtime_path(path: &Path) -> bool {
     }) || explicit_policy(path) == Some(true)
 }
 
-/// Bounded SDK reads share project exclusions and permission with native reads.
-/// Outside the project, private storage and host configuration stay protected.
+/// Bounded SDK reads apply the same read rule as native reads. Outside the
+/// approved read roots, private storage and host configuration stay protected.
 /// The operand is already canonical.
 pub(crate) fn read_allowed(
     path: &Path,
@@ -1310,7 +1370,7 @@ pub(crate) fn read_allowed(
     explicit_access: bool,
 ) -> bool {
     let project_reads =
-        ProjectReads::new(root, &paths.deny_read).with_explicit_access(explicit_access);
+        ProjectReads::approved(root, root, paths.clone()).with_explicit_access(explicit_access);
     classify(
         path,
         Guard {
@@ -1366,29 +1426,6 @@ fn submitted_path(s: &str, cwd: &Path) -> PathBuf {
         PathBuf::from(s)
     } else {
         cwd.join(s)
-    }
-}
-
-// Resolve existing ancestors too: a new file below a symlink still targets the
-// symlink's directory. Resolve before lexical cleanup to preserve link/.. semantics.
-fn resolve_existing(path: &Path) -> PathBuf {
-    let mut ancestor = path;
-    let mut suffix = Vec::new();
-    loop {
-        if let Ok(mut resolved) = ancestor.canonicalize() {
-            for part in suffix.iter().rev() {
-                resolved.push(part);
-            }
-            return resolved;
-        }
-        let Some(name) = ancestor.file_name() else {
-            return path.to_path_buf();
-        };
-        suffix.push(name);
-        let Some(parent) = ancestor.parent() else {
-            return path.to_path_buf();
-        };
-        ancestor = parent;
     }
 }
 
@@ -1577,6 +1614,64 @@ mod portable_policy_guards {
                     explicit
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn every_read_root_reads_shield_state_unless_denied_and_keeps_writes_closed() {
+        let folder = assert_fs::TempDir::new().unwrap();
+        let parent = folder.path().canonicalize().unwrap();
+        let project = parent.join("acme");
+        let sibling = parent.join("acme-feature");
+        let elsewhere = assert_fs::TempDir::new().unwrap();
+        let outside = elsewhere.path().canonicalize().unwrap();
+        for checkout in [&project, &sibling] {
+            std::fs::create_dir_all(checkout.join(".shield/state")).unwrap();
+            std::fs::create_dir_all(checkout.join(".shield/cache")).unwrap();
+        }
+        let state = sibling.join(".shield/state/history.json");
+        let cache = sibling.join(".shield/cache/plan.yml");
+        let config = |deny: &[std::path::PathBuf]| -> crate::configuration::AccessPaths {
+            serde_json::from_value(serde_json::json!({"read":[parent], "deny_read": deny})).unwrap()
+        };
+        for explicit in [false, true] {
+            let reads = ProjectReads::approved(&project, &project, config(&[]))
+                .with_explicit_access(explicit);
+            let guard = Guard {
+                cache: None,
+                allow: PathAccess::default(),
+                working_files: None,
+                project_reads: Some(&reads),
+            };
+            for target in [&state, &cache] {
+                for access in [Access::Read, Access::Search, Access::Listing, Access::Diff] {
+                    assert_eq!(
+                        classify(target, guard, access),
+                        Protection::None,
+                        "{target:?}"
+                    );
+                }
+                assert_eq!(classify(target, guard, Access::Write), Protection::Blocked);
+            }
+            assert_eq!(
+                classify(&outside.join(".shield/state/x"), guard, Access::Read),
+                Protection::Blocked
+            );
+            let reads = ProjectReads::approved(
+                &project,
+                &project,
+                config(&[sibling.join(".shield/state")]),
+            )
+            .with_explicit_access(explicit);
+            let guard = Guard {
+                project_reads: Some(&reads),
+                ..guard
+            };
+            assert_eq!(
+                classify(&state, guard, Access::Read),
+                Protection::DeniedRead
+            );
+            assert_eq!(classify(&cache, guard, Access::Read), Protection::None);
         }
     }
 
@@ -1955,23 +2050,37 @@ mod historical_skills {
     use serde_json::json;
 
     #[test]
-    fn operator_recovery_category_skips_all_global_flags() {
+    fn read_only_shield_commands_run_and_changes_keep_their_route() {
+        let shield = |arguments: serde_json::Value| {
+            operator_route(
+                &json!({"executable":"shield","arguments":arguments}),
+                Path::new("/"),
+            )
+        };
         for arguments in [
             json!(["--no-debug-log", "doctor"]),
             json!(["--debug-log-dir", "/tmp/acme", "status"]),
-            json!(["--debug-log-dir=/tmp/acme", "doctor"]),
-            json!(["--cache-dir", "/tmp/acme", "status"]),
             json!(["--cache-dir=/tmp/acme", "doctor"]),
-            json!([
-                "--project=/projects/acme",
-                "--json",
-                "--no-debug-log",
-                "--debug-log-dir",
-                "mcp",
-                "status"
-            ]),
+            json!(["--project=/projects/acme", "--json", "status"]),
+            json!(["rule", "list"]),
+            json!(["history", "show", "acme-request"]),
+            json!(["session", "grant", "list"]),
+            json!(["docs", "read", "policy-files"]),
+            json!(["policy", "evaluate", "--json"]),
+            json!(["docker", "inspect", "0123abcd"]),
+            json!(["setup", "--agent", "claude", "--dry-run"]),
         ] {
-            assert_eq!(recovery_category(&arguments), "diagnostics", "{arguments}");
+            assert_eq!(shield(arguments.clone()), None, "{arguments}");
+        }
+        for arguments in [
+            json!(["rule", "add"]),
+            json!(["request", "approve", "list"]),
+            json!(["setup", "--agent", "claude"]),
+            json!(["mcp", "serve"]),
+            json!(["enable"]),
+            json!(["rule", "add", "--", "--dry-run"]),
+        ] {
+            assert!(shield(arguments.clone()).is_some(), "{arguments}");
         }
         assert_eq!(
             recovery_category(&json!(["--debug-log-dir", "/tmp/acme", "mcp", "setup"])),

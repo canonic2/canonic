@@ -53,10 +53,13 @@ installed callback belongs to the right event in the supported
 
 ### `operator-cli`
 
-The request reached an operator-only command. An agent can use `status` or
-`doctor` to inspect the project, or prepare a
-[reviewed change through MCP](project-mcp.md#proposals-and-operator-review).
-The operator can run the maintenance command from their terminal.
+The request ran a `shield` command that changes settings, policy,
+registration or approvals, or started a separate Shield MCP server. An agent
+can prepare a
+[reviewed change through MCP](project-mcp.md#proposals-and-operator-review),
+or you can run the command from your terminal. Read-only commands such as
+`shield status`, `shield doctor`, `shield rule list` and any `--dry-run` run
+from an agent's shell like any other program.
 
 ## Project state and runtime
 

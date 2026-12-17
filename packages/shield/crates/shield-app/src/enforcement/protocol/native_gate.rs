@@ -35,8 +35,9 @@ pub(crate) fn disabled(
     if !cwd.is_dir() || !super::owns_context(root, &cwd) {
         return Err("invalid-context");
     }
-    let project_reads = paths::ProjectReads::new(root, &[])
-        .with_explicit_access(crate::review::uses_explicit_policy(root));
+    let project_reads =
+        paths::ProjectReads::approved(root, &cwd, crate::configuration::AccessPaths::default())
+            .with_explicit_access(crate::review::uses_explicit_policy(root));
     let guard = paths::Guard {
         cache: disabled.cache.as_deref(),
         allow: disabled.access,
@@ -177,11 +178,9 @@ pub(super) fn resolve(
     let allow = settings
         .path_access()
         .map_err(|error| review_failure(Stage::PathAccess, &error))?;
-    let project_reads = paths::ProjectReads::new(
-        owner,
-        access_paths.map_or(&[], |paths| paths.deny_read.as_slice()),
-    )
-    .with_explicit_access(explicit_access);
+    let project_reads =
+        paths::ProjectReads::approved(owner, cwd, access_paths.cloned().unwrap_or_default())
+            .with_explicit_access(explicit_access);
     let guard = paths::Guard {
         cache: cache.as_deref(),
         allow,
