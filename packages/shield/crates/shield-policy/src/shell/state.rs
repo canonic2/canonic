@@ -251,7 +251,82 @@ fn apply_state_effect(executable: &str, arguments: Option<&[String]>, state: &mu
     }
 }
 
+/// Prepare the state of a loop body that is visited once: a later pass runs
+/// after every step of the earlier one, so their effects apply up front.
 pub(super) fn taint(node: &Node, state: &mut State) {
+    if changes_files(node) {
+        state.filesystem_mutation();
+    }
+    bindings_effect(node, state);
+}
+
+/// Whether running `node` may create, link, rename or remove a file. Unknown
+/// commands and unresolved words count as changes.
+fn changes_files(node: &Node) -> bool {
+    // An output, or a substitution in a target or heredoc, which runs a command.
+    let redirections_change = |redirections: &[super::structure::Redirection]| {
+        redirections.iter().any(|redirect| {
+            super::redirection_actions(&redirect.operator).contains(&"write")
+                || !redirect.target.substitutions.is_empty()
+                || redirect
+                    .heredoc
+                    .as_ref()
+                    .is_some_and(|body| body.expand && body.source.contains(['$', '`']))
+        })
+    };
+    match node {
+        Node::Command {
+            words,
+            redirections,
+            ..
+        } => {
+            let launched = &words[words
+                .iter()
+                .take_while(|word| assignment(&word.raw))
+                .count()..];
+            // A wildcard names files, not options, unless a match can start with `-`.
+            let operand = |word: &super::structure::Word| {
+                word.literal.clone().or_else(|| {
+                    super::glob::pattern(word)
+                        .filter(|pattern| !pattern.starts_with(['*', '?', '[', '-']))
+                        .map(str::to_owned)
+                })
+            };
+            redirections_change(redirections)
+                || launched
+                    .iter()
+                    .map(operand)
+                    .collect::<Option<Vec<_>>>()
+                    .is_none_or(|words| {
+                        !words.is_empty() && super::filesystem_may_change(&words, false)
+                    })
+        }
+        Node::Redirected { body, redirections } => {
+            redirections_change(redirections) || changes_files(body)
+        }
+        Node::Sequence { children } => children.iter().any(changes_files),
+        Node::Binary { left, right, .. } => changes_files(left) || changes_files(right),
+        Node::Loop {
+            condition, body, ..
+        } => changes_files(condition) || changes_files(body),
+        Node::Group { body, .. }
+        | Node::Background { body }
+        | Node::Decorated { body, .. }
+        | Node::For { body, .. }
+        | Node::ArithmeticLoop { body, .. } => changes_files(body),
+        Node::Conditional { condition, yes, no } => {
+            changes_files(condition)
+                || changes_files(yes)
+                || no.as_deref().is_some_and(changes_files)
+        }
+        Node::Case { arms, .. } => arms.iter().any(|arm| changes_files(&arm.body)),
+        Node::Opaque { .. } => true,
+        // A definition runs nothing; a call to it is an unknown command.
+        Node::Function { .. } | Node::Expression { .. } => false,
+    }
+}
+
+fn bindings_effect(node: &Node, state: &mut State) {
     match node {
         Node::Command { words, .. } => {
             if words.is_empty() {
@@ -276,39 +351,39 @@ pub(super) fn taint(node: &Node, state: &mut State) {
         }
         Node::Sequence { children } => {
             for child in children {
-                taint(child, state);
+                bindings_effect(child, state);
             }
         }
         Node::Binary { left, right, .. } => {
-            taint(left, state);
-            taint(right, state);
+            bindings_effect(left, state);
+            bindings_effect(right, state);
         }
         Node::Group {
             subshell: false,
             body,
         }
         | Node::Decorated { body, .. }
-        | Node::Redirected { body, .. } => taint(body, state),
+        | Node::Redirected { body, .. } => bindings_effect(body, state),
         Node::Conditional { condition, yes, no } => {
-            taint(condition, state);
-            taint(yes, state);
+            bindings_effect(condition, state);
+            bindings_effect(yes, state);
             if let Some(no) = no {
-                taint(no, state);
+                bindings_effect(no, state);
             }
         }
         Node::Loop {
             condition, body, ..
         } => {
-            taint(condition, state);
-            taint(body, state);
+            bindings_effect(condition, state);
+            bindings_effect(body, state);
         }
         Node::For { body, .. } | Node::ArithmeticLoop { body, .. } => {
             state.environment_unknown = true;
-            taint(body, state);
+            bindings_effect(body, state);
         }
         Node::Case { arms, .. } => {
             for arm in arms {
-                taint(&arm.body, state);
+                bindings_effect(&arm.body, state);
             }
         }
         Node::Opaque { .. } => {
