@@ -188,7 +188,7 @@ pub(in crate::review) fn prepare_pin(
         root,
         Some(owned),
         Some(executable),
-        false,
+        None,
         approved,
         &mut changes,
     )?;

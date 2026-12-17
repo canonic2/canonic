@@ -538,6 +538,8 @@ pub(in crate::review) fn committed(
 /// still hold the recorded content, and edited ones are rewritten only when
 /// the host is `selected`; a file Shield never wrote is never replaced. A
 /// `previous` definition for the other host is removed when `host` is written.
+/// `selected` lists the direct installations handed over to this host, whose
+/// optional hooks the definition keeps.
 #[expect(
     clippy::too_many_lines,
     reason = "plans both definition files in one ownership-checked pass"
@@ -547,14 +549,14 @@ pub(in crate::review) fn prepare(
     root: &Path,
     previous: Option<&Definition>,
     binary: Option<&Path>,
-    selected: bool,
+    selected: Option<&[String]>,
     approved: &[String],
     changes: &mut Vec<Change>,
 ) -> Result<Option<Definition>, Error> {
     if let Some(old) = previous.filter(|old| old.host() != host) {
         // Switching hosts removes the other host's owned files first, and an
         // edited one stops the switch rather than a removal the operator never asked for.
-        prepare(old.host(), root, Some(old), None, false, approved, changes).map_err(|error| {
+        prepare(old.host(), root, Some(old), None, None, approved, changes).map_err(|error| {
             match error {
                 Error::Invalid(text) if text == old.host().edited_removal => {
                     Error::Invalid(old.host().edited_switch)
@@ -606,7 +608,7 @@ pub(in crate::review) fn prepare(
         && current[1].as_deref() == owned.map(|o| o[1]);
     // An unselected refresh, the portable re-pin, keeps an edited or orphaned
     // definition as recorded.
-    if !selected && (!unchanged || !configured(host, root)) {
+    if selected.is_none() && (!unchanged || !configured(host, root)) {
         return Ok(previous.cloned());
     }
     if !configured(host, root) {
@@ -637,20 +639,27 @@ pub(in crate::review) fn prepare(
             .as_deref()
             .and_then(|text| crate::policy::parse::<serde_json::Value>(text).ok());
         let present = actual.as_ref().and_then(|value| value["hooks"].as_array());
-        let selected = if current[0].is_none() && previous.is_none() {
+        let hinted = if current[0].is_none() && previous.is_none() {
             crate::agents::hub_workspace::selected_agents(root)
         } else {
             Vec::new()
         };
+        let handed_over = selected.unwrap_or_default();
         let mut next: serde_json::Value =
             crate::policy::parse(&desired.shared).map_err(|_| Error::Invalid(host.changed))?;
         if let Some(hooks) = next["hooks"].as_array_mut() {
             hooks.retain(|hook| match hook["agents"][0].as_str() {
-                Some(id @ ("copilot-cli" | "opencode")) => match (present, previous) {
-                    (Some(rows), _) => rows.iter().any(|old| old["agents"] == hook["agents"]),
-                    (None, Some(old)) => old.covers(id),
-                    _ => selected.iter().any(|a| a == id),
-                },
+                // A handed-over direct installation moves into the definition.
+                Some(id @ ("copilot-cli" | "opencode")) => {
+                    handed_over.iter().any(|a| a == id)
+                        || match (present, previous) {
+                            (Some(rows), _) => {
+                                rows.iter().any(|old| old["agents"] == hook["agents"])
+                            }
+                            (None, Some(old)) => old.covers(id),
+                            _ => hinted.iter().any(|a| a == id),
+                        }
+                }
                 _ => true,
             });
         }
