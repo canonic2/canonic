@@ -7,11 +7,12 @@ use crate::{
             normalized::Input,
         },
     },
-    shell::{ArgumentRewrite, Coverage, Operation, PolicyRequest, Report},
+    shell::{ArgumentRewrite, Coverage, Operation, PolicyRequest, Report, TrustGap},
 };
 use serde::Serialize;
 
 const MAX_EXCERPT_CHARS: usize = 120;
+const RUN_SEPARATELY: &str = "Run it as a separate command in the same working directory and environment, and preserve the original order and conditions.";
 
 pub(super) fn can_show_standalone(source: &str) -> bool {
     source.chars().count() <= MAX_EXCERPT_CHARS
@@ -403,12 +404,15 @@ fn reason(
     if !denied && let Some((check, name)) = operation.command_environment_ask() {
         return Some(command_environment_reason(operation, check, name));
     }
+    if !denied && let Some(reason) = trust_gap_reason(operation, separate_interpreter) {
+        return Some(reason);
+    }
     let launcher = launcher(operation);
     Some(match operation.coverage {
         C::Partial if separate_interpreter && operation.interpreter_needs_review() => (
             3,
             "is allowed on its own under this policy and needs approval because it is part of a compound command".into(),
-            vec!["Run it as a separate command in the same working directory and environment, and preserve the original order and conditions.".into()],
+            vec![RUN_SEPARATELY.into()],
         ),
         C::Partial if operation.interpreter_needs_review() => (
             3,
@@ -590,6 +594,106 @@ fn code_environment(variables: &[policy::rules::code_variables::Match]) -> Strin
         "sets {}, which can change what the command runs, so the user decides",
         named.join(", ")
     )
+}
+/// Names what kept a launch from execution trust or from the environment and
+/// file evidence its rule needed, instead of uninspectable code.
+fn trust_gap_reason(
+    operation: &Operation,
+    separate_interpreter: bool,
+) -> Option<(u8, String, Vec<String>)> {
+    let (gap, files_unknown) = operation.trust_gap();
+    let evaluation = operation.evaluation()?.evaluation();
+    let unknown = |path: &str| {
+        evaluation.requirement_checks.iter().find(|check| {
+            check.applied && check.status == "unknown" && check.predicate_path == path
+        })
+    };
+    let form = match gap {
+        Some(TrustGap::Form) => Some(
+            "a command that stands alone, joins a `;` or `&&` list, or is a stage of a plain `|` pipeline",
+        ),
+        Some(TrustGap::Redirected) => Some("a command without a redirection of its own"),
+        _ => None,
+    };
+    let changed_alternative =
+        "Run it as a separate command, without the earlier command that changes the environment.";
+    if let Some(check) = unknown("/requirements/environment") {
+        let names = check
+            .evidence
+            .as_ref()
+            .and_then(|evidence| evidence["unset_or_empty"].as_array())
+            .map_or_default(|names| {
+                let names: Vec<_> = names
+                    .iter()
+                    .filter_map(|name| name.as_str().map(|name| format!("`{name}`")))
+                    .collect();
+                format!(" ({} unset or empty)", names.join(", "))
+            });
+        let (cause, alternative) = match (form, gap) {
+            (Some(form), _) => (
+                format!("Shield uses the reported environment only for {form}"),
+                RUN_SEPARATELY,
+            ),
+            (None, Some(TrustGap::EnvironmentChanged)) => (
+                "an earlier command in this request may change the environment".into(),
+                changed_alternative,
+            ),
+            (None, Some(TrustGap::EnvironmentUnreported)) => (
+                "the request reported no environment".into(),
+                "Agent hooks report the environment. To preview with policy_evaluate, pass the agent's environment in context.environment.",
+            ),
+            _ => return None,
+        };
+        return Some((
+            2,
+            format!(
+                "matches rule `{}`, whose environment requirement{names} could not be checked because {cause}, so the user decides",
+                check.rule_ref.rule_id()
+            ),
+            vec![alternative.into()],
+        ));
+    }
+    if files_unknown && let Some(check) = unknown("/requirements/argument_paths") {
+        return Some((
+            2,
+            format!(
+                "matches rule `{}`, whose file requirement could not be checked because another command in this request may change files before or while it runs, so the user decides",
+                check.rule_ref.rule_id()
+            ),
+            vec![RUN_SEPARATELY.into()],
+        ));
+    }
+    if !operation.interpreter_needs_review() || !evaluation.allows_trusted_execution() {
+        return None;
+    }
+    let (cause, alternative) = match (form, gap) {
+        (Some(form), _) => (
+            format!("Shield applies execution trust only to {form}"),
+            RUN_SEPARATELY,
+        ),
+        (None, Some(TrustGap::EnvironmentChanged)) => (
+            "an earlier command in this request may change the environment, so execution trust does not apply".into(),
+            changed_alternative,
+        ),
+        _ => return None,
+    };
+    let subject = if separate_interpreter {
+        "is allowed on its own under this policy".into()
+    } else {
+        let rule = evaluation
+            .matches
+            .iter()
+            .find(|matched| matched.applied && matched.decision == Decision::Allow)?;
+        format!(
+            "matches rule `{}`, which trusts the code it runs",
+            rule.rule_id
+        )
+    };
+    Some((
+        3,
+        format!("{subject}, but {cause}"),
+        vec![alternative.into()],
+    ))
 }
 fn rule_ask(evaluation: &policy::Evaluation) -> (u8, String, Vec<String>) {
     if evaluation.matches.is_empty() {

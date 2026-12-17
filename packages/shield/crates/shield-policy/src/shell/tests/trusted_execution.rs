@@ -59,6 +59,8 @@ fn regular_file_requirement_uses_current_shell_filesystem_evidence() {
             "domain":"argv","executable":"rm","arguments":{"kind":"exact","values":["input"]}}}),
         json!({"id":"replace-with-directory","decision":"allow","conditions":{
             "domain":"argv","executable":"mkdir","arguments":{"kind":"exact","values":["input"]}}}),
+        json!({"id":"page","decision":"allow","conditions":{
+            "domain":"argv","executable":"head","arguments":{"kind":"exact","values":[]}}}),
         json!({"id":"inspect-file","decision":"allow","conditions":{
             "domain":"argv","executable":"acme-check","arguments":grammar},
             "requirements":{"argument_paths":{"grammar":grammar,
@@ -86,6 +88,11 @@ fn regular_file_requirement_uses_current_shell_filesystem_evidence() {
         ("node input", "allow"),
         ("rm input && node input", "ask"),
         ("node input; acme-check inspect input", "ask"),
+        // Pipeline stages run together, so no stage keeps file evidence that
+        // another stage could change while it runs.
+        ("node input | head", "ask"),
+        ("head | node input", "ask"),
+        ("acme-check inspect input | head", "ask"),
     ] {
         let report = analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
         assert_eq!(report["decision"], expected, "{source}: {report}");
@@ -469,6 +476,10 @@ fn trusted_execution_checks_only_the_script_when_it_takes_its_own_arguments() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of list and pipeline forms shares the rule fixture"
+)]
 fn trusted_execution_covers_only_its_own_direct_command_in_lists() {
     let project = assert_fs::TempDir::new().unwrap();
     let cwd = project.path().to_str().unwrap();
@@ -487,6 +498,7 @@ fn trusted_execution_covers_only_its_own_direct_command_in_lists() {
         argv_rule("review", "ask", "git", &["diff"]),
         argv_rule("block", "deny", "git", &["push"]),
         argv_rule("script-name", "allow", "printf", &["scripts/build.mjs"]),
+        argv_rule("head", "allow", "head", &[]),
     ])
     .unwrap()
     .to_string();
@@ -541,21 +553,184 @@ fn trusted_execution_covers_only_its_own_direct_command_in_lists() {
                 "node $(printf scripts/build.mjs); git status --short",
                 "ask",
             ),
-            ("node scripts/build.mjs | git status --short", "ask"),
             ("node scripts/build.mjs || git status --short", "ask"),
             ("(node scripts/build.mjs); git status --short", "ask"),
+            // A trusted command keeps trust as a pipeline stage, and in lists
+            // whose other members are pipelines or redirected.
+            ("node scripts/build.mjs | head", "allow"),
+            ("node scripts/build.mjs | git status --short", "allow"),
+            (
+                "node scripts/build.mjs && git status --short | head",
+                "allow",
+            ),
+            ("git status --short | head; node scripts/build.mjs", "allow"),
+            ("node scripts/build.mjs && git status --short 2>&1", "allow"),
+            // Piped input is data for the code the rule trusts.
+            ("git status --short | node scripts/build.mjs", "allow"),
+            ("printf scripts/build.mjs | node scripts/build.mjs", "allow"),
+            (
+                "git status --short 2>/dev/null | node scripts/build.mjs",
+                "allow",
+            ),
+            // Every other stage still needs its own coverage.
+            ("node scripts/build.mjs | git diff", "ask"),
+            ("node scripts/build.mjs | git push", "deny"),
+            ("node scripts/unknown.mjs | head", "ask"),
+            // The trusted stage itself stays a plain, direct launch.
+            ("node scripts/build.mjs 2>&1 | head", "ask"),
+            ("node scripts/build.mjs |& head", "ask"),
+            ("node scripts/build.mjs | (head)", "ask"),
+            ("NODE_OPTIONS= node scripts/build.mjs | head", "ask"),
+            ("command node scripts/build.mjs | head", "ask"),
         ] {
             check(source, dialect, Some(&empty), expected);
         }
         check(listed, dialect, None, "ask");
-        check(
+        for source in [
             "node scripts/build.mjs; git status --short",
-            dialect,
-            Some(&preload),
-            "ask",
-        );
+            "node scripts/build.mjs | head",
+        ] {
+            check(source, dialect, Some(&preload), "ask");
+        }
     }
     check(listed, Dialect::Unsupported, Some(&empty), "ask");
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of withheld-trust reasons shares the rule fixture"
+)]
+fn trusted_execution_guidance_names_why_it_does_not_apply() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let cwd = project.path().to_str().unwrap();
+    let argv_rule = |id: &str, executable: &str, args: &[&str]| {
+        json!({"id":id,"decision":"allow","conditions":{
+            "domain":"argv","executable":executable,"arguments":{"kind":"exact","values":args}}})
+    };
+    let trusted = |id: &str, script: &str, environment: bool| {
+        let mut rule = argv_rule(id, "node", &[script]);
+        rule["trust_execution"] = json!(true);
+        rule["conditions"]["cwd"] = json!({"exact":{"root":"project"}});
+        if environment {
+            rule["requirements"] = json!({"environment":{"unset_or_empty":["NODE_OPTIONS"]}});
+            rule["on_unmet"] = json!({"decision":"ask"});
+        }
+        rule
+    };
+    std::fs::write(project.path().join("input.mjs"), "").unwrap();
+    let mut checked = trusted("input", "input.mjs", false);
+    checked["requirements"] = json!({"argument_paths":{
+        "grammar":{"kind":"options","prefix":[],"flags":[],"values":[],"operands":true},
+        "operands":{"kind":"file","path":{"within":{"root":"project"}}}}});
+    checked["on_unmet"] = json!({"decision":"ask"});
+    let rules = crate::policy::rules::document(&[
+        trusted("build", "scripts/build.mjs", true),
+        trusted("check", "scripts/check.mjs", false),
+        checked,
+        argv_rule("status", "git", &["status", "--short"]),
+        argv_rule("head", "head", &[]),
+    ])
+    .unwrap()
+    .to_string();
+    let snapshot = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+        .unwrap()
+        .capture(&[], Some(&rules))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+    let empty = BTreeMap::new();
+    let positions = "stands alone, joins a `;` or `&&` list, or is a stage of a plain `|` pipeline";
+    for (source, environment, expected, fragments) in [
+        // A preview without the reported environment names the variable the
+        // decision depends on instead of claiming the code is uninspectable.
+        (
+            "node scripts/build.mjs",
+            None,
+            "ask",
+            &[
+                "rule `build`",
+                "`NODE_OPTIONS` unset or empty",
+                "reported no environment",
+                "context.environment",
+            ][..],
+        ),
+        ("node scripts/build.mjs", Some(&empty), "allow", &[][..]),
+        (
+            "node scripts/build.mjs | head",
+            Some(&empty),
+            "allow",
+            &[][..],
+        ),
+        (
+            "node scripts/build.mjs || git status --short",
+            Some(&empty),
+            "ask",
+            &["`NODE_OPTIONS` unset or empty", positions][..],
+        ),
+        (
+            "node scripts/build.mjs 2>&1 | head",
+            Some(&empty),
+            "ask",
+            &["without a redirection of its own"][..],
+        ),
+        (
+            "node scripts/check.mjs || git status --short",
+            Some(&empty),
+            "ask",
+            &["Shield applies execution trust only to", positions][..],
+        ),
+        (
+            "node scripts/check.mjs |& head",
+            Some(&empty),
+            "ask",
+            &[positions][..],
+        ),
+        (
+            "node scripts/check.mjs 2>&1; git status --short",
+            Some(&empty),
+            "ask",
+            &["Shield applies execution trust only to a command without a redirection"][..],
+        ),
+        ("node input.mjs", Some(&empty), "allow", &[][..]),
+        (
+            "node input.mjs | head",
+            Some(&empty),
+            "ask",
+            &[
+                "rule `input`",
+                "file requirement",
+                "before or while it runs",
+            ][..],
+        ),
+    ] {
+        let context = crate::policy::resolution::normalized::Context {
+            cwd: cwd.to_owned(),
+            environment: environment.cloned(),
+            working_files: None,
+        };
+        let input = crate::policy::resolution::normalized::Input::Shell {
+            source: source.into(),
+            dialect: "bash".into(),
+            dialect_version: None,
+            original_input: json!({"command":source}),
+        };
+        let value = evaluator
+            .evaluate_normalized(
+                &input,
+                &context,
+                cwd,
+                None,
+                &crate::evidence::now(),
+                &|| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(value["decision"], expected, "{source}: {value}");
+        let detail = crate::agent_message::detail(&value["explanation"]).unwrap_or_default();
+        for fragment in fragments {
+            assert!(detail.contains(fragment), "{source}: {detail}");
+        }
+        assert!(!detail.contains("cannot inspect"), "{source}: {detail}");
+    }
 }
 
 // Shield does not follow `cd` on Windows, so every command after it asks.

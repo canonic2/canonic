@@ -920,17 +920,37 @@ covers the interpreter's code execution. A missing file, a link that resolves
 outside `tools/`, or unavailable environment evidence still requires review.
 
 In Bash and POSIX shells, the same rule can cover a direct literal invocation
-in a sequential or `&&` list. For example,
+in a sequential or `&&` list, or as a stage of a `|` pipeline. For example,
 `node tools/check.mjs && git status --short` can be allowed when both commands
-pass their respective checks. Every operation in the list still needs coverage
-and permission. A command after `cd folder &&` is checked from that folder with
-the same environment. Earlier commands can invalidate evidence a later command
-needs. For example, `export` or `source` can change variables, so a rule that
-checks the environment asks for an interpreter that runs after them. Trust applies
-to a literal invocation without redirections, assignments, wrappers or
-substitutions.
-Pipelines and other compound forms keep their usual review. For Codex access
-outside its sandbox, review a separate [prefix permission](#codex-prefix-rules).
+pass their respective checks. Every operation in the list or pipeline still needs coverage
+and permission, and the other members can have their own redirections. A command
+after `cd folder &&` is checked from that folder with the same environment.
+Earlier commands can invalidate evidence a later command needs. For example,
+`export` or `source` can change variables, so a rule that checks the environment
+asks for an interpreter that runs after them.
+
+A trusted stage can read the output of the stage before it, as in
+`git status --short | node tools/check.mjs`. Shield treats that input as data
+for the code the rule trusts. So don't set `trust_execution` on a rule for a
+command that reads code from its input, such as an interactive interpreter
+(`python3 manage.py shell`) or a script operand of `-`.
+
+Pipeline stages run at the same time, so Shield doesn't know whether another
+stage changes files while a stage starts. A rule that checks files, like the
+`project-tools` example above, therefore asks when its command is a pipeline
+stage; run that command on its own or in a list instead. A rule without file
+checks, like one that lists `tools/check.mjs` as an exact argument, works as a
+stage: it can allow `node tools/check.mjs | head` when another rule allows
+`head`.
+
+Trust applies to a literal invocation without redirections, assignments,
+wrappers or substitutions of its own. `|&` pipelines, `||` lists, groups,
+subshells and background jobs keep their usual review. When Shield still asks,
+its message says why: for example, the command's form, its own redirection, or
+an environment requirement it couldn't check. `policy_evaluate` checks an
+environment requirement only when you pass the agent's environment in
+`context.environment`; Claude Code and Codex hooks report it. For Codex access outside
+its sandbox, review a separate [prefix permission](#codex-prefix-rules).
 
 ## Allow searches and documentation fetches
 

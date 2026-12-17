@@ -170,7 +170,7 @@ fn compound_interpreter_guidance_requires_a_standalone_allow_and_no_other_ask() 
 
         for source in [
             "node scripts/check.mjs || git diff",
-            "node scripts/check.mjs | git status --short",
+            "node scripts/check.mjs |& git status --short",
             "node scripts/check.mjs 2>&1 && git status --short",
             "node scripts/check.mjs || >/dev/null",
             "node\tscripts/check.mjs || git status --short",

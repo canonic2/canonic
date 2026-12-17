@@ -546,6 +546,20 @@ impl Operation {
             Invocation::Literal { interpreter_needs_review: true, .. }
         ))
     }
+    /// What withheld execution trust or the reported environment, and whether
+    /// another command may change files first or concurrently.
+    pub(crate) fn trust_gap(&self) -> (Option<TrustGap>, bool) {
+        if let Data::Invocation { detail, .. } = &self.data
+            && let Invocation::Literal {
+                trust_gap,
+                files_unknown,
+                ..
+            } = detail.as_ref()
+        {
+            return (*trust_gap, *files_unknown);
+        }
+        (None, false)
+    }
     /// The assigned variables that change what a program runs.
     pub(crate) fn code_variables(&self) -> &[crate::policy::rules::code_variables::Match] {
         match &self.data {
@@ -672,9 +686,26 @@ pub(crate) enum ArgumentRewrite {
     ResolveVariable(String),
 }
 
+/// Why shell analysis withheld execution trust and the reported environment
+/// from an interpreter launch, so guidance can name the actual reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrustGap {
+    /// Not a standalone command, a `;` or `&&` list member or a `|` stage.
+    Form,
+    /// The command has a redirection of its own.
+    Redirected,
+    /// An earlier command in the request may have changed the environment.
+    EnvironmentChanged,
+    /// The request reported no environment.
+    EnvironmentUnreported,
+}
+
 pub(super) enum Invocation {
     Literal {
         interpreter_needs_review: bool,
+        trust_gap: Option<TrustGap>,
+        /// Another command may change files before or while this one runs.
+        files_unknown: bool,
         uncovered_code_variables: Vec<crate::policy::rules::code_variables::Match>,
         effects: Option<Box<effects::Hints>>,
         evaluation_model: &'static str,

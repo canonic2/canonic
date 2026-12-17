@@ -39,6 +39,11 @@ pub(super) fn collect(
                 locations.predicate_evidence(key)
             }
         })),
+        // Name the variables the rule needed, so guidance can say which
+        // reported values decide it. The names are rule text, not values.
+        ("environment", _) if unavailable && predicate.get("unset_or_empty").is_some() => Ok(Some(
+            json!({"unset_or_empty": predicate["unset_or_empty"].clone()}),
+        )),
         ("arguments", Input::Argv { arguments, .. }) if facts.known_arguments => Ok(Some(
             argument_rules::matches(predicate, arguments, patterns)?.evidence(predicate),
         )),
