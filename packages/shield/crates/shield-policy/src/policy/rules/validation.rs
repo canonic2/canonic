@@ -39,11 +39,7 @@ pub(super) fn validate_predicates(
     let mut allowed = vec!["cwd", "environment"];
     allowed.extend_from_slice(predicates);
     if requirements && domain == "argv" {
-        allowed.extend([
-            "docker_isolated_bind",
-            "supabase_test_db",
-            command_environment::KEY,
-        ]);
+        allowed.extend(["docker_isolated_bind", command_environment::KEY]);
     }
     if !requirements {
         allowed.push("domain");
@@ -102,9 +98,6 @@ pub(super) fn validate_predicates(
             "argument_paths" => argument_paths(operand)?,
             "executable_location" => executable_location(operand, allow)?,
             "docker_isolated_bind" => docker_isolated_bind(operand)?,
-            "supabase_test_db" => {
-                selectors::literal(operand.as_str().ok_or(Error::Syntax)?, true)?;
-            }
             "graphql" => crate::graphql::validate(operand)?,
             "field_paths" => field_paths(operand)?,
             "recursive" => {

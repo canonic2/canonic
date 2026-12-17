@@ -675,7 +675,6 @@ impl Plan {
             known_arguments,
             command_environment: None,
             locations: Some(&crate::policy::rules::resources::Unavailable),
-            container_read: None,
             effects: None,
         };
         self.evaluate_input(request, &facts, checkpoint)
@@ -859,7 +858,6 @@ impl Plan {
             known_arguments: true,
             command_environment: None,
             locations: None,
-            container_read: None,
             effects: None,
         };
         let CandidateRules { packs, custom } =

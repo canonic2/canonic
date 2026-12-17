@@ -15,10 +15,7 @@ const OVERRIDES: [&str; 4] = [
     "BUN_OPTIONS",
 ];
 
-pub(super) mod test_db;
-
-/// The arguments of a request that runs the Supabase CLI from a standard location.
-fn supabase_arguments(observer: &Observer) -> Option<&[String]> {
+pub(super) fn migration_new(observer: &Observer, stable: bool) -> Option<Targets> {
     let Input::Argv {
         executable,
         arguments,
@@ -27,27 +24,25 @@ fn supabase_arguments(observer: &Observer) -> Option<&[String]> {
     else {
         return None;
     };
-    matches!(
+    if !matches!(
         executable.as_str(),
         "supabase" | "/usr/bin/supabase" | "/usr/local/bin/supabase" | "/opt/homebrew/bin/supabase"
-    )
-    .then_some(arguments.as_slice())
-}
-
-pub(super) fn migration_new(observer: &Observer, stable: bool) -> Option<Targets> {
-    let [migration, new, slug] = supabase_arguments(observer)? else {
+    ) {
+        return None;
+    }
+    let [migration, new, slug] = arguments.as_slice() else {
         return None;
     };
     if migration != "migration" || new != "new" {
         return None;
     }
-    if !stable || !valid_slug(slug) || !default_environment(observer, &[]) {
+    if !stable || !valid_slug(slug) || !default_environment(observer) {
         return Some(Targets::default());
     }
     Some(destinations(observer, slug).unwrap_or_default())
 }
 
-fn default_environment(observer: &Observer, overrides: &[&str]) -> bool {
+fn default_environment(observer: &Observer) -> bool {
     observer
         .working_files
         .as_ref()
@@ -56,7 +51,6 @@ fn default_environment(observer: &Observer, overrides: &[&str]) -> bool {
             !environment.iter().any(|name| {
                 OVERRIDES
                     .iter()
-                    .chain(overrides)
                     .any(|key| name == *key || (cfg!(windows) && name.eq_ignore_ascii_case(key)))
             })
         })
@@ -87,7 +81,7 @@ fn destinations(observer: &Observer, slug: &str) -> Option<Targets> {
     let cache = observer.observed(&cache_entry, true)?;
     if !directory.starts_with(&project)
         || !cache.starts_with(&project)
-        || !default_configuration(&cwd, &supabase, &[]).ok()?
+        || !default_configuration(&cwd, &supabase).ok()?
     {
         return None;
     }
@@ -116,7 +110,7 @@ fn destinations(observer: &Observer, slug: &str) -> Option<Targets> {
     })
 }
 
-fn default_configuration(cwd: &Path, supabase: &Path, overrides: &[&str]) -> io::Result<bool> {
+fn default_configuration(cwd: &Path, supabase: &Path) -> io::Result<bool> {
     if plain_file(&cwd.join("bunfig.toml"))? {
         return Ok(false);
     }
@@ -135,7 +129,7 @@ fn default_configuration(cwd: &Path, supabase: &Path, overrides: &[&str]) -> io:
             continue;
         }
         let bytes = bounded_file(&path)?;
-        if OVERRIDES.iter().chain(overrides).any(|name| {
+        if OVERRIDES.iter().any(|name| {
             bytes.windows(name.len()).any(|part| {
                 part == name.as_bytes()
                     || (cfg!(windows) && part.eq_ignore_ascii_case(name.as_bytes()))

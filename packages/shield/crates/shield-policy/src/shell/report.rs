@@ -523,7 +523,9 @@ impl Operation {
         }
         &[]
     }
-    pub(super) fn trusted_container_decision(&mut self) -> Decision {
+    /// The decision under a trusted launched program: fallback and review
+    /// Asks yield, while explicit Asks and every Deny remain.
+    pub(super) fn trusted_launch_decision(&mut self) -> Decision {
         if self.decision != Decision::Ask {
             return self.decision;
         }
@@ -533,8 +535,7 @@ impl Operation {
                 return Decision::Ask;
             }
             if evaluation.fallback_only_ask() {
-                evaluation
-                    .allow_checked_fallback(super::TRUSTED_DOCKER_EXEC, super::TRUSTED_DOCKER_EXEC);
+                evaluation.allow_checked_fallback(super::TRUSTED_LAUNCH, super::TRUSTED_LAUNCH);
             }
         }
         self.decision = Decision::Allow;

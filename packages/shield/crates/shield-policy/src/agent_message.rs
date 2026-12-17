@@ -217,14 +217,6 @@ fn unavailable_resource(explanation: &Value) -> Option<&Value> {
         .map(|check| &check["evidence"]["resource"])
 }
 
-fn is_container_filesystem(resource: &Value) -> bool {
-    resource["kind"] == "container_filesystem" && resource["code"] == "scope_unverified"
-}
-
-pub fn container_filesystem_unavailable(explanation: &Value) -> bool {
-    unavailable_resource(explanation).is_some_and(is_container_filesystem)
-}
-
 /// A short recovery step that remains useful when a host shows only its tool
 /// error. Structured evidence retains the operand; raw OS errors are not echoed.
 #[must_use]
@@ -233,12 +225,6 @@ pub fn resource_failure(explanation: &Value) -> Option<String> {
 }
 
 fn describe_unavailable_resource(resource: &Value) -> Option<String> {
-    if is_container_filesystem(resource) {
-        return Some(
-            "The Docker container's filesystem targets could not be verified for this rule. For grep, use one reviewed `--context`, no exec options, and a nonrecursive search with explicit absolute file paths and no pattern files."
-                .into(),
-        );
-    }
     let path = resource["path"].as_str()?;
     if path.is_empty() || path.len() > 512 || path.chars().any(|c| c.is_control() || c == '`') {
         return None;
@@ -377,10 +363,7 @@ fn detail_from(
     folder_alternatives: bool,
 ) -> Option<String> {
     let resource = unavailable_resource(explanation);
-    let guidance = explanation["guidance"]
-        .as_array()
-        .and_then(|v| v.first())
-        .filter(|_| !resource.is_some_and(is_container_filesystem));
+    let guidance = explanation["guidance"].as_array().and_then(|v| v.first());
     let authored = guidance.and_then(|g| g["message"].as_str());
     let message = resource
         .and_then(describe_unavailable_resource)

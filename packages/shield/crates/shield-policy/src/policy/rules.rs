@@ -309,10 +309,21 @@ impl Rule {
         Ok(())
     }
 
+    /// The rule's options grammar ends at its first operand, where the program
+    /// its invocation launches starts. Effect hints own that boundary, so
+    /// trust from such a rule covers only the launched program.
+    fn launches_program(&self) -> bool {
+        let arguments = &self.conditions["arguments"];
+        arguments["kind"] == "options"
+            && arguments["operands"] == true
+            && arguments["parse"] == "stop_at_operand"
+    }
+
     fn validate_execution_trust(&self) -> Result<(), Error> {
         let arguments = &self.conditions["arguments"];
         let operands = &arguments["operands"];
         let cwd = &self.conditions["cwd"];
+        let launches_program = self.launches_program();
         let bounded_operands = arguments["kind"] == "options" && operands.is_object();
         // With nothing parsed before it, the first operand is the tool's first
         // word. The rule's path check must exclude words the tool reads as a
@@ -348,7 +359,7 @@ impl Rule {
             }
             Some("options")
                 if arguments["unknown_options"] != "skip"
-                    && (operands == false || bounded_operands) =>
+                    && (operands == false || bounded_operands || launches_program) =>
             {
                 arguments["prefix"].as_array()
             }
@@ -396,12 +407,15 @@ impl Rule {
                 !names.is_empty() && names.iter().all(|name| !name.is_empty() && name != "--")
             });
         let scoped_operand = project_file_operands && operands["min"].as_u64().unwrap_or(0) > 0;
+        // The launched program runs where its launcher puts it, so its
+        // launcher may also run from an approved writable folder.
+        let cwd_root = |root: &str| cwd["within"]["root"] == root || cwd["exact"]["root"] == root;
         if self.trust_execution != Some(true)
             || self.conditions["domain"] != "argv"
             || self.decision != Decision::Allow
             || self.fallback.is_some()
             || agent_outputs::literals(&self.conditions["executable"]).is_none()
-            || (cwd["within"]["root"] != "project" && cwd["exact"]["root"] != "project")
+            || !(cwd_root("project") || launches_program && cwd_root("write"))
             || !operation.is_some_and(|tokens| {
                 tokens
                     .iter()
@@ -808,7 +822,6 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                     "argument_paths" => Some("argument-paths-v1"),
                     "executable_location" => Some("executable-location-v1"),
                     "docker_isolated_bind" => Some("docker-isolated-bind-v1"),
-                    "supabase_test_db" => Some("supabase-test-db-v1"),
                     "field_paths" => Some("field-paths-v1"),
                     "glob" => Some("glob-v1"),
                     "regex" => Some("regex-v1"),
@@ -931,7 +944,6 @@ pub(crate) struct Facts<'a> {
     pub(crate) known_arguments: bool,
     pub(crate) command_environment: Option<command_environment::Assignments<'a>>,
     pub(crate) locations: Option<&'a dyn super::resources::Resources>,
-    pub(crate) container_read: Option<&'a resources::ContainerRead<'a>>,
     pub(crate) effects: Option<&'a crate::effects::Hints>,
 }
 
@@ -1094,6 +1106,7 @@ impl Rule {
                     guidance: None,
                     exact_request: self.conditions["domain"] == "exact_request",
                     trust_execution: false,
+                    trust_launched: false,
                     covers_command_environment: false,
                     legacy: true,
                     fallback: false,
@@ -1187,6 +1200,7 @@ impl Rule {
         } else {
             rank(&self.conditions).max(2)
         };
+        let trusted = self.trust_execution == Some(true) && met && decision == Decision::Allow;
         Ok(Some(Match {
             source: source.into(),
             rule_id: self.id.clone(),
@@ -1201,9 +1215,8 @@ impl Rule {
             requirement_checks,
             guidance,
             exact_request: self.conditions["domain"] == "exact_request",
-            trust_execution: self.trust_execution == Some(true)
-                && met
-                && decision == Decision::Allow,
+            trust_execution: trusted && !self.launches_program(),
+            trust_launched: trusted,
             covers_command_environment: met
                 && decision == Decision::Allow
                 && facts.command_environment.is_some()

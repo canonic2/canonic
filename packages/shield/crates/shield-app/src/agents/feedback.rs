@@ -801,11 +801,6 @@ fn policy_denial(
                     .as_str()
                     .map_or_else(String::new, |message| format!("{message} "))
             ),
-            (None, _, _) if crate::agent_message::container_filesystem_unavailable(diagnostics) => {
-                format!(
-                    "Shield: denied. {detail} If a rewrite would change the intended operation and no exact approval is offered, ask the user."
-                )
-            }
             (None, _, Some(check)) => {
                 let detail = crate::agent_message::resource_failure(diagnostics)
                     .unwrap_or_else(|| {

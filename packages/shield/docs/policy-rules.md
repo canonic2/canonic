@@ -968,6 +968,48 @@ environment requirement only when you pass the agent's environment in
 `context.environment`; Claude Code and Codex hooks report it. For Codex access outside
 its sandbox, review a separate [prefix permission](#codex-prefix-rules).
 
+### Trust programs a command launches
+
+Some commands run another program you name, such as
+`docker exec app make test` or `git bisect run make test`. Shield checks that
+program as its own request, and asks when no rule covers it. To trust what a
+launcher runs, end the rule's grammar where the program starts with
+`operands: true` and `parse: stop_at_operand`, and set `trust_execution: true`.
+The prefix must still name the operation and every option must be listed. The
+working directory can be inside the project or an approved writable folder.
+
+This rule trusts programs started with `docker exec` on the `acme` context:
+
+```yaml
+id: acme-container-exec
+decision: allow
+trust_execution: true
+conditions:
+  domain: argv
+  executable: docker
+  cwd: {within: {root: write}}
+  arguments:
+    kind: options
+    prefix: [exec]
+    flags: [-i, --interactive, -t, --tty]
+    values: [-u, --user, -w, --workdir]
+    operands: true
+    parse: stop_at_operand
+    leading:
+      flags: []
+      values: [{name: --context, match: {exact: acme}, repeat: forbid}]
+    require_all: [--context]
+```
+
+With it, `docker --context acme exec app make test` is allowed even when no
+rule covers `make test`, and so are scripts such as
+`docker --context acme exec app sh -c 'make test'`. An explicit Ask or Deny
+for the launched program still applies, as do the rules for redirections and
+other commands on the host. An override that changes another rule's Ask into
+Allow doesn't trust what it launches. Trust covers everything the launcher can
+reach: here, every container on the `acme` daemon. Shield doesn't contact
+Docker or check which container a command reaches.
+
 ## Allow searches and documentation fetches
 
 Use web rules to describe the searches or hosts an agent may access. A fetch

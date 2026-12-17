@@ -5,7 +5,6 @@ pub const TEST_SUPPORT: bool = cfg!(feature = "test-support");
 
 pub mod agent_message;
 pub mod configuration;
-pub mod docker;
 pub mod effects;
 pub mod evidence;
 mod git_file;

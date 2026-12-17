@@ -146,7 +146,7 @@ and available context; they do not attest to every effect of execution.
 
 For unexpected results, follow [troubleshooting](troubleshooting.md#the-request-was-allowed-or-blocked-unexpectedly).
 
-### Inspect a Docker environment
+### Docker containers
 
 In a shell request, Shield checks the inner program of `docker exec` and
 `docker compose exec` as well as the outer Docker invocation. The more
@@ -158,28 +158,14 @@ on the possible program and requests review when the entrypoint is unresolved.
 An explicitly empty `--entrypoint` resets the image default, so Shield checks
 the positional program directly.
 
-With the Docker pack's `docker_trusted_exec_contexts` opt-in, an allowed direct
-`docker exec` on an explicitly selected trusted context can proceed when only
+When the Docker pack's rule for `docker exec` on a context you trust sets
+`trust_execution`, an allowed `docker exec` on that context can proceed when only
 fallback review remains, including Baseline's refusal of
 a program that no rule classifies. Explicit Ask and Deny decisions
 still apply to the program and to descendants Shield can analyze, such as commands
 in a literal `sh -c` script or a supported `env` or `sudo` launch. The outer
-Docker invocation and host-side shell operations keep their own decisions. The
-setting covers the selected daemon's
-containers without verifying individual container identities or mounts.
-
-Use a full container ID to preview the running container and its mount table.
-On a Unix host, start with the socket for your local Docker Engine. The default
-socket is `/var/run/docker.sock`. Pass `--socket` for a different local socket.
-
-```sh
-shield docker inspect CONTAINER_ID --path /work/config.yml
-shield --project . --json docker inspect CONTAINER_ID --path /work/config.yml
-```
-
-Repeat `--path` to look up several absolute container paths. An explicit
-`--project` adds the project's read and write policy decisions for each candidate
-host path. The preview uses the deepest reported mount and reports its write
-mode separately from host policy. The path mapping is lexical. Container symlinks and
-submounts can affect what a process actually opens. Inspection is read-only and
-supplies diagnostic evidence for review.
+Docker invocation and host-side shell operations keep their own decisions. Trust
+covers every container on that context's daemon; Shield doesn't contact Docker
+and doesn't check which container or mounts a command reaches. See
+[trust programs a command launches](policy-rules.md#trust-programs-a-command-launches)
+to write such a rule yourself.

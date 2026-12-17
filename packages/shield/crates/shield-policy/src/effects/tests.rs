@@ -147,51 +147,26 @@ fn option_values_and_namespaces_cannot_be_reinterpreted_as_host_commands() {
 }
 
 #[test]
-fn docker_exec_target_keeps_context_and_exec_option_boundaries() {
-    for (prefix, context, plain_exec) in [
-        (&["--context", "acme", "exec"][..], Some("acme"), true),
-        (&["--context=acme", "exec"][..], Some("acme"), true),
-        (
-            &["--context", "acme", "container", "exec"][..],
-            Some("acme"),
-            true,
-        ),
-        (
-            &["--context=acme", "container", "exec"][..],
-            Some("acme"),
-            true,
-        ),
-        (
-            &["--context", "acme", "--context=other", "exec"][..],
-            None,
-            false,
-        ),
-        (
-            &["--context=acme", "-H", "unix:///acme.sock", "exec"][..],
-            Some("acme"),
-            false,
-        ),
-        (
-            &["--context=acme", "exec", "-u", "root"][..],
-            Some("acme"),
-            false,
-        ),
-        (&["--context=acme", "exec", "--"][..], Some("acme"), false),
-        (&["-c", "acme", "exec"][..], None, false),
-        (&["-c=acme", "exec"][..], None, false),
-        (&["exec"][..], None, false),
+fn docker_exec_launched_program_starts_after_the_container() {
+    for prefix in [
+        &["--context", "acme", "exec"][..],
+        &["--context=acme", "exec"][..],
+        &["--context", "acme", "container", "exec"][..],
+        &["--context", "acme", "--context=other", "exec"][..],
+        &["--context=acme", "-H", "unix:///acme.sock", "exec"][..],
+        &["--context=acme", "exec", "-u", "root"][..],
+        &["--context=acme", "exec", "--"][..],
+        &["-c", "acme", "exec"][..],
+        &["exec"][..],
     ] {
         let args = [prefix, &["app", "grep", "pattern", "/acme/input"]].concat();
         let hints = classify(&request("docker", &args)).unwrap();
         let [nested] = hints.nested.as_slice() else {
             panic!("expected one exec request: {args:?}");
         };
-        let target = hints.docker_exec_target(nested).unwrap();
-        assert_eq!(
-            (target.context, target.container, target.plain_exec),
-            (context, "app", plain_exec),
-            "{args:?}"
-        );
+        assert_eq!(nested.kind, "container-exec", "{args:?}");
+        assert_eq!(nested.argv, ["grep", "pattern", "/acme/input"], "{args:?}");
+        assert_eq!(args[nested.argument_index], "grep", "{args:?}");
     }
 }
 

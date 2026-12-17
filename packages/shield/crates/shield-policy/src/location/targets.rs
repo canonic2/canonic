@@ -3,36 +3,6 @@ use super::{Descendants, Target, Targets};
 use crate::policy::resolution::normalized::Input;
 use std::{fs, path::Path};
 
-/// Recognize the portable reader forms whose parsers need no host observations.
-pub(crate) fn container_read(executable: &str, arguments: &[String]) -> bool {
-    let leaf = system_leaf(executable);
-    match leaf {
-        "ls" | "cat" | "head" | "tail" | "wc" => {
-            let read = read_operands(leaf, arguments, None);
-            read.complete && !read.operands.is_empty() && read.descendants.is_none()
-        }
-        "find" => find_metadata_listing(arguments),
-        _ => false,
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn container_ls_accepts_only_nonrecursive_reads() {
-    assert!(container_read("ls", &["-la".into()]));
-    assert!(!container_read("ls", &["-R".into()]));
-    assert!(container_read("ls", &["--".into(), "-R".into()]));
-    // BSD takes a dash word after `-D` as its format, then parses other
-    // options and operands than GNU does.
-    for format in ["--", "-", "-D", "-R", "-T"] {
-        let args = ["-D", format, "dir"].map(String::from);
-        assert!(!container_read("ls", &args), "{args:?}");
-    }
-    // After an operand, BSD lists `-D` and `--` as paths.
-    let args = ["dir", "-D", "--", "x"].map(String::from);
-    assert!(!container_read("ls", &args));
-}
-
 #[cfg(test)]
 #[test]
 fn ls_d_format_keeps_both_readings_of_later_words() {
@@ -75,58 +45,6 @@ fn system_leaf(executable: &str) -> &str {
         .strip_prefix("/bin/")
         .or_else(|| executable.strip_prefix("/usr/bin/"))
         .unwrap_or(executable)
-}
-
-/// A bounded Docker grep read with no working-directory or host observations.
-pub(crate) fn container_grep_read(executable: &str, arguments: &[String]) -> bool {
-    if system_leaf(executable) != "grep" {
-        return false;
-    }
-    let request = grep_parse(arguments, None);
-    let paths = request.paths();
-    request.complete
-        && !request.recursive
-        && request.reads.is_empty()
-        && !paths.is_empty()
-        && paths.iter().all(|path| path.starts_with('/'))
-}
-
-#[cfg(all(test, any(unix, windows)))]
-#[test]
-fn container_grep_requires_explicit_nonrecursive_file_operands() {
-    for (executable, args, expected) in [
-        ("grep", &["pattern", "/acme/input"][..], true),
-        (
-            "/usr/bin/grep",
-            &["-E", "-e", "pattern", "/one", "/two"][..],
-            true,
-        ),
-        ("grep", &["-d", "skip", "pattern", "/acme/input"][..], true),
-        ("grep", &["-r", "pattern", "/acme/input"][..], false),
-        (
-            "grep",
-            &["-d", "recurse", "pattern", "/acme/input"][..],
-            false,
-        ),
-        (
-            "grep",
-            &["--directories=recurse", "pattern", "/acme/input"][..],
-            false,
-        ),
-        ("grep", &["pattern", "/acme/input", "relative"][..], false),
-        ("grep", &["pattern", "/acme/input", "-"][..], false),
-        ("grep", &["pattern", "/acme/input", "-n"][..], false),
-        ("grep", &["-f", "/acme/patterns", "/acme/input"][..], false),
-        ("grep", &["pattern"][..], false),
-        ("/acme/grep", &["pattern", "/acme/input"][..], false),
-    ] {
-        let arguments: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
-        assert_eq!(
-            container_grep_read(executable, &arguments),
-            expected,
-            "{executable} {args:?}"
-        );
-    }
 }
 
 /// `alone` reports that the request runs no other operation, which lets a

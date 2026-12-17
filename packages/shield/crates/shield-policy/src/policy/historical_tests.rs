@@ -102,7 +102,6 @@ fn check_read(
         known_arguments: true,
         command_environment: None,
         locations: Some(&resources::Unavailable),
-        container_read: None,
         effects: None,
     };
     let selections: Vec<_> = packs.iter().collect();
@@ -262,7 +261,6 @@ fn historical_partial_facts_preserve_original_abstention_for_all_decisions() {
                     known_arguments,
                     command_environment: None,
                     locations: Some(&resources::Unavailable),
-                    container_read: None,
                     effects: None,
                 };
                 let custom = CustomRules::from_retained_yaml(source).unwrap();
@@ -359,7 +357,6 @@ fn historical_exact_mcp_requests_ignore_resolved_connection_only() {
                     known_arguments: true,
                     command_environment: None,
                     locations: Some(&resources::Unavailable),
-                    container_read: None,
                     effects: None,
                 };
                 let reference = evaluate_facts(
@@ -461,7 +458,6 @@ fn historical_exact_requests_keep_current_and_compiled_parity_with_working_files
                     known_arguments: true,
                     command_environment: None,
                     locations: Some(&resources::Unavailable),
-                    container_read: None,
                     effects: None,
                 };
                 let reference = evaluate_facts(

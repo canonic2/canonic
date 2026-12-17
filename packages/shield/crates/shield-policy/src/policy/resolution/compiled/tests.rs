@@ -169,7 +169,6 @@ fn executable_location_compiled_and_direct_explain_resolved_requirements() {
             known_arguments: true,
             command_environment: None,
             locations: Some(&observer),
-            container_read: None,
             effects: None,
         };
         let expected = policy::evaluate_facts(
@@ -566,7 +565,6 @@ fn environment_field_patterns_decide_alike_through_plans_and_sources() {
             known_arguments: true,
             command_environment: None,
             locations: Some(&policy::rules::resources::Unavailable),
-            container_read: None,
             effects: None,
         };
         let expected = policy::evaluate_facts(

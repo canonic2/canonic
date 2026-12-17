@@ -4,7 +4,6 @@ mod agents;
 mod application;
 pub mod cli;
 mod diagnostics;
-mod docker_preview;
 pub mod enforcement;
 mod execution;
 mod failure_cause;
@@ -22,7 +21,7 @@ use shield_json as json;
 #[cfg(windows)]
 use shield_native::{windows_console, windows_security};
 use shield_policy::{
-    agent_message, docker, evidence, http_client, layout, location, policy_files, proposal_draft,
+    agent_message, evidence, http_client, layout, location, policy_files, proposal_draft,
 };
 pub use shield_policy::{configuration, effects, policy, shell};
 #[cfg(test)]

@@ -313,13 +313,6 @@ that name the operand. Correct or drop the named path, or fix its access or link
 before retrying. Correcting one operand does not approve other paths or
 unsupported options.
 
-When a direct `docker exec` refusal names the container filesystem, check the
-Docker context and container selector in the request. For `grep`, use one
-reviewed `--context`, no exec options, and a nonrecursive search of explicit
-absolute file paths without pattern files. Use that form only if it preserves
-the intended operation. If Shield offers approval, you can review the exact
-command once in the agent session.
-
 If the message asks for a rewrite, submit the supported literal form it names.
 
 When Shield cannot check a `find -exec` child invocation, it blocks the request.

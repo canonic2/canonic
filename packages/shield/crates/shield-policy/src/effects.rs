@@ -58,14 +58,6 @@ pub struct Hints {
 
 pub(crate) const DOCKER_IMAGE_COMMAND: &str = "image-command";
 
-/// The submitted Docker selectors. These do not bind a daemon or container ID.
-#[derive(Clone, Copy)]
-pub(crate) struct DockerExecTarget<'a> {
-    pub(crate) context: Option<&'a str>,
-    pub(crate) container: &'a str,
-    pub(crate) plain_exec: bool,
-}
-
 /// Retained indirect code with declared uncertainty; never a host launch request.
 #[derive(Debug, Serialize)]
 pub struct NestedExecution {
@@ -90,46 +82,6 @@ impl Hints {
             self.complete,
             &self.unresolved,
         )
-    }
-
-    pub(crate) fn docker_context(&self) -> Option<&str> {
-        let mut contexts = self
-            .global_options
-            .iter()
-            .filter(|option| option.name == "--context");
-        let context = contexts.next()?.value.as_deref()?;
-        contexts.next().is_none().then_some(context)
-    }
-
-    pub(crate) fn default_docker_run_without_mounts(&self) -> bool {
-        self.tool_hint == "docker"
-            && matches!(self.command.as_deref(), Some("run" | "container run"))
-            && self.global_options.is_empty()
-            && !self.may(Effect::HostExposure)
-    }
-
-    pub(crate) fn docker_exec_target(
-        &self,
-        nested: &NestedExecution,
-    ) -> Option<DockerExecTarget<'_>> {
-        if self.tool_hint != "docker"
-            || nested.kind != "container-exec"
-            || !matches!(self.command.as_deref(), Some("exec" | "container exec"))
-        {
-            return None;
-        }
-        let container_index = nested.argument_index.checked_sub(1)?;
-        let container = self.request.arguments.get(container_index)?;
-        let context = self.docker_context();
-        let context_words = 1 + usize::from(self.request.arguments[0] == "--context");
-        let plain_exec = context.is_some()
-            && self.global_options.len() == 1
-            && container_index == context_words + self.command_path.len();
-        Some(DockerExecTarget {
-            context,
-            container,
-            plain_exec,
-        })
     }
 
     pub(crate) fn private_input_view(&self) -> impl serde::Serialize + '_ {

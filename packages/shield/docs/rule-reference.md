@@ -54,7 +54,7 @@ operator identity, or cache root. A saved edit applies to the next request.
 | `fallback` | Pack-only `true`; lets this rule yield to regular decisions from other packs. |
 | `invocation`, `command_set` | Pack-only references to shared definitions; `command_set` requires `invocation`. |
 | `when` | Pack-only activation tests on declared settings. |
-| `trust_execution` | Optional `true` on a bounded Allow argv rule. See [trusted execution](policy-rules.md#trust-a-bounded-command-that-executes-code). |
+| `trust_execution` | Optional `true` on a bounded Allow argv rule. See [trusted execution](policy-rules.md#trust-a-bounded-command-that-executes-code) and [launched programs](policy-rules.md#trust-programs-a-command-launches). |
 | `agents` | Agent-specific outputs; see [Codex prefix rules](policy-rules.md#codex-prefix-rules). |
 
 Guidance messages are at most 512 UTF-8 bytes. Alternatives contain one to three
@@ -437,20 +437,6 @@ docker --context dev run --rm --pull never --network none \
   --env MODE=validate acme/validator:1 check /etc/acme/config.yml
 ```
 
-### Local Supabase database tests
-
-The `supabase_test_db` argv requirement checks `supabase test db` against one
-reviewed local Docker container. Use its full 64-character lowercase container
-ID and declare `supabase-test-db-v1`. The check uses the checkout's default
-TOML configuration, verifies the local Postgres port and the unique `db` network
-alias, and requires a contained `supabase/tests` tree and evidence of the
-command's PATH. If the evaluation has no PATH evidence or can find a Podman
-fallback, the requirement is unmet. Native shell hooks currently lack this
-launch evidence. Set `on_unmet` to `ask` to review those requests.
-
-Keep the ID in local policy. Recreating the database changes its container ID
-and requires another review of the new instance.
-
 ## GraphQL requests
 
 An argv predicate `graphql: {carrier: gh-api, operation: query}` verifies a
@@ -623,7 +609,6 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `command-environment-v1` | An argv rule uses `command_environment` to check explicit shell assignments. |
 | `code-variables-v1` | A pack declares `code_variables`. |
 | `docker-isolated-bind-v1` | A `docker_isolated_bind` requirement checks a Docker image invocation and its single read-only project file bind. |
-| `supabase-test-db-v1` | A `supabase_test_db` requirement verifies a reviewed local Docker database for `supabase test db`. |
 | `local-http-requests-v1` | The web `request` action selects a method and URL for a supported loopback HTTP request. |
 | `local-http-hostname-resolution-v1` | A web `request` rule explicitly accepts hostname resolution for one local curl endpoint. |
 | `graphql-v1` | Parsed inline GitHub GraphQL query predicates and finite selection models. |
