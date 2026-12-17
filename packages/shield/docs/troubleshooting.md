@@ -281,12 +281,14 @@ default or session mode can let a policy Ask proceed.
 Ordinary `git diff` inspection, including `git diff --check` and staged diffs,
 follows the active Git policy even when agent settings appear in the diff.
 Shield does not add a separate credential-read review for those diffs. Output
-files, helper execution, direct settings reads and other Git content commands
-retain their own checks.
+files, helper execution and other Git content commands retain their own checks,
+and read exclusions apply to the content they print.
 
-Ordinary staging of shared `.shield/` policy files follows the active Git or
-Gate policy. Force staging gets an additional protected-path check because it
-can include ignored runtime files. Keep `.shield/state/` out of the index.
+Ordinary staging of shared `.shield/` policy files and agent settings follows
+the active Git or Gate policy, and so does unstaging them with
+`git rm --cached` or `gate rm --cached`. Force staging gets an additional
+protected-path check because it can include ignored runtime files. Keep
+`.shield/state/` out of the index.
 
 For `rg` and `grep` searches and text readers such as `nl`, a missing file or
 directory within permitted locations can proceed when the request meets the

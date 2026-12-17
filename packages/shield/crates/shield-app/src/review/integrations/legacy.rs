@@ -3,7 +3,6 @@ use super::{Error, MAX_CONFIG, Path, Plan, Registration, Value, files};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub(crate) const BASE: &str = ".claude/skills/shield";
 const SETTINGS: &str = ".claude/settings.local.json";
 const KEY: &str = "shield@skills-dir";
 const ASSETS: [&str; 5] = [

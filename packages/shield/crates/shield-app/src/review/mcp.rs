@@ -1008,7 +1008,6 @@ pub(crate) fn admin_route(name: &str) -> Option<&'static str> {
     Some(match name {
         "enable" => "shield enable",
         "disable" => "shield disable",
-        "protection_set" => "shield protection set",
         "registry_add" => "shield registry add",
         "registry_remove" => "shield registry remove",
         "registry_default" => "shield registry default",
@@ -1101,7 +1100,6 @@ fn operator_action(context: &Context, name: &str, arguments: &Value) -> Option<V
             }
             argv.extend([json!("--"), arguments["proposal_id"].clone()]);
         }
-        "protection_set" => action["choices"] = arguments.clone(),
         _ => {}
     }
     action["argv"] = json!(argv);
@@ -1930,8 +1928,6 @@ fn compact_status(
         && data["history"]["integrity"] != "incomplete"
         && data["settings_notices"].is_null()
         && data["coverage"]["advisories"].is_null()
-        && data["path_access"]["agent_settings_change"] != "allow"
-        && data["path_access"]["agent_settings_read"] != "allow"
     {
         return Ok(json!({"state":"configured","live_host_verification":"unchecked"}));
     }

@@ -35,7 +35,6 @@ pub(crate) fn current(root: &Path) -> Result<bool, Error> {
 pub(crate) struct Disabled {
     pub(crate) root: PathBuf,
     pub(crate) cache: Option<PathBuf>,
-    pub(crate) access: super::path_access::PathAccess,
 }
 
 pub(super) fn disabled(state: &super::model::State) -> Option<Disabled> {
@@ -46,7 +45,6 @@ pub(super) fn disabled(state: &super::model::State) -> Option<Disabled> {
         root: PathBuf::from(&state.project_root),
         // The folder the policy files' compiled plans live in.
         cache: super::files::cache_for(&state.operator).ok(),
-        access: super::settings::path_access(&state.settings),
     })
 }
 

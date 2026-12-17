@@ -1619,12 +1619,7 @@ fn admin_reviews_use_tool_routes_and_prepare_outside_the_connection_lock() {
         )
         .is_err()
     );
-    for tool in [
-        "protection_set",
-        "registry_add",
-        "mcp_setup",
-        "history_configure",
-    ] {
+    for tool in ["registry_add", "mcp_setup", "history_configure"] {
         let required = admin_error(&context, tool, &Error::ApprovalRequired);
         assert!(required["error"]["operator_route"].is_null());
         assert!(
@@ -1684,7 +1679,6 @@ fn inventory_has_only_canonical_tools_and_no_operator_or_completion_authority() 
             "setup",
             "enable",
             "disable",
-            "protection_set",
             "registry_add",
             "registry_trust",
             "registry_remove",
@@ -1767,7 +1761,6 @@ fn inventory_annotations_and_pack_selection_schema_are_canonical() {
                 "disable",
                 "policy_withdraw",
                 "policy_apply",
-                "protection_set",
                 "registry_remove",
                 "history_configure",
                 "policy_reject",

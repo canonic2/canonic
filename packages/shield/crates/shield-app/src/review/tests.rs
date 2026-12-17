@@ -288,32 +288,6 @@ fn concurrent_writers_keep_distinct_proposals() {
 }
 
 #[test]
-fn accepting_an_older_proposal_keeps_the_current_protected_file_access() {
-    use crate::review::path_access::{self, Change, PathAccess};
-    let (root, context) = enrolled();
-    let rule = propose(&context, &input("one"), &|| Ok(())).unwrap();
-    let relaxed = PathAccess {
-        agent_settings_change: Change::Allow,
-        ..PathAccess::default()
-    };
-    path_access::configure_fixture(root.path(), relaxed);
-    operator::commit_proposal_fixture(&context, rule["proposal_id"].as_str().unwrap()).unwrap();
-    assert_eq!(path_access::current(root.path()).unwrap(), relaxed);
-    // A later tightening edits the policy files, so a proposal captured while
-    // access was open is refused rather than written over it.
-    let rule = propose(&context, &input("two"), &|| Ok(())).unwrap();
-    path_access::configure_fixture(root.path(), PathAccess::default());
-    assert!(matches!(
-        operator::commit_proposal_fixture(&context, rule["proposal_id"].as_str().unwrap()),
-        Err(Error::StaleSnapshot)
-    ));
-    assert_eq!(
-        path_access::current(root.path()).unwrap(),
-        PathAccess::default()
-    );
-}
-
-#[test]
 fn agents_propose_extra_folders_that_apply_only_after_operator_commit() {
     let (root, context) = enrolled();
     let rule = propose(&context, &input("one"), &|| Ok(())).unwrap();

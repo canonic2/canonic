@@ -98,12 +98,6 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
         )
     } else if value["policy_files"]["error"].is_string() {
         unavailable(&value["policy_files"], doctor, action)
-    } else if !value["path_access"]["error"].is_null() {
-        (
-            "Shield could not verify protected file access.".into(),
-            "Correct the reported access settings before relying on protection.",
-            Value::Null,
-        )
     } else if value["enforcement"] == "disabled" {
         (
             "Shield enforcement is disabled. Protected controls remain guarded; policy and session modes have no effect.".into(),
@@ -189,10 +183,7 @@ fn enforcement_evidence(value: &Value, unwritable: bool) -> Value {
 }
 
 fn state(value: &Value, unwritable: bool, pending: bool) -> &'static str {
-    if unwritable
-        || value["policy_files"]["error"].is_string()
-        || !value["path_access"]["error"].is_null()
-    {
+    if unwritable || value["policy_files"]["error"].is_string() {
         "blocked"
     } else if value["enforcement"] == "disabled" {
         "disabled"

@@ -352,7 +352,6 @@ fn catalog_publishes_every_tool_and_marks_all_state_changes_as_mutations() {
             "policy_reject",
             "policy_review",
             "policy_withdraw",
-            "protection_set",
             "registry_add",
             "registry_default",
             "registry_remove",

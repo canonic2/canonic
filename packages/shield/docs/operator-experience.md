@@ -93,7 +93,6 @@ operator UI or emit human presentation.
 | `session mode show/set`, `session token create` | Inspect or change one conversation's [session mode](session-modes.md), or issue a launch token for a new one; loosening asks on the terminal |
 | `history list`, `history show`, `history configure` | Inspect observations; configure collection and retention or clear history with confirmation |
 | `docs list/search/read` | Read the binary's embedded guides without project enrollment |
-| `protection set` | Choose agent access to protected agent settings files |
 
 Use `--help` for command arguments and `--project PATH` for another project.
 Project commands require enrollment; user-scope registry commands do not. See

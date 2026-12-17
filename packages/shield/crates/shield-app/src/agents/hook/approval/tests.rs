@@ -12,8 +12,31 @@ fn fixture() -> (assert_fs::TempDir, review::Context) {
     let context = review::mcp::initialize_fixture(root.path(), &bundle);
     fs::create_dir_all(root.path().join(".codex")).unwrap();
     fs::write(root.path().join(".codex/config.toml"), "# Acme\n").unwrap();
-    // Codex config.toml follows ordinary policy; hooks.json exercises the
-    // automatic settings guard and its one-time approval route.
+    // Project agent settings follow ordinary policy like any other file.
+    fs::write(root.path().join(".codex/hooks.json"), "{}\n").unwrap();
+    fs::create_dir_all(root.path().join(".claude")).unwrap();
+    fs::write(root.path().join(".claude/settings.json"), "{}").unwrap();
+    enroll(root.path());
+    (root, context)
+}
+
+/// The base fixture with a project rule that denies discarding files with
+/// `git checkout`, a refusal the person can override once.
+fn discard_deny_fixture() -> (assert_fs::TempDir, review::Context) {
+    let root = assert_fs::TempDir::new().unwrap();
+    let rules = crate::policy::rules::document(&[json!({"id":"acme-discard-deny",
+        "decision":"deny","conditions":{"domain":"argv","executable":"git",
+        "arguments":{"kind":"prefix","values":["checkout","--"]}}})])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let context = review::mcp::initialize_fixture(root.path(), &bundle);
+    fs::create_dir_all(root.path().join(".codex")).unwrap();
     fs::write(root.path().join(".codex/hooks.json"), "{}\n").unwrap();
     fs::create_dir_all(root.path().join(".claude")).unwrap();
     fs::write(root.path().join(".claude/settings.json"), "{}").unwrap();
@@ -270,6 +293,19 @@ fn shell(root: &Path, agent: &str, command: &str) -> Value {
     )
 }
 
+/// A Claude shell call in auto mode, where Shield review turns Asks into
+/// refusals with one-time approval.
+fn claude_auto(root: &Path, command: &str) -> Value {
+    hook(
+        root,
+        "claude",
+        Event::Before,
+        &json!({"hook_event_name":"PreToolUse","permission_mode":"auto","tool_name":"Bash",
+            "tool_use_id":"acme-call","session_id":"acme-session","cwd":root,
+            "tool_input":{"command":command}}),
+    )
+}
+
 fn agent_context(value: &Value) -> &str {
     value["hookSpecificOutput"]["additionalContext"]
         .as_str()
@@ -450,9 +486,6 @@ fn claude_auto_asks_reach_auto_mode_unless_the_project_opts_into_shield_review()
     let root = Path::new(&context.project_root);
     let mut host = json!({"hook_event_name":"PreToolUse","permission_mode":"auto",
         "tool_use_id":"acme-auto","session_id":"acme-session","cwd":root});
-    let outside = assert_fs::TempDir::new().unwrap();
-    let settings = outside.path().join(".mcp.json");
-    fs::write(&settings, "{}").unwrap();
     // Absent and false leave policy Asks to auto mode.
     for configured in [None, Some(false)] {
         if let Some(enabled) = configured {
@@ -476,17 +509,6 @@ fn claude_auto_asks_reach_auto_mode_unless_the_project_opts_into_shield_review()
         host["tool_name"] = json!("Bash");
         let denied = hook(root, "claude", Event::Before, &host);
         assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
-        // Shield's own protections never go to auto mode: a credentials read
-        // is still refused with Shield's one-time approval.
-        host["tool_name"] = json!("Read");
-        host["tool_input"] = json!({"file_path":settings});
-        let read = hook(root, "claude", Event::Before, &host);
-        assert_eq!(
-            read["hookSpecificOutput"]["permissionDecision"], "deny",
-            "{read}"
-        );
-        assert!(reason(&read).contains("credentials"), "{read}");
-        assert!(offered_id(&read).is_some(), "{read}");
     }
 }
 
@@ -568,8 +590,8 @@ fn claude_auto_asks_offer_shield_review_when_enabled_and_keep_other_decisions() 
         }
     }
 
-    // In-project reads follow ordinary policy. Use a separate fixture to
-    // exercise the sensitive agent-settings guard for reads outside the project.
+    // A read outside the project asks like any external read, also when the
+    // file is another folder's agent settings.
     let outside = assert_fs::TempDir::new().unwrap();
     let settings = outside.path().join(".mcp.json");
     fs::write(&settings, "{}").unwrap();
@@ -583,7 +605,7 @@ fn claude_auto_asks_offer_shield_review_when_enabled_and_keep_other_decisions() 
             reply["hookSpecificOutput"]["permissionDecision"], decision,
             "{reply}"
         );
-        assert!(reason(&reply).contains("credentials"), "{reply}");
+        assert!(!reason(&reply).contains("credentials"), "{reply}");
         assert_eq!(offered_id(&reply).is_some(), mode == "auto", "{reply}");
     }
 }
@@ -850,8 +872,8 @@ fn stale_native_handoff_preserves_an_approved_grant() {
 }
 
 #[test]
-fn codex_settings_change_recovers_in_the_session_once() {
-    let (_root, context) = fixture();
+fn codex_denied_discard_recovers_in_the_session_once() {
+    let (_root, context) = discard_deny_fixture();
     let root = Path::new(&context.project_root);
     let command = "git checkout -- .codex/hooks.json";
 
@@ -870,7 +892,7 @@ fn codex_settings_change_recovers_in_the_session_once() {
         "{refused}"
     );
     assert!(
-        !refused.to_string().contains("shield protection set"),
+        !refused.to_string().contains("shield history configure"),
         "{refused}"
     );
 
@@ -1112,15 +1134,21 @@ fn git_restoration_reviews_both_effects_and_allows_only_the_identical_retry() {
     let (_folder, context) = fixture();
     let root = Path::new(&context.project_root);
     assert!(restoration_git(root, &["init", "-q"]).status.success());
+    // Claude asks natively unless auto mode hands the Ask to Shield's review.
+    review::claude_auto_mode_review_fixture(&context, true);
+    let shell = |root, agent, command| match agent {
+        "claude" => claude_auto(root, command),
+        _ => shell(root, agent, command),
+    };
     for agent in ["codex", "claude"] {
         let command = "git checkout --ours -- .shield/config.yml .codex/hooks.json";
         let refused = shell(root, agent, command);
-        let id = offered_id(&refused)
-            .expect("a modeled policy/settings restoration offers exact approval");
+        let id = offered_id(&refused).expect("a modeled policy restoration offers exact approval");
         let question =
             review::hook_approval::confirmation(&mcp(root, agent), &json!({"request_id":id}))
                 .unwrap();
-        assert!(question.contains("Changing agent settings"), "{question}");
+        // Project agent settings are ordinary files; only the policy effect is reviewed.
+        assert!(!question.contains("Changing agent settings"), "{question}");
         assert!(
             question.contains("replace Shield's policy files"),
             "{question}"
@@ -1186,7 +1214,6 @@ fn invalid_policy_recovery_records_reviews_and_consumes_without_policy_writes() 
                     .unwrap();
             for warning in [
                 "current policy files are invalid",
-                "Changing agent settings",
                 "replace Shield's policy files",
                 "Git target worktrees:",
             ] {
@@ -1376,7 +1403,7 @@ fn invalid_policy_recovery_preserves_fixed_guards_and_never_uses_old_allow() {
             "printf bad > .shield/state/state.json",
             "printf bad > .shield/cache/compiled.bin",
             "printf bad > .shield/config.yml",
-            "shield protection set",
+            "shield history configure",
             "git checkout --ours -- .shield",
             "git checkout --ours -- .shield/.gitignore",
             "git checkout --ours -- .shield/state/state.json",
@@ -1581,7 +1608,7 @@ fn git_restoration_keeps_direct_writes_unknown_forms_and_fixed_neighbors_closed(
         "git checkout --ours -- '.shield/*'",
         "git checkout --ours -- .shield/config.yml > .shield/config.yml",
         "git checkout --ours -- .shield/config.yml; printf x > .shield/config.yml",
-        "git checkout --ours -- .shield/config.yml; shield protection set",
+        "git checkout --ours -- .shield/config.yml; shield history configure",
         "git restore --future-option -- .shield/config.yml",
         "git restore --pathspec-from-file=paths -- .shield/config.yml",
         "git -c alias.restore='!acme' restore -- .shield/config.yml",
@@ -1600,7 +1627,7 @@ fn git_restoration_keeps_direct_writes_unknown_forms_and_fixed_neighbors_closed(
 
 #[cfg(not(windows))]
 #[test]
-fn git_restoration_supports_revision_index_forms_decline_and_open_settings() {
+fn git_restoration_supports_revision_index_forms_decline_and_project_settings() {
     let (_folder, context) = fixture();
     let root = Path::new(&context.project_root);
     assert!(restoration_git(root, &["init", "-q"]).status.success());
@@ -1628,20 +1655,15 @@ fn git_restoration_supports_revision_index_forms_decline_and_open_settings() {
         );
         assert_ne!(offered_id(&retry).unwrap(), id);
     }
-    review::path_access::configure_fixture(
-        root,
-        review::path_access::PathAccess {
-            agent_settings_change: review::path_access::Change::Allow,
-            ..Default::default()
-        },
-    );
+    // Agent settings files in the project are ordinary files: restoring one
+    // beside a policy file asks only about the policy file.
     let command = "git restore --source=HEAD -- .shield/config.yml .codex/hooks.json";
     let refused = shell(root, "codex", command);
     let id = offered_id(&refused).unwrap();
     let question =
         review::hook_approval::confirmation(&mcp(root, "codex"), &json!({"request_id":id}))
             .unwrap();
-    assert!(question.contains("Changing agent settings"), "{question}");
+    assert!(!question.contains("configuration folder"), "{question}");
     assert!(
         question.contains("replace Shield's policy files"),
         "{question}"
@@ -1652,7 +1674,7 @@ fn git_restoration_supports_revision_index_forms_decline_and_open_settings() {
         "{claude}"
     );
     assert!(
-        reason(&claude).contains("protected agent settings"),
+        !reason(&claude).contains("configuration folder"),
         "{claude}"
     );
     assert!(reason(&claude).contains("Target worktrees:"), "{claude}");
@@ -1891,7 +1913,7 @@ fn git_restoration_rebase_lifecycle_resolves_continues_and_aborts_in_another_wor
 }
 
 #[test]
-fn a_git_policy_change_beside_a_settings_write_keeps_both_warnings() {
+fn a_git_policy_change_beside_a_project_settings_write_warns_only_about_policy() {
     let (_folder, context) = fixture();
     let root = Path::new(&context.project_root);
     let command = "git stash pop; cat acme.txt > .claude/settings.json";
@@ -1900,7 +1922,7 @@ fn a_git_policy_change_beside_a_settings_write_keeps_both_warnings() {
     let id = offered_id(&refused).expect("both effects can be opened once");
     let question =
         review::hook_approval::confirmation(&mcp(root, agent), &json!({"request_id":id})).unwrap();
-    assert!(question.contains("Changing agent settings"), "{question}");
+    assert!(!question.contains("Changing agent settings"), "{question}");
     assert!(question.contains("not a frozen Git revision"), "{question}");
 }
 
@@ -1934,10 +1956,10 @@ fn a_git_policy_deny_override_also_warns_about_replacing_policy() {
 }
 
 #[test]
-fn claude_settings_change_recovers_in_the_session_once() {
-    let (_root, context) = fixture();
+fn claude_denied_discard_recovers_in_the_session_once() {
+    let (_root, context) = discard_deny_fixture();
     let root = Path::new(&context.project_root);
-    let command = "cat acme.txt > .claude/settings.json";
+    let command = "git checkout -- .claude/settings.json";
     let refused = shell(root, "claude", command);
     assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
     let id = offered_id(&refused).expect("the refusal names request_approve");
@@ -1988,7 +2010,7 @@ fn patch_review_limit_uses_the_exact_form_and_never_offers_oversized_approval() 
     assert!(offered_id(&too_long).is_none(), "{too_long}");
     assert!(!reason(&too_long).contains(super::OFFER), "{too_long}");
     assert!(
-        reason(&too_long).contains(&format!(
+        agent_context(&too_long).contains(&format!(
             "needs {} UTF-8 bytes and the limit is {limit}",
             limit + 2
         )),
@@ -2066,7 +2088,7 @@ fn grouping_guidance_keeps_the_single_request_route_and_pending_id() {
 
 #[test]
 fn a_retry_with_changed_execution_options_needs_its_own_approval() {
-    let (_root, context) = fixture();
+    let (_root, context) = discard_deny_fixture();
     let root = Path::new(&context.project_root);
     let call = |sandbox_off: bool, description: &str| {
         hook(
@@ -2075,11 +2097,11 @@ fn a_retry_with_changed_execution_options_needs_its_own_approval() {
             Event::Before,
             &json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"acme-call",
                 "session_id":"acme-session","cwd":root,"tool_input":{
-                    "command":"cat acme.txt > .claude/settings.json",
+                    "command":"git checkout -- .claude/settings.json",
                     "description":description,"dangerouslyDisableSandbox":sandbox_off}}),
         )
     };
-    let id = offered_id(&call(false, "Copy the Acme settings")).unwrap();
+    let id = offered_id(&call(false, "Restore the Acme settings")).unwrap();
     let question =
         review::hook_approval::confirmation(&mcp(root, "claude"), &json!({"request_id":id}))
             .unwrap();
@@ -2093,11 +2115,11 @@ fn a_retry_with_changed_execution_options_needs_its_own_approval() {
     );
 
     // Turning off the sandbox is a different request; the grant stays unused.
-    let changed = call(true, "Copy the Acme settings");
+    let changed = call(true, "Restore the Acme settings");
     assert_eq!(changed["hookSpecificOutput"]["permissionDecision"], "deny");
     assert_ne!(offered_id(&changed).unwrap(), id);
     // Only the explanatory description may differ on the identical retry.
-    let retried = call(false, "Retry the Acme copy");
+    let retried = call(false, "Retry the Acme restore");
     assert_eq!(
         retried["hookSpecificOutput"]["permissionDecision"], "allow",
         "{retried}"
@@ -2337,7 +2359,7 @@ fn fixed_protected_state_never_offers_in_session_approval() {
             // A settings change cannot carry runtime state with it.
             "sed -i 's/a/b/' .codex/hooks.json; touch .shield/state/acme",
             "sed -i 's/a/b/' .codex/hooks.json; touch .shield/review/acme",
-            "shield protection set",
+            "shield history configure",
         ] {
             let value = shell(root, agent, command);
             assert_eq!(

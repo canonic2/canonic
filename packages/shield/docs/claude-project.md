@@ -201,17 +201,19 @@ The hook sees the initial URL, not later redirect destinations.
 
 ### Protected files and policy changes
 
-Claude reads project files under active policy and the developer's
-[read exclusions](project-review.md#additional-access-paths), including
-agent settings and `.shield/state/`. Shared Shield policy files can be committed.
-Agents change them through reviewed proposals. `.shield/.gitignore` excludes
-runtime state and cache files. To let the agent make one blocked change,
-accept its [one-time request](project-review.md#allowing-one-blocked-request) in
-the conversation; change configurable protection with
-[`shield protection set`](project-review.md#protected-files).
+Claude reads and changes project files, including agent settings such as
+`.mcp.json` and `.claude/settings.json`, under active policy and the
+developer's [access paths](project-review.md#additional-access-paths). Reads of
+`.shield/state/` follow the same rules. Shared Shield policy files can be
+committed. Agents change them through reviewed proposals. `.shield/.gitignore`
+excludes runtime state and cache files. To let the agent make one blocked
+change, accept its
+[one-time request](project-review.md#allowing-one-blocked-request) in the
+conversation. [Protected files](project-review.md#protected-files) lists what
+Shield always keeps from agents.
 
 Agents can request `shield --version` or `shield -V` with no other arguments,
-and command help such as `shield protection --help`, under ordinary command
+and command help such as `shield history --help`, under ordinary command
 policy. Help requests consist of plain lowercase words followed
 by `--help` or `-h`, without other options or paths. Operator actions remain
 blocked through agent shell tools. Agents inspect policy through MCP,
@@ -236,8 +238,9 @@ in Claude Code auto mode, auto mode decides policy Asks. With
 [`claude_auto_mode_review: true`](policy-files.md#settings), pending Asks in
 auto mode block instead, and eligible requests can use
 [in-session one-time approval](project-review.md#allowing-one-blocked-request).
-Credential reads of agent settings and Git that may replace the policy files
-block in auto mode with that approval whatever the setting.
+Reads of Claude's own configuration folder outside the approved folders, which
+can hold credentials, and Git that may replace the policy files block in auto
+mode with that approval whatever the setting.
 Arguments containing only an unresolved exit-status expansion (`$?` or `${?}`),
 such as `echo "exit $?"`, keep ordinary approval instead of requiring a rewrite.
 Shield does not guess the status or propose exact literal arguments for it.
@@ -266,12 +269,12 @@ read/write location union. Codex observes `skills/` under `CODEX_HOME`
 `.agents/skills`, and `/etc/codex/skills` on Unix. Claude includes `skills/` under
 `CLAUDE_CONFIG_DIR` (default `~/.claude`) and the project's `.claude/skills`.
 
-Skill editing follows ordinary file and command policy without settings-change
-approval. Claude skills can contain hooks, tool pre-approvals and shell templating;
-Shield does not inspect that content or mediate every host-internal execution
-path. A user-library edit can affect other projects. Codex's `/etc/codex/skills`
-can affect other users when OS permissions permit writing there. Keeping skills
-editable leaves this execution boundary outside Shield's settings protection.
+Skill editing follows ordinary file and command policy, including skill folders
+inside an agent's own configuration folder. Claude skills can contain hooks,
+tool pre-approvals and shell templating; Shield does not inspect that content
+or mediate every host-internal execution path. A user-library edit can affect
+other projects. Codex's `/etc/codex/skills` can affect other users when OS
+permissions permit writing there.
 
 These roots open neither the enclosing configuration
 folder nor another agent's user-level libraries. Existing project permissions

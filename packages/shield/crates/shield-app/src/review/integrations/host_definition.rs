@@ -145,6 +145,14 @@ pub(crate) const HOSTS: [&Host; 1] = [&HUB];
 
 pub(super) const RECEIPT_HOSTS: [&Host; 2] = [&HUB, &BOX];
 
+/// Tools earlier releases published that no longer dispatch.
+const RETIRED_TOOLS: [&str; 4] = [
+    "cache_prepare",
+    "policy_receipt",
+    "policy_repair",
+    "protection_set",
+];
+
 /// The host an integration ID names.
 pub(crate) fn find(id: &str) -> Option<&'static Host> {
     HOSTS.into_iter().find(|host| host.id == id)
@@ -153,13 +161,6 @@ pub(crate) fn find(id: &str) -> Option<&'static Host> {
 /// The publisher a persisted ownership record names.
 pub(in crate::review) fn find_receipt(id: &str) -> Option<&'static Host> {
     RECEIPT_HOSTS.into_iter().find(|host| host.id == id)
-}
-
-/// Every host's shared and private definition paths.
-pub(crate) fn paths() -> impl Iterator<Item = &'static str> {
-    RECEIPT_HOSTS
-        .into_iter()
-        .flat_map(|host| [host.path, host.local_path])
 }
 
 /// The host whose definition files include `path`.
@@ -300,7 +301,7 @@ impl Definition {
         };
         // These names no longer dispatch a tool. Historical allow/ask entries
         // grant no current authority and must not orphan the approval channel.
-        for name in ["cache_prepare", "policy_receipt", "policy_repair"] {
+        for name in RETIRED_TOOLS {
             if let Some(decision) = tools.remove(name)
                 && !matches!(decision.as_str(), Some("allow" | "ask"))
             {
@@ -745,9 +746,11 @@ mod tests {
             .expect("equivalent definitions retain the approval connection");
         assert_eq!(owned.shared, shared);
         assert_eq!(owned.local, local);
-        assert!(tools.iter().all(|name| {
-            !["cache_prepare", "policy_receipt", "policy_repair"].contains(&name.as_str())
-        }));
+        assert!(
+            tools
+                .iter()
+                .all(|name| !RETIRED_TOOLS.contains(&name.as_str()))
+        );
         assert!(owned.portable_codec(&tools));
     }
 

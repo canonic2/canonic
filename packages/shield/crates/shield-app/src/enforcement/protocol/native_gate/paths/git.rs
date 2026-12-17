@@ -3,7 +3,6 @@
 use super::{Access, Finding, Guard, Protection, absolute, classify, resolve_existing, strictest};
 mod restoration;
 mod writes;
-use crate::review::integrations::protected_files;
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 pub(super) use writes::force_stage_paths;
@@ -943,7 +942,7 @@ enum Scope {
     Folder,
 }
 
-/// The agent settings a Git footprint can reach.
+/// The read exclusions and relocated working files a Git footprint can reach.
 struct Reach<'a> {
     root: &'a Path,
     base: PathBuf,
@@ -960,23 +959,23 @@ struct Reach<'a> {
 }
 
 impl Reach<'_> {
+    /// An unverified reach may print anything the project's read exclusions
+    /// cover, or an agent configuration folder relocated into the project.
     fn opaque(root: &Path, guard: Guard<'_>) -> Finding {
-        // Project read access applies only to a verified reach. Preserve its
-        // exclusions and check protected names without assuming this root owns them.
+        // Project read access applies only to a verified reach.
         let outside = Guard {
             project_reads: None,
             ..guard
         };
-        strictest(
-            std::iter::once(super::unverified_read(guard)).chain(Self::settings(root).map(
-                |(name, path)| {
-                    (
-                        Self::settings_access(name, &path, outside),
-                        Some(name.to_owned()),
-                    )
-                },
-            )),
-        )
+        let root = resolve_existing(root);
+        strictest(std::iter::once(super::unverified_read(guard)).chain(
+            Self::relocated(&root, guard).map(|path| {
+                (
+                    classify(path, outside, Access::GitContent),
+                    Some(path.to_string_lossy().into_owned()),
+                )
+            }),
+        ))
     }
 
     fn worktree(&self) -> Option<&Path> {
@@ -1031,84 +1030,32 @@ impl Reach<'_> {
         (!spec.starts_with(':')).then(|| super::submitted_path(spec, &self.base))
     }
 
-    fn settings(root: &Path) -> impl Iterator<Item = (&'static str, PathBuf)> + '_ {
-        protected_files()
-            .iter()
-            .filter(|name| !name.starts_with(".shield") && **name != crate::layout::GROUPED_BUNDLE)
-            .flat_map(move |name| {
-                let path = root.join(name);
-                [(*name, path.clone()), (*name, resolve_existing(&path))]
-            })
-    }
-
-    fn settings_access(name: &str, path: &Path, guard: Guard<'_>) -> Protection {
-        let located = classify(path, guard, Access::GitContent);
-        if guard
-            .project_reads
-            .is_some_and(|reads| reads.readable(path))
-        {
-            located
-        } else {
-            located.max(classify(Path::new(name), guard, Access::GitContent))
-        }
-    }
-
-    /// Settings of the repository being inspected, plus enrolled paths inside it.
-    fn reached_settings(&self) -> Vec<(&'static str, PathBuf)> {
-        let Some(worktree) = self.read_worktree() else {
-            return Self::settings(self.root).collect();
-        };
-        let mut settings: Vec<_> = Self::settings(worktree).collect();
-        if self.root != worktree {
-            settings
-                .extend(Self::settings(self.root).filter(|(_, path)| path.starts_with(worktree)));
-        }
-        settings
-    }
-
-    /// Settings at or below `folder`.
+    /// Read exclusions and agent configuration folders at or below `folder`.
     fn below(&self, folder: &Path) -> Finding {
         if !self.known && self.explicit_worktree.is_none() {
             return Self::opaque(self.root, self.guard);
         }
-        let folder = resolve_existing(folder);
-        let settings = self
-            .reached_settings()
-            .into_iter()
-            .filter(|(_, path)| path.starts_with(&folder))
-            .map(|(name, path)| {
-                (
-                    Self::settings_access(name, &path, self.guard),
-                    Some(name.to_owned()),
-                )
-            });
-        let relocated = self
-            .guard
-            .working_files
-            .into_iter()
-            .flat_map(|scope| scope.protected.iter())
-            .filter(|path| path.starts_with(&folder) || resolve_existing(path).starts_with(&folder))
-            .map(|path| self.named_path(path, &path.to_string_lossy()));
-        strictest(
-            std::iter::once(super::denied_read(&folder, self.guard, true))
-                .chain(settings)
-                .chain(relocated),
-        )
+        self.under(folder)
     }
 
-    /// Settings in Git's actual repository, with conservative fallback on failure.
+    fn under(&self, folder: &Path) -> Finding {
+        let folder = resolve_existing(folder);
+        let relocated = Self::relocated(&folder, self.guard)
+            .map(|path| self.named_path(path, &path.to_string_lossy()));
+        strictest(std::iter::once(super::denied_read(&folder, self.guard, true)).chain(relocated))
+    }
+
+    /// Agent configuration folders the environment relocated into `folder`.
+    fn relocated<'a>(folder: &'a Path, guard: Guard<'a>) -> impl Iterator<Item = &'a PathBuf> {
+        guard.agent_homes().filter(move |path| {
+            path.starts_with(folder) || resolve_existing(path).starts_with(folder)
+        })
+    }
+
+    /// Read exclusions in Git's actual repository, with conservative fallback on failure.
     fn repository(&self) -> Finding {
         if let Some(worktree) = self.read_worktree() {
-            return strictest(
-                std::iter::once(super::denied_read(worktree, self.guard, true)).chain(
-                    self.reached_settings().into_iter().map(|(name, path)| {
-                        (
-                            Self::settings_access(name, &path, self.guard),
-                            Some(name.to_owned()),
-                        )
-                    }),
-                ),
-            );
+            return self.under(worktree);
         }
         Self::opaque(self.root, self.guard)
     }
@@ -1456,7 +1403,6 @@ mod tests {
     fn read_guard<'a>(reads: &'a ProjectReads<'a>) -> Guard<'a> {
         Guard {
             cache: None,
-            allow: crate::review::path_access::PathAccess::default(),
             working_files: None,
             project_reads: Some(reads),
         }
@@ -1483,9 +1429,11 @@ mod tests {
         let guard = read_guard(&reads);
         let project_dir = root.join(".git");
         let other_dir = outside.join(".git");
+        // Another repository's content is a location-policy question; no
+        // fixed protection covers its agent settings files.
         for (git_dir, worktree, expected) in [
             (&project_dir, &root, Protection::None),
-            (&other_dir, &outside, Protection::Sensitive),
+            (&other_dir, &outside, Protection::None),
         ] {
             let layout = [
                 "--git-dir",
@@ -1648,7 +1596,6 @@ mod tests {
         let invocation = Invocation::parse(&arguments).unwrap();
         let guard = Guard {
             cache: None,
-            allow: crate::review::path_access::PathAccess::default(),
             working_files: None,
             project_reads: None,
         };
@@ -1671,7 +1618,6 @@ mod tests {
         std::fs::create_dir(root.join("src")).unwrap();
         let guard = Guard {
             cache: None,
-            allow: crate::review::path_access::PathAccess::default(),
             working_files: None,
             project_reads: None,
         };
@@ -1698,9 +1644,6 @@ mod tests {
             &["mv", "acme.yml", ".shield/rules.yml"],
             &["mv", "-f", "acme.yml", ".shield/rules.yml"],
             &["rm", ".shield/rules.yml"],
-            // Agents' protected settings files are covered too.
-            &["checkout", "HEAD~5", "--", ".claude/settings.json"],
-            &["restore", "--source", "HEAD~5", ".mcp.json"],
         ] {
             assert!(
                 level(arguments, &root) == Protection::Blocked,
@@ -1736,22 +1679,16 @@ mod tests {
         ] {
             assert!(level(arguments, &root) == Protection::None, "{arguments:?}");
         }
-        // Agent settings the policy files open to change are ordinary files;
-        // the policy files never are.
-        let open = Guard {
-            allow: crate::review::path_access::PathAccess {
-                agent_settings_change: crate::review::path_access::Change::Allow,
-                ..crate::review::path_access::PathAccess::default()
-            },
-            ..guard
-        };
-        let opened = |arguments: &[&str]| policy_files(arguments, &root, &root, true, open).0;
+        // Agent settings files in the project are ordinary files that
+        // access_paths governs; the policy files never are.
+        for arguments in [
+            &["checkout", "HEAD~5", "--", ".claude/settings.json"][..],
+            &["restore", "--source", "HEAD~5", ".mcp.json"],
+        ] {
+            assert_eq!(level(arguments, &root), Protection::None, "{arguments:?}");
+        }
         assert_eq!(
-            opened(&["checkout", "HEAD~5", "--", ".claude/settings.json"]),
-            Protection::None
-        );
-        assert_eq!(
-            opened(&["checkout", "HEAD~5", "--", ".shield"]),
+            level(&["checkout", "HEAD~5", "--", ".shield"], &root),
             Protection::Blocked
         );
         // From a subfolder, `.` holds no policy file.
@@ -1781,7 +1718,6 @@ mod tests {
         std::fs::write(root.join(".shield/config.yml"), "schema_version: 1\n").unwrap();
         let guard = Guard {
             cache: None,
-            allow: crate::review::path_access::PathAccess::default(),
             working_files: None,
             project_reads: None,
         };
@@ -1851,7 +1787,6 @@ mod tests {
         };
         let guard = Guard {
             cache: None,
-            allow: crate::review::path_access::PathAccess::default(),
             working_files: Some(&working_files),
             project_reads: None,
         };
@@ -1880,8 +1815,74 @@ mod tests {
             guard,
         );
         assert_eq!(safe.0, Protection::None);
+        // An unverified reach can print the relocated folder from anywhere.
         let unknown = content(&["show", "HEAD:notes.txt"], &root, &root, false, guard);
         assert_eq!(unknown.0, Protection::Sensitive);
+    }
+
+    #[test]
+    fn an_agent_home_inside_the_approved_project_follows_the_access_lists() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        let working_files = relocated_home(&root);
+        let reads = ProjectReads::new(&root, &[]);
+        let guard = Guard {
+            cache: None,
+            working_files: Some(&working_files),
+            project_reads: Some(&reads),
+        };
+        for (arguments, known) in [
+            (
+                &["-C", "src", "show", "HEAD:agent-home/settings.json"][..],
+                true,
+            ),
+            (&["show", "HEAD:notes.txt"], false),
+        ] {
+            assert_eq!(
+                content(arguments, &root, &root, known, guard).0,
+                Protection::None,
+                "{arguments:?}"
+            );
+        }
+        // A read exclusion still keeps it out.
+        let excluded = vec!["agent-home".to_owned()];
+        let reads = ProjectReads::new(&root, &excluded);
+        let guard = Guard {
+            project_reads: Some(&reads),
+            ..guard
+        };
+        let shown = content(
+            &["show", "HEAD:agent-home/settings.json"],
+            &root,
+            &root,
+            true,
+            guard,
+        );
+        assert_eq!(shown.0, Protection::DeniedRead);
+    }
+
+    /// A project that excludes `.mcp.json` from reads.
+    fn excluded_settings() -> Vec<String> {
+        vec![".mcp.json".to_owned()]
+    }
+
+    /// An agent configuration folder the environment relocated into `root`.
+    fn relocated_home(root: &Path) -> crate::location::WorkingFiles {
+        std::fs::create_dir(root.join("agent-home")).unwrap();
+        std::fs::write(root.join("agent-home/settings.json"), "{}").unwrap();
+        crate::location::WorkingFiles {
+            protected: vec![root.join("agent-home")],
+            ..Default::default()
+        }
+    }
+
+    fn home_guard(working_files: &crate::location::WorkingFiles) -> Guard<'_> {
+        Guard {
+            cache: None,
+            working_files: Some(working_files),
+            project_reads: None,
+        }
     }
 
     #[test]
@@ -1890,12 +1891,9 @@ mod tests {
         let root = root.path().canonicalize().unwrap();
         std::fs::write(root.join(".mcp.json"), "{}").unwrap();
         std::fs::create_dir(root.join("src")).unwrap();
-        let guard = Guard {
-            cache: None,
-            allow: crate::review::path_access::PathAccess::default(),
-            working_files: None,
-            project_reads: None,
-        };
+        let excluded = excluded_settings();
+        let reads = ProjectReads::new(&root, &excluded);
+        let guard = read_guard(&reads);
         let level = |arguments: &[&str]| content(arguments, &root, &root, true, guard).0;
         for arguments in [
             &["log", "--oneline", "--graph", "-8", "HEAD", "origin/main"][..],
@@ -1918,7 +1916,7 @@ mod tests {
             &["format-patch", "-o", "src", "HEAD~1"],
             &["log", "-g", "-r", "-p"],
         ] {
-            assert!(level(arguments) == Protection::Sensitive, "{arguments:?}");
+            assert!(level(arguments) == Protection::DeniedRead, "{arguments:?}");
         }
     }
 
@@ -1930,12 +1928,9 @@ mod tests {
         std::fs::create_dir(root.join(".claude")).unwrap();
         std::fs::write(root.join(".claude/settings.json"), "{}").unwrap();
         std::fs::create_dir(root.join("src")).unwrap();
-        let guard = Guard {
-            cache: None,
-            allow: crate::review::path_access::PathAccess::default(),
-            working_files: None,
-            project_reads: None,
-        };
+        let excluded = excluded_settings();
+        let reads = ProjectReads::new(&root, &excluded);
+        let guard = read_guard(&reads);
         let level = |arguments: &[&str]| footprint(arguments, &root, &root, true, guard).0;
         for arguments in [
             &["replay", "--onto", "main", "A..B"][..],
@@ -1945,7 +1940,7 @@ mod tests {
         ] {
             assert!(level(arguments) == Protection::None, "{arguments:?}");
         }
-        // Printing a settings blob stays sensitive, and so does replay with a
+        // Printing an excluded blob stays closed, and so does replay with a
         // caller-supplied merge driver, which is code that can read anything.
         for arguments in [
             &["show", "HEAD:.mcp.json"][..],
@@ -1965,7 +1960,7 @@ mod tests {
                 "A..B",
             ],
         ] {
-            assert!(level(arguments) == Protection::Sensitive, "{arguments:?}");
+            assert!(level(arguments) == Protection::DeniedRead, "{arguments:?}");
         }
     }
 
@@ -1973,7 +1968,7 @@ mod tests {
     fn show_narrows_commit_ids_but_not_other_objects() {
         let root = assert_fs::TempDir::new().unwrap();
         let root = root.path().canonicalize().unwrap();
-        std::fs::write(root.join(".mcp.json"), "{}").unwrap();
+        let home = relocated_home(&root);
         std::fs::write(root.join("CHANGELOG.md"), "# Acme\n").unwrap();
         let git = |args: &[&str]| {
             let output = crate::test_support::git()
@@ -1990,14 +1985,9 @@ mod tests {
         git(&["commit", "-q", "-m", "Acme"]);
         let commit = git(&["rev-parse", "HEAD"]);
         let short = &commit[..8];
-        let blob = git(&["rev-parse", "HEAD:.mcp.json"]);
+        let blob = git(&["rev-parse", "HEAD:agent-home/settings.json"]);
         let tree = format!("{short}^{{tree}}");
-        let guard = Guard {
-            cache: None,
-            allow: crate::review::path_access::PathAccess::default(),
-            working_files: None,
-            project_reads: None,
-        };
+        let guard = home_guard(&home);
         let level = |arguments: &[&str]| content(arguments, &root, &root, true, guard).0;
         git(&["update-ref", "refs/remotes/origin/present", "HEAD"]);
         for name in ["refs/remotes/origin/present", "refs/remotes/origin/absent"] {
@@ -2020,7 +2010,7 @@ mod tests {
             &["show", short, &blob, "--", "CHANGELOG.md"],
             // Commit patches still check what they print.
             &["show", short],
-            &["show", short, "--", ".mcp.json"],
+            &["show", short, "--", "agent-home/settings.json"],
         ] {
             assert!(level(arguments) == Protection::Sensitive, "{arguments:?}");
         }
@@ -2030,14 +2020,9 @@ mod tests {
     fn common_listings_and_summaries_print_no_settings() {
         let root = assert_fs::TempDir::new().unwrap();
         let root = root.path().canonicalize().unwrap();
-        std::fs::write(root.join(".mcp.json"), "{}").unwrap();
+        let home = relocated_home(&root);
         std::fs::create_dir(root.join("src")).unwrap();
-        let guard = Guard {
-            cache: None,
-            allow: crate::review::path_access::PathAccess::default(),
-            working_files: None,
-            project_reads: None,
-        };
+        let guard = home_guard(&home);
         let failing: Vec<&str> = COMMON_LISTINGS
             .iter()
             .copied()

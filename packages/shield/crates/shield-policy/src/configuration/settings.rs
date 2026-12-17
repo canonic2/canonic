@@ -1,11 +1,11 @@
 //! Shield's settings, held as keys of the configuration files: native
-//! enforcement, protected file access, each agent's default session mode,
-//! request history, project registries and Shield review of Claude Code
-//! auto-mode Asks. A key may appear in the shared or
-//! the local layer; the local value wins, leaf by leaf, except `registries`,
-//! which the local layer replaces whole so it can also remove a shared
-//! registry. Keys earlier releases wrote (`enforcement: paused` and
-//! `ask_fallback`) are read as their current names.
+//! enforcement, each agent's default session mode, request history, project
+//! registries and Shield review of Claude Code auto-mode Asks. A key may
+//! appear in the shared or the local layer; the local value wins, leaf by
+//! leaf, except `registries`, which the local layer replaces whole so it can
+//! also remove a shared registry. Keys earlier releases wrote
+//! (`enforcement: paused` and `ask_fallback`) are read as their current
+//! names; `protection` loads, is ignored and is reported by status.
 use crate::policy::Error;
 use canonic_registry_kit::registrations::Registrations;
 use serde::{Deserialize, Serialize};
@@ -39,25 +39,6 @@ impl From<bool> for Enforcement {
             Self::Disabled
         }
     }
-}
-
-/// Reading agent settings files, which may hold credentials.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Read {
-    /// Ask where the host can prompt, otherwise block.
-    #[default]
-    Ask,
-    Allow,
-}
-
-/// Changing a group of protected files.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Change {
-    #[default]
-    Block,
-    Allow,
 }
 
 /// The session mode an agent's sessions start in, for a host that cannot
@@ -137,15 +118,12 @@ where
         .collect())
 }
 
-/// Protected file access, each choice optional in a layer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Protection {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_settings_read: Option<Read>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_settings_change: Option<Change>,
-}
+/// The `protection` key earlier releases wrote to open agent settings files.
+/// `access_paths` decides those files now, so the key loads with any value,
+/// is ignored and is never written.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct RetiredProtection(Value);
 
 /// Request history, each choice optional in a layer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,8 +142,8 @@ pub struct History {
 pub struct Layer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enforcement: Option<Enforcement>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protection: Option<Protection>,
+    #[serde(default, skip_serializing)]
+    pub protection: Option<RetiredProtection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub default_mode: BTreeMap<String, DefaultMode>,
     /// `ask_fallback`, as earlier releases wrote it. Read as `default_mode`
@@ -187,8 +165,8 @@ pub struct Layer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Values {
     pub enforcement: Enforcement,
-    pub agent_settings_read: Read,
-    pub agent_settings_change: Change,
+    /// Whether a file still names the retired `protection` key, for status.
+    pub retired_protection: bool,
     pub default_mode: BTreeMap<String, DefaultMode>,
     /// `ask_fallback` keys the files still name, for status to report: those
     /// read as `default_mode`, and the retired ones that are ignored.
@@ -268,13 +246,6 @@ impl Layer {
     /// This layer with `local` applied over it.
     #[must_use]
     pub fn under(&self, local: &Self) -> Self {
-        let protection = match (self.protection, local.protection) {
-            (Some(shared), Some(local)) => Some(Protection {
-                agent_settings_read: local.agent_settings_read.or(shared.agent_settings_read),
-                agent_settings_change: local.agent_settings_change.or(shared.agent_settings_change),
-            }),
-            (shared, local) => local.or(shared),
-        };
         let history = match (self.history, local.history) {
             (Some(shared), Some(local)) => Some(History {
                 enabled: local.enabled.or(shared.enabled),
@@ -292,7 +263,7 @@ impl Layer {
         ask_fallback.extend(local.ask_fallback.clone());
         Self {
             enforcement: local.enforcement.or(self.enforcement),
-            protection,
+            protection: local.protection.clone().or_else(|| self.protection.clone()),
             default_mode,
             ask_fallback,
             history,
@@ -321,7 +292,6 @@ impl Layer {
     /// The value of every setting, with defaults for those absent.
     #[must_use]
     pub fn values(&self) -> Values {
-        let protection = self.protection.unwrap_or_default();
         let history = self.history.unwrap_or_default();
         let mut default_mode = BTreeMap::new();
         self.extend_modes(&mut default_mode);
@@ -332,8 +302,7 @@ impl Layer {
             .partition(|agent| retired_fallback(agent));
         Values {
             enforcement: self.enforcement.unwrap_or_default(),
-            agent_settings_read: protection.agent_settings_read.unwrap_or_default(),
-            agent_settings_change: protection.agent_settings_change.unwrap_or_default(),
+            retired_protection: self.protection.is_some(),
             default_mode,
             renamed_fallbacks,
             retired_fallbacks,
@@ -354,16 +323,6 @@ impl Layer {
         let mut changes = Self::default();
         if current.enforcement != target.enforcement {
             changes.enforcement = Some(target.enforcement);
-        }
-        let mut protection = Protection::default();
-        if current.agent_settings_read != target.agent_settings_read {
-            protection.agent_settings_read = Some(target.agent_settings_read);
-        }
-        if current.agent_settings_change != target.agent_settings_change {
-            protection.agent_settings_change = Some(target.agent_settings_change);
-        }
-        if protection != Protection::default() {
-            changes.protection = Some(protection);
         }
         for (agent, mode) in &target.default_mode {
             if current.default_mode.get(agent) != Some(mode) {

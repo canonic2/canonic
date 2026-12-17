@@ -87,8 +87,6 @@ pub enum PublicCommand {
     Mcp(Mcp),
     /// Register an explicitly reviewed read-only SDK mapping.
     Sdk(Sdk),
-    /// Change whether agents may read or change protected settings and policy files.
-    Protection(Protection),
     /// Show policy or review pending changes and history settings.
     Policy(Policy),
     /// Install, update, configure, remove, find or inspect permission packs.
@@ -314,21 +312,6 @@ impl Setup {
         let bits = IntegrationChoice::bits(&self.agents)?;
         Ok((bits != 0).then_some(IntegrationChoice::Agents(bits)))
     }
-}
-
-/// Protected file access settings.
-#[derive(Args)]
-pub struct Protection {
-    /// Protection operation.
-    #[command(subcommand)]
-    pub command: ProtectionCommand,
-}
-
-/// Protected file access operations.
-#[derive(Subcommand)]
-pub enum ProtectionCommand {
-    /// Choose agent access to protected settings and policy files, after confirmation.
-    Set,
 }
 
 /// Project policy inspection and review.

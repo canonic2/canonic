@@ -82,58 +82,9 @@ pub(super) fn review(value: &Value) -> Option<String> {
         "set up agent integrations" | "remove Shield integrations" | "keep integrations" => {
             integrations(&mut output, value);
         }
-        "change protected file access" => {
-            let _ = writeln!(output, "Change protected file access");
-            access_lines(&mut output, &value["before"], &value["after"]);
-            if value["after"]["agent_settings_change"] == "allow"
-                && value["before"]["agent_settings_change"] != "allow"
-            {
-                let _ = writeln!(
-                    output,
-                    "  Agents will be able to remove Shield's hooks and turn protection off, or remove the host confirmation that MCP policy changes rely on."
-                );
-            }
-            output.push('\n');
-        }
         _ => return None,
     }
     Some(output)
-}
-
-/// Each protected file group's access, marking the ones that change.
-fn access_lines(output: &mut String, before: &Value, after: &Value) {
-    for (key, name) in [
-        ("agent_settings_read", "Reading agent settings"),
-        ("agent_settings_change", "Changing agent settings"),
-    ] {
-        let now = access_word(&after[key]);
-        let was = access_word(&before[key]);
-        if now == was {
-            let _ = writeln!(output, "  {name:<30}{now}");
-        } else {
-            let _ = writeln!(output, "  {name:<30}{was} → {now}");
-        }
-    }
-}
-
-fn access_word(value: &Value) -> &'static str {
-    match value.as_str() {
-        Some("allow") => "allowed",
-        Some("ask") => "asks first",
-        _ => "denied",
-    }
-}
-
-/// The receipt of `shield protection set`.
-pub(super) fn protection(value: &Value) -> String {
-    let mut output = String::from(if value["changed"] == true {
-        "Protected file access updated.\n"
-    } else {
-        "Protected file access unchanged.\n"
-    });
-    let access = &value["path_access"];
-    access_lines(&mut output, access, access);
-    output
 }
 
 pub(super) fn policy(output: &mut String, value: &Value) {

@@ -14,8 +14,8 @@ pub(crate) enum Stage {
     PolicyFiles,
     /// Confirming that the decided policy is still the current one.
     Authorization,
-    /// Reading the protected path-access and default-mode settings.
-    PathAccess,
+    /// Reading the default-mode and auto mode review settings.
+    NativeSettings,
     /// Checking or recording a text-read approval.
     ReadApproval,
     /// Checking this session's grants.
@@ -35,7 +35,7 @@ impl Stage {
             Self::RuntimeLoad => "load its project state",
             Self::PolicyFiles => "read the policy files",
             Self::Authorization => "confirm the current policy",
-            Self::PathAccess => "read its protected path settings",
+            Self::NativeSettings => "read its agent mode settings",
             Self::ReadApproval => "check the read approval",
             Self::SessionGrant => "check this session's grants",
             Self::McpBinding => "verify the MCP configuration",
@@ -145,8 +145,8 @@ mod tests {
         assert!(!cause.summary.contains("disk is full"));
         assert!(cause.recovery.contains("quota"));
         let other = io::Error::other("acme detail");
-        let cause = Cause::new(Stage::PathAccess, Some(&other));
-        assert!(cause.summary.contains("protected path settings"));
+        let cause = Cause::new(Stage::NativeSettings, Some(&other));
+        assert!(cause.summary.contains("agent mode settings"));
         assert!(!cause.message().contains("acme detail"));
         assert!(cause.recovery.contains("doctor"));
         let cause = Cause::new(Stage::SessionGrant, None);

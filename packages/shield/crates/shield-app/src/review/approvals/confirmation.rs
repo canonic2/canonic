@@ -47,7 +47,7 @@ fn compose(rows: &[Row]) -> String {
         return single.text.clone();
     }
     let mut text = format!(
-        "Allow these {} requests, each once? {} override a deny; {} change protected agent settings; {} may replace Shield's policy files. Review every request. No standing permission is created.\n",
+        "Allow these {} requests, each once? {} override a deny; {} change an agent's own configuration folder; {} may replace Shield's policy files. Review every request. No standing permission is created.\n",
         rows.len(),
         rows.iter().filter(|row| row.deny).count(),
         rows.iter().filter(|row| row.settings).count(),

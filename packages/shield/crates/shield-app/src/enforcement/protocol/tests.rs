@@ -270,7 +270,7 @@ fn a_briefly_locked_runtime_has_its_own_retryable_code() {
         busy
     );
     assert_eq!(
-        review_failure(Stage::PathAccess, &crate::review::Error::Locked),
+        review_failure(Stage::NativeSettings, &crate::review::Error::Locked),
         busy
     );
     let unavailable = runtime_failure(
@@ -438,7 +438,10 @@ fn a_failure_after_policy_evaluation_keeps_its_cause_over_policy_guidance() {
 
 #[test]
 fn an_invalid_policy_refusal_adds_the_cause_only_within_the_message_bound() {
-    let cause = review_failure(Stage::PathAccess, &crate::review::Error::Io(disk_full()));
+    let cause = review_failure(
+        Stage::NativeSettings,
+        &crate::review::Error::Io(disk_full()),
+    );
     let short = invalid_policy_failure(Some("acme"), "rules.yml is invalid", &cause);
     let message = short["diagnostics"]["message"].as_str().unwrap();
     assert!(

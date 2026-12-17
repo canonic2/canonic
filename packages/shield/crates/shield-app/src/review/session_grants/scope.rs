@@ -5,10 +5,9 @@ use std::path::Path;
 
 /// Inspect only an exact executable, argv and cwd. A family or a not-yet-created
 /// cwd cannot establish a current Git footprint and keeps runtime-only checks.
-pub(super) fn check_git(context: &super::Context, scope: &Value) -> Result<Vec<Value>, Error> {
+pub(super) fn check_git(context: &super::Context, scope: &Value) -> Vec<Value> {
     crate::diagnostics::trace::count("session_grants.git_preparations", 1);
     let root = Path::new(&context.project_root);
-    let mut allow = None;
     let mut checks = Vec::new();
     for (index, selector) in scope.as_array().into_iter().flatten().enumerate() {
         let conditions = &selector["conditions"];
@@ -23,13 +22,6 @@ pub(super) fn check_git(context: &super::Context, scope: &Value) -> Result<Vec<V
         {
             continue;
         }
-        let allow = if let Some(allow) = allow {
-            allow
-        } else {
-            let current = crate::review::path_access::current(root)?;
-            allow = Some(current);
-            current
-        };
         let arguments: Vec<String> = conditions["arguments"]["values"]
             .as_array()
             .into_iter()
@@ -43,12 +35,12 @@ pub(super) fn check_git(context: &super::Context, scope: &Value) -> Result<Vec<V
             .ok()
             .filter(|cwd| cwd.is_dir() && cwd.starts_with(root))
             .map_or("context_unavailable", |cwd| {
-                crate::enforcement::protocol::git_scope_check(root, &cwd, &arguments, allow)
+                crate::enforcement::protocol::git_scope_check(root, &cwd, &arguments)
             });
         checks.push(json!({"alternative":index+1,"check":"git_protected_files",
             "status":status}));
     }
-    Ok(checks)
+    checks
 }
 
 pub(super) struct Selector {

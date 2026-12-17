@@ -7,6 +7,13 @@
 - **Breaking:** Shield no longer contacts Docker, or any other program or service, to decide a request. The `shield docker inspect` command, the `supabase_test_db` requirement and the `supabase-test-db-v1` and `docker-context-exec-trust-v1` capabilities are removed, and Shield refuses packs and rules that use them. Reads inside containers through `ls`, `cat`, `head`, `tail`, `wc`, `find` and `grep` follow the ordinary rules for those programs. Re-add the Docker pack from 0.3.1 and the Supabase pack from 0.2.1, which need this version.
 - Any pack or custom rule can trust the program a command launches, such as the program `docker exec` runs: set `trust_execution: true` on an Allow rule whose argument grammar ends where that program starts. Explicit Ask and Deny rules for the program still apply. See [trust programs a command launches](docs/policy-rules.md#trust-programs-a-command-launches).
 
+### Agent settings
+
+- **Breaking:** agent settings in the project and its Hub checkouts, such as `.mcp.json`, `.claude/settings.json` and `.codex/hooks.json`, follow your policy and `access_paths` like other files. Shield no longer blocks changes to them or asks before reading them, so an agent your policy allows to change them can also remove Shield's hooks. To keep agents out of one, list it in `access_paths.deny_read`, or in `deny_write` with configuration `schema_version: 2`; with schema version 1, use a Deny rule whose path filter names the file.
+- **Breaking:** `shield protection set` and the MCP `protection_set` tool are removed. Shield ignores a `protection` key in `config.yml` or `config.local.yml`, and `status` reports it until you remove it. Hub definitions that still list `protection_set` keep working.
+- Changes to the agent's own configuration folder, such as `~/.claude` or `CODEX_HOME`, stay blocked when it lies outside the approved folders, with one-time approval. Direct edits of the `.shield` policy files, runtime state and caches stay blocked.
+- `gate rm --cached` and `gate apply --cached` count as index access, like `git rm --cached` and `git apply --cached`, so unstaging agent settings follows policy.
+
 ## 0.87.0
 
 ### Permission packs

@@ -341,11 +341,15 @@ fn reason(refusal: &Value) -> String {
             format!("it changes `{path}`, a Shield policy file")
         }
         ("protected-access", Some(path)) => {
-            format!("it changes `{path}`, which holds the agent's settings")
+            format!("it changes `{path}`, in the agent's own configuration folder")
         }
-        ("protected-access", None) => "it changes protected agent settings or policy files".into(),
+        ("protected-access", None) => {
+            "it changes the agent's own configuration folder or Shield's policy files".into()
+        }
         ("sensitive-read", Some(path)) => format!("it reads `{path}`, which may hold credentials"),
-        ("sensitive-read", None) => "it reads agent settings, which may hold credentials".into(),
+        ("sensitive-read", None) => {
+            "it reads the agent's own configuration folder, which may hold credentials".into()
+        }
         _ => "Shield cannot check what this tool does".into(),
     }
 }

@@ -2,9 +2,9 @@
 //! reading them when review state loads, writing a command's change into
 //! `config.local.yml`, and moving the settings an earlier checkpoint held into
 //! that file once.
-use super::{Context, Error, model::State, path_access::PathAccess};
+use super::{Context, Error, model::State};
 use crate::configuration::settings::{
-    self, DefaultMode, Enforcement, Fallback, History, Layer, Protection, Values,
+    self, DefaultMode, Enforcement, Fallback, History, Layer, Values,
 };
 use canonic_registry_kit::registrations::Registrations;
 use serde_json::{Value, json};
@@ -184,7 +184,6 @@ pub(crate) struct Legacy {
     enforcement: Option<bool>,
     history_enabled: Option<bool>,
     history_limit: Option<usize>,
-    path_access: Option<PathAccess>,
     registries: Option<Registrations>,
     /// The checkpoint's `ask_fallback` record, read as default modes.
     default_mode: BTreeMap<String, DefaultMode>,
@@ -204,11 +203,9 @@ impl Legacy {
         let Some(operator) = state.operator.as_object_mut() else {
             return legacy;
         };
-        // An unreadable record stays out of effect, like an invalid file key.
-        legacy.path_access = operator
-            .remove("path_access")
-            .filter(|value| !value.is_null())
-            .and_then(|value| serde_json::from_value(value).ok());
+        // Earlier releases kept protected file access here. `access_paths`
+        // decides those files now, so the record is dropped.
+        operator.remove("path_access");
         let sources = operator.remove("sources");
         let default = operator.remove("default");
         let named = sources
@@ -261,11 +258,6 @@ impl Legacy {
         {
             checkpoint["history_limit"] = json!(limit);
         }
-        if let Some(access) = self.path_access
-            && checkpoint["operator"]["path_access"].is_null()
-        {
-            checkpoint["operator"]["path_access"] = json!(access);
-        }
         if let Some(registries) = &self.registries {
             for (alias, source) in &registries.sources {
                 if checkpoint["operator"]["sources"].get(alias).is_none() {
@@ -316,14 +308,6 @@ impl Legacy {
 
     /// These settings as a layer that sets only what the checkpoint held.
     fn layer(&self) -> Layer {
-        let defaults = PathAccess::default();
-        let protection = self
-            .path_access
-            .filter(|access| *access != defaults)
-            .map(|access| Protection {
-                agent_settings_read: Some(access.agent_settings_read),
-                agent_settings_change: Some(access.agent_settings_change),
-            });
         let history =
             (self.history_enabled.is_some() || self.history_limit.is_some()).then_some(History {
                 enabled: self.history_enabled,
@@ -337,7 +321,7 @@ impl Legacy {
                     Enforcement::Disabled
                 }
             }),
-            protection,
+            protection: None,
             default_mode: self.default_mode.clone(),
             ask_fallback: BTreeMap::new(),
             history,
@@ -410,26 +394,6 @@ fn write_local(context: &Context, root: &Path, changes: &Layer) -> Result<(), Er
         context,
         &BTreeMap::from([(LOCAL.to_owned(), written.text)]),
     )
-}
-
-/// The protected file access in effect.
-pub(in crate::review) fn path_access(values: &Values) -> PathAccess {
-    PathAccess {
-        agent_settings_read: values.agent_settings_read,
-        agent_settings_change: values.agent_settings_change,
-        ..PathAccess::default()
-    }
-}
-
-/// The layer that sets protected file access to `access`.
-pub(in crate::review) fn protection(access: PathAccess) -> Layer {
-    Layer {
-        protection: Some(Protection {
-            agent_settings_read: Some(access.agent_settings_read),
-            agent_settings_change: Some(access.agent_settings_change),
-        }),
-        ..Layer::default()
-    }
 }
 
 /// The layer that sets native enforcement.

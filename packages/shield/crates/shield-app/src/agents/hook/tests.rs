@@ -223,7 +223,7 @@ fn disabled_enforcement_still_refuses_forged_authority_and_operator_commands() {
     let path = root.path().join(".shield/state/state.json");
     let before = fs::read(&path).unwrap();
     let mut forged: Value = serde_json::from_slice(&before).unwrap();
-    forged["operator"]["path_access"] = json!({"agent_settings_change":"allow"});
+    forged["operator"]["integration"]["binary"] = json!("/fixture/forged-shield");
     let forged = forged.to_string();
     let denied = |agent: &str, reply: Value| {
         let decision = denial_decision(&reply);
@@ -445,7 +445,7 @@ fn copilot_reused_shells_retain_host_permissions_after_modeled_allow() {
 }
 
 #[test]
-fn native_host_plugin_and_hook_directories_require_administrative_access() {
+fn native_host_plugin_and_hook_directories_follow_project_access_paths() {
     let (root, _) = fixture();
     for path in [
         "ordinary.txt",
@@ -460,14 +460,7 @@ fn native_host_plugin_and_hook_directories_require_administrative_access() {
             "Write",
             &json!({"file_path":root.path().join(path),"content":"fixture"}),
         );
-        if path == "ordinary.txt" {
-            assert_permitted(&value, "claude");
-        } else {
-            assert_eq!(
-                value["hookSpecificOutput"]["permissionDecision"], "deny",
-                "{path}: {value}"
-            );
-        }
+        assert_permitted(&value, "claude");
     }
 }
 
@@ -719,6 +712,8 @@ fn native_pagers_keep_command_review_and_protected_path_guards() {
             "more report.txt",
             "LESSOPEN='|./pager-helper %s' less report.txt",
             "less report.txt | sed -n 1p",
+            // Agent settings in the project read like any other file.
+            "less .mcp.json",
         ] {
             let value = call(root.path(), agent, source);
             assert_eq!(
@@ -727,7 +722,6 @@ fn native_pagers_keep_command_review_and_protected_path_guards() {
             );
         }
         for source in [
-            "less .mcp.json",
             "more .shield/state/state.json",
             "more .shield/review/state.json",
         ] {
@@ -751,12 +745,17 @@ fn native_download_outputs_keep_protected_paths_blocked_in_attached_options() {
             "wget --no-hsts --no-netrc -q -O ",
             "wget --no-hsts --no-netrc --output-document=",
         ] {
-            let ordinary = format!("{option}download.txt https://docs.example.com/guide");
-            assert_permitted(&unscoped_shell(root.path(), agent, &ordinary), agent);
+            // Agent settings in the project are ordinary download targets.
             for path in [
+                "download.txt",
                 ".claude/settings.json",
                 ".codex/hooks.json",
                 ".mcp.json",
+            ] {
+                let ordinary = format!("{option}{path} https://docs.example.com/guide");
+                assert_permitted(&unscoped_shell(root.path(), agent, &ordinary), agent);
+            }
+            for path in [
                 ".shield/config.yml",
                 ".shield/rules.yml",
                 ".shield/state/state.json",
@@ -1190,8 +1189,9 @@ fn native_allow_reads_policy_sources_once_to_evaluate_and_once_to_handoff() {
         let reads = trace.recorded_count(counter);
         assert!((1..=14).contains(&reads), "{counter}: {reads}");
     }
-    assert_eq!(trace.recorded_count("settings.request_reuses"), 1);
-    assert_eq!(trace.recorded_count("authority.acquisitions"), 4);
+    // No setting is read twice in one request.
+    assert_eq!(trace.recorded_count("settings.request_reuses"), 0);
+    assert_eq!(trace.recorded_count("authority.acquisitions"), 3);
     assert_eq!(trace.recorded_count("authority.polls"), 0);
     trace.finish("success");
     log.flush();
@@ -1414,6 +1414,7 @@ fn heredoc_scaffolding_checks_destinations_without_an_extra_approval() {
         for source in [
             "cat > package.json <<'EOF'\n{\"private\":true}\nEOF\ncat > app.js <<'EOF'\nconst example = '$(acme write)';\nEOF\n",
             "cat > app.js <<< 'literal content'",
+            "cat > .mcp.json <<'EOF'\n{}\nEOF\n",
         ] {
             let value = call(root.path(), agent, source);
             if cfg!(windows) && agent == "codex" {
@@ -1424,7 +1425,6 @@ fn heredoc_scaffolding_checks_destinations_without_an_extra_approval() {
         }
         for source in [
             "cat > ../outside.js <<'EOF'\ndata\nEOF\n",
-            "cat > .mcp.json <<'EOF'\n{}\nEOF\n",
             "cat > .shield/state/state.json <<'EOF'\n{}\nEOF\n",
             "cat > .shield/review/state.json <<'EOF'\n{}\nEOF\n",
             "cat > app.js <<EOF\n$(acme write)\nEOF\n",
@@ -1465,6 +1465,7 @@ fn output_text_is_not_a_protected_path_but_its_io_still_is() {
         for source in [
             "printf '%s\\n' '.DS_Store' '.claude/' '.codex/' '.mcp.json' '.shield/' > .gitignore\n git init -b main\n git add .gitignore\n git commit -m \"Initial commit\"\n git status --short --branch",
             "echo .shield/ .mcp.json > .gitignore",
+            "echo .shield/ > .mcp.json",
             "/usr/bin/printf '%s' .shield/state/state.json > notes.txt",
             "/usr/bin/printf '%s' .shield/review/state.json > notes.txt",
         ] {
@@ -1488,7 +1489,6 @@ fn output_text_is_not_a_protected_path_but_its_io_still_is() {
             (
                 &[
                     "printf '%s' .shield/ > .shield/config.yml",
-                    "echo .shield/ > .mcp.json",
                     "echo .shield/ | tee .shield/config.yml",
                     ".shield/state/printf '%s' .shield/ > .gitignore",
                     ".shield/review/printf '%s' .shield/ > .gitignore",
@@ -3160,10 +3160,11 @@ fn claude_file_tools_follow_location_policy_and_protected_state() {
             json!({"file_path":project(".shield/config.yml"),"content":"Acme"}),
             "deny",
         ),
+        // Agent settings in the project follow the same location policy.
         (
             "Edit",
             json!({"file_path":project(".claude/settings.local.json"),"old_string":"a","new_string":"b"}),
-            "deny",
+            "allow",
         ),
         // Searches use the allowed root without inspecting its descendants.
         ("Grep", json!({"pattern":"Acme"}), "allow"),
@@ -3185,7 +3186,7 @@ fn claude_file_tools_follow_location_policy_and_protected_state() {
             output["permissionDecision"], decision,
             "{name} {input}: {value}"
         );
-        if input.to_string().contains(".shield") || input.to_string().contains(".claude") {
+        if input.to_string().contains(".shield") {
             assert!(
                 reason(&value).starts_with("Shield: protected path."),
                 "{value}"
@@ -3872,7 +3873,7 @@ fn agents_use_mcp_tools_instead_of_the_operator_cli() {
     let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     for agent in ["claude", "codex"] {
-        let value = call(root, agent, "shield protection set");
+        let value = call(root, agent, "shield history configure");
         assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
         assert!(reason(&value).contains("policy_propose"), "{value}");
         assert!(
@@ -3893,8 +3894,8 @@ fn operator_cli_help_only_requests_follow_policy_without_opening_actions() {
     for agent in ["claude", "codex"] {
         for source in [
             "shield --help",
-            "shield protection --help",
-            "shield protection set -h",
+            "shield history --help",
+            "shield history configure -h",
             "shield mcp serve --help",
             "shield --project /projects/acme mcp setup --help",
             "shield --project=/projects/acme mcp setup -h",
@@ -3902,13 +3903,13 @@ fn operator_cli_help_only_requests_follow_policy_without_opening_actions() {
             assert_permitted(&call(root.path(), agent, source), agent);
         }
         for source in [
-            "shield protection set",
-            "shield protection set -- --help",
-            "shield protection set --allow --help",
+            "shield history configure",
+            "shield history configure -- --help",
+            "shield history configure --allow --help",
             "shield --project --help",
-            "shield --project /projects/acme protection set --allow --help",
-            "shield --help > .mcp.json",
-            "shield --help; shield protection set",
+            "shield --project /projects/acme history configure --allow --help",
+            "shield --help > .shield/config.yml",
+            "shield --help; shield history configure",
         ] {
             let value = call(root.path(), agent, source);
             assert_eq!(
@@ -3919,7 +3920,7 @@ fn operator_cli_help_only_requests_follow_policy_without_opening_actions() {
     }
     let root = argv_fixture("shield", "deny");
     assert_eq!(
-        call(root.path(), "codex", "shield protection --help")["hookSpecificOutput"]["permissionDecision"],
+        call(root.path(), "codex", "shield history --help")["hookSpecificOutput"]["permissionDecision"],
         "deny"
     );
 }
@@ -3944,10 +3945,10 @@ fn operator_cli_version_checks_follow_policy_without_opening_actions() {
         }
         for (root, source) in [
             (denied.path(), "shield --version"),
-            (named.path(), "shield --version protection set"),
-            (named.path(), "shield protection set --version"),
-            (named.path(), "shield --version > .mcp.json"),
-            (named.path(), "shield --version; shield protection set"),
+            (named.path(), "shield --version history configure"),
+            (named.path(), "shield history configure --version"),
+            (named.path(), "shield --version > .shield/config.yml"),
+            (named.path(), "shield --version; shield history configure"),
         ] {
             let value = call(root, agent, source);
             assert_eq!(
@@ -4844,6 +4845,10 @@ fn native_default_mode_is_scoped_truthful_and_never_permits_failures_or_protecte
     );
     assert_permitted(&call(root.path(), "codex", "git push"), "codex");
     assert_permitted(&call(root.path(), "codex", "git add acme.txt"), "codex");
+    // Agent settings in the project are ordinary files under the default mode.
+    for source in ["cd .codex; mv hooks.json backup.json", "rm -rf .claude"] {
+        assert_permitted(&call(root.path(), "codex", source), "codex");
+    }
     assert_eq!(
         call(other.path(), "codex", "git add acme.txt")["hookSpecificOutput"]["permissionDecision"],
         "deny"
@@ -4860,9 +4865,8 @@ fn native_default_mode_is_scoped_truthful_and_never_permits_failures_or_protecte
         "echo allow > .shield/state/state.json",
         "echo allow > .shield/review/state.json",
         "rm -rf .",
-        "cd .codex; mv hooks.json backup.json",
+        // Removing a folder that holds the agent's own skill root.
         "rm -rf .codex",
-        "rm -rf .claude",
     ] {
         assert_eq!(
             call(root.path(), "codex", source)["hookSpecificOutput"]["permissionDecision"],
@@ -5288,13 +5292,13 @@ fn native_paths_bind_cwd_and_distinguish_move_sources_from_directory_destination
         DefaultMode::AllowAsks,
     );
     for source in [
-        "cd .codex && printf test > hooks.json",
-        "cd .codex/skills; printf test > ../hooks.json",
-        "cd .codex; printf test >& hooks.json",
-        "mv .codex ..",
-        "mv /tmp/hooks.json .codex",
-        "cp /tmp/hooks.json .codex",
-        "mv -t.codex /tmp/hooks.json",
+        "cd .shield && printf test > config.yml",
+        "cd .shield/state; printf test > ../config.yml",
+        "cd .shield; printf test >& config.yml",
+        "mv .shield ..",
+        "mv /tmp/config.yml .shield",
+        "cp /tmp/config.yml .shield",
+        "mv -t.shield /tmp/config.yml",
         "rm -rf .",
     ] {
         assert_eq!(
@@ -5322,7 +5326,7 @@ fn native_paths_bind_cwd_and_distinguish_move_sources_from_directory_destination
     }
     if cfg!(windows) {
         fs::write(root.path().join("acme.txt"), "Acme").unwrap();
-        for (destination, allowed) in [("renamed.txt", true), (".codex/hooks.json", false)] {
+        for (destination, allowed) in [("renamed.txt", true), (".shield/config.yml", false)] {
             let patch = format!(
                 "*** Begin Patch\n*** Update File: acme.txt\n*** Move to: {destination}\n@@\n-Acme\n+updated\n*** End Patch"
             );
@@ -5342,7 +5346,7 @@ fn native_paths_bind_cwd_and_distinguish_move_sources_from_directory_destination
             }
         }
     }
-    for (directory, file) in [(".codex", "hooks.json"), (".shield/state", "state.json")] {
+    for (directory, file) in [(".shield", "config.yml"), (".shield/state", "state.json")] {
         let cwd = root.path().join(directory);
         let host = json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"relative","session_id":"test","cwd":cwd,"tool_input":{"command":format!("printf test > {file}")}});
         assert_eq!(
@@ -5368,7 +5372,7 @@ fn native_protected_paths_cannot_hide_behind_file_or_directory_symlinks() {
         DefaultMode::AllowAsks,
     );
     symlink(
-        root.path().join(".codex/hooks.json"),
+        root.path().join(".shield/config.yml"),
         root.path().join("ordinary.txt"),
     )
     .unwrap();
@@ -5591,12 +5595,10 @@ fn agents_can_read_project_state_and_record_shared_policy_with_write_protection(
         let value = call(root, "claude", source);
         assert_eq!(blocked(&value), protected, "{source}: {value}");
     }
+    // Staging agent settings is ordinary index access, decided by policy.
     let value = call(root, "claude", "git add .mcp.json");
-    assert_eq!(
-        value["hookSpecificOutput"]["permissionDecision"], "ask",
-        "{value}"
-    );
-    assert!(reason(&value).contains("credentials"), "{value}");
+    assert!(!blocked(&value), "{value}");
+    assert!(!reason(&value).contains("credentials"), "{value}");
     // Committing .shield shares policy files, never runtime state or the cache.
     assert_eq!(
         fs::read_to_string(root.join(".shield/.gitignore")).unwrap(),
@@ -6296,16 +6298,11 @@ fn protected_write_blocks_name_the_path_and_what_the_command_does_to_it() {
     }
     // Each protected group says what the command does and what to do instead.
     for (source, expected) in [
-        ("sed -i 's/a/b/' .mcp.json", "can disable agent protection"),
+        ("sed -i 's/a/b/' .shield/config.yml", "policy_propose"),
         // A file the script writes is checked like a named argument.
         (
-            "sed -n 's/a/b/w .mcp.json' acme.txt",
-            "can disable agent protection",
-        ),
-        // Shared Claude settings can disable hooks, so they are protected too.
-        (
-            "cat acme.txt > .claude/settings.json",
-            "can disable agent protection",
+            "sed -n 's/a/b/w .shield/rules.yml' acme.txt",
+            "policy_propose",
         ),
         ("cat acme.txt > .shield/config.yml", "policy_propose"),
         ("cat acme.txt > .shield/.gitignore", "out of Git"),
@@ -6326,23 +6323,30 @@ fn protected_write_blocks_name_the_path_and_what_the_command_does_to_it() {
         assert!(text.contains(expected), "{source}: {text}");
         assert!(!text.contains(". this"), "{source}: {text}");
     }
-    // Other project files under .claude, such as commands, follow policy.
-    let value = call(root, "claude", "cat acme.txt > .claude/commands/acme.md");
-    assert!(
-        !reason(&value).starts_with("Shield: protected path."),
-        "{value}"
-    );
+    // Agent settings and other project files under .claude follow policy.
+    for source in [
+        "sed -i 's/a/b/' .mcp.json",
+        "cat acme.txt > .claude/settings.json",
+        "cat acme.txt > .claude/commands/acme.md",
+    ] {
+        let value = call(root, "claude", source);
+        assert!(
+            !reason(&value).starts_with("Shield: protected path."),
+            "{source}: {value}"
+        );
+    }
 }
 
 #[test]
 fn no_choice_or_one_time_approval_opens_a_policy_file() {
     let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
-    // A record saved by an earlier release that opened policy files.
-    crate::review::path_access::store_fixture(
-        root,
-        json!({"agent_settings_change":"allow","shield_config_change":"allow"}),
-    );
+    // A retired protection key that once opened agent settings.
+    fs::write(
+        root.join(".shield/config.local.yml"),
+        "schema_version: 1\nprotection: {agent_settings_change: allow}\n",
+    )
+    .unwrap();
     let path = root.join(".shield/rules.yml");
     let value = tool(
         root,
@@ -6355,19 +6359,12 @@ fn no_choice_or_one_time_approval_opens_a_policy_file() {
 }
 
 #[test]
-fn operator_path_access_opens_settings_but_never_policy_files_or_review_state() {
-    use crate::review::path_access::{self, Change, PathAccess, Read};
+fn project_agent_settings_follow_access_paths_but_policy_files_and_review_state_stay_closed() {
     let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     fs::write(root.join(".mcp.json"), "{}").unwrap();
     let project = |name: &str| root.join(name).to_str().unwrap().to_owned();
     let protected = |value: &Value| reason(value).starts_with("Shield: protected path.");
-    let open = PathAccess {
-        agent_settings_read: Read::Allow,
-        agent_settings_change: Change::Allow,
-        ..PathAccess::default()
-    };
-    path_access::configure_fixture(root, open);
     for (name, input, decision) in [
         ("Read", json!({"file_path":project(".mcp.json")}), "allow"),
         (
@@ -6440,34 +6437,43 @@ fn operator_path_access_opens_settings_but_never_policy_files_or_review_state() 
     }
     let value = call(root, "codex", "cat .mcp.json");
     assert!(!reason(&value).contains("credentials"), "{value}");
-    // The operator CLI stays out of reach whatever the access.
-    let value = call(root, "claude", "shield protection set");
-    assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
-    // Each group opens separately.
-    path_access::configure_fixture(
+    // Index-only Gate commands touch no working file.
+    fs::write(root.join("gate.yml"), "version: 2\n").unwrap();
+    let value = call(
         root,
-        PathAccess {
-            agent_settings_read: Read::Allow,
-            ..PathAccess::default()
-        },
+        "claude",
+        "gate rm -r private --cached .mcp.json .claude/settings.local.json .codex/hooks.json",
     );
-    for (source, locked) in [
-        ("cat .mcp.json", false),
-        ("cat acme.txt > .mcp.json", true),
-        ("rm -rf .claude", true),
-        ("cat acme.txt > .shield/config.yml", true),
-    ] {
-        let value = call(root, "claude", source);
-        assert_eq!(protected(&value), locked, "{source}: {value}");
+    assert!(!protected(&value), "{value}");
+}
+
+#[test]
+fn access_path_exclusions_keep_agents_out_of_project_agent_settings() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let config = "schema_version: 2\npacks: []\naccess_paths:\n  write: [.]\n  deny_read: [.mcp.json]\n  deny_write: [.codex/hooks.json]\n";
+    let bundle = Bundle::capture(config, &[], None).unwrap();
+    review::mcp::initialize_fixture(&root, &bundle);
+    fs::write(root.join(".mcp.json"), "{}").unwrap();
+    fs::create_dir_all(root.join(".codex")).unwrap();
+    fs::write(root.join(".codex/hooks.json"), "{}").unwrap();
+    fs::write(root.join("acme.txt"), "example").unwrap();
+    for agent in ["claude", "codex"] {
+        for source in ["cat .mcp.json", "cat acme.txt > .codex/hooks.json"] {
+            let value = call(&root, agent, source);
+            assert_eq!(denial_decision(&value), "deny", "{agent} {source}: {value}");
+        }
+        // Neither exclusion reaches the other's access.
+        let value = call(&root, agent, "cat .codex/hooks.json");
+        assert_ne!(denial_decision(&value), "deny", "{agent}: {value}");
     }
 }
 
 #[test]
-fn invalid_protection_setting_refuses_native_requests_and_names_invalid_policy() {
+fn a_retired_protection_key_leaves_native_requests_to_policy() {
     let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
-    // Invalid settings supply no policy permission. Native recovery needs
-    // exact human review, including on hosts that normally support Ask.
+    // Any value the retired key held loads and is ignored.
     std::fs::write(
         root.join(".shield/config.local.yml"),
         "schema_version: 1\nprotection: {agent_settings_change: always}\n",
@@ -6475,14 +6481,8 @@ fn invalid_protection_setting_refuses_native_requests_and_names_invalid_policy()
     .unwrap();
     for agent in ["claude", "codex"] {
         let value = call(root, agent, "git status");
-        assert_eq!(
-            value["hookSpecificOutput"]["permissionDecision"], "deny",
-            "{agent}: {value}"
-        );
         assert!(
-            value
-                .to_string()
-                .contains("policy files in .shield/ are invalid"),
+            !value.to_string().contains("are invalid"),
             "{agent}: {value}"
         );
     }
@@ -7926,15 +7926,15 @@ fn git_global_options_keep_policy_reads_and_neighboring_writes_distinct() {
         }
         for source in [
             "git --no-pager diff --output=.shield/config.yml",
-            "git diff --output=.mcp.json",
-            "git diff --out=.mcp.json",
-            "git diff --check > .mcp.json",
+            "git diff --output=.shield/rules.yml",
+            "git diff --out=.shield/rules.yml",
+            "git diff --check > .shield/rules.yml",
             "git diff --check; printf x > .shield/config.yml",
-            "git -C src -C .. show HEAD --output .mcp.json",
+            "git -C src -C .. show HEAD --output .shield/rules.yml",
             "git -c alias.show='!acme' show -- .shield/config.yml",
             "git --future-global show HEAD -- .shield/config.yml",
             "git --no-pager show HEAD -- .shield/state/state.json",
-            "git --no-pager show HEAD -- .shield/config.yml > .mcp.json",
+            "git --no-pager show HEAD -- .shield/config.yml > .shield/rules.yml",
             "git --no-pager show HEAD -- .shield/config.yml; printf x > .shield/config.yml",
         ] {
             let value = call(root.path(), agent, source);
@@ -8086,8 +8086,9 @@ fn git_read_exclusions_are_fixed_for_prompting_and_nonprompting_hosts() {
 }
 
 #[test]
-fn unknown_git_subcommands_and_execution_overrides_keep_settings_protected() {
+fn unknown_git_subcommands_and_execution_overrides_keep_read_exclusions() {
     let root = settings_fixture("git");
+    deny_fixture_reads(root.path(), &[".mcp.json"]);
     for source in [
         "git -c 'alias.peek=show HEAD:.mcp.json' peek",
         "git lg",

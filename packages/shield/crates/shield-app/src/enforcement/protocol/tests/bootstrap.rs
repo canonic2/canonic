@@ -59,7 +59,6 @@ fn bootstrap_nested_scope_cannot_inherit_the_original_disabled_enforcement() {
     let disabled = crate::review::mode::Disabled {
         root: canonical.clone(),
         cache: None,
-        access: crate::review::path_access::PathAccess::default(),
     };
     let ordinary = canonical.join("ordinary/src");
     fs::create_dir_all(&ordinary).unwrap();

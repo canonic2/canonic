@@ -134,7 +134,6 @@ fn primary_summary(name: &str, agent: Option<&str>, value: &Value) -> String {
             }
         }
         "pack_restore" => pack_restore_summary(data),
-        "protection_set" => "Shield protected-file settings saved.".into(),
         "history_configure" if data["purged"] == true => "Shield history cleared and settings saved.".into(),
         "history_configure" => "Shield history settings saved.".into(),
         "policy_defer" => "Policy decision saved for later.".into(),

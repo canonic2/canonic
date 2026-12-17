@@ -84,7 +84,7 @@ appear. `--skills-only` remains static discovery and cannot initialize a project
 | Policy and rules | `policy_show`, `rule_list`, `rule_add`, `rule_edit`, `rule_remove`, `suggestion_list`, `review_defer`, `policy_propose`, `policy_review`, `policy_apply`, `policy_withdraw`, `policy_defer`, `policy_draft_list`, `policy_draft_remove`, `policy_reject` |
 | Approvals and history | `request_list`, `request_show`, `request_approve`, `request_deny`, `history_list`, `history_show`, `history_configure` |
 | Session grants | `session_grant_list`, `session_grant_show`, `session_grant_propose`, `session_grant_reconsider`, `session_grant_approve`, `session_grant_revoke` |
-| Administration | `setup`, `enable`, `disable`, `protection_set`, `mcp_setup` |
+| Administration | `setup`, `enable`, `disable`, `mcp_setup` |
 | Diagnostics | `policy_evaluate`, `policy_compare` |
 | Patch preparation | `patch_prepare` |
 | Documentation | `docs_list`, `docs_search`, `docs_read` |
@@ -178,10 +178,6 @@ limit or private settings need inspection, ask the user to run
 `error.operator_action`. The operator can select **Inspect details** for the
 exact capture. Stale reviews require a fresh decision.
 
-- `protection_set` changes protected-file access choices. Supply one or both of
-  `agent_settings_read` (`ask`/`allow`) and `agent_settings_change`
-  (`block`/`allow`). Shield's policy files, runtime state and cache stay
-  protected whatever the choice.
 - `disable {}` pauses native interception for this project;
   `enable {}` resumes it. Each requires Shield's human confirmation form,
   including while disabled. Policy and registration are preserved. Disabled

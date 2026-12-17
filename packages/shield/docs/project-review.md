@@ -201,50 +201,54 @@ not enforced there. Keep using that agent's own permission settings.
 
 ## Protected files
 
-```sh
-shield protection set
+Agent settings in the project, such as `.mcp.json`, `.claude/settings.json`
+and `.codex/hooks.json`, are ordinary project files. Agents read and change
+them under active rules and `access_paths`, like any other file in an approved
+folder. The project folder is approved, and in a Hub project so are its other
+checkouts. These files include the hooks that connect agents to Shield, so an
+agent allowed to change them can disconnect itself from Shield. To keep agents
+out of a settings file, list it in `access_paths.deny_read`, or in
+`access_paths.deny_write` when `config.yml` uses `schema_version: 2`
+([additional access paths](#additional-access-paths)):
+
+```yaml
+access_paths:
+  deny_read: [.mcp.json]
+  deny_write: [.codex/hooks.json, .claude/settings.json]
 ```
 
-In-project reads follow active rules and the project's read exclusions,
-including Shield policy, runtime state, caches, and agent settings and hooks.
-Only an explicit policy denial or read exclusion restricts these project reads;
-the protected-settings read choice does not add an approval requirement.
-Native hooks block changes to agent settings by default. In explicit access
-policy, project policy files follow the same access grants, exclusions and
-rules as other project sources. Legacy policy requires a proposal for direct
-policy-file edits. [Additional access paths](#additional-access-paths)
+Policy with `schema_version: 1` has no `deny_write`; there, a Deny rule whose
+path filter names the file keeps agents from changing it.
 
-The same settings protection covers the adapter's configured agent home,
-including a relocated home. Verified session-output reads retain their separate
-scope; they do not permit configuration writes.
+Reads of Shield's own files in the project, including policy, runtime state and
+caches, also follow active rules and read exclusions. Shield always blocks these
+for agents:
 
-Git merges, branch switches and other tree-changing commands also check protected
-agent settings. A change to files such as `.codex/config.toml` requires separate
-review unless changing agent settings is allowed; a session grant does not
-override that check.
+- Direct edits of the policy files in `.shield/`. Agents change policy with
+  `policy_propose`, which you confirm. In explicit access policy, project
+  policy files follow the same access grants, exclusions and rules as other
+  project sources.
+- Changes to `.shield/state/`, Shield's review state, compiled caches, the
+  `.shield` folder itself and `.shield/.gitignore`.
+- Shield operator actions. Help-only requests follow ordinary policy.
+- Changes to the agent's own configuration folder, such as the one
+  `CLAUDE_CONFIG_DIR` or `CODEX_HOME` names, when it lies outside the approved
+  folders. Reads there ask first, because it can hold credentials. Verified
+  session-output reads keep their separate scope.
 
-`protection set` asks about each group and confirms the result:
+Git merges, branch switches and other tree-changing commands check the same
+protected files. A tree change that may replace the policy files needs review;
+a session grant does not override that check.
 
-| Group | Default | Other choice |
-| --- | --- | --- |
-| Reading protected agent settings outside the project, or recording protected settings in Git | Ask, or block where the agent cannot prompt | Allow without asking |
-| Changing agent settings | Block | Allow; the agent can then remove Shield's hooks or the host confirmation that MCP policy changes rely on |
-
-Changes to `.shield/state/`, compiled caches, the `.shield` folder itself and
-`.shield/.gitignore` remain protected, and agents cannot run Shield operator
-actions. Help-only requests follow ordinary policy. The choice is the
-`protection` setting, written to your
-`config.local.yml`
-([settings](policy-files.md#settings)); agents cannot change it. `status` lists
-any group you have opened. An invalid `protection` value makes policy unavailable;
-supported native requests then require exact in-session review until it is fixed.
+Shield ignores a `protection` key in `config.yml` or `config.local.yml`;
+`status` reports it until you remove it.
 
 ### Allowing one blocked request
 
 If policy files contain conflict markers or another error, use `status` or
 `doctor` to inspect the problem. Supported native requests can still use
 `request_approve` and an identical retry. The form explains that policy is
-unavailable and warns about any settings or policy replacement. A supported Git
+unavailable and warns about any policy replacement. A supported Git
 restoration can repair a conflicted file this way; direct policy edits, runtime
 state and caches stay protected. Pending and approved native requests remain
 usable under their existing expiry and exact-request checks.
@@ -254,9 +258,10 @@ checkout, repair the policy files yourself first, for example by resolving their
 Git conflicts in your terminal. Then run `shield mcp setup` and restart the
 agent session. Setup also requires valid policy.
 
-You don't need to change these settings to let an agent do one blocked thing.
-When Shield blocks a change to agent settings or policy files, a credentials
-read the agent cannot ask about, a policy Deny, an Ask in Codex, an Ask Shield
+You don't need to change policy to let an agent do one blocked thing.
+When Shield blocks a change to the agent's own configuration folder, a Git
+command that may replace the policy files, a credentials read the agent cannot
+ask about, a policy Deny, an Ask in Codex, an Ask Shield
 refuses in Claude Code auto mode (see
 [`claude_auto_mode_review`](policy-files.md#settings)), or a Codex tool Shield
 cannot check, the agent can ask you in the
@@ -288,7 +293,7 @@ can request review in a known worktree. To unstage an explicit policy path, you
 can also use `git restore --staged :/.shield/shield.lock` with the staged flag
 as the sole option. Source revisions, ours/theirs and supported index
 restoration use the same route. The form names the actual target
-worktree and warns about both policy and settings changes. Accepting authorizes
+worktree and warns about the policy change. Accepting authorizes
 one identical retry; changing the target or command needs fresh approval. Broad
 selections, unknown options, runtime state, caches and `.shield/.gitignore`
 keep their protected boundary. Git refs and file contents are not frozen by approval.
@@ -302,7 +307,8 @@ nothing and returns `retry_arguments` for a prefix that fits, plus
 confirmation. The agent can also ask about just one request, for example
 `request_approve({"request_id":"hook-request-acme-1"})`, using an ID from its refusal.
 The form starts by saying how many one-time permissions accepting creates and
-how many override a deny, change agent settings or may replace Shield policy,
+how many override a deny, change an agent's own configuration folder or may
+replace Shield policy,
 then shows each request in full. Accepting allows each listed request once; the agent repeats each one
 identically within five minutes, in any order. If any request in the group can
 no longer be allowed, for example because it expired or your policy changed

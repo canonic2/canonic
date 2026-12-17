@@ -5,6 +5,9 @@ use crate::review::{self, integrations, storage::Store};
 use serde_json::json;
 use std::fs;
 
+/// The folder the historical interceptor installed its assets into.
+const BASE: &str = ".claude/skills/shield";
+
 fn fixture() -> (assert_fs::TempDir, review::Context, Value) {
     let root = assert_fs::TempDir::new().unwrap();
     let bundle =
@@ -99,49 +102,6 @@ fn historical_interceptor_codec_preserves_ownership_without_native_hooks() {
         "{coverage}"
     );
     assert_eq!(coverage["installed_integrations"], json!([]));
-}
-
-#[test]
-fn historical_interceptor_folder_stays_protected_when_checkpoint_is_corrupt() {
-    let (root, context, record) = fixture();
-    install(&context, &record);
-    let checkpoint = root.path().join(".shield/state/state.json");
-    fs::write(&checkpoint, b"{corrupt").unwrap();
-    assert!(integrations::protects_legacy_path(
-        &root.path().join(BASE).join("register.mjs")
-    ));
-    assert_eq!(fs::read(checkpoint).unwrap(), b"{corrupt");
-}
-
-#[test]
-fn historical_interceptor_folder_protection_requires_ownership_at_its_own_root() {
-    let (root, context, record) = fixture();
-    let path = root.path().join(BASE).join("SKILL.md");
-    assert!(!integrations::protects_legacy_path(&path));
-    install(&context, &record);
-    assert!(integrations::protects_legacy_path(&path));
-    assert!(integrations::protects_legacy_path(&root.path().join(BASE)));
-    assert!(!integrations::protects_legacy_path(
-        &root.path().join("demo").join(BASE).join("SKILL.md")
-    ));
-    assert!(!integrations::protects_legacy_path(
-        &root.path().join(".claude/skills/shield-example/SKILL.md")
-    ));
-    Store::open(root.path())
-        .unwrap()
-        .update(&context, &|| Ok(()), |state| {
-            state
-                .operator
-                .as_object_mut()
-                .unwrap()
-                .remove("integration");
-            Ok(json!({}))
-        })
-        .unwrap();
-    // Files still matching a registration this user reviewed could register
-    // this folder again; removing the owned files ends the protection.
-    fs::remove_dir_all(root.path().join(BASE)).unwrap();
-    assert!(!integrations::protects_legacy_path(&path));
 }
 
 #[test]

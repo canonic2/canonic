@@ -127,8 +127,8 @@ pub(super) fn registration(state: &State, agent: &str) -> Result<String, Error> 
     ))
 }
 
-fn protection(state: &State) -> Value {
-    json!(super::settings::path_access(&state.settings))
+fn protection(_state: &State) -> Value {
+    super::path_access::recorded_access()
 }
 
 /// Shared authority is stable throughout one inspection/compaction pass.
@@ -515,7 +515,7 @@ fn prepare_scope(context: &Context, input: &ProposalInput) -> Result<(bool, Vec<
     let scope_checks = if reuse {
         Vec::new()
     } else {
-        scope::check_git(context, &input.scope)?
+        scope::check_git(context, &input.scope)
     };
     Ok((reuse, scope_checks))
 }

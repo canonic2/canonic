@@ -85,89 +85,57 @@ fn ordinary_setup_resumes_the_same_confirmed_publication() {
 }
 
 #[test]
-fn parity_admin_protection_answers_remain_bound_to_the_pre_question_snapshot() {
-    let (root, context) = enrolled();
-    let before = review::path_access::current(root.path()).unwrap();
-    let unchanged = protection::Prepared::from_current(
-        &context,
-        before,
-        review::path_access::PathAccess::default(),
-    );
-    let path = root.path().join(".shield/state/state.json");
-    let bytes = std::fs::read(&path).unwrap();
-    assert_eq!(
-        unchanged.commit(&context, &|| Ok(())).unwrap()["changed"],
-        false
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    prepare(
-        &context,
-        "protection_set",
-        &json!({"agent_settings_change":"allow"}),
-        &|| Ok(()),
-    )
-    .unwrap()
-    .commit(&context, &|| Ok(()))
-    .unwrap();
-    let stale = protection::Prepared::from_current(
-        &context,
-        before,
-        review::path_access::PathAccess::default(),
-    );
-    assert!(matches!(
-        stale.commit(&context, &|| Ok(())),
-        Err(Error::StaleSnapshot)
-    ));
-}
-
-#[test]
 fn parity_admin_administration_preparation_is_inactive_and_cannot_self_confirm() {
-    let (root, context) = enrolled();
-    let plan = prepare(
-        &context,
-        "protection_set",
-        &json!({"agent_settings_read":"allow"}),
-        &|| Ok(()),
-    )
-    .unwrap();
-    assert_eq!(
-        review::path_access::current(root.path())
+    let (_root, context) = enrolled();
+    let limit = || {
+        project::checkpoint(&context)
             .unwrap()
-            .agent_settings_read,
-        review::path_access::Read::Ask
-    );
+            .settings
+            .history_limit
+    };
+    let before = limit();
+    let plan = prepare(&context, "history_configure", &json!({"limit":7}), &|| {
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(limit(), before);
     assert!(
         prepare(
             &context,
-            "protection_set",
-            &json!({"agent_settings_read":"allow","confirmed":true}),
+            "history_configure",
+            &json!({"limit":7,"confirmed":true}),
             &|| Ok(())
         )
         .is_err()
     );
-    let receipt = plan.commit(&context, &|| Ok(())).unwrap();
-    assert_eq!(receipt["path_access"]["agent_settings_read"], "allow");
-    assert_eq!(receipt["path_access"]["agent_settings_change"], "block");
-    // Policy files are always protected; there is no choice to record.
-    assert!(receipt["path_access"].get("shield_config_change").is_none());
+    plan.commit(&context, &|| Ok(())).unwrap();
+    assert_eq!(limit(), 7);
+}
+
+#[test]
+fn parity_admin_retired_protection_tool_is_not_an_administrative_operation() {
+    let (_root, context) = enrolled();
+    assert!(
+        prepare(
+            &context,
+            "protection_set",
+            &json!({"agent_settings_read":"allow"}),
+            &|| Ok(())
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn parity_admin_administrative_reviews_reject_stale_and_foreign_confirmation() {
     let (root, context) = enrolled();
-    let first = prepare(
-        &context,
-        "protection_set",
-        &json!({"agent_settings_read":"allow"}),
-        &|| Ok(()),
-    )
+    let first = prepare(&context, "history_configure", &json!({"limit":30}), &|| {
+        Ok(())
+    })
     .unwrap();
-    let second = prepare(
-        &context,
-        "protection_set",
-        &json!({"agent_settings_change":"allow"}),
-        &|| Ok(()),
-    )
+    let second = prepare(&context, "history_configure", &json!({"limit":40}), &|| {
+        Ok(())
+    })
     .unwrap();
     second.commit(&context, &|| Ok(())).unwrap();
     assert!(matches!(
@@ -192,28 +160,6 @@ fn parity_admin_administrative_reviews_reject_stale_and_foreign_confirmation() {
         10
     );
     assert!(root.path().exists());
-}
-
-#[test]
-fn parity_admin_invalid_protection_setting_reads_as_defaults_and_is_never_overwritten() {
-    let (root, context) = enrolled();
-    let local = root.path().join(".shield/config.local.yml");
-    std::fs::write(&local, "schema_version: 1\nprotection: {unknown: allow}\n").unwrap();
-    let invalid = std::fs::read(&local).unwrap();
-    // Files Shield cannot read keep the defaults in effect.
-    assert_eq!(
-        review::path_access::current(root.path()).unwrap(),
-        review::path_access::PathAccess::default()
-    );
-    let refused = prepare(
-        &context,
-        "protection_set",
-        &json!({"agent_settings_read":"allow"}),
-        &|| Ok(()),
-    )
-    .and_then(|plan| plan.commit(&context, &|| Ok(())));
-    assert!(refused.is_err());
-    assert_eq!(std::fs::read(&local).unwrap(), invalid);
 }
 
 #[test]
@@ -649,8 +595,8 @@ fn parity_admin_explicit_project_repair_is_bound_to_caller_and_target() {
     assert!(
         prepare(
             &context,
-            "protection_set",
-            &json!({"project":target.path(),"agent_settings_change":"allow"}),
+            "history_configure",
+            &json!({"project":target.path(),"limit":10}),
             &|| Ok(())
         )
         .is_err()

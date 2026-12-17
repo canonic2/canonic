@@ -1205,13 +1205,6 @@ fn hub_setup_never_replaces_a_definition_shield_did_not_write() {
 }
 
 #[test]
-fn hub_definition_files_are_protected_integration_files() {
-    for path in [HUB.path, HUB.local_path] {
-        assert!(crate::review::integrations::protected_files().contains(&path));
-    }
-}
-
-#[test]
 fn hub_setup_leaves_an_unconfigured_default_mode_absent() {
     let (root, context) = fixture();
     fs::write(

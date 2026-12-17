@@ -149,7 +149,8 @@ fn a_0_29_0_folder_converts_on_its_first_hook_and_keeps_its_records() {
     // Settings moved into the local layer.
     let local = local(root.path());
     assert_eq!(local["enforcement"], "disabled");
-    assert_eq!(local["protection"]["agent_settings_read"], "allow");
+    // Protected file access is retired; access_paths decides those files.
+    assert!(local.get("protection").is_none(), "{local}");
     assert_eq!(local["history"]["limit"], 300);
     // The fixture's registry is a folder on the Mac that wrote it, which is
     // not a location on Windows.
@@ -272,10 +273,7 @@ fn folders_from_earlier_releases_convert_and_enforce_their_files() {
         } else {
             assert!(local.get("enforcement").is_none(), "{version}: {local}");
         }
-        assert_eq!(
-            local["protection"]["agent_settings_read"], "allow",
-            "{version}"
-        );
+        assert!(local.get("protection").is_none(), "{version}: {local}");
         assert_eq!(local["history"]["limit"], 300, "{version}");
         // Earlier records stay byte for byte; the conversion adds one event.
         for (name, bytes) in &earlier {

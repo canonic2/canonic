@@ -4,7 +4,6 @@ use std::cell::RefCell;
 fn guard() -> Guard<'static> {
     Guard {
         cache: None,
-        allow: crate::review::path_access::PathAccess::default(),
         working_files: None,
         project_reads: None,
     }
@@ -464,8 +463,19 @@ fn root_pathspecs_resolve_from_the_git_worktree_including_gate_entries() {
             assert!(level(&arguments) == Protection::None, "{arguments:?}");
         }
     }
-    // Literal policy files require review; whole trees, unknown selections and
-    // agent settings retain their protected boundary.
+    // Literal policy files require review; whole trees and unknown selections
+    // retain their protected boundary. Agent settings are ordinary files.
+    assert_eq!(
+        level(&[
+            "-C",
+            ".gate/repos/public",
+            "checkout",
+            "--ours",
+            "--",
+            ":/.claude/settings.json"
+        ]),
+        Protection::None
+    );
     for spec in [
         ":/",
         ":/!src",
@@ -473,7 +483,6 @@ fn root_pathspecs_resolve_from_the_git_worktree_including_gate_entries() {
         ":/:.shield",
         ":(top)",
         ":(top).shield",
-        ":/.claude/settings.json",
         ":/src/*.txt",
         ":(icase,top)src/app.txt",
     ] {
@@ -663,9 +672,7 @@ fn scoped_stash_all_keeps_broad_magic_and_protected_paths_closed() {
         ".",
         "",
         ".shield/config.yml",
-        ".agents/hooks.json",
         ":(top,literal).shield/state/state.json",
-        ":(top,literal).agents",
         ":(exclude)src",
         ":(icase)src",
         ":/",
@@ -675,6 +682,14 @@ fn scoped_stash_all_keeps_broad_magic_and_protected_paths_closed() {
         assert_eq!(
             level(&["stash", "push", "--all", "--", spec]),
             Protection::Blocked,
+            "{spec:?}"
+        );
+    }
+    // Agent settings are scoped like any other project folder.
+    for spec in [".agents/hooks.json", ":(top,literal).agents"] {
+        assert_eq!(
+            level(&["stash", "push", "--all", "--", spec]),
+            level(&["stash", "push", "--all", "--", "src"]),
             "{spec:?}"
         );
     }
@@ -799,7 +814,6 @@ fn target_worktree_paths_protect_reads_and_writes() {
     ] {
         for spec in [
             ":/.shield/config.yml",
-            ":(top).mcp.json",
             ":/.shield/state/state.json",
             ":/.shield/cache/acme",
             ":/.shield/.gitignore",
@@ -827,12 +841,22 @@ fn target_worktree_paths_protect_reads_and_writes() {
                 "{finding:?}"
             );
         }
+        // Agent settings in a target worktree are ordinary files.
+        let settings = [
+            "-C",
+            cwd.to_str().unwrap(),
+            "checkout",
+            "--ours",
+            "--",
+            ":(top).mcp.json",
+        ];
+        assert_eq!(
+            policy_files(&settings, &root, &root, true, guard()).0,
+            Protection::None
+        );
         for (rest, expected) in [
-            (
-                &["show", "HEAD", "--", ":/.mcp.json"][..],
-                Protection::Sensitive,
-            ),
-            (&["show", "HEAD:.mcp.json"][..], Protection::Sensitive),
+            (&["show", "HEAD", "--", ":/.mcp.json"][..], Protection::None),
+            (&["show", "HEAD:.mcp.json"][..], Protection::None),
             (
                 &["show", "HEAD", "--", ":/src/app.txt"][..],
                 Protection::None,
@@ -871,20 +895,6 @@ fn target_worktree_paths_resolve_links_before_parent_components() {
         assert_eq!(
             policy_files(&["checkout", "--", spec], &root, &root, true, guard()).0,
             Protection::Undetermined,
-            "{spec}"
-        );
-    }
-    std::fs::write(root.join("src/settings.txt"), "{}\n").unwrap();
-    std::os::unix::fs::symlink(root.join("src/settings.txt"), root.join(".mcp.json")).unwrap();
-    for spec in [":/.mcp.json", ":(top).mcp.json", ":/src/settings.txt"] {
-        assert_eq!(
-            super::super::footprint(&["show", "HEAD", "--", spec], &root, &root, true, guard()).0,
-            Protection::Sensitive,
-            "{spec}"
-        );
-        assert_eq!(
-            policy_files(&["checkout", "--", spec], &root, &root, true, guard()).0,
-            Protection::Blocked,
             "{spec}"
         );
     }
@@ -1439,14 +1449,14 @@ fn real_git_worktree_entry_queries_its_own_policy_and_stashes() {
         level(&["stash", "apply", "--index"]),
         Protection::Undetermined
     );
-    // Protected agent settings cannot be restored unseen either.
+    // Agent settings in the project are ordinary files to restore.
     std::fs::create_dir(child.join(".claude")).unwrap();
     std::fs::write(child.join(".claude/settings.json"), "{}\n").unwrap();
     git(
         &child_entry,
         &["stash", "push", "-u", "-m", "Acme settings"],
     );
-    assert_eq!(level(&["stash", "apply"]), Protection::Undetermined);
+    assert_eq!(level(&["stash", "apply"]), Protection::None);
     std::fs::write(child.join(".shield/untracked.yml"), "untracked policy\n").unwrap();
     git(
         &child_entry,

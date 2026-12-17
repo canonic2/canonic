@@ -371,7 +371,6 @@ fn admin_parity_unknown_hosts_cannot_receive_confirmation_forms() {
             ("disable", json!({})),
             ("enable", json!({})),
             ("history_configure", json!({"purge":true})),
-            ("protection_set", json!({"agent_settings_change":"allow"})),
         ] {
             let result = transport.call(json!(2), name, &args);
             assert!(result.get("method").is_none(), "{result}");

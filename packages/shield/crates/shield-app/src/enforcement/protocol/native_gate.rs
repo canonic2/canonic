@@ -40,7 +40,6 @@ pub(crate) fn disabled(
             .with_explicit_access(crate::review::uses_explicit_policy(root));
     let guard = paths::Guard {
         cache: disabled.cache.as_deref(),
-        allow: disabled.access,
         working_files,
         project_reads: Some(&project_reads),
     };
@@ -174,16 +173,12 @@ pub(super) fn resolve(
         .as_str()
         .ok_or_else(|| Refusal::caused("handoff-failed", Stage::Handoff, None))?;
     let mut settings = path_access::NativeSettings::open(owner, project_id)
-        .map_err(|error| review_failure(Stage::PathAccess, &error))?;
-    let allow = settings
-        .path_access()
-        .map_err(|error| review_failure(Stage::PathAccess, &error))?;
+        .map_err(|error| review_failure(Stage::NativeSettings, &error))?;
     let project_reads =
         paths::ProjectReads::approved(owner, cwd, access_paths.cloned().unwrap_or_default())
             .with_explicit_access(explicit_access);
     let guard = paths::Guard {
         cache: cache.as_deref(),
-        allow,
         working_files: native.working_files,
         project_reads: Some(&project_reads),
     };
@@ -430,29 +425,35 @@ fn footprint(
     result
 }
 
-/// Whether the request still reaches protected state with every operator-openable
-/// group open: review state, caches, the `.shield` folder or its ignore file, a
-/// working-folder root or the operator CLI.
+/// Whether the request reaches protected state no approval opens: review
+/// state, caches, the `.shield` folder or its ignore file, a working-folder
+/// root or the operator CLI. A change to the agent's own configuration folder
+/// can be approved once, so it is checked with that folder open.
 fn fixed(value: &Value, owner: &Path, cwd: &Path, guard: paths::Guard<'_>, mode: Mode) -> bool {
-    let open = opened(guard);
     unsupported_shell(value, mode)
         || paths::operator_cli(&value["_shell_analysis"], cwd)
-        || protected_removal(value, cwd, owner, open)
-        || footprint(value, owner, cwd, open).finding.0 >= paths::Protection::CwdUnresolved
+        || with_agent_home_open(guard, |open| {
+            protected_removal(value, cwd, owner, open)
+                || footprint(value, owner, cwd, open).finding.0 >= paths::Protection::CwdUnresolved
+        })
 }
 
-/// The guard with every operator-openable group open: reading and changing
-/// agent settings.
-fn opened(guard: paths::Guard<'_>) -> paths::Guard<'_> {
-    use crate::review::path_access::{Change, PathAccess, Read};
-    paths::Guard {
-        allow: PathAccess {
-            agent_settings_read: Read::Allow,
-            agent_settings_change: Change::Allow,
-            ..PathAccess::default()
-        },
+/// Run `check` with the agent's own configuration folder open, the one
+/// protected path a person can approve an agent changing once.
+fn with_agent_home_open<T>(
+    guard: paths::Guard<'_>,
+    check: impl FnOnce(paths::Guard<'_>) -> T,
+) -> T {
+    let scope = guard
+        .working_files
+        .map(|scope| crate::location::WorkingFiles {
+            protected: Vec::new(),
+            ..scope.clone()
+        });
+    check(paths::Guard {
+        working_files: scope.as_ref(),
         ..guard
-    }
+    })
 }
 
 fn gate(
@@ -464,7 +465,6 @@ fn gate(
     guard: paths::Guard<'_>,
     source: Option<(&NativeSource, &NativeAuthority)>,
 ) -> Result<(), Refusal> {
-    let allow = guard.allow;
     // No native resource protection can be inferred from an opaque grammar.
     // A standing Ask fallback must not allow that grammar to edit protected
     // state without a verified footprint.
@@ -479,14 +479,14 @@ fn gate(
     }
     // Preserve this consequence even when a policy Deny takes precedence, so
     // an in-session override cannot hide that Git may replace enforced policy.
-    // A stricter finding in the same request, such as an agent-settings write,
-    // can hide it; with the openable groups open it is the strictest left
-    // whenever the request can still be approved.
+    // A change to the agent's own configuration folder in the same request
+    // can hide it; with that folder open it is the strictest finding left.
     if value["git_restoration"]["policy_change"] == true
         || protection == paths::Protection::Undetermined
         || protection > paths::Protection::Undetermined
-            && footprint(value, owner, cwd, opened(guard)).finding.0
-                == paths::Protection::Undetermined
+            && with_agent_home_open(guard, |open| {
+                footprint(value, owner, cwd, open).finding.0 == paths::Protection::Undetermined
+            })
     {
         value["policy_change"] = json!(true);
     }
@@ -571,12 +571,12 @@ fn gate(
     }
     // The allow modes never reach past the floor a disabled checkout keeps.
     let floored = native.session_mode.loosens() && floor(value, owner, cwd, guard).is_err();
-    let native = auto_mode_approval(settings, native, allow, floored, value)?;
+    let native = auto_mode_approval(settings, native, floored, value)?;
     if guard.explicit_access() {
         resolve_explicit(native, value, covered, floored);
         return Ok(());
     }
-    resolve_mode(settings, native, allow, floored, value)
+    resolve_mode(settings, native, floored, value)
 }
 
 /// Claude Code auto mode decides an ordinary policy Ask unless the project
@@ -589,7 +589,6 @@ fn gate(
 fn auto_mode_approval<'a>(
     settings: &mut path_access::NativeSettings,
     native: NativeContext<'a>,
-    allow: path_access::PathAccess,
     floored: bool,
     value: &mut Value,
 ) -> Result<NativeContext<'a>, Refusal> {
@@ -597,8 +596,8 @@ fn auto_mode_approval<'a>(
         || floored
         || value["policy_change"] == true
         || settings
-            .claude_auto_mode_review(allow)
-            .map_err(|error| review_failure(Stage::PathAccess, &error))?
+            .claude_auto_mode_review()
+            .map_err(|error| review_failure(Stage::NativeSettings, &error))?
     {
         return Ok(native);
     }
@@ -722,7 +721,6 @@ fn resolve_explicit(native: NativeContext<'_>, value: &mut Value, covered: bool,
 fn resolve_mode(
     settings: &mut path_access::NativeSettings,
     native: NativeContext<'_>,
-    allow: path_access::PathAccess,
     floored: bool,
     value: &mut Value,
 ) -> Result<(), Refusal> {
@@ -739,7 +737,7 @@ fn resolve_mode(
     // No mode opens Git that may replace the policy files or a protected path.
     let protected = value["policy_change"] == true || floored;
     settings
-        .with_default_mode(agent, allow, |configured| {
+        .with_default_mode(agent, |configured| {
             // A session mode overrides the host's own Ask handling; otherwise
             // a host that cannot prompt applies its agent's default mode.
             let applied = match native.approval {
@@ -779,7 +777,7 @@ fn resolve_mode(
                 value["disposition"] = json!("allowed");
             }
         })
-        .map_err(|error| review_failure(Stage::PathAccess, &error))
+        .map_err(|error| review_failure(Stage::NativeSettings, &error))
 }
 
 fn block(value: &mut Value, code: &str) {

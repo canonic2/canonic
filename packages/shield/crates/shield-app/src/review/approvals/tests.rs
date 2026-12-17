@@ -393,7 +393,7 @@ fn action_request_kinds_mixed_native_override_read_and_run_are_one_atomic_review
     assert!(!text.contains("No policy changes"), "{text}");
     let header = text.split("Request 1").next().unwrap();
     assert!(
-        header.contains("1 override a deny; 0 change protected agent settings"),
+        header.contains("1 override a deny; 0 change an agent's own configuration folder"),
         "{text}"
     );
     assert!(!text.contains("Allow the agent to do this once?"));

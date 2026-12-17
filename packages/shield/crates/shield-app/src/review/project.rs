@@ -199,7 +199,7 @@ pub(super) fn status_from(context: &Context, state: &State) -> Value {
         value["policy_migration"] = json!({"preview":"shield policy migrate --dry-run --json", "review":"shield policy migrate"});
     }
     let settings = &state.settings;
-    let notices: Vec<_> = settings
+    let mut notices: Vec<_> = settings
         .retired_fallbacks
         .iter()
         .map(|agent| format!(
@@ -211,10 +211,14 @@ pub(super) fn status_from(context: &Context, state: &State) -> Value {
         )))
         .collect();
     if explicit && (!settings.default_mode.is_empty() || !notices.is_empty()) {
-        value["settings_notices"] = json!([
-            "Explicit project policy ignores retained legacy default_mode and ask_fallback settings."
-        ]);
-    } else if !notices.is_empty() {
+        notices = vec![
+            "Explicit project policy ignores retained legacy default_mode and ask_fallback settings.".to_owned(),
+        ];
+    }
+    if settings.retired_protection {
+        notices.push("protection is ignored: access_paths decides agent settings files such as .mcp.json. Remove the key from .shield/config.yml or config.local.yml, and use access_paths exclusions or a Deny rule to keep agents out of a file.".to_owned());
+    }
+    if !notices.is_empty() {
         value["settings_notices"] = json!(notices);
     }
     value["coverage"] = integrations::status(context, state);
@@ -234,7 +238,6 @@ pub(super) fn status_from(context: &Context, state: &State) -> Value {
     // agent integrations are set up is the separate `integration_state`.
     value["enforcement"] = json!(state.settings.enforcement);
     value["integration_state"] = json!(integrations::integration_state(&value["coverage"]));
-    value["path_access"] = json!(super::settings::path_access(&state.settings));
     // Exact projection hashing belongs to explicit review/mutation. Even a
     // recorded digest does not make scanning all pack source a metadata probe.
     value["project_file_inspection"] = json!("unchecked");
