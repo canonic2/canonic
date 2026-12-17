@@ -1,8 +1,6 @@
 //! Generates base and partial-local editor schemas from the typed recipe model.
 
-use super::{
-    MAX_COMPOSE_PROJECT_PREFIX, MAX_OPERATION_TIMEOUT_MS, MAX_READINESS_TIMEOUT_MS, model::Recipe,
-};
+use super::{MAX_COMPOSE_PROJECT_PREFIX, MAX_READINESS_TIMEOUT_MS, model::Recipe};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 
@@ -135,9 +133,6 @@ fn decorate(value: &mut Value) {
                 }
                 "timeout_ms" | "startup_timeout_ms" => {
                     property["minimum"] = json!(1);
-                    if property.get("maximum").is_none() {
-                        property["maximum"] = json!(MAX_OPERATION_TIMEOUT_MS);
-                    }
                 }
                 _ => {}
             }

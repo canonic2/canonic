@@ -4,7 +4,7 @@
 
 use super::{Address, After, Passthrough, Request, form, lock, respond, respond_text};
 use crate::integrations::mcp_auth::key::{SessionKey, is_loopback};
-use crate::integrations::mcp_auth::sessions::{GrantError, Issued, LOGIN_DEADLINE, Remote};
+use crate::integrations::mcp_auth::sessions::{GrantError, Issued, Remote};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -19,6 +19,9 @@ use zeroize::Zeroizing;
 
 /// How long a local authorization code stays valid.
 const CODE_LIFETIME: Duration = Duration::from_mins(10);
+/// Remote logins waiting for their browser at once. Each holds the manager;
+/// a new login past this bound ends the one that has waited longest.
+const PENDING_LIMIT: usize = 16;
 
 /// What an agent's authorization request asked for.
 struct AgentRequest {
@@ -47,12 +50,26 @@ pub(crate) struct State {
 }
 
 impl State {
-    /// Drop codes and remote logins past their deadline at `now`. Each remote
-    /// login holds the manager, so one whose browser never returns must not
-    /// outlive its deadline.
+    /// Drop authorization codes past their lifetime at `now`. Remote logins
+    /// have no deadline: they wait until their browser returns, the listener
+    /// stops, or `admit` evicts them.
     pub(crate) fn expire(&self, now: Instant) {
         lock(&self.codes).retain(|_, code| code.issued + CODE_LIFETIME > now);
-        lock(&self.pending).retain(|_, waiting| waiting.remote.started + LOGIN_DEADLINE > now);
+    }
+
+    /// Keep `pending` waiting for its browser, ending the login that has waited
+    /// longest when `PENDING_LIMIT` are already waiting.
+    fn admit(&self, pending: Pending) {
+        let mut waiting = lock(&self.pending);
+        if waiting.len() >= PENDING_LIMIT
+            && let Some(oldest) = waiting
+                .iter()
+                .min_by_key(|(_, waiting)| waiting.remote.started)
+                .map(|(state, _)| state.clone())
+        {
+            waiting.remove(&oldest);
+        }
+        waiting.insert(pending.remote.state.clone(), pending);
     }
 
     /// Abandon every remote login, releasing its hold: once the listener
@@ -76,7 +93,13 @@ impl State {
             state: None,
             challenge: String::new(),
         };
-        lock(&self.pending).insert(remote.state.clone(), Pending { remote, request });
+        self.admit(Pending { remote, request });
+    }
+
+    /// Whether the login started with `state` is still waiting.
+    #[cfg(test)]
+    pub(crate) fn is_waiting(&self, state: &str) -> bool {
+        lock(&self.pending).contains_key(state)
     }
 }
 
@@ -361,17 +384,10 @@ fn authorize(
     match sessions.begin_remote(&key, &callback) {
         Ok(remote) => {
             let url = remote.url.clone();
-            let state = remote.state.clone();
-            passthrough.authorization().expire(Instant::now());
-            let mut pending = lock(&passthrough.authorization().pending);
-            pending.insert(
-                state,
-                Pending {
-                    remote,
-                    request: agent,
-                },
-            );
-            drop(pending);
+            passthrough.authorization().admit(Pending {
+                remote,
+                request: agent,
+            });
             respond(out, 302, &[("Location", url.as_str())], b"")?;
             Ok(After::KeepAlive)
         }
@@ -430,16 +446,9 @@ fn callback(
         return page(
             out,
             400,
-            "This login is unknown or already finished; start it again from your agent.",
+            "This login is unknown, already finished or was replaced by newer logins; start it again from your agent.",
         );
     };
-    if pending.remote.expired() {
-        return page(
-            out,
-            400,
-            "This login expired; start it again from your agent.",
-        );
-    }
     if let Some(error) = query.get("error") {
         let description = query
             .get("error_description")

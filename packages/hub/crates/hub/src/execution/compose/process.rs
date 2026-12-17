@@ -146,6 +146,18 @@ pub(super) fn exited(
     finish(child, traced, args, timeout, cancelled, None, true)
 }
 
+/// The timeout of a Docker call that ends only when it exits, is stopped or
+/// is cancelled, such as an image build or pull.
+pub(super) const NO_DEADLINE: Duration = Duration::MAX;
+
+fn deadline_ms(timeout: Duration) -> String {
+    if timeout == NO_DEADLINE {
+        "none".into()
+    } else {
+        timeout.as_millis().to_string()
+    }
+}
+
 /// Keep the diagnosis small enough for operation receipts and status views.
 pub(super) fn failed(
     args: &[&str],
@@ -162,7 +174,7 @@ pub(super) fn failed(
             "Docker {} failed; elapsed_ms={}, deadline_ms={}, exit_code={:?}, signal={:?}. {diagnostic}",
             operation(args),
             elapsed.as_millis(),
-            timeout.as_millis(),
+            deadline_ms(timeout),
             status.code(),
             signal(status)
         ),
@@ -373,7 +385,7 @@ fn finish(
                 "Docker {} interrupted; elapsed_ms={}, deadline_ms={}, exit_code={:?}, signal={:?}; reconcile effects",
                 operation(args),
                 started.elapsed().as_millis(),
-                timeout.as_millis(),
+                deadline_ms(timeout),
                 status.code(),
                 signal(status)
             ),

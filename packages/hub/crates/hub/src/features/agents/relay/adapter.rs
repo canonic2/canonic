@@ -167,7 +167,6 @@ pub(super) trait RelayProtocol: Send {
     fn finish_on_stop(&mut self) -> Option<Outcome> {
         None
     }
-    fn in_startup(&self) -> bool;
     fn progress(&self) -> &'static str;
     fn resumable(&self, root: &Path, workspace: &str, obs: &Observation) -> Option<Resume>;
     fn finish_usage(

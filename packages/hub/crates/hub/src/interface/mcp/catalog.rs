@@ -1086,7 +1086,11 @@ fn process_restart() -> Tool {
             ),
             (
                 "timeout_ms",
-                integer(1, 3_600_000, "Operation deadline; defaults to 600000."),
+                integer(
+                    1,
+                    3_600_000,
+                    "Process services: readiness wait, defaults to 600000. Compose containers: operation deadline, none by default.",
+                ),
             ),
             (
                 "output_bytes",
@@ -1120,7 +1124,7 @@ fn process_control(resume: bool) -> Tool {
         ),
         (
             "timeout_ms",
-            integer(1, 3_600_000, "Operation deadline; defaults to 600000."),
+            at_least(1, "Operation deadline; none by default."),
         ),
         request_id(),
         config(),
@@ -1213,7 +1217,10 @@ fn process_work() -> Vec<Tool> {
                 ),
                 (
                     "timeout_ms",
-                    integer(1, 3_600_000, "Command deadline; defaults to 600000."),
+                    at_least(
+                        1,
+                        "Command deadline; omit to run until the command exits or the call is cancelled.",
+                    ),
                 ),
                 (
                     "output_bytes",
@@ -1458,6 +1465,10 @@ fn nonempty_strings(description: &str) -> Value {
 
 fn integer(minimum: i64, maximum: i64, description: &str) -> Value {
     json!({"type":"integer","minimum":minimum,"maximum":maximum,"description":description})
+}
+
+fn at_least(minimum: i64, description: &str) -> Value {
+    json!({"type":"integer","minimum":minimum,"description":description})
 }
 
 fn choice(values: &[&str], description: &str) -> Value {

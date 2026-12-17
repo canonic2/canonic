@@ -384,6 +384,30 @@ fn recovery() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 
+/// How far away an operation without a deadline puts its `Instant`: beyond any
+/// real run, and small enough for every platform's clock to represent.
+#[cfg(unix)]
+const UNBOUNDED: Duration = Duration::from_hours(100 * 365 * 24);
+
+/// The operation's deadline. A command without one (`NO_DEADLINE_MS`) or with
+/// one past `UNBOUNDED` ends only on completion, `STOP` or cancellation.
+#[cfg(unix)]
+fn operation_deadline(started: Instant, timeout_ms: u64) -> Instant {
+    started + Duration::from_millis(timeout_ms).min(UNBOUNDED)
+}
+
+/// The remote GNU `timeout` duration for what remains of `deadline`; `0`
+/// disables it when the operation has no deadline.
+#[cfg(unix)]
+fn remote_budget(deadline: Instant) -> String {
+    let budget = deadline.saturating_duration_since(Instant::now());
+    if budget > UNBOUNDED / 2 {
+        "0".into()
+    } else {
+        format!("{}s", budget.as_secs_f64().max(0.001))
+    }
+}
+
 #[cfg(unix)]
 pub(crate) fn run_maintenance(
     operation: &Maintenance,
@@ -394,7 +418,7 @@ pub(crate) fn run_maintenance(
     timeout_ms: u64,
 ) -> Result<()> {
     let started = Instant::now();
-    let deadline = started + Duration::from_millis(timeout_ms);
+    let deadline = operation_deadline(started, timeout_ms);
     for stream in ["stdout", "stderr"] {
         let path = directory.join(format!("{stream}.log"));
         if !path.exists() {
@@ -1090,8 +1114,7 @@ fn execute(
         deadline,
         cancelled,
     )?;
-    let budget = deadline.saturating_duration_since(Instant::now());
-    let seconds = format!("{}s", budget.as_secs_f64().max(0.001));
+    let seconds = remote_budget(deadline);
     let mut invocation = vec![
         "container",
         "exec",

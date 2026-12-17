@@ -48,7 +48,7 @@ const READ_WAIT: Duration = Duration::from_secs(10);
 /// get `503` and close.
 const CONNECTION_LIMIT: usize = 128;
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
-/// How often expired codes and remote logins are dropped.
+/// How often expired authorization codes are dropped.
 const SWEEP: Duration = Duration::from_mins(1);
 /// Request headers that describe the agent's hop, not the request itself.
 const HOP_HEADERS: [&str; 14] = [
@@ -223,8 +223,6 @@ impl Passthrough {
     fn accept(self: &Arc<Self>, listener: &TcpListener) {
         let mut swept = Instant::now();
         while !self.stopping.load(Ordering::SeqCst) {
-            // Remote logins whose browser never returns expire on time, so
-            // their holds release the manager without another login.
             if swept.elapsed() >= SWEEP {
                 swept = Instant::now();
                 self.authorization.expire(swept);

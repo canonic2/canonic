@@ -15,13 +15,49 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const FILE: &str = ".hub/local/mcp-tasks.json";
 const BYTES: u64 = 4 * 1024 * 1024;
 const RECORD_BYTES: usize = 64 * 1024;
-const TTL: u64 = 3_600_000;
+/// A working Task's TTL. It never expires while its work runs; half the
+/// protocol bound leaves room for later revisions.
+pub(super) const RUNNING_TTL: u64 = task::MAX_MILLIS / 2;
+/// How long a settled Task stays readable after it settles.
+pub(super) const SETTLED_TTL: u64 = 3_600_000;
+
+/// The TTL, counted from the stored snapshot's creation as the protocol
+/// requires, that keeps its Task readable for `SETTLED_TTL` after `settled`.
+pub(super) fn settled_ttl(snapshot: &Value, settled: &Timestamp) -> Option<u64> {
+    let created = Timestamp::parse(snapshot["createdAt"].as_str()?).ok()?;
+    u64::try_from(settled.elapsed_millis_since(&created).ok()?)
+        .ok()?
+        .checked_add(SETTLED_TTL)
+}
+
+/// Gives a stored snapshot the retention this build applies, whichever build
+/// wrote it: builds that counted a one-hour TTL from creation share these
+/// ledgers. A working Task never expires, and a settled one retires
+/// `SETTLED_TTL` after it settled.
+pub(super) fn normalize_retention(snapshot: &mut Value) {
+    let Some(ttl) = snapshot["ttlMs"].as_u64() else {
+        return;
+    };
+    let normalized = match snapshot["status"].as_str() {
+        Some("working" | "input_required") if ttl < RUNNING_TTL => Some(RUNNING_TTL),
+        Some("completed" | "failed" | "cancelled") if ttl >= RUNNING_TTL => {
+            snapshot["lastUpdatedAt"]
+                .as_str()
+                .and_then(|settled| Timestamp::parse(settled).ok())
+                .and_then(|settled| settled_ttl(snapshot, &settled))
+        }
+        _ => None,
+    };
+    if let Some(ttl) = normalized {
+        snapshot["ttlMs"] = json!(ttl);
+    }
+}
 
 fn lease(root: &Path) -> Result<mcp_project::Lease, RpcError> {
     mcp_project::try_lease(root, Path::new(".hub/local/mcp-tasks.lock"))
@@ -38,7 +74,8 @@ pub(super) fn policy() -> TaskOptions {
         max_bytes: usize::try_from(BYTES).expect("task byte limit fits usize"),
         max_running: 32,
         max_input_rounds: 1,
-        execution_timeout: Some(Duration::from_millis(TTL)),
+        // The manager operation runs until it settles or is cancelled.
+        execution_timeout: None,
     }
 }
 
@@ -83,7 +120,7 @@ pub(super) fn root(cli: &Cli) -> Result<PathBuf, RpcError> {
 }
 fn load(root: &Path) -> Result<Ledger, RpcError> {
     let bytes = mcp_project::read_bounded(root, Path::new(FILE), BYTES).map_err(|_| internal())?;
-    let ledger: Ledger = bytes
+    let mut ledger: Ledger = bytes
         .map_or_else(
             || Ok(Ledger::default()),
             |bytes| serde_json::from_slice(&bytes),
@@ -92,7 +129,8 @@ fn load(root: &Path) -> Result<Ledger, RpcError> {
     if ledger.records.len() > policy().max_records {
         return Err(internal());
     }
-    for (id, record) in &ledger.records {
+    for (id, record) in &mut ledger.records {
+        normalize_retention(&mut record.snapshot);
         let snapshot = restore(record)?;
         if snapshot.metadata().id().as_str() != id
             || !workspaces::model::valid_id(&record.request)
@@ -181,25 +219,7 @@ fn create_with(
         Snapshot::restore(&record.snapshot)
             .is_ok_and(|snapshot| snapshot.metadata().ensure_live(&clock).is_ok())
     });
-    let running = ledger
-        .records
-        .values()
-        .filter(|record| {
-            Snapshot::restore(&record.snapshot).is_ok_and(|snapshot| !snapshot.terminal())
-        })
-        .count();
-    policy()
-        .admit(
-            ledger.records.len() + 1,
-            (ledger.records.len() + 1) * RECORD_BYTES,
-            running + 1,
-        )
-        .map_err(|_| {
-            RpcError::new(
-                -32000,
-                "Task capacity is full; poll existing tasks or wait for expiry",
-            )
-        })?;
+    make_room(cli, &mut ledger, &mut invoke)?;
     if serde_json::to_vec(arguments).map_err(|_| internal())?.len() > RECORD_BYTES / 2 {
         return Err(RpcError::new(
             -32602,
@@ -209,10 +229,14 @@ fn create_with(
     let id = workspaces::model::id().map_err(|_| internal())?;
     let request = arguments["request_id"].as_str().unwrap_or(&id).to_owned();
     let snapshot = Snapshot::new(
-        Metadata::new(TaskId::new(&id).map_err(|_| internal())?, clock, TTL)
-            .map_err(|_| internal())?
-            .with_poll_interval(1000)
-            .map_err(|_| internal())?,
+        Metadata::new(
+            TaskId::new(&id).map_err(|_| internal())?,
+            clock,
+            RUNNING_TTL,
+        )
+        .map_err(|_| internal())?
+        .with_poll_interval(1000)
+        .map_err(|_| internal())?,
         State::Working,
     )
     .map_err(|_| internal())?;
@@ -250,6 +274,51 @@ fn create_with(
     Ok(TaskResult::Created(restore(record_ref(&ledger, &id)?)?))
 }
 
+/// Makes room for one more Task in a full ledger: the least recently updated
+/// settled Task leaves. Working Tasks never expire and are never evicted, so
+/// when none has settled their operations are read and finished ones settle.
+/// The record count alone decides: every record may be running, and all of them
+/// at `RECORD_BYTES` fit the ledger. `load` refuses more than `max_records`, so
+/// one eviction is enough.
+fn make_room(
+    cli: &Cli,
+    ledger: &mut Ledger,
+    invoke: &mut impl FnMut(&Cli) -> Value,
+) -> Result<(), RpcError> {
+    if ledger.records.len() < policy().max_records {
+        return Ok(());
+    }
+    let mut oldest = oldest_settled(ledger);
+    if oldest.is_none() {
+        for record in ledger.records.values_mut() {
+            // A Task whose operation cannot be read now stays working.
+            let _ = observe(cli, record, invoke);
+        }
+        oldest = oldest_settled(ledger);
+    }
+    let Some(id) = oldest else {
+        return Err(RpcError::new(
+            -32000,
+            "Every Task slot holds running work; poll tasks/get or cancel one with tasks/cancel, then retry",
+        ));
+    };
+    ledger.records.remove(&id);
+    Ok(())
+}
+
+/// The settled Task updated least recently, if any has settled.
+fn oldest_settled(ledger: &Ledger) -> Option<String> {
+    ledger
+        .records
+        .iter()
+        .filter_map(|(id, record)| {
+            let snapshot = restore(record).ok().filter(Snapshot::terminal)?;
+            Some((snapshot.metadata().updated_at().clone(), id))
+        })
+        .min()
+        .map(|(_, id)| id.clone())
+}
+
 fn record_ref<'a>(ledger: &'a Ledger, id: &str) -> Result<&'a Record, RpcError> {
     ledger.records.get(id).ok_or_else(task::not_found)
 }
@@ -259,10 +328,13 @@ fn settle(record: &mut Record, state: State) -> Result<(), RpcError> {
     if previous.terminal() {
         return Ok(());
     }
+    // Retention starts when the work settles, however long it ran.
+    let clock = now()?;
+    let ttl = settled_ttl(&record.snapshot, &clock).ok_or_else(internal)?;
     let metadata = previous
         .metadata()
         .clone()
-        .updated(now()?, TTL)
+        .updated(clock, ttl)
         .map_err(|_| internal())?
         .without_message();
     let mut snapshot = Snapshot::new(metadata.clone(), state).unwrap_or_else(|_| {
@@ -332,7 +404,7 @@ fn describe(record: &mut Record, message: Option<String>) -> Result<(), RpcError
     let mut metadata = previous
         .metadata()
         .clone()
-        .updated(now()?, TTL)
+        .updated(now()?, RUNNING_TTL)
         .map_err(|_| internal())?
         .without_message();
     if let Some(message) = message {
@@ -416,9 +488,30 @@ mod tests {
     use super::*;
 
     fn record() -> Record {
-        let id = "a".repeat(32);
+        working("a".repeat(32))
+    }
+
+    /// Fills the ledger with working Tasks; the one at index N in the returned
+    /// IDs tracks the operation whose ID is N in 32 hex digits.
+    fn fill(root: &Path) -> Vec<String> {
+        let mut ledger = Ledger::default();
+        let ids: Vec<_> = (0..policy().max_records)
+            .map(|index| {
+                let id = workspaces::model::id().unwrap();
+                let mut record = working(id.clone());
+                record.operation = Some(format!("{index:032x}"));
+                ledger.records.insert(id.clone(), record);
+                id
+            })
+            .collect();
+        let _lease = mcp_project::lease(root).unwrap();
+        save(root, &ledger).unwrap();
+        ids
+    }
+
+    fn working(id: String) -> Record {
         let snapshot = Snapshot::new(
-            Metadata::new(TaskId::new(&id).unwrap(), now().unwrap(), TTL).unwrap(),
+            Metadata::new(TaskId::new(&id).unwrap(), now().unwrap(), RUNNING_TTL).unwrap(),
             State::Working,
         )
         .unwrap();
@@ -663,34 +756,195 @@ mod tests {
             root_explicit: true,
             ..super::super::tests::cli()
         };
-        let mut ledger = Ledger::default();
-        for _ in 0..32 {
-            let mut record = record();
-            let id = workspaces::model::id().unwrap();
-            record.snapshot = json!(
+        fill(&root);
+        // Every slot holds running work: no Task is evicted and nothing is admitted.
+        let error = create_with(
+            &cli,
+            &cli,
+            "workspace_create",
+            &json!({"name":"feature"}),
+            |invocation| match &invocation.command {
+                crate::interface::cli::Command::Operation {
+                    command: crate::interface::cli::OperationCommand::Show { id },
+                } => envelopes::success(2, json!({"operation":{"id":id,"phase":"effect_pending"}})),
+                _ => panic!("capacity must refuse before effects"),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, -32000);
+        let ledger = load(&root).unwrap();
+        assert_eq!(ledger.records.len(), 32);
+        assert!(
+            ledger
+                .records
+                .values()
+                .all(|record| !restore(record).unwrap().terminal())
+        );
+    }
+
+    #[test]
+    fn a_full_ledger_settles_finished_work_and_evicts_the_oldest_settled_task() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let cli = Cli {
+            root: root.clone(),
+            root_explicit: true,
+            ..super::super::tests::cli()
+        };
+        let ids = fill(&root);
+        // The first Task's operation has finished; the rest still run.
+        let finished = format!("{:032x}", 0);
+        let created = create_with(
+            &cli,
+            &cli,
+            "workspace_create",
+            &json!({"name":"feature"}),
+            |invocation| match &invocation.command {
+                crate::interface::cli::Command::Operation {
+                    command: crate::interface::cli::OperationCommand::Show { id },
+                } => {
+                    let phase = if id == &finished {
+                        "succeeded"
+                    } else {
+                        "effect_pending"
+                    };
+                    envelopes::success(2, json!({"operation":{"id":id,"phase":phase}}))
+                }
+                _ => envelopes::failure(2, "fixture", "finished"),
+            },
+        );
+        assert!(matches!(created.unwrap(), TaskResult::Created(_)));
+        let ledger = load(&root).unwrap();
+        assert_eq!(ledger.records.len(), 32);
+        assert!(
+            !ledger.records.contains_key(&ids[0]),
+            "settled Task evicted"
+        );
+        assert!(ids[1..].iter().all(|id| ledger.records.contains_key(id)));
+    }
+
+    #[test]
+    fn a_full_ledger_with_settled_tasks_evicts_the_oldest_without_reading_operations() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let cli = Cli {
+            root: root.clone(),
+            root_explicit: true,
+            ..super::super::tests::cli()
+        };
+        let ids = fill(&root);
+        let created = now().unwrap();
+        let millis = u64::try_from(
+            created
+                .elapsed_millis_since(&Timestamp::from_unix_millis(1).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let mut ledger = load(&root).unwrap();
+        // Three Tasks settled at different times; the second settled first.
+        for (index, minutes_ago) in [(0, 10), (1, 30), (2, 20)] {
+            let settled = Timestamp::from_unix_millis(millis - minutes_ago * 60_000).unwrap();
+            ledger.records.get_mut(&ids[index]).unwrap().snapshot = json!(
                 Snapshot::new(
-                    Metadata::new(TaskId::new(&id).unwrap(), now().unwrap(), TTL).unwrap(),
-                    State::Working
+                    Metadata::new(TaskId::new(&ids[index]).unwrap(), settled, SETTLED_TTL).unwrap(),
+                    State::Cancelled,
                 )
                 .unwrap()
             );
-            ledger.records.insert(id, record);
         }
         {
             let _lease = mcp_project::lease(&root).unwrap();
             save(&root, &ledger).unwrap();
         }
-        assert!(
-            create_with(
-                &cli,
-                &cli,
-                "workspace_create",
-                &json!({"name":"feature"}),
-                |_| panic!("capacity must refuse before effects")
+        create_with(
+            &cli,
+            &cli,
+            "workspace_create",
+            &json!({"name":"feature"}),
+            |invocation| {
+                assert!(
+                    !matches!(
+                        invocation.command,
+                        crate::interface::cli::Command::Operation { .. }
+                    ),
+                    "a settled Task already makes room"
+                );
+                envelopes::failure(2, "fixture", "finished")
+            },
+        )
+        .unwrap();
+        let ledger = load(&root).unwrap();
+        assert_eq!(ledger.records.len(), 32);
+        let gone: Vec<_> = ids
+            .iter()
+            .filter(|id| !ledger.records.contains_key(*id))
+            .collect();
+        assert_eq!(gone, [&ids[1]]);
+    }
+
+    #[test]
+    fn working_tasks_never_expire_and_settled_ones_retire_an_hour_after_settling() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let cli = Cli {
+            root: root.clone(),
+            root_explicit: true,
+            ..super::super::tests::cli()
+        };
+        // An older build gave this Task a one-hour TTL from creation, days ago.
+        let id = "a".repeat(32);
+        let mut record = record();
+        record.operation = Some("b".repeat(32));
+        record.snapshot = json!(
+            Snapshot::new(
+                Metadata::new(
+                    TaskId::new(&id).unwrap(),
+                    Timestamp::from_unix_millis(1).unwrap(),
+                    SETTLED_TTL
+                )
+                .unwrap(),
+                State::Working
             )
-            .is_err()
+            .unwrap()
         );
-        assert_eq!(load(&root).unwrap().records.len(), 32);
+        let mut ledger = Ledger::default();
+        ledger.records.insert(id.clone(), record);
+        {
+            let _lease = mcp_project::lease(&root).unwrap();
+            save(&root, &ledger).unwrap();
+        }
+        let task_id = TaskId::new(&id).unwrap();
+        let view = |phase: &str| {
+            envelopes::success(2, json!({"operation":{"id":"b".repeat(32),"phase":phase}}))
+        };
+        let TaskResult::Snapshot(working) = manage_with(
+            &cli,
+            &TaskRequest::Get {
+                task_id: task_id.clone(),
+            },
+            |_| view("effect_pending"),
+        )
+        .unwrap() else {
+            panic!("snapshot")
+        };
+        assert_eq!(working.status(), "working");
+        let TaskResult::Snapshot(settled) =
+            manage_with(&cli, &TaskRequest::Get { task_id }, |_| view("succeeded")).unwrap()
+        else {
+            panic!("snapshot")
+        };
+        let settled_at = settled.metadata().updated_at().clone();
+        let at = |offset: u64| {
+            let since_one = u64::try_from(
+                settled_at
+                    .elapsed_millis_since(&Timestamp::from_unix_millis(1).unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            Timestamp::from_unix_millis(1 + since_one + offset).unwrap()
+        };
+        assert!(settled.ensure_live(&at(SETTLED_TTL - 1)).is_ok());
+        assert!(settled.ensure_live(&at(SETTLED_TTL)).is_err());
     }
 
     #[test]
@@ -924,16 +1178,17 @@ mod tests {
             root_explicit: true,
             ..super::super::tests::cli()
         };
+        // Settled long ago: its retention has passed.
         let mut record = record();
         record.snapshot = json!(
             Snapshot::new(
                 Metadata::new(
                     TaskId::new("a".repeat(32)).unwrap(),
                     Timestamp::from_unix_millis(1).unwrap(),
-                    TTL
+                    SETTLED_TTL
                 )
                 .unwrap(),
-                State::Working
+                State::Cancelled
             )
             .unwrap()
         );

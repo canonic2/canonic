@@ -393,13 +393,6 @@ impl RelayProtocol for AcpRelay {
         Ok(None)
     }
 
-    fn in_startup(&self) -> bool {
-        matches!(
-            self.phase,
-            Phase::Initialize | Phase::Session | Phase::SetModel
-        )
-    }
-
     fn progress(&self) -> &'static str {
         match self.phase {
             Phase::Initialize | Phase::Session | Phase::SetModel => "Starting the agent turn",

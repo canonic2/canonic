@@ -684,8 +684,11 @@ fn build_selected(
                     service.depends_on.clone()
                 },
                 probe,
+                // A job without timeout_ms runs until it exits or is stopped.
                 deadline_ms: if service.is_job() {
-                    service.timeout_ms.unwrap_or(300_000)
+                    service
+                        .timeout_ms
+                        .unwrap_or(crate::execution::coordination::NO_DEADLINE_MS)
                 } else {
                     service
                         .ready

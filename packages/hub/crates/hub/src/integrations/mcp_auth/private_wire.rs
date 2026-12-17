@@ -4,7 +4,11 @@
 use serde::{Deserialize, Deserializer, Serializer};
 use zeroize::Zeroizing;
 
-pub(crate) const LOGIN_DEADLINE: std::time::Duration = std::time::Duration::from_hours(1);
+/// The `RemoteData::expires_at` a pending remote login reports: one hour from
+/// each handoff. A login waits for its browser without a deadline, but builds
+/// that put a one-hour deadline on it read this field and refuse a value that
+/// has passed or lies more than an hour ahead.
+const WIRE_LOGIN_WINDOW: u64 = 3600;
 pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -20,7 +24,9 @@ pub(crate) fn token() -> Result<Zeroizing<String>, GrantError> {
     ))
 }
 
-/// A pending consent lives only in private memory, retaining its original age.
+/// A pending consent lives only in private memory. It waits until its browser
+/// returns, the passthrough stops, or a newer login evicts it; `started`
+/// orders that eviction.
 pub(crate) struct Remote {
     pub(crate) key: super::key::SessionKey,
     pub(crate) url: String,
@@ -37,11 +43,7 @@ impl Remote {
             key: self.key.clone(),
             url: self.url.clone(),
             state: self.state.clone(),
-            expires_at: now().saturating_add(
-                LOGIN_DEADLINE
-                    .saturating_sub(self.started.elapsed())
-                    .as_secs(),
-            ),
+            expires_at: now().saturating_add(WIRE_LOGIN_WINDOW),
             client: self.client.clone(),
             discovery: self.discovery.clone(),
             pkce: self.pkce.clone(),
@@ -51,27 +53,19 @@ impl Remote {
         data: RemoteData,
         admission: &canonic_process_kit::core::Admission,
     ) -> Result<Self, String> {
-        let remaining = data.expires_at.saturating_sub(now());
-        if remaining == 0 || remaining > LOGIN_DEADLINE.as_secs() {
-            return Err("The remote login expired or has an invalid deadline".into());
-        }
-        let started = std::time::Instant::now()
-            .checked_sub(LOGIN_DEADLINE.saturating_sub(std::time::Duration::from_secs(remaining)))
-            .ok_or("Invalid remote login age")?;
+        // `expires_at` exists for builds that end a login after an hour; a
+        // login read here waits for its browser however long it has waited.
         let hold = admission.hold().map_err(|_| "Auth transport is stopping")?;
         Ok(Self {
             key: data.key,
             url: data.url,
             state: data.state,
-            started,
+            started: std::time::Instant::now(),
             client: data.client,
             discovery: data.discovery,
             pkce: data.pkce,
             _hold: hold,
         })
-    }
-    pub(crate) fn expired(&self) -> bool {
-        self.started.elapsed() >= LOGIN_DEADLINE
     }
 }
 

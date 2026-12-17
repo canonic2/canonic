@@ -558,7 +558,7 @@ pub(crate) fn run(
         invoked = true;
         let timeout = plan
             .startup_timeout_ms
-            .map_or(Duration::from_mins(15), Duration::from_millis);
+            .map_or(process::NO_DEADLINE, Duration::from_millis);
         if secret_model.is_some() {
             process::run(command, &plan.endpoint, &args, timeout, &stopped).map_err(|error| {
                 if error.code == "compose_failed" {

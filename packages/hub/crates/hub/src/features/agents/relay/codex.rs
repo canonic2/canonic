@@ -323,13 +323,6 @@ impl RelayProtocol for CodexRelay {
         })
     }
 
-    fn in_startup(&self) -> bool {
-        matches!(
-            self.phase,
-            Phase::Initialize | Phase::Thread | Phase::Starting
-        )
-    }
-
     fn progress(&self) -> &'static str {
         match self.phase {
             Phase::Initialize | Phase::Thread | Phase::VerifyHead(_) | Phase::Starting => {

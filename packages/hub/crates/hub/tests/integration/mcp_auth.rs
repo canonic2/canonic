@@ -382,7 +382,10 @@ impl Harness {
         self.dir.join(".hub")
     }
 
+    /// A suite run from a Hub terminal must not hand fixture managers to that
+    /// terminal's session owner.
     fn configure(&self, command: &mut Command) {
+        command.env_remove("_HUB_SESSION_OWNER");
         if let Some(path) = &self.trace {
             command.env("HUB_TRACE", path);
         }

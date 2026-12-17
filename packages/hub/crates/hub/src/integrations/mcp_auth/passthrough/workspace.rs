@@ -25,8 +25,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Sessions kept at once. A session has no idle expiry: it ends on `DELETE`,
+/// or when a new session needs its slot and it is the least recently used one
+/// with no request or event stream in flight.
 const SESSION_LIMIT: usize = 128;
-const SESSION_IDLE: Duration = Duration::from_mins(30);
 const ROUTE_POLL: Duration = Duration::from_secs(2);
 const CATALOG_POLL: Duration = Duration::from_secs(30);
 type Tools = BTreeMap<String, Value>;
@@ -256,29 +258,25 @@ impl State {
             revision: AtomicU64::new(0),
             closed: AtomicBool::new(false),
         };
-        let (admitted, expired) = {
-            let mut sessions = lock(&self.sessions);
-            let expired: Vec<_> = sessions
-                .extract_if(|_, (used, session)| {
-                    used.elapsed() >= SESSION_IDLE && Arc::strong_count(session) == 1
-                })
-                .map(|(_, (_, session))| session)
-                .collect();
-            let admitted = sessions.len() < SESSION_LIMIT;
-            if admitted {
-                sessions.insert(id.clone(), (Instant::now(), Arc::new(session)));
-            }
-            (admitted, expired)
+        let admitted = admit(
+            &mut lock(&self.sessions),
+            id.clone(),
+            Arc::new(session),
+            SESSION_LIMIT,
+        );
+        let Ok(evicted) = admitted else {
+            return text(
+                out,
+                503,
+                "Every workspace MCP session has a request in flight. Retry when one finishes.",
+            );
         };
-        let until = Instant::now() + CLOSE_LIMIT;
-        for session in expired {
+        if let Some(session) = evicted {
+            let until = Instant::now() + CLOSE_LIMIT;
             session.closed.store(true, Ordering::Release);
             if let Some(active) = lock(&session.upstream).as_mut() {
                 active.client.close_until(until);
             }
-        }
-        if !admitted {
-            return text(out, 503, "Workspace MCP session capacity reached");
         }
         let reply = json!({"jsonrpc":"2.0","id":message["id"],"result":{
             "protocolVersion":protocol,"capabilities":{"tools":{"listChanged":true}},
@@ -299,10 +297,7 @@ impl State {
     fn session(&self, id: &str, binding: &Binding, request_path: &str) -> Option<Arc<Session>> {
         let mut sessions = lock(&self.sessions);
         let (used, session) = sessions.get_mut(id)?;
-        if &session.binding != binding
-            || session.request_path != request_path
-            || (used.elapsed() >= SESSION_IDLE && Arc::strong_count(session) == 1)
-        {
+        if &session.binding != binding || session.request_path != request_path {
             return None;
         }
         *used = Instant::now();
@@ -640,6 +635,29 @@ impl Session {
     }
 }
 
+/// Insert `session` under `id` with `limit` slots. A full table evicts its
+/// least recently used session that no request holds, and returns it to be
+/// closed; when every session is in use, `session` is refused with `Err`.
+fn admit<T>(
+    sessions: &mut HashMap<String, (Instant, Arc<T>)>,
+    id: String,
+    session: Arc<T>,
+    limit: usize,
+) -> Result<Option<Arc<T>>, ()> {
+    let mut evicted = None;
+    if sessions.len() >= limit {
+        let idle = sessions
+            .iter()
+            .filter(|(_, (_, session))| Arc::strong_count(session) == 1)
+            .min_by_key(|(_, (used, _))| *used)
+            .map(|(id, _)| id.clone())
+            .ok_or(())?;
+        evicted = sessions.remove(&idle).map(|(_, session)| session);
+    }
+    sessions.insert(id, (Instant::now(), session));
+    Ok(evicted)
+}
+
 fn valid_id(value: &Value) -> bool {
     value.is_string() || value.is_i64() || value.is_u64()
 }
@@ -680,4 +698,30 @@ fn idle_workspace_stream_checks_back_off_and_reset_on_change() {
         }
     }
     assert_eq!(requests, [0, 2, 6, 14, 30, 60, 90, 120, 122]);
+}
+
+#[cfg(test)]
+#[test]
+fn a_full_session_table_evicts_the_least_recently_used_idle_session() {
+    let start = Instant::now();
+    let mut sessions = HashMap::new();
+    // Sessions never expire with age: one unused for a year stays until needed.
+    sessions.insert("old".to_owned(), (start, Arc::new("old")));
+    let busy = Arc::new("busy");
+    sessions.insert("busy".to_owned(), (start, Arc::clone(&busy)));
+    sessions.insert(
+        "recent".to_owned(),
+        (start + Duration::from_secs(1), Arc::new("recent")),
+    );
+    let evicted = admit(&mut sessions, "new".into(), Arc::new("new"), 3).unwrap();
+    assert_eq!(evicted.as_deref(), Some(&"old"));
+    assert!(sessions.contains_key("busy") && sessions.contains_key("new"));
+
+    // A session with a request or event stream in flight is never evicted.
+    let held = Arc::clone(&sessions["recent"].1);
+    let fresh = Arc::clone(&sessions["new"].1);
+    assert!(admit(&mut sessions, "refused".into(), Arc::new("refused"), 3).is_err());
+    assert_eq!(sessions.len(), 3);
+    assert!(!sessions.contains_key("refused"));
+    drop((held, fresh, busy));
 }

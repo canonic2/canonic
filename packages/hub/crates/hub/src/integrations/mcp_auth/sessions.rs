@@ -24,8 +24,6 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-/// How long a remote login waits for approval in the browser.
-pub(crate) use super::private_wire::LOGIN_DEADLINE;
 /// How often the scheduler rechecks the wall clock, so sleep cannot hide a deadline.
 const SCHEDULER_TICK: u64 = 60;
 /// How often a session's last use is written while it stays in use.

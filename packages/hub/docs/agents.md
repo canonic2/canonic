@@ -193,8 +193,8 @@ server project can use the ID to recover a snapshot, including a result
 after the original connection closes. To recover a lost creation reply,
 pass an optional `request_id` of 32 freshly generated lowercase hex digits
 and poll `agent-` followed by that value. An exact retry while the record
-is retained returns that Task. A turn can work for up to 30 minutes. The Task
-is retained for one hour from creation. Both clocks pause for human input.
+is retained returns that Task. A turn has no time limit and its Task does not
+expire while it runs. After the turn settles, the Task is retained for one hour.
 If a server starts outside a project, its first explicit `project` gives it
 the Task's tracking scope. Reconnect from that project to poll a retained
 handle. If the starting

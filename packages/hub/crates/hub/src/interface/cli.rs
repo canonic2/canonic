@@ -517,7 +517,7 @@ pub enum Command {
         /// Shell executable; defaults to $SHELL, then /bin/sh.
         #[arg(long)]
         shell: Option<String>,
-        /// Terminal deadline (1 ms to 24 hours; default 24 hours).
+        /// Terminal deadline in milliseconds; none by default.
         #[arg(long)]
         timeout_ms: Option<u64>,
         /// Resolve the named development secret profile for this shell.
@@ -686,7 +686,7 @@ pub enum ProcessCommand {
         /// Internal Compose service name; requires --target and --execution.
         #[arg(long, requires = "target")]
         service: Option<String>,
-        /// Deadline (1 ms to 24 hours); sessions default to unbounded, recorded commands to 24 hours.
+        /// Deadline in milliseconds; none by default.
         #[arg(long)]
         timeout_ms: Option<u64>,
         #[arg(long)]

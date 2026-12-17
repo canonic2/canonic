@@ -26,7 +26,8 @@ use std::{
 };
 use transport::Connection;
 
-const INIT_LIMIT: Duration = Duration::from_secs(30);
+/// How long Codex usage history may take to answer before the turn goes on
+/// without a usage baseline. It bounds that optional read, never the turn.
 const HISTORY_LIMIT: Duration = Duration::from_secs(2);
 const MAX_NATIVE_REQUESTS: usize = 128;
 
@@ -36,7 +37,6 @@ pub(crate) struct Run {
     root: PathBuf,
     workspace: String,
     completed: Option<Outcome>,
-    startup: Instant,
     seen: Vec<Value>,
     questions: Relay<Source>,
     text: String,
@@ -205,7 +205,6 @@ impl Run {
             root: root.to_owned(),
             workspace: input.workspace.clone(),
             completed: None,
-            startup: Instant::now() + INIT_LIMIT,
             seen: Vec::new(),
             questions: Relay::default(),
             text: String::new(),
@@ -291,16 +290,12 @@ impl Run {
                     return Err(err);
                 }
             };
-            if let Some(received) = frame {
-                self.frame(&received.frame, received.at)?;
-            } else if self.protocol.in_startup() && Instant::now() >= self.startup {
-                return Err(error(
-                    "agent_capability",
-                    "The installed agent did not start its relay protocol. Check login, trust, and agent version in an attended terminal",
-                ));
-            } else {
+            // Startup has no deadline: it ends when the agent answers, exits,
+            // breaks the protocol, or the turn is cancelled or loses its owner.
+            let Some(received) = frame else {
                 return Ok(None);
-            }
+            };
+            self.frame(&received.frame, received.at)?;
         }
     }
 

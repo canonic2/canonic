@@ -241,8 +241,8 @@ ASCII letter and contain up to 64 lowercase letters, digits or hyphens.
 | `compose_env_file` | Compose only. An explicit checkout-relative interpolation file. |
 | `compose_allow`, `compose_external`, `allow_external_binds`, `volume_drivers`, `isolation` | Compose only. Target-scoped settings for [shared resources and host access](compose.md#files-environment-and-supported-resources). |
 | `docker_context` | Explicit Docker context for a Compose group or a process service with Docker-published ports |
-| `startup_timeout_ms` | Compose only. `docker compose up` deadline in milliseconds, from 1 to 86400000. Defaults to 900000 (fifteen minutes). |
-| `timeout_ms` | 1–86400000 ms for finite commands and for readiness inside `ready`. |
+| `startup_timeout_ms` | Compose only. `docker compose up` deadline in milliseconds, at least 1. Omit it for no deadline. |
+| `timeout_ms` | Finite commands: deadline in milliseconds, at least 1; omit it for no deadline. Inside `ready`: the readiness window, 1–86400000 ms, 60000 by default. |
 | `sandbox` | Process services and commands: `{mode: write_guard, writable: [...]}`, adding up to 64 paths to the top-level sandbox; see [write guard](sandbox.md) |
 
 Processes require `command`; Compose groups require `files` and cannot declare

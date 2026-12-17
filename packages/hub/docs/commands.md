@@ -101,8 +101,8 @@ Duplicate, reserved or unsupported names refuse before anything starts. The
 overrides belong to the execution's inputs, so retrying a `--request-id` with
 changed overrides refuses.
 
-Finite commands default to a five-minute deadline. `timeout_ms` can set a
-deadline up to 24 hours. Services have no implicit lifetime timeout.
+A finite command runs until it exits or you stop it. Set `timeout_ms` to give
+it a deadline in milliseconds. Services have no implicit lifetime timeout.
 
 Build runners such as Turborepo can start tasks in separate process groups.
 Hub follows observed descendants by default. Set `process_groups: strict`
@@ -153,9 +153,9 @@ still run exec with its workspace environment.
 Every exec has a recorded execution and a native guard. Ordinary human execs
 attach a PTY when stdin, stdout and stderr are all terminals. Redirecting any
 stream uses separate input/output pipes, preserving stderr redirection.
-They have no deadline unless you pass `--timeout-ms`. Execs requested
-with `--json`, `--request-id` or `--execution` use the recorded-output interface
-with a 24-hour default deadline. Neither route starts configured services implicitly.
+Execs requested with `--json`, `--request-id` or `--execution` use the
+recorded-output interface. Neither route has a deadline unless you pass
+`--timeout-ms`, and neither starts configured services implicitly.
 Hub stops owned background children and verifies cleanup before releasing the
 workspace. `hub status` reports the hosting execution, and workspace stop
 includes it, with the usual safeguard against stopping your own session.
@@ -188,7 +188,7 @@ already holds an execution slot that the batch needs, Hub reports the refusal
 for that workspace and continues. Each command uses its
 own checkout, a closed stdin, the ordinary exec environment and any configured
 write guard. These commands start no configured services. Use `--timeout-ms`
-to give each command its own deadline (24 hours by default). This CLI mode
+to give each command its own deadline; there is none by default. This CLI mode
 cannot be combined with `--workspace`, `--execution`, `--target`, `--service`,
 or `--request-id`.
 

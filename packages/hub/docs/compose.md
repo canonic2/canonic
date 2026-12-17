@@ -108,10 +108,10 @@ Readiness loss suspends routes for the group. If it lasts the whole
 `degraded`, but its containers and executions keep running until the group is
 healthy again or you stop it.
 
-Image builds have a fifteen-minute deadline and image pulls have a five-minute
-deadline. Compose `up` defaults to fifteen minutes, including time spent waiting
-for `service_healthy` dependencies. Set `startup_timeout_ms` on the Compose
-group to give it more time, as in the twenty-minute example above. Hub starts the
+Image builds, image pulls and Compose `up` run until they finish or you stop
+them. To limit `up`, including the time it waits for `service_healthy`
+dependencies, set `startup_timeout_ms` on the Compose group, as in the
+twenty-minute example above. Hub starts the
 separate `ready.timeout_ms` timer after `up` and its first resource inventory.
 Hub retries a timed-out or unsuccessful `docker info` once after 500 ms during
 startup, including after `up` through the first healthy Docker observation.
@@ -160,10 +160,10 @@ Restart preserves container identity and does not rebuild its image or recreate 
 `--wait-ready` requires an enabled container health check and waits for a new
 container start followed by a passing check. Without it, restart waits for the
 new start to be running. It does not use the group's startup readiness budget.
-CLI operations accept `--timeout-ms` (1 ms to 24 hours; default 24 hours).
 MCP `process_exec` accepts `execution`, `target`, `service` and `command`;
 `process_restart` accepts `execution`, `target`, `service` and `wait_ready`.
-Both MCP calls default to ten minutes, with a one-hour maximum.
+These operations have no deadline unless you set one with `--timeout-ms` or
+the MCP `timeout_ms`. MCP `process_restart` accepts at most one hour.
 
 ## Pause and resume
 
@@ -199,7 +199,7 @@ Hub does not replay an uncertain effect.
 
 MCP exposes `process_pause` and `process_resume` with `execution`, optional
 `target` and `service`, `request_id` and `timeout_ms`. Resume also accepts
-`wait_ready`. MCP deadlines default to ten minutes and allow up to one hour.
+`wait_ready`. Without `timeout_ms`, neither has a deadline.
 
 ## Inspect containers and resource use
 

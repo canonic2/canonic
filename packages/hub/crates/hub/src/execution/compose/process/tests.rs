@@ -119,6 +119,24 @@ fn cancellation_and_timeout_finish_owned_subprocess_groups() {
 }
 
 #[test]
+fn a_call_without_a_deadline_ends_on_exit_or_cancellation() {
+    let root = TempDir::new().unwrap();
+    let command = command(root.path());
+    let failed = run(&command, "", &["-c", "exit 7"], NO_DEADLINE, &|| false).unwrap_err();
+    assert_eq!(failed.code, "compose_failed");
+    assert!(failed.message.contains("deadline_ms=none"), "{failed:?}");
+    // Cancel only once the command runs, so the call is interrupted, not refused.
+    let checks = std::sync::atomic::AtomicUsize::new(0);
+    let cancel = || checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0;
+    let cancelled = run(&command, "", &["-c", "sleep 30"], NO_DEADLINE, &cancel).unwrap_err();
+    assert_eq!(cancelled.code, "compose_cancelled");
+    assert!(
+        cancelled.message.contains("deadline_ms=none"),
+        "{cancelled:?}"
+    );
+}
+
+#[test]
 fn public_diagnostics_classify_errors_after_long_compose_progress() {
     let mut stderr = "pulling image\n".repeat(1024);
     stderr.push_str("error getting credentials: docker-credential-desktop not found\n");
