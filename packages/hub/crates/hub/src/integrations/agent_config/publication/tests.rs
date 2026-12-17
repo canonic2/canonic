@@ -7726,6 +7726,27 @@ fn claude_keeps_reviewed_servers_when_one_connection_changes() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn claude_keeps_reviewed_servers_when_the_project_approves_a_changed_connection() {
+    let project = Project::new(&[CONFIG, GUARD, NOTES]).choosing(&["claude"]);
+    setup_root(&project, true);
+    let checkout = Project::new(&[CONFIG, GUARD, NOTES]).choosing(&["claude"]);
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(checkout::Outcome::Configured)
+    );
+    // The project moves one server to a new connection and approves it again,
+    // as a later `hub setup` does after the checkout's branch was cut.
+    project.edit(GUARD.0, &GUARD.1.replace("acme-guard", "acme-guard-v2"));
+    setup_root(&project, true);
+    let servers =
+        checkout::claude_reviewed_servers(&project.root().path, &checkout.root().path).unwrap();
+    assert!(servers.approved.contains("hub"));
+    assert!(servers.approved.contains("acme-notes"));
+    assert_eq!(servers.withheld, BTreeSet::from(["acme".to_owned()]));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn custom_attribution_in_a_checkout_does_not_withhold_its_claude_servers() {
     let files = [NO_ATTRIBUTION, GUARD];
     let project = Project::new(&files).choosing(&["claude"]);
