@@ -316,16 +316,16 @@ fn workspace_creation_sets_up_shield_before_hooks_and_the_first_claude_launch_is
             .collect::<Vec<_>>()
     };
 
-    // Before the project's setup approves new workspaces, Hub's own review
-    // comes first: creation runs no Shield setup, and readiness names Hub's
-    // step rather than sending the caller to Shield.
+    // Shield can settle its own setup before the project's Hub review.
     let workspace = create(&mut client, "unapproved");
-    assert_eq!(calls_in("unapproved"), ["after_checkout"]);
+    let calls = calls_in("unapproved");
+    assert!(calls[0].ends_with("/unapproved setup"), "{calls:?}");
+    assert_eq!(calls[1], "after_checkout");
     assert_eq!(
         workspace["agent_setup"]["status"], "project_review_required",
         "{workspace}"
     );
-    assert!(workspace.get("shield").is_none(), "{workspace}");
+    assert_eq!(workspace["shield"]["status"], "configured", "{workspace}");
 
     let setup = hub_setup(&manager, &path, &[]);
     assert_eq!(setup["data"]["shield"]["status"], "configured", "{setup}");
@@ -426,28 +426,18 @@ fn workspace_creation_sets_up_shield_before_hooks_and_the_first_claude_launch_is
             .contains("refused"),
         "{workspace}"
     );
-    let refused = client.call(
+    let fallback = client.call(
         "agent_start",
         json!({"kind":"claude","workspace":"refused"}),
     );
     assert_eq!(
-        refused["error"]["code"], "agent_shield_not_ready",
-        "{refused}"
+        fallback["data"]["outcome"], "terminal_started",
+        "{fallback}"
     );
+    assert_eq!(fallback["data"]["permission_mode"], "host_default");
     assert_eq!(
-        refused["error"]["context"]["shield"]["error"]["code"], "invalid",
-        "{refused}"
+        fallback["data"]["permission_mode_reason"],
+        "shield_not_ready"
     );
-    // Foreground relay turns use the same admission, before Claude starts.
-    let launches_before = fs::read_to_string(&launches).unwrap();
-    let refused = client.call(
-        "agent_run",
-        json!({"kind":"claude","workspace":"refused","prompt":"Do not start"}),
-    );
-    assert_eq!(
-        refused["error"]["code"], "agent_shield_not_ready",
-        "{refused}"
-    );
-    assert_eq!(fs::read_to_string(&launches).unwrap(), launches_before);
     assert!(client.close().success());
 }

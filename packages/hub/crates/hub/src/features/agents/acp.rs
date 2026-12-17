@@ -98,7 +98,7 @@ impl AgentAdapter for AcpAdapter {
         )
     }
 
-    fn requires_published_config(&self) -> bool {
+    fn uses_published_config(&self) -> bool {
         true
     }
 

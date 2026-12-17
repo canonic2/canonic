@@ -6933,7 +6933,10 @@ fn trace_hook_upkeep_does_not_approve_definition_supplied_hooks() {
         create_checkout(&project, &checkout),
         Some(checkout::Outcome::CheckoutReviewRequired)
     );
-    assert!(!checkout.root().path.join(".mcp.json").exists());
+    let servers = checkout.json(".mcp.json");
+    assert_eq!(servers["mcpServers"]["hub"]["command"], "hub");
+    assert!(servers["mcpServers"].get("acme").is_none());
+    assert!(!checkout.read(CLAUDE_LOCAL).contains("acme-new-hook"));
 }
 
 const GUARD: (&str, &str) = (
@@ -7370,9 +7373,10 @@ fn a_claude_permission_mode_difference_names_the_tool_and_both_modes() {
     assert_eq!(proposed_mode.as_deref(), Some("allow"));
     let shown = format!("{} {}", json!(reason), reason.message());
     assert!(!shown.contains("acme-guard"), "{shown}");
-    // Nothing was published in the checkout.
-    let (bytes, _) = state::receipts(&checkout.root()).unwrap();
-    assert!(bytes.is_none());
+    // Keep Hub, never the widened tool permission.
+    let (_, receipts) = state::receipts(&checkout.root()).unwrap();
+    assert!(!receipts.entries.is_empty());
+    assert!(receipts.entries.values().all(|entry| entry.server == "hub"));
 }
 
 /// Each project-side refusal records why, pointing at the project root.
@@ -7493,8 +7497,13 @@ fn a_checkout_holding_a_different_value_still_needs_review() {
     for (path, text) in &before {
         assert_eq!(&checkout.read(path), text, "{path}");
     }
-    let (bytes, _) = state::receipts(&checkout.root()).unwrap();
-    assert!(bytes.is_none());
+    let (_, receipts) = state::receipts(&checkout.root()).unwrap();
+    assert!(
+        !receipts
+            .entries
+            .values()
+            .any(|entry| entry.server == "acme")
+    );
 }
 
 /// An approval the project found already present stays the author's in the
@@ -7691,6 +7700,22 @@ fn a_new_checkout_receives_attribution_the_project_holds_unowned_or_customized()
             json!({"commit": "", "pr": ""})
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn claude_keeps_reviewed_servers_when_one_connection_changes() {
+    let project = Project::new(&[CONFIG, GUARD, NOTES]).choosing(&["claude"]);
+    setup_root(&project, true);
+    let checkout = Project::new(&[CONFIG, GUARD, NOTES]).choosing(&["claude"]);
+    create_checkout(&project, &checkout);
+    checkout.edit(GUARD.0, &GUARD.1.replace("acme-guard", "other"));
+    root_plan(&checkout).apply(&checkout.environment()).unwrap();
+    let servers =
+        checkout::claude_reviewed_servers(&project.root().path, &checkout.root().path).unwrap();
+    assert!(servers.approved.contains("hub"));
+    assert!(servers.approved.contains("acme-notes"));
+    assert_eq!(servers.withheld, BTreeSet::from(["acme".to_owned()]));
 }
 
 #[cfg(target_os = "macos")]

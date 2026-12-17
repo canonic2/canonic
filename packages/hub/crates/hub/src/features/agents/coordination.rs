@@ -232,8 +232,7 @@ impl Engine {
             .ok_or_else(|| Error::new("invocation", "name the agent kind to start"))?;
         let adapter = agents::adapter(kind)?;
         capabilities::validate(input.model.as_deref(), input.prompt.as_deref())?;
-        // Before the terminal handoff too: its command would start the agent unconfigured.
-        agents::require_published(root, &workspace.checkout.path, kind)?;
+        agents::prepare_publication(root, workspace, kind);
         let prompt = input.prompt.is_some();
         let fallback = |capabilities: &agents::model::Capabilities, reason: &str| {
             read::requires_terminal(

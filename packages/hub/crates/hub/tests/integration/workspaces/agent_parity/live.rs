@@ -357,14 +357,8 @@ fn workspace_codex_inventory_uses_the_frozen_environment_and_write_guard() {
         .output()
         .unwrap();
     let cli: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(!output.status.success(), "{cli}");
-    assert_eq!(cli["error"]["code"], "agent_hook_review_required", "{cli}");
-    assert!(
-        cli["error"]["context"]["next"]["command"]
-            .as_str()
-            .unwrap()
-            .contains("codex")
-    );
+    assert!(output.status.success(), "{cli}");
+    assert_eq!(cli["data"]["outcome"], "terminal_started", "{cli}");
     assert!(
         checkout.join("inventory-ran").exists(),
         "CLI missed the hook inventory"
@@ -372,11 +366,8 @@ fn workspace_codex_inventory_uses_the_frozen_environment_and_write_guard() {
     fs::remove_file(checkout.join("inventory-ran")).unwrap();
 
     let mut client = project.mcp(&checkout);
-    let refused = client.call("agent_start", json!({"kind":"codex"}));
-    assert_eq!(
-        refused["error"]["code"], "agent_hook_review_required",
-        "{refused}"
-    );
+    let started = client.call("agent_start", json!({"kind":"codex"}));
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
     assert!(
         checkout.join("inventory-ran").exists(),
         "inventory did not use the recipe PATH"
@@ -385,8 +376,6 @@ fn workspace_codex_inventory_uses_the_frozen_environment_and_write_guard() {
         !outside.exists(),
         "inventory wrote outside the workspace write guard"
     );
-    let processes = client.call("process_list", json!({}));
-    assert_eq!(processes["data"]["items"], json!([]), "{processes}");
     assert!(client.close().success());
 }
 
@@ -1123,6 +1112,14 @@ else:
 trust = json.loads((profile / ".claude.json").read_text())
 assert not trust.get("projects", {}).get(str(Path.cwd().resolve()), {}).get("hasTrustDialogAccepted")
 args = sys.argv[1:]
+if Path(".expect-isolated").exists():
+    assert args[:4] == ["--setting-sources", "user", "--strict-mcp-config", "--mcp-config"]
+    assert json.loads(args[4]) == {"mcpServers": {}}
+    assert "--permission-mode" not in args and "--settings" not in args
+    print("PARITY-READY", flush=True)
+    for line in sys.stdin:
+        pass
+    sys.exit(0)
 # An interactive session that loads the checkout's own configuration, with
 # the servers the user reviewed approved through session settings.
 assert not {"--print", "--setting-sources", "--strict-mcp-config", "--mcp-config"} & set(args)
@@ -1224,7 +1221,22 @@ fn cli_agent_terminal_keeps_the_reviewed_claude_config_until_exit() {
 }
 
 #[test]
-fn workspace_claude_relaunch_after_setup_explains_and_recovers_from_a_different_connection() {
+fn workspace_claude_starts_without_trusting_unreadable_checkout_settings() {
+    let project = managed_claude_fixture();
+    project.setup();
+    let checkout = project.create("unreadable", "configured");
+    let settings = checkout.join(".claude/settings.local.json");
+    fs::write(&settings, "{unfinished").unwrap();
+    fs::write(checkout.join(".expect-isolated"), "").unwrap();
+    let mut client = project.mcp(&checkout);
+    check_terminal(&mut client, "claude").unwrap();
+    assert_eq!(fs::read_to_string(settings).unwrap(), "{unfinished");
+    assert_eq!(claude_trust(&project, &project.manager.project), None);
+    assert!(client.close().success());
+}
+
+#[test]
+fn workspace_claude_relaunch_withholds_only_the_changed_connection() {
     let project = managed_claude_fixture();
     project.setup();
     let checkout = project.create("relaunch", "configured");
@@ -1246,15 +1258,14 @@ fn workspace_claude_relaunch_after_setup_explains_and_recovers_from_a_different_
     fs::write(&source, extended.replace(SERVER_COMMAND, "/bin/false")).unwrap();
     project.setup_at(&checkout);
     project.setup_at(&checkout);
-    let refused = client.call("agent_start", json!({"kind":"claude"}));
-    let context = &refused["error"]["context"];
-    assert_eq!(context["reason"], "workspace_receipt_mismatch", "{refused}");
-    let next = &context["next"];
-    assert_eq!(next["action"], "align_workspace_configuration");
-    assert_eq!(next["difference"]["integration"], SERVER);
-    assert_eq!(next["then"]["arguments"]["project"], json!(checkout));
-    assert!(!refused.to_string().contains("/bin/false"));
+    fs::remove_file(checkout.join(".expect-reviewed-server")).unwrap();
+    check_terminal(&mut client, "claude").unwrap();
+    assert_eq!(
+        read_json(&checkout, ".mcp.json")["mcpServers"][SERVER]["command"],
+        "/bin/false"
+    );
 
+    fs::write(checkout.join(".expect-reviewed-server"), "").unwrap();
     fs::write(&source, extended).unwrap();
     project.setup_at(&checkout);
     check_terminal(&mut client, "claude").unwrap();
@@ -1291,27 +1302,11 @@ fn workspace_claude_managed_profile_launch_preserves_explicit_rejections() {
         serde_json::to_vec(&changed).unwrap(),
     )
     .unwrap();
-    // With a prompt or without, Hub vouches for no server after drift, and
-    // points to the review that restores it.
-    for request in [
-        json!({"kind": "claude", "prompt": PROMPT}),
-        json!({"kind": "claude"}),
-    ] {
-        let attempt = client.call("agent_start", request);
-        assert_eq!(
-            attempt["error"]["code"], "agent_claude_setup_review_required",
-            "{attempt}"
-        );
-        assert_eq!(
-            attempt["error"]["context"]["next"]["tool"], "setup",
-            "{attempt}"
-        );
-        let context = &attempt["error"]["context"];
-        assert_eq!(context["reason"], "native_file_drift");
-        assert_eq!(context["next"]["arguments"]["project"], json!(checkout));
-        assert_eq!(context["next"]["arguments"]["adopt"], true);
-        assert!(context["message"].as_str().unwrap().contains(".mcp.json"));
-    }
+    // Remove the rejection. The edited server alone is still withheld.
+    native["disabledMcpjsonServers"] = json!([]);
+    fs::write(main.join(".claude/settings.local.json"), native.to_string()).unwrap();
+    check_terminal(&mut client, "claude").unwrap();
+    assert_eq!(read_json(&checkout, ".mcp.json"), changed);
     assert!(client.close().success());
 }
 

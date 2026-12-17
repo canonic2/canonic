@@ -87,7 +87,7 @@ from the project's current setup. Hub reads `config.toml` in `CODEX_HOME` (or
 `~/.codex`) and never changes it. If you marked the project untrusted, or
 already decided about the workspace folder in Codex, your decision stands.
 
-Claude Code starts in a workspace Hub created as an interactive session with
+In a workspace with reviewed settings, Claude Code starts with
 your profile and the workspace's own project configuration: its `CLAUDE.md`,
 skills, settings and hooks. The agent starts work at once, with no folder
 trust dialog: before the first launch, whether a terminal or a relayed
@@ -117,20 +117,12 @@ checkout. It includes hooks Hub didn't publish, such as your own in
 approval lasts for that launch. To keep a hook from running, disable it in
 Codex.
 
-Codex reads an ordinary Git worktree's hooks from the main checkout. If the
-workspace publishes a hook the main checkout doesn't, the launch refuses with
-`workspace_not_ready`. Run the `setup` in `next`, which selects the main checkout,
-then retry. A hook defined only on the workspace's branch can't load until its
-definition is in the main checkout. Gate workspaces use their own hooks.
-
-If neither you nor Hub has trusted the folder, as can happen in the main
-checkout, Codex asks about it in the terminal before it loads the hooks. Attach
-and answer. `agent_run` can't show that question, so it refuses until you do.
-
-A launch refuses with `agent_hook_review_required` when a hook Hub published is
-disabled or missing in Codex, when you marked the folder untrusted, or when the
-installed Codex cannot list its hooks. The command under `next` opens Codex with the workspace environment so
-you can inspect the hooks or check the installation.
+Codex reads an ordinary Git worktree's hooks from the main checkout. Gate
+workspaces use their own hooks. If Hub can't verify the published hooks,
+including when one is missing or disabled, it starts Codex without adding
+hook approvals or folder trust. Codex may ask you to review hooks or trust
+the folder. Attach to answer. For a relayed turn, use a terminal session
+first if Codex needs your decision.
 
 After a Hub update, a manager still running from the earlier version can refuse
 a Codex launch with `manager_upgrade_required`. Let its work finish or run
@@ -141,15 +133,7 @@ project publishes no Codex hooks through Hub, Codex asks about new hooks as usua
 
 An `agent_claude_profile_unavailable` refusal means your Claude Code profile
 or settings stop the launch. It provides an attended Claude Code launch in
-`next.command` with the workspace environment. An
-`agent_claude_setup_review_required` refusal means the workspace no longer
-matches the setup you reviewed. Check the named folder and reason first.
-For `workspace_receipt_mismatch`, compare the named integration and selected
-agents in the workspace with the main project's configuration. Align the
-workspace with the approved definitions, then run setup there. Running setup
-in both folders without resolving the difference can leave both unchanged.
-For `native_file_drift`, restore the reviewed entry or remove the edited
-entry before running `hub setup --adopt` in the workspace.
+`next.command` with the workspace environment.
 
 If the agent needs login, workspace trust or approval, run the returned
 `hub agent attach EXECUTION` command in an interactive terminal. While you
@@ -434,44 +418,19 @@ or cancelled.
 
 ### When the checkout isn't set up yet
 
-Codex, Claude Code, Gemini CLI, Antigravity CLI, GitHub Copilot CLI and OpenCode get Hub's
-tools and the project's hooks from the agent
-configuration that [`hub setup`](agent-configuration.md) publishes into the
-checkout. In a project with agent configuration, Hub starts them only in a
-checkout where that configuration is published for the kind you asked for.
-Otherwise nothing starts, and the CLI and `agent_start` refuse with
-`workspace_not_ready`. The CLI prints the setup command to run; the `error`
-in a `--json` or MCP result carries it as `next`:
+You can start an agent while setup is pending. In a managed checkout, Hub
+tries to publish the configuration the project approved and restore missing
+native files it owns. It preserves edited entries and your agent choices.
+Run `hub workspace show` to see what still needs review. Use
+[`hub setup`](agent-configuration.md) in the indicated folder to restore
+the remaining integrations.
 
-```json
-{"code": "workspace_not_ready", "context": {
-  "kind": "claude",
-  "reason": "project_review_required",
-  "next": {"tool": "setup", "arguments": {"project": "/work/acme-api"},
-           "command": "hub --project /work/acme-api setup"},
-  "project_review": {"tool": "setup", "arguments": {"project": "/work/acme"},
-                     "command": "hub --project /work/acme setup"}}}
-```
-
-Run `next` to set up this checkout, then retry the same start. `reason`
-says what is missing:
-
-| `reason` | Meaning |
-| --- | --- |
-| `project_review_required` | The project's setup hasn't approved configuration for new workspaces, the configuration changed since that review, or the project paused an approved tool grant. `project_review` runs that review at the project root, so later workspaces are set up when they're created |
-| `checkout_review_required` | Hub hasn't set up this checkout: its configuration differs from what the project approved, it has its own setup choices, publishing would change native agent files Hub doesn't own, or it was created before the project's approval. A workspace created after the approval whose native files already hold exactly the approved values is set up at creation without review. In an older checkout, setup lists such entries as `exact_match_unowned` and `hub setup --adopt` takes ownership of them. `hub setup --dry-run` in the checkout shows what setup would do |
-| `publication_failed` | Setup in this checkout didn't finish, or a file it wrote is missing |
-
-This check reads the checkout's current publication. While workspace show
-still reports a recorded setup review, `agent_setup.reason` explains why Hub
-withheld setup at creation. `hub workspace show` prints the reason on a `Why:`
-line. After show verifies publication, use `hub operation show ID --json` with
-the creation operation ID to read the recorded reason.
-[Create a workspace](workspaces.md) lists the reason kinds and their details.
-
-Other agent kinds, such as `qwen`, start as before without this check. So
-does a kind the setup selection leaves out, and any agent in a project or
-checkout without agent configuration.
+Claude Code can keep using other reviewed servers when one connection
+changes. For example, if the workspace uses a different Slack connection
+than the project approved, Hub disables Slack for that session. If Hub can't
+verify the workspace settings or hooks at all, it starts Claude Code with
+user settings and an empty MCP configuration for that session. It saves no
+new folder trust in that case. The host may ask for permissions.
 
 ### Start an agent in a Shield project
 
@@ -498,17 +457,15 @@ without asking you. This applies to `agent_start`, `hub agent start` and
 - `shield --json status`, run there, reports enforcement enabled, no repair
   needed and policy files without errors, within five seconds.
 
-New managed workspaces run Shield's setup after Hub publishes the project's
-reviewed agent configuration. At launch, if Shield's hooks are in place but
-enforcement isn't ready, Hub tries Shield's routine setup once and checks
-readiness again. Shield keeps control of any review it requires. Disabled
-enforcement is left disabled.
+New managed workspaces run Shield's setup before checkout hooks. At launch,
+Hub tries routine repair when Shield isn't ready. Only Shield can accept a
+review. An explicitly disabled policy stays disabled.
 
-If required hooks are missing or enforcement still isn't ready, Hub returns
-the setup or repair action and starts no agent. Enforcement readiness failures
-use `agent_shield_not_ready`; publication failures use `workspace_not_ready`.
-This applies to both terminal launches and foreground turns. Follow that
-action in the checkout, then retry the launch.
+If Hub can't verify Shield enforcement, Claude Code starts with
+`permission_mode: host_default` and `permission_mode_reason: shield_not_ready`.
+A session without verified project settings reports
+`permission_mode_reason: publication_unavailable`. These apply to terminal
+launches and relayed turns. Use `hub workspace show` to inspect setup.
 
 When the checkout doesn't select Shield as its permission authority, Claude
 Code starts in the default mode from your settings. The start result shows:

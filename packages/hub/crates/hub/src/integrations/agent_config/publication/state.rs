@@ -147,6 +147,23 @@ impl Receipt {
         this_portable && other_portable && this == other
     }
 
+    /// A Claude hook's list key includes its entire rendered group. Changing
+    /// only the server connection doesn't change that command. Keep the
+    /// identity binding for registrations, tool permissions and all grants.
+    #[cfg(target_os = "macos")]
+    pub(super) fn matches_claude_launch(&self, other: &Self) -> bool {
+        if self.list
+            && self.key.first().is_some_and(|key| key == "hooks")
+            && self.managed_grant.is_none()
+            && other.managed_grant.is_none()
+        {
+            let (mut hook, _) = self.reviewed();
+            hook.identity.clone_from(&other.identity);
+            return hook == other.reviewed().0;
+        }
+        self.same_reviewed(other)
+    }
+
     /// Whether this records Claude Code's `attribution` setting rather than
     /// an MCP connection, approval, hook or skill.
     pub(crate) fn is_attribution(&self) -> bool {

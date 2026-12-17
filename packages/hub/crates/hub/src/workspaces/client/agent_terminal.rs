@@ -204,7 +204,7 @@ impl<'a> Launch<'a> {
         &self,
         state: &model::Registry,
     ) -> Result<(TerminalSetup, Option<Selection>, PathBuf)> {
-        use crate::features::agents::{adapter, require_published};
+        use crate::features::agents::{adapter, prepare_publication};
         let registered = state.workspaces.get(self.workspace).ok_or_else(|| {
             Error::new(
                 "workspace_missing",
@@ -212,11 +212,15 @@ impl<'a> Launch<'a> {
             )
         })?;
         let checkout = registered.checkout.path.clone();
-        require_published(self.root, &checkout, self.kind)?;
+        if let Some(operation) = state.operations.get(&registered.operation_id) {
+            crate::execution::coordination::verify_checkout(registered, operation)?;
+        }
+        prepare_publication(self.root, registered, self.kind);
         let program = installed_program(&self.argv[0])?;
         let adapter = adapter(self.kind)?;
-        let mut setup = adapter.prepare_terminal(self.root, state, registered, program)?;
         let mode = Selection::for_launch(self.kind, &checkout)?;
+        let mut setup = adapter.prepare_terminal(self.root, state, registered, program)?;
+        let mode = setup.fallback.map(Selection::HostDefault).or(mode);
         setup
             .arguments
             .extend(mode.into_iter().flat_map(Selection::arguments));
@@ -292,6 +296,7 @@ impl<'a> Launch<'a> {
                 arguments,
                 codex_hook_review,
                 launch_files,
+                fallback: _,
             },
             permission_mode,
             _,
@@ -531,6 +536,8 @@ pub(crate) struct TerminalSetup {
     pub(crate) arguments: Vec<String>,
     pub(crate) codex_hook_review: bool,
     pub(crate) launch_files: Option<tempfile::TempDir>,
+    /// A restricted session must not inherit Shield-backed auto mode.
+    pub(crate) fallback: Option<crate::features::agents::permission_mode::Reason>,
 }
 
 struct Session {

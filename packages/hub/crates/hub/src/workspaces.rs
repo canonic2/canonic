@@ -973,16 +973,7 @@ fn observe_shield(command: &crate::interface::cli::Command, result: &mut serde_j
         }
         _ => return,
     };
-    // While Hub's own setup of the checkout is withheld, its next action comes
-    // first: creation ran no Shield setup, and Shield's status would only send
-    // the caller to the wrong tool. Projects without Hub agent configuration
-    // still report Shield, because creation sets Shield up there too.
-    if !matches!(
-        view["agent_setup"]["status"].as_str(),
-        None | Some("configured")
-    ) {
-        return;
-    }
+    // Shield runs independently of the checkout's Hub publication.
     let Some(checkout) = view["checkout"]["path"].as_str().map(Path::new) else {
         return;
     };

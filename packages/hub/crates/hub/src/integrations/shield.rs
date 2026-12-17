@@ -203,9 +203,9 @@ pub(crate) fn after_publication(root: &Path, changed: bool) -> Option<(Report, b
 }
 
 /// Runs Shield's setup as [`setup`] does, for a caller that reports Shield's
-/// live [`readiness`] later instead of this outcome. Whether it ran.
+/// live [`readiness`] later. Only an applied setup counts as a handover.
 pub(crate) fn setup_unreported(root: &Path) -> bool {
-    with_program(root, run_setup).is_some()
+    with_program(root, run_setup).is_some_and(|report| report.applied())
 }
 
 /// [`run_setup`], telling a refusal where Shield already works apart from one

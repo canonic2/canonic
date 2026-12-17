@@ -403,7 +403,6 @@ fn prepare_command(
     review_codex_hooks(
         &mut plan,
         &root,
-        workspace,
         input,
         environment,
         maintenance.is_some(),
@@ -461,7 +460,6 @@ fn prepare_terminal(
 fn review_codex_hooks(
     plan: &mut Plan,
     root: &std::path::Path,
-    workspace: &crate::workspaces::model::Workspace,
     input: &AdHoc,
     environment: &BTreeMap<String, String>,
     maintenance: bool,
@@ -487,7 +485,6 @@ fn review_codex_hooks(
     {
         crate::features::agents::codex::hook_review::prepare(
             root,
-            &workspace.id,
             &mut plan
                 .services
                 .get_mut("command")
@@ -500,7 +497,7 @@ fn review_codex_hooks(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (plan, root, workspace, environment, terminal);
+        let _ = (plan, root, environment, terminal);
         Err(Error::new(
             "agent_capability",
             "Codex terminal review requires macOS",

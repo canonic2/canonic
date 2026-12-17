@@ -97,17 +97,12 @@ On macOS, Hub can start supported local CLI agents in a terminal. Use
 trust, approval or a returned `pending_prompt`, give the user the returned
 attach command. Terminal capture stays paused after the user detaches until
 they resume it locally. If Hub returns
-`outcome: "requires_terminal"`, use its launch command and prompt. If it
-refuses with `workspace_not_ready`, run the `setup` in its `next`, then
-retry. Hub approves Codex's enabled hooks at launch. If a launch returns
-`agent_hook_review_required`, a published hook is missing or disabled in Codex;
-give the user `next.command` to inspect it.
-For `agent_claude_profile_unavailable`, use `next.command` to open an
-attended Claude Code terminal with the workspace environment. For
-`agent_claude_setup_review_required`, check `context.reason` and follow
-`context.next` in the indicated folder. If the action is
-`align_workspace_configuration`, resolve the reported difference before
-running the setup in `next.then`. See [managed Claude launches](agents.md).
+`outcome: "requires_terminal"`, use its launch command and prompt. Pending setup
+doesn't stop launch. Use `workspace_show` to inspect missing integrations
+and `permission_mode_reason` to see why Claude Code
+uses host permissions. For `agent_claude_profile_unavailable`, use
+`next.command` to open an attended Claude Code terminal with the workspace
+environment. See [managed agent launches](agents.md).
 `agent_message` can send a follow-up prompt to a Claude Code terminal the
 session started while it waits for input.
 

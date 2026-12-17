@@ -105,33 +105,30 @@ fn a_reviewed_workspace_starts_codex_with_every_hook_approved() {
     fs::remove_file(version).unwrap();
     assert_eq!(fs::read(&config).unwrap(), before);
 
-    // A changed published hook no longer matches its receipt, so no launch.
+    // A changed published hook leaves review to Codex.
     let mut hooks = published;
     hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"] = json!("/usr/bin/false");
     fs::write(&native, hooks.to_string()).unwrap();
-    let refused = client.call("agent_start", json!({"kind":"codex"}));
-    assert_eq!(refused["error"]["code"], "workspace_not_ready", "{refused}");
-    assert!(refused["data"]["execution"].is_null(), "{refused}");
+    assert_native_review(&mut client, &checkout);
     assert!(client.close().success());
 }
 
+fn assert_native_review(client: &mut Client, checkout: &Path) {
+    let started = client.call("agent_start", json!({"kind":"codex"}));
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    assert_eq!(take_session(checkout), "native hook review");
+    let stopped = client.call(
+        "process_stop",
+        json!({"execution":started["data"]["execution"]}),
+    );
+    assert_eq!(stopped["ok"], true, "{stopped}");
+}
+
 #[test]
-fn a_git_worktree_starts_codex_after_setup_in_the_main_checkout() {
+fn a_git_worktree_starts_codex_before_and_after_setup_in_the_main_checkout() {
     let (project, checkout) = reviewed_checkout(false);
     let mut client = project.mcp(&checkout);
-    let refused = client.call("agent_start", json!({"kind":"codex"}));
-    assert_eq!(refused["error"]["code"], "workspace_not_ready", "{refused}");
-    let next = &refused["error"]["context"]["next"];
-    assert_eq!(next["tool"], "setup", "{refused}");
-    assert_eq!(
-        Path::new(next["arguments"]["project"].as_str().unwrap())
-            .canonicalize()
-            .unwrap(),
-        project.manager.project.canonicalize().unwrap(),
-        "{refused}"
-    );
-    assert!(refused["data"]["execution"].is_null(), "{refused}");
-
+    assert_native_review(&mut client, &checkout);
     project.setup();
     assert_starts(&mut client, &checkout);
     assert!(client.close().success());
@@ -147,7 +144,7 @@ fn the_main_checkout_starts_codex_with_every_hook_approved() {
     assert_starts(&mut client, main);
 
     // With no folder decision, a terminal shows Codex's question with the
-    // hooks already covered. A relayed turn can't ask, so it refuses.
+    // hooks already covered. The relay leaves that decision to Codex.
     fs::write(project.home().join(".codex/config.toml"), "").unwrap();
     let started = client.call("agent_start", json!({"kind":"codex"}));
     assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
@@ -158,11 +155,8 @@ fn the_main_checkout_starts_codex_with_every_hook_approved() {
     );
     assert_eq!(stopped["ok"], true, "{stopped}");
     let task = client.agent_task(json!({"kind":"codex","prompt":"Review changes"}));
-    let refused = client.agent_result(&task);
-    assert_eq!(
-        refused["error"]["code"], "agent_hook_review_required",
-        "{refused}"
-    );
+    client.agent_result(&task);
+    assert_eq!(take_session(main), "relayed");
     assert!(client.close().success());
 }
 

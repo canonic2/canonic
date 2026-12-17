@@ -1476,7 +1476,13 @@ fn managed_checkout_publishes_only_the_project_reviewed_agent_configuration() {
     assert_eq!(reason["integration"], "acme", "{changed}");
     assert!(reason["path"].is_string(), "{changed}");
     assert!(!reason.to_string().contains("guard"), "{changed}");
-    assert!(!checkout.join(".codex/config.toml").exists());
+    let codex = fs::read_to_string(checkout.join(".codex/config.toml")).unwrap();
+    assert!(codex.contains("[mcp_servers.hub]"), "{codex}");
+    assert!(!codex.contains("acme"), "{codex}");
+    let claude: Value =
+        serde_json::from_slice(&fs::read(checkout.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(claude["mcpServers"]["hub"]["command"], "hub");
+    assert!(claude["mcpServers"].get("acme").is_none());
 }
 
 #[test]
@@ -1550,7 +1556,9 @@ fn workspace_show_observes_adopted_checkout_setup() {
 
     // Take ownership of a native entry that was added outside Hub.
     let native = checkout.join(".codex/config.toml");
-    fs::create_dir(native.parent().unwrap()).unwrap();
+    let initial = fs::read_to_string(&native).unwrap();
+    assert!(initial.contains("[mcp_servers.hub]"));
+    assert!(!initial.contains("[mcp_servers.acme]"));
     let published = fs::read_to_string(project.join(".codex/config.toml")).unwrap();
     fs::write(
         &native,
@@ -1577,9 +1585,15 @@ fn workspace_show_observes_adopted_checkout_setup() {
     assert_eq!(&show()["data"]["agent_setup"], historical);
     assert_eq!(setup(&checkout, &["--adopt"])["data"]["applied"], true);
     let preview = client.call("setup_preview", json!({"adopt":true}));
-    assert_eq!(preview["data"]["changed"], false, "{preview}");
-    assert_eq!(preview["data"]["changes"], json!([]), "{preview}");
-    assert!(!checkout.join(".mcp.json").exists());
+    assert_eq!(preview["data"]["state"], "unchanged", "{preview}");
+    // Creation published Hub for Claude too. Selecting only Codex withdraws
+    // the registration while preserving the native document.
+    let claude: Value =
+        serde_json::from_slice(&fs::read(checkout.join(".mcp.json")).unwrap()).unwrap();
+    assert!(
+        claude == json!({}) || claude == json!({"mcpServers": {}}),
+        "{claude}"
+    );
 
     for observation in ["verified", "unobserved"] {
         for shown in [show(), client.call("workspace_show", json!({}))] {
@@ -1625,14 +1639,13 @@ fn workspace_show_observes_adopted_checkout_setup() {
     assert!(client.close().success());
 }
 
-/// A supported agent starts only where Hub published its configuration, from
-/// the current publication rather than the outcome recorded at creation.
+/// A replay must not repeat the first start's repairs.
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one refusal-to-retry story across the CLI and MCP routes"
+    reason = "one checkout before review, after setup and after deletion"
 )]
-fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
+fn agent_start_continues_without_publication_and_repairs_a_lost_document() {
     let mut manager = Manager::new();
     let home = manager.project.with_file_name("home");
     let tools = manager.project.with_file_name("tools");
@@ -1686,81 +1699,21 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
         assert_eq!(output.status.success(), value["ok"] == true, "{value}");
         value
     };
-    let assert_not_ready = |refused: &Value| {
-        let error = &refused["error"];
-        assert_eq!(error["code"], "workspace_not_ready", "{refused}");
-        assert_eq!(
-            error["context"]["reason"], "project_review_required",
-            "{refused}"
-        );
-        assert_eq!(
-            error["context"]["next"]["arguments"]["project"],
-            json!(checkout),
-            "{refused}"
-        );
-        assert_eq!(
-            error["context"]["project_review"]["arguments"]["project"],
-            json!(project),
-            "{refused}"
-        );
-    };
-
-    // The CLI refuses before terminal launch or handoff, and the managed route
-    // before connecting to a host; neither records an agent.
-    assert_not_ready(&hub(&[
+    let missing_host = format!("unix://{}", home.join("missing.sock").display());
+    let handoff = hub(&[
         "agent",
         "start",
         "claude",
-        "--background",
-        "-w",
-        "unready",
-    ]));
-    assert_not_ready(&hub(&[
-        "agent",
-        "start",
-        "codex",
-        "--background",
-        "-w",
-        "unready",
-    ]));
-    assert_not_ready(&hub(&[
-        "agent",
-        "start",
-        "gemini",
-        "--background",
-        "-w",
-        "unready",
-    ]));
-    let missing_host = format!("unix://{}", home.join("missing.sock").display());
-    assert_not_ready(&hub(&[
-        "agent",
-        "start",
-        "codex",
         "-w",
         "unready",
         "--host",
         &missing_host,
-    ]));
-    // A person at a terminal sees the setup command to run.
-    let human = Command::new(env!("CARGO_BIN_EXE_hub"))
-        .current_dir(&project)
-        .env_remove("_HUB_SESSION_OWNER")
-        .envs(scope_env(&manager.root))
-        .args(["agent", "start", "claude", "--background", "-w", "unready"])
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&human.stderr);
-    assert!(!human.status.success(), "{stderr}");
-    assert!(
-        stderr.contains(&format!("hub --project {} setup", checkout.display())),
-        "{stderr}"
-    );
-    let agents = hub(&["agent", "list", "-w", "unready"]);
-    assert_eq!(agents["data"]["agents"], json!([]), "{agents}");
+    ]);
+    assert_eq!(handoff["data"]["outcome"], "requires_terminal", "{handoff}");
     let generic = hub(&["agent", "start", "qwen", "-w", "unready"]);
     assert_eq!(generic["data"]["outcome"], "requires_terminal", "{generic}");
 
-    // The MCP route refuses before any terminal starts; generic shells start.
+    // Both supported adapters and generic shells can start before setup.
     #[cfg(target_os = "macos")]
     let path = format!("{}:/usr/bin:/bin", tools.display());
     #[cfg(target_os = "macos")]
@@ -1772,10 +1725,14 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
     #[cfg(not(target_os = "macos"))]
     let mut client = super::mcp::Client::start(&manager.root, &checkout, json!({}));
     let request = json!({"kind":"claude","request_id":"00000000000000000000000000000124"});
-    assert_not_ready(&client.call("agent_start", request.clone()));
-    assert!(!launched.with_file_name("claude-launched-claude").exists());
     #[cfg(target_os = "macos")]
     {
+        let first = client.call("agent_start", json!({"kind":"claude"}));
+        assert_eq!(first["data"]["outcome"], "terminal_started", "{first}");
+        assert_eq!(
+            first["data"]["permission_mode_reason"],
+            "publication_unavailable"
+        );
         let generic = client.call("agent_start", json!({"kind":"qwen"}));
         assert_eq!(generic["data"]["outcome"], "terminal_started", "{generic}");
     }
@@ -1837,10 +1794,14 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
     // can vouch for checkout server connections.
     #[cfg(target_os = "macos")]
     {
-        let refused = client.call("agent_start", json!({"kind":"claude"}));
+        let started = client.call("agent_start", json!({"kind":"claude"}));
         assert_eq!(
-            refused["error"]["code"], "agent_claude_setup_review_required",
-            "{refused}"
+            started["data"]["permission_mode"], "host_default",
+            "{started}"
+        );
+        assert_eq!(
+            started["data"]["permission_mode_reason"],
+            "publication_unavailable"
         );
         let project_setup = hub(&["setup", "--agent", "claude", "--yes"]);
         assert_eq!(project_setup["data"]["applied"], true, "{project_setup}");
@@ -1854,16 +1815,14 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
             assert!(Instant::now() < deadline, "fixture claude never launched");
             std::thread::sleep(Duration::from_millis(20));
         }
-        // Once the published entry goes missing, a replay still returns the
-        // started terminal while a new request is refused.
-        fs::remove_file(checkout.join(".mcp.json")).unwrap();
+        let file = checkout.join(".mcp.json");
+        let reviewed = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
         assert_eq!(client.call("agent_start", request), started);
+        assert!(!file.exists());
         let fresh = client.call("agent_start", json!({"kind":"claude"}));
-        assert_eq!(fresh["error"]["code"], "workspace_not_ready", "{fresh}");
-        assert_eq!(
-            fresh["error"]["context"]["reason"], "publication_failed",
-            "{fresh}"
-        );
+        assert_eq!(fresh["data"]["outcome"], "terminal_started", "{fresh}");
+        assert_eq!(fs::read(file).unwrap(), reviewed);
     }
     #[cfg(not(target_os = "macos"))]
     assert_eq!(started["data"]["outcome"], "requires_terminal", "{started}");
@@ -2049,6 +2008,7 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
         status["policy_files"] = json!({"error":"rule acme is invalid","code":"invalid_rule"});
         status
     });
+    let mut next_launch = 3;
     for reply in [
         shield("enabled", true),
         shield("disabled", false),
@@ -2056,26 +2016,21 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
         None,
     ] {
         set_shield(reply);
-        for (tool, arguments) in [
-            (
-                "agent_start",
-                json!({"kind":"claude","workspace":"shielded"}),
-            ),
-            (
-                "agent_run",
-                json!({"kind":"claude","workspace":"shielded","prompt":"Do not start"}),
-            ),
-        ] {
-            let refused = client.call(tool, arguments);
-            assert_eq!(
-                refused["error"]["code"], "agent_shield_not_ready",
-                "{refused}"
-            );
-        }
-        // Failed fresh launches don't change an existing agent's recorded mode.
+        let fallback = start(&mut client);
+        assert_eq!(fallback["permission_mode"], "host_default");
+        assert_eq!(fallback["permission_mode_reason"], "shield_not_ready");
+        assert!(!arguments_of(next_launch).contains("--permission-mode auto"));
+        next_launch += 1;
         assert_modes(&mut inspection, &working["execution"], "auto", None);
     }
-    assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 2);
+    set_shield(shield("enabled", true));
+    inspect_relay(
+        &mut client,
+        &mut inspection,
+        next_launch,
+        "host_default",
+        Some("shield_not_ready"),
+    );
     assert!(inspection.close().success());
     assert!(client.close().success());
 }
@@ -2476,12 +2431,10 @@ fn managed_checkout_continues_the_projects_reviewed_managed_mcp_grant() {
     let marker = pause_managed_grant(project);
     let paused = invoke(&manager, &args(&manager, "paused", &fresh_id()));
     assert_withheld(&paused, "project_review_required", "grant_paused");
-    assert!(
-        !project
-            .with_file_name("paused")
-            .join(".codex/config.toml")
-            .exists()
-    );
+    let checkout = project.with_file_name("paused");
+    assert!(codex(&checkout).contains("[mcp_servers.hub]"));
+    assert!(!codex(&checkout).contains("acme-db"));
+    assert!(guarded_grants(&checkout).next().is_none());
     fs::remove_file(&marker).unwrap();
 
     // A grant the project did not review still needs the checkout's own review.
@@ -2504,7 +2457,7 @@ fn managed_checkout_continues_the_projects_reviewed_managed_mcp_grant() {
             "proposed_mode":"allow","message":reason["message"]}),
         "{widened}"
     );
-    assert!(!checkout.join(".codex/config.toml").exists());
+    assert!(!codex(&checkout).contains("acme-db"));
 
     // A branch that moves the server to another route under the same ID needs
     // its own review: the project's evidence for the old route is not seeded.
@@ -2520,7 +2473,7 @@ fn managed_checkout_continues_the_projects_reviewed_managed_mcp_grant() {
             .join(".hub/local/agent-config/tool-catalogs/acme-db.json")
             .exists()
     );
-    assert!(!checkout.join(".codex/config.toml").exists());
+    assert!(!codex(&checkout).contains("acme-db"));
 }
 
 #[cfg(target_os = "macos")]

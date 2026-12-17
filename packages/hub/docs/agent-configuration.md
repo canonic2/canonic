@@ -151,20 +151,24 @@ setup. To restore the approval, accept the addition in the review.
 On macOS, review agent configuration for managed workspaces with `hub setup`
 at the project root. Hub starts Claude Code in a workspace it created as an
 interactive session with your Claude Code profile, which you can attach to
-at any time. A prompt is the session's first turn. Claude Code loads the
-workspace's own `CLAUDE.md`, skills, settings and hooks, and owns sign-in.
+at any time. A prompt is the session's first turn. Claude Code handles sign-in.
 
-Hub creates the workspace from your project, so it records Claude Code's
-trust for it before the first launch, from `hub agent start` or a turn
-started with the `agent_run` MCP tool, and the agent starts without a trust
-dialog. It saves the record Claude's own dialog would: for the workspace
-folder in a Gate workspace, or for the main repository in a Git worktree,
-which covers every worktree of the repository. Hub takes the lock Claude
+When Hub can verify the workspace settings and hooks, Claude Code loads
+the workspace's own configuration. Hub records folder trust before the
+first launch, including a turn started with the `agent_run` MCP tool. It
+saves the record Claude's own dialog would for the workspace folder in a
+Gate workspace or for the main repository in a Git worktree, which covers
+every worktree of the repository. Hub takes the lock Claude
 Code uses for `.claude.json`, adds only that folder's
 `hasTrustDialogAccepted`, and keeps the rest of the file. It writes nothing
 when the folder already has its own record. A record for a parent folder
 doesn't count: Claude Code skips the dialog under it, but still ignores the
 workspace's project settings, such as `permissions.allow`.
+
+If Hub can't verify those settings, it starts Claude Code with your user
+settings and without project MCP servers. It leaves folder trust unchanged
+and Claude Code handles permission prompts. A change to one MCP connection
+alone only disables that connection for the session.
 
 For a Git worktree the record covers the whole repository, even when your
 Hub project is a folder inside it, as answering Claude's dialog there would.

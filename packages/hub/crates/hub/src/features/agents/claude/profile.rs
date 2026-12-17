@@ -27,9 +27,6 @@ use std::{
 /// The profile or a Claude settings file stops a managed launch; an attended
 /// session in the checkout is the way on.
 const PROFILE_UNAVAILABLE: &str = "agent_claude_profile_unavailable";
-/// The checkout no longer matches what the user reviewed, so Hub can vouch
-/// for none of its servers until the project's setup is reviewed again.
-const SETUP_REVIEW_REQUIRED: &str = "agent_claude_setup_review_required";
 
 /// The launch with reviewed settings for a managed checkout,
 /// or `None` to launch Claude Code as usual.
@@ -59,20 +56,18 @@ pub(crate) fn prepare(
     {
         return Ok(None);
     }
-    crate::execution::coordination::verify_checkout(workspace, operation)?;
     // The terminal runs with the project's environment and write guard.
     let recipe = crate::execution::coordination::command_recipe(workspace, None)?;
     let trust = trust_folder(workspace, &checkout);
     prepare_reviewed(&project, &checkout, trust.as_deref(), executable, &recipe)
         .map(Some)
         .map_err(|mut error| {
-            let next = match error.code.as_str() {
-                PROFILE_UNAVAILABLE => {
-                    json!({"command": attended_command(root, &workspace.id, executable)})
-                }
-                _ => return error,
-            };
-            error.context.insert("next".into(), next);
+            if error.code == PROFILE_UNAVAILABLE {
+                error.context.insert(
+                    "next".into(),
+                    json!({"command": attended_command(root, &workspace.id, executable)}),
+                );
+            }
             error
         })
 }
@@ -102,20 +97,36 @@ fn prepare_reviewed(
     }
     let state = read_state(&profile)?;
     let mut rejected = profile_rejections(&profile, &state, project, checkout)?;
-    workspace_rejections(checkout, &mut rejected)?;
-    // Without a current review Hub refuses rather than launching without its
-    // approvals: the checkout still holds the approvals Hub copied at
-    // creation, which Claude would count even after the user withdrew them
-    // at the project root.
-    let ClaudeServers {
+    // Without reliable settings, launching with just an empty approval list
+    // would still activate the checkout's old approvals. Scope the fallback
+    // to this session, with no project MCP, project settings or trust write.
+    let review = workspace_rejections(checkout, &mut rejected)
+        .ok()
+        .and_then(|()| claude_reviewed_servers(project, checkout).ok());
+    let Some(ClaudeServers {
         approved,
         mut withheld,
-    } = claude_reviewed_servers(project, checkout).map_err(|failure| {
-        let mut error = Error::new(SETUP_REVIEW_REQUIRED, failure.message);
-        error.context.insert("reason".into(), json!(failure.reason));
-        error.context.insert("next".into(), failure.next);
-        error
-    })?;
+    }) = review
+    else {
+        let (program, arguments) = launch(
+            executable,
+            &profile,
+            vec![
+                "--setting-sources".into(),
+                "user".into(),
+                "--strict-mcp-config".into(),
+                "--mcp-config".into(),
+                r#"{"mcpServers":{}}"#.into(),
+            ],
+        )?;
+        return Ok(TerminalSetup {
+            program,
+            arguments,
+            codex_hook_review: false,
+            launch_files: None,
+            fallback: Some(super::super::permission_mode::Reason::PublicationUnavailable),
+        });
+    };
     let (refused, approved): (BTreeSet<_>, BTreeSet<_>) = approved
         .into_iter()
         .partition(|alias| rejected.contains(alias));
@@ -153,6 +164,7 @@ fn prepare_reviewed(
         arguments,
         codex_hook_review: false,
         launch_files: Some(files),
+        fallback: None,
     })
 }
 

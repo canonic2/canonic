@@ -75,7 +75,7 @@ impl AgentAdapter for Codex {
         )
     }
 
-    fn requires_published_config(&self) -> bool {
+    fn uses_published_config(&self) -> bool {
         true
     }
 
@@ -156,6 +156,7 @@ impl AgentAdapter for Codex {
             },
             codex_hook_review,
             launch_files: None,
+            fallback: None,
         })
     }
 

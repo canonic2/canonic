@@ -47,8 +47,9 @@ installed Hub adds its built-in native trace callbacks, new checkouts receive
 them automatically when the project's approved Hub registration is unchanged.
 This does not approve definition-supplied hooks or a different Hub connection.
 If the checkout requires a different connection, hook, tool permission or other native
-setting, creation reports where to run `hub setup` for review. The checkout and
-its task remain available while agent setup is pending. `hub workspace show --json`
+setting, Hub tries to publish the reviewed Hub and Shield integrations
+separately and reports what remains to review. Agents can start while setup
+is pending. `hub workspace show --json`
 and `workspace_show` report the checkout's current setup under `agent_setup`.
 After setup publishes the checkout's selected agent configuration, show reports
 `configured`. Creation, workspace lists and operation results retain the
@@ -63,9 +64,8 @@ original status, setup actions and withholding reason, when recorded. The
 | `checkout_review_required` | The checkout's configuration differs from what the project approved, the checkout has its own setup choices, or publishing would change native agent files Hub doesn't own. Native files that already hold exactly the approved values, such as tracked ones, don't need review | Run `next_action` (setup in the checkout); `hub setup --dry-run` there shows what setup would do |
 | `publication_failed` | Setting up the checkout failed or Hub could not verify its publication | Run `next_action` to inspect and finish it |
 
-`configured` describes the checkout's publication. On macOS, Hub's managed
-Claude Code and Codex launches can still require project approval. Follow the
-action in the agent-start result when launch needs its own review.
+`configured` describes the checkout's publication. At launch, Hub checks
+which connections still have project approval for that session.
 To clear a recorded review, show verifies publication against the checkout's
 discoverable configuration. A scoped setup that leaves entries to publish can
 leave the review, action and reason visible. So can a source selected only with
@@ -125,8 +125,8 @@ A new Git or Gate checkout is set up before it is ready, in this order: Hub
 publishes the approved agent configuration, Hub runs
 [Shield's setup](agent-configuration.md#shield-setup) when the checkout uses
 Shield, and then the [`after_checkout` hooks](hooks.md) run. In a project set up
-with Hub and Shield, the first Claude Code agent Hub starts in the new
-workspace runs in auto mode, with no command in between. A Shield refusal
+with Hub and Shield, the first Claude Code session can use auto mode as soon
+as the hooks and policy are ready. A Shield refusal
 doesn't stop creation. Creation, `hub operation show` for a creation you didn't
 wait for, and `hub workspace show` report `shield` beside `agent_setup`, with
 the same statuses as `hub setup` except `review_required`: Shield's status
@@ -136,9 +136,8 @@ Hub asks Shield for this each time, so it shows `configured` once you
 finish `next_action`. The action follows Shield's reported repair, such as pack
 restoration or hook reconciliation; missing status evidence points to Shield
 doctor instead of repeating an already completed setup. Until then, Claude Code
-starts in its own default permission mode. While the checkout's `agent_setup`
-still needs Hub's review, Hub ran no Shield setup there and leaves `shield`
-out: run Hub's `next_action` first.
+starts in its own default permission mode. Shield reports its
+own readiness even when Hub still has integrations to review.
 
 Hub registers existing Git checkouts or non-Git directories and retains private
 workspace data across CLI exit and manager restart. Attachment does not read the

@@ -199,30 +199,21 @@ fn workspace_agent_tool_parity() {
     project.install_host_fixtures([&script, &script]);
     project.initialize();
 
+    fs::create_dir_all(project.home().join(".claude")).unwrap();
+    fs::write(project.home().join(".claude/.claude.json"), "{}").unwrap();
     let unready = project.create("unconfigured", "project_review_required");
     let mut client = project.mcp(&unready);
     for kind in KINDS {
-        let refused = client.call(
+        let started = client.call(
             "agent_start",
             json!({"kind":kind,"prompt":"Check workspace parity"}),
         );
-        assert_eq!(refused["error"]["code"], "workspace_not_ready", "{refused}");
-        assert_eq!(
-            refused["error"]["context"]["reason"], "project_review_required",
-            "{refused}"
-        );
-        assert_eq!(
-            refused["error"]["context"]["next"]["arguments"]["project"],
-            json!(unready)
-        );
-        assert!(refused["data"]["execution"].is_null(), "{refused}");
+        #[cfg(target_os = "macos")]
+        assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(started["data"]["outcome"], "requires_terminal", "{started}");
     }
-    let listed = client.call("agent_list", json!({}));
-    assert_eq!(listed["data"]["agents"], json!([]), "{listed}");
-    let processes = client.call("process_list", json!({}));
-    assert_eq!(processes["data"]["items"], json!([]), "{processes}");
     assert!(client.close().success());
-    assert!(!launched.exists(), "an unconfigured agent was launched");
 
     project.setup();
     let checkout = project.create("configured", "configured");

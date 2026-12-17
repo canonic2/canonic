@@ -67,7 +67,7 @@ impl AgentAdapter for Claude {
         )
     }
 
-    fn requires_published_config(&self) -> bool {
+    fn uses_published_config(&self) -> bool {
         true
     }
 
@@ -103,6 +103,7 @@ impl AgentAdapter for Claude {
                     arguments: Vec::new(),
                     codex_hook_review: false,
                     launch_files: None,
+                    fallback: None,
                 }
             }),
         )

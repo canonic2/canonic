@@ -1502,25 +1502,14 @@ impl Engine {
 
                 let path = &workspace.checkout.path;
                 agent_setup = checkout::seed(&project.root, path)
-                    .map_err(|error| Error::new("local_configuration", error.to_string()))?
+                    .unwrap_or_else(|_| Some(checkout::Outcome::PublicationFailed.into()))
                     .or_else(|| checkout::configure(&project.root, path));
-                if agent_setup
-                    .as_ref()
-                    .is_none_or(|setup| setup.outcome == checkout::Outcome::Configured)
-                {
-                    // The record can list this checkout, and start the
-                    // background reconciliation, before the publication above
-                    // chose its agents; that run then grants nothing here.
-                    // Reconciling now covers it; if the record doesn't list
-                    // the checkout yet, its next write does. Before Shield's
-                    // setup, so a handover withdraws Hub's entries first.
-                    // Shield's setup also publishes its hooks and reads the
-                    // current membership; inspection observes Shield's live
-                    // readiness after it.
-                    directory_access::reconcile(&project.root, path);
-                    if crate::integrations::shield::setup_unreported(path) {
-                        directory_access::record_handover(&project.root, path);
-                    }
+                // Reconcile first so a handover withdraws Hub's directory
+                // grants before Shield starts. Shield owns its own review and
+                // can finish routine setup even if another integration cannot.
+                directory_access::reconcile(&project.root, path);
+                if crate::integrations::shield::setup_unreported(path) {
+                    directory_access::record_handover(&project.root, path);
                 }
             }
         }

@@ -6,10 +6,7 @@ use super::super::protocol::Proxy;
 use super::trust;
 use crate::execution::process::plan::MAX_ARGUMENT_BYTES;
 use crate::execution::process::{self, model::Command as Launch};
-use crate::integrations::agent_config::publication::checkout::{
-    CodexHookSlots, codex_hook_slots, setup_action,
-};
-use crate::interface::output::shell_quote;
+use crate::integrations::agent_config::publication::checkout::{CodexHookSlots, codex_hook_slots};
 use crate::workspaces::{Error, Result, project};
 use serde::Deserialize;
 use serde_json::json;
@@ -143,7 +140,6 @@ struct Hook {
 /// the launch is an `agent_run` turn through `codex app-server`.
 pub(crate) fn prepare(
     root: &Path,
-    workspace: &str,
     launch: &mut Launch,
     inherited: &BTreeMap<String, String>,
     relayed: bool,
@@ -160,21 +156,14 @@ pub(crate) fn prepare(
             trust::grant(profile, root, checkout, || trust::reviewed(root, checkout))
         });
     let mut args = grant.map_or_else(Vec::new, |_| trust::project_arguments(&[checkout]));
-    let program = launch.executable.path.to_string_lossy();
     // Codex reads a linked Git worktree's hooks from its main checkout, which
     // isn't this project's for an attached worktree of another repository.
     let linked = linked_checkout(checkout);
     let source = linked.as_deref().unwrap_or(root);
-    let slots = codex_hook_slots(source, checkout).map_err(|_| {
-        review_required(
-            root,
-            workspace,
-            &program,
-            &args,
-            "Hub could not verify the published Codex hooks",
-            "Check the checkout's Hub publication before retrying.",
-        )
-    })?;
+    // Without reliable evidence, leave both trust and approval to Codex.
+    let Ok(slots) = codex_hook_slots(source, checkout) else {
+        return Ok(());
+    };
     if slots.published.is_empty() {
         launch.arguments.splice(..0, args);
         return Ok(());
@@ -185,68 +174,49 @@ pub(crate) fn prepare(
         // a root the user doesn't trust stays out of it.
         args = trust::project_arguments(&[root, checkout]);
     }
-    let refuse = |reason, action| review_required(root, workspace, &program, &args, reason, action);
     let checkout = checkout.canonicalize()?;
     let mut probe = launch.clone();
     probe.arguments.clone_from(&args);
     probe
         .arguments
         .extend(["app-server".into(), "--listen".into(), "stdio://".into()]);
-    let unavailable = || {
-        refuse(
-            "Codex could not verify the hook inventory",
-            "Check that this Codex installation supports hook inventory in the workspace environment, or open an attended terminal.",
-        )
-    };
     let deadline = Instant::now() + Duration::from_secs(10);
-    let (version, inventory) = process::command(&probe)
+    let (version, inventory) = match process::command(&probe)
         .and_then(|mut command| list(&mut command, &checkout, deadline, cancelled))
-        .map_err(|error| {
-            if error.code == "request_cancelled" {
-                error
-            } else {
-                unavailable()
-            }
-        })?;
-    let target = inventory
+    {
+        Ok(inventory) => inventory,
+        Err(error) if error.code == "request_cancelled" => return Err(error),
+        Err(_) => return Ok(()),
+    };
+    let Some(target) = inventory
         .data
         .iter()
         .find(|entry| entry.cwd == checkout && entry.errors.is_empty())
-        .ok_or_else(unavailable)?;
+    else {
+        return Ok(());
+    };
     let approval = Approval::select(version, relayed);
     if !loads_published(target, &slots) {
-        // Codex cannot load a hook that only the linked worktree publishes.
-        let unpublished = |id| !slots.corresponding.contains_key(id);
-        if linked.is_some() && slots.published.keys().any(unpublished) {
-            return Err(root_setup_required(source));
-        }
-        // Without a decision about the folder, Codex loads none of its hooks.
-        let undecided = grant.is_none()
+        // Preserve the normal first-run folder question, but don't approve
+        // hooks known to be absent from the linked repository.
+        if !relayed
+            && approval == Approval::Flag
+            && grant.is_none()
+            && (linked.is_none()
+                || slots
+                    .published
+                    .keys()
+                    .all(|id| slots.corresponding.contains_key(id)))
             && selected
-                .is_some_and(|profile| trust::undecided(&profile, &[root, source, &checkout]));
-        if undecided && relayed {
-            return Err(refuse(
-                "Codex doesn't load this folder's hooks until you trust the folder",
-                "Start Codex here with agent_start or hub agent start, answer its folder question, then retry.",
-            ));
+                .is_some_and(|profile| trust::undecided(&profile, &[root, source, &checkout]))
+        {
+            launch.arguments.insert(0, BYPASS.into());
         }
-        if !undecided {
-            return Err(refuse(
-                "Codex did not load every published hook as enabled",
-                "Check in Codex that the folder is trusted and its hooks are enabled, then retry the launch.",
-            ));
-        }
-        // The terminal shows Codex's folder question. Only the flag can cover
-        // the hooks Codex loads once the user trusts the folder.
-        if approval == Approval::Flag {
-            args.push(BYPASS.into());
-        }
-        launch.arguments.splice(..0, args);
         return Ok(());
     }
-    let approval = approval
-        .arguments(&unreviewed(target))
-        .map_err(|reason| refuse(reason, "Review the workspace hooks in Codex, then retry."))?;
+    let Ok(approval) = approval.arguments(&unreviewed(target)) else {
+        return Ok(());
+    };
     args.extend(approval);
     launch.arguments.splice(..0, args);
     Ok(())
@@ -331,38 +301,6 @@ fn unreviewed(target: &CheckoutHooks) -> Vec<&Hook> {
         .iter()
         .filter(|hook| hook.enabled && !matches!(hook.trust_status.as_str(), "trusted" | "managed"))
         .collect()
-}
-
-fn root_setup_required(root: &Path) -> Error {
-    let mut error = Error::new(
-        "workspace_not_ready",
-        "Codex reads this Git worktree's hooks from the main checkout, whose setup doesn't publish all of them. Run setup there, then retry the launch.",
-    );
-    error.context.insert("next".into(), setup_action(root));
-    error
-}
-
-fn review_required(
-    root: &Path,
-    workspace: &str,
-    program: &str,
-    arguments: &[String],
-    reason: &str,
-    action: &str,
-) -> Error {
-    let mut command = project::command(
-        root,
-        &format!("-w {} -- {}", shell_quote(workspace), shell_quote(program)),
-    );
-    for argument in arguments {
-        command.push(' ');
-        command.push_str(&shell_quote(argument));
-    }
-    let mut error = Error::new("agent_hook_review_required", format!("{reason}. {action}"));
-    error
-        .context
-        .insert("next".into(), json!({"command":command}));
-    error
 }
 
 #[cfg(test)]

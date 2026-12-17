@@ -154,8 +154,8 @@ cargo nextest run --locked --test integration -E 'test(=workspaces::agent_parity
 The check uses `hub setup` at the project root and MCP `workspace_create`. It
 requires the fixture's single MCP server and its hook in the native files of
 both checkouts for Claude Code and Codex. It also checks that MCP `agent_start`
-returns `workspace_not_ready` for each kind in an unconfigured checkout with no
-launch. The fixture disables the default Hub MCP entry so the native listing
+starts each fixture on macOS before publication and returns a terminal
+handoff on other platforms. The fixture disables the default Hub MCP entry so the native listing
 commands probe only the local test server.
 
 Run real-host acceptance only after approval for the macOS host, the disposable

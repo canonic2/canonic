@@ -109,6 +109,7 @@ if not folder_trusted():
     Path("codex-session").write_text(f"folder question, hooks {covered}")
     report("state=blocked:kind=permission:id=startup/trust")
 elif unapproved():
+    Path("codex-session").write_text("native hook review")
     print("Hooks need review", flush=True)
     report("state=blocked:kind=permission:id=startup/hooks")
 else:

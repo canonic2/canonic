@@ -96,9 +96,8 @@ pub(crate) trait AgentAdapter: Sync {
     /// Exact MCP client names this adapter recognizes; no executable discovery.
     fn client_names(&self) -> &'static [&'static str];
     fn workspace_handoff_instructions(&self, selection: ProjectSelection) -> String;
-    /// Whether Hub requires its agent configuration for this kind to be
-    /// published in the checkout before starting an agent.
-    fn requires_published_config(&self) -> bool {
+    /// Whether this adapter uses Hub's native publication and directory grants.
+    fn uses_published_config(&self) -> bool {
         false
     }
     /// Whether `hub agent start` admits a detached macOS PTY terminal.
@@ -184,6 +183,7 @@ pub(crate) trait AgentAdapter: Sync {
             arguments: self.checkout_arguments(root, &workspace.checkout.path),
             codex_hook_review: false,
             launch_files: None,
+            fallback: None,
         })
     }
     /// Launch arguments to add when Shield enforces the checkout's tool calls.
@@ -323,56 +323,34 @@ pub(crate) fn terminal_turn_observable(kind: &str) -> bool {
 
 pub(crate) const TERMINAL_OBSERVATION_HINT: &str = "Hub cannot infer turn state from this interactive terminal. Attach to inspect it, or follow agent reports, task changes and process exit with agent_wait or hub agent watch.";
 
-/// Refuses with `workspace_not_ready` unless Hub's agent configuration for
-/// `kind` is published in `checkout`, naming the setup that settles it. `root`
-/// is the project's state root. Generic shells, and kinds Hub publishes
-/// nothing for, start as before.
-pub(crate) fn require_published(root: &Path, checkout: &Path, kind: &str) -> Result<()> {
-    use crate::integrations::agent_config::publication::checkout::{
-        Outcome, readiness, setup_action,
-    };
-    if !adapter(kind).is_ok_and(AgentAdapter::requires_published_config) {
-        return Ok(());
+/// Try the reviewed checkout publisher once. Missing integrations affect what
+/// the agent can use, never whether Hub can start it. Attached folders and the
+/// project itself are not managed checkouts.
+pub(crate) fn prepare_publication(
+    root: &Path,
+    workspace: &crate::workspaces::model::Workspace,
+    kind: &str,
+) {
+    use crate::integrations::agent_config::{directory_access, publication::checkout};
+    if !adapter(kind).is_ok_and(AgentAdapter::uses_published_config)
+        || workspace.removal.is_some()
+        || crate::workspaces::storage::verify(&workspace.checkout).is_err()
+    {
+        return;
     }
+    let checkout = &workspace.checkout.path;
     let project = crate::workspaces::project::root_of(root);
-    let Some(reason) = readiness(project, checkout, kind) else {
-        // The agent starts with directory access to the project's current
-        // workspaces, from Hub or from Shield's setup; a setting that can't
-        // be updated leaves the agent asking.
-        let report = crate::integrations::agent_config::directory_access::reconcile_and_hand_over(
-            project, checkout,
-        );
-        for (agent, error) in &report.errors {
-            eprintln!("hub: directory access for {agent} was not updated: {error}");
-        }
-        return Ok(());
-    };
-    let mut error = Error::new(
-        "workspace_not_ready",
-        format!(
-            "{}. {kind} would start without Hub's tools and hooks. Run setup in this checkout, then retry{}.",
-            reason
-                .message()
-                .unwrap_or("Finish agent setup for this checkout"),
-            if reason == Outcome::ProjectReviewRequired {
-                "; review setup at the project root too so new workspaces are set up automatically"
-            } else {
-                ""
-            }
-        ),
-    );
-    error.context.insert("kind".into(), kind.into());
-    error
-        .context
-        .insert("reason".into(), serde_json::json!(reason));
-    // `next` is the step human output prints under the message.
-    error.context.insert("next".into(), setup_action(checkout));
-    if reason == Outcome::ProjectReviewRequired {
-        error
-            .context
-            .insert("project_review".into(), setup_action(project));
+    if project != checkout
+        && (workspace.git_receipt.is_some() || workspace.gate_receipt.is_some())
+        && checkout::readiness(project, checkout, kind).is_some()
+        && crate::workspaces::checkouts::listed(project, checkout)
+    {
+        checkout::configure(project, checkout);
     }
-    Err(error)
+    let report = directory_access::reconcile_and_hand_over(project, checkout);
+    for (agent, error) in &report.errors {
+        eprintln!("hub: directory access for {agent} was not updated: {error}");
+    }
 }
 
 /// Client identity is self-reported and selects presentation, never authority.
