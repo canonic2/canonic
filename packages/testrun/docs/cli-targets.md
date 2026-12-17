@@ -19,6 +19,21 @@ your MCP server publishes.
 - macOS or Linux for the write guard. On Windows, runs use environment
   isolation only (see [Isolation](#isolation)).
 
+## Try a program directly
+
+On macOS or Linux, try `testrun connect --kind command --program /bin/echo -- hello`.
+Read the output and exit status, then run `testrun disconnect --target TARGET_ID`
+with the returned ID. No goal or project file is required.
+
+Through MCP send `connect` with
+`{"kind":"command","program":"/bin/echo","args":["hello"],"compact":true}`.
+Commands wait up to one second by default. Use `waitMs` from 0 to 10000
+(`--wait-ms` on the CLI). A running command returns a `wait` suggestion.
+Check the exit code even when the tool succeeds. Follow the output cursor
+with `observe` for more text. For an interactive prompt use `kind: "terminal"`
+and wait for its text before typing. For `kind: "mcp"`, inspect the handshake
+then send an `mcp_list` action with `what: "tools"`.
+
 ## Write your first goal
 
 1. Declare the program and a fixture in `testrun.yml` at the project root:

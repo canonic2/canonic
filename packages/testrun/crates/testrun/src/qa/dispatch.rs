@@ -52,15 +52,7 @@ impl Server {
             return crate::device_setup::managed_call(&mut self.managed, name, args).await;
         }
         match name {
-            "doctor" => {
-                super::arguments::only_fields(&args, &["targetId"])?;
-                let target = super::arguments::field(&args, "targetId")?;
-                if target.starts_with("android:") {
-                    crate::android::Android::default().doctor(target).await
-                } else {
-                    crate::device_setup::doctor(target).await
-                }
-            }
+            "doctor" => self.discovery_reader().call(name, args).await,
             "host_info" => {
                 parse::<Empty>(args)?;
                 Ok(

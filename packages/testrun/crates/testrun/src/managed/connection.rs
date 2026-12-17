@@ -165,7 +165,8 @@ impl Caller {
                 "DEVICE_IN_USE",
                 "Another Testrun manager holds this device; testrun manager blockers reports it",
             )
-            .details(json!({"admitted":false,"dispatched":false,"blockingState":"external_owner"}));
+            .details(json!({"admitted":false,"dispatched":false,"blockingState":"external_owner",
+                "targetId":target,"actor":"owner","resolution":"Wait for the owning session to disconnect or select another target."}));
             error.retryable = true;
             return Err(error);
         }

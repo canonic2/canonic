@@ -238,7 +238,7 @@ fn doctor_at(
 }
 
 pub async fn prepare(engine: Engine, progress: impl Fn(&str)) -> Result<DiagnosticBundle> {
-    prepare_in(&root()?, engine, progress).await
+    prepare_in(&root()?, engine, progress, true).await
 }
 
 pub(super) fn matches_node_identity(bundle: &DiagnosticBundle) -> bool {
@@ -278,22 +278,30 @@ pub fn chrome_identity() -> Value {
 }
 
 pub async fn prepare_chrome(progress: impl Fn(&str)) -> Result<ChromeBundle> {
+    chrome_for_connection(progress, true).await
+}
+
+pub(super) async fn chrome_for_connection(
+    progress: impl Fn(&str),
+    download_runtime: bool,
+) -> Result<ChromeBundle> {
     let host = bundle_host()?;
     let chrome = host.chrome();
     let root = root()?;
     private_tree(&root)?;
     progress(chrome.id);
-    install(&root, chrome).await?;
+    acquire(&root, chrome, download_runtime).await?;
     Ok(ChromeBundle {
         executable: root.join(chrome.directory).join(chrome.entry),
         installed: None,
     })
 }
 
-async fn prepare_in(
+pub(super) async fn prepare_in(
     root: &Path,
     engine: Engine,
     progress: impl Fn(&str),
+    download_runtime: bool,
 ) -> Result<DiagnosticBundle> {
     if engine.backend() != super::contract::Backend::Playwright {
         return Err(Error::new(
@@ -307,7 +315,7 @@ async fn prepare_in(
     private_tree(root)?;
     for artifact in artifacts {
         progress(artifact.id);
-        install(root, artifact).await?;
+        acquire(root, artifact, download_runtime).await?;
     }
     let mut bundle = DiagnosticBundle::inspect(
         &root.join(node.directory).join(node.entry),
@@ -370,8 +378,16 @@ pub(super) fn private_tree(path: &Path) -> Result<()> {
     }
 }
 
-async fn install(root: &Path, artifact: &'static Artifact) -> Result<()> {
-    install_with(root, artifact, download).await
+async fn acquire(root: &Path, artifact: &'static Artifact, download_runtime: bool) -> Result<()> {
+    // Even if a cache disappears after the host preflight, do not start a
+    // transfer without the request's download choice. The lock covers this check.
+    install_with(root, artifact, |path, artifact| async move {
+        if !download_runtime {
+            return Err(Error::new("BROWSER_DOWNLOAD_REQUIRED", "Browser cache changed. Check the runtime size with browser_doctor before reconnecting.")
+                .details(json!({"artifact":artifact.id,"downloadBytes":artifact.bytes})));
+        }
+        download(path, artifact).await
+    }).await
 }
 
 async fn download(path: PathBuf, artifact: &'static Artifact) -> Result<()> {

@@ -7,7 +7,7 @@ use canonic_tui_kit::{picker::Choice, runtime::prompts};
 use clap::Args;
 use serde_json::json;
 use std::{
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal},
     path::PathBuf,
 };
 
@@ -43,12 +43,26 @@ pub(super) fn run(options: Options, machine: bool) -> Result<()> {
     let config = super::config_path(options.config)?;
     let config = config.as_deref();
     if !options.dry_run {
-        model::available(&root, config)?;
+        if options.paths.is_empty() && config.is_none() {
+            if let Some(loaded) = crate::configuration::optional(&root, None)? {
+                crate::configuration::check(&loaded)?;
+                if machine {
+                    return super::presentation::print_result(
+                        json!({"state":"unchanged","location":loaded.describe()}),
+                        true,
+                        "Project",
+                    );
+                }
+                return super::presentation::line("Project already configured.");
+            }
+        } else {
+            model::available(&root, config)?;
+        }
     }
     let mut discovery = model::discover(&root, &options.paths)?;
     for candidate in &mut discovery.candidates {
         if let Some(kind) = &options.kind {
-            candidate.kind = kind.clone();
+            candidate.set_kind(kind.clone());
         }
         if !options.platforms.is_empty() {
             candidate.platforms = options.platforms.clone();
@@ -62,14 +76,19 @@ pub(super) fn run(options: Options, machine: bool) -> Result<()> {
         );
     }
     let interactive = !machine && io::stdin().is_terminal() && io::stdout().is_terminal();
-    let candidates = if options.yes {
+    if options.yes {
         if discovery.truncated {
             return Err(Error::new(
                 "DISCOVERY_LIMIT",
                 "Discovery was incomplete; select explicit --path values or review interactively",
             ));
         }
-        discovery.candidates.clone()
+        if discovery.candidates.is_empty() {
+            return Err(Error::new(
+                "PROJECT_SELECTION_REQUIRED",
+                "No app detected. Use --path to select one, or connect directly without configuration.",
+            ));
+        }
     } else {
         if !interactive {
             return Err(Error::new(
@@ -77,21 +96,22 @@ pub(super) fn run(options: Options, machine: bool) -> Result<()> {
                 "Use testrun init --dry-run --json to inspect; create with --yes or run in a terminal",
             ));
         }
-        if discovery.candidates.len() == 1 && !discovery.truncated {
-            discovery.candidates.clone()
-        } else {
-            select(&discovery)?
+        if discovery.candidates.is_empty() && !discovery.truncated && discovery.warnings.is_empty()
+        {
+            return super::presentation::line(
+                "No app detected. Connect directly or use init --path to select an app.",
+            );
         }
-    };
-    let configuration = model::configuration(&candidates)?;
+        if discovery.truncated
+            || discovery.candidates.len() != 1
+            || discovery.candidates[0].kind == "custom"
+        {
+            discovery.candidates = select(&discovery)?;
+        }
+    }
+    let review = model::api::review(&discovery, &discovery.candidates, config)?;
     if !options.yes {
-        let review = model::api::review(&discovery, &candidates, config)?;
-        writeln!(
-            io::stdout().lock(),
-            "{}",
-            serde_json::to_string_pretty(&review).unwrap()
-        )
-        .map_err(|_| Error::new("HOST_IO", "Cannot print project review"))?;
+        show_plan(&review)?;
         let choice = prompt(prompts::choose(
             "Create Testrun project configuration?",
             vec!["Cancel".into(), "Create reviewed configuration".into()],
@@ -101,9 +121,48 @@ pub(super) fn run(options: Options, machine: bool) -> Result<()> {
             return Err(cancelled());
         }
     }
-    let mut result = model::publish_at(&root, config, &configuration)?;
+    let mut result = model::publish_at(&root, config, &review["configuration"])?;
+    if !machine {
+        if options.yes {
+            for warning in &discovery.warnings {
+                super::presentation::line(&format!("Warning · {warning:?}"))?;
+            }
+        }
+        return super::presentation::line("Created project configuration.");
+    }
     result["warnings"] = json!(discovery.warnings);
     super::presentation::print_result(result, machine, "Testrun initialized")
+}
+fn show_plan(review: &serde_json::Value) -> Result<()> {
+    use super::presentation::line;
+    for (name, project) in review["configuration"]["projects"].as_object().unwrap() {
+        let profiles = project["profiles"].as_object().unwrap();
+        let summary = profiles
+            .iter()
+            .map(|(profile, spec)| format!("{profile} ({})", spec["target_kind"].as_str().unwrap()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        line(&format!(
+            "{name} · {} · {}  {summary}",
+            project["root"], project["kind"]
+        ))?;
+        for spec in profiles.values() {
+            if let Some(build) = spec.get("build") {
+                line(&format!("  {} build · {build}", spec["platform"]))?;
+            }
+        }
+    }
+    for warning in review["warnings"].as_array().unwrap() {
+        line(&format!("Warning · {warning}"))?;
+    }
+    if review["truncated"] == true {
+        line("Scan incomplete. Only selected projects will be included.")?;
+    }
+    let writes = &review["writes"];
+    line(&format!(
+        "Create {} and ignore {} in {}.",
+        writes[0]["path"], writes[1]["entry"], writes[1]["path"]
+    ))
 }
 fn prompt<T>(result: io::Result<T>) -> Result<T> {
     result.map_err(|error|Error::new("HOST_IO","Project wizard could not display its prompt").details(json!({"cause":error.to_string(),"nextAction":"Use --dry-run --json, then explicit --path/--kind/--platform and --yes"})))
@@ -173,6 +232,10 @@ fn select(discovery: &model::Discovery) -> Result<Vec<model::Candidate>> {
                 .cloned()
                 .ok_or_else(|| Error::invalid("Unknown project selection"))?
         };
+        if id != "@manual" && candidate.kind != "custom" && !candidate.platforms.is_empty() {
+            selected.push(candidate);
+            continue;
+        }
         let mut kinds: Vec<_> = projects::CORE_KINDS
             .iter()
             .map(|kind| Choice::new(*kind, *kind))
@@ -188,11 +251,11 @@ fn select(discovery: &model::Discovery) -> Result<Vec<model::Candidate>> {
             Some(&candidate.kind),
         ))?
         .ok_or_else(cancelled)?;
-        candidate.kind = if kind == "@custom" {
+        candidate.set_kind(if kind == "@custom" {
             text("Project kind identifier", "custom")?
         } else {
             kind
-        };
+        });
         let choices = ["web", "ios", "android", "macos", "windows", "linux"]
             .into_iter()
             .map(|p| Choice::new(p, p))

@@ -18,8 +18,11 @@ fail with `BACKEND_LOST`; disconnect, connect again and repeat the step. Use
 `testrun browser doctor --engine webkit --include-details` to check the available modes and
 preparation state for WebKit. For the first launch and a page check, follow
 [Try a browser](getting-started.md#try-a-browser).
-It prepares private pinned browser builds automatically, with Node and Playwright
-for Firefox/WebKit.
+Testrun reuses verified private builds, including Node and Playwright for
+Firefox/WebKit. A missing runtime prompts in a terminal. For JSON or MCP,
+`BROWSER_DOWNLOAD_REQUIRED` gives the download size before launch. After approval,
+repeat the same request with `--download-runtime` or `downloadRuntime: true`.
+An installed Chrome channel can also run with a fresh isolated profile.
 You do not need a global Node, npm or Playwright installation.
 [Browser investigations](diagnostic-browser.md) retain selected settled browser
 results and native query output through the shared diagnostic evidence workflow.

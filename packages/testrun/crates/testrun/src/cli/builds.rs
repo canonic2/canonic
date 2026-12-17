@@ -91,6 +91,10 @@ pub(super) fn config(
         ConfigCommand::Show => ("config_show", false, 2),
         ConfigCommand::Schema { local, version } => ("config_schema", local, version),
     };
+    if name == "config_check" && !machine {
+        crate::builds::config(name, &json!({"root":root,"config":config,"compact":true}))?;
+        return super::presentation::line("Project configuration is valid.");
+    }
     super::presentation::print_result(
         crate::builds::config(
             name,

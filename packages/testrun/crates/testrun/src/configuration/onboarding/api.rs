@@ -126,28 +126,31 @@ fn absolute(root: &Path) -> Result<()> {
     }
     Ok(())
 }
+/// Offer evidence, never invented profile names, when there is no configuration.
+pub(crate) fn candidates(root: &Path, args: &Value) -> Result<Value> {
+    let mut result = super::detection::page("project_list", root, &[], args)?;
+    result["configured"] = json!(false);
+    result["projects"] = json!([]);
+    Ok(result)
+}
 fn discover_page(args: &Value) -> Result<Value> {
     let request: Discover = serde_json::from_value(args.clone())
         .map_err(|_| Error::invalid("Invalid project discovery request"))?;
     absolute(&request.root)?;
-    let page = super::detection::page(&request.root, &request.paths, args)?;
+    let mut page = super::detection::page("project_discover", &request.root, &request.paths, args)?;
     let discovery = Discovery {
         root: PathBuf::from(page["root"].as_str().expect("canonical root")),
-        candidates: serde_json::from_value(page["candidates"].clone())
+        candidates: serde_json::from_value(page["candidates"].take())
             .map_err(|_| Error::new("INTERNAL", "Cannot encode discovery page"))?,
-        warnings: serde_json::from_value(page["warnings"].clone())
+        warnings: serde_json::from_value(page["warnings"].take())
             .map_err(|_| Error::new("INTERNAL", "Cannot encode discovery warnings"))?,
         truncated: page["incompleteManifests"] == true,
     };
     let mut result = review(&discovery, &discovery.candidates, request.config.as_deref())?;
-    for field in [
-        "nextCursor",
-        "warnings_total",
-        "scanDepth",
-        "deeperProjects",
-    ] {
-        result[field] = page[field].clone();
+    for field in ["nextCursor", "warnings_total", "scanDepth"] {
+        result[field] = page[field].take();
     }
+    result["deeperProjects"] = json!({"tool":"project_discover","arguments":{"root":discovery.root,"paths":["relative/deeper/directory"]}});
     Ok(result)
 }
 
@@ -205,7 +208,7 @@ pub(crate) fn call(name: &str, args: &Value) -> Result<Value> {
                 .cloned()
                 .ok_or_else(|| Error::invalid("Selected application is not in discovery"))?;
             if let Some(kind) = &selection.kind {
-                candidate.kind = kind.clone();
+                candidate.set_kind(kind.clone());
             }
             if let Some(platforms) = &selection.platforms {
                 candidate.platforms = platforms.clone();
@@ -235,23 +238,23 @@ pub(crate) fn call(name: &str, args: &Value) -> Result<Value> {
             "Discovery is incomplete; preview narrower explicit projects before creation",
         ));
     }
-    let configuration = plan["configuration"].as_object().ok_or_else(|| {
-        Error::new(
+    if !plan["configuration"].is_object() {
+        return Err(Error::new(
             "PROJECT_SELECTION_REQUIRED",
             "Select explicit application paths before creating configuration",
-        )
-    })?;
+        ));
+    }
     if request.plan_digest.as_deref() != plan["planDigest"].as_str() {
         return Err(Error::new("INIT_PLAN_CHANGED","Project initialization selections changed; preview and review the new plan before creation").details(json!({"nextAction":"project_init_preview"})));
     }
     let mut result = super::publish_at(
         &discovery.root,
         request.config.as_deref(),
-        &Value::Object(configuration.clone()),
+        &plan["configuration"],
     )?;
     result["dryRun"] = json!(false);
-    result["planDigest"] = plan["planDigest"].clone();
-    result["configuration"] = plan["configuration"].clone();
+    result["planDigest"] = plan["planDigest"].take();
+    result["configuration"] = plan["configuration"].take();
     result["warnings"] = json!(discovery.warnings);
     Ok(result)
 }

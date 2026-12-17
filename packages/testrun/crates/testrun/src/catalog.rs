@@ -83,15 +83,15 @@ fn build() -> Vec<Value> {
             "target_list",
             "List iOS simulators, physical iPhones and Android devices and emulators with their capabilities",
             schema(
-                json!({"kind":{"enum":["simulator","device","android"]},"state":string(),"cursor":string(),"probe":{"type":"boolean","default":false},"limit":{"type":"integer","minimum":1,"maximum":200}}),
+                json!({"kind":{"enum":["simulator","device","android"]},"state":string(),"cursor":string(),"compact":{"type":"boolean","description":"IDs, names, state and readiness without capability inventories"},"probe":{"type":"boolean","default":false},"limit":{"type":"integer","minimum":1,"maximum":200}}),
                 vec![],
             ),
             true,
         ),
         tool(
             "doctor",
-            "Check whether a physical iPhone or Android device is ready for testing, without connecting or sending input",
-            target_id(),
+            "Check local project settings offline, or inspect a selected mobile target without connecting",
+            schema(json!({"targetId":string()}), vec![]),
             true,
         ),
         tool(

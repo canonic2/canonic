@@ -62,17 +62,29 @@ pub(super) async fn run_mcp(setup: SetupOptions, machine: bool, project_setup: b
     let offer = project_setup && !machine && setup.options.agents.is_empty();
     let context = resolve_setup_context(setup.project)?;
     let options = setup.options;
-    let result = tokio::task::spawn_blocking(move || {
-        crate::agent_setup::run_with_policy(&context, options, machine, setup_policy())
-    })
-    .await
-    .map_err(|e| Error::new("HOST_IO", e.to_string()))?;
+    let result =
+        tokio::task::spawn_blocking(move || register(&context, options, machine, project_setup))
+            .await
+            .map_err(|e| Error::new("HOST_IO", e.to_string()))?;
     let value = mcp_setup_result(result)?;
     if offer && canonic_agent_kit::offer_hub_publication(&value).map_err(mcp_setup_error)? {
         return Ok(());
     }
     if machine {
         return super::presentation::print_result(value, true, "MCP setup");
+    }
+    if project_setup
+        && value["status"] == "unchanged"
+        && value["other_scopes"].as_array().is_none_or(Vec::is_empty)
+    {
+        let hub = value["registrations"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["agents"] == json!(["hub"])));
+        return super::presentation::line(if hub {
+            "Testrun's Hub definition is current."
+        } else {
+            "Testrun registration is current."
+        });
     }
     use std::io::Write;
     writeln!(
@@ -81,6 +93,74 @@ pub(super) async fn run_mcp(setup: SetupOptions, machine: bool, project_setup: b
         crate::agent_setup::human(&value)
     )
     .map_err(super::presentation::output_error)
+}
+
+fn register(
+    context: &crate::agent_setup::Context,
+    options: crate::agent_setup::Options,
+    machine: bool,
+    project_setup: bool,
+) -> crate::agent_setup::Result<Value> {
+    let policy = setup_policy();
+    // Only reuse a selection if Agent Kit verifies the entire plan. Detection
+    // alone never authorizes a new registration, repair or permission.
+    if project_setup
+        && options.agents.is_empty()
+        && !options.yes
+        && !options.remove
+        && !options.tool_permissions
+        && !options.reset_tool_permissions
+        && !options.dry_run
+    {
+        let agents = canonic_agent_kit::setup_defaults(context, &options);
+        if !agents.is_empty()
+            && let Ok(plan) = canonic_agent_kit::prepare_with_policy(
+                context,
+                &crate::agent_setup::Options {
+                    agents,
+                    ..options.clone()
+                },
+                policy,
+            )
+            && !plan.has_changes()
+        {
+            return plan.apply();
+        }
+    }
+    let explicit_install = project_setup
+        && options.yes
+        && !options.agents.is_empty()
+        && !options.remove
+        && !options.dry_run
+        && !options.tool_permissions
+        && !options.reset_tool_permissions;
+    let result = crate::agent_setup::run_with_policy(context, options.clone(), machine, policy);
+    // An identical concurrent installer can win between planning and locking.
+    // Accept only a newly verified no-op. Never retry writes or partial repairs.
+    if explicit_install && matches!(result, Err(crate::agent_setup::Error::Conflict(_))) {
+        use std::time::{Duration, Instant};
+        // The other writer may still hold the lock between the file and receipt
+        // writes. Bound the read-only reconciliation and preserve real conflicts.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut delay = Duration::from_millis(10);
+        loop {
+            match canonic_agent_kit::prepare_with_policy(context, &options, policy) {
+                Ok(plan) if !plan.has_changes() => match plan.apply() {
+                    Err(crate::agent_setup::Error::Conflict(_)) => {}
+                    verified => return verified,
+                },
+                Ok(_) | Err(crate::agent_setup::Error::Conflict(_)) => {}
+                Err(_) => break,
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(delay.min(remaining));
+            delay = (delay * 2).min(Duration::from_millis(200));
+        }
+    }
+    result
 }
 
 fn mcp_setup_context(root: &std::path::Path) -> Result<crate::agent_setup::Context> {
@@ -92,10 +172,15 @@ fn mcp_setup_context_at(
     exact_root: bool,
 ) -> Result<crate::agent_setup::Context> {
     // Every Testrun tool is approved by default; the permissions page can ask instead.
-    let tools = crate::protocol::tools()
-        .tools()
+    let tools = crate::catalog::catalog()
         .iter()
-        .map(|tool| crate::agent_setup::Tool::new(&tool.name, &tool.description, true))
+        .map(|tool| {
+            crate::agent_setup::Tool::new(
+                tool["name"].as_str().expect("tool name"),
+                tool["description"].as_str().expect("tool description"),
+                true,
+            )
+        })
         .collect();
     let context = if exact_root {
         crate::agent_setup::Context::local_at_root(
@@ -190,7 +275,8 @@ where
         let saved_valid = report["savedTeamId"]
             .as_str()
             .is_some_and(|team| teams.contains_key(team));
-        if teams.len() > 1 || !teams.is_empty() && report["savedTeamId"].is_string() && !saved_valid
+        if !saved_valid
+            && (teams.len() > 1 || !teams.is_empty() && report["savedTeamId"].is_string())
         {
             let selected = prompt(report).await?;
             setup(Some(selected)).await
@@ -552,34 +638,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn setup_command_reports_saved_for_enter_and_setup_for_a_replacement() {
-        for (choice, team, source) in [(0, "ACME000001", "saved"), (1, "ACME000002", "setup")] {
+    async fn setup_command_reuses_valid_team_until_explicit_replacement() {
+        for (requested, team, source) in [
+            (None, "ACME000001", "saved"),
+            (Some("ACME000002"), "ACME000002", "setup"),
+        ] {
             let root = tempfile::tempdir().unwrap();
             let fixture = Fixture::new(root.path(), &["ACME000001", "ACME000002"]);
             fixture.setup(Some("ACME000001")).unwrap();
             let before = std::fs::read(fixture.path()).unwrap();
             #[cfg(unix)]
             let metadata = std::fs::metadata(fixture.path()).unwrap();
-            let prompts = std::cell::Cell::new(0);
             let selected = select_default(
-                None,
+                requested.map(str::to_owned),
                 true,
                 || std::future::ready(fixture.inspect()),
                 |requested| std::future::ready(fixture.setup(requested.as_deref())),
-                |report| {
-                    prompts.set(prompts.get() + 1);
-                    std::future::ready(prompt_with(&report, |_, _, saved| {
-                        assert_eq!(saved, Some(0));
-                        Ok(Some(choice))
-                    }))
-                },
+                |_| async { panic!("a valid saved team or explicit selection needs no picker") },
             )
             .await
             .unwrap();
             let result = json!({"signing":selected});
             assert_eq!(result["signing"]["source"], source);
             assert_eq!(result["signing"]["runnerTeamId"], team);
-            assert_eq!(prompts.get(), 1);
             if source == "saved" {
                 assert_eq!(std::fs::read(fixture.path()).unwrap(), before);
                 #[cfg(unix)]

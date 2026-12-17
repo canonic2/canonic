@@ -401,6 +401,39 @@ fn object(properties: Value, required: &[&str]) -> Value {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
 
+// Keep only the transitive local references needed by this request.
+fn add_references(schema: &mut Value, definitions: &Value) {
+    fn collect(node: &Value, definitions: &Value, used: &mut serde_json::Map<String, Value>) {
+        match node {
+            Value::Object(fields) => {
+                if let Some(name) = node["$ref"]
+                    .as_str()
+                    .and_then(|s| s.strip_prefix("#/$defs/"))
+                    && !used.contains_key(name)
+                    && let Some(definition) = definitions.get(name)
+                {
+                    used.insert(name.to_owned(), definition.clone());
+                    collect(definition, definitions, used);
+                }
+                for value in fields.values() {
+                    collect(value, definitions, used);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    collect(item, definitions, used);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut used = serde_json::Map::new();
+    collect(schema, definitions, &mut used);
+    if !used.is_empty() {
+        schema["$defs"] = Value::Object(used);
+    }
+}
+
 /// Dispatch selects a platform branch using the explicit target. Union schemas
 /// describe both branches; runtime validation enforces that selection too.
 pub fn extend(tools: &mut Vec<Value>) {
@@ -460,11 +493,18 @@ pub fn extend(tools: &mut Vec<Value>) {
             "Inspect device or compact browser state. For a browser, use actionId for one full result, history to page retained operations, or includeDetails for resources.",
         ),
     ];
-    for (name, mut browser, description) in variants {
-        browser["$defs"] = definitions.clone();
+    for (name, browser, description) in variants {
         let tool = tools.iter_mut().find(|tool| tool["name"] == name).unwrap();
         let mobile = tool["inputSchema"].take();
-        tool["inputSchema"] = json!({"type":"object","anyOf":[mobile,browser],"$defs":definitions});
+        // References resolve against the union root. Standalone validators
+        // in browser_arguments copy that same set when extracting the branch.
+        let mut union = json!({"type":"object","anyOf":[mobile,browser]});
+        if name == "act" {
+            union["$defs"] = definitions.clone();
+        } else {
+            add_references(&mut union, &definitions);
+        }
+        tool["inputSchema"] = union;
         tool["description"] = json!(description);
         // Browser connect allocates on every call, unlike mobile recovery.
         if name == "connect" {

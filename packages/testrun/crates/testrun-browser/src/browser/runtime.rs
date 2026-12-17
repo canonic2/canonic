@@ -967,12 +967,22 @@ impl Entry {
                 }
             } else if options.launch.engine == super::contract::Engine::Chrome {
                 Bundle::Chrome {
-                    bundle: super::preparation::prepare_chrome(progress).await?,
+                    bundle: super::preparation::chrome_for_connection(
+                        progress,
+                        options.download_runtime,
+                    )
+                    .await?,
                     disposable_profile,
                 }
             } else {
                 Bundle::Playwright(
-                    super::preparation::prepare(options.launch.engine, progress).await?,
+                    super::preparation::prepare_in(
+                        &super::preparation::root()?,
+                        options.launch.engine,
+                        progress,
+                        options.download_runtime,
+                    )
+                    .await?,
                 )
             };
             let profile = options

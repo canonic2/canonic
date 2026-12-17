@@ -383,6 +383,54 @@ pub(crate) fn handles(name: &str) -> bool {
         "build_start" | "build_status" | "build_cancel" | "build_log" | "project_start"
     )
 }
+/// A single retained operation, with stage outcomes but without repeated
+/// environments, device inventories, or earlier screenshots.
+pub(crate) fn summary(mut record: Value) -> Value {
+    let id = record["operationId"].clone();
+    if record["settled"] == false {
+        record["next"] = json!({"tool":"build_status","arguments":{"operationId":id,"waitMs":5000,"compact":true}});
+    } else if record["logBytes"].as_u64().unwrap_or(0) > 0 && !record["error"].is_null() {
+        record["log"] = json!({"tool":"build_log","arguments":{"operationId":id,"limit":4096}});
+    }
+    let connected = &record["stages"]["connect"]["result"]["targetId"];
+    record["targetId"] = record["result"]["connect"]
+        .get("targetId")
+        .unwrap_or(connected)
+        .clone();
+    record["observation"] = record
+        .pointer_mut("/result/launch/result/observation")
+        .map(Value::take)
+        .unwrap_or_default();
+    if let Some(stages) = record["stages"].as_object_mut() {
+        for stage in stages.values_mut() {
+            *stage = stage["state"].take();
+        }
+    }
+    if record["result"]["artifact"]["identity"].is_object() {
+        record["artifact"] = json!({"artifactRef":id,"identity":record["result"]["artifact"]["identity"],"sha256":record["result"]["artifact"]["sha256"]});
+    }
+    if let Some(fields) = record.as_object_mut() {
+        fields.retain(|key, value| {
+            !value.is_null()
+                && matches!(
+                    key.as_str(),
+                    "operationId"
+                        | "submissionId"
+                        | "state"
+                        | "settled"
+                        | "stages"
+                        | "error"
+                        | "elapsedMs"
+                        | "targetId"
+                        | "next"
+                        | "log"
+                        | "artifact"
+                        | "observation"
+                )
+        });
+    }
+    record
+}
 pub(crate) fn config_handles(name: &str) -> bool {
     name.starts_with("config_")
         || matches!(name, "project_list" | "project_show")
@@ -401,7 +449,7 @@ pub(crate) fn config(name: &str, args: &Value) -> Result<Value> {
         return crate::configuration::onboarding::api::call(name, args);
     }
     // Only read-only configuration queries may use the server working directory.
-    let implicit = if matches!(name, "config_show" | "config_check")
+    let implicit = if matches!(name, "config_show" | "config_check" | "project_list")
         && args.get("root").is_none()
         && args.get("project").is_none()
         && args.get("config").is_none()
@@ -423,10 +471,10 @@ pub(crate) fn config(name: &str, args: &Value) -> Result<Value> {
     let config = config_file(args)?;
     let config = config.as_deref();
     match name {
-        "project_list" => crate::configuration::projects::list(
-            &crate::configuration::load_at(root, config)?,
-            args,
-        ),
+        "project_list" => match crate::configuration::optional(root, config)? {
+            Some(loaded) => crate::configuration::projects::list(&loaded, args),
+            None => crate::configuration::onboarding::api::candidates(root, args),
+        },
         "project_show" => Ok(crate::configuration::projects::select_at(
             root,
             config,
@@ -436,6 +484,11 @@ pub(crate) fn config(name: &str, args: &Value) -> Result<Value> {
         )?
         .show()),
         "config_init" => crate::configuration::init(root, config),
+        "config_check" if args["compact"] == true => {
+            let loaded = crate::configuration::load_at(root, config)?;
+            crate::configuration::check(&loaded)?;
+            Ok(json!({"valid":true,"sourceVersion":loaded.document.version}))
+        }
         "config_check" | "config_show" => {
             let result = crate::configuration::inspect(root, config)?;
             if name == "config_check" && result["valid"] == false {

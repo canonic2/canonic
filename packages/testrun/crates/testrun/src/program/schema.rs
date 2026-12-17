@@ -35,6 +35,8 @@ fn connect() -> Value {
     object(
         json!({
             "kind":{"enum":["command","terminal","mcp"],"description":"command: pipes, run to completion; terminal: a PTY with an emulated screen; mcp: an MCP client session"},
+            "compact":{"type":"boolean","description":"Omit environment, paths and fixture inventory; keep identity, isolation and results"},
+            "waitMs":{"type":"integer","minimum":0,"maximum":10000,"description":"Command exit wait. Default 1000 ms. Zero returns immediately."},
             "program":{"type":"string","minLength":1,"description":"A binary declared under cli.binaries, or an absolute path"},
             "args":{"type":"array","items":{"type":"string"},"maxItems":256},
             "url":{"type":"string","format":"uri","description":"Streamable HTTP endpoint of a running MCP server, instead of program"},

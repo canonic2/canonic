@@ -206,6 +206,24 @@ pub(crate) fn load(root: &Path) -> Result<Loaded> {
 pub(crate) fn load_at(root: &Path, config: Option<&Path>) -> Result<Loaded> {
     load_from(&locate(root, config)?)
 }
+/// Only a missing default is optional. Never discover past a broken file or orphan overlay.
+pub(crate) fn optional(root: &Path, config: Option<&Path>) -> Result<Option<Loaded>> {
+    let location = locate(root, config)?;
+    if config.is_none() && !present(&location.base)? {
+        for name in DEFAULTS {
+            let overlay = location.root.join(name).with_file_name(LOCAL);
+            if present(&overlay)? {
+                return Err(Error::new(
+                    "CONFIG_INVALID",
+                    "Restore the base configuration beside the local overlay",
+                )
+                .details(json!({"file":overlay})));
+            }
+        }
+        return Ok(None);
+    }
+    load_from(&location).map(Some)
+}
 fn load_from(location: &Location) -> Result<Loaded> {
     let root = location.root.clone();
     let base_path = location.base.clone();

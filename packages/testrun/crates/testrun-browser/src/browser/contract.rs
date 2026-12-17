@@ -796,6 +796,8 @@ pub struct LaunchOptions {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConnectOptions {
+    #[serde(default)]
+    pub download_runtime: bool,
     #[serde(flatten)]
     pub launch: LaunchOptions,
     pub channel: Option<super::preparation::Channel>,
@@ -2380,6 +2382,7 @@ fn build_schemas() -> Value {
     let launch = object(
         json!({
             "engine":{"enum":["chrome","firefox","webkit"]},
+            "downloadRuntime":{"type":"boolean","description":"Acquire missing pinned runtime archives. Confirm the reported size with the user first."},
             "mode":{"enum":["headless","headed"],"default":Mode::default(),"description":"Choose headed when you need a visible browser window, such as for user interaction."},
             "proxy":ContextProxy::schema(),
             "context":context,

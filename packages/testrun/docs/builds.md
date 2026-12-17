@@ -254,6 +254,11 @@ project files and shared build caches during failure/cancellation.
 `config_init`, `config_check`, `config_show` and `config_schema` take an absolute
 `project` path; `config_schema` accepts `local: true` for the partial overlay.
 `build_start` submits asynchronously and accepts an optional stable `submissionId`.
+Pass `{"operationId":"YOUR_ID","compact":true,"waitMs":5000}` to `build_status`
+for a bounded wait (up to 10000 ms). While `settled` is false, use `next`
+within your overall time budget. Stop at settlement and check the outcome.
+Verify the app in the launch observation before interacting. Omit `compact`
+for full stage results. Use `build_log` to inspect a failure.
 `build_status` and `build_cancel` select either the returned `operationId` or that
 `submissionId`. Status without a selector lists history with optional `limit` and
 `cursor`. CLI and MCP share the same build/configuration models.

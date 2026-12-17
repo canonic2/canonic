@@ -34,6 +34,8 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "browser_workflows_v2",
     "browser_native_chrome_v1",
     "browser_preparation_v1",
+    BROWSER_DOWNLOAD_CHOICE,
+    PROGRAM_CONNECT_RESULT,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     BROWSER_MACOS_ARM64,
     #[cfg(windows)]
@@ -84,6 +86,8 @@ pub(super) fn is_browser_host_capability(capability: &str) -> bool {
 
 /// Command, terminal and MCP program targets.
 pub(crate) const PROGRAM_TARGETS: &str = "program_targets_v1";
+pub(crate) const PROGRAM_CONNECT_RESULT: &str = "program_connect_result_v1";
+pub(crate) const BROWSER_DOWNLOAD_CHOICE: &str = "browser_download_choice_v1";
 
 /// The structured error a frame carries.
 pub(crate) fn error(value: &Value) -> Error {

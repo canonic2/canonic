@@ -199,12 +199,26 @@ async fn mcp_build_flow_recovers_lost_reply_replays_after_yaml_change_and_cancel
     // Deliberately recover through the caller's stable key rather than the submission reply.
     mcp.data("build_start", args.clone()).await;
     let recovered = mcp
-        .data("build_status", json!({"submissionId":"acme-staging"}))
+        .data(
+            "build_status",
+            json!({"submissionId":"acme-staging","compact":true,"waitMs":5000}),
+        )
         .await;
     let id = recovered["operationId"].as_str().unwrap().to_owned();
     let completed = mcp.settled(&id).await;
     assert_eq!(completed["state"], "completed", "{completed}");
     assert_eq!(completed["stages"]["launch"]["state"], "completed");
+    let summary = mcp
+        .data("build_status", json!({"operationId":id,"compact":true}))
+        .await;
+    assert_eq!(summary["settled"], true);
+    assert_eq!(summary["stages"]["launch"], "completed");
+    assert_eq!(summary["targetId"], fixture.target);
+    assert_eq!(
+        summary["observation"],
+        completed["result"]["launch"]["result"]["observation"]
+    );
+    assert!(summary.get("result").is_none());
     std::fs::write(fixture.root.path().join("testrun.yml"), "invalid: [").unwrap();
     let replay = mcp.data("build_start", args).await;
     assert_eq!(replay["operationId"], id);

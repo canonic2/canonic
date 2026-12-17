@@ -1,5 +1,16 @@
 # AI agents (MCP)
 
+Use a known target directly. For a mobile device, `connect` includes the first
+observation. If you need an ID, call `target_list` with the intended `kind` and
+`compact: true`. A single running match on a complete simulator or Android list
+gives a suggested `next` call. Check that it matches the requested device.
+
+If the app is unknown, call `project_list` with the absolute root, or omit it
+to inspect the server directory. With no configuration it returns detected
+candidates. A project with settings lists its profiles and mobile builds.
+Use `config_check` with `compact: true` for validation alone. Use `doctor` with
+an exact mobile target ID for device checks. Without one it checks settings only.
+
 For `config_show` and `config_check`, omit both project arguments only when
 the server working directory is the intended root. Pass an absolute root for
 another project. Use `compact: true` on `project_init_preview` to omit
@@ -115,9 +126,10 @@ lane and normal cancellation: a cancelled request receives no reply. The CLI's
 
 ## Agent setup
 
-Run `testrun setup` in a project to choose agents and review their MCP
-registration (`testrun mcp setup` runs the same registration workflow). Project
-scope is the default.
+Run `testrun setup` in the project to register agents. A verified unchanged
+selection needs no questions. To change your selection, run `testrun mcp setup`
+or name agents explicitly. Project scope is the default. A current Hub definition
+confirms the file only. Hub publishes it to the agents you choose.
 
 On Unix, guided install or repair preselects available agents whose CLIs are
 executable on `PATH`, without starting them. Press Space to change any mark.

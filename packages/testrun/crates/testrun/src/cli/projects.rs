@@ -18,7 +18,7 @@ pub(super) enum ProjectCommand {
         #[command(flatten)]
         page: super::arguments::PageArgs,
     },
-    /// List applications configured under a root.
+    /// List applications and profiles or detect apps if no settings exist.
     List {
         #[arg(long, default_value = ".")]
         root: PathBuf,
@@ -150,6 +150,9 @@ pub(super) async fn run(
     } else {
         crate::managed::Client::new().call(name, args).await?
     };
+    if name == "project_list" && !machine {
+        return super::presentation::projects(&result);
+    }
     super::presentation::print_result(result, machine, "Project")
 }
 fn selection(

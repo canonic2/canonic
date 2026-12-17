@@ -49,11 +49,20 @@ async fn command_sessions_report_exit_and_output() {
     let owners = Owners::default();
     let connected = connect(
         &owners,
-        json!({"kind":"command","program":"/bin/sh","args":["-c","echo out; echo err >&2; pwd; exit 3"],"root":dir.path()}),
+        json!({"kind":"command","program":"/bin/sh","args":["-c","echo out; echo err >&2; pwd; exit 3"],"root":dir.path(),"waitMs":10000}),
     )
     .await;
     let id = connected["targetId"].as_str().unwrap().to_owned();
     assert!(id.starts_with("command:"));
+    assert_eq!(connected["exit"]["code"], 3, "{connected}");
+    let output = connected["output"]["entries"].as_array().unwrap();
+    for (source, text) in [("stdout", "out"), ("stderr", "err")] {
+        assert!(
+            output
+                .iter()
+                .any(|row| row["source"] == source && row["text"].as_str().unwrap().contains(text))
+        );
+    }
     assert_eq!(connected["environment"]["TZ"], "UTC");
     // The inherited PATH never shows the host user's home.
     let home = dirs::home_dir().unwrap();

@@ -1,7 +1,16 @@
 # Your first Testrun target
 
-Choose the host where Testrun runs and the target you want to test. Then
-capture a mobile screenshot or start a browser and verify its page list.
+Start with what you want to test. Each path works without project configuration.
+
+- For a website, [connect a browser](#try-a-browser) and navigate to the existing URL.
+- For a [command, terminal or MCP server](cli-targets.md), connect to the executable.
+- For a running mobile app, [connect](#2-connect-and-capture-the-screen) with its
+  device ID. If you need the ID, [list targets](#1-find-your-target).
+- For a new build, run `testrun project list` to inspect the apps here.
+  [Save a build profile](configuration.md) with `testrun init` and use
+  [build start](builds.md) when you want a fresh artifact.
+
+Run [testrun setup](mcp.md#agent-setup) once if you want a coding agent to use Testrun.
 
 ## Before you begin
 
@@ -50,12 +59,11 @@ Replace `TARGET_ID` in each command with the ID you copied:
 
 ```sh
 testrun connect --target TARGET_ID
-testrun observe --target TARGET_ID --profile evidence
 ```
 
-Wait for `connect` to report that the target is ready before running `observe`.
-The observation returns the capture dimensions and a screenshot. Open the path
-reported in the result and check that it shows the target's current screen.
+Open the screenshot returned by a ready connection. Check that the expected app
+is in front. For a new capture or higher detail, run
+`testrun observe --target TARGET_ID --profile evidence`.
 If observation fails after connecting, compare the reported error with the
 [iOS capture guide](ios.md#capture) or [Android capture guide](android.md#capture).
 
@@ -86,7 +94,8 @@ testrun browser connect --engine chrome --mode headless
 
 ### Wait for startup
 
-The first connection prepares a private browser and may download its pinned archive.
+Testrun reuses verified files. If a download is needed, review the size and
+confirm in the terminal. Use `--download-runtime` for an approved unattended download.
 Copy the returned `browser:` target ID in place of `BROWSER_TARGET` and keep it
 for the remaining commands:
 

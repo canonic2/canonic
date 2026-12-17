@@ -26,7 +26,7 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         (
             "config_check",
-            "Validate project build profiles without running tools or contacting devices",
+            "Validate configuration offline. Use compact:true for just validity and version.",
             true,
         ),
         (
@@ -58,7 +58,7 @@ pub(crate) fn tools() -> Vec<Value> {
     for (name, description, read) in [
         (
             "build_status",
-            "Inspect a retained build and each device-stage outcome without repeating work",
+            "Follow one operationId with waitMs and compact:true until settled. build_log reads diagnostics.",
             true,
         ),
         (
@@ -84,7 +84,13 @@ pub(crate) fn tools() -> Vec<Value> {
     tools.push(tool("build_log", "Read a bounded private operation log; output may contain project secrets", object(json!({"operationId":text(),"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":65536}}), &["operationId"]),true));
     for tool in &mut tools {
         match tool["name"].as_str().unwrap_or_default() {
+            "config_check" => {
+                tool["inputSchema"]["properties"]["compact"] = json!({"type":"boolean"});
+            }
             "build_status" => {
+                tool["inputSchema"]["properties"]["compact"] = json!({"type":"boolean"});
+                tool["inputSchema"]["properties"]["waitMs"] =
+                    json!({"type":"integer","minimum":0,"maximum":10000});
                 crate::pagination::declare(tool, canonic_mcp_kit::page::Limits::STANDARD)
             }
             "build_log" => crate::pagination::declare(tool, crate::pagination::BYTES),

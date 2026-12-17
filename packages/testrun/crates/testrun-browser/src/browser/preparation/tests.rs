@@ -496,6 +496,9 @@ async fn concurrent_preparation_publishes_once_and_offline_reuse_verifies_the_tr
     let source = temporary.path().join("fixture.zip");
     archive(&source, "Acme/browser", b"Acme browser fixture");
     let artifact = fixture_artifact(&source);
+    let refused = acquire(&root, artifact, false).await.unwrap_err();
+    assert_eq!(refused.code, "BROWSER_DOWNLOAD_REQUIRED");
+    assert_no_incomplete_candidate(&root);
     let acquired = Arc::new(AtomicUsize::new(0));
     let download = |path: PathBuf, _: &'static Artifact| {
         let source = source.clone();
@@ -515,6 +518,7 @@ async fn concurrent_preparation_publishes_once_and_offline_reuse_verifies_the_tr
     first.unwrap();
     second.unwrap();
     assert_eq!(acquired.load(Ordering::SeqCst), 1);
+    acquire(&root, artifact, false).await.unwrap();
     install_with(&root, artifact, |_, _| async {
         panic!("Offline reuse cannot download")
     })
@@ -607,16 +611,20 @@ async fn private_downloads_publish_and_reuse_both_browser_bundles() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("private");
     let (firefox, webkit) = tokio::try_join!(
-        prepare_in(&root, Engine::Firefox, |_| {}),
-        prepare_in(&root, Engine::Webkit, |_| {})
+        prepare_in(&root, Engine::Firefox, |_| {}, true),
+        prepare_in(&root, Engine::Webkit, |_| {}, true)
     )
     .unwrap();
     assert!(matches_node_identity(&firefox));
     assert!(matches_node_identity(&webkit));
     // Existing complete installations run through full integrity validation
     // without invoking curl; the same routine supports offline reuse.
-    prepare_in(&root, Engine::Firefox, |_| {}).await.unwrap();
-    prepare_in(&root, Engine::Webkit, |_| {}).await.unwrap();
+    prepare_in(&root, Engine::Firefox, |_| {}, false)
+        .await
+        .unwrap();
+    prepare_in(&root, Engine::Webkit, |_| {}, false)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -625,7 +633,7 @@ async fn ubuntu_private_chrome_archive_publishes_and_reuses_without_node() {
     let root = tempfile::tempdir().unwrap();
     let host = bundle_host().unwrap();
     let chrome = host.chrome();
-    install(root.path(), chrome).await.unwrap();
+    acquire(root.path(), chrome, true).await.unwrap();
     assert!(
         root.path()
             .join(chrome.directory)

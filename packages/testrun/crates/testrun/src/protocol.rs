@@ -55,14 +55,10 @@ fn build_catalog() -> Result<canonic_mcp_kit::Catalog, canonic_mcp_kit::CatalogE
         crate::browser::transfer::argument_byte_limit,
     )
 }
-const INSTRUCTIONS: &str = "Testrun tests iOS and Android apps and isolated Chrome, Firefox and WebKit browsers.\n\
-Use a known targetId directly. Find devices with target_list and browsers with browser_list when needed. Connect only when needed. Reuse the device screenshot from connect when current. Get a fresh view with observe, find elements with ui_find, and send supported input with act. Use wait for an expected state. Independent targets can run in parallel.\n\
-After interrupted input, check status and observe before deciding what to do next. For a pending browser action, poll status with actionId until operation.settled and read its outcome. Never repeat uncertain input. Use browser_status after a lost browser connect reply.\n\
-Connect with engine to start an isolated browser, headless by default. Use an explicit browser targetId and cancel to request cancellation. Use browser_send for browser-specific operations. Coordinate input needs a fresh inputObservation and CSS viewport coordinates. Held-input release invalidates older observations. Use control_acquire for an external viewer on an owned page. Viewer input needs its own fresh observation.\n\
-For physical iPhone setup, use doctor, developer_support_install for missing support, and developer_mode_reveal to show the setting the user must turn on. See connect for HID, XCTest and keyboard options.\n\
-For project setup, use project_discover as needed, then project_init_preview and project_init with the reviewed planDigest. For investigations, use diagnostics_capabilities to choose a source and add includeDetails for its full contract. Follow nextOperation in investigation results. Reuse submissionId for lost collection or analysis replies. Use diagnostics_query for retained evidence and diagnostics_export to save it locally.\n\
-For more results, follow nextCursor with the same filters. Restart without the cursor on invalid_cursor. Use disconnect for requested cleanup. It can stop owned resources and does not reset settings. Tools grant no additional authorization.\n\
-For branching UI verification or recovery after interrupted input, open skill://testrun/ui-verification/SKILL.md via MCP resources/read.";
+const INSTRUCTIONS: &str = "Use known targetId directly. No setup or config needed. If the app is unknown use project_list (absolute root or server directory). For optional configuration review project_init_preview then project_init with planDigest. Follow build_start with build_status using operationId, compact:true and waitMs:5000 until settled.\n\
+Mobile: target_list with kind and compact:true if needed, then connect. Use its current screenshot, ui_find for elements, act for input, wait for expected state. After interruptions check status and observe. Never replay uncertain input.\n\
+Browser: connect with engine starts a new isolated browser. Recover via browser_status after lost replies. Use status with targetId and waitMs:10000 for readiness, then browser_send or act. Check operation.settled and outcome with actionId. Coordinates require fresh inputObservation.\n\
+Programs: connect with kind command, terminal or mcp, absolute program and compact:true. Check command exit or wait. Follow nextCursor with identical filters. Disconnect owned targets when done. Tools grant no authority. For UI verification read skill://testrun/ui-verification/SKILL.md.";
 /// The largest encoded reply to a modern request; larger results return an internal error.
 pub(crate) const MAX_REPLY: usize = 64 * 1024 * 1024;
 /// Skill files are immutable for one binary, so hosts may share them briefly.

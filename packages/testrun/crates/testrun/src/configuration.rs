@@ -14,7 +14,21 @@ pub(crate) mod provenance;
 pub(crate) mod schema;
 #[cfg(test)]
 pub(crate) use files::load;
-pub(crate) use files::{Location, init, inspect, load_at};
+pub(crate) use files::{Location, init, inspect, load_at, optional};
+
+pub(crate) fn check(loaded: &Loaded) -> Result<()> {
+    if loaded.document.version == 2 {
+        let errors = projects::validation_errors(loaded, &loaded.value, None);
+        if !errors.is_empty() {
+            return Err(Error::new(
+                "CONFIG_INVALID",
+                "Invalid project settings. Check the reported fields in the configuration.",
+            )
+            .details(json!({"errors":errors})));
+        }
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests;
 

@@ -13,6 +13,16 @@ pub(crate) struct Candidate {
     pub kind: String,
     pub platforms: Vec<String>,
     pub evidence: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub builds: BTreeMap<String, Value>,
+}
+impl Candidate {
+    pub(crate) fn set_kind(&mut self, kind: String) {
+        if self.kind != kind {
+            self.builds.clear();
+            self.kind = kind;
+        }
+    }
 }
 #[derive(Serialize)]
 pub(crate) struct Discovery {
@@ -51,14 +61,20 @@ pub(crate) fn configuration(candidates: &[Candidate]) -> Result<Value> {
                 continue;
             }
             let profile = unique_name(platform, &mut profile_names);
+            let build = candidate.builds.get(platform);
             let target = match platform.as_str() {
                 "web" => "browser",
+                "ios" if build.is_some() => "simulator",
                 "ios" => "device",
                 "android" => "emulator",
                 "macos" | "windows" | "linux" => "desktop",
                 _ => "process",
             };
-            profiles.insert(profile, json!({"platform":platform,"target_kind":target}));
+            let mut spec = json!({"platform":platform,"target_kind":target});
+            if let Some(build) = build {
+                spec["build"] = build.clone();
+            }
+            profiles.insert(profile, spec);
         }
         let project = json!({"root":candidate.path,"kind":candidate.kind,"profiles":profiles});
         projects::decode_project(&project)?;

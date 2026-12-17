@@ -113,8 +113,8 @@ testrun signing setup
 ```
 
 This command checks local development signing and shows the saved team without
-connecting a phone. In a terminal it lets you keep or change the default. To set
-the default without a prompt, including from an agent, use:
+connecting a phone. It keeps a valid saved choice without asking again. To
+change the default, specify the team explicitly.
 
 ```sh
 testrun signing setup --runner-team-id TEAM_ID --non-interactive

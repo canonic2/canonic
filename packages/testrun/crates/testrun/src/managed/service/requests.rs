@@ -90,7 +90,13 @@ pub(crate) fn not_connected(target: Option<&str>) -> Error {
             None => "No device is connected; connect one first",
         },
     )
-    .details(json!({"admitted":false,"dispatched":false,"targetId":target,"nextAction":"connect"}))
+    .details(
+        json!({"admitted":false,"dispatched":false,"targetId":target,"nextAction":"connect",
+        "next":match target {
+            Some(id) => json!({"tool":"connect","arguments":{"targetId":id}}),
+            None => json!({"tool":"target_list","arguments":{"compact":true}}),
+        }}),
+    )
 }
 
 /// How a request without `targetId` resolves against the connected targets:

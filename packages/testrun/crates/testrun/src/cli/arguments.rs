@@ -86,6 +86,9 @@ pub struct ProgramConnectArgs {
     /// command: text written to stdin, which then closes.
     #[arg(long, requires = "kind")]
     pub(crate) stdin: Option<String>,
+    /// Wait this long for command output and exit (default 1000 ms, zero returns immediately).
+    #[arg(long, requires = "kind", value_parser = clap::value_parser!(u64).range(0..=10000))]
+    pub(crate) wait_ms: Option<u64>,
     /// Skip a declared binary's build command.
     #[arg(long, requires = "kind")]
     pub(crate) no_build: bool,
@@ -130,6 +133,9 @@ impl ProgramConnectArgs {
                 ))
             })?;
             let mut args = json!({"kind":kind,"root":root,"build":!self.no_build});
+            if let Some(ms) = self.wait_ms {
+                args["waitMs"] = json!(ms);
+            }
             for (field, value) in [
                 ("program", &self.program),
                 ("url", &self.url),
@@ -178,6 +184,9 @@ impl ProgramConnectArgs {
 
 #[derive(Args)]
 pub struct BrowserConnectionArgs {
+    /// Download missing pinned browser archives for this launch.
+    #[arg(long, requires = "engine", conflicts_with_all = ["channel", "attach"])]
+    pub(super) download_runtime: bool,
     /// Select installed Chrome Stable or Edge Stable with --engine chrome.
     #[arg(long, value_parser = ["chrome", "msedge"], requires = "engine")]
     channel: Option<String>,
@@ -207,6 +216,9 @@ pub struct BrowserConnectionArgs {
 impl BrowserConnectionArgs {
     pub(crate) fn add_to(&self, args: &mut serde_json::Value) {
         use serde_json::json;
+        if self.download_runtime {
+            args["downloadRuntime"] = json!(true);
+        }
         if let Some(channel) = &self.channel {
             args["channel"] = json!(channel);
         }
@@ -253,7 +265,7 @@ impl MediaFixtureArgs {
 /// the MCP tool it runs.
 #[derive(Subcommand)]
 pub enum Action {
-    /// Check whether the --target iPhone or Android device is ready, without connecting.
+    /// Validate optional project settings or inspect a specific mobile --target.
     Doctor,
     /// Connect a device with --target, a browser with --engine, or a program with --kind.
     Connect {
@@ -926,7 +938,7 @@ pub(super) enum Command {
     /// Read the bundled guides.
     #[command(subcommand)]
     Docs(DocsCommand),
-    /// Detect application projects and create reviewed Testrun configuration.
+    /// Detect apps and create optional project settings. Reuse existing settings.
     Init(super::init::Options),
     /// Install, repair or remove Testrun's agent integration (project scope by default).
     Setup(super::setup::SetupOptions),

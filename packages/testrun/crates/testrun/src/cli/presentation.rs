@@ -5,6 +5,120 @@ use canonic_tui_kit::output::{Block, Document};
 use serde_json::{Value, json};
 use std::io::{self, IsTerminal, Write};
 
+pub(super) fn line(message: &str) -> Result<()> {
+    writeln!(
+        io::stdout().lock(),
+        "{}",
+        canonic_tui_kit::output::sanitize(message)
+    )
+    .map_err(output_error)
+}
+
+fn page_hint(value: &Value) -> Result<()> {
+    if let Some(hint) = crate::pagination::human::hint(std::env::args(), value) {
+        line(&hint)?;
+    }
+    Ok(())
+}
+
+pub(super) fn program(value: &Value) -> Result<()> {
+    let target = value["targetId"].as_str().unwrap_or_default();
+    let state = value["state"].as_str().unwrap_or("connected");
+    line(&format!(
+        "{target} · {state} · {} isolation",
+        value["isolation"]["tier"].as_str().unwrap_or("unknown")
+    ))?;
+    let output = &value["output"];
+    for entry in output["entries"].as_array().into_iter().flatten() {
+        let source = entry["source"].as_str().unwrap_or("output");
+        let text = entry["text"].as_str().unwrap_or_default().trim_end();
+        line(&format!("{source} · {text}"))?;
+    }
+    if output["more"] == true || output["truncatedBefore"] == true {
+        line("Partial output. Use observe for the transcript.")?;
+    }
+    let exit = &value["exit"];
+    if exit["code"].is_number()
+        && exit["killed"] == false
+        && ["leftovers", "violations"]
+            .iter()
+            .all(|key| exit[key].as_array().is_some_and(Vec::is_empty))
+    {
+        line(&format!("Exit code {}", exit["code"]))?;
+    } else if !exit.is_null() {
+        line(&format!("Exit {exit}"))?;
+    }
+    Ok(())
+}
+
+pub(super) fn targets(value: &Value) -> Result<()> {
+    let rows = value["targets"].as_array().expect("target list");
+    if rows.is_empty() {
+        line("No matching mobile targets.")?;
+        for missing in value["unavailable"].as_array().into_iter().flatten() {
+            line(&format!(
+                "{} · {}",
+                missing["kind"], missing["error"]["message"]
+            ))?;
+        }
+    }
+    for target in rows {
+        line(&format!(
+            "{}  {}  {}  {}",
+            target["name"].as_str().unwrap_or_default(),
+            target["kind"].as_str().unwrap_or_default(),
+            target["state"].as_str().unwrap_or_default(),
+            target["targetId"].as_str().unwrap_or_default()
+        ))?;
+    }
+    page_hint(value)
+}
+
+pub(super) fn projects(value: &Value) -> Result<()> {
+    let rows = value["projects"].as_array().expect("project list");
+    let candidates = value["candidates"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    if rows.is_empty() && candidates.is_empty() {
+        line("No projects found.")?;
+    }
+    for project in rows {
+        let name = project["project"].as_str().unwrap_or_default();
+        if project["valid"] == false {
+            line(&format!("{name} · {}", project["error"]["message"]))?;
+        } else {
+            let profiles = project["profiles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|id| match project["builds"][id].as_str() {
+                    Some(kind) => format!("{id} ({kind} build)"),
+                    None => id.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            line(&format!(
+                "{name} · {}  {profiles}",
+                project["kind"].as_str().unwrap_or_default()
+            ))?;
+        }
+    }
+    for app in candidates {
+        line(&format!(
+            "{} · {} (detected)",
+            app["path"].as_str().unwrap_or_default(),
+            app["kind"].as_str().unwrap_or_default()
+        ))?;
+    }
+    if value["warnings_total"].as_u64().unwrap_or_default() > 0
+        || value["incompleteManifests"] == true
+    {
+        line("Discovery incomplete. Use --json for details.")?;
+    }
+    page_hint(value)
+}
+
 pub fn print_error(error: &Error, machine: bool) -> io::Result<()> {
     if reported(error) || (machine && result_printed(error)) {
         return Ok(());
@@ -145,7 +259,12 @@ where
 {
     let visible = !machine && io::stderr().is_terminal();
     let started = std::time::Instant::now();
+    tokio::pin!(future);
     if visible {
+        tokio::select! {
+            result = &mut future => return result,
+            () = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+        }
         writeln!(
             io::stderr().lock(),
             "Working: {}",

@@ -233,7 +233,12 @@ async fn top_level_setup_installs_repeats_and_removes_without_creating_project_c
             .args(extra);
         command
     };
-    let installed = run(&["--yes"]).output().await.unwrap();
+    let mut first = run(&["--yes"]);
+    let mut second = run(&["--yes"]);
+    let (installed, concurrent) = tokio::join!(first.output(), second.output());
+    let installed = installed.unwrap();
+    let concurrent = concurrent.unwrap();
+    assert!(concurrent.status.success(), "{concurrent:?}");
     assert!(
         installed.status.success(),
         "stdout: {}\nstderr: {}",
@@ -241,9 +246,24 @@ async fn top_level_setup_installs_repeats_and_removes_without_creating_project_c
         String::from_utf8_lossy(&installed.stderr)
     );
     let value: Value = serde_json::from_slice(&installed.stdout).unwrap();
-    assert_eq!(value["applied"], true);
+    let other: Value = serde_json::from_slice(&concurrent.stdout).unwrap();
+    assert!(value["applied"] == true || other["applied"] == true);
+    assert!(value["status"] == "unchanged" || other["status"] == "unchanged");
     assert!(project.join(".qwen/settings.json").is_file());
     assert!(!project.join("testrun.yml").exists());
+
+    let settings = project.join(".qwen/settings.json");
+    let before = settings.metadata().unwrap().modified().unwrap();
+    let plain = Command::new(binary())
+        .current_dir(&project)
+        .env("HOME", &home)
+        .arg("setup")
+        .output()
+        .await
+        .unwrap();
+    assert!(plain.status.success(), "{plain:?}");
+    assert_eq!(String::from_utf8(plain.stdout).unwrap().lines().count(), 1);
+    assert_eq!(before, settings.metadata().unwrap().modified().unwrap());
 
     let repeated = run(&["--yes"]).output().await.unwrap();
     assert!(repeated.status.success());

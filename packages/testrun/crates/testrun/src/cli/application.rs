@@ -65,6 +65,7 @@ async fn execute_owned(server: &mut Server, input: &Mobile) -> Result<Value> {
             if let Some(kind) = kind {
                 args["kind"] = json!(kind);
             }
+            args["compact"] = json!(compact);
             let listed = server.call("target_list", args).await?;
             return Ok(if *compact {
                 compact_targets(listed)
@@ -72,6 +73,7 @@ async fn execute_owned(server: &mut Server, input: &Mobile) -> Result<Value> {
                 server.managed.with_held_capabilities(listed).await
             });
         }
+        Action::Doctor if input.target.is_none() => return server.call("doctor", json!({})).await,
         Action::Doctor => "doctor",
         Action::DeveloperMode(DeveloperModeCommand::Reveal) => "developer_mode_reveal",
         Action::DeveloperSupport(DeveloperSupportCommand::Install) => "developer_support_install",
@@ -89,13 +91,21 @@ async fn execute_owned(server: &mut Server, input: &Mobile) -> Result<Value> {
     server.call(operation, json!({"targetId":target})).await
 }
 
-fn compact_targets(value: Value) -> Value {
-    let targets=value["targets"].as_array().map(|targets|targets.iter().map(|target|{
-        let mut compact=json!({"targetId":target["targetId"],"name":target["name"],"platform":target["platform"],"kind":target["kind"],"model":target["model"],"osVersion":target.get("osVersion").unwrap_or(&target["runtime"]),"state":target["state"],"transport":target["transport"],"pairingState":target["pairingState"],"readiness":target["readiness"]});
-        compact.as_object_mut().unwrap().retain(|_,value|!value.is_null());
-        compact
-    }).collect::<Vec<_>>());
-    json!({"targets":targets,"nextCursor":value["nextCursor"],"unavailable":value["unavailable"]})
+fn compact_targets(mut value: Value) -> Value {
+    // Keep the CLI's osVersion fallback and nullable unavailable field.
+    for target in value["targets"].as_array_mut().into_iter().flatten() {
+        if let Some(fields) = target.as_object_mut()
+            && let Some(runtime) = fields.remove("runtime")
+        {
+            fields.entry("osVersion").or_insert(runtime);
+        }
+    }
+    value
+        .as_object_mut()
+        .unwrap()
+        .entry("unavailable")
+        .or_insert(Value::Null);
+    value
 }
 pub async fn run(input: CommandLine) -> Result<()> {
     validate_setup_selectors(&input)?;
@@ -357,15 +367,89 @@ fn validate_setup_selectors(input: &CommandLine) -> Result<()> {
     Ok(())
 }
 
-async fn run_mobile(mobile: Mobile, machine: bool) -> Result<()> {
+async fn run_mobile(mut mobile: Mobile, machine: bool) -> Result<()> {
+    if !machine
+        && let Action::Target(TargetCommand::List {
+            probe: false,
+            compact,
+            ..
+        }) = &mut mobile.command
+    {
+        *compact = true;
+    }
     let title = operation_name(&mobile.command);
     let value = if long_operation(&mobile.command) {
-        work(title, machine, super::setup::execute(&mobile, machine)).await?
+        work(title, machine, super::setup::execute(&mobile, machine)).await
     } else {
-        super::setup::execute(&mobile, machine).await?
+        super::setup::execute(&mobile, machine).await
+    };
+    let value = match value {
+        Err(error)
+            if !machine
+                && error.code == "BROWSER_DOWNLOAD_REQUIRED"
+                && error
+                    .details
+                    .as_ref()
+                    .is_some_and(|details| details["dispatched"] == false) =>
+        {
+            use std::io::IsTerminal;
+            if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+                return Err(Error::new(
+                    "BROWSER_DOWNLOAD_REQUIRED",
+                    format!(
+                        "{} Run again with --download-runtime to continue.",
+                        error.message
+                    ),
+                ));
+            }
+            let (Action::Connect {
+                browser_connection, ..
+            }
+            | Action::Browser(BrowserCommand::Connect {
+                browser_connection, ..
+            })) = &mut mobile.command
+            else {
+                return Err(error);
+            };
+            let question = format!("{} Download and continue?", error.message);
+            if canonic_tui_kit::runtime::prompts::choose(
+                &question,
+                vec!["Cancel".into(), "Download and continue".into()],
+                Some(0),
+            )
+            .map_err(super::presentation::output_error)?
+                != Some(1)
+            {
+                return Err(Error::new("SETUP_CANCELLED", "Browser launch cancelled."));
+            }
+            browser_connection.download_runtime = true;
+            work(title, machine, super::setup::execute(&mobile, machine)).await?
+        }
+        result => result?,
     };
     if matches!(mobile.command, Action::Act { .. }) {
         super::presentation::print_keyboard_notice(&value, machine)?;
+    }
+    if !machine && matches!(mobile.command, Action::Doctor) && mobile.target.is_none() {
+        return super::presentation::line(if value["configuration"] == "valid" {
+            "Project configuration is valid. No target checked."
+        } else {
+            "No project configuration. Connect directly to test a target."
+        });
+    }
+    if !machine
+        && matches!(
+            mobile.command,
+            Action::Target(TargetCommand::List { probe: false, .. })
+        )
+    {
+        return super::presentation::targets(&value);
+    }
+    if !machine
+        && matches!(mobile.command, Action::Connect { .. })
+        && matches!(value["kind"].as_str(), Some("command" | "terminal" | "mcp"))
+    {
+        return super::presentation::program(&value);
     }
     print_result(value, machine, title)
 }

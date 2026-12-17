@@ -67,6 +67,12 @@ fn prepare_requirements(name: &str, args: &Value, message: &mut Value) {
     }
     if crate::program::handles(name) {
         message["requires"] = json!(["device_queues", wire::PROGRAM_TARGETS]);
+        if name == "program_connect" && (args.get("waitMs").is_some() || args["compact"] == true) {
+            message["requires"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(wire::PROGRAM_CONNECT_RESULT));
+        }
     }
     // An older manager would reject or ignore the selected file; refuse before admission.
     if args.get("config").is_some() && message["requires"].is_array() {
@@ -120,6 +126,11 @@ fn prepare_browser_call(name: &str, args: &Value, message: &mut Value) {
     }
     if name != "browser_connect" {
         return;
+    }
+    // A running manager can have different pins from this client. Even a
+    // warm preflight is no guarantee that its cache contains the same files.
+    if args.get("attachment").is_none() && args.get("channel").is_none() {
+        requirements.push(json!(wire::BROWSER_DOWNLOAD_CHOICE));
     }
     requirements.extend(browser_host_capability(name).map(|capability| json!(capability)));
     for (field, capability) in [
@@ -234,6 +245,21 @@ pub(super) fn inspects(name: &str) -> bool {
 impl Client {
     /// Resolve host paths and the client's selected project before dispatch.
     fn prepare_on_host(&self, name: &str, args: &mut Value) -> Result<()> {
+        if name == "browser_connect"
+            && args["downloadRuntime"] != true
+            && args.get("attachment").is_none()
+            && args.get("channel").is_none()
+        {
+            let engine = &args["engine"];
+            let report =
+                crate::browser::runtime::inspect("browser_doctor", json!({"engine":engine}))?;
+            if let Some(bytes) = report["downloadBytes"].as_u64().filter(|n| *n > 0) {
+                return Err(Error::new("BROWSER_DOWNLOAD_REQUIRED",
+                    format!("{} needs a {} MB runtime download.", engine.as_str().unwrap_or("Browser"), bytes.div_ceil(1_000_000)))
+                    .details(json!({"downloadBytes":bytes,"engine":engine,"actor":"user","dispatched":false,
+                        "next":{"tool":"browser_connect","reuseArguments":true,"set":{"downloadRuntime":true},"requiresConfirmation":true}})));
+            }
+        }
         crate::browser::api::prepare_host_paths(name, args)?;
         crate::host_setup::working_project_signing(
             name,
@@ -319,6 +345,10 @@ impl Client {
         Ok(())
     }
     pub(crate) async fn call(&mut self, name: &str, mut args: Value) -> Result<Value> {
+        if name == "build_status" && (args.get("waitMs").is_some() || args.get("compact").is_some())
+        {
+            return self.follow_build(args).await;
+        }
         if crate::diagnostics::access::local(name) {
             return crate::diagnostics::access::call(name, &args).await;
         }
@@ -424,6 +454,35 @@ impl Client {
             result => result,
         }
     }
+    // Keep waiting client-side. Older managers only understand immediate reads,
+    // and their control lane must remain available for cancellation and shutdown.
+    async fn follow_build(&mut self, mut args: Value) -> Result<Value> {
+        use tokio::time::{Duration, Instant};
+        if !args["operationId"].is_string() && !args["submissionId"].is_string() {
+            return Err(Error::invalid(
+                "Select one operationId or submissionId to wait or request compact status",
+            ));
+        }
+        let compact = args["compact"] == true;
+        let wait = args["waitMs"].as_u64().unwrap_or_default().min(10_000);
+        let deadline = Instant::now() + Duration::from_millis(wait);
+        let fields = args.as_object_mut().unwrap();
+        fields.remove("compact");
+        fields.remove("waitMs");
+        let mut interval = Duration::from_millis(100);
+        let mut record = Box::pin(self.call("build_status", args.clone())).await?;
+        while record["settled"] == false && Instant::now() < deadline {
+            tokio::time::sleep_until((Instant::now() + interval).min(deadline)).await;
+            interval = (interval * 2).min(Duration::from_secs(1));
+            record = Box::pin(self.call("build_status", args.clone())).await?;
+        }
+        Ok(if compact {
+            crate::builds::summary(record)
+        } else {
+            record
+        })
+    }
+
     async fn inspect(
         &self,
         name: &str,
@@ -959,6 +1018,24 @@ mod tests {
     }
 
     #[test]
+    fn onboarding_wait_options_require_support_before_program_start() {
+        for args in [json!({"compact":true}), json!({"waitMs":0})] {
+            let mut message = json!({});
+            prepare_requirements("program_connect", &args, &mut message);
+            assert_eq!(
+                message["requires"],
+                json!([
+                    "device_queues",
+                    wire::PROGRAM_TARGETS,
+                    wire::PROGRAM_CONNECT_RESULT
+                ])
+            );
+        }
+        assert!(wire::CAPABILITIES.contains(&wire::PROGRAM_CONNECT_RESULT));
+        assert!(wire::CAPABILITIES.contains(&wire::BROWSER_DOWNLOAD_CHOICE));
+    }
+
+    #[test]
     fn browser_connect_options_require_manager_support_before_admission() {
         let mut args = json!({"engine":"chrome"});
         let mut expected = vec![
@@ -966,6 +1043,7 @@ mod tests {
             "browser_lifecycle",
             "browser_native_chrome_v1",
             "browser_preparation_v1",
+            wire::BROWSER_DOWNLOAD_CHOICE,
         ];
         if crate::browser::preparation::macos_arm64_bundle_host() {
             expected.push(wire::BROWSER_MACOS_ARM64);
@@ -996,6 +1074,9 @@ mod tests {
             ),
         ] {
             args[field] = value;
+            if matches!(field, "channel" | "attachment") {
+                expected.retain(|item| *item != wire::BROWSER_DOWNLOAD_CHOICE);
+            }
             expected.push(capability);
             prepare_browser_call("browser_connect", &args, &mut message);
             assert_eq!(message["requires"], json!(expected));
@@ -1200,8 +1281,8 @@ mod tests {
         let mut replies = Vec::new();
         for name in ["browser_connect", "connect"] {
             for args in [
-                json!({"engine":"chrome"}),
-                json!({"engine":"chrome","mode":"headed"}),
+                json!({"engine":"chrome","downloadRuntime":true}),
+                json!({"engine":"chrome","mode":"headed","downloadRuntime":true}),
             ] {
                 replies.push(client.call(name, args).await);
             }
@@ -1213,7 +1294,10 @@ mod tests {
             .into_iter()
             .zip(["headless", "headed", "headless", "headed"])
         {
-            assert_eq!(reply.unwrap(), json!({"engine":"chrome","mode":mode}));
+            assert_eq!(
+                reply.unwrap(),
+                json!({"engine":"chrome","mode":mode,"downloadRuntime":true})
+            );
         }
     }
 

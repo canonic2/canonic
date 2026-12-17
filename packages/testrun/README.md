@@ -29,6 +29,16 @@ Run `testrun --version` to verify the installation. The
 [installation guide](docs/distribution.md) covers PATH setup, release archives,
 and updates.
 
+### Start testing
+
+You can connect directly to a device, a browser or a [program](docs/cli-targets.md).
+Use `testrun setup` to register coding agents. Use `testrun init` when you want
+to share project settings. Both commands can be repeated.
+
+Run `testrun project list` to see configured projects or detect apps without
+creating files. `testrun doctor` checks local configuration. Add
+`--target TARGET_ID` to diagnose a specific mobile target.
+
 ### Inspect a target
 
 With a [supported mobile target](docs/distribution.md#host-requirements) ready,

@@ -5,6 +5,89 @@ fn write(root: &Path, path: &str, value: &str) {
     fs::write(path, value).unwrap();
 }
 #[test]
+fn onboarding_static_builds_are_selectable_without_running_project_code() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for app in ["mobile", "native/android", "flavors"] {
+        write(
+            root,
+            &format!("{app}/gradlew"),
+            "#!/bin/sh\ntouch unexpected",
+        );
+        write(
+            root,
+            &format!("{app}/app/src/main/AndroidManifest.xml"),
+            "<manifest/>",
+        );
+        let extra = if app == "flavors" {
+            "productFlavors {}"
+        } else {
+            ""
+        };
+        write(
+            root,
+            &format!("{app}/app/build.gradle"),
+            &format!("apply plugin: 'com.android.application'\n{extra}"),
+        );
+    }
+    write(
+        root,
+        "native/package.json",
+        r#"{"dependencies":{"react-native":"1"}}"#,
+    );
+    write(
+        root,
+        "dart/pubspec.yaml",
+        "name: dart\ndependencies:\n  flutter:\n    sdk: flutter\n",
+    );
+    write(root, "dart/lib/main.dart", "void main() {}");
+    write(root, "dart/ios/Runner.xcodeproj/project.pbxproj", "");
+    write(
+        root,
+        "phone/Acme.xcodeproj/project.pbxproj",
+        "SDKROOT = iphoneos; productType = \"com.apple.product-type.application\";",
+    );
+    let scheme = "phone/Acme.xcodeproj/xcshareddata/xcschemes";
+    write(root, &format!("{scheme}/.DS_Store"), "");
+    write(
+        root,
+        &format!("{scheme}/Acme.xcscheme"),
+        r#"<LaunchAction buildConfiguration="Debug"><BuildableReference BuildableName="Acme.app"/></LaunchAction>"#,
+    );
+    let found = discover(root, &[]).unwrap();
+    let page = detection::page("project_list", root, &[], &json!({})).unwrap();
+    let mut rows = page["candidates"].as_array().unwrap().clone();
+    rows.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    assert_eq!(json!(rows), json!(found.candidates));
+    assert_eq!(found.candidates.len(), 5, "{}", page);
+    let value = configuration(&found.candidates).unwrap();
+    assert!(
+        value["projects"]["flavors"]["profiles"]["android"]
+            .get("build")
+            .is_none()
+    );
+    publish(root, &value).unwrap();
+    for (app, platform, builder) in [
+        ("mobile", "android", "gradle"),
+        ("native", "android", "react-native"),
+        ("phone", "ios", "xcode"),
+        ("dart", "ios", "flutter"),
+    ] {
+        let selected = projects::select(root, app).unwrap();
+        let profile = selected.native(platform).unwrap();
+        assert_eq!(profile["builder"], builder);
+        schema::validate_profile(&profile).unwrap();
+    }
+    write(root, &format!("{scheme}/Staging.xcscheme"), "");
+    assert!(
+        discover(root, &["phone".into()]).unwrap().candidates[0]
+            .builds
+            .is_empty()
+    );
+    assert!(!root.join("mobile/unexpected").exists());
+}
+
+#[test]
 fn onboarding_pages_reach_candidates_beyond_the_interactive_scan_cap() {
     let root = tempfile::tempdir().unwrap();
     for i in 0..301 {
@@ -18,6 +101,7 @@ fn onboarding_pages_reach_candidates_beyond_the_interactive_scan_cap() {
     let mut paths = BTreeSet::new();
     loop {
         let page = detection::page(
+            "project_discover",
             root.path(),
             &[],
             &canonic_mcp_kit::page::arguments(cursor.as_deref(), Some(100)),
@@ -50,6 +134,7 @@ fn onboarding_pages_keep_long_paths_inside_the_shared_cursor_bound() {
         let mut returned = BTreeSet::new();
         loop {
             let page = detection::page(
+                "project_discover",
                 root.path(),
                 &paths,
                 &canonic_mcp_kit::page::arguments(cursor.as_deref(), Some(1)),
@@ -117,6 +202,7 @@ fn onboarding_detects_monorepo_apps_without_generated_duplicates_or_scripts() {
     let mut paged = Vec::new();
     loop {
         let page = detection::page(
+            "project_discover",
             root.path(),
             &[],
             &canonic_mcp_kit::page::arguments(cursor.as_deref(), Some(1)),
@@ -192,6 +278,7 @@ fn onboarding_publication_preserves_existing_shared_local_and_ignore_files() {
         kind: "custom".into(),
         platforms: Vec::new(),
         evidence: Vec::new(),
+        builds: BTreeMap::new(),
     }])
     .unwrap();
     write(
@@ -235,6 +322,7 @@ fn onboarding_duplicate_names_are_stable_and_invalid_manifests_are_reported() {
             "acme-board".into(),
         ],
         evidence: vec![],
+        builds: BTreeMap::new(),
     }])
     .unwrap();
     assert_eq!(

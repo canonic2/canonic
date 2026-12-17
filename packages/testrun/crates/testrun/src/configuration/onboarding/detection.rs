@@ -1,5 +1,6 @@
 //! Static manifest inspection; discovery never invokes build tools or project code.
 use super::*;
+mod native;
 mod paging;
 pub(super) use paging::page;
 const SKIP: &[&str] = &[
@@ -11,6 +12,32 @@ const SKIP: &[&str] = &[
     "vendor",
     "coverage",
 ];
+impl Candidate {
+    fn is_framework(&self) -> bool {
+        matches!(self.kind.as_str(), "expo" | "react-native" | "flutter")
+    }
+
+    /// Generated projects belong to the enclosing app. Paged discovery checks
+    /// only matching ancestors, while a complete scan already knows its frameworks.
+    fn generated(&self, root: &Path, mut framework_at: impl FnMut(&Path) -> bool) -> bool {
+        if self.is_app_module(root) {
+            return true;
+        }
+        let platforms = match self.kind.as_str() {
+            "xcode" => &["ios", "macos"][..],
+            "gradle" | "android-studio" => &["android"][..],
+            "web" => &["web"][..],
+            _ => return false,
+        };
+        Path::new(&self.path).ancestors().any(|ancestor| {
+            ancestor
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| platforms.contains(&name))
+                && ancestor.parent().is_some_and(&mut framework_at)
+        })
+    }
+}
 struct Scan {
     entries: usize,
     bytes: usize,
@@ -28,39 +55,6 @@ impl Scan {
                 truncated: false,
             },
         }
-    }
-
-    /// A native/web directory below a framework's platform output belongs to
-    /// that framework. Check only ancestors of a candidate admitted to this
-    /// page, so continuation does not need to retain or rescan prior results.
-    fn generated(&mut self, candidate: &Candidate) -> bool {
-        let platforms = match candidate.kind.as_str() {
-            "xcode" => &["ios", "macos"][..],
-            "gradle" | "android-studio" => &["android"][..],
-            "web" => &["web"][..],
-            _ => return false,
-        };
-        for ancestor in Path::new(&candidate.path).ancestors() {
-            if ancestor
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| platforms.contains(&name))
-            {
-                let parent = self
-                    .result
-                    .root
-                    .join(ancestor.parent().unwrap_or_else(|| Path::new("")));
-                if self
-                    .classify(&parent, &BTreeSet::new())
-                    .is_some_and(|parent| {
-                        ["expo", "react-native", "flutter"].contains(&parent.kind.as_str())
-                    })
-                {
-                    return true;
-                }
-            }
-        }
-        false
     }
     fn manifest(&mut self, path: &Path) -> Option<String> {
         let meta = fs::symlink_metadata(path).ok()?;
@@ -144,6 +138,7 @@ impl Scan {
             kind: String::new(),
             platforms: Vec::new(),
             evidence: Vec::new(),
+            builds: BTreeMap::new(),
         };
         self.classify_package_json(path, names, &mut candidate);
         if candidate.kind.is_empty()
@@ -197,8 +192,8 @@ impl Scan {
                         })
                         .cloned(),
                 );
-                let manifest = path.join("src/main/AndroidManifest.xml").is_file()
-                    || path.join("app/src/main/AndroidManifest.xml").is_file();
+                let manifest = native::file(path, "src/main/AndroidManifest.xml")
+                    || native::file(path, "app/src/main/AndroidManifest.xml");
                 if manifest {
                     candidate.kind = "android-studio".into();
                     candidate.platforms.push("android".into());
@@ -215,13 +210,14 @@ impl Scan {
         if ["react", "vue", "vite", "web"].contains(&candidate.kind.as_str()) {
             candidate.platforms.push("web".into());
         }
-        if ["expo", "react-native", "flutter"].contains(&candidate.kind.as_str()) {
+        if candidate.is_framework() {
             for platform in ["ios", "android", "macos", "windows", "linux", "web"] {
-                if path.join(platform).is_dir() {
+                if fs::symlink_metadata(path.join(platform)).is_ok_and(|m| m.is_dir()) {
                     candidate.platforms.push(platform.into());
                 }
             }
         }
+        self.suggest_builds(path, names, &mut candidate);
         Some(candidate)
     }
     fn directory(&mut self, path: &Path, depth: usize, recurse: bool) -> Result<()> {
@@ -326,34 +322,22 @@ pub(crate) fn discover(root: &Path, paths: &[PathBuf]) -> Result<Discovery> {
                     kind: "custom".into(),
                     platforms: Vec::new(),
                     evidence: Vec::new(),
+                    builds: BTreeMap::new(),
                 });
             }
         }
     }
-    let parents = scan.result.candidates.clone();
     if paths.is_empty() {
-        scan.result.candidates.retain(|candidate| {
-            !parents.iter().any(|parent| {
-                ["expo", "react-native", "flutter"].contains(&parent.kind.as_str())
-                    && ["xcode", "gradle", "android-studio", "web"]
-                        .contains(&candidate.kind.as_str())
-                    && candidate.path != parent.path
-                    && (if candidate.kind == "xcode" {
-                        &["ios", "macos"][..]
-                    } else if candidate.kind == "web" {
-                        &["web"][..]
-                    } else {
-                        &["android"][..]
-                    })
-                    .iter()
-                    .any(|platform| {
-                        Path::new(&candidate.path).starts_with(
-                            Path::new(if parent.path == "." { "" } else { &parent.path })
-                                .join(platform),
-                        )
-                    })
-            })
-        });
+        let frameworks: BTreeSet<_> = scan
+            .result
+            .candidates
+            .iter()
+            .filter(|app| app.is_framework())
+            .map(|app| PathBuf::from(if app.path == "." { "" } else { &app.path }))
+            .collect();
+        scan.result
+            .candidates
+            .retain(|app| !app.generated(&root, |parent| frameworks.contains(parent)));
     }
     scan.result.candidates.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(scan.result)

@@ -1,19 +1,28 @@
 # Configure several projects
 
-Start the project wizard from your repository:
+Run `testrun project list` to see configured apps or discover candidates.
+To save project settings, start in the directory you want to share as the root.
 
 ```sh
 testrun init
 ```
 
-The wizard detects likely applications, lets you select them with Space and
-Enter, confirms each framework and offers platform profiles. It prints the
-complete proposed configuration before asking to create it. Cancellation writes
-nothing. Existing configuration in `testrun.yml` or `.config/testrun.yml`, or
-their `testrun.local.yml` overlays, is preserved and initialization refuses to
-replace it; inspect it with `config show` or `project list`. Use
+For one clear match, review the proposed files and confirm once. For several
+apps, select the ones you want with Space and Enter. Cancellation writes nothing.
+Repeating plain `init` validates existing settings without rewriting them.
+Inspect them with `config show` or `project list`. Use
 `--config PATH` to create a different file, as described in
 [Configuration file location](#configuration-file-location).
+
+Discovery reads files without running scripts. It can suggest a simulator build
+for a single Xcode project with a matching shared Debug app scheme, an emulator
+build for a conventional Gradle or React Native Android app, and debug builds
+for Flutter apps with a main entry point. Inspect `init --dry-run --json` for
+the exact recipe. Check flavors, environments and scheme choices before running
+a build. Profiles without a build need a recipe before you can build them.
+For example, if `project list` reports project `mobile` with an `ios` build,
+run `testrun build start ios --app mobile --project . --install --launch --target simulator:SELECTED-UUID`.
+Builds run project code. Use only a checkout you trust.
 
 Inspect detection without prompts or writes, or choose explicit applications:
 

@@ -71,9 +71,28 @@ impl Reader {
         match name {
             "target_list" => Server::discover(&self.0, super::arguments::parse(args)?).await,
             "doctor" => {
+                super::arguments::only_fields(&args, &["targetId"])?;
+                if args.get("targetId").is_none() {
+                    let root = std::env::current_dir().map_err(|_| {
+                        Error::new("CONFIG_PATH", "Project directory is unavailable")
+                    })?;
+                    let loaded = crate::configuration::optional(&root, None)?;
+                    if let Some(project) = &loaded {
+                        crate::configuration::check(project)?;
+                    }
+                    return Ok(
+                        json!({"configuration":if loaded.is_some() {"valid"} else {"absent"},"targetChecked":false}),
+                    );
+                }
                 let target = super::arguments::field(&args, "targetId")?;
                 if target.starts_with("android:") {
                     crate::android::Android::default().doctor(target).await
+                } else if target.starts_with("simulator:") {
+                    let found = self.0.refresh("simulator").await?.into_iter()
+                        .find(|t| t.identity.target_id == target)
+                        .ok_or_else(|| Error::new("TARGET_NOT_FOUND", "Simulator unavailable. List installed simulators.")
+                            .details(json!({"next":{"tool":"target_list","arguments":{"kind":"simulator","compact":true}}})))?;
+                    Ok(json!({"targetId":target,"state":found.state,"connected":null}))
                 } else {
                     crate::device_setup::doctor(target).await
                 }
@@ -188,12 +207,51 @@ impl Server {
                 })
                 .transpose()?;
         }
+        if list.compact {
+            for row in &mut page.items {
+                row.as_object_mut().unwrap().retain(|key, value| {
+                    !value.is_null()
+                        && matches!(
+                            key.as_str(),
+                            "targetId"
+                                | "name"
+                                | "platform"
+                                | "kind"
+                                | "model"
+                                | "osVersion"
+                                | "runtime"
+                                | "state"
+                                | "transport"
+                                | "pairingState"
+                                | "readiness"
+                        )
+                });
+            }
+        }
         let mut result = json!({"targets":page.items,"nextCursor":page.next_cursor});
+        if list.compact
+            && list.cursor.is_none()
+            && result["nextCursor"].is_null()
+            && matches!(list.kind.as_deref(), Some("simulator" | "android"))
+            && let Some(next) = suggested_connection(&page.items)
+        {
+            result["next"] = next;
+        }
         if !unavailable.is_empty() {
             result["unavailable"] = json!(unavailable);
         }
         Ok(result)
     }
+}
+
+// A discovery hint never authorizes booting a device or taking someone's lease.
+fn suggested_connection(rows: &[Value]) -> Option<Value> {
+    let mut running = rows.iter().filter(|row| row["state"] == "Booted");
+    let one = running.next()?;
+    running
+        .next()
+        .is_none()
+        .then(|| json!({"tool":"connect","arguments":{"targetId":one["targetId"]}}))
 }
 
 async fn attach_readiness<F, Fut>(targets: Vec<Value>, deadline: Instant, probe: F) -> Vec<Value>

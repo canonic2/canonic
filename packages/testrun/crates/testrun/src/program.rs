@@ -1126,6 +1126,9 @@ impl Owners {
         }
         let kind = Kind::parse(args["kind"].as_str().unwrap_or_default())
             .ok_or_else(|| Error::invalid("Unknown kind"))?;
+        if args.get("waitMs").is_some() && kind != Kind::Command {
+            return Err(Error::invalid("waitMs requires kind command"));
+        }
         let launch = launch_from(&args)?;
         let root = match args["root"].as_str() {
             Some(root) => PathBuf::from(root),
@@ -1187,12 +1190,48 @@ impl Owners {
                 return Err(error);
             }
         };
-        let result = session.describe();
         self.sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id, session);
-        Ok(result)
+            .insert(id, session.clone());
+        Ok(session.connected(&args).await)
+    }
+}
+
+impl Session {
+    async fn connected(&self, args: &Value) -> Value {
+        let wait_ms = args["waitMs"].as_u64().unwrap_or(1000).min(10_000);
+        if self.kind == Kind::Command && wait_ms > 0 {
+            let deadline = Instant::now() + Duration::from_millis(wait_ms);
+            self.shared
+                .until(deadline, |state| state.exit.as_ref().map(|_| ()))
+                .await;
+        }
+        let mut result = if args["compact"] == true {
+            json!({"targetId":self.id,"kind":self.kind,"state":self.state(),"isolation":self.applied,
+                "sha256":self.binary.as_ref().map(|binary| &binary.digest)})
+        } else {
+            self.describe()
+        };
+        if self.kind == Kind::Command {
+            // Read exit and both streams under the same lock, after the pipe pumps settle.
+            let state = self.shared.lock();
+            result["state"] = json!(self.state_of(&state));
+            if let Some(exit) = &state.exit {
+                let read = state.transcript.read(1, 4096);
+                result["exit"] = json!(exit);
+                result["output"] =
+                    json!({"entries":read.entries,"truncatedBefore":read.skipped,"more":read.more});
+                if read.more {
+                    result["nextCursor"] = json!(state.transcript.cursor(&self.id, read.next));
+                }
+            } else {
+                result["next"] = json!({"tool":"wait","arguments":{"targetId":self.id,"exit":true,"timeoutMs":10000}});
+            }
+        } else if let Driver::Mcp(client) = &self.driver {
+            result["mcp"] = client.status();
+        }
+        result
     }
 }
 

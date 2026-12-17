@@ -72,6 +72,8 @@ pub(super) struct EndRun {
 #[serde(deny_unknown_fields)]
 pub(super) struct ListTargets {
     #[serde(default)]
+    pub(super) compact: bool,
+    #[serde(default)]
     pub(super) probe: bool,
     pub(super) kind: Option<String>,
     pub(super) state: Option<String>,

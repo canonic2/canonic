@@ -204,7 +204,7 @@ impl Protocol {
                 Err(error)
             } else if managed {
                 client.call(&name, arguments).await
-            } else if name == "target_list" {
+            } else if name == "target_list" && arguments["compact"] != true {
                 match reader.call(&name, arguments).await {
                     Ok(list) => Ok(client.with_held_capabilities(list).await),
                     error => error,

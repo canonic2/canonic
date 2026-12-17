@@ -378,11 +378,14 @@ pub(crate) fn normalized(loaded: &Loaded) -> Value {
         legacy::normalize(&loaded.value)
     }
 }
-pub(crate) fn inspect(loaded: &Loaded, selected: Option<&str>) -> Result<Value> {
-    let value = normalized(loaded);
+pub(super) fn validation_errors(
+    loaded: &Loaded,
+    value: &Value,
+    selected: Option<&str>,
+) -> Vec<Error> {
     let mut errors = Vec::new();
     let shared = decode_project(&json!({"root":".","kind":"custom"})).unwrap();
-    if let Err(error) = references(&shared, &value) {
+    if let Err(error) = references(&shared, value) {
         errors.push(error);
     }
     for (name, project) in value["projects"].as_object().into_iter().flatten() {
@@ -396,13 +399,17 @@ pub(crate) fn inspect(loaded: &Loaded, selected: Option<&str>) -> Result<Value> 
                 .map_or(Ok(()), |value| {
                     decode_project(value).and_then(|p| references(&p, &loaded.base))
                 })
-                .and_then(|()| decode_project(project).and_then(|p| references(&p, &value)))
+                .and_then(|()| decode_project(project).and_then(|p| references(&p, value)))
             {
                 errors.push(argument(error, name));
             }
         }
     }
-    let mut configuration = value;
+    errors
+}
+pub(crate) fn inspect(loaded: &Loaded, selected: Option<&str>) -> Result<Value> {
+    let mut configuration = normalized(loaded);
+    let errors = validation_errors(loaded, &configuration, selected);
     super::redact(&mut configuration);
     Ok(
         json!({"valid":errors.is_empty(),"root":loaded.root,"location":loaded.describe(),"sourceVersion":loaded.document.version,"configuration":configuration,"errors":errors,"sources":loaded.sources,"provenance":loaded.provenance,"coreKinds":CORE_KINDS}),
@@ -445,7 +452,13 @@ pub(crate) fn list(loaded: &Loaded, args: &Value) -> Result<Value> {
                 });
             Ok(match decoded {
                 Ok(project) => {
-                    json!({"project":name,"kind":project.kind,"core":CORE_KINDS.contains(&project.kind.as_str()),"root":loaded.root.join(&project.root),"profiles":project.profiles.keys().collect::<Vec<_>>(),"valid":true})
+                    let builds: BTreeMap<_, _> = project
+                        .profiles
+                        .iter()
+                        .filter(|(_, profile)| profile.build.is_some())
+                        .map(|(id, profile)| (id, &profile.target_kind))
+                        .collect();
+                    json!({"project":name,"kind":project.kind,"core":CORE_KINDS.contains(&project.kind.as_str()),"root":loaded.root.join(&project.root),"profiles":project.profiles.keys().collect::<Vec<_>>(),"builds":builds,"valid":true})
                 }
                 Err(error) => json!({"project":name,"valid":false,"error":argument(error,name)}),
             })

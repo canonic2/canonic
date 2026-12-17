@@ -142,6 +142,26 @@ async fn onboarding_cli_and_mcp_share_discovery_selection_and_creation() {
     let configuration: Value =
         serde_json::from_slice(&std::fs::read(root.join("testrun.yml")).unwrap()).unwrap();
     assert_eq!(configuration, selected["configuration"]);
+    let file = root.join("testrun.yml");
+    let authored = format!("# local comments\n{configuration}\n");
+    std::fs::write(&file, &authored).unwrap();
+    let repeat = Command::new(env!("CARGO_BIN_EXE_testrun"))
+        .arg("init")
+        .current_dir(&root)
+        .output()
+        .await
+        .unwrap();
+    assert!(repeat.status.success(), "{repeat:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), authored);
+    std::fs::write(&file, "version: [").unwrap();
+    let broken = Command::new(env!("CARGO_BIN_EXE_testrun"))
+        .args(["init", "--yes"])
+        .current_dir(&root)
+        .output()
+        .await
+        .unwrap();
+    assert!(!broken.status.success());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "version: [");
 }
 
 #[tokio::test]

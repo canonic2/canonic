@@ -72,6 +72,7 @@ fn validate_key(key: &[u8], explicit: bool) -> Result<()> {
     }
 }
 pub(in crate::configuration::onboarding) fn page(
+    tool: &str,
     root: &Path,
     paths: &[PathBuf],
     args: &Value,
@@ -80,10 +81,7 @@ pub(in crate::configuration::onboarding) fn page(
     let root = root
         .canonicalize()
         .map_err(|_| Error::new("CONFIG_PATH", "Project root is unavailable"))?;
-    let scope = crate::pagination::scope(
-        "project_discover",
-        &(&root, paths, crate::pagination::filters(args)),
-    )?;
+    let scope = crate::pagination::scope(tool, &(&root, paths, crate::pagination::filters(args)))?;
     let (request, after) = crate::pagination::request(args, &scope)?;
     let mut pending = selected_directories(&root, paths)?;
     let explicit = !paths.is_empty();
@@ -153,10 +151,16 @@ pub(in crate::configuration::onboarding) fn page(
                 kind: "custom".into(),
                 platforms: Vec::new(),
                 evidence: Vec::new(),
+                builds: BTreeMap::new(),
             })
         });
         if let Some(candidate) = candidate {
-            if !explicit && scan.generated(&candidate) {
+            if !explicit
+                && candidate.generated(&root, |parent| {
+                    scan.classify(&root.join(parent), &BTreeSet::new())
+                        .is_some_and(|app| app.is_framework())
+                })
+            {
                 continue;
             }
             if !builder.push(json!(candidate), &Position::Keyset(key))? {
@@ -168,6 +172,6 @@ pub(in crate::configuration::onboarding) fn page(
     let warnings_total = scan.result.warnings.len();
     scan.result.warnings.truncate(16);
     Ok(
-        json!({"root":root,"candidates":page.items,"nextCursor":page.next_cursor,"warnings":scan.result.warnings,"warnings_total":warnings_total,"scanDepth":6,"deeperProjects":{"tool":"project_discover","arguments":{"root":root,"paths":["relative/deeper/directory"]}},"incompleteManifests":scan.result.truncated}),
+        json!({"root":root,"candidates":page.items,"nextCursor":page.next_cursor,"warnings":scan.result.warnings,"warnings_total":warnings_total,"scanDepth":6,"incompleteManifests":scan.result.truncated}),
     )
 }

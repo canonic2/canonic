@@ -1,5 +1,23 @@
 //! Builder mapping, explicit environment isolation and retained operation tests.
 use super::*;
+
+#[test]
+fn onboarding_compact_status_distinguishes_submission_launch_and_failed_install() {
+    let mut record = json!({"operationId":"op","settled":false,"stages":{"connect":{"state":"completed","result":{"targetId":"android:1"}}}});
+    let pending = summary(record.clone());
+    assert_eq!(pending["next"]["arguments"]["operationId"], "op");
+    assert_eq!(pending["stages"]["connect"], "completed");
+    record["settled"] = json!(true);
+    record["error"] = json!({"code":"INSTALL_FAILED"});
+    record["logBytes"] = json!(100);
+    let failed = summary(record.clone());
+    assert_eq!(failed["targetId"], "android:1");
+    assert_eq!(failed["log"]["tool"], "build_log");
+    assert!(failed.get("next").is_none());
+    record["error"] = Value::Null;
+    record["result"] = json!({"launch":{"result":{"observation":{"id":"fresh"}}}});
+    assert_eq!(summary(record)["observation"]["id"], "fresh");
+}
 fn request(root: &Path, profile: Value) -> Request {
     Request {
         root: None,
