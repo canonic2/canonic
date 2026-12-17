@@ -278,6 +278,7 @@ fn prepare_selection(
         planned.as_ref(),
         desired.as_mut(),
         &approved,
+        &handed_over,
         &mut files,
         repair_hooks,
     )?;
@@ -511,13 +512,19 @@ fn handed_over_with(
 }
 
 /// Plan native and publisher files, then keep only the default modes of agents the
-/// desired record still covers.
+/// desired record still covers. `handed_over` names the direct installations
+/// moving to the selected publisher.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one planning pass over native, MCP and publisher files"
+)]
 pub(in crate::review) fn prepare_files(
     root: &Path,
     choice: IntegrationChoice,
     previous: Option<&Registration>,
     mut desired: Option<&mut Registration>,
     approved: &[String],
+    handed_over: &[String],
     files: &mut Vec<files::Change>,
     repair_hooks: bool,
 ) -> Result<(), Error> {
@@ -537,6 +544,7 @@ pub(in crate::review) fn prepare_files(
         previous,
         desired.as_deref_mut(),
         approved,
+        handed_over,
         files,
     )?;
     let replace_legacy = choice.contains("claude")
@@ -635,6 +643,7 @@ pub(in crate::review) fn prepare_host(
     previous: Option<&Registration>,
     desired: Option<&mut Registration>,
     approved: &[String],
+    handed_over: &[String],
     files: &mut Vec<files::Change>,
 ) -> Result<(), Error> {
     let old = previous.and_then(|r| r.definition.as_ref());
@@ -651,7 +660,8 @@ pub(in crate::review) fn prepare_host(
         return Ok(());
     };
     let binary = (!removing).then_some(desired.binary.as_path());
-    desired.definition = host_definition::prepare(host, root, old, binary, true, approved, files)?;
+    desired.definition =
+        host_definition::prepare(host, root, old, binary, Some(handed_over), approved, files)?;
     Ok(())
 }
 

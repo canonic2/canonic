@@ -707,6 +707,10 @@ fn revision_paths(reach: &Reach<'_>, rest: &[&str]) -> Finding {
     )
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one parsed command line"
+)]
 struct Invocation<'a> {
     arguments: &'a [&'a str],
     subcommand: &'a str,
