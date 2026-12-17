@@ -707,6 +707,10 @@ fn revision_paths(reach: &Reach<'_>, rest: &[&str]) -> Finding {
     )
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag records an independent fact about Git's global options"
+)]
 struct Invocation<'a> {
     arguments: &'a [&'a str],
     subcommand: &'a str,
