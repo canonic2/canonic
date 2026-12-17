@@ -53,36 +53,9 @@ pub(crate) fn verify_mcp_connection_at(
     Ok(())
 }
 
-/// Administration path candidates supplied by adapters and core state.
-/// The historical interceptor folder additionally requires retained ownership.
-pub(crate) fn protected_files() -> &'static [&'static str] {
-    static PATHS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    PATHS.get_or_init(|| {
-        [
-            crate::layout::SHIELD,
-            crate::layout::GROUPED_BUNDLE,
-            ".mcp.json",
-            ".opencode/plugins",
-            ".opencode/tool",
-            ".opencode/tools",
-            ".github/hooks",
-        ]
-        .into_iter()
-        .chain(agents::ADAPTERS.iter().flat_map(|a| {
-            std::iter::once(a.spec().hooks_path)
-                .chain(a.spec().mcp_path)
-                .chain(a.spec().prefix_rules_path)
-                .chain(a.spec().settings_paths.iter().copied())
-        }))
-        .chain(host_definition::paths())
-        .chain(mcp_surfaces::project_paths().iter().copied())
-        .chain([legacy::BASE])
-        // Codex configuration follows ordinary policy, including explicit
-        // denials, rather than the automatic agent-settings guard.
-        .filter(|path| *path != ".codex/config.toml")
-        .collect()
-    })
-}
+/// The policy bundle folders agents never change directly. Agent settings
+/// files such as `.mcp.json` follow `access_paths` like any other file.
+pub(crate) const POLICY_BUNDLES: [&str; 2] = [crate::layout::SHIELD, crate::layout::GROUPED_BUNDLE];
 mod choice;
 pub(crate) mod host_definition;
 pub(crate) use choice::IntegrationChoice;
@@ -93,7 +66,6 @@ mod codex_permissions;
 mod connections;
 pub(crate) use activation::resume_launch as resume_mcp_launch;
 pub(in crate::review) mod legacy;
-pub(crate) use legacy::BASE as LEGACY_INTERCEPTOR_PATH;
 pub(crate) mod mcp_surfaces;
 
 /// All setup integration IDs in canonical order: Hub first, then every `canonic-agent-kit` surface.
@@ -288,34 +260,6 @@ pub(crate) fn has_legacy_interceptor(root: &Path) -> bool {
         .ok()
         .flatten()
         .is_some_and(|registration| registration.interceptor.is_some())
-}
-
-/// A reserved spelling alone does not make an ordinary skill an owned plugin.
-pub(crate) fn protects_legacy_path(path: &Path) -> bool {
-    let parts: Vec<_> = path.components().collect();
-    let owned: Vec<_> = Path::new(legacy::BASE).components().collect();
-    parts
-        .windows(owned.len())
-        .enumerate()
-        .any(|(start, window)| {
-            window.iter().zip(&owned).all(|(left, right)| {
-                crate::location::native_name(left.as_os_str(), right.as_os_str())
-            }) && legacy_path_owned(&parts[..start].iter().collect::<std::path::PathBuf>())
-        })
-}
-
-fn legacy_path_owned(root: &Path) -> bool {
-    match review::storage::Store::open(root) {
-        Ok(store) => store
-            .read_diagnostic_checkpoint()
-            .and_then(|(state, _)| registration(&state.operator))
-            .map_or(true, |registered| {
-                registered.is_some_and(|r| r.interceptor.is_some())
-            }),
-        Err(Error::Missing) => false,
-        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => true,
-    }
 }
 
 pub(in crate::review) fn read_file(root: &Path) -> Result<Option<String>, Error> {

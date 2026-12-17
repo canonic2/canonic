@@ -2,7 +2,6 @@
 mod diagnostics;
 pub(crate) mod integrations;
 mod packs;
-mod path_access;
 mod presentation;
 mod project_files;
 mod registries;
@@ -314,7 +313,6 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
             }
             Ok(receipt)
         }
-        PublicCommand::Protection(_) => path_access::configure(&context, input.json),
         PublicCommand::Session(crate::cli::public::Session {
             command: crate::cli::public::SessionCommand::Grant(command),
         }) => session_grants::run(&context, command, input.json),

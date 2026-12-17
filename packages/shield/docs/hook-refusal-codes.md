@@ -94,7 +94,7 @@ to evaluate it against current policy.
 ### `handoff-failed`
 
 Shield could not verify authorization at handoff. The refusal names the step
-that failed, such as reading the protected path settings, checking a read
+that failed, such as reading the agent mode settings, checking a read
 approval or checking session grants, and its cause when known. Follow that
 cause; otherwise run `shield doctor` and resolve the reported problem before
 retrying.

@@ -72,7 +72,7 @@ pub(crate) fn reconsider(context: &Context, args: &Value) -> Result<Value, Error
             .scope
             .clone())
     })?;
-    let scope_checks = super::scope::check_git(context, &scope)?;
+    let scope_checks = super::scope::check_git(context, &scope);
     store(context)?.update_checkpoint(context, &|| Ok(()), |state| {
         state.check_operations()?;
         super::super::session_modes::require_legacy(context)?;

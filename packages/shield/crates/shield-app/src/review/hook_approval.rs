@@ -195,8 +195,8 @@ impl HookRequest {
     }
 }
 
-fn access(state: &State) -> Value {
-    json!(super::settings::path_access(&state.settings))
+fn access(_state: &State) -> Value {
+    super::path_access::recorded_access()
 }
 
 pub(super) fn validate(state: &State) -> Result<(), Error> {
@@ -767,8 +767,8 @@ fn unapprovable(row: &HookRequest, state: &State) -> Option<Unapprovable> {
         })
     } else if !row.current(state) {
         Some(Unapprovable {
-            single: "policy or protection settings changed since this request; repeat the call to get a new request_id",
-            reason: "policy or protection settings changed since it was refused",
+            single: "policy changed since this request; repeat the call to get a new request_id",
+            reason: "policy changed since it was refused",
             recovery: RENEW_IT,
         })
     } else {
@@ -952,8 +952,8 @@ fn group_message(rows: &[&HookRequest]) -> String {
     of_them(
         &mut text,
         count(|s| s.settings_change),
-        "changes agent settings.",
-        "change agent settings.",
+        "changes the agent's own configuration folder.",
+        "change the agent's own configuration folder.",
     );
     of_them(
         &mut text,
@@ -1003,7 +1003,7 @@ fn describe(text: &mut String, summary: &Summary, cwd: &str) {
     }
     if summary.settings_change {
         text.push_str(
-            "\nChanging agent settings can turn off Shield's protection or the confirmation this question relies on.",
+            "\nChanging the agent's own configuration folder can turn off Shield's protection or the confirmation this question relies on.",
         );
     }
     if summary.policy_change {

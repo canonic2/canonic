@@ -149,14 +149,12 @@ fn settings_of_an_earlier_checkpoint_move_into_the_local_file() {
     let state = Store::open(root.path()).unwrap().read_checkpoint().unwrap();
     assert!(!state.settings.history_enabled);
     let text = local(&root);
-    for written in [
-        "enabled: false",
-        "limit: 300",
-        "enforcement: disabled",
-        "agent_settings_read: allow",
-    ] {
+    for written in ["enabled: false", "limit: 300", "enforcement: disabled"] {
         assert!(text.contains(written), "{written}: {text}");
     }
+    // Protected file access is retired: access_paths decides those files, so
+    // the old choice is dropped rather than carried into the policy files.
+    assert!(!text.contains("protection"), "{text}");
     // The checkpoint no longer holds them.
     let raw = stored(&root);
     for key in ["history_enabled", "history_limit", "enforcement"] {
@@ -166,12 +164,6 @@ fn settings_of_an_earlier_checkpoint_move_into_the_local_file() {
     let state = Store::open(root.path()).unwrap().read_checkpoint().unwrap();
     assert!(!state.settings.history_enabled);
     assert_eq!(state.settings.history_limit, 300);
-    assert_eq!(
-        crate::review::path_access::current(root.path())
-            .unwrap()
-            .agent_settings_read,
-        crate::review::path_access::Read::Allow
-    );
 }
 
 #[test]

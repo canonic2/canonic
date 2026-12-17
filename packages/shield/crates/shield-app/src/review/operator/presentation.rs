@@ -531,7 +531,6 @@ fn primary_result(command: &PublicCommand, value: &Value) -> String {
             label(&value["mapping_digest"]),
             label(&value["policy_lineage"])
         ),
-        PublicCommand::Protection(_) => setup::protection(value),
         PublicCommand::Enable | PublicCommand::Disable => {
             let mut output = format!(
                 "Shield is {} for this project.\n",

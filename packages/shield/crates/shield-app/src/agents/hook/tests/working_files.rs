@@ -1678,10 +1678,7 @@ fn working_files_resource_scope_covers_writes_but_not_read_only_or_foreign_paths
 fn git_output_requires_writable_destinations_and_preserves_protected_paths() {
     let fixture = ScopedWorkingFiles::new();
     let ScopedWorkingFiles {
-        project,
-        scratch,
-        foreign,
-        ..
+        scratch, foreign, ..
     } = &fixture;
     let git = |args: &str, scoped: bool| {
         fixture.evaluate(
@@ -1691,18 +1688,11 @@ fn git_output_requires_writable_destinations_and_preserves_protected_paths() {
     };
     let patch = scratch.join("review.diff");
     let diff = format!("diff base head --output='{}'", patch.display());
-    // Ordinary diff inspection needs no settings-read grant, while its output
+    // Ordinary diff inspection needs no read grant, while its output
     // destination must still be writable under the active path policy.
     let inspection = git(&diff, true);
     assert_eq!(inspection["decision"], "allow", "{inspection}");
     assert_eq!(git(&diff, false)["decision"], "ask");
-    review::path_access::configure_fixture(
-        project,
-        review::path_access::PathAccess {
-            agent_settings_read: review::path_access::Read::Allow,
-            ..Default::default()
-        },
-    );
     for command in [diff, format!("show HEAD --output '{}'", patch.display())] {
         let scoped = git(&command, true);
         assert_eq!(scoped["decision"], "allow", "{command}: {scoped}");
@@ -1849,6 +1839,90 @@ fn working_files_relocated_configuration_remains_protected_inside_temporary_root
     }
 }
 
+/// One native shell decision in `project` with the given working files.
+#[cfg(unix)]
+fn native_shell(
+    project: &Path,
+    context: &crate::review::Context,
+    scope: &WorkingFiles,
+    agent: &str,
+    source: &str,
+    approval: NativeApproval,
+) -> Value {
+    protocol::evaluate_native(
+        project,
+        &serde_json::to_vec(
+            &json!({"protocol_version":1,"request_id":"native-shell-acme",
+            "expected_project_id":context.project_id,"cwd":project,
+            "operation":{"kind":"shell","source":source,"dialect":"bash"},
+            "host":null,"approval_request_id":null}),
+        )
+        .unwrap(),
+        &json!({}),
+        NativeContext {
+            integration: agent,
+            event: Event::Before,
+            approval,
+            session_mode: crate::review::session_modes::Mode::Default,
+            context_complete: true,
+            working_files: Some(scope),
+        },
+        None,
+        &|_| {},
+    )
+    .0
+}
+
+#[cfg(unix)]
+#[test]
+fn the_agents_own_configuration_folder_outside_the_project_keeps_shield_review() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let parent = fixture.path().canonicalize().unwrap();
+    let project = parent.join("project");
+    let scratch = parent.join("temporary");
+    let config = scratch.join("acme-agent/configuration");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    let settings = config.join("settings.json");
+    fs::write(&settings, "{}").unwrap();
+    let context = scoped_project(&project);
+    // The folder sits inside a temporary working folder, so location rules
+    // admit it and only the folder's own protection decides.
+    let scope = WorkingFiles {
+        write: vec![scratch],
+        protected: vec![config.clone()],
+        ..WorkingFiles::default()
+    };
+    for agent in ["claude", "codex"] {
+        // A change there can be approved once; it is not fixed protected state.
+        let write = native_shell(
+            &project,
+            &context,
+            &scope,
+            agent,
+            &format!("printf acme > '{}'", settings.display()),
+            NativeApproval::Prompt,
+        );
+        assert_eq!(write["decision"], "deny", "{agent}: {write}");
+        assert_eq!(write["code"], "protected-access", "{agent}: {write}");
+        assert_eq!(write["fixed_protection"], false, "{agent}: {write}");
+    }
+    // A read may reach credentials. It keeps Shield's one-time approval even
+    // in Claude Code auto mode with Shield review off: auto mode never
+    // decides it.
+    let read = native_shell(
+        &project,
+        &context,
+        &scope,
+        "claude",
+        &format!("cat '{}'", settings.display()),
+        NativeApproval::ShieldReview,
+    );
+    assert_eq!(read["decision"], "ask", "{read}");
+    assert_eq!(read["code"], "sensitive-read", "{read}");
+    assert_eq!(read["disposition"], "blocked", "{read}");
+}
+
 #[cfg(unix)]
 #[test]
 fn relative_writes_after_cd_into_a_new_folder_use_that_folder() {
@@ -1867,28 +1941,14 @@ fn relative_writes_after_cd_into_a_new_folder_use_that_folder() {
         ..WorkingFiles::default()
     };
     let shell = |agent: &str, source: String| {
-        protocol::evaluate_native(
+        native_shell(
             &project,
-            &serde_json::to_vec(
-                &json!({"protocol_version":1,"request_id":"cd-new-folder-acme",
-                "expected_project_id":context.project_id,"cwd":project,
-                "operation":{"kind":"shell","source":source,"dialect":"bash"},
-                "host":null,"approval_request_id":null}),
-            )
-            .unwrap(),
-            &json!({}),
-            NativeContext {
-                integration: agent,
-                event: Event::Before,
-                approval: NativeApproval::Prompt,
-                session_mode: crate::review::session_modes::Mode::Default,
-                context_complete: true,
-                working_files: Some(&scope),
-            },
-            None,
-            &|_| {},
+            &context,
+            &scope,
+            agent,
+            &source,
+            NativeApproval::Prompt,
         )
-        .0
     };
     let sub = scratch.join("sub");
     for agent in ["claude", "codex"] {

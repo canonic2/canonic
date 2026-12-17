@@ -182,8 +182,9 @@ fn permitted(reason: &str) -> Reply {
 }
 
 /// Names the protected path, why the request was refused and
-/// what the agent can do instead. Policy files and agent settings are refused
-/// only for changes, since reading them is ordinary policy or asks the user;
+/// what the agent can do instead. Policy files and an agent's own
+/// configuration folder are refused only for changes, since reading them is
+/// ordinary policy or asks the user;
 /// any command Shield cannot model counts as a change.
 fn protected_access(path: &str, group: Option<&str>) -> String {
     let path = format!("`{path}`");
@@ -204,7 +205,7 @@ fn protected_access(path: &str, group: Option<&str>) -> String {
             "{PROTECTED_ACCESS} This command counts as a change to {path}, a policy file Shield protects. Propose policy changes with policy_propose."
         ),
         _ => format!(
-            "{PROTECTED_ACCESS} This request is treated as an edit to {path}, which can disable agent protection."
+            "{PROTECTED_ACCESS} This request is treated as an edit to {path}, in the agent's own configuration folder outside the approved folders."
         ),
     }
 }
@@ -888,7 +889,7 @@ fn printed_settings(receipt: &Value, operation: &Value) -> Option<String> {
     let name = Path::new(path).file_name()?.to_str()?;
     (!operation["source"].as_str()?.contains(name)).then(|| {
         format!(
-            "This command can print `{path}`, which may hold credentials. Limit it to paths that leave agent settings out; otherwise continue without them."
+            "This command can print `{path}`, which may hold credentials. Limit it to paths that leave the agent's configuration folder out; otherwise continue without them."
         )
     })
 }
@@ -919,14 +920,14 @@ fn sensitive_prompt(
             decision: Decision::Ask,
             agent_context: None,
             reason: format!(
-                "Shield: approval required. This reads .mcp.json or agent hook settings{path}, which may hold credentials. {}",
+                "Shield: approval required. This reads the agent's own configuration folder{path}, which may hold credentials. {}",
                 adapter.spec().approval_action
             ),
         });
     }
     if receipt["code"] == "policy-file-unknown" {
         let settings = if receipt["git_restoration"]["settings_change"] == true {
-            " It also changes protected agent settings, which can turn off Shield's protection or its confirmation."
+            " It also changes the agent's own configuration folder, which can turn off Shield's protection or its confirmation."
         } else {
             ""
         };

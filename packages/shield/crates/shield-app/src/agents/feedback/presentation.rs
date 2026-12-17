@@ -48,7 +48,7 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
                 Some("state" | "folder" | "ignore") => "it protects Shield's review history and cache",
                 Some("policy") => "it protects the active policy",
                 Some("working-root") => "it is a temporary or session working-folder root",
-                _ => "it protects the agent's security settings",
+                _ => "it is in the agent's own configuration folder, outside the approved folders",
             };
             format!("Access to `{path}` is restricted because {why}.")
         }
@@ -267,9 +267,11 @@ mod tests {
             std::io::ErrorKind::StorageFull,
             "/srv/acme/.shield/state: No space left on device",
         );
-        let detail =
-            crate::failure_cause::Cause::new(crate::failure_cause::Stage::PathAccess, Some(&full))
-                .message();
+        let detail = crate::failure_cause::Cause::new(
+            crate::failure_cause::Stage::NativeSettings,
+            Some(&full),
+        )
+        .message();
         for code in [
             "handoff-failed",
             "runtime-unavailable",
@@ -286,7 +288,7 @@ mod tests {
                     output["permissionDecisionReason"].as_str().unwrap(),
                     output["additionalContext"].as_str().unwrap(),
                 ] {
-                    assert!(text.contains("read its protected path settings"), "{text}");
+                    assert!(text.contains("read its agent mode settings"), "{text}");
                     assert!(text.contains("the disk is full"), "{text}");
                     assert!(text.contains("Free disk space"), "{text}");
                     assert!(text.contains(code), "{text}");

@@ -352,7 +352,8 @@ and operator workflows. Start with the module for the behavior you are changing:
 | Pack discovery, acquisition and candidate preparation | `crates/shield-app/src/review/packs.rs`, `crates/shield-app/src/review/packs/`, `crates/shield-app/src/review/registries.rs` |
 | Writing the policy files, writer lease and connection publication | `crates/shield-app/src/review/files/write.rs`, `crates/shield-app/src/review/publication.rs`, `crates/shield-app/src/review/publication/`, `crates/shield-app/src/review/changes/diff.rs` |
 | CLI questions, reviews and confirmation | `crates/shield-app/src/review/operator/` |
-| Agent configuration ownership and repair mechanics | `crates/shield-app/src/review/integrations.rs`, `crates/shield-app/src/review/integrations/`, `crates/shield-app/src/review/path_access.rs` |
+| Agent configuration ownership and repair mechanics | `crates/shield-app/src/review/integrations.rs`, `crates/shield-app/src/review/integrations/` |
+| Settings one native decision reads (default modes, auto-mode review) | `crates/shield-app/src/review/path_access.rs` |
 | Approval clocks and request-specific grants | `crates/shield-app/src/review/clock.rs`, `crates/shield-app/src/review/read_approval.rs`, `crates/shield-app/src/review/run_approval.rs` |
 | Following the policy files, disposable cache, and history | `crates/shield-app/src/review/files.rs`, `crates/shield-app/src/review/cache.rs`, `crates/shield-app/src/review/storage/history.rs`, `crates/shield-app/src/review/storage/history/correlation.rs` |
 | Contained object directories | `crates/shield-app/src/review/storage/objects.rs` |

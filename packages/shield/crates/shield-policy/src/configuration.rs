@@ -405,7 +405,7 @@ struct Document {
     #[serde(default)]
     enforcement: Option<settings::Enforcement>,
     #[serde(default)]
-    protection: Option<settings::Protection>,
+    protection: Option<settings::RetiredProtection>,
     #[serde(default)]
     default_mode: BTreeMap<String, settings::DefaultMode>,
     #[serde(default)]

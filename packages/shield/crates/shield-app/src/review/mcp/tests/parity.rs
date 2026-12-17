@@ -15,7 +15,6 @@ fn parity_catalog_covers_shared_cli_verbs_with_explicit_lifecycle_exceptions() {
         // `session token` issues launch tokens on the person's terminal only.
         "session grant",
         "session mode",
-        "protection",
         "docs",
         "policy",
         "mcp",

@@ -242,10 +242,8 @@ pub(super) fn run(base: Repo<'_>, owner: &Path, root: &Path, query: &Query) -> O
     // enrolled project's paths too when that repository contains them. An
     // explicit external policy selection stays unknown, never silently omitted.
     // Resolving reads the disk, so each name is resolved once for all paths.
-    let bundles: Vec<_> = crate::review::integrations::protected_files()
-        .iter()
-        .copied()
-        .chain([crate::layout::SHIELD, crate::layout::GROUPED_BUNDLE])
+    let bundles: Vec<_> = crate::review::integrations::POLICY_BUNDLES
+        .into_iter()
         .map(|name| (name, super::resolve_existing(&owner.join(name))))
         .collect();
     let mut selected = Vec::new();

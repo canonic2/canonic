@@ -257,17 +257,8 @@ fn google_antigravity_relative_file_paths_in_multiple_workspaces_never_auto_appr
                 assert_ne!(response["decision"], "auto_approve", "{tool}: {response}");
             }
         }
-        for (path, expected) in [
-            (project.join("acme.txt"), "auto_approve"),
-            (
-                project.join(".agents/hooks.json"),
-                if tool == "read_file" {
-                    "auto_approve"
-                } else {
-                    "deny"
-                },
-            ),
-        ] {
+        // Absolute paths resolve; agent settings follow project policy.
+        for path in [project.join("acme.txt"), project.join(".agents/hooks.json")] {
             let mut host = input("agy", project, tool, json!({"Path":path}));
             host["workspacePaths"] = json!([other, project]);
             let response = translate_for(
@@ -276,7 +267,7 @@ fn google_antigravity_relative_file_paths_in_multiple_workspaces_never_auto_appr
                 Event::Before,
                 &serde_json::to_vec(&host).unwrap(),
             );
-            assert_eq!(response["decision"], expected, "{tool}: {response}");
+            assert_eq!(response["decision"], "auto_approve", "{tool}: {response}");
         }
     }
 }

@@ -1,7 +1,7 @@
 //! One-time in-session grants: capture, person-confirmed issuance, exact
 //! single consumption, the follow-up callback and tamper refusal.
 use super::*;
-use crate::review::{self, path_access};
+use crate::review;
 
 struct Fixture {
     _root: assert_fs::TempDir,
@@ -262,7 +262,7 @@ fn a_group_accepted_in_one_form_allows_each_identical_retry_once() {
 
     let question = confirmation(&mcp, &args).unwrap();
     assert!(
-        question.contains("Accepting creates 2 separate one-time permissions. 1 of them overrides a rule that denies it. 1 of them changes agent settings."),
+        question.contains("Accepting creates 2 separate one-time permissions. 1 of them overrides a rule that denies it. 1 of them changes the agent's own configuration folder."),
         "{question}"
     );
     let first = question.find("Request 1 of 2").unwrap();
@@ -907,22 +907,6 @@ fn an_unenrolled_connection_of_the_requesting_agent_is_told_why_it_cannot_approv
     ));
     // Nothing was issued.
     assert_eq!(pending(fixture.refuse("acme-discard")), first);
-}
-
-#[test]
-fn a_changed_protection_choice_invalidates_the_pending_request() {
-    let fixture = fixture();
-    let id = pending(fixture.refuse("acme-discard"));
-    path_access::configure_fixture(
-        fixture.root(),
-        path_access::PathAccess {
-            agent_settings_read: path_access::Read::Allow,
-            ..path_access::PathAccess::default()
-        },
-    );
-    let mcp = fixture.connection("codex");
-    assert!(confirmation(&mcp, &json!({"request_id":id})).is_err());
-    assert!(approve(&mcp, &json!({"request_id":id}), true).is_err());
 }
 
 #[test]

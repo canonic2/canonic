@@ -1,9 +1,9 @@
 //! Git commands that write working-tree files from content other than those
 //! files: checkouts and restores of paths, index checkouts, moves, removals,
 //! patches and stashes. Covering a policy file in `.shield` they are
-//! policy-file writes, which require a proposal or supported restoration review; covering another protected
-//! file, such as an agent's hook settings, they follow the protected-file
-//! access the policy files set. When the paths they write cannot be
+//! policy-file writes, which require a proposal or supported restoration
+//! review; covering an agent's own configuration folder outside the approved
+//! write roots they are refused. When the paths they write cannot be
 //! determined the user decides.
 //! Force staging also checks protected paths because it can include ignored
 //! files in the Git index.
@@ -17,7 +17,6 @@ use super::{Access, Invocation, Reach, classify, resolve_existing};
 #[cfg(test)]
 use crate::enforcement::protocol::native_gate::paths::Guard;
 use crate::enforcement::protocol::native_gate::paths::{Finding, Protection};
-use crate::review::path_access::Change;
 use std::path::{Path, PathBuf};
 mod query;
 pub(super) use query::{all_commits, worktree_root};
@@ -136,31 +135,24 @@ fn inspect_with(
 }
 
 fn protected_in(root: &Path, guard: super::super::Guard<'_>) -> impl Iterator<Item = PathBuf> {
-    let bundles = [crate::layout::SHIELD, crate::layout::GROUPED_BUNDLE];
-    let settings = crate::review::integrations::protected_files()
-        .iter()
-        .filter(move |path| {
-            guard.allow.agent_settings_change != Change::Allow && !bundles.contains(path)
+    crate::review::integrations::POLICY_BUNDLES
+        .into_iter()
+        .flat_map(move |bundle| {
+            let path = root.join(bundle);
+            if guard.explicit_access() {
+                super::super::PRIVATE_BUNDLE_ENTRIES
+                    .iter()
+                    .chain([&".gitignore"])
+                    .map(|name| path.join(name))
+                    .collect()
+            } else {
+                vec![path]
+            }
         })
-        .map(|path| root.join(path));
-    let bundles = bundles.into_iter().flat_map(move |bundle| {
-        let path = root.join(bundle);
-        if guard.explicit_access() {
-            super::super::PRIVATE_BUNDLE_ENTRIES
-                .iter()
-                .chain([&".gitignore"])
-                .map(|name| path.join(name))
-                .collect()
-        } else {
-            vec![path]
-        }
-    });
-    // Keep the policy bundle first in legacy tree-query guidance. A boolean
-    // answer reports a change in the queried group, not a specific file.
-    bundles.chain(settings).flat_map(|path| {
-        let physical = resolve_existing(&path);
-        [path, physical]
-    })
+        .flat_map(|path| {
+            let physical = resolve_existing(&path);
+            [path, physical]
+        })
 }
 
 /// What the paths a command names let it write or forcibly stage.
@@ -345,8 +337,7 @@ const WRITERS: &[&str] = &[
 ];
 
 struct Target<'a> {
-    /// The project's protected files and folders: the policy bundles and,
-    /// unless the policy files open them, agents' settings.
+    /// The project's policy bundles.
     protected: Vec<PathBuf>,
     /// Where pathspecs are resolved.
     base: PathBuf,
@@ -380,10 +371,7 @@ impl Target<'_> {
     fn relocated(&self) -> impl Iterator<Item = PathBuf> + '_ {
         self.reach
             .guard
-            .working_files
-            .into_iter()
-            .flat_map(|scope| scope.protected.iter())
-            .filter(|_| self.reach.guard.allow.agent_settings_change != Change::Allow)
+            .agent_homes()
             .flat_map(|path| [path.clone(), resolve_existing(path)])
     }
 
@@ -420,14 +408,6 @@ impl Target<'_> {
                 cwd: cwd.to_owned(),
                 worktree: worktree.to_owned(),
             });
-        let settings: Vec<_> = Reach::settings(Path::new(worktree))
-            .chain(Reach::settings(self.reach.root))
-            .map(|(_, path)| path)
-            .collect();
-        let closed = super::super::Guard {
-            allow: crate::review::path_access::PathAccess::default(),
-            ..self.reach.guard
-        };
         for spec in specs {
             let mut selected = none();
             let Some(literal) = self.reach.literal_path(spec) else {
@@ -443,9 +423,8 @@ impl Target<'_> {
                     super::super::group(&path.to_string_lossy(), &self.base, self.reach.guard);
                 let finding = classify(path, self.reach.guard, Access::Restore);
                 result.restorations.policy_change |= finding == Protection::Undetermined;
-                result.restorations.settings_change |= group == "settings"
-                    && classify(path, closed, Access::Restore) == Protection::Blocked;
-                result.restorations.settings_change |= settings.contains(path);
+                result.restorations.settings_change |=
+                    group == "settings" && finding == Protection::Blocked;
                 if finding > selected.0 {
                     selected = (finding, Some(path.to_string_lossy().into_owned()));
                 }

@@ -112,22 +112,6 @@ pub(super) fn status(value: &Value, doctor: bool) -> String {
     if value["history"]["integrity"] == "incomplete" {
         output.push_str("Request history is incomplete. Inspect shield history list.\n");
     }
-    let access = &value["path_access"];
-    let relaxed: Vec<_> = [
-        ("agent_settings_read", "read agent settings without asking"),
-        ("agent_settings_change", "change agent settings"),
-    ]
-    .into_iter()
-    .filter(|(key, _)| access[*key] == "allow")
-    .map(|(_, text)| text)
-    .collect();
-    if !access["error"].is_null() {
-        output.push_str(
-            "Protected file access: invalid record; agent requests are refused. Run shield protection set.\n",
-        );
-    } else if !relaxed.is_empty() {
-        let _ = writeln!(output, "Agents may {}.", relaxed.join(", "));
-    }
     if value["pending_change"] == true {
         output.push_str(
             "A proposed policy change is waiting: review it with shield policy review.\n",

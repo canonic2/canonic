@@ -333,8 +333,10 @@ fn recovery_policy_denial_reaches_exact_approval_and_consumed_native_retry() {
 }
 
 #[test]
-fn git_restoration_stdio_review_keeps_both_warnings_through_decline_and_accept() {
-    for agent in ["claude", "codex"] {
+fn git_restoration_stdio_review_keeps_its_warnings_through_decline_and_accept() {
+    // Claude asks natively for policy restorations; Codex refuses with a review.
+    {
+        let agent = "codex";
         for modern in [false, true] {
             let (server, project) = fixture(Some(agent));
             crate::review::operator::integrations::configure_fixture(
@@ -372,7 +374,7 @@ fn git_restoration_stdio_review_keeps_both_warnings_through_decline_and_accept()
                 let args = json!({"request_id":requests.last().unwrap()["request_id"]});
                 let form = begin(&transport, "request_approve", &args, modern);
                 let text = form.to_string();
-                assert!(text.contains("Changing agent settings"), "{form}");
+                assert!(!text.contains("Changing agent settings"), "{form}");
                 assert!(text.contains("replace Shield's policy files"), "{form}");
                 assert!(text.contains("Git target worktrees:"), "{form}");
                 let result = answer(&transport, "request_approve", &args, &form, action, modern);
@@ -484,7 +486,9 @@ fn incompatible_saved_policy_is_reported_by_rule_and_proposal_tools() {
 
 #[test]
 fn invalid_policy_recovery_stdio_retains_diagnostics_confirmation_and_exact_retry() {
-    for agent in ["claude", "codex"] {
+    // Claude asks natively for policy restorations; Codex refuses with a review.
+    {
+        let agent = "codex";
         for modern in [false, true] {
             let (server, project) = fixture(Some(agent));
             crate::review::operator::integrations::configure_fixture(
@@ -541,7 +545,6 @@ fn invalid_policy_recovery_stdio_retains_diagnostics_confirmation_and_exact_retr
                 let form = begin(&transport, "request_approve", &args, modern);
                 for warning in [
                     "current policy files are invalid",
-                    "Changing agent settings",
                     "replace Shield's policy files",
                 ] {
                     assert!(form.to_string().contains(warning), "{form}");

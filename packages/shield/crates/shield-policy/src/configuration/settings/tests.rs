@@ -14,8 +14,7 @@ fn the_local_layer_wins_leaf_by_leaf() {
     );
     let values = shared.under(&local).values();
     assert_eq!(values.enforcement, Enforcement::Enabled);
-    assert_eq!(values.agent_settings_read, Read::Allow);
-    assert_eq!(values.agent_settings_change, Change::Allow);
+    assert!(values.retired_protection);
     assert!(!values.history_enabled);
     assert_eq!(values.history_limit, 300);
     assert_eq!(values.default_mode("codex"), DefaultMode::DenyAsks);
@@ -101,8 +100,7 @@ fn writing_a_default_mode_replaces_the_agents_earlier_key() {
 fn absent_keys_take_their_defaults() {
     let values = layer("schema_version: 1\npacks: []\n").values();
     assert_eq!(values.enforcement, Enforcement::Enabled);
-    assert_eq!(values.agent_settings_read, Read::Ask);
-    assert_eq!(values.agent_settings_change, Change::Block);
+    assert!(!values.retired_protection);
     assert!(values.history_enabled);
     assert_eq!(values.history_limit, DEFAULT_HISTORY_LIMIT);
     assert!(values.registries.sources.is_empty());
@@ -137,7 +135,6 @@ fn changes_name_only_the_settings_that_differ() {
     let mut target = files.values();
     assert!(files.changes_to(&target).is_empty());
     target.enforcement = Enforcement::Enabled;
-    target.agent_settings_read = Read::Allow;
     target
         .default_mode
         .insert("codex".into(), DefaultMode::DenyAsks);
@@ -145,13 +142,7 @@ fn changes_name_only_the_settings_that_differ() {
     let changes = files.changes_to(&target);
     assert_eq!(changes.enforcement, Some(Enforcement::Enabled));
     assert_eq!(changes.claude_auto_mode_review, Some(true));
-    assert_eq!(
-        changes.protection,
-        Some(Protection {
-            agent_settings_read: Some(Read::Allow),
-            agent_settings_change: None,
-        })
-    );
+    assert_eq!(changes.protection, None);
     // A default mode the target names is written even when it is the
     // default, so a confirmed deny-asks stays confirmed.
     assert_eq!(
@@ -175,7 +166,6 @@ fn invalid_values_are_refused() {
     );
     assert!(crate::policy::parse::<Layer>("default_mode: {codex: allow-all}\n").is_err());
     assert!(crate::policy::parse::<Layer>("enforcement: off\n").is_err());
-    assert!(crate::policy::parse::<Layer>("protection: {agent_settings_read: maybe}\n").is_err());
     assert!(crate::policy::parse::<Layer>("history: {keep: 1}\n").is_err());
     assert!(crate::policy::parse::<Layer>("claude_auto_mode_review: maybe\n").is_err());
 }
@@ -213,9 +203,52 @@ fn a_retired_claude_ask_fallback_is_read_but_ignored() {
 }
 
 #[test]
+fn a_retired_protection_key_loads_in_either_layer_and_is_never_written() {
+    for value in [
+        "{agent_settings_read: allow, agent_settings_change: allow}",
+        "{agent_settings_change: block}",
+        "invalid",
+    ] {
+        let retired = layer(&format!("protection: {value}\n"));
+        retired
+            .validate()
+            .expect("an earlier release's key still reads");
+        let values = retired.values();
+        assert!(values.retired_protection, "{value}");
+        // Nothing else changes: the key opens and closes nothing.
+        assert_eq!(
+            Values {
+                retired_protection: false,
+                ..values.clone()
+            },
+            Values::default()
+        );
+        assert!(retired.changes_to(&values).protection.is_none());
+        assert!(
+            serde_json::to_value(&retired)
+                .unwrap()
+                .get("protection")
+                .is_none()
+        );
+        for (shared, local) in [
+            (format!("protection: {value}\n"), None),
+            (
+                String::new(),
+                Some(format!("schema_version: 1\nprotection: {value}\n")),
+            ),
+        ] {
+            let shared = format!("schema_version: 1\npacks: []\n{shared}");
+            let merged = crate::configuration::layers::merge(&shared, local.as_deref()).unwrap();
+            crate::configuration::Candidate::from_yaml(&merged).unwrap();
+        }
+    }
+}
+
+#[test]
 fn configuration_files_accept_settings_in_either_layer() {
     let shared = "schema_version: 1\npacks: []\nenforcement: disabled\nhistory: {limit: 200}\n";
-    let local = "schema_version: 1\nprotection: {agent_settings_read: allow}\ndefault_mode: {codex: allow-asks}\nclaude_auto_mode_review: true\n";
+    let local =
+        "schema_version: 1\ndefault_mode: {codex: allow-asks}\nclaude_auto_mode_review: true\n";
     let merged = crate::configuration::layers::merge(shared, Some(local)).expect("merge");
     crate::configuration::Candidate::from_yaml(&merged).expect("valid configuration");
     let (shared_after, local_after) =
@@ -275,14 +308,15 @@ fn a_settings_only_local_file_survives_a_shared_change() {
 
 #[test]
 fn set_into_keeps_other_keys_and_leaves() {
-    let mut document = serde_json::json!({"schema_version":1,"packs":[],"protection":{"agent_settings_change":"allow"}});
+    let mut document =
+        serde_json::json!({"schema_version":1,"packs":[],"history":{"enabled":false}});
     let fields = document.as_object_mut().expect("mapping");
     set_into(
         fields,
         &Layer {
-            protection: Some(Protection {
-                agent_settings_read: Some(Read::Allow),
-                agent_settings_change: None,
+            history: Some(History {
+                enabled: None,
+                limit: Some(200),
             }),
             enforcement: Some(Enforcement::Disabled),
             ..Layer::default()
@@ -291,6 +325,6 @@ fn set_into_keeps_other_keys_and_leaves() {
     assert_eq!(
         document,
         serde_json::json!({"schema_version":1,"packs":[],"enforcement":"disabled",
-            "protection":{"agent_settings_change":"allow","agent_settings_read":"allow"}})
+            "history":{"enabled":false,"limit":200}})
     );
 }

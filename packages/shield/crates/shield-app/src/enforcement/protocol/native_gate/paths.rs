@@ -3,25 +3,16 @@ use super::{Path, Value};
 use crate::location::{lexical_path, native_name, native_path_within as within, resolve_existing};
 use std::path::{Component, PathBuf};
 
-use crate::review::{
-    integrations::protected_files,
-    path_access::{Change, PathAccess, Read},
-};
+use crate::review::integrations::POLICY_BUNDLES;
 mod gate;
 mod git;
 
 /// Non-authorizing preparation uses the same Git protected-file footprint as
 /// native handoff. A clear answer is provisional; every use checks again.
-pub(crate) fn git_scope_check(
-    root: &Path,
-    cwd: &Path,
-    arguments: &[String],
-    allow: PathAccess,
-) -> &'static str {
+pub(crate) fn git_scope_check(root: &Path, cwd: &Path, arguments: &[String]) -> &'static str {
     let request = serde_json::json!({"executable":"git","arguments":arguments});
     let guard = Guard {
         cache: None,
-        allow,
         working_files: None,
         project_reads: None,
     };
@@ -32,11 +23,10 @@ pub(crate) fn git_scope_check(
     }
 }
 
-/// The compiled cache location and the operator's protected path access.
+/// The compiled cache location, temporary working folders and approved roots.
 #[derive(Clone, Copy)]
 pub(super) struct Guard<'a> {
     pub(super) cache: Option<&'a Path>,
-    pub(super) allow: PathAccess,
     pub(super) working_files: Option<&'a crate::location::WorkingFiles>,
     pub(super) project_reads: Option<&'a ProjectReads<'a>>,
 }
@@ -54,12 +44,28 @@ impl Guard<'_> {
     }
 }
 
+impl<'a> Guard<'a> {
+    /// The agent's own configuration folders that stay protected: those
+    /// outside the approved write roots. One inside them, such as a
+    /// `CODEX_HOME` in the project, follows the access lists like any other
+    /// project folder.
+    fn agent_homes(self) -> impl Iterator<Item = &'a PathBuf> {
+        self.working_files
+            .into_iter()
+            .flat_map(|scope| scope.protected.iter())
+            .filter(move |path| !self.project_reads.is_some_and(|reads| reads.writable(path)))
+    }
+}
+
 /// The shared read rule for one request, plus the native guard's own state.
 pub(super) struct ProjectReads<'a> {
     root: &'a Path,
+    cwd: &'a Path,
     access: crate::location::ReadAccess<'a>,
+    paths: crate::configuration::AccessPaths,
     explicit_access: bool,
     managed: std::cell::OnceCell<crate::agents::hub_workspace::ManagedRoots>,
+    writable: std::cell::OnceCell<Vec<PathBuf>>,
 }
 
 impl<'a> ProjectReads<'a> {
@@ -80,9 +86,12 @@ impl<'a> ProjectReads<'a> {
     ) -> Self {
         Self {
             root,
-            access: crate::location::ReadAccess::new(root, cwd, paths),
+            cwd,
+            access: crate::location::ReadAccess::new(root, cwd, paths.clone()),
+            paths,
             explicit_access: false,
             managed: std::cell::OnceCell::new(),
+            writable: std::cell::OnceCell::new(),
         }
     }
 
@@ -99,13 +108,25 @@ impl<'a> ProjectReads<'a> {
     pub(super) fn readable(&self, path: &Path) -> bool {
         self.access.approved(path)
     }
+
+    /// Whether `path`, resolved, is inside an approved write root: the
+    /// project, `access_paths.write` folders or verified Hub checkouts.
+    fn writable(&self, path: &Path) -> bool {
+        let roots = self.writable.get_or_init(|| {
+            crate::location::Observer::approved_roots(self.root, self.cwd, &self.paths, false)
+                .unwrap_or_default()
+        });
+        let resolved = resolve_existing(path);
+        roots.iter().any(|root| within(&resolved, root))
+    }
 }
 
 /// How far a request may touch protected state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Protection {
     None,
-    /// Reads agent settings that may hold credentials; the user decides.
+    /// Reads an agent's own configuration folder outside the approved read
+    /// roots, which may hold credentials; the user decides.
     Sensitive,
     /// May write Shield's policy files: from content Shield cannot inspect,
     /// such as a patch or a stash, or from committed content that differs;
@@ -136,10 +157,10 @@ pub(super) enum Access {
     Index,
     /// Git output covers content selected by the parsed Git footprint.
     GitContent,
-    /// Ordinary Git diff inspection may print tracked agent settings.
+    /// Ordinary Git diff inspection of tracked files.
     Diff,
-    /// Prints names and metadata only, never contents, so agent settings may
-    /// be named; review state and the cache stay closed.
+    /// Prints names and metadata only, never contents, so an agent's
+    /// configuration folder may be named; review state and the cache stay closed.
     Metadata,
     Write,
     /// A modeled Git restoration; policy replacement still requires human review.
@@ -285,7 +306,7 @@ fn strictest(findings: impl Iterator<Item = Finding>) -> Finding {
 
 /// Which protected group a submitted path belongs to, for the agent's message:
 /// review state or a cache, the `.shield` folder or its ignore file, a Shield
-/// policy file, or agent settings.
+/// policy file, or an agent's own configuration folder.
 pub(super) fn group(submitted: &str, cwd: &Path, guard: Guard<'_>) -> &'static str {
     let path = resolve_existing(&submitted_path(submitted, cwd));
     if user_state_root().is_some_and(|private| path.starts_with(private)) {
@@ -752,7 +773,6 @@ const OPERATOR_NOUNS: &[&str] = &[
     "pack",
     "policy",
     "policy-draft",
-    "protection",
     "registry",
     "request",
     "rule",
@@ -1275,7 +1295,7 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     }
     let parts: Vec<_> = path.components().map(Component::as_os_str).collect();
     let Some(index) = bundle_index(&parts) else {
-        return settings_protection(path, guard, access, configuration);
+        return agent_home_protection(path, guard, access);
     };
     match parts.get(index + 1) {
         Some(part) if state_component(part) => Protection::Blocked,
@@ -1303,15 +1323,15 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     }
 }
 
-fn settings_protection(
-    path: &Path,
-    guard: Guard<'_>,
-    access: Access,
-    configuration: bool,
-) -> Protection {
+/// An agent's own configuration folder, which the agent's environment names
+/// (such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`) and which usually lies
+/// outside every approved root. Reads inside an approved read root never reach
+/// here; a write inside an approved write root follows `access_paths` like any
+/// other path.
+fn agent_home_protection(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     // Working-file scopes can protect the entire .codex directory. Only this
     // file follows ordinary policy; callers still check resolved aliases and
-    // explicit exclusions before reaching the settings guard.
+    // explicit exclusions before reaching this guard.
     if path
         .file_name()
         .is_some_and(|name| native_name(name, std::ffi::OsStr::new("config.toml")))
@@ -1323,28 +1343,29 @@ fn settings_protection(
         return Protection::None;
     }
     let writes = matches!(access, Access::Write | Access::Restore);
-    if configuration
-        && guard.working_files.is_some_and(|scope| {
-            scope
-                .skills
-                .iter()
-                .any(|root| resolve_existing(root) == *root && path.starts_with(root))
-                || !writes
-                    && scope
-                        .read
-                        .iter()
-                        .any(|root| path.starts_with(resolve_existing(root)))
-        })
-    {
+    if guard.working_files.is_some_and(|scope| {
+        scope
+            .skills
+            .iter()
+            .any(|root| resolve_existing(root) == *root && path.starts_with(root))
+            || !writes
+                && scope
+                    .read
+                    .iter()
+                    .any(|root| path.starts_with(resolve_existing(root)))
+    }) {
         return Protection::None;
     }
     match access {
-        Access::Write | Access::Restore if guard.allow.agent_settings_change == Change::Allow => {
+        Access::Write | Access::Restore
+            if guard
+                .project_reads
+                .is_some_and(|reads| reads.writable(path)) =>
+        {
             Protection::None
         }
         Access::Write | Access::Restore => Protection::Blocked,
         Access::Metadata | Access::Diff => Protection::None,
-        _ if guard.allow.agent_settings_read == Read::Allow => Protection::None,
         _ => Protection::Sensitive,
     }
 }
@@ -1374,7 +1395,6 @@ pub(crate) fn read_allowed(
         path,
         Guard {
             cache,
-            allow: PathAccess::default(),
             working_files: None,
             project_reads: Some(&project_reads),
         },
@@ -1435,8 +1455,7 @@ fn absolute(s: &str, cwd: &Path) -> PathBuf {
 fn protected_path(path: &Path, cache: Option<&Path>) -> bool {
     let parts: Vec<_> = path.components().map(Component::as_os_str).collect();
     cache.is_some_and(|cache| path.starts_with(cache))
-        || protected_files().iter().any(|owned| {
-            let historical = *owned == crate::review::integrations::LEGACY_INTERCEPTOR_PATH;
+        || POLICY_BUNDLES.iter().any(|owned| {
             let owned: Vec<_> = Path::new(owned)
                 .components()
                 .map(Component::as_os_str)
@@ -1446,7 +1465,6 @@ fn protected_path(path: &Path, cache: Option<&Path>) -> bool {
                     .iter()
                     .zip(&owned)
                     .all(|(left, right)| native_name(left, right))
-                    && (!historical || crate::review::integrations::protects_legacy_path(path))
             })
         })
 }
@@ -1470,11 +1488,6 @@ mod portable_policy_guards {
         crate::layout::select(&cwd).unwrap();
         let guard = Guard {
             cache: None,
-            allow: PathAccess {
-                agent_settings_read: Read::Allow,
-                agent_settings_change: Change::Allow,
-                ..PathAccess::default()
-            },
             working_files: None,
             project_reads: None,
         };
@@ -1542,11 +1555,6 @@ mod portable_policy_guards {
         crate::layout::select(&cwd).unwrap();
         let guard = Guard {
             cache: None,
-            allow: PathAccess {
-                agent_settings_read: Read::Allow,
-                agent_settings_change: Change::Allow,
-                ..PathAccess::default()
-            },
             working_files: None,
             project_reads: None,
         };
@@ -1595,7 +1603,6 @@ mod portable_policy_guards {
                 let reads = ProjectReads::new(&root, denied).with_explicit_access(explicit);
                 let guard = Guard {
                     cache: Some(&cache),
-                    allow: PathAccess::default(),
                     working_files: None,
                     project_reads: Some(&reads),
                 };
@@ -1638,7 +1645,6 @@ mod portable_policy_guards {
                 .with_explicit_access(explicit);
             let guard = Guard {
                 cache: None,
-                allow: PathAccess::default(),
                 working_files: None,
                 project_reads: Some(&reads),
             };
@@ -1681,7 +1687,6 @@ mod portable_policy_guards {
         let reads = ProjectReads::new(&root, &[]);
         let guard = Guard {
             cache: None,
-            allow: PathAccess::default(),
             working_files: None,
             project_reads: Some(&reads),
         };
@@ -1742,7 +1747,6 @@ mod portable_policy_guards {
         let reads = ProjectReads::new(&root, &excluded);
         let guard = Guard {
             cache: None,
-            allow: PathAccess::default(),
             working_files: None,
             project_reads: Some(&reads),
         };
@@ -1794,7 +1798,6 @@ mod portable_policy_guards {
         let destination = cwd.join("destination").to_str().unwrap().to_owned();
         let guard = Guard {
             cache: None,
-            allow: PathAccess::default(),
             working_files: None,
             project_reads: None,
         };
@@ -1837,7 +1840,6 @@ mod portable_policy_guards {
             .unwrap();
         let guard = Guard {
             cache: None,
-            allow: PathAccess::default(),
             working_files: None,
             project_reads: None,
         };
@@ -1863,11 +1865,6 @@ mod portable_policy_guards {
         let root = assert_fs::TempDir::new().unwrap();
         let guard = Guard {
             cache: None,
-            allow: PathAccess {
-                agent_settings_read: Read::Allow,
-                agent_settings_change: Change::Allow,
-                ..PathAccess::default()
-            },
             working_files: None,
             project_reads: None,
         };
@@ -1886,11 +1883,6 @@ mod portable_policy_guards {
         let guard = Guard {
             cache: None,
             working_files: None,
-            allow: PathAccess {
-                agent_settings_read: Read::Allow,
-                agent_settings_change: Change::Allow,
-                ..PathAccess::default()
-            },
             project_reads: None,
         };
         for name in [
@@ -1944,7 +1936,7 @@ pub(super) fn removal(path: &Path, root: &Path, guard: Guard<'_>) -> bool {
     // A project or managed checkout, or one of its protected files, lies below `path`.
     let holds = |base: &Path| {
         base.starts_with(&path)
-            || protected_files().iter().any(|owned| {
+            || POLICY_BUNDLES.iter().any(|owned| {
                 let owned = base.join(owned);
                 owned.starts_with(&path) && locked(&owned)
             })
@@ -2103,7 +2095,6 @@ mod historical_skills {
         crate::review::mcp::initialize_fixture(root.path(), &bundle);
         let guard = Guard {
             cache: None,
-            allow: PathAccess::default(),
             working_files: None,
             project_reads: None,
         };
@@ -2122,13 +2113,14 @@ mod historical_skills {
             root.path(),
             guard
         ));
+        // Agent settings in the project follow access_paths like any file.
         assert_eq!(
             classify(
                 &root.path().join(".claude/settings.json"),
                 guard,
                 Access::Write
             ),
-            Protection::Blocked
+            Protection::None
         );
     }
 }
@@ -2149,7 +2141,6 @@ mod editable_skills {
         };
         let guard = Guard {
             cache: None,
-            allow: PathAccess::default(),
             working_files: Some(&scope),
             project_reads: None,
         };
@@ -2198,7 +2189,6 @@ mod codex_configuration {
         for working_files in [None, Some(&scope)] {
             let guard = Guard {
                 cache: None,
-                allow: PathAccess::default(),
                 working_files,
                 project_reads: Some(&reads),
             };
@@ -2228,13 +2218,23 @@ mod codex_configuration {
                     );
                 }
             }
+            // Only an agent's own configuration folder outside the approved
+            // roots stays closed; the project's agent settings are ordinary files.
             assert_eq!(
                 classify(&sibling.join(".codex/hooks.json"), guard, Access::Write),
-                Protection::Blocked
+                if working_files.is_some() {
+                    Protection::Blocked
+                } else {
+                    Protection::None
+                }
+            );
+            assert_eq!(
+                classify(&root.join(".codex/hooks.json"), guard, Access::Write),
+                Protection::None
             );
             assert_eq!(
                 classify(&sibling.join(".claude/settings.json"), guard, Access::Read),
-                Protection::Sensitive
+                Protection::None
             );
             assert_eq!(
                 classify(&sibling.join(".shield/config.yml"), guard, Access::Write),
@@ -2252,7 +2252,6 @@ mod codex_configuration {
         let config = root.join(".codex/config.toml");
         let guard = Guard {
             cache: None,
-            allow: PathAccess::default(),
             working_files: None,
             project_reads: Some(&reads),
         };
@@ -2287,7 +2286,6 @@ mod codex_configuration {
         std::os::unix::fs::symlink(&target, &config).unwrap();
         let guard = Guard {
             cache: None,
-            allow: PathAccess::default(),
             working_files: None,
             project_reads: None,
         };
@@ -2309,7 +2307,6 @@ mod windows_tests {
     fn protected_state_and_settings_include_native_case_and_stream_aliases() {
         let guard = Guard {
             cache: None,
-            allow: PathAccess::default(),
             working_files: None,
             project_reads: None,
         };

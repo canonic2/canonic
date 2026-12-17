@@ -1081,34 +1081,28 @@ fn native_hooks_reuse_session_grants_for_both_hosts_and_permission_request() {
 }
 
 #[test]
-fn registration_and_protection_changes_permanently_invalidate_grants() {
-    for change in ["registration", "protection"] {
-        let (_root, context, reference) = fixture();
-        let proposed = proposal(&context, &reference);
-        apply(&context, &proposed["apply_arguments"], true).unwrap();
-        let original = store(&context).unwrap().read_checkpoint().unwrap();
-        store(&context)
-            .unwrap()
-            .update_checkpoint(&context, &|| Ok(()), |state| {
-                if change == "registration" {
-                    state.operator["integration"]["binary"] = json!("/fixture/replaced-shield");
-                } else {
-                    state.operator["path_access"] = json!({"agent_settings_read":"allow"});
-                }
-                Ok(json!({}))
-            })
-            .unwrap();
-        store(&context)
-            .unwrap()
-            .update_checkpoint(&context, &|| Ok(()), |state| {
-                state.policy_revision = original.policy_revision.clone();
-                state.operator = original.operator.clone();
-                Ok(json!({}))
-            })
-            .unwrap();
-        let value = show(&context, &json!({"proposal_id":proposed["proposal_id"]})).unwrap();
-        assert_eq!(value["grant_status"], "stale", "{change}: {value}");
-    }
+fn registration_changes_permanently_invalidate_grants() {
+    let (_root, context, reference) = fixture();
+    let proposed = proposal(&context, &reference);
+    apply(&context, &proposed["apply_arguments"], true).unwrap();
+    let original = store(&context).unwrap().read_checkpoint().unwrap();
+    store(&context)
+        .unwrap()
+        .update_checkpoint(&context, &|| Ok(()), |state| {
+            state.operator["integration"]["binary"] = json!("/fixture/replaced-shield");
+            Ok(json!({}))
+        })
+        .unwrap();
+    store(&context)
+        .unwrap()
+        .update_checkpoint(&context, &|| Ok(()), |state| {
+            state.policy_revision = original.policy_revision.clone();
+            state.operator = original.operator.clone();
+            Ok(json!({}))
+        })
+        .unwrap();
+    let value = show(&context, &json!({"proposal_id":proposed["proposal_id"]})).unwrap();
+    assert_eq!(value["grant_status"], "stale", "{value}");
 }
 
 #[test]

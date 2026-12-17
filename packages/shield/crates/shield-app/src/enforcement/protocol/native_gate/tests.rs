@@ -15,7 +15,6 @@ fn hub_allowing_presets_are_operator_routes_even_in_terminal_wrappers() {
             .unwrap();
     let guard = paths::Guard {
         cache: None,
-        allow: path_access::PathAccess::default(),
         working_files: None,
         project_reads: None,
     };
@@ -225,7 +224,6 @@ fn base64_option_paths_preserve_native_protection() {
             &root,
             paths::Guard {
                 cache: None,
-                allow: crate::review::path_access::PathAccess::default(),
                 working_files: None,
                 project_reads: None,
             },
@@ -297,7 +295,6 @@ fn grep_searches_and_auxiliary_reads_preserve_native_protection() {
             &root,
             paths::Guard {
                 cache: None,
-                allow: crate::review::path_access::PathAccess::default(),
                 working_files: None,
                 project_reads: None,
             },
@@ -370,7 +367,6 @@ fn shell_diff_checks_excluded_descendants_of_directory_operands() {
             &root,
             paths::Guard {
                 cache: None,
-                allow: crate::review::path_access::PathAccess::default(),
                 working_files: None,
                 project_reads: Some(&reads),
             },
@@ -391,7 +387,6 @@ fn project_reads_keep_the_disabled_and_source_less_native_write_floor() {
     let disabled_state = crate::review::mode::Disabled {
         root: root.to_owned(),
         cache: Some(cache),
-        access: path_access::PathAccess::default(),
     };
     for (path, action, blocked) in [
         (".shield/state/example.txt", "read", false),
@@ -400,7 +395,8 @@ fn project_reads_keep_the_disabled_and_source_less_native_write_floor() {
         (".shield/state/example.txt", "write", true),
         (".shield/cache/example.txt", "remove", true),
         (".shield/config.yml", "write", true),
-        (".mcp.json", "write", true),
+        // Agent settings in the project follow access_paths like other files.
+        (".mcp.json", "write", false),
     ] {
         let operation = json!({"kind":"file","action":action,"path":path});
         assert_eq!(
@@ -503,7 +499,6 @@ impl NativeProject {
         let state = crate::review::mode::Disabled {
             root: self.root.clone(),
             cache: None,
-            access: path_access::PathAccess::default(),
         };
         disabled(&self.root, operation, &state, None)
     }
@@ -528,10 +523,8 @@ fn readable_native_scripts_run_only_at_the_protection_floor() {
             "node report.mjs ; git diff --output=.shield/config.yml",
             Some("protected-access"),
         ),
-        (
-            "node report.mjs ; git diff --output=.mcp.json",
-            Some("protected-access"),
-        ),
+        // Agent settings in the project follow ordinary policy.
+        ("node report.mjs ; git diff --output=.mcp.json", None),
         ("node .shield/state/report.mjs", Some("protected-access")),
         // Git runs these as nested commands, which also leaves coverage partial.
         ("git submodule foreach \"node report.mjs\"", None),
@@ -721,7 +714,6 @@ fn native_dialect_sequences_preserve_protected_access_and_opaque_refusals() {
             &path,
             paths::Guard {
                 cache: None,
-                allow: crate::review::path_access::PathAccess::default(),
                 working_files: None,
                 project_reads: None,
             },

@@ -84,7 +84,6 @@ pub(crate) fn review(value: &Value, project: &str) -> Review {
             ),
             false,
         ),
-        "change protected file access" => (protection(value), false),
         _ => setup::review(value)
             .or_else(|| registries::review(value))
             .map_or_else(
@@ -147,16 +146,6 @@ fn history(value: &Value) -> String {
         text.push_str("Older entries above the new limit will be removed.\n");
     }
     text
-}
-
-fn protection(value: &Value) -> String {
-    let mut out = setup::review(value).unwrap_or_default();
-    if value["after"]["agent_settings_read"] == "allow"
-        && value["before"]["agent_settings_read"] != "allow"
-    {
-        out.push_str("Agents can read protected agent settings without asking. These files may contain credentials.\n");
-    }
-    out
 }
 
 fn integration(value: &Value) -> (String, bool) {

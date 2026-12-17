@@ -87,9 +87,10 @@ Claude's supported native requests use its permission prompt or connected SDK
 permission callback. In Claude Code auto mode, Shield returns a policy Ask to
 Claude Code and auto mode decides it. To have Shield decide these Asks instead,
 set [`claude_auto_mode_review: true`](policy-files.md#settings). Shield then
-blocks pending Asks in auto mode and offers its own approval flow. Credential
-reads of agent settings and Git that may replace the policy files get that
-flow in auto mode whatever the setting. Accept an
+blocks pending Asks in auto mode and offers its own approval flow. Reads of
+the agent's own configuration folder outside the approved folders, which may
+hold credentials, and Git that may replace the policy files get that flow in
+auto mode whatever the setting. Accept an
 exact one-time request in Shield's confirmation form to let the agent retry
 once, or review a rule for future matching requests. WebSearch follows the
 normal project policy.

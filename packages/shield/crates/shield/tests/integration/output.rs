@@ -54,8 +54,6 @@ fn help_text_for_every_command() {
             vec!["policy-draft", "list", "--help"],
         ),
         ("help-history-show", vec!["history", "show", "--help"]),
-        ("help-protection", vec!["protection", "--help"]),
-        ("help-protection-set", vec!["protection", "set", "--help"]),
         ("help-rule-add", vec!["rule", "add", "--help"]),
         ("help-rule-edit", vec!["rule", "edit", "--help"]),
         ("help-rule-remove", vec!["rule", "remove", "--help"]),

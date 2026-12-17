@@ -255,7 +255,7 @@ pub(super) fn tools(agent: Option<&str>) -> Value {
                 result_schema["properties"]["data"]=nullable(json!({"type":"object","properties":properties}));
             }
         }
-        json!({"name":name,"description":description,"inputSchema":schema,"outputSchema":result_schema,"annotations":{"readOnlyHint":!mutation,"destructiveHint":(["policy_withdraw","policy_apply","protection_set","disable","registry_remove","history_configure","policy_reject","mcp_setup"].contains(&name)),"idempotentHint":!["pack_configure","pack_add"].contains(&name),"openWorldHint":(["pack_search","pack_info","pack_add","pack_update","pack_restore","policy_propose","registry_add","registry_trust","mcp_setup"].contains(&name))}})
+        json!({"name":name,"description":description,"inputSchema":schema,"outputSchema":result_schema,"annotations":{"readOnlyHint":!mutation,"destructiveHint":(["policy_withdraw","policy_apply","disable","registry_remove","history_configure","policy_reject","mcp_setup"].contains(&name)),"idempotentHint":!["pack_configure","pack_add"].contains(&name),"openWorldHint":(["pack_search","pack_info","pack_add","pack_update","pack_restore","policy_propose","registry_add","registry_trust","mcp_setup"].contains(&name))}})
     }).chain(super::documentation::tools().into_iter().map(|mut tool| {
         // The shared definitions carry their own schemas and annotations;
         // results arrive in Shield's envelope.
@@ -436,18 +436,6 @@ fn admin_inventory() -> Vec<Definition> {
             "disable",
             "Ask the user to turn off project policy checks and session modes while keeping protected-file and operator guards; requires human confirmation",
             || object(json!({}), &[]),
-        ),
-        (
-            "protection_set",
-            "Ask the user to change protected file access after an exact before/after review",
-            || {
-                let mut schema = object(
-                    json!({"agent_settings_read":{"enum":["ask","allow"]},"agent_settings_change":{"enum":["block","allow"]}}),
-                    &[],
-                );
-                schema["minProperties"] = json!(1);
-                schema
-            },
         ),
         (
             "registry_add",

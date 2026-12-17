@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 pub(in crate::review) mod policy;
-pub(in crate::review) mod protection;
 pub(in crate::review) mod registries;
 
 #[derive(Deserialize)]
@@ -25,11 +24,6 @@ enum Input {
     Enable {},
     #[serde(rename = "disable")]
     Disable {},
-    #[serde(rename = "protection_set")]
-    Protection {
-        agent_settings_read: Option<super::path_access::Read>,
-        agent_settings_change: Option<super::path_access::Change>,
-    },
     #[serde(rename = "registry_add")]
     RegistryAdd {
         name: String,
@@ -96,7 +90,6 @@ enum Scope {
 enum Operation {
     RegistryTrust(Box<super::registry_trust::Prepared>),
     Mode(super::mode::Prepared),
-    Protection(protection::Prepared),
     Registry(Box<registries::Prepared>, Scope),
     History(policy::History),
     Reject(policy::Reject),
@@ -362,7 +355,6 @@ impl Prepared {
         let mut receipt = match self.operation {
             Operation::RegistryTrust(plan) => (*plan).commit(context, checkpoint),
             Operation::Mode(plan) => plan.commit(context, checkpoint),
-            Operation::Protection(plan) => plan.commit(context, checkpoint),
             Operation::Registry(plan, scope) => {
                 (*plan).commit((scope == Scope::Project).then_some(context), checkpoint)
             }
@@ -488,10 +480,6 @@ fn prepare_operation(
             let review = plan.review();
             (Operation::Mode(plan), review)
         }
-        Input::Protection {
-            agent_settings_read,
-            agent_settings_change,
-        } => protection(context, agent_settings_read, agent_settings_change)?,
         Input::RegistryAdd {
             name,
             location,
@@ -595,27 +583,6 @@ fn decode(name: &str, args: &Value) -> Result<Input, Error> {
     input.insert("operation".into(), json!(name));
     serde_json::from_value(Value::Object(input))
         .map_err(|_| Error::Invalid("invalid administrative arguments"))
-}
-
-fn protection(
-    context: &Context,
-    agent_settings_read: Option<super::path_access::Read>,
-    agent_settings_change: Option<super::path_access::Change>,
-) -> Result<(Operation, Value), Error> {
-    if agent_settings_read.is_none() && agent_settings_change.is_none() {
-        return Err(Error::Invalid("choose at least one protected file setting"));
-    }
-    let before = super::settings::path_access(&project::checkpoint(context)?.settings);
-    let mut access = before;
-    if let Some(value) = agent_settings_read {
-        access.agent_settings_read = value;
-    }
-    if let Some(value) = agent_settings_change {
-        access.agent_settings_change = value;
-    }
-    let plan = protection::Prepared::from_current(context, before, access);
-    let review = plan.review();
-    Ok((Operation::Protection(plan), review))
 }
 
 pub(super) fn registration_conflict(error: &Error) -> bool {

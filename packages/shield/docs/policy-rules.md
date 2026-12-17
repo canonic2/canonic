@@ -552,9 +552,9 @@ without scanning search descendants or imposing directory-size or depth limits.
 A search of an approved folder follows policy even when protected files exist
 below it. Inside the project, direct reads and listings of Shield's project
 policy, runtime state, caches and agent settings follow ordinary policy and
-declared read exclusions. These project reads need no protected-settings read
-approval. This applies to both policy versions and the bounded SDK text reader.
-Existing write and removal protections still apply. Shield's per-user state
+declared read exclusions. This applies to both policy versions and the bounded
+SDK text reader. Agent settings changes follow ordinary policy too; the write
+and removal protections for Shield's policy files and state still apply. Shield's per-user state
 and caches outside the project stay blocked.
 `--no-ignore` without glob filters supplies a visible-only footprint.
 A `--files` listing supports `--hidden` and globs and skips the native

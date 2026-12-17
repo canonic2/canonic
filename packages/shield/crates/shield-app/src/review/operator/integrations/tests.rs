@@ -1,7 +1,7 @@
 //! Real file/state acceptance for owned registration and interrupted reconciliation.
 use super::*;
 use crate::configuration::{Bundle, Evaluator, settings::Values};
-use crate::review::path_access::{Change, NativeSettings, PathAccess};
+use crate::review::path_access::NativeSettings;
 use crate::review::{
     integrations::{default_mode, publish, status},
     storage::Store,
@@ -1583,27 +1583,11 @@ fn default_mode_is_preserved_by_agent_repair_and_validated_under_current_activat
         DefaultMode::AllowAsks
     );
     let mut settings = NativeSettings::open(root.path(), &context.project_id).unwrap();
-    let checked = settings.path_access().unwrap();
-    assert_eq!(checked, PathAccess::default());
     assert!(
         settings
-            .with_default_mode("codex", checked, |s| s == Some(DefaultMode::AllowAsks))
+            .with_default_mode("codex", |s| s == Some(DefaultMode::AllowAsks))
             .unwrap()
     );
-    // A request checked against access the operator has since changed is stale.
-    let relaxed = PathAccess {
-        agent_settings_change: Change::Allow,
-        ..checked
-    };
-    crate::review::path_access::configure_fixture(root.path(), relaxed);
-    assert!(
-        settings
-            .with_default_mode("codex", checked, |_| panic!(
-                "handoff checked against replaced access"
-            ))
-            .is_err()
-    );
-    assert!(settings.with_default_mode("codex", relaxed, |_| ()).is_ok());
     let report = status(&context, &crate::review::project::load(&context).unwrap());
     assert!(
         report["installed_integrations"]
@@ -1687,31 +1671,6 @@ fn retained_policy_proposal_cannot_restore_a_superseded_default_mode() {
         default_mode_in(&context, "codex").unwrap(),
         DefaultMode::DenyAsks
     );
-
-    // A protection change edits the policy files, so a proposal prepared
-    // before it is refused and the confirmed access stays current.
-    let fresh = propose("after-fallback-change");
-    assert!(fresh["error"].is_null(), "{fresh}");
-    let access = PathAccess {
-        agent_settings_change: Change::Allow,
-        ..PathAccess::default()
-    };
-    crate::review::path_access::configure_fixture(root.path(), access);
-    assert!(matches!(
-        super::super::commit_proposal_fixture(
-            &context,
-            fresh["data"]["proposal_id"].as_str().unwrap()
-        ),
-        Err(Error::StaleSnapshot)
-    ));
-    assert_eq!(
-        crate::review::path_access::current(root.path()).unwrap(),
-        access
-    );
-    assert_eq!(
-        default_mode_in(&context, "codex").unwrap(),
-        DefaultMode::DenyAsks
-    );
 }
 
 #[test]
@@ -1753,9 +1712,7 @@ fn interrupted_default_mode_revocation_blocks_until_confirmed_repair_finishes() 
     assert!(
         NativeSettings::open(root.path(), &context.project_id)
             .unwrap()
-            .with_default_mode("codex", PathAccess::default(), |s| {
-                s == Some(DefaultMode::DenyAsks)
-            })
+            .with_default_mode("codex", |s| { s == Some(DefaultMode::DenyAsks) })
             .unwrap()
     );
     let report = status(&context, &crate::review::project::load(&context).unwrap());

@@ -2029,7 +2029,6 @@ fn every_mutation_refuses_json_before_preparing_anything() {
         vec!["registry", "add", "other", location, "--scope", "user"],
         vec!["registry", "remove", "company", "--scope", "user"],
         vec!["registry", "default", "company", "--scope", "user"],
-        vec!["protection", "set"],
         vec!["policy", "review"],
         vec!["mcp", "setup", "--agent", "claude"],
         vec!["request", "approve", "request-1"],
@@ -2051,27 +2050,6 @@ fn every_mutation_refuses_json_before_preparing_anything() {
         );
         assert!(files(root.path()) == before, "{args:?} changed state");
     }
-}
-
-#[test]
-#[cfg(any(unix, windows))]
-fn escape_in_protection_goes_back_with_answers_kept() {
-    let root = TempDir::new().expect("project");
-    assert_eq!(interactive(&root, &["init"], "yes\n")["code"], 0);
-    let before = query(&root, &["status"])["path_access"].clone();
-    // Escape on the first question cancels.
-    let set = ["protection", "set"];
-    assert_eq!(interactive(&root, &set, "back\n")["code"], 130);
-    assert_eq!(query(&root, &["status"])["path_access"], before);
-    // Allow reading, go back from the next question, and keep that answer.
-    let changed = interactive(&root, &set, "2\nback\n\n\nyes\n");
-    assert_eq!(changed["code"], 0, "{changed}");
-    let after = query(&root, &["status"])["path_access"].clone();
-    assert_eq!(after["agent_settings_read"], "allow", "{after}");
-    assert_eq!(
-        after["agent_settings_change"], before["agent_settings_change"],
-        "{after}"
-    );
 }
 
 #[test]
