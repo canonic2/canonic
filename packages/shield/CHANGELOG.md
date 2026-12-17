@@ -1,12 +1,13 @@
 # Shield changelog
 
-## Unreleased
+## 0.87.0
 
 ### Permission packs
 
+- **Before upgrading:** this version needs packs in pack format 2, and the Canonic registry has none yet. They will be published after this release. Until you re-add your packs, agent requests in projects that use them ask for approval.
 - **Breaking:** packs no longer have Loose, Recommended and Strict profiles. Every pack rule has one decision, `allow`, `ask` or `deny`, and each pack behaves as its Recommended profile did. To change one rule's decision for a project, use a rule override with `shield pack configure --override`.
 - **Breaking:** pack `variables` are now `settings`. Packs declare a `settings` section and select values with `{setting: NAME}`, in selectors and in `when` tests. The capabilities are renamed to match: `settings-v1`, `setting-parts-v1`, `setting-prefixes-v1`, `setting-exact-parts-v1` and `setting-list-branches-v1`.
-- **Breaking:** packs use pack format 2 (`schema_version: 2`). Shield refuses packs in format 1, pack selections that name a `profile` or `variables`, and saved review state that records profiles, and pack commands report that the project's packs need re-adding. To recover, delete the `packs` and `disabled` entries from `.shield/config.yml` and `.shield/config.local.yml`, then re-add each pack with `shield pack add` from registry releases in pack format 2, supplying its settings again. Custom rules are unchanged.
+- **Breaking:** packs use pack format 2 (`schema_version: 2`). Shield refuses packs in format 1, pack selections that name a `profile` or `variables`, and saved review state that records profiles, and pack commands report that the project's packs need re-adding. To recover, delete the `packs` and `disabled` entries from `config.yml` and `config.local.yml` in your project's Shield folder, then re-add each pack with `shield pack add` from registry releases in pack format 2, supplying its settings again. Custom rules are unchanged.
 - Pack dependencies no longer map profiles; each dependency applies its own rules.
 - A pack setting can declare a `group`, a short heading that gathers related settings. Setup questions show it before the setting's name, and `pack_info` lists it with each setting.
 
@@ -16,6 +17,19 @@
 - `shield pack add` has no `--profile` option. The MCP `pack_add` and `pack_configure` tools take `settings`, the names of settings to ask about, in place of `variables`, and `pack_add` takes no `profile`.
 - `pack_info` summaries report `outcomes` in place of per-profile outcomes, and permission groups report one `decision` and `on_unmet_decision`.
 - `shield __internal test-pack` fixture files use `schema_version: 2`, with no `profile` in cases and `settings` in place of `variables`.
+- `shield setup` can finish Hub publication in the same terminal, lets you pick agents when several are detected, and needs no confirmation when nothing changed.
+- Setup repairs Claude Code and Codex launchers copied from another project after a review, and names the server and file when another entry conflicts.
+- Moving direct agent installations to Hub keeps their hooks for optional agents such as OpenCode.
+- Unattended setup leaves Codex's optional command prefix rules for you to review in a terminal. A new Hub workspace reuses the main project's rules when they match exactly.
+- A policy change no longer fails with "maintenance captured an omitted integration file" when only some agents' folder access needs updating.
+
+### Reads and commands
+
+- Everything inside an approved read folder can be read unless `deny_read` excludes it, including Shield's own state in another checkout. Writes to Shield's state, cache and policy files stay protected in every folder.
+- Agents can run read-only `shield` commands, such as `status`, `doctor`, `rule list` and any `--dry-run`, under ordinary policy. Commands that change settings still need you.
+- Unquoted wildcards resolve the way Bash does for every command, inside approved read folders.
+- `git replay` follows policy in repositories that hold agent settings. Supplying a merge driver on the command line counts as running code.
+- Git rebase, merge and reset with explicit `--git-dir` and `--work-tree` options work when the policy files stay unchanged.
 
 ## 0.86.0
 
