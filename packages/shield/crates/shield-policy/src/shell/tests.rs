@@ -2,6 +2,7 @@ use super::*;
 
 mod command_environment;
 mod trusted_execution;
+mod trusted_launch;
 
 #[cfg(unix)]
 #[test]
@@ -1233,7 +1234,7 @@ fn curl_batches_retain_each_transfers_explicit_web_restrictions() {
 }
 
 #[test]
-fn curl_container_fetch_keeps_hostname_resolution_review() {
+fn curl_launched_fetch_uses_web_policy() {
     let root = assert_fs::TempDir::new().unwrap();
     let cwd = root.path().to_str().unwrap();
     let evaluator = http_client_evaluator(
@@ -1251,7 +1252,7 @@ fn curl_container_fetch_keeps_hostname_resolution_review() {
         working_files: None,
         direct_node: None,
         root_argv: None,
-        trusted_container_script: false,
+        trusted_launch_script: false,
         checkpoint: &|| Ok(()),
         context: request.clone(),
         directories: crate::location::directory::Directories::new(),
@@ -1269,12 +1270,11 @@ fn curl_container_fetch_keeps_hostname_resolution_review() {
         exit_bytes: 0,
     };
     let url = "http://localhost:3200/ready";
-    for (arguments, decision, can_replace_review) in [
-        (vec!["-q", url], Decision::Allow, true),
+    for (arguments, decision) in [
+        (vec!["-q", url], Decision::Allow),
         (
             vec!["-q", "-H", "Accept: application/json", url],
             Decision::Allow,
-            false,
         ),
         (
             vec![
@@ -1285,22 +1285,17 @@ fn curl_container_fetch_keeps_hostname_resolution_review() {
                 "https://blocked.example.com/",
             ],
             Decision::Deny,
-            false,
         ),
     ] {
         let request = Request {
             arguments: arguments.iter().map(|arg| (*arg).into()).collect(),
             ..request.clone()
         };
-        let result = analysis
+        let (result, _) = analysis
             .http_evaluation(&request, &arguments, true)
             .unwrap()
             .unwrap();
-        assert_eq!(result.evaluated.0.decision, decision, "{arguments:?}");
-        assert_eq!(
-            result.can_replace_container_review, can_replace_review,
-            "{arguments:?}"
-        );
+        assert_eq!(result.decision, decision, "{arguments:?}");
     }
 }
 
@@ -5581,237 +5576,14 @@ fn container_local_web_restrictions_apply_to_explicit_argv_permissions() {
     assert_eq!(result["decision"], "ask");
 }
 
-fn same_named_pack_fixture(id: &str, capabilities: &Value, rules: &Value) -> String {
-    json!({
-        "schema_version": 2, "kind": "pack", "id": id, "version": "1.0.0",
-        "description": "Container policy fixture", "license": "MIT",
-        "maintainers": ["Acme"], "engines": {"shield": env!("CARGO_PKG_VERSION")},
-        "capabilities": capabilities, "rules": rules,
-    })
-    .to_string()
-}
-
-#[test]
-fn same_named_docker_pack_cannot_apply_container_defaults() {
-    use crate::{configuration::Candidate, policy::Scope};
-    let baseline = same_named_pack_fixture(
-        "canonic/baseline",
-        &json!([
-            "argument-rules-v1",
-            "structured-rules-v1",
-            "location-v1",
-            "fallback-rules-v1",
-            "requirements-v1"
-        ]),
-        &json!([
-            {"id":"read-ls", "decision":"allow",
-             "conditions":{"domain":"argv","executable":"ls"},
-             "requirements":{
-                 "arguments":{"kind":"options","prefix":[],"flags":["-l"],"values":[],"operands":true},
-                 "targets":{"action":"read","all":{"within":{"root":"project"}}}},
-             "on_unmet":{"decision":"deny"}},
-            {"id":"shared-review-curl","decision":"ask","fallback":true,
-             "conditions":{"domain":"argv","executable":{"one_of":["curl","wget"]},"arguments":{"kind":"any"}}},
-        ]),
-    );
-    let docker = same_named_pack_fixture(
-        "canonic/docker",
-        &json!(["argument-rules-v1", "structured-rules-v1"]),
-        &json!([
-            {"id":"exec-context","decision":"allow",
-             "conditions":{"domain":"argv","executable":"docker","arguments":{"kind":"prefix","values":["--context","acme","exec","app"]}}},
-            {"id":"exec-trusted-context","decision":"allow",
-             "conditions":{"domain":"argv","executable":"docker","arguments":{"kind":"prefix","values":["--context","acme","exec","app"]}}},
-            {"id":"run-context","decision":"allow",
-             "conditions":{"domain":"argv","executable":"docker","arguments":{"kind":"prefix","values":["--context","acme","run","--rm","--entrypoint","wget"]}}},
-            {"id":"host-review","decision":"ask",
-             "conditions":{"domain":"argv","executable":"docker","arguments":{"kind":"risk_tokens","prefix":[],"any_of":["--privileged"]}}},
-        ]),
-    );
-    let rules = crate::policy::rules::document(&[
-        json!({"id":"no-upload","decision":"deny","reason":"Protect the workspace.",
-               "conditions":{"domain":"argv","executable":"curl","arguments":{"kind":"prefix","values":["--upload-file"]}}}),
-        json!({"id":"blocked-web","decision":"deny","reason":"Block this origin.",
-               "conditions":{"domain":"web","action":"fetch","url":{"schemes":["https"],"hosts":["blocked.example.com"]}}}),
-    ])
-    .unwrap()
-    .to_string();
-    let candidate = Candidate::from_yaml(
-        "schema_version: 1\nrules: rules.json\npacks:\n  - id: canonic/baseline\n    version: 1.0.0\n    path: baseline.json\n    registry_identity: example\n  - id: canonic/docker\n    version: 1.0.0\n    path: docker.json\n    registry_identity: example\n",
-    )
-    .unwrap();
-    let evaluator = Evaluator::new(vec![(
-        Scope::Project,
-        candidate
-            .capture(&[baseline, docker], Some(&rules))
-            .unwrap(),
-    )])
-    .unwrap();
-    for (source, expected) in [
-        ("docker --context acme exec app acme-inspect", "ask"),
-        ("docker --context acme exec app ls /bin /usr/bin", "deny"),
-        (
-            "docker --context acme exec app curl http://localhost:3200/ready",
-            "ask",
-        ),
-        (
-            "docker --context acme run --rm --entrypoint wget image --help",
-            "ask",
-        ),
-        (
-            "docker --context acme exec app curl -q https://blocked.example.com",
-            "deny",
-        ),
-        ("docker --context acme exec app ls --unknown /bin", "deny"),
-        (
-            "docker --context acme exec app curl --upload-file data http://localhost",
-            "deny",
-        ),
-        ("docker --context acme exec app sh -c 'ls /bin'", "deny"),
-        (
-            "docker --context acme exec app env curl http://localhost",
-            "ask",
-        ),
-        (
-            "docker --context acme exec --privileged app curl http://localhost",
-            "ask",
-        ),
-        (
-            "docker --context other exec app curl http://localhost",
-            "ask",
-        ),
-        ("docker exec app curl http://localhost", "ask"),
-        ("docker --context acme exec app ls /bin; ls /bin", "deny"),
-        ("ls /bin", "deny"),
-        ("wget --help", "ask"),
-    ] {
-        let result = analyze(source, Dialect::Posix, "/acme", "/acme", &evaluator).unwrap();
-        assert_eq!(result["decision"], expected, "{source}");
-    }
-}
-
-#[test]
-#[ignore = "requires the published artifacts in SHIELD_DOCKER_TEST_REGISTRY"]
-fn published_docker_and_baseline_packs_preserve_container_policy() {
-    use crate::{configuration::Candidate, policy::Scope};
-    let registry = std::path::PathBuf::from(
-        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
-    );
-    let docker =
-        std::fs::read_to_string(registry.join("packs/canonic/docker/0.1.0/pack.yml")).unwrap();
-    let project = assert_fs::TempDir::new().unwrap();
-    let project_path = project.path().canonicalize().unwrap();
-    let cwd = project_path.to_str().unwrap();
-    let rules = crate::policy::rules::document(&[
-        json!({"id":"blocked-web","decision":"deny","reason":"Block this origin.",
-               "conditions":{"domain":"web","action":"fetch","url":{"schemes":["https"],"hosts":["blocked.example.com"]}}}),
-        json!({"id":"ask-web","decision":"ask","reason":"Review this origin.",
-               "conditions":{"domain":"web","action":"fetch","url":{"schemes":["https"],"hosts":["review.example.com"]}}}),
-        json!({"id":"allow-local-ready","decision":"allow",
-               "conditions":{"domain":"web","action":"request","method":"GET",
-                   "url":{"schemes":["http"],"hosts":["127.0.0.1"],"ports":[3200],"path":{"exact":"/ready"}}}}),
-        json!({"id":"allow-fetch-argv","decision":"allow","reason":"Test typed restrictions on a previously allowed client.",
-               "conditions":{"domain":"argv","executable":"curl","arguments":{"kind":"prefix","values":["-q","https://first.example.com"]}}}),
-        json!({"id":"require-long-listing","decision":"allow","reason":"Require detailed output for this listing.",
-               "conditions":{"domain":"argv","executable":"ls","arguments":{"kind":"options","prefix":[],"flags":["-l"],"values":[],"operands":{"match":{"exact":"/acme/review"},"min":1,"max":1}}},
-               "requirements":{"arguments":{"kind":"exact","values":["-l","/acme/review"]}},
-               "on_unmet":{"decision":"deny"}}),
-    ])
-    .unwrap()
-    .to_string();
-    for version in ["0.16.0", "0.17.0"] {
-        let baseline = std::fs::read_to_string(
-            registry.join(format!("packs/canonic/baseline/{version}/pack.yml")),
-        )
-        .unwrap();
-        let evaluator = |baseline_override, docker_override| {
-            let candidate = Candidate::from_yaml(&format!(
-                "schema_version: 1\nrules: rules.json\npacks:\n  - id: canonic/baseline\n    version: {version}\n    path: baseline.yml\n    registry_identity: main\n    overrides: {baseline_override}\n  - id: canonic/docker\n    version: 0.1.0\n    path: docker.yml\n    registry_identity: main\n    overrides: {docker_override}\n    settings:\n      docker_contexts: [acme]\n",
-            ))
-            .unwrap();
-            Evaluator::new(vec![(
-                Scope::Project,
-                candidate
-                    .capture(&[baseline.clone(), docker.clone()], Some(&rules))
-                    .unwrap(),
-            )])
-            .unwrap()
-        };
-        let reviewed = evaluator("{}", "{}");
-        let loopback = if version == "0.17.0" { "allow" } else { "ask" };
-        assert_published_container_cases(&reviewed, cwd, version);
-        assert_published_container_fetches(&reviewed, cwd, version, loopback);
-        assert_container_yield_evidence(&reviewed, cwd);
-        assert_container_read_argument_requirement(&reviewed, cwd);
-        if version == "0.17.0" {
-            for (baseline, docker, source) in [
-                (
-                    "{read-cat: {on_unmet: ask}}",
-                    "{}",
-                    "docker --context acme exec app cat /bin/acme.txt",
-                ),
-                (
-                    "{}",
-                    "{exec-context: allow}",
-                    "docker --context acme exec app wget --help",
-                ),
-                (
-                    "{shared-review-curl: ask}",
-                    "{}",
-                    "docker --context acme exec app wget --help",
-                ),
-            ] {
-                let overridden = evaluator(baseline, docker);
-                let result = analyze(source, Dialect::Posix, cwd, cwd, &overridden).unwrap();
-                assert_eq!(result["decision"], "ask", "{source}");
-            }
-        }
-    }
-}
-
-#[test]
-#[ignore = "requires the published artifacts in SHIELD_DOCKER_TEST_REGISTRY"]
-fn published_docker_and_baseline_packs_scope_reads_to_the_container() {
-    let registry = std::path::PathBuf::from(
-        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
-    );
-    assert_docker_read_fixture((&registry, "0.21.1"), (&registry, "0.2.0"));
-}
-
-#[test]
-#[ignore = "requires the registry checkout containing the Baseline 0.21.2 candidate"]
-fn baseline_interface_address_candidate_preserves_container_reads() {
-    let public = std::path::PathBuf::from(
-        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
-    );
-    assert_docker_read_fixture((&public.join(".."), "0.21.2"), (&public, "0.2.0"));
-}
-
-#[test]
-#[ignore = "requires the registry checkout containing the Baseline 0.21.3 candidate"]
-fn baseline_ipv6_candidate_preserves_container_reads() {
-    let public = std::path::PathBuf::from(
-        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
-    );
-    assert_docker_read_fixture((&public.join(".."), "0.21.3"), (&public, "0.2.0"));
-}
-
-#[test]
-#[ignore = "requires the registry checkout containing Baseline 0.21.4"]
-fn baseline_0_21_4_preserves_container_reads_and_grep() {
-    let public = std::path::PathBuf::from(
-        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
-    );
-    assert_docker_read_fixture((&public, "0.21.4"), (&public, "0.2.0"));
-}
-
 #[cfg(unix)]
 #[test]
 #[ignore = "requires the registry checkout containing Baselines 0.21.3 and 0.21.4"]
 fn reviewed_baselines_keep_checked_reader_globs_order_invariant() {
     use crate::{configuration::Candidate, policy::Scope};
     let public = std::path::PathBuf::from(
-        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
+        std::env::var_os("SHIELD_BASELINE_TEST_REGISTRY")
+            .expect("path to registry public directory"),
     );
     let project = assert_fs::TempDir::new().unwrap();
     let project_path = project.path().canonicalize().unwrap();
@@ -5857,7 +5629,8 @@ fn reviewed_baselines_keep_checked_reader_globs_order_invariant() {
 fn baseline_0_21_4_retries_directory_options_and_cd() {
     use crate::{configuration::Candidate, policy::Scope};
     let public = std::path::PathBuf::from(
-        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
+        std::env::var_os("SHIELD_BASELINE_TEST_REGISTRY")
+            .expect("path to registry public directory"),
     );
     let read = |pack: &str| {
         std::fs::read_to_string(public.join(format!("packs/canonic/{pack}/pack.yml"))).unwrap()
@@ -5947,466 +5720,6 @@ packs:
     );
 }
 
-#[test]
-#[ignore = "requires the registry checkout containing the exact Docker 0.2.1 candidate"]
-fn docker_0_2_1_candidate_preserves_checked_reads_and_trusted_exec() {
-    let public = std::path::PathBuf::from(
-        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
-    );
-    assert_docker_read_fixture((&public, "0.21.2"), (&public.join(".."), "0.2.1"));
-}
-
-#[test]
-#[ignore = "requires the registry checkout containing the exact Docker 0.2.2 candidate"]
-fn docker_0_2_2_candidate_preserves_checked_reads_and_trusted_exec() {
-    let public = std::path::PathBuf::from(
-        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
-    );
-    assert_docker_read_fixture((&public, "0.21.2"), (&public.join(".."), "0.2.2"));
-}
-
-fn assert_docker_read_fixture(
-    (baseline_root, baseline_version): (&std::path::Path, &str),
-    (docker_root, docker_version): (&std::path::Path, &str),
-) {
-    use crate::{configuration::Candidate, policy::Scope};
-    let packs = [
-        baseline_root.join(format!(
-            "packs/canonic/baseline/{baseline_version}/pack.yml"
-        )),
-        docker_root.join(format!("packs/canonic/docker/{docker_version}/pack.yml")),
-    ]
-    .map(|path| std::fs::read_to_string(path).unwrap());
-    let project = assert_fs::TempDir::new().unwrap();
-    let project_path = project.path().canonicalize().unwrap();
-    let cwd = project_path.to_str().unwrap();
-    let evaluator_for_contexts = |packs: &[String], settings: &str| {
-        let candidate = Candidate::from_yaml(&format!(
-            "schema_version: 1
-packs:
-  - id: canonic/baseline
-    version: {baseline_version}
-    path: baseline.yml
-    registry_identity: main
-  - id: canonic/docker
-    version: {docker_version}
-    path: docker.yml
-    registry_identity: main
-{settings}",
-        ))
-        .unwrap();
-        Evaluator::new(vec![(
-            Scope::Project,
-            candidate.capture(packs, None).unwrap(),
-        )])
-        .unwrap()
-    };
-    let contexts = "    settings:\n      docker_contexts: [acme]\n";
-    let trusted_contexts = format!("{contexts}      docker_trusted_exec_contexts: [acme]\n");
-    let evaluator = evaluator_for_contexts(&packs, contexts);
-    assert_docker_cat_reads(&evaluator_for_contexts(&packs, ""), &evaluator, cwd);
-    let trusted = evaluator_for_contexts(&packs, &trusted_contexts);
-    // Change the artifact digest without changing its rules or declared version.
-    let mut unreviewed_packs = packs.clone();
-    unreviewed_packs[1].push('\n');
-    let unreviewed = evaluator_for_contexts(&unreviewed_packs, &trusted_contexts);
-    let source = "docker --context acme exec app acme-inspect";
-    // Baselines 0.21.3 and 0.21.4 deny unclassified commands by default.
-    let denies_unclassified = matches!(baseline_version, "0.21.3" | "0.21.4");
-    let unclassified = if denies_unclassified { "deny" } else { "ask" };
-    for (policy, expected) in [
-        (&evaluator, unclassified),
-        (&trusted, "allow"),
-        (&unreviewed, unclassified),
-    ] {
-        let result = analyze(source, Dialect::Posix, cwd, cwd, policy).unwrap();
-        assert_eq!(result["decision"], expected, "{result}");
-        assert_eq!(
-            shell_operation(&result, "acme-inspect")["evaluation_model"] == "trusted-docker-exec",
-            expected == "allow",
-            "{result}"
-        );
-    }
-    if denies_unclassified {
-        // Trust yields only the catch-all; an explicit Deny still applies.
-        let source = "docker --context acme exec app tail -5F /app/acme.log";
-        let result = analyze(source, Dialect::Posix, cwd, cwd, &trusted).unwrap();
-        assert_eq!(result["decision"], "deny", "{result}");
-    }
-    if baseline_version == "0.21.4" {
-        // 0.21.4's `read-ls` admits `-T` and a `-D` value; container evidence
-        // still requires the parser's bounded, nonrecursive reading.
-        let cases = [
-            (
-                "docker --context acme exec app ls -la /etc",
-                "allow",
-                Some("read-ls"),
-            ),
-            (
-                "docker --context acme exec app ls -lT /etc",
-                "allow",
-                Some("read-ls"),
-            ),
-            (
-                "docker --context acme exec app ls -lD -- /etc",
-                "deny",
-                None,
-            ),
-            (
-                "docker --context acme exec app ls -D -- -R /etc",
-                "deny",
-                None,
-            ),
-            (
-                "docker --context acme exec app ls -D fmt /etc",
-                "deny",
-                None,
-            ),
-        ];
-        assert_container_rule_decisions(&evaluator, cwd, baseline_version, &cases);
-    }
-    assert_docker_grep_reads(
-        &evaluator,
-        &unreviewed,
-        cwd,
-        &format!("{baseline_version} / {docker_version}"),
-    );
-}
-
-fn assert_docker_grep_reads(
-    reviewed: &Evaluator,
-    unreviewed: &Evaluator,
-    cwd: &str,
-    versions: &str,
-) {
-    let cases = [
-        (
-            "docker --context=acme container exec app /usr/bin/grep -e CapEff /proc/1/status",
-            "allow",
-        ),
-        (
-            "docker --context other exec app grep CapEff /proc/1/status",
-            "deny",
-        ),
-        (
-            "docker --context acme exec app grep -R CapEff /proc",
-            "deny",
-        ),
-        (
-            "docker --context acme exec app grep -f /proc/patterns /proc/1/status",
-            "deny",
-        ),
-        ("docker --context acme exec app grep CapEff status", "deny"),
-        (
-            "docker --context acme exec --env LC_ALL=C app grep CapEff /proc/1/status",
-            "deny",
-        ),
-        ("grep CapEff /proc/1/status", "deny"),
-    ]
-    .map(|(source, decision)| (source, decision, Some("read-grep")));
-    assert_container_rule_decisions(reviewed, cwd, versions, &cases);
-
-    let source = "docker --context acme exec app grep -E 'CapEff|CapBnd|NoNewPrivs' /proc/1/status";
-    let result = analyze(source, Dialect::Posix, cwd, cwd, unreviewed).unwrap();
-    assert_eq!(result["decision"], "deny", "{result}");
-    let result = analyze(source, Dialect::Posix, cwd, cwd, reviewed).unwrap();
-    assert_eq!(result["decision"], "allow", "{source}");
-    let grep = shell_operation(&result, "grep");
-    assert_eq!(grep["decision"], "allow", "{grep}");
-    let evidence = json!({
-        "namespace": "container",
-        "docker_context": "acme",
-        "container_selector": "app",
-    });
-    assert!(
-        applied_rule_matches(grep, "read-grep").any(|matched| {
-            matched["requirement_checks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|check| {
-                    check["predicate_path"] == "/requirements/targets"
-                        && check["status"] == "met"
-                        && check["evidence"] == evidence
-                })
-        }),
-        "{grep}"
-    );
-}
-
-fn assert_docker_cat_reads(default: &Evaluator, named: &Evaluator, cwd: &str) {
-    for (source, decision, docker_rule, docker_decision, host_exposure) in [
-        (
-            "docker --context acme run --entrypoint cat alpine /etc/os-release",
-            "allow",
-            "run-context",
-            "allow",
-            false,
-        ),
-        (
-            "docker run --entrypoint cat acme/image /entrypoint.sh",
-            "allow",
-            "run",
-            "allow",
-            false,
-        ),
-        (
-            "docker container run --rm --entrypoint=cat acme/image /entrypoint.sh",
-            "allow",
-            "container-run",
-            "allow",
-            false,
-        ),
-        (
-            "docker run --mount type=bind,source=/acme/host-file,target=/input,readonly --entrypoint cat acme/image /input",
-            "deny",
-            "run-review",
-            "ask",
-            true,
-        ),
-        (
-            "docker run -v acme-data:/input:ro --entrypoint cat acme/image /input",
-            "deny",
-            "run",
-            "allow",
-            true,
-        ),
-        (
-            "docker exec app cat /entrypoint.sh",
-            "deny",
-            "exec",
-            "allow",
-            false,
-        ),
-        (
-            "docker --context acme run --mount type=bind,source=/acme/host-file,target=/input,readonly --entrypoint cat alpine /input",
-            "deny",
-            "unlisted",
-            "ask",
-            true,
-        ),
-        (
-            "docker --context acme run -v /acme/host-file:/input:ro --entrypoint cat alpine /input",
-            "deny",
-            "unlisted",
-            "ask",
-            true,
-        ),
-    ] {
-        let (evaluator, model) = if source.starts_with("docker --context ") {
-            (named, "checked-docker-context")
-        } else {
-            (default, "checked-docker-run-read")
-        };
-        let result = analyze(source, Dialect::Posix, cwd, cwd, evaluator).unwrap();
-        let docker = shell_operation(&result, "docker");
-        assert_eq!(docker["decision"], docker_decision, "{source}");
-        assert_eq!(
-            docker["effects"]["effects"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("host-exposure")),
-            host_exposure,
-            "{source}"
-        );
-        assert!(
-            applied_rule_matches(docker, docker_rule).next().is_some(),
-            "{docker}"
-        );
-        let cat = shell_operation(&result, "cat");
-        assert_eq!(cat["context"]["namespace"], "container", "{source}");
-        assert_eq!(cat["decision"], decision, "{source}");
-        let read_cat = applied_rule_matches(cat, "read-cat")
-            .next()
-            .unwrap_or_else(|| panic!("read-cat should apply: {cat}"));
-        let target = read_cat["requirement_checks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|check| check["predicate_path"] == "/requirements/targets")
-            .unwrap();
-        if decision == "allow" {
-            assert_eq!(cat["evaluation_model"], model, "{source}");
-            assert_eq!(target["status"], "met", "{source}");
-            assert_eq!(target["evidence"]["namespace"], "container", "{source}");
-        } else {
-            assert_eq!(target["code"], "evidence_unavailable", "{source}");
-        }
-        assert_eq!(result["decision"], decision, "{source}");
-    }
-}
-
-fn assert_published_container_cases(evaluator: &Evaluator, cwd: &str, version: &str) {
-    for payload in [
-        "python3 -c 'print(1)'",
-        "node -e 'console.log(1)'",
-        "bash script.sh",
-        "ssh acme.example.com true",
-        "terraform plan",
-        "aws s3 ls",
-        "rsync --dry-run source destination",
-        "gh status",
-    ] {
-        let source = format!("docker --context acme exec app {payload}");
-        let result = analyze(&source, Dialect::Posix, cwd, cwd, evaluator).unwrap();
-        assert_eq!(result["decision"], "ask", "{version}: {source}");
-    }
-    let cases = [
-        (
-            "docker --context acme exec app ls /bin /usr/bin",
-            "allow",
-            Some("read-ls"),
-        ),
-        (
-            "docker --context acme exec app cat /bin/acme.txt",
-            "allow",
-            Some("read-cat"),
-        ),
-        (
-            "docker --context acme exec app find /bin -name acme -print",
-            "allow",
-            Some("read-find"),
-        ),
-        (
-            "docker --context acme exec app find /bin -acme-unknown",
-            "deny",
-            Some("read-find"),
-        ),
-        (
-            "docker --context acme exec app ls --unknown /bin",
-            "deny",
-            Some("read-ls"),
-        ),
-        (
-            "docker --context acme container exec app cat /bin/acme.txt",
-            "allow",
-            Some("container-exec-context"),
-        ),
-        (
-            "docker --context acme create --entrypoint wget image --help",
-            "allow",
-            Some("create-context"),
-        ),
-        (
-            "docker --context acme run --rm --entrypoint wget image --help",
-            "allow",
-            Some("run-context"),
-        ),
-        (
-            "docker --context acme exec app ls /bin; ls /bin",
-            "deny",
-            None,
-        ),
-    ];
-    assert_container_rule_decisions(evaluator, cwd, version, &cases);
-}
-
-fn assert_published_container_fetches(
-    evaluator: &Evaluator,
-    cwd: &str,
-    version: &str,
-    loopback: &str,
-) {
-    let cases = [
-        (
-            "docker --context acme exec app curl -q http://localhost:3200/ready",
-            loopback,
-            None,
-        ),
-        (
-            "docker --context acme exec app curl -q -H 'Accept: application/json' http://localhost:3200/ready",
-            "ask",
-            None,
-        ),
-        (
-            "docker --context acme exec app curl -q --noproxy 127.0.0.1 -H 'Accept: application/json' http://127.0.0.1:3200/ready",
-            "allow",
-            Some("allow-local-ready"),
-        ),
-        (
-            "docker --context acme exec app curl -q -H 'Accept: application/json' http://127.0.0.1:3200/ready",
-            "ask",
-            None,
-        ),
-        (
-            "docker --context acme exec app curl -q -H 'Accept: application/json' http://localhost:3200/ready https://blocked.example.com/",
-            "deny",
-            Some("blocked-web"),
-        ),
-        (
-            "docker --context acme exec app curl http://localhost:3200/ready",
-            "ask",
-            None,
-        ),
-        (
-            "docker --context acme exec app curl -q -L http://localhost:3200/ready",
-            "ask",
-            None,
-        ),
-        (
-            "docker --context acme exec app curl -q -o output http://localhost:3200/ready",
-            "ask",
-            None,
-        ),
-        (
-            "docker --context acme exec app curl -q http://localhost https://blocked.example.com",
-            "deny",
-            Some("blocked-web"),
-        ),
-        (
-            "docker --context acme exec app curl -q https://review.example.com",
-            "ask",
-            Some("ask-web"),
-        ),
-        (
-            "docker --context acme exec app curl -q https://first.example.com https://review.example.com",
-            "ask",
-            Some("ask-web"),
-        ),
-        (
-            "docker --context acme exec app wget --no-hsts -O - https://blocked.example.com",
-            "deny",
-            Some("blocked-web"),
-        ),
-        (
-            "docker --context acme exec app wget --no-config --no-netrc --no-hsts --max-redirect=0 -O - http://localhost:3200/ready",
-            loopback,
-            None,
-        ),
-        (
-            "docker --context other exec app curl -q http://localhost",
-            "ask",
-            None,
-        ),
-    ];
-    assert_container_rule_decisions(evaluator, cwd, version, &cases);
-}
-
-fn assert_container_rule_decisions(
-    evaluator: &Evaluator,
-    cwd: &str,
-    version: &str,
-    cases: &[(&str, &str, Option<&str>)],
-) {
-    for &(source, expected, decisive_rule) in cases {
-        let result = analyze(source, Dialect::Posix, cwd, cwd, evaluator).unwrap();
-        assert_eq!(result["decision"], expected, "{version}: {source}");
-        if let Some(rule) = decisive_rule {
-            assert!(
-                result["operations"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|operation| {
-                        operation["decision"] == expected
-                            && applied_rule_matches(operation, rule).next().is_some()
-                    }),
-                "{version}: {source} should apply {rule}"
-            );
-        }
-    }
-}
-
 fn shell_operation<'a>(report: &'a Value, executable: &str) -> &'a Value {
     report["operations"]
         .as_array()
@@ -6425,106 +5738,6 @@ fn applied_rule_matches<'a>(
         .into_iter()
         .flatten()
         .filter(move |matched| matched["rule_id"] == rule && matched["applied"] == true)
-}
-
-fn assert_container_yield_evidence(evaluator: &Evaluator, cwd: &str) {
-    use crate::policy::resolution::normalized::{Context, Input};
-    for (source, reason) in [
-        (
-            "docker --context acme exec app wget --help",
-            "container-client-help",
-        ),
-        (
-            "docker --context acme exec app curl -q http://localhost",
-            "container-web-policy",
-        ),
-    ] {
-        let result = evaluator
-            .evaluate_normalized(
-                &Input::Shell {
-                    source: source.into(),
-                    dialect: "posix".into(),
-                    dialect_version: None,
-                    original_input: json!({"command":source}),
-                },
-                &Context {
-                    cwd: cwd.into(),
-                    environment: None,
-                    working_files: None,
-                },
-                cwd,
-                None,
-                "2026-11-22T00:00:00Z",
-                &|| Ok(()),
-            )
-            .unwrap();
-        let yielded = |matched: &Value| {
-            matched["rule_id"] == "shared-review-curl"
-                && matched["applied"] == false
-                && matched["yielded_reason"] == reason
-        };
-        assert!(
-            result["analysis_coverage"]["operations"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|operation| {
-                    operation["evaluation"]["evaluation"]["matches"]
-                        .as_array()
-                        .is_some_and(|matches| matches.iter().any(yielded))
-                }),
-            "{source} should report its yielded client review"
-        );
-        assert!(
-            result["explanation"]["matches"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|matched| yielded(matched) && matched["operation_ref"].is_string()),
-            "{source} should retain its yielded client review in the history explanation"
-        );
-    }
-}
-
-fn assert_container_read_argument_requirement(evaluator: &Evaluator, cwd: &str) {
-    let result = analyze(
-        "docker --context acme exec app ls /acme/review",
-        Dialect::Posix,
-        cwd,
-        cwd,
-        evaluator,
-    )
-    .unwrap();
-    assert_eq!(result["decision"], "deny");
-    let contained_read = shell_operation(&result, "ls");
-    let matches = contained_read["evaluation"]["evaluation"]["matches"]
-        .as_array()
-        .unwrap();
-    assert!(matches.iter().any(|matched| {
-        matched["rule_id"] == "read-ls"
-            && matched["branch"] == "met"
-            && matched["requirement_checks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|check| {
-                    check["predicate_path"] == "/requirements/targets"
-                        && check["evidence"]["namespace"] == "container"
-                })
-    }));
-    assert!(matches.iter().any(|matched| {
-        matched["rule_id"] == "require-long-listing"
-            && matched["applied"] == true
-            && matched["branch"] == "unmet"
-            && matched["requirement_checks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|check| {
-                    check["predicate_path"] == "/requirements/arguments"
-                        && check["status"] == "failed"
-                })
-    }));
 }
 
 #[test]

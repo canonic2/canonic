@@ -1,14 +1,11 @@
 //! Connects captured project candidates to the shared pure policy evaluator.
 
 use super::{Effective, Snapshot, compose};
-use crate::effects::{DockerExecTarget, Hints, NestedExecution};
-use crate::policy::baseline::Behaviors;
 use crate::policy::rules::command_environment::Assignments;
 use crate::policy::rules::directories::{self, DirectoryOption};
-use crate::policy::rules::resources::{ContainerRead, Resources};
+use crate::policy::rules::resources::Resources;
 use crate::policy::{
-    self, CustomRules, Decision, DockerRuntime, Error, Pack, Request, Scope,
-    resolution::normalized::Context,
+    self, CustomRules, Decision, Error, Pack, Request, Scope, resolution::normalized::Context,
 };
 use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
@@ -32,18 +29,6 @@ fn project_paths(observer: &crate::location::Observer, evaluation: &mut policy::
         evaluation.deny_project_path(&excluded);
     } else if let Some(scope) = observer.project_scope() {
         evaluation.observe_project_scope(&scope);
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct ContainerScope<'a> {
-    pub(crate) runtime: DockerRuntime,
-    pub(crate) exec_target: Option<DockerExecTarget<'a>>,
-}
-
-impl ContainerScope<'_> {
-    pub(crate) fn approved(self) -> bool {
-        self.runtime != DockerRuntime::Unreviewed
     }
 }
 
@@ -113,37 +98,10 @@ impl CandidateEvaluation {
         self.evaluation.fallback_only_ask()
     }
 
-    pub(crate) fn docker_runtime(
-        &self,
-        effects: &Hints,
-        nested: &NestedExecution,
-    ) -> DockerRuntime {
-        let default_run_read = nested.kind == "container-command"
-            && matches!(
-                nested.argv.first().map(String::as_str),
-                Some("cat" | "/bin/cat" | "/usr/bin/cat")
-            )
-            && effects.default_docker_run_without_mounts();
-        // Context rules can also match when the leading option is omitted.
-        if !default_run_read && effects.docker_context().is_none() {
-            return DockerRuntime::Unreviewed;
-        }
-        self.evaluation.docker_runtime(default_run_read, |source| {
-            self.effective
-                .pack_artifacts()
-                .find(|(id, _, _)| *id == source)
-                .and_then(|(_, _, digest)| policy::docker::reviewed_artifact(digest))
-        })
-    }
-
-    pub(crate) fn stock_fetch_review(&self) -> bool {
-        self.evaluation.stock_fetch_review()
-    }
-
     /// Only the unmatched outcome decided this request: fallback Asks, or the
     /// reviewed Baseline catch-all that refuses unclassified commands in its
-    /// place. Shield's own models (directory options, `cd`, checked reads)
-    /// may then decide the command; explicit rules keep deciding it.
+    /// place. Shield's own models (directory options, `cd`, trusted launched
+    /// programs) may then decide the command; explicit rules keep deciding it.
     pub(crate) fn unmatched_fallback(&self) -> bool {
         self.evaluation.trusted_exec_fallback()
     }
@@ -162,11 +120,6 @@ impl CandidateEvaluation {
         self.evaluation
             .allow_checked_fallback(reason, yielded_reason);
         self.decision = Decision::Allow;
-    }
-
-    pub(crate) fn retain_container_fetch_review(&mut self, argv: Self) {
-        self.evaluation
-            .retain_container_fetch_review(argv.evaluation);
     }
 }
 
@@ -248,7 +201,6 @@ impl Evaluator {
             known_arguments: true,
             command_environment: None,
             locations: Some(&observer),
-            container_read: None,
             effects: None,
         };
         let mut evaluation = self
@@ -477,7 +429,6 @@ impl Evaluator {
             known_arguments: true,
             command_environment: None,
             locations: None,
-            container_read: None,
             effects: None,
         };
         let (evaluation, complete) =
@@ -859,13 +810,11 @@ impl Evaluator {
         &self,
         request: &Request,
         checkpoint: &dyn Fn() -> Result<(), Error>,
-        container_scope: Option<ContainerScope<'_>>,
     ) -> Result<CandidateEvaluation, Error> {
-        let approved_container = container_scope.is_some_and(ContainerScope::approved);
         let context = Context {
             cwd: request.cwd.clone(),
             environment: None,
-            working_files: (!approved_container).then(|| crate::location::WorkingFiles {
+            working_files: Some(crate::location::WorkingFiles {
                 sole_operation: true,
                 ..Default::default()
             }),
@@ -876,7 +825,6 @@ impl Evaluator {
             false,
             ArgvOrigin::Shell(None),
             (&context, None),
-            container_scope,
         )
     }
 
@@ -910,14 +858,8 @@ impl Evaluator {
             environment: environment.cloned(),
             working_files: working_files.cloned(),
         };
-        let written = self.evaluate_written(
-            request,
-            checkpoint,
-            known_cwd,
-            origin,
-            (&context, None),
-            None,
-        )?;
+        let written =
+            self.evaluate_written(request, checkpoint, known_cwd, origin, (&context, None))?;
         if known_cwd
             && let Some(normalized) = directory_fallback(
                 request,
@@ -934,7 +876,6 @@ impl Evaluator {
                 known_cwd,
                 origin,
                 (&context, Some(&request.cwd)),
-                None,
             )?;
             result.directory_request = Some(normalized);
             return Ok(result);
@@ -949,7 +890,6 @@ impl Evaluator {
         known_cwd: bool,
         origin: ArgvOrigin<'_>,
         (context, launch_cwd): (&Context, Option<&str>),
-        container_scope: Option<ContainerScope<'_>>,
     ) -> Result<CandidateEvaluation, Error> {
         checkpoint()?;
         let input = policy::resolution::normalized::Input::Argv {
@@ -965,29 +905,6 @@ impl Evaluator {
                 .with_working_files(context.working_files.as_ref())
                 .with_launch_cwd_override(launch_cwd)
         });
-        let approved_container = container_scope.is_some_and(ContainerScope::approved);
-        let target = container_scope.and_then(|scope| scope.exec_target);
-        let unavailable = ContainerRead {
-            target,
-            authorizes_rule: None,
-        };
-        let locations: Option<&dyn Resources> = if let Some(observer) = &observer {
-            Some(observer)
-        } else {
-            target.map(|_| &unavailable as &dyn Resources)
-        };
-        let grep_read = approved_container
-            && target.is_some_and(|target| target.plain_exec)
-            && crate::location::container_grep_read(&request.executable, &request.arguments);
-        // Only the stock grep reader searches; the other stock readers read.
-        let modeled = ContainerRead {
-            target,
-            authorizes_rule: Some(if grep_read {
-                Behaviors::CONTAINER_GREP
-            } else {
-                Behaviors::CONTAINER_READ
-            }),
-        };
         let facts = policy::rules::Facts {
             input: &input,
             context,
@@ -999,11 +916,7 @@ impl Evaluator {
                 ArgvOrigin::Shell(assignments) => assignments,
                 _ => None,
             },
-            locations,
-            container_read: (grep_read
-                || approved_container
-                    && crate::location::container_read(&request.executable, &request.arguments))
-            .then_some(&modeled),
+            locations: observer.as_ref().map(|observer| observer as &dyn Resources),
             effects: None,
         };
         // Shell-extracted argv can use reported values for ordinary rules.

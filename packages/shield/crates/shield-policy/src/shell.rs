@@ -25,9 +25,9 @@ mod words;
 mod wrappers;
 
 use crate::{
-    configuration::{CandidateEvaluation, ContainerScope, Evaluator},
+    configuration::{CandidateEvaluation, Evaluator},
     policy::{
-        Decision, DockerRuntime, Error, Request,
+        Decision, Error, Request,
         resolution::normalized::{Context, Input},
     },
 };
@@ -47,11 +47,8 @@ pub(crate) const LAUNCHERS: [&str; 12] = [
 
 /// One evaluated invocation and the normalized request it was decided as, if any.
 type Evaluated = (CandidateEvaluation, Option<PolicyRequest>);
-const TRUSTED_DOCKER_EXEC: &str = "trusted-docker-exec";
-struct HttpDecision {
-    evaluated: Evaluated,
-    can_replace_container_review: bool,
-}
+/// A launched program and its descendants under a trusting rule's Allow.
+const TRUSTED_LAUNCH: &str = "trusted-launched-program";
 use report::{Data, Facts as ReportFacts, Invocation, Parent as SourceParent, Transition};
 use serde_json::{Value, json};
 use state::{FunctionBinding, State, state_effect, taint};
@@ -223,7 +220,7 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         } else {
             direct_execution.map(RootArgv::StandaloneLiteral)
         },
-        trusted_container_script: false,
+        trusted_launch_script: false,
         checkpoint,
         context,
         directories: crate::location::directory::Directories::new(),
@@ -365,7 +362,8 @@ struct Analysis<'a> {
     working_files: Option<&'a crate::location::WorkingFiles>,
     direct_node: Option<structure::Span>,
     root_argv: Option<RootArgv>,
-    trusted_container_script: bool,
+    /// Commands run by a trusted launched program, outside the host's view.
+    trusted_launch_script: bool,
     checkpoint: &'a dyn Fn() -> Result<(), Error>,
     context: Request,
     directories: crate::location::directory::Directories,
@@ -1325,7 +1323,7 @@ impl Analysis<'_> {
         let same_directory =
             !state.cwd_unknown && !state.filesystem_unknown && same_directory(words, &request.cwd);
         let directory_change = words[0] == "cd" && !same_directory;
-        let target_directory = if directory_change && !self.trusted_container_script {
+        let target_directory = if directory_change && !self.trusted_launch_script {
             cwd::resolve(
                 words,
                 state,
@@ -1615,14 +1613,8 @@ impl Analysis<'_> {
         state: &State,
         launch: &LiteralLaunch<'_, '_>,
     ) -> Result<Evaluated, Error> {
-        if self.trusted_container_script {
-            return self.container_evaluation(
-                request,
-                ContainerScope {
-                    runtime: DockerRuntime::Checked,
-                    exec_target: None,
-                },
-            );
+        if self.trusted_launch_script {
+            return self.launched_evaluation(request);
         }
         let evaluation = self.contextual_argv(request, state, launch)?;
         // The evaluator matched the command as run from the folder its declared
@@ -1647,7 +1639,7 @@ impl Analysis<'_> {
         if !state.environment_unknown
             && let Some(web) = self.http_evaluation(request, &arguments, false)?
         {
-            return Ok(web.evaluated);
+            return Ok(web);
         }
         let stable = !state.filesystem_unknown
             && self
@@ -1769,7 +1761,7 @@ impl Analysis<'_> {
         request: &Request,
         arguments: &[&str],
         container: bool,
-    ) -> Result<Option<HttpDecision>, Error> {
+    ) -> Result<Option<Evaluated>, Error> {
         let transfers = crate::http_client::transfers(&request.executable, arguments);
         let Some(first) = transfers.iter().find_map(|transfer| {
             transfer
@@ -1799,17 +1791,13 @@ impl Analysis<'_> {
                 .any(|transfer| transfer.local.is_some() || transfer.fetch.is_none());
         let mut selected: Option<Evaluated> = None;
         let mut complete = true;
-        let mut can_replace_review = true;
         for transfer in transfers {
-            let Some(HttpDecision {
-                evaluated,
-                can_replace_container_review,
-            }) = self.http_transfer_evaluation(request, transfer, &context, container)?
+            let Some(evaluated) =
+                self.http_transfer_evaluation(request, transfer, &context, container)?
             else {
                 complete = false;
                 continue;
             };
-            can_replace_review &= can_replace_container_review;
             if selected.as_ref().is_none_or(|(previous, _)| {
                 evaluated.0.decision > previous.decision
                     || prefer_matched
@@ -1822,14 +1810,9 @@ impl Analysis<'_> {
         }
         // An unmodeled transfer retains argv review. Still carry any matched
         // restriction from the transfers whose effects we could establish.
-        Ok(selected
-            .filter(|(evaluation, _)| {
-                complete || evaluation.decision >= Decision::Ask && !evaluation.unmatched_ask()
-            })
-            .map(|evaluated| HttpDecision {
-                evaluated,
-                can_replace_container_review: complete && can_replace_review,
-            }))
+        Ok(selected.filter(|(evaluation, _)| {
+            complete || evaluation.decision >= Decision::Ask && !evaluation.unmatched_ask()
+        }))
     }
 
     fn http_transfer_evaluation(
@@ -1838,90 +1821,56 @@ impl Analysis<'_> {
         transfer: crate::http_client::Transfer<'_>,
         context: &Context,
         container: bool,
-    ) -> Result<Option<HttpDecision>, Error> {
-        let hostname_resolution = transfer.local.as_ref().is_some_and(|local| {
-            crate::http_client::local::uses_hostname_resolution(&local.fields)
-        });
+    ) -> Result<Option<Evaluated>, Error> {
         let local = transfer
             .local
             .map(|local| {
                 let (evaluation, web) =
                     self.web_evaluation(request, &local.transfer, Some(local.fields), context)?;
-                Ok::<_, Error>(HttpDecision {
-                    evaluated: (evaluation, Some(web)),
-                    can_replace_container_review: local.transfer.skips_config
-                        && local.proxy_disabled,
-                })
+                Ok::<_, Error>((evaluation, Some(web)))
             })
             .transpose()?;
         let fetch = transfer
             .fetch
             .map(|fetch| {
-                let evaluated = if container {
+                if container {
                     let (evaluation, web) = self.web_evaluation(request, &fetch, None, context)?;
-                    (evaluation, Some(web))
+                    Ok((evaluation, Some(web)))
                 } else {
-                    self.http_fetch_evaluation(request, &fetch, context)?
-                };
-                Ok::<_, Error>(HttpDecision {
-                    evaluated,
-                    can_replace_container_review: fetch.skips_config
-                        && !fetch.reads_netrc
-                        && fetch.output.is_none()
-                        && fetch.redirects == "none",
-                })
+                    self.http_fetch_evaluation(request, &fetch, context)
+                }
             })
             .transpose()?;
         // An unmatched local request can use fetch policy. When both actions
         // match, keep the stricter result for this transfer.
-        let selected = match (local, fetch) {
+        Ok(match (local, fetch) {
             (Some(local), Some(fetch))
-                if local.evaluated.0.unmatched_ask()
-                    || !fetch.evaluated.0.unmatched_ask()
-                        && fetch.evaluated.0.decision > local.evaluated.0.decision =>
+                if local.0.unmatched_ask()
+                    || !fetch.0.unmatched_ask() && fetch.0.decision > local.0.decision =>
             {
                 Some(fetch)
             }
             (Some(local), _) => Some(local),
             (None, fetch) => fetch,
-        };
-        Ok(selected.map(|mut decision| {
-            decision.can_replace_container_review &= !hostname_resolution;
-            decision
-        }))
+        })
     }
 
-    fn container_evaluation(
-        &self,
-        request: &Request,
-        scope: ContainerScope<'_>,
-    ) -> Result<Evaluated, Error> {
-        let mut argv =
-            self.evaluator
-                .evaluate_foreign_argv(request, self.checkpoint, Some(scope))?;
-        let stock_review = matches!(
-            scope.runtime,
-            DockerRuntime::Checked | DockerRuntime::TrustedExec
-        ) && argv.stock_fetch_review();
-        if stock_review && crate::http_client::help(&request.executable, &request.arguments) {
-            argv.allow_checked_fallback("checked-docker-client-help", "container-client-help");
-            return Ok((argv, None));
-        }
+    /// A program a command launches, such as one named by `docker exec`,
+    /// runs outside the host's view: its argv and any web request it makes
+    /// are evaluated without host file observations.
+    fn launched_evaluation(&self, request: &Request) -> Result<Evaluated, Error> {
+        let argv = self
+            .evaluator
+            .evaluate_foreign_argv(request, self.checkpoint)?;
         let arguments: Vec<_> = request.arguments.iter().map(String::as_str).collect();
-        if let Some(http) = self.http_evaluation(request, &arguments, true)? {
-            let (mut web, input) = http.evaluated;
-            if stock_review && http.can_replace_container_review {
-                web.retain_container_fetch_review(argv);
-                return Ok((web, input));
-            }
-            if !web.unmatched_ask()
-                && (web.decision > argv.decision
-                    || (web.decision == Decision::Ask
-                        && !web.fallback_only_ask()
-                        && argv.fallback_only_ask()))
-            {
-                return Ok((web, input));
-            }
+        if let Some((web, input)) = self.http_evaluation(request, &arguments, true)?
+            && !web.unmatched_ask()
+            && (web.decision > argv.decision
+                || (web.decision == Decision::Ask
+                    && !web.fallback_only_ask()
+                    && argv.fallback_only_ask()))
+        {
+            return Ok((web, input));
         }
         Ok((argv, None))
     }
@@ -2121,15 +2070,14 @@ impl Analysis<'_> {
                     name == "sudo" || LAUNCHERS.contains(&name)
                 });
             let indirect = !explicit || indirect_program;
-            let runtime = outer_evaluation
-                .zip(effects)
-                .filter(|_| container_program && !nested.argv.is_empty())
-                .map_or(DockerRuntime::Unreviewed, |(evaluation, effects)| {
-                    evaluation.docker_runtime(effects, nested)
-                });
-            let trusted_exec =
-                nested.kind == "container-exec" && runtime == DockerRuntime::TrustedExec;
-            if indirect && !trusted_exec {
+            // A rule that trusts execution covers the program its matched
+            // invocation launches, as effect hints identify it.
+            let trusted = explicit
+                && nested.source.is_none()
+                && !nested.argv.is_empty()
+                && outer_evaluation
+                    .is_some_and(|evaluation| evaluation.evaluation().allows_trusted_launch());
+            if indirect && !trusted {
                 self.record(
                     Operation::new(
                         Coverage::IndirectExecution,
@@ -2172,10 +2120,7 @@ impl Analysis<'_> {
                     &launch,
                     depth,
                     (container_program || image_command) && !indirect_program,
-                    ContainerScope {
-                        runtime,
-                        exec_target: effects.and_then(|effects| effects.docker_exec_target(nested)),
-                    },
+                    trusted,
                 )?);
             }
         }
@@ -2189,7 +2134,7 @@ impl Analysis<'_> {
         launch: &State,
         depth: usize,
         direct_container: bool,
-        scope: ContainerScope<'_>,
+        trusted: bool,
     ) -> Result<Decision, Error> {
         let Some((executable, arguments)) = nested.argv.split_first() else {
             return Ok(Decision::Allow);
@@ -2200,20 +2145,17 @@ impl Analysis<'_> {
             ..self.context.clone()
         };
         let direct_container = direct_container && !opaque_executable(executable);
-        let approved_runtime = direct_container && scope.approved();
-        let trusted_exec =
-            nested.kind == "container-exec" && scope.runtime == DockerRuntime::TrustedExec;
         let (mut evaluation, policy_request) = if direct_container {
-            self.container_evaluation(&request, scope)?
+            self.launched_evaluation(&request)?
         } else {
             (
                 self.evaluator
-                    .evaluate_foreign_argv(&request, self.checkpoint, None)?,
+                    .evaluate_foreign_argv(&request, self.checkpoint)?,
                 None,
             )
         };
-        if trusted_exec && evaluation.unmatched_fallback() {
-            evaluation.allow_checked_fallback(TRUSTED_DOCKER_EXEC, TRUSTED_DOCKER_EXEC);
+        if trusted && evaluation.unmatched_fallback() {
+            evaluation.allow_checked_fallback(TRUSTED_LAUNCH, TRUSTED_LAUNCH);
         }
         budget::measure(
             &evaluation,
@@ -2222,7 +2164,7 @@ impl Analysis<'_> {
         )?;
         let effects = crate::effects::classify(&request).map(Rc::new);
         let decision = evaluation.decision;
-        let trusted_allow = trusted_exec && decision == Decision::Allow;
+        let trusted_allow = trusted && decision == Decision::Allow;
         self.record(
             Operation::new(
                 Coverage::Partial,
@@ -2233,12 +2175,7 @@ impl Analysis<'_> {
                     detail: Box::new(Invocation::Foreign {
                         effects: effects.clone(),
                         evaluation_model: if trusted_allow {
-                            TRUSTED_DOCKER_EXEC
-                        } else if direct_container && scope.runtime == DockerRuntime::DefaultRunRead
-                        {
-                            "checked-docker-run-read"
-                        } else if approved_runtime {
-                            "checked-docker-context"
+                            TRUSTED_LAUNCH
                         } else {
                             "cwd-independent-restriction-bound"
                         },
@@ -2252,7 +2189,7 @@ impl Analysis<'_> {
             .at(span),
         )?;
         if trusted_allow {
-            return self.trusted_container_descendants(
+            return self.trusted_launch_descendants(
                 nested,
                 effects.as_deref(),
                 span,
@@ -2283,21 +2220,13 @@ impl Analysis<'_> {
                 argument_index: nested.argument_index + offset,
                 namespace: nested.namespace,
             };
-            let runtime = if self.trusted_container_script {
-                DockerRuntime::Checked
-            } else {
-                DockerRuntime::Unreviewed
-            };
             return Ok(indirect.max(self.foreign_argv(
                 &child,
                 span,
                 launch,
                 depth + 1,
                 true,
-                ContainerScope {
-                    runtime,
-                    exec_target: None,
-                },
+                false,
             )?));
         }
         let script = self.shell_script(
@@ -2310,7 +2239,7 @@ impl Analysis<'_> {
         Ok(indirect.max(script))
     }
 
-    fn trusted_container_descendants(
+    fn trusted_launch_descendants(
         &mut self,
         nested: &crate::effects::NestedExecution,
         effects: Option<&crate::effects::Hints>,
@@ -2319,9 +2248,9 @@ impl Analysis<'_> {
         depth: usize,
     ) -> Result<Decision, Error> {
         let first = self.operations.len();
-        let previous = std::mem::replace(&mut self.trusted_container_script, true);
+        let previous = std::mem::replace(&mut self.trusted_launch_script, true);
         let result = self.foreign_children(nested, effects, span, launch, depth);
-        self.trusted_container_script = previous;
+        self.trusted_launch_script = previous;
         let ordinary = result?;
         if ordinary == Decision::Deny {
             return Ok(ordinary);
@@ -2330,7 +2259,7 @@ impl Analysis<'_> {
         // policy decisions and all denials found in the inspected descendants.
         Ok(self.operations[first..]
             .iter_mut()
-            .map(Operation::trusted_container_decision)
+            .map(Operation::trusted_launch_decision)
             .max()
             .unwrap_or(Decision::Allow))
     }

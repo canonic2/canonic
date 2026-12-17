@@ -2471,7 +2471,6 @@ dependencies = [
  "shield-test-support",
  "shield-trace",
  "thiserror 2.0.21",
- "toml_edit",
  "url",
  "winapi-util",
 ]

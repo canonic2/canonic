@@ -10,7 +10,6 @@ use std::collections::BTreeSet;
 
 pub(crate) struct Request<'a> {
     pub(crate) transfer: Fetch<'a>,
-    pub(crate) proxy_disabled: bool,
     pub(crate) fields: Value,
 }
 
@@ -142,7 +141,6 @@ impl<'a> Curl<'a> {
                     }
                     Some(Request {
                         transfer: transfer(Client::Curl, url, method, self.skips_config),
-                        proxy_disabled: self.noproxy.is_some(),
                         fields,
                     })
                 })
@@ -324,7 +322,6 @@ fn wget<'a>(args: &[&'a str]) -> Option<Request<'a>> {
     }
     Some(Request {
         transfer: transfer(Client::Wget, url, "POST", true),
-        proxy_disabled: true,
         fields: fields(Some(body?), false, &BTreeSet::new())?,
     })
 }

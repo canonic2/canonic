@@ -745,7 +745,6 @@ fn recovery_category(arguments: &Value) -> &'static str {
 /// Command groups that precede a verb in `shield <noun>... <verb>`.
 const OPERATOR_NOUNS: &[&str] = &[
     "docs",
-    "docker",
     "grant",
     "history",
     "mcp",
@@ -2067,7 +2066,6 @@ mod historical_skills {
             json!(["session", "grant", "list"]),
             json!(["docs", "read", "policy-files"]),
             json!(["policy", "evaluate", "--json"]),
-            json!(["docker", "inspect", "0123abcd"]),
             json!(["setup", "--agent", "claude", "--dry-run"]),
         ] {
             assert_eq!(shield(arguments.clone()), None, "{arguments}");

@@ -282,9 +282,6 @@ impl PackDocument {
         if features.settings {
             extra.insert("settings-v1".to_owned());
         }
-        if let Some(capability) = super::docker::required_capability(self) {
-            extra.insert(capability.to_owned());
-        }
         if self
             .settings
             .values()

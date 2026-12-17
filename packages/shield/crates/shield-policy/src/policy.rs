@@ -10,7 +10,6 @@
 
 pub(crate) mod baseline;
 pub(crate) mod dependencies;
-pub(crate) mod docker;
 pub mod engine;
 #[cfg(test)]
 mod historical_tests;
@@ -67,8 +66,6 @@ pub const CAPABILITIES: &[&str] = &[
     "local-http-requests-v1",
     crate::http_client::local::HOSTNAME_RESOLUTION_CAPABILITY,
     "docker-isolated-bind-v1",
-    "supabase-test-db-v1",
-    docker::TRUSTED_EXEC_CAPABILITY,
     "historical-matchers-v1",
     "historical-normalized-v1",
     "argument-rules-v1",
@@ -435,7 +432,10 @@ pub struct Match {
     requirement_checks: Vec<rules::Check>,
     guidance: Option<rules::Guidance>,
     exact_request: bool,
+    /// The rule trusts the code its complete invocation runs.
     trust_execution: bool,
+    /// The rule trusts the program its invocation launches.
+    trust_launched: bool,
     covers_command_environment: bool,
     legacy: bool,
     fallback: bool,
@@ -504,14 +504,6 @@ struct SelectedPack {
     id: String,
     version: String,
     digest: String,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DockerRuntime {
-    Unreviewed,
-    DefaultRunRead,
-    Checked,
-    TrustedExec,
 }
 
 impl Evaluation {
@@ -591,11 +583,22 @@ impl Evaluation {
                 .any(|matched| matched.applied && matched.covers_command_environment)
     }
 
+    /// An applied rule trusts the code its invocation runs.
     pub(crate) fn allows_trusted_execution(&self) -> bool {
+        self.allows_trust(|matched| matched.trust_execution)
+    }
+
+    /// An applied rule trusts the program its invocation launches, with that
+    /// program's descendants.
+    pub(crate) fn allows_trusted_launch(&self) -> bool {
+        self.allows_trust(|matched| matched.trust_launched)
+    }
+
+    fn allows_trust(&self, trusts: impl Fn(&Match) -> bool) -> bool {
         self.decision == Decision::Allow
             && self.matches.iter().any(|matched| {
                 matched.applied
-                    && matched.trust_execution
+                    && trusts(matched)
                     && matched
                         .decision_provenance
                         .as_ref()
@@ -668,60 +671,7 @@ impl Evaluation {
                 .all(|matched| matched.fallback && !matched.precondition)
     }
 
-    pub(crate) fn docker_runtime(
-        &self,
-        default_run_read: bool,
-        reviewed: impl Fn(&str) -> Option<docker::ReviewedArtifact>,
-    ) -> DockerRuntime {
-        if self.decision != Decision::Allow {
-            return DockerRuntime::Unreviewed;
-        }
-        let mut runtime = DockerRuntime::Unreviewed;
-        for matched in self.matches.iter().filter(|matched| {
-            matched.applied && matched.branch == "met" && matched.decision == Decision::Allow
-        }) {
-            let requested = match (default_run_read, matched.rule_id.as_str()) {
-                (true, "run" | "container-run") => DockerRuntime::DefaultRunRead,
-                (false, "exec-trusted-context" | "container-exec-trusted-context") => {
-                    DockerRuntime::TrustedExec
-                }
-                (
-                    false,
-                    "exec-context"
-                    | "container-exec-context"
-                    | "run-context"
-                    | "container-run-context"
-                    | "create-context"
-                    | "container-create-context",
-                ) => DockerRuntime::Checked,
-                _ => continue,
-            };
-            let Some(artifact) = matched.unchanged_pack_source().and_then(&reviewed) else {
-                continue;
-            };
-            if requested == DockerRuntime::DefaultRunRead
-                || (requested == DockerRuntime::TrustedExec
-                    && matches!(artifact, docker::ReviewedArtifact::TrustedExec))
-            {
-                return requested;
-            }
-            runtime = DockerRuntime::Checked;
-        }
-        runtime
-    }
-
-    pub(crate) fn stock_fetch_review(&self) -> bool {
-        self.semantic_coverage.is_none()
-            && !self.matches.is_empty()
-            && self.fallback_only_ask()
-            && self.matches.iter().all(|matched| {
-                matched.rule_id == "shared-review-curl"
-                    && matched.decision == Decision::Ask
-                    && matched.reviewed(baseline::Behaviors::CONTAINER_FETCH)
-            })
-    }
-
-    /// Review that trusted container execution can yield: fallback Asks, and
+    /// Review that a trusted launched program can yield: fallback Asks, and
     /// the reviewed Baseline catch-all that refuses unclassified commands in
     /// place of the unmatched outcome. Explicit and overridden Denies remain.
     pub(crate) fn trusted_exec_fallback(&self) -> bool {
@@ -763,14 +713,6 @@ impl Evaluation {
         self.yield_matches(yielded_reason);
         self.requirement_checks.clear();
         self.guidance.clear();
-    }
-
-    pub(crate) fn retain_container_fetch_review(&mut self, mut argv: Self) {
-        argv.yield_matches("container-web-policy");
-        self.matches.extend(argv.matches);
-        if self.decision == Decision::Allow {
-            self.reason = "container-web-policy";
-        }
     }
 
     fn yield_matches(&mut self, reason: &'static str) {
@@ -1457,7 +1399,6 @@ impl CustomRules {
             known_arguments: true,
             command_environment: None,
             locations: Some(&observer),
-            container_read: None,
             effects: None,
         };
         evaluate_facts(&[], &[self], request, &facts, true, &|| Ok(()), None, None)
@@ -1694,7 +1635,6 @@ fn evaluate_evidence(
         known_arguments: known.arguments,
         command_environment: None,
         locations: Some(&resources::Unavailable),
-        container_read: None,
         effects: None,
     };
     evaluate_facts(
@@ -1899,20 +1839,6 @@ fn collect_pack_matches(
             continue;
         }
         let reviewed = pack.baseline(&rule.id);
-        let read;
-        let facts = if rule.id.starts_with("read-")
-            && let Some(locations) = facts
-                .container_read
-                .filter(|read| read.authorizes(reviewed))
-        {
-            read = rules::Facts {
-                locations: Some(locations),
-                ..*facts
-            };
-            &read
-        } else {
-            facts
-        };
         if let Some(mut matched) = rule.matching(request, facts, provider, pack.id(), 1)? {
             matched.decision_provenance = Some(provenance::evidence(
                 pack.origins.get(&rule.id),

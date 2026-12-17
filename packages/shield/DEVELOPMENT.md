@@ -33,19 +33,6 @@ SHIELD_PACK_PROFILE_ARTIFACT=/path/to/pack.yml cargo nextest run --locked --lib 
 Keep `target/` between iterations to reuse Cargo's cache. Use release builds
 for performance measurements.
 
-To check container shell policy against reviewed Docker and baseline artifacts,
-pass the registry checkout's `public/` directory to the focused fixtures. They
-read pack files and preview decisions without running Docker. The Docker 0.2.1
-and 0.2.2 fixtures read their candidates from the registry source tree.
-
-```sh
-SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only published_docker_and_baseline_packs_preserve_container_policy
-SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only published_docker_and_baseline_packs_scope_reads_to_the_container
-SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only baseline_interface_address_candidate_preserves_container_reads
-SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only docker_0_2_1_candidate_preserves_checked_reads_and_trusted_exec
-SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only docker_0_2_2_candidate_preserves_checked_reads_and_trusted_exec
-```
-
 The `find -exec` policy fixture checks traversal and child decisions against
 the reviewed baseline artifacts in the registry checkout.
 
@@ -66,6 +53,8 @@ release.
 ```sh
 SHIELD_BASELINE_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only published_baselines_keep_git_directory_options_and_checked_find_exec
 SHIELD_BASELINE_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only published_baselines_keep_exactly_their_reviewed_behaviors
+SHIELD_BASELINE_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only reviewed_baselines_keep_checked_reader_globs_order_invariant
+SHIELD_BASELINE_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only baseline_0_21_4_retries_directory_options_and_cd
 ```
 
 To check the in-place upgrade of a pre-continuity checkpoint written by a

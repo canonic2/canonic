@@ -193,7 +193,6 @@ fn recorded_composition(candidate: &serde_json::Value) -> Result<Effective, Erro
     compose(&[(policy::Scope::Project, Lock { document })])
 }
 mod evaluation;
-pub(crate) use evaluation::ContainerScope;
 pub use evaluation::NormalizedEvaluation;
 pub use evaluation::{CandidateEvaluation, Evaluator, evaluate};
 mod bundle;

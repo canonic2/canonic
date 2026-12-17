@@ -1,5 +1,12 @@
 # Shield changelog
 
+## 0.88.0
+
+### Permission packs
+
+- **Breaking:** Shield no longer contacts Docker, or any other program or service, to decide a request. The `shield docker inspect` command, the `supabase_test_db` requirement and the `supabase-test-db-v1` and `docker-context-exec-trust-v1` capabilities are removed, and Shield refuses packs and rules that use them. Reads inside containers through `ls`, `cat`, `head`, `tail`, `wc`, `find` and `grep` follow the ordinary rules for those programs. Re-add the Docker pack from 0.3.1 and the Supabase pack from 0.2.1, which need this version.
+- Any pack or custom rule can trust the program a command launches, such as the program `docker exec` runs: set `trust_execution: true` on an Allow rule whose argument grammar ends where that program starts. Explicit Ask and Deny rules for the program still apply. See [trust programs a command launches](docs/policy-rules.md#trust-programs-a-command-launches).
+
 ## 0.87.0
 
 ### Permission packs

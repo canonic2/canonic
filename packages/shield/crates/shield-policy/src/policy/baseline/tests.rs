@@ -152,25 +152,7 @@ fn published_baselines_keep_exactly_their_reviewed_behaviors() {
     let last_listed = semver::Version::new(0, 21, 4);
     // The digest-listed releases, a rule each behavior needs, and whether
     // later releases keep the behavior.
-    let listed: [(Behaviors, &[&str], &str, bool); 5] = [
-        (
-            Behaviors::CONTAINER_FETCH,
-            &["0.16.0", "0.17.0"],
-            "shared-review-curl",
-            false,
-        ),
-        (
-            Behaviors::CONTAINER_READ,
-            &["0.16.0", "0.17.0", "0.21.1", "0.21.2", "0.21.3", "0.21.4"],
-            "read-cat",
-            true,
-        ),
-        (
-            Behaviors::CONTAINER_GREP,
-            &["0.21.1", "0.21.2", "0.21.3", "0.21.4"],
-            "read-grep",
-            true,
-        ),
+    let listed: [(Behaviors, &[&str], &str, bool); 2] = [
         (
             Behaviors::UNMATCHED_DENY,
             &["0.21.3", "0.21.4"],
@@ -188,10 +170,10 @@ fn published_baselines_keep_exactly_their_reviewed_behaviors() {
     for entry in std::fs::read_dir(&folder).unwrap() {
         let version = entry.unwrap().file_name().into_string().unwrap();
         let source = std::fs::read_to_string(folder.join(&version).join("pack.yml")).unwrap();
-        // The earliest releases predate this engine's retained pack format.
+        // Releases before pack format 2 predate this engine's pack format.
         let Ok(mut baseline) = Pack::from_retained_yaml(&source) else {
-            let release = semver::Version::parse(&version).unwrap();
-            assert!(release < semver::Version::new(0, 16, 0), "{version}");
+            let format: serde_json::Value = serde_json::from_str(&source).unwrap();
+            assert_ne!(format["schema_version"], 2, "{version}");
             continue;
         };
         baseline.bind_identity(MAIN);
@@ -205,9 +187,6 @@ fn published_baselines_keep_exactly_their_reviewed_behaviors() {
                 .iter()
                 .map(|rule| rule.id.as_str())
                 .filter(|id| match *behavior {
-                    Behaviors::CONTAINER_FETCH => *id == "shared-review-curl",
-                    Behaviors::CONTAINER_READ => id.starts_with("read-") && *id != "read-grep",
-                    Behaviors::CONTAINER_GREP => *id == "read-grep",
                     Behaviors::UNMATCHED_DENY => *id == CATCH_ALL,
                     _ => [
                         "review-find-actions",

@@ -269,7 +269,6 @@ fn domains() -> Value {
             .extend(predicates.as_object().expect("schema object").clone());
         let mut req = object(fields.clone(), &[]);
         if domain == "argv" {
-            req["properties"]["supabase_test_db"] = nonempty(4096);
             req["properties"][command_environment::KEY] = json!({
                 "type":"object",
                 "minProperties":1,

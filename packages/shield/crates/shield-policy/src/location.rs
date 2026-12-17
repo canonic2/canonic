@@ -28,7 +28,6 @@ mod targets;
 pub(crate) use targets::find_launch_action;
 pub use targets::rg_lists_names;
 pub use targets::search_paths;
-pub(crate) use targets::{container_grep_read, container_read};
 mod text;
 pub(crate) use text::{
     creates_no_names as text_creates_no_names, read_sources as text_read_sources,
@@ -677,8 +676,6 @@ pub struct Observer {
     entries: RefCell<BTreeMap<PathBuf, EntryIdentity>>,
     targets: OnceCell<Targets>,
     location_evidence: RefCell<Option<Value>>,
-    #[cfg(unix)]
-    supabase_test_db: supabase::test_db::Inspection,
     observations: Cell<usize>,
     unverified: Cell<bool>,
 }
@@ -737,8 +734,6 @@ impl Observer {
             entries: RefCell::new(BTreeMap::new()),
             targets: OnceCell::new(),
             location_evidence: RefCell::default(),
-            #[cfg(unix)]
-            supabase_test_db: supabase::test_db::Inspection::default(),
             observations: Cell::new(0),
             unverified: Cell::new(false),
         }
@@ -1680,9 +1675,6 @@ impl crate::policy::rules::resources::Resources for Observer {
         patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
         Self::executable_location(self, predicate, patterns)
-    }
-    fn supabase_test_db(&self, container: &str, path: &str) -> bool {
-        supabase::test_db::Inspection::verified(self, container, path)
     }
     fn project_file(
         &self,

@@ -141,22 +141,6 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
         PublicCommand::Docs(docs) => {
             return diagnostics::docs(&docs.command).map(Output::independent);
         }
-        PublicCommand::Docker(crate::cli::public::Docker {
-            command:
-                crate::cli::public::DockerCommand::Inspect {
-                    container,
-                    socket,
-                    paths,
-                },
-        }) => {
-            let mut observation = crate::docker::inspect(socket, container, paths)?;
-            if let Some(root) = &input.project {
-                crate::docker_preview::preview_policy(&mut observation, root)?;
-            }
-            return Ok(Output::independent(
-                json!({"mode":"preview", "docker": observation}),
-            ));
-        }
         PublicCommand::Setup {
             agents,
             scope,
