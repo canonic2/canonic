@@ -5,7 +5,9 @@
 use super::*;
 use crate::net::Listener;
 use std::{io::Write, process::Command};
-use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, SE_OBJECT_TYPE,
+};
 
 #[test]
 fn stdio_child() {
@@ -56,15 +58,19 @@ fn stdio_protection_redirects_native_and_crt_streams() {
 }
 
 fn sddl(path: &Path) -> String {
-    let file = open(path, false).unwrap();
+    object_sddl(&open(path, false).unwrap().into(), SE_FILE_OBJECT)
+}
+
+/// The descriptor of an object opened with `READ_CONTROL`.
+pub(super) fn object_sddl(object: &OwnedHandle, kind: SE_OBJECT_TYPE) -> String {
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
     let information =
         OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
     // SAFETY: the handle has READ_CONTROL; the descriptor is owned by the guard.
     let status = unsafe {
         GetSecurityInfo(
-            file.as_raw_handle(),
-            SE_FILE_OBJECT,
+            object.as_raw_handle(),
+            kind,
             information,
             ptr::null_mut(),
             ptr::null_mut(),
@@ -97,7 +103,7 @@ fn descriptor_text(descriptor: PSECURITY_DESCRIPTOR, information: u32) -> String
 }
 
 /// The DACL section's entries, such as `(A;OICI;FA;;;S-1-5-...)`.
-fn dacl_entries(sddl: &str) -> Vec<String> {
+pub(super) fn dacl_entries(sddl: &str) -> Vec<String> {
     let dacl = sddl.split("D:").nth(1).unwrap();
     let dacl = dacl.split("S:").next().unwrap();
     dacl.split('(')
@@ -112,7 +118,7 @@ fn user_sid() -> String {
 
 /// The current user as SDDL text writes it: an alias such as `LA` for a
 /// well-known account like the built-in Administrator, otherwise `S-1-5-...`.
-fn sddl_user() -> String {
+pub(super) fn sddl_user() -> String {
     let descriptor = Descriptor::from_sddl(&format!("O:{}", user_sid())).unwrap();
     let text = descriptor_text(descriptor.0.0, OWNER_SECURITY_INFORMATION);
     text.strip_prefix("O:").unwrap().to_owned()

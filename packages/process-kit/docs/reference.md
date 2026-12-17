@@ -13,6 +13,7 @@
 | `recovery` | Bounded `call`, replay `Options`, product reconciliation `Decision` |
 | `owner` | `Connection` holds resource responsibility while detecting owner-channel EOF |
 | `connection` | `Handoff`, product-owned `Connection`, transferable lifetime/capacity `Guard` |
+| `pipe` | Windows only: `Pipe`, an owner-only named pipe for clients that cannot open `AF_UNIX` sockets |
 | `server` | Synchronous `serve`, `Handler`, dispatch `Context`, bounded `Options` |
 | `worker` | Stable-frontend `Supervisor`, process adapter `Worker`, `Dispatch`, replacement `Request`/`Selection`, phase/outcome and commit uncertainty |
 
@@ -105,6 +106,43 @@ The following additional `endpoint` helpers are Windows-only:
 | `private_directory_identity(path)` | Resolve and validate that directory, returning `(local_path, volume, object)` for native identity comparison. It creates nothing and grants no exclusion. |
 | `check_private_child_file(&file)` | Validate an opened, regular, single-link local file beneath a directory the caller already checked. Owner-only ACL entries may be inherited. It does not validate the parent or the file's sharing mode. |
 | `lock_private_file(path)` | Resolve the parent, create its missing directory chain and create or open the private lock file. Retain the returned `File` for exclusion; contention returns `AlreadyRunning`. Dropping it releases the lock but leaves the file and directories. Failures may also leave created paths. No socket-path length limit applies. |
+
+### Named pipes for other runtimes on Windows
+
+Some runtimes cannot open `AF_UNIX` sockets on Windows. In Node.js,
+`net.connect({ path })` opens a named pipe there. To serve such clients, open a
+pipe beside the manager's sockets:
+
+```rust,ignore
+let mut identity = Identity::new(version, PROTOCOL, capabilities)?;
+#[cfg(windows)]
+identity.capabilities.push(pipe::CAPABILITY.into());
+#[cfg(windows)]
+let pipe = pipe::Pipe::open(&root, &identity.manager_id, 88)?;
+server::serve(lease, identity, gate, handler, &policy, options)?;
+#[cfg(windows)]
+drop(pipe);
+```
+
+Open it before `serve` and drop it afterwards. Only the current user on the same
+computer can open it. The last argument bounds open connections; use at least
+`capacity` plus `connection_capacity` (24 and 64 by default), so that clients
+receive the server's own `capacity` refusal instead of a closed pipe.
+
+A client reads the manager's identity first, for example through a command of
+your product. When it advertises `connection-pipe-v1`, `pipe::address(manager_id)`
+is the path to connect to. From there the client speaks the same frames as on
+the ordinary socket, including the connection handoff. Nobody can take the
+name before the manager does, because the manager ID is random and the pipe
+refuses a name that already exists. Read the identity again
+before each connection: the address belongs to one manager incarnation.
+
+The pipe copies bytes to the manager's ordinary socket. Admission, limits and
+handlers work as usual, with two differences: `endpoint::peer_pid` returns the
+manager's own process ID for these clients, and a client cannot close only its
+sending side.
+
+### Product-owned sockets
 
 Products with additional private guard or candidate channels can use
 `endpoint::connect_local(path, timeout)`. It validates the absolute private

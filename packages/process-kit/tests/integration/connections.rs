@@ -19,6 +19,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(windows)]
+mod pipe;
+
 #[derive(Default)]
 struct Sessions {
     state: Arc<Mutex<(bool, Vec<Connection>)>>,
