@@ -28,11 +28,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const POLL: Duration = Duration::from_millis(50);
-const TURN_BUDGET: Duration = Duration::from_mins(30);
 
 pub(super) fn owns(request: &TaskRequest) -> bool {
     store::id(request.id().as_str())
@@ -356,8 +355,6 @@ impl Runs {
             Err(_) => return Err(store::unavailable()),
         };
         let mut previous = None;
-        let mut budget = TURN_BUDGET;
-        let mut last = Instant::now();
         loop {
             let changed = signals.changed.swap(false, Ordering::AcqRel);
             if let Some(state) = self.advance(&mut child, notice.as_ref(), stop, POLL)? {
@@ -373,20 +370,6 @@ impl Runs {
                 return Ok(failure(&with_notice(error, notice.as_ref())));
             }
             let observation = (child.progress(), questions);
-            let now = Instant::now();
-            if previous
-                .as_ref()
-                .is_none_or(|(_, questions): &(&str, Option<_>)| questions.is_none())
-            {
-                budget = budget.saturating_sub(now.duration_since(last));
-            }
-            last = now;
-            if budget.is_zero() {
-                return Ok(State::Failed(RpcError::new(
-                    -32000,
-                    "The agent turn exceeded 30 minutes of active time. Effects may have occurred; inspect the workspace before starting another turn",
-                )));
-            }
             if changed || previous.as_ref() != Some(&observation) {
                 let (progress, questions) = &observation;
                 let message = if questions.is_some() {

@@ -183,10 +183,6 @@ impl RelayProtocol for ClaudeRelay {
         Ok(None)
     }
 
-    fn in_startup(&self) -> bool {
-        matches!(self.phase, Phase::Initialize | Phase::Starting)
-    }
-
     fn progress(&self) -> &'static str {
         match self.phase {
             Phase::Initialize | Phase::Starting => "Starting the agent turn",

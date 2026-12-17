@@ -285,10 +285,11 @@ impl Engine {
 
     /// The view of the execution `request` already names, when it is a retry
     /// with the same arguments; a conflict when it names something else.
-    fn retried_run(&self, request: &str, digest: &str) -> Result<Option<Value>> {
+    /// `digests` are the ones those arguments may have been recorded under.
+    fn retried_run(&self, request: &str, digests: &[String]) -> Result<Option<Value>> {
         let store = lock(&self.store)?;
         if let Some(execution) = store.state.executions.executions.get(request) {
-            if execution.request_digest != digest {
+            if !digests.contains(&execution.request_digest) {
                 return Err(Error::new(
                     "request_conflict",
                     "execution request arguments differ",
@@ -306,7 +307,7 @@ impl Engine {
             let (state, root) = (store.state.clone(), store.root.clone());
             drop(store);
             return self
-                .retained_retry(&state, &root, request, digest)
+                .retained_retry(&state, &root, request, digests)
                 .map(Some);
         }
         if store.state.request_known(request) {
@@ -325,7 +326,7 @@ impl Engine {
         state: &Registry,
         root: &Path,
         request: &str,
-        digest: &str,
+        digests: &[String],
     ) -> Result<Value> {
         let retained = storage::history::with_history_of(state, root, request)?;
         let same = retained.as_ref().is_some_and(|retained| {
@@ -333,7 +334,7 @@ impl Engine {
                 .executions
                 .executions
                 .get(request)
-                .is_some_and(|execution| execution.request_digest == digest)
+                .is_some_and(|execution| digests.contains(&execution.request_digest))
         });
         if !same {
             return Err(Error::new(
@@ -397,7 +398,7 @@ impl Engine {
         if let Some(expected) = reviewed_startup {
             digest = process::digest(&(&digest, expected))?;
         }
-        if let Some(retried) = self.retried_run(request, &digest)? {
+        if let Some(retried) = self.retried_run(request, std::slice::from_ref(&digest))? {
             return Ok(retried);
         }
         if !detach && !lock(&self.execution_owners)?.contains_key(request) {

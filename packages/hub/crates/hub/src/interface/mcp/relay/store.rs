@@ -1,7 +1,10 @@
 //! The project retains bounded snapshots. A worker holds one kernel slot from
 //! reservation through native cleanup and settlement; a reopened server never relaunches it.
 
-use super::super::{catalog::AGENT_RUN, tasks};
+use super::super::{
+    catalog::AGENT_RUN,
+    tasks::{self, RUNNING_TTL},
+};
 use crate::{integrations::mcp_project, workspaces::model};
 use canonic_mcp_kit::{
     RequestContext, RpcError,
@@ -26,7 +29,6 @@ pub(super) const RESULT_BYTES: usize = RECORD_BYTES - 25 * 1024;
 const MAX_RECORDS: usize = 32;
 const BYTES: u64 = 5 * 1024 * 1024;
 const SLOTS: usize = 4;
-const TTL: u64 = 3_600_000;
 const PREFIX: &str = "agent-";
 
 pub(super) fn id(value: &str) -> bool {
@@ -157,11 +159,12 @@ fn load(root: &Path) -> Result<Ledger, RpcError> {
     else {
         return Ok(Ledger::new());
     };
-    let ledger: Ledger = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+    let mut ledger: Ledger = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
     if ledger.len() > MAX_RECORDS {
         return Err(unavailable());
     }
-    for (id, record) in &ledger {
+    for (id, record) in &mut ledger {
+        tasks::normalize_retention(&mut record.snapshot);
         if !self::id(id)
             || record.slot >= SLOTS
             || !model::valid_id(&record.owner)
@@ -196,10 +199,23 @@ impl Record {
         message: Option<&str>,
     ) -> Result<Snapshot, RpcError> {
         let clock = tasks::now()?;
+        // Retention starts when the turn settles, however long it ran.
+        let ttl = tasks::settled_ttl(&self.snapshot, &clock).ok_or_else(unavailable)?;
+        let settle = |metadata: Metadata| {
+            metadata
+                .updated(clock.clone(), ttl)
+                .map_err(|_| unavailable())
+        };
         let mut metadata = before
             .updated_metadata(clock.clone())
             .map_err(|_| unavailable())?
             .without_message();
+        if matches!(
+            state,
+            State::Completed(_) | State::Failed(_) | State::Cancelled
+        ) {
+            metadata = settle(metadata)?;
+        }
         if let Some(message) = message {
             metadata = metadata.with_message(message).map_err(|_| unavailable())?;
         }
@@ -213,7 +229,7 @@ impl Record {
             result
         } else {
             Snapshot::new(
-                metadata.without_message(),
+                settle(metadata.without_message())?,
                 State::Failed(RpcError::new(
                     -32603,
                     "Agent Task snapshot exceeds its budget or violates its result schema",
@@ -315,10 +331,14 @@ pub(super) fn reserve(
         // acquisition. Hold the slot while retiring any such live snapshot.
         retire_slot(&mut ledger, index)?;
         let snapshot = Snapshot::new(
-            Metadata::new(TaskId::new(id).map_err(|_| unavailable())?, clock, TTL)
-                .and_then(|metadata| metadata.with_poll_interval(250))
-                .and_then(|metadata| metadata.with_message("Agent turn queued"))
-                .map_err(|_| unavailable())?,
+            Metadata::new(
+                TaskId::new(id).map_err(|_| unavailable())?,
+                clock,
+                RUNNING_TTL,
+            )
+            .and_then(|metadata| metadata.with_poll_interval(250))
+            .and_then(|metadata| metadata.with_message("Agent turn queued"))
+            .map_err(|_| unavailable())?,
             State::Working,
         )
         .map_err(|_| unavailable())?;
@@ -557,7 +577,7 @@ impl Job {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::super::tasks::SETTLED_TTL, *};
     use canonic_mcp_kit::elicitation::Request;
 
     #[test]
@@ -635,7 +655,7 @@ mod tests {
                 Metadata::new(
                     TaskId::new(&id).unwrap(),
                     task::Timestamp::from_unix_millis(1).unwrap(),
-                    TTL
+                    SETTLED_TTL
                 )
                 .unwrap(),
                 State::Cancelled,
@@ -647,6 +667,141 @@ mod tests {
         reserve(root, &other, &owner, "client", "other".into()).unwrap();
         let second = reserve_job();
         assert_ne!(issue(&second), first_key);
+    }
+
+    #[test]
+    fn agent_task_running_for_hours_stays_live_and_retention_starts_when_it_settles() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let id = task_id(&"a".repeat(32));
+        let owner = "b".repeat(32);
+        let (reserved, lease) = reserve(root, &id, &owner, "client", "turn".into()).unwrap();
+        assert_eq!(reserved.metadata().ttl_ms(), RUNNING_TTL);
+        let job = Job {
+            root: root.into(),
+            id: id.clone(),
+            _lease: lease.unwrap(),
+        };
+        // Move the running Task's creation three settled retention periods back.
+        let started = now_millis() - 3 * SETTLED_TTL;
+        let mut ledger = load(root).unwrap();
+        ledger.get_mut(&id).unwrap().snapshot =
+            stored(&id, started, None, RUNNING_TTL, State::Working);
+        save(root, &ledger).unwrap();
+
+        job.publish(None, "Agent turn working").unwrap();
+        // Admitting another turn prunes expired records; the running one stays.
+        reserve(
+            root,
+            &task_id(&"c".repeat(32)),
+            &owner,
+            "client",
+            "other".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            load(root).unwrap()[&id].restore().unwrap().status(),
+            "working"
+        );
+
+        job.finish(State::Cancelled).unwrap();
+        let settled = load(root).unwrap()[&id].restore().unwrap();
+        assert_eq!(settled.status(), "cancelled");
+        let settled_at = started
+            + u64::try_from(
+                settled
+                    .metadata()
+                    .updated_at()
+                    .elapsed_millis_since(&at(started))
+                    .unwrap(),
+            )
+            .unwrap();
+        assert!(
+            settled
+                .ensure_live(&at(settled_at + SETTLED_TTL - 1))
+                .is_ok()
+        );
+        assert!(settled.ensure_live(&at(settled_at + SETTLED_TTL)).is_err());
+    }
+
+    #[test]
+    fn agent_task_records_from_older_builds_keep_running_and_retire_after_settling() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let id = task_id(&"a".repeat(32));
+        let owner = "b".repeat(32);
+        let job = Job {
+            root: root.into(),
+            id: id.clone(),
+            _lease: reserve(root, &id, &owner, "client", "turn".into())
+                .unwrap()
+                .1
+                .unwrap(),
+        };
+        let started = now_millis() - 3 * SETTLED_TTL;
+        let settled = task_id(&"d".repeat(32));
+        let mut ledger = load(root).unwrap();
+        // An older build gave this running Task a TTL counted from creation.
+        ledger.get_mut(&id).unwrap().snapshot =
+            stored(&id, started, None, SETTLED_TTL, State::Working);
+        // An older build settled this Task two hours ago with the running TTL.
+        ledger.insert(
+            settled.clone(),
+            Record {
+                fingerprint: "settled".into(),
+                generation: "e".repeat(32),
+                owner: owner.clone(),
+                client: "client".into(),
+                slot: 3,
+                issued: Vec::new(),
+                answers: BTreeMap::new(),
+                cancel: false,
+                snapshot: stored(
+                    &settled,
+                    started,
+                    Some(started + SETTLED_TTL),
+                    RUNNING_TTL,
+                    State::Cancelled,
+                ),
+            },
+        );
+        save(root, &ledger).unwrap();
+
+        job.publish(None, "Agent turn working").unwrap();
+        reserve(
+            root,
+            &task_id(&"c".repeat(32)),
+            &owner,
+            "client",
+            "other".into(),
+        )
+        .unwrap();
+        let ledger = load(root).unwrap();
+        assert_eq!(ledger[&id].restore().unwrap().status(), "working");
+        assert!(!ledger.contains_key(&settled));
+    }
+
+    fn now_millis() -> u64 {
+        u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    }
+
+    fn at(millis: u64) -> task::Timestamp {
+        task::Timestamp::from_unix_millis(millis).unwrap()
+    }
+
+    /// A stored snapshot created at `created`, last updated at `updated` or at creation.
+    fn stored(id: &str, created: u64, updated: Option<u64>, ttl: u64, state: State) -> Value {
+        let mut metadata = Metadata::new(TaskId::new(id).unwrap(), at(created), ttl).unwrap();
+        if let Some(updated) = updated {
+            metadata = metadata.updated(at(updated), ttl).unwrap();
+        }
+        json!(Snapshot::new(metadata, state).unwrap())
     }
 
     #[test]

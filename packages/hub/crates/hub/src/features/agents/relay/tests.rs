@@ -284,7 +284,6 @@ fn run_protocol(
         root: "/workspace".into(),
         workspace: "workspace".into(),
         completed: None,
-        startup: Instant::now() + INIT_LIMIT,
         seen: Vec::new(),
         questions: Relay::default(),
         text: String::new(),

@@ -33,9 +33,6 @@ const OFFLINE_POLL: Duration = Duration::from_secs(1);
 /// The default `process_run` readiness wait.
 #[cfg(unix)]
 pub(super) const DEFAULT_WAIT_MS: u64 = 120_000;
-/// The default `process_exec` command deadline.
-#[cfg(unix)]
-pub(super) const DEFAULT_EXEC_TIMEOUT_MS: u64 = 600_000;
 #[cfg(unix)]
 const DEFAULT_OUTPUT_BYTES: u64 = 16_384;
 
@@ -536,7 +533,6 @@ fn exec_inner(
         Ok(workspace) => workspace,
         Err(error) => return envelopes::workspace_error(&error),
     };
-    let timeout = get.integer("timeout_ms").unwrap_or(DEFAULT_EXEC_TIMEOUT_MS);
     let mut phases = Phases::default();
     phases.emit("Starting execution", report(context));
     let binding = get.text("execution");
@@ -551,7 +547,7 @@ fn exec_inner(
         root,
         &workspace,
         &argv,
-        Some(timeout),
+        get.integer("timeout_ms"),
         get.text("request_id").as_deref(),
         binding.as_deref(),
         get.path("config").as_deref(),

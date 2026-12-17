@@ -36,8 +36,10 @@ pub fn schema(local: bool) -> Value {
 
 pub const MAX_BYTES: usize = 1024 * 1024;
 const MAX_COMPOSE_PROJECT_PREFIX: usize = 64;
-const MAX_OPERATION_TIMEOUT_MS: u64 = 86_400_000;
-const MAX_READINESS_TIMEOUT_MS: u64 = MAX_OPERATION_TIMEOUT_MS;
+/// Command, job and Compose startup timeouts have no upper bound: the author
+/// chooses how long their work may run.
+const MAX_OPERATION_TIMEOUT_MS: u64 = u64::MAX;
+const MAX_READINESS_TIMEOUT_MS: u64 = 86_400_000;
 
 #[must_use]
 pub fn member_route_name(target: &str, member: &str) -> String {

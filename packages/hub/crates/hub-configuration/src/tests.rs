@@ -653,6 +653,10 @@ fn compose_jobs_and_all_readiness_variants_are_supported() {
         parse(&value).unwrap().recipe.services["db"].startup_timeout_ms,
         Some(360_000)
     );
+    let mut long = value.clone();
+    long["services"]["db"]["startup_timeout_ms"] = json!(7 * 86_400_000_u64);
+    long["commands"]["setup"]["timeout_ms"] = json!(7 * 86_400_000_u64);
+    assert!(parse(&long).is_ok(), "{long}");
     for replacement in [
         json!({"kind":"compose"}),
         json!({"kind":"compose","files":[]}),
@@ -662,7 +666,6 @@ fn compose_jobs_and_all_readiness_variants_are_supported() {
         json!({"kind":"compose","files":["ok"],"docker_context":"invalid/context"}),
         json!({"kind":"compose","files":["ok"],"docker_context":""}),
         json!({"kind":"compose","files":["ok"],"startup_timeout_ms":0}),
-        json!({"kind":"compose","files":["ok"],"startup_timeout_ms":86_400_001}),
         json!({"kind":"process","command":["job"],"docker_context":"desktop-linux"}),
         json!({"kind":"process","command":["job"],"startup_timeout_ms":360_000}),
         json!({"kind":"process","command":["job"],"lifecycle":"job","ready":{"exec":{"command":["true"]}}}),
@@ -813,6 +816,12 @@ fn editor_schema_consumers_accept_recipes_and_partial_local_overrides() {
             assert!(validator.is_valid(&value), "{local}: {value}");
             assert!(Configuration::parse(&value.to_string(), None, &BTreeMap::new()).is_ok());
         }
+        // Authors choose how long commands and Compose startup may run.
+        let week = 7 * 86_400_000_u64;
+        let long = json!({"version":2,
+            "services":{"db":{"kind":"compose","files":["compose.yaml"],"startup_timeout_ms":week}},
+            "commands":{"migrate":{"command":["migrate"],"timeout_ms":week}}});
+        assert!(validator.is_valid(&long), "{local}: {long}");
         for invalid in [
             json!({"version":3}),
             json!({"version":2,"unknown":true}),
@@ -826,7 +835,6 @@ fn editor_schema_consumers_accept_recipes_and_partial_local_overrides() {
             json!({"version":2,"services":{"app":{"kind":"process","command":["run"],"ports":{"PORT":{"protocol":"tcp","fixed":0}}}}}),
             json!({"version":2,"services":{"app":{"kind":"process","command":["run"],"ports":{"PORT":{"protocol":"tcp","fixed":65536}}}}}),
             json!({"version":2,"services":{"db":{"kind":"compose","files":["compose.yaml"],"startup_timeout_ms":0}}}),
-            json!({"version":2,"services":{"db":{"kind":"compose","files":["compose.yaml"],"startup_timeout_ms":86_400_001}}}),
             // Value-typed alternatives still apply to a partial local layer.
             json!({"version":2,"services":{"app":{"kind":"process","command":["run"],"depends_on":{"db":"bogus"}}}}),
             json!({"version":2,"commands":{"fix":{"compose":{"target":"db","service":"db","steps":[42]}}}}),

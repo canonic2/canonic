@@ -353,7 +353,13 @@ transport process; the replacement takes over credentials, refresh, local grants
 and logout. You keep the same login and server address. The helper keeps its
 10-second deadline while the handover proceeds separately.
 
-Pending browser consent finishes before replacement. Changes to resident network
+Pending browser consent finishes before replacement. A login waits for its
+browser with no time limit, so a consent page you closed keeps the current
+manager running and `stop` refusing. Run `hub mcp auth manager drain` to abandon
+it. At most 16 logins wait at once: a newer one ends the one that has waited
+longest, and its agent must start the login again.
+
+Changes to resident network
 or peer-checking code, and managers predating live handover, need natural
 retirement or `hub mcp auth manager stop`/`drain`. Stop refuses while requests or
 pending logins still need the manager; drain closes active streams. A lost

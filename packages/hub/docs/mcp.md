@@ -434,10 +434,13 @@ the underlying operation.
 
 Handles are scoped to the server's project and local OS user's private Hub state.
 Reconnect a server to that same project to retrieve a handle. Deferred creation
-cannot select a different project through a tool override. Tracking records expire
-one hour after creation; polling does not renew them. At most 32 unexpired handles
-are retained. Expiry retires tracking, while the manager retains responsibility
-for operation execution and settling interrupted work. Record access does not grant new workspace
+cannot select a different project through a tool override. A handle does not
+expire while its operation runs, and stays readable for one hour after the
+Task settles; polling does not extend that hour. Hub keeps at most 32 handles.
+When all are in use, a new Task replaces the oldest settled one; if every Task is
+still running, the call returns error `-32000` until one settles. The manager
+retains responsibility for operation execution and settling interrupted work,
+with or without a handle. Record access does not grant new workspace
 or cleanup authority. Tracking uses its own lock, so configuration publication
 does not block it. A concurrent tracker can return retryable error `-32000`
 with `retryAfterMs`; retry the same Task request after that delay.
@@ -762,7 +765,8 @@ Legacy hosts use server-originated forms while the original request stays open.
   If the wait loses observation, `wait_error` accompanies the admitted handle.
 - `process_exec` runs one program in the workspace's environment and returns its exit
   status with the end of its stdout and stderr (`output_bytes`, 16 KiB by
-  default). Its `timeout_ms` defaults to ten minutes. If `project` points to a
+  default). It waits until the program exits or the call is cancelled; pass
+  `timeout_ms` to set a deadline. If `project` points to a
   linked checkout that the server's working directory does not select, pass
   `workspace` explicitly. Without it, the call returns `workspace_required`
   before running the command. A link that no longer matches its registration

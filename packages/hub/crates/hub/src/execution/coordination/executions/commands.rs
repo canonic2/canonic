@@ -9,6 +9,13 @@ use crate::features::agents::shield;
 use crate::workspaces::model::AdHoc;
 use crate::workspaces::removal::retention;
 
+/// The timeouts earlier builds recorded for a command whose caller set none:
+/// 24 hours, or ten minutes through MCP. The recorded request digest covers the
+/// timeout, so a caller that lost its reply and retries after an upgrade is
+/// recognized only by these. Without them the retry conflicts, and repeating
+/// it under a new request ID runs the command twice.
+const FORMER_DEFAULT_TIMEOUTS_MS: [u64; 2] = [86_400_000, 600_000];
+
 impl Engine {
     #[expect(
         clippy::too_many_lines,
@@ -39,7 +46,13 @@ impl Engine {
                 "container operations cannot use a host write guard",
             ));
         }
-        if let Some(retry) = self.retried_run(&input.request_id, &digest)? {
+        let mut known = vec![digest.clone()];
+        if input.timeout_ms.is_none() && input.terminal.is_none() {
+            for default in FORMER_DEFAULT_TIMEOUTS_MS {
+                known.push(command_request_digest(&workspace, input, default)?);
+            }
+        }
+        if let Some(retry) = self.retried_run(&input.request_id, &known)? {
             return Ok(retry);
         }
         let generation = id()?;
@@ -598,9 +611,6 @@ fn command_timeout(input: &AdHoc) -> Result<u64> {
     } else if input.kind == "compose" {
         return Err(Error::new("invocation", "container operation missing"));
     }
-    if input.timeout_ms.is_none() && input.terminal.is_some() {
-        return Ok(u64::MAX);
-    }
     crate::execution::coordination::recorded_command_timeout(input.timeout_ms)
 }
 
@@ -668,23 +678,13 @@ mod tests {
     #[test]
     fn agent_kinds_need_a_plain_terminal_and_an_id_shape_not_a_known_kind() {
         let terminal = AdHoc {
-            codex_hook_review: false,
             agent_kind: Some("a-kind-from-a-newer-hub".into()),
-            secret_profile: None,
-            compose: None,
-            workspace: "acme".into(),
-            request_id: id().unwrap(),
-            kind: "exec".into(),
-            argv: vec!["agent".into()],
-            timeout_ms: None,
-            execution: None,
-            environment: BTreeMap::new(),
             terminal: Some(process::model::Terminal {
                 rows: 24,
                 cols: 80,
                 pipe: false,
             }),
-            config: None,
+            ..exec()
         };
         assert!(command_timeout(&terminal).is_ok());
         for refused in [
@@ -710,6 +710,42 @@ mod tests {
                 "invocation",
                 "{refused:?}"
             );
+        }
+    }
+
+    #[test]
+    fn recorded_commands_have_no_deadline_unless_the_caller_sets_one() {
+        let timeout = |timeout_ms| {
+            command_timeout(&AdHoc {
+                timeout_ms,
+                ..exec()
+            })
+        };
+        assert_eq!(
+            timeout(None).unwrap(),
+            crate::execution::coordination::NO_DEADLINE_MS
+        );
+        let week = 7 * 86_400_000;
+        assert_eq!(timeout(Some(week)).unwrap(), week);
+        assert_eq!(timeout(Some(0)).unwrap_err().code, "command_timeout");
+    }
+
+    /// A recorded exec without a terminal or a deadline.
+    fn exec() -> AdHoc {
+        AdHoc {
+            codex_hook_review: false,
+            agent_kind: None,
+            secret_profile: None,
+            compose: None,
+            workspace: "acme".into(),
+            request_id: id().unwrap(),
+            kind: "exec".into(),
+            argv: vec!["true".into()],
+            timeout_ms: None,
+            execution: None,
+            environment: BTreeMap::new(),
+            terminal: None,
+            config: None,
         }
     }
 }

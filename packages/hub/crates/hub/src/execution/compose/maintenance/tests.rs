@@ -859,3 +859,14 @@ fn compose_cancel_fences_a_late_launch_before_it_can_execute_user_argv() {
     assert!(!forbidden.exists());
     assert!(remote.join("cancel").exists());
 }
+
+#[test]
+fn an_operation_without_a_deadline_disables_the_remote_timeout() {
+    let started = Instant::now();
+    let unbounded = operation_deadline(started, crate::execution::coordination::NO_DEADLINE_MS);
+    assert_eq!(remote_budget(unbounded), "0");
+    assert!(call(unbounded).is_ok());
+    let bounded = operation_deadline(started, 60_000);
+    assert_ne!(remote_budget(bounded), "0");
+    assert!(remote_budget(bounded).ends_with('s'));
+}

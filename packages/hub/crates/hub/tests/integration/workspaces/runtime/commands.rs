@@ -4,6 +4,7 @@ use super::*;
 
 fn run_hub(runtime: &Runtime, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_hub"))
+        .env_remove("_HUB_SESSION_OWNER")
         .envs(scope_env(&runtime.manager.root))
         .args(project_args(&runtime.manager.root))
         .args(args)
@@ -403,7 +404,7 @@ fn exec_all_workspaces_reports_an_empty_selection_without_registering_the_root()
 fn exec_all_workspaces_rejects_invalid_timeout_before_selecting_workspaces() {
     let fixture = TempDir::new_in(short_parent()).unwrap();
     let empty = fixture.path();
-    for (timeout, preview) in [("0", None), ("86400001", Some("--dry-run"))] {
+    for preview in [None, Some("--dry-run")] {
         let output = Command::new(env!("CARGO_BIN_EXE_hub"))
             .env("HUB_TEST_USER_DIR", empty.join("user"))
             .arg("--project")
@@ -414,7 +415,7 @@ fn exec_all_workspaces_rejects_invalid_timeout_before_selecting_workspaces() {
                 "exec",
                 "--all-workspaces",
                 "--timeout-ms",
-                timeout,
+                "0",
             ])
             .args(preview)
             .args(["--", "/usr/bin/touch", "ran"])
@@ -1856,10 +1857,6 @@ fn malformed_command_requests_and_output_reads_refuse_before_any_effect() {
             exec(&["--timeout-ms", "0", "--", "/bin/true"]),
             "command_timeout",
         ),
-        (
-            exec(&["--timeout-ms", "86400001", "--", "/bin/true"]),
-            "command_timeout",
-        ),
         (exec(&["--", "hub-absent-executable"]), "runtime_executable"),
         (
             vec![
@@ -1985,6 +1982,46 @@ fn archived_ad_hoc_commands_accept_exact_retries_and_refuse_changed_arguments() 
     assert_eq!(retry["data"]["exit_status"], 0);
 
     let conflict = exec(&request, "different");
+    assert!(!conflict.status.success(), "{conflict:?}");
+    assert_eq!(json_output(&conflict)["error"]["code"], "request_conflict");
+}
+
+/// Earlier builds recorded a command without a timeout under their own default,
+/// which is the same request as that timeout set explicitly.
+#[test]
+fn a_command_without_a_timeout_matches_its_request_from_an_earlier_build() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let exec = |id: &str, timeout: Option<&str>| {
+        let mut args = vec![
+            "--json",
+            "process",
+            "exec",
+            "-w",
+            "acme",
+            "--request-id",
+            id,
+        ];
+        args.extend(timeout.iter().flat_map(|timeout| ["--timeout-ms", timeout]));
+        args.extend(["--", "/bin/echo", "once"]);
+        run_hub(&runtime, &args)
+    };
+    for default in ["86400000", "600000"] {
+        let request = fresh_id();
+        let first = exec(&request, Some(default));
+        assert!(first.status.success(), "{first:?}");
+        let retry = exec(&request, None);
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(
+            json_output(&retry)["data"]["command"]["operation_id"],
+            json_output(&first)["data"]["command"]["operation_id"],
+            "the retry returns the recorded command instead of running it again"
+        );
+    }
+
+    // Any other recorded timeout was the caller's, so leaving it out differs.
+    let request = fresh_id();
+    assert!(exec(&request, Some("5000")).status.success());
+    let conflict = exec(&request, None);
     assert!(!conflict.status.success(), "{conflict:?}");
     assert_eq!(json_output(&conflict)["error"]["code"], "request_conflict");
 }

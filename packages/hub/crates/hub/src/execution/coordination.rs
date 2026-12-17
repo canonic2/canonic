@@ -166,19 +166,25 @@ pub(crate) fn verify_checkout(
     Ok(())
 }
 
-/// Deadline for a recorded ad hoc command. Attached terminals may omit it.
+/// Deadline for a recorded ad hoc command: the caller's, or none. Without one
+/// the command runs until it exits or is cancelled; the persisted sentinel
+/// `NO_DEADLINE_MS` keeps the field's `u64` encoding every build reads.
 #[cfg(unix)]
 pub(crate) fn recorded_command_timeout(timeout_ms: Option<u64>) -> Result<u64> {
-    const DAY_MS: u64 = 86_400_000;
-    let timeout_ms = timeout_ms.unwrap_or(DAY_MS);
-    if !(1..=DAY_MS).contains(&timeout_ms) {
-        return Err(Error::new(
+    match timeout_ms {
+        None => Ok(NO_DEADLINE_MS),
+        Some(0) => Err(Error::new(
             "command_timeout",
-            "timeouts must be 1 ms to 24 hours",
-        ));
+            "timeout_ms must be at least 1; omit it for no deadline",
+        )),
+        Some(timeout_ms) => Ok(timeout_ms),
     }
-    Ok(timeout_ms)
 }
+
+/// The recorded deadline that means "no deadline". Graph inspection reports it
+/// as an absent timeout, and deadline comparisons never reach it.
+#[cfg(unix)]
+pub(crate) const NO_DEADLINE_MS: u64 = u64::MAX;
 
 #[cfg(unix)]
 pub(crate) fn unavailable_checkout(mut error: Error) -> Error {

@@ -1,4 +1,5 @@
-//! Bounded image acquisition/build before container creation and anonymous-volume refusal.
+//! Image acquisition/build before container creation, which runs until Docker
+//! exits or the execution stops, and anonymous-volume refusal.
 
 use super::{Command, Error, Plan, Result, Value, process, storage};
 use std::{path::Path, time::Duration};
@@ -21,7 +22,7 @@ pub(super) fn images(
             command,
             &plan.endpoint,
             &args,
-            Duration::from_mins(15),
+            process::NO_DEADLINE,
             stopped,
             directory,
         )
@@ -49,7 +50,7 @@ pub(super) fn images(
                 command,
                 &plan.endpoint,
                 &["image", "pull", image],
-                Duration::from_mins(5),
+                process::NO_DEADLINE,
                 stopped,
                 directory,
             )

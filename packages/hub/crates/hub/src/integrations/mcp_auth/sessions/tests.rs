@@ -520,7 +520,7 @@ fn a_remote_login_holds_the_manager_until_it_finishes_or_is_dropped() {
 }
 
 #[test]
-fn an_abandoned_remote_login_releases_the_manager_at_its_deadline_or_on_drain() {
+fn a_waiting_remote_login_holds_the_manager_until_evicted_or_drained() {
     let fixture = Fixture::new();
     let admission = Admission::new();
     let sessions = fixture.sessions_with(Settings::default(), admission.clone());
@@ -538,19 +538,30 @@ fn an_abandoned_remote_login_releases_the_manager_at_its_deadline_or_on_drain() 
             .unwrap()
     };
 
-    // The browser never returns: the login holds the manager until its deadline.
-    logins.wait(begin(None));
+    // A person may approve hours later: sweeps never end a waiting login.
+    let first = begin(None);
+    let oldest = first.state.clone();
+    logins.wait(first);
     assert_eq!(admission.snapshot().held, 1);
-    logins.expire(Instant::now());
-    assert_eq!(logins.waiting(), 1, "a login within its deadline stays");
-    logins.expire(Instant::now() + LOGIN_DEADLINE);
-    assert_eq!(logins.waiting(), 0);
-    assert_eq!(admission.snapshot().held, 0);
+    logins.expire(Instant::now() + Duration::from_hours(24 * 365));
+    assert_eq!(logins.waiting(), 1, "a login waits however long it takes");
+    assert_eq!(admission.snapshot().held, 1);
+
+    // A full table ends the login that has waited longest, releasing its hold.
+    let limit = 16;
+    for _ in 1..limit {
+        logins.wait(begin(Some(PROJECT)));
+    }
+    assert_eq!(logins.waiting(), limit);
+    let newest = begin(Some(OTHER));
+    let newest_state = newest.state.clone();
+    logins.wait(newest);
+    assert_eq!(logins.waiting(), limit);
+    assert!(!logins.is_waiting(&oldest));
+    assert!(logins.is_waiting(&newest_state));
+    assert_eq!(admission.snapshot().held, limit);
 
     // A drain stops the listener, so no browser can finish a waiting login.
-    logins.wait(begin(Some(PROJECT)));
-    logins.wait(begin(Some(OTHER)));
-    assert_eq!(admission.snapshot().held, 2);
     passthrough.stop();
     assert_eq!(logins.waiting(), 0);
     assert_eq!(admission.snapshot().held, 0);
