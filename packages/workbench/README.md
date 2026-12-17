@@ -86,6 +86,6 @@ qq15725).
 
 The bundled Node includes its license in `server/node/runtime/runtime.tar.gz`,
 preserved where it is unpacked. The browser runtime is built on the Chromium
-Embedded Framework (BSD) and Chromium. Its archive, `runtime/package/runtime.tar.gz`,
-carries the CEF license in `Contents/Resources/CEF-LICENSE.txt` and Chromium's
+Embedded Framework (BSD) and Chromium. Its archive, which Workbench downloads
+from the `workbench-runtime` GitHub release for its version, carries the CEF license in `Contents/Resources/CEF-LICENSE.txt` and Chromium's
 third-party credits in `Contents/Resources/CREDITS.html`.

@@ -42,6 +42,10 @@ In a multi-root workspace, the first space shows unless the window last showed
 another. With no project, open a folder and use **Start designing…** to
 [create a page or connect existing work](getting-started.md).
 
+**Workbench** in the status bar opens the Workbench sidebar in every window,
+with or without a project. The sidebar also opens once on its own, the first
+time the extension starts after you install it.
+
 Selecting Workbench or running **Workbench: Open Canvas** opens the tab
 immediately. It shows **Opening Workbench** while its server starts and the
 editor connects to it. Services with a [configured start command](configuration.md#start-commands)
@@ -125,9 +129,13 @@ stays running until the extension stops, so screenshots are fast:
   aren't running show on the canvas in a second runtime process, started when
   first needed, at a lower priority so your other apps stay responsive.
 - Pages are windowless: it shows no window, and on macOS no Dock icon.
-- The first time it's needed, the runtime is unpacked into
-  `~/.canonic-workbench/runtime/`, next to the bundled Node (see below). The
-  first screenshot after an update can take longer while it is unpacked.
+- The runtime isn't inside the `.vsix`. When Workbench first starts for a
+  project, it downloads the runtime for your platform (about 140–190 MB) from
+  the [Workbench release](https://github.com/canonic2/canonic/releases),
+  checks it against the SHA-256 the extension carries, and unpacks it into
+  `~/.canonic-workbench/runtime/`, next to the bundled Node (see below). A
+  screenshot asked for meanwhile waits for it. An update downloads it again
+  only when the runtime changed.
 - If it crashes, the next screenshot starts it again and restores the latest
   view. If a page stops answering, that page is closed, and the page is loaded
   again the next time it's needed.
@@ -151,17 +159,41 @@ node: /usr/local/bin/node
 A path that doesn't exist, or a Node older than 24, stops project code with
 an error naming this setting.
 
-Screenshots need the browser runtime. Every platform's `.vsix` includes it.
-On macOS it needs macOS 15 or later. On Linux it needs a graphical session
+Screenshots need the browser runtime, which every platform's release
+provides. On macOS it needs macOS 15 or later. On Linux it needs a graphical session
 (`DISPLAY` or `WAYLAND_DISPLAY` set); over SSH without one, screenshots are
 unavailable. Linux runs pages in Chromium's sandbox when the system allows
 unprivileged user namespaces. Ubuntu 23.10 and later and most containers
 don't by default, so there the runtime runs pages without that sandbox and
 logs that it did. On Windows, pages run without Chromium's sandbox.
-If the runtime can't be unpacked or started, the camera and **Copy
+If the runtime can't be downloaded, unpacked or started, the camera and **Copy
 handoff** show the reason instead of a screenshot, a design-system export
 lists the missing reference screenshots as warnings, and the canvas shows
-placeholders for artboards you aren't running.
+placeholders for artboards you aren't running. A failed download is tried
+again the next time a screenshot is needed.
+
+### Install the runtime yourself
+
+The download honors `HTTPS_PROXY` (or `ALL_PROXY`) and `NO_PROXY`, and
+checks the server against your system's certificates, including your
+organization's own. To download it ahead of time, run:
+
+```sh
+workbench runtime install
+```
+
+On a machine without internet access, download the
+`workbench-runtime-<platform>-<arch>.tar.gz` file for the same Workbench
+version from the `workbench-runtime/v<version>` release on
+[GitHub Releases](https://github.com/canonic2/canonic/releases), copy it over
+and install it:
+
+```sh
+workbench runtime install --file workbench-runtime-darwin-arm64.tar.gz
+```
+
+Both print the runtime's path when it's ready. A file for another version or
+platform is refused.
 
 ## The preview compiler
 
@@ -219,7 +251,7 @@ types, portable builds, saved captures, and edited images. See
 Outside the project:
 
 - The camera's screenshots go to your browser's or editor's downloads folder.
-- The bundled Node and browser runtime are unpacked into
+- The bundled Node and the downloaded browser runtime are unpacked into
   `~/.canonic-workbench/runtime/`.
 - The browser runtime's page profiles go into
   the extension's storage in your editor's user data folder (`globalStorage`).
@@ -229,8 +261,9 @@ Outside the project:
 Network access:
 
 - The server listens on `127.0.0.1` only, so other machines can't reach it.
-- The extension sends no telemetry and downloads nothing at runtime. The
-  runtime it needs ships inside the `.vsix`.
+- The extension sends no telemetry. Its one download is the
+  [browser runtime](#the-browser-runtime), from GitHub, once per runtime
+  version.
 - The canvas loads what you point it at: your own pages and their assets,
   [URL implementations](lenses.md), and Storybook. Implementations load
   through a proxy on `127.0.0.1` that adds the
@@ -271,7 +304,8 @@ files from a project too, see
 
 ## The Workbench command
 
-Open a trusted folder in the editor once to set up the command.
+Every editor window sets up the command when the extension starts, with or
+without a folder open.
 The extension links its bundled executable in `~/.local/bin` on macOS and Linux,
 or creates `workbench.cmd` in `%USERPROFILE%\.local\bin` on Windows. Put that
 directory on `PATH` for your terminal and any agent that runs Workbench. Open a
