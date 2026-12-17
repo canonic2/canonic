@@ -1579,6 +1579,8 @@ fn write_codex_osc_7501_fixture(tools: &Path, received_prompt: &Path) {
                 "while [ ! -f step-block ]; do /bin/sleep 0.02; done\n",
                 "printf '\\033[7;1H  1. Review hooks\\033[8;3H2.\\033[8;6HTrust\\033[8;12Hall'\n",
                 "printf '\\033]7501;state=blocked:app=codex:kind=permission:id=startup/hooks\\033\\\\'\n",
+                "while [ ! -f step-draw ]; do /bin/sleep 0.02; done\n",
+                "printf '\\033[9;1HAllow reading file?\\033[10;1H$ cat README.md'\n",
                 "while [ ! -f step-work ]; do /bin/sleep 0.02; done\n",
                 "printf '\\033]7501;state=working:app=codex\\033\\\\'\n",
                 "while [ ! -f step-idle ]; do /bin/sleep 0.02; done\n",
@@ -1658,6 +1660,39 @@ fn codex_terminal_osc_7501_milestones_report_blocked_working_and_idle() {
     );
     assert_eq!(blocked["attach_command"], *attach, "{blocked}");
     let since = blocked["cursor"].as_str().unwrap();
+
+    // The host adds the command after the status report. No duplicate event,
+    // and both a resumed wait and a new observer can see the current request.
+    step("step-draw");
+    let live = client.call(
+        "agent_wait",
+        json!({
+            "execution":execution,"states":["attention"],"since":since,"timeout_ms":500
+        }),
+    );
+    assert_eq!(live["data"]["outcome"], "timeout", "{live}");
+    assert!(
+        live["data"]["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("cat README.md"),
+        "{live}"
+    );
+    assert!(live["data"]["terminal_cursor"].is_string(), "{live}");
+    let replay = client.call(
+        "agent_wait",
+        json!({
+            "execution":execution,"states":["attention"],"timeout_ms":500
+        }),
+    );
+    assert_eq!(
+        replay["data"]["milestone"]["id"], blocked["milestone"]["id"],
+        "{replay}"
+    );
+    assert_eq!(
+        replay["data"]["milestone"]["excerpt"],
+        live["data"]["excerpt"]
+    );
 
     // Resolving the prompt and starting work emits agent.input_resolved.
     step("step-work");

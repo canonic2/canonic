@@ -778,6 +778,11 @@ fn shield_publication_needs_shield_authority_and_its_hooks_in_place() {
     assert_eq!(publication("claude"), ShieldPublication::HooksMissing);
     project.sync().unwrap();
     assert_eq!(publication("claude"), ShieldPublication::Published);
+    project.edit(
+        shield.0,
+        &shield.1.replace("hook --agent", "hook --changed --agent"),
+    );
+    assert_eq!(publication("claude"), ShieldPublication::HooksMissing);
     project.edit(shield.0, shield.1.split_once("hooks:").unwrap().0);
     assert_eq!(publication("claude"), ShieldPublication::HooksMissing);
     project.edit(shield.0, shield.1);
@@ -5320,7 +5325,7 @@ fn unsupported_hosts_skip_implicit_servers_and_refuse_explicit_targets() {
             .any(|row| row["server"] == "acme-docs" && row["agent"] == "agy")
     );
     let human = crate::integrations::agent_config::summary::human(&review);
-    assert!(human.contains("Skipped acme-docs on agy:"), "{human}");
+    assert!(!human.contains("Skipped acme-docs on agy"), "{human}");
 
     // Explicit `agents:` still refuses an unsupported host before writing.
     let explicit = format!(
@@ -5342,6 +5347,7 @@ fn unsupported_hosts_skip_implicit_servers_and_refuse_explicit_targets() {
     let error = server_scoped.plan(&selection, false).err().unwrap();
     assert_eq!(error.code(), "capability_unavailable");
     assert!(error.to_string().contains("agy"), "{error}");
+    assert!(error.to_string().contains("Hub-held login"), "{error}");
 }
 
 #[test]

@@ -220,6 +220,18 @@ impl<'a> Launch<'a> {
         let adapter = adapter(self.kind)?;
         let mode = Selection::for_launch(self.kind, &checkout)?;
         let mut setup = adapter.prepare_terminal(self.root, state, registered, program)?;
+        if matches!(mode, Some(Selection::Auto(_))) && setup.fallback.is_some() {
+            // A user-only session excludes the project hooks just verified.
+            let mut error = Error::new(
+                "agent_shield_not_ready",
+                "Claude cannot load the required Shield hooks without reviewed project settings.",
+            );
+            error.context.insert(
+                "next".into(),
+                crate::integrations::agent_config::publication::checkout::setup_action(&checkout),
+            );
+            return Err(error);
+        }
         let mode = setup.fallback.map(Selection::HostDefault).or(mode);
         setup
             .arguments
@@ -619,6 +631,8 @@ struct State {
     /// Latest Codex OSC 7501 status report; outlives the retained bytes during
     /// a long turn and clears on private attachment or `state=clear`.
     codex_status: Option<codex::terminal::Status>,
+    /// Exclude output belonging to a previous turn or a completed prompt.
+    codex_frame: u64,
     /// Newly arrived Codex OSC 7501 transitions waiting for `track()` to feed
     /// into `ScreenWatch`, so fast turns and back-to-back prompts within one
     /// chunk or poll interval are never dropped.
@@ -658,16 +672,29 @@ impl State {
                 if abs_end <= self.codex_scanned_to {
                     continue;
                 }
+                let previous = self.codex_scanned_to;
                 self.codex_scanned_to = abs_end;
                 self.codex_grace_until = None;
                 let screen = match report {
                     codex::terminal::Report::Status(status) => {
-                        let screen =
-                            codex_status_screen(&status, &self.output[observed..start + end]);
+                        if !matches!(status, codex::terminal::Status::Blocked { .. }) {
+                            self.codex_frame = abs_end;
+                        } else if matches!(
+                            self.codex_status,
+                            Some(codex::terminal::Status::Blocked { .. })
+                        ) && self.codex_status.as_ref() != Some(&status)
+                        {
+                            self.codex_frame = previous;
+                        }
+                        let screen = codex_status_screen(
+                            &status,
+                            &self.output[self.codex_offset()..start + end],
+                        );
                         self.codex_status = Some(status);
                         screen
                     }
                     codex::terminal::Report::Clear => {
+                        self.codex_frame = abs_end;
                         self.codex_status = None;
                         Screen::Unknown(NOT_OBSERVABLE)
                     }
@@ -681,6 +708,11 @@ impl State {
         let discard = self.output.len().saturating_sub(RETAINED_BYTES);
         self.output.drain(..discard);
         self.start += discard as u64;
+    }
+
+    fn codex_offset(&self) -> usize {
+        self.observed_offset()
+            .max(self.codex_frame.saturating_sub(self.start) as usize)
     }
 
     /// Advances the observation watermark past all retained bytes and clears
@@ -818,6 +850,7 @@ impl Terminal {
             },
             Err(NotReady::Screen(TerminalBusy::Prompt)) => Screen::Attention {
                 kind: codec.prompt_kind(observed),
+                id: None,
                 excerpt: codec.excerpt(observed),
             },
             Err(NotReady::Screen(TerminalBusy::Working)) => Screen::Working,
@@ -836,7 +869,12 @@ impl Terminal {
         let state = self.state();
         let observed = state.observed();
         let frame_offset = self.screen_observer().map_or_else(
-            || observed.len().saturating_sub(4096),
+            || {
+                observed
+                    .len()
+                    .saturating_sub(4096)
+                    .max(state.codex_offset().saturating_sub(state.observed_offset()))
+            },
             |observer| observer.frame_start(observed),
         );
         let frame = state.start + (state.output.len() - observed.len() + frame_offset) as u64;
@@ -887,8 +925,16 @@ impl Terminal {
             seq
         } else if request.get("since").is_some() {
             // An ended terminal's last prompt can no longer be answered.
-            if let Some(pending) = journal.pending().filter(|_| !state.closed) {
+            if let Some(pending) = journal
+                .pending()
+                .filter(|_| !state.closed && state.capture_unavailable().is_none())
+            {
                 observation["pending"] = pending.clone();
+                // OSC may precede the actual question by several redraws.
+                // Refresh only this live prompt, retaining its id and cursor.
+                if screen == Some("attention") && state.codex_pending.is_empty() {
+                    observation["pending"]["excerpt"] = observation["excerpt"].clone();
+                }
             }
             journal.end()
         } else {
@@ -1188,6 +1234,7 @@ fn codex_status_screen(status: &codex::terminal::Status, observed: &[u8]) -> Scr
         codex::terminal::Status::Idle => Screen::Idle { interrupted: false },
         codex::terminal::Status::Blocked { kind, id } => Screen::Attention {
             kind,
+            id: id.clone(),
             excerpt: {
                 let text = codex::terminal::excerpt(observed, id.as_deref());
                 if *kind == "approval"
@@ -1215,7 +1262,10 @@ fn codex_screen(state: &State, now: Instant) -> Option<Screen> {
         return Some(Screen::Unknown(reason.state()));
     }
     match &state.codex_status {
-        Some(status) => Some(codex_status_screen(status, state.observed())),
+        Some(status) => Some(codex_status_screen(
+            status,
+            &state.output[state.codex_offset()..],
+        )),
         None if state.codex_grace_until.is_some_and(|until| now < until) => None,
         None => Some(Screen::Unknown(NOT_OBSERVABLE)),
     }
@@ -1330,6 +1380,12 @@ fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
                 let mut screens_to_apply = Vec::new();
                 if terminal.kind == "codex" && state.capture_unavailable().is_none() {
                     screens_to_apply.extend(state.codex_pending.drain(..));
+                    if let Some(last @ Screen::Attention { .. }) = screens_to_apply.last_mut()
+                        && let Some(live @ Screen::Attention { .. }) =
+                            terminal.read_screen(&state, Instant::now())
+                    {
+                        *last = live;
+                    }
                 }
                 if screens_to_apply.is_empty()
                     && !state.closed
@@ -2345,7 +2401,8 @@ mod tests {
             terminal.read_screen(&state, Instant::now()),
             Some(Screen::Attention {
                 kind: "approval",
-                excerpt: "loading\nredrawing\n  1. Review hooks\n2. Trust".into(),
+                id: Some("startup/hooks".into()),
+                excerpt: "  1. Review hooks\n2. Trust".into(),
             })
         );
         state.append("codex", b"\x1b]7501;state=idle:app=codex\x1b\\");
@@ -2441,11 +2498,44 @@ mod tests {
                     terminal.read_screen(&state, Instant::now()),
                     Some(Screen::Attention {
                         kind: "question",
+                        id: None,
                         excerpt: "ordinary redraw after detach\nNew choice".into(),
                     })
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_new_codex_prompt_id_replaces_the_previous_request_without_a_turn() {
+        let mut state = State::default();
+        let mut watch = ScreenWatch::default();
+        state.append(
+            "codex",
+            b"First?\x1b]7501;state=blocked:kind=permission:id=one\x07",
+        );
+        state.append(
+            "codex",
+            b"\x1b]7501;state=blocked:kind=permission:id=one\x07",
+        );
+        state.append(
+            "codex",
+            b"Second?\x1b]7501;state=blocked:kind=permission:id=two\x07",
+        );
+        let events: Vec<_> = state
+            .codex_pending
+            .drain(..)
+            .flat_map(|screen| watch.update(screen))
+            .collect();
+        assert_eq!(
+            events.iter().map(|event| event.kind).collect::<Vec<_>>(),
+            [
+                "agent.needs_input",
+                "agent.input_resolved",
+                "agent.needs_input"
+            ]
+        );
+        assert_eq!(events[2].fields["excerpt"], "Second?");
     }
 
     #[test]
@@ -2495,7 +2585,8 @@ mod tests {
                 .contains("Approval prompt unknown")
         );
         assert_eq!(events[2].fields["kind"], "question");
-        assert_eq!(events[2].fields["excerpt"], "First prompt\nSecond prompt");
+        // Text from the resolved approval must not appear in the new question.
+        assert_eq!(events[2].fields["excerpt"], "Second prompt");
     }
 
     #[test]

@@ -123,6 +123,7 @@ Opt-in acceptance campaigns, each run on its own from this package:
 
 | Campaign | Command |
 | --- | --- |
+| Installed CLI and MCP setup preview | `cargo nextest run --locked --test integration --no-capture --run-ignored only installed_cli_and_new_mcp_session` compares the installed executable on PATH to its fresh server in a disposable project. It never applies setup. |
 | Gate interoperability | `cargo nextest run --locked --test integration --run-ignored only -E 'test(workspaces::gate::)'` |
 | Spec Kit | `cargo nextest run --locked --test integration --run-ignored only -E 'test(plugins::speckit_real)'` |
 | Docker Compose | `cargo nextest run --locked --run-ignored only -E 'test(workspaces::runtime::compose) - test(workspaces::runtime::compose::proxy::)' --test-threads 1` |

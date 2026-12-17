@@ -142,7 +142,16 @@ pub(crate) fn command_waiting(
     {
         return command.run(None);
     }
-    let project = project::locate(&cli.root, cli.root_explicit)?;
+    let project = if matches!(
+        cli.command,
+        Command::Workspace {
+            command: WorkspaceCommand::Create { .. }
+        }
+    ) {
+        project::for_creation(&cli.root, cli.root_explicit)?
+    } else {
+        project::locate(&cli.root, cli.root_explicit)?
+    };
     let root = project.state.clone();
     if matches!(cli.command, Command::Status) {
         return status::inspect(cli, &project);
@@ -507,15 +516,8 @@ pub(crate) fn command_waiting(
                     ..
                 },
         } => {
-            let settings = checkout_settings(&project.root, cli.config.as_deref())?;
-            let uses_gate = if settings.is_none() && provider.is_none() {
-                ["gate.yml", ".config/gate.yml"]
-                    .iter()
-                    .any(|file| project.root.join(file).is_file())
-            } else {
-                gate_provider(settings.as_ref(), provider.as_deref())?
-            };
-            let settings = settings.unwrap_or_default();
+            let (settings, uses_gate) =
+                creation_settings(&project.root, cli.config.as_deref(), provider.as_deref())?;
             Action::Create {
                 selection: Some(crate::checkout::base::Request {
                     base: settings.base.clone(),
@@ -531,26 +533,7 @@ pub(crate) fn command_waiting(
                 project: project.root.clone(),
                 destination: match path {
                     Some(path) => path.clone(),
-                    // The terminal prompt offers this same default.
-                    None => default_destination(
-                        &project.root,
-                        name,
-                        match (uses_gate, settings.location) {
-                            (true, location) => Layout::Gate {
-                                nested: location
-                                    == crate::features::configuration::model::Location::Gate,
-                            },
-                            (false, crate::features::configuration::model::Location::Sibling) => {
-                                Layout::Git
-                            }
-                            _ => {
-                                return Err(Error::new(
-                                    "creation_arguments",
-                                    "checkout.location gate needs the Gate provider",
-                                ));
-                            }
-                        },
-                    )?,
+                    None => default_destination(&project.root, name, uses_gate, settings.location)?,
                 },
                 branch: existing_branch
                     .clone()
@@ -1253,22 +1236,25 @@ fn wait_for_stopped_executions(
     }
 }
 
-/// The checkout `create NAME` proposes when no `--path` is given; `config`
-/// is the `--config` file, else the project's default location.
+fn creation_settings(
+    root: &Path,
+    config: Option<&Path>,
+    provider: Option<&str>,
+) -> Result<(crate::features::configuration::model::Checkout, bool)> {
+    let settings = checkout_settings(root, config)?;
+    let uses_gate = gate_provider(root, settings.as_ref(), provider)?;
+    Ok((settings.unwrap_or_default(), uses_gate))
+}
+
+#[cfg(test)]
 pub(crate) fn default_checkout(
     root: &Path,
     config: Option<&Path>,
     name: &str,
     provider: Option<&str>,
 ) -> Result<PathBuf> {
-    default_destination(root, name, layout(root, config, provider)?)
-}
-
-/// How `create` makes a checkout when no `--path` is given.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Layout {
-    Git,
-    Gate { nested: bool },
+    let (settings, uses_gate) = creation_settings(root, config, provider)?;
+    default_destination(root, name, uses_gate, settings.location)
 }
 
 /// The project's statically parsed checkout settings; nothing runs.
@@ -1293,18 +1279,11 @@ pub(crate) fn gate(root: &Path, config: Option<&Path>, provider: Option<&str>) -
     } else {
         checkout_settings(root, config)?
     };
-    if settings.is_none()
-        && provider.is_none()
-        && ["gate.yml", ".config/gate.yml"]
-            .iter()
-            .any(|policy| root.join(policy).is_file())
-    {
-        return Ok(true);
-    }
-    gate_provider(settings.as_ref(), provider)
+    gate_provider(root, settings.as_ref(), provider)
 }
 
 fn gate_provider(
+    root: &Path,
     settings: Option<&crate::features::configuration::model::Checkout>,
     provider: Option<&str>,
 ) -> Result<bool> {
@@ -1313,7 +1292,8 @@ fn gate_provider(
         return Ok(provider == "gate");
     }
     match settings.map(|checkout| &checkout.provider) {
-        None | Some(Provider::Git) => Ok(false),
+        None => Ok(project::gate_project(root)),
+        Some(Provider::Git) => Ok(false),
         Some(Provider::Gate) => Ok(true),
         Some(Provider::Directory) => Err(Error::new(
             "creation_arguments",
@@ -1322,49 +1302,43 @@ fn gate_provider(
     }
 }
 
-/// The default layout: the provider from [`gate()`] and the recipe's
-/// `checkout.location`. The Gate location refuses with an explicit Git
-/// provider rather than choosing a different place.
-fn layout(root: &Path, config: Option<&Path>, provider: Option<&str>) -> Result<Layout> {
-    use crate::features::configuration::model::Location;
-    let settings = checkout_settings(root, config)?;
-    let location = settings
-        .as_ref()
-        .map_or(Location::Sibling, |checkout| checkout.location);
-    match (gate(root, config, provider)?, location) {
-        (true, location) => Ok(Layout::Gate {
-            nested: location == Location::Gate,
-        }),
-        (false, Location::Sibling) => Ok(Layout::Git),
-        (false, Location::Gate) => Err(Error::new(
-            "creation_arguments",
-            "checkout.location gate needs the Gate provider; pass --path or --provider gate",
-        )),
-    }
+pub(crate) fn plain_folder(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// The default checkout for `create NAME`: `<repository>-NAME` beside the
 /// repository's working root, or `<source>/.gate/worktrees/NAME` for the nested
 /// Gate layout. Gate checks and creates its own container.
-fn default_destination(root: &Path, name: &str, layout: Layout) -> Result<PathBuf> {
+fn default_destination(
+    root: &Path,
+    name: &str,
+    gate: bool,
+    location: crate::features::configuration::model::Location,
+) -> Result<PathBuf> {
+    use crate::features::configuration::model::Location;
     model::workspace_name(name)?;
-    if name.is_empty()
-        || name.starts_with('.')
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    {
+    if !plain_folder(name) {
         return Err(Error::new(
             "creation_arguments",
             "the name is not a plain folder name; pass --path",
         ));
     }
-    let top = match layout {
-        Layout::Gate { nested: true } => {
+    let top = match (gate, location) {
+        (true, Location::Gate) => {
             return Ok(crate::checkout::gate::container(&root.canonicalize()?).join(name));
         }
-        Layout::Gate { nested: false } => root.canonicalize()?,
-        Layout::Git => {
+        (true, Location::Sibling) => root.canonicalize()?,
+        (false, Location::Gate) => {
+            return Err(Error::new(
+                "creation_arguments",
+                "checkout.location gate needs the Gate provider. Pass --path or --provider gate",
+            ));
+        }
+        (false, Location::Sibling) => {
             let [top, _] = crate::checkout::git::source_boundaries(root)?;
             top.path
         }

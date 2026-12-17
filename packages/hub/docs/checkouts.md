@@ -38,12 +38,11 @@ directory. Creation leaves application services and Git hooks idle.
 `create` uses `checkout.provider` from the project's `hub.yml` when `--provider`
 is not given. Git is the default for ordinary projects; initialized Gate worktrees
 without a `hub.yml` use Gate. `directory` requires `hub workspace attach` instead.
-The name becomes a new workspace branch. In a terminal, `create` asks where the
-checkout goes and offers `<repository>-<name>` beside the repository; press
-Enter to accept it or type another path (`~` and relative paths
-work). Scripts, `--json` and piped runs use that default without asking, and
-`--path` skips the question. The default needs a plain folder name (letters,
-digits, `.`, `-`, `_`, not starting with `.`). Choose the branch or path explicitly when needed:
+The name becomes a new workspace branch. For a plain name the checkout goes
+in `<repository>-<name>` beside the repository. Use `--path` to change it.
+For other names Hub asks for a destination in a terminal. Supply `--path`
+in scripts and MCP's `path` in tool calls. A plain name uses letters,
+digits, `.`, `-` or `_` and cannot start with `.`.
 
 ```sh
 hub --project /path/to/acme workspace create feature --path /path/to/acme-feature \

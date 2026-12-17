@@ -253,6 +253,10 @@ runs Hub's relay with the same address:
 }
 ```
 
+Antigravity CLI can reuse an existing Hub login over this stdio connection.
+Select Hub-managed authentication for that server. Its own native OAuth
+callback cannot substitute for Hub's loopback callback.
+
 The agent starts the relay with its session. The relay starts Hub if it isn't
 running, checks that Hub holds the port, and passes the agent's MCP messages
 to Hub. These agents don't log in through Hub. Log in once from Claude Code or

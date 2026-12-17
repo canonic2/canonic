@@ -115,8 +115,7 @@ fn classify_source(dir: &Path, source: &Path, runtime: bool) -> Result<State> {
 fn boundary(dir: &Path) -> bool {
     dir.join(".git").exists()
         || crate::features::configuration::location::present(dir)
-        || dir.join("gate.yml").is_file()
-        || dir.join(".config/gate.yml").is_file()
+        || crate::workspaces::project::gate_project(dir)
 }
 
 fn home() -> Result<PathBuf> {

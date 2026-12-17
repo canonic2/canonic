@@ -197,6 +197,9 @@ fn append_integration_changes(
 }
 
 pub(crate) fn compact(review: &Value) -> Value {
+    if review["state"] == "disabled" {
+        return review.clone();
+    }
     let integrations = integration_changes(review);
     let mut changes = Vec::new();
     let diagnostics = &review["unfinished_publication"]["diagnostics"];
@@ -271,7 +274,6 @@ pub(crate) fn compact(review: &Value) -> Value {
     let mut compact = json!({"root":review["root"], "scope":review["scope"], "agents":review["agents"],
         "changed":review["changed"] != false, "applied":review["applied"] == true, "changes":changes,
         "onboarding":review["onboarding"], "agents_skipped":review["agents_skipped"],
-        "servers_skipped":review["servers_skipped"],
         "selected_servers":review["selected_servers"], "selected_agents":review["selected_agents"],
         "enforcement_notices":review["enforcement_notices"],
         "permission_notices":notices,
@@ -353,6 +355,7 @@ fn shield_settled(shield: &Value) -> bool {
 
 pub(crate) fn quiet(value: &Value) -> bool {
     value["changed"] == false
+        && value["state"] != "disabled"
         && value["reload_required"] != true
         && shield_settled(&value["shield"])
         && value["requires_confirmation"] != true
@@ -366,16 +369,6 @@ pub(crate) fn quiet(value: &Value) -> bool {
         && strings(&value["enforcement_notices"]).all(|notice| {
             notice == super::publication::SHIELD_AUTHORITY_NOTICE
                 && value["shield"]["status"] == "configured"
-        })
-        && value["servers_skipped"].as_array().is_none_or(|skips| {
-            skips.is_empty()
-                || (value["selected_servers"].is_null()
-                    && value["selected_agents"].is_null()
-                    && skips.iter().all(|skip| {
-                        skip["reason"]
-                            .as_str()
-                            .is_some_and(|reason| reason.starts_with("NativeOAuth — "))
-                    }))
         })
         && [
             "changes",
@@ -450,6 +443,9 @@ fn discard_review(review: &Value) -> String {
 }
 
 pub(crate) fn human(review: &Value) -> String {
+    if review["state"] == "disabled" {
+        return "Agent integrations are off. Use hub setup --select to choose agents.".into();
+    }
     if review["unfinished_publication"]["action"] == "discard" {
         return discard_review(review);
     }
@@ -472,7 +468,7 @@ pub(crate) fn human(review: &Value) -> String {
     };
     let agents = strings(target).collect::<Vec<_>>().join(", ");
     if quiet(&value) && !agents.is_empty() {
-        return format!("Already configured for {agents}.");
+        return "Already configured.".into();
     }
     let root = value["root"].as_str().unwrap_or("this project");
     let mut lines = vec![match (removing, agents.is_empty()) {
@@ -547,29 +543,6 @@ pub(crate) fn human(review: &Value) -> String {
             "Skipped {skipped} unsupported agent(s); see details."
         ));
     }
-    if let Some(skipped_servers) = value["servers_skipped"].as_array() {
-        for skip in skipped_servers.iter().take(3) {
-            if let (Some(server), Some(agent), Some(reason)) = (
-                skip["server"].as_str(),
-                skip["agent"].as_str(),
-                skip["reason"].as_str(),
-            ) {
-                if reason.starts_with("NativeOAuth — ") {
-                    lines.push(format!(
-                        "Skipped {server} on {agent}: this agent needs a shared Hub login."
-                    ));
-                } else {
-                    lines.push(format!("Skipped {server} on {agent}: {reason}"));
-                }
-            }
-        }
-        if skipped_servers.len() > 3 {
-            lines.push(format!(
-                "{} more skipped server(s); see details.",
-                skipped_servers.len() - 3
-            ));
-        }
-    }
     lines
         .join("\n")
         .chars()
@@ -599,12 +572,11 @@ mod tests {
     #[test]
     fn quiet_repeat_keeps_blockers_visible() {
         let mut report = json!({"changed":false,"agents":["codex"],"changes":[]});
-        assert_eq!(human(&report), "Already configured for codex.");
-        report["servers_skipped"] = json!([{"agent":"codex","server":"acme","reason":"login"}]);
+        assert_eq!(human(&report), "Already configured.");
+        report["shield"] = json!({"status":"setup_required"});
         assert!(!quiet(&report));
-        report["servers_skipped"][0]["reason"] = json!("NativeOAuth — unavailable");
-        assert!(quiet(&report));
-        report["selected_servers"] = json!(["acme"]);
+        report["shield"] = Value::Null;
+        report["requires_confirmation"] = json!(true);
         assert!(!quiet(&report));
     }
 
@@ -780,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn skipped_servers_appear_in_compact_and_human_summaries() {
+    fn implicit_host_skips_are_only_in_the_detailed_review() {
         let review = json!({
             "root": "/tmp/acme",
             "scope": "project",
@@ -793,16 +765,9 @@ mod tests {
                 {"server": "c", "agent": "agy", "reason": "Http — unavailable"},
             ],
         });
-        let compact = compact(&review);
-        assert_eq!(compact["servers_skipped"].as_array().unwrap().len(), 4);
-        let text = human(&compact);
-        assert!(
-            text.contains("Skipped slack on agy: this agent needs a shared Hub login."),
-            "{text}"
-        );
-        assert!(
-            text.contains("1 more skipped server(s); see details."),
-            "{text}"
-        );
+        let summary = compact(&review);
+        assert!(summary.get("servers_skipped").is_none());
+        assert!(!human(&summary).contains("Skipped"));
+        assert_eq!(review["servers_skipped"].as_array().unwrap().len(), 4);
     }
 }

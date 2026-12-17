@@ -218,18 +218,16 @@ pub(super) fn run(
             Ok(result) => result,
             Err(error) => return envelopes::workspace_error(&error),
         };
-        let Some(wait_ms) = wait_ms else {
-            owned::add_run_output(root, &workspace, &mut result, show_private);
-            return envelopes::success(2, result);
-        };
-        let execution = result["execution"]["id"]
-            .as_str()
-            .expect("admitted execution ID")
-            .to_owned();
-        if let Err(envelope) = wait_for_run(root, &mut result, wait_ms, context, phases, || {
-            owned::execution(root, &execution)
-        }) {
-            result["wait_error"] = envelope["error"].clone();
+        if let Some(wait_ms) = wait_ms {
+            let execution = result["execution"]["id"]
+                .as_str()
+                .expect("admitted execution ID")
+                .to_owned();
+            if let Err(envelope) = wait_for_run(root, &mut result, wait_ms, context, phases, || {
+                owned::execution(root, &execution)
+            }) {
+                result["wait_error"] = envelope["error"].clone();
+            }
         }
         owned::add_run_output(root, &workspace, &mut result, show_private);
         return run_view(result, "manager");

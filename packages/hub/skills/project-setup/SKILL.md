@@ -34,9 +34,10 @@ its status and repair its Hub integration only when needed. Preserve existing
 packs and settings. Call Hub `setup` after Shield writes or changes its
 definition. Shield owns its policy decisions and confirmation.
 
-Verify Hub `status`, `config_check` and workspace registration. For Shield,
-also inspect its `status` and `doctor`; enable disabled enforcement through
-Shield's reviewed tool when requested. Report any required reload precisely.
+Use setup's result directly. A quiet `state: unchanged` needs no follow-up
+probe. Follow a scoped repair in the affected checkout. Enable disabled
+enforcement only when requested, using Shield's reviewed tool. Report
+required reloads only for affected agents.
 Files alone do not prove that the host loaded new hooks.
 
 Setup does not start application services, install project dependencies or

@@ -832,7 +832,15 @@ fn unowned_entries_and_unsupported_hosts_refuse_in_review() {
     let root = unchosen();
     choose(&root, &["claude", "cursor"]);
     fs::write(root.path().join(".hub/mcp/acme.yml"), NATIVE_SOURCE).unwrap();
-    let preview = command(&root, &["setup", "--dry-run", "--json"])
+    let brief = raw_command(&root, &["setup", "--dry-run", "--json"])
+        .assert()
+        .success();
+    assert!(
+        json(brief.get_output())["data"]
+            .get("servers_skipped")
+            .is_none()
+    );
+    let preview = raw_command(&root, &["setup", "--dry-run", "--json", "--details"])
         .assert()
         .success();
     let preview = json(preview.get_output());
@@ -1014,6 +1022,17 @@ fn a_fresh_checkout_needs_agents_where_they_are_not_detected() {
             .unwrap()
             .contains("hub setup --agent")
     );
+}
+
+#[test]
+fn an_explicitly_empty_selection_survives_repeat_setup() {
+    let root = unchosen();
+    choose(&root, &[]);
+    let result = raw_command(&root, &["setup", "--json"]).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(json(&result)["data"]["state"], "disabled");
+    assert!(!root.path().join(".codex/config.toml").exists());
+    assert!(!root.path().join(".mcp.json").exists());
 }
 
 #[test]

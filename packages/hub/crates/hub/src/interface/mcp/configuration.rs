@@ -214,14 +214,7 @@ pub(super) fn setup(cli: &Cli, arguments: &Value, selected: bool) -> Step {
         && value["ok"] == true
         && summary::quiet(&value["data"])
     {
-        let data = &value["data"];
-        let brief = if arguments["compact"] == true {
-            json!({"state":"unchanged"})
-        } else {
-            json!({"state":"unchanged","changed":false,"changes":[],
-                "agents":data["agents"],"applied":data["applied"],"permission_notices":data["permission_notices"]})
-        };
-        return Step::Done(envelopes::success(2, brief));
+        return Step::Done(envelopes::success(2, json!({"state":"unchanged"})));
     }
     step
 }

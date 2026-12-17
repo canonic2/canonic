@@ -312,7 +312,7 @@ pub enum WorkspaceCommand {
         #[arg(long, default_value = "directory", value_parser = ["directory", "gate"])]
         provider: String,
     },
-    /// Create a coding workspace with its checkout, context and data; register the project root when needed.
+    /// Create a checkout and register its project. Git and Gate projects need no hub.yml.
     Create {
         #[command(flatten)]
         initial: crate::features::task::initial::Initial,
@@ -479,7 +479,7 @@ pub enum Command {
         #[command(subcommand)]
         command: McpCommand,
     },
-    /// Set up this project and its agent integrations; use --yes for unattended setup.
+    /// Connect agents and register this project. Repeat to check or repair, use --select to change agents.
     Setup(SetupArgs),
     /// Inspect configuration or sync a declared development secret file.
     Config {
@@ -492,7 +492,7 @@ pub enum Command {
         #[command(subcommand)]
         command: SecretsCommand,
     },
-    /// Create a starter hub.yml and ignore its local override.
+    /// Create a starter hub.yml for services and commands without configuring agents.
     Init {
         /// Create hub.local.yml instead; requires a valid hub.yml.
         #[arg(long)]

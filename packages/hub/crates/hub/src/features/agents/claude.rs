@@ -316,7 +316,11 @@ pub(crate) fn frame_start(output: &[u8]) -> usize {
 pub(crate) fn excerpt(output: &[u8]) -> String {
     const EXCERPT_LINES: usize = 12;
     const EXCERPT_CHARS: usize = 1024;
-    let text = visible_text(&output[output.len().saturating_sub(4096)..]);
+    let recent = &output[output.len().saturating_sub(4096)..];
+    // A full repaint replaces the old request. A line erase may simply
+    // draw another line of a multiline request.
+    let start = memchr::memmem::rfind(recent, b"\x1b[2J").unwrap_or(0);
+    let text = visible_text(&recent[start..]);
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim_end)
@@ -333,7 +337,10 @@ pub(crate) fn excerpt(output: &[u8]) -> String {
 #[cfg(target_os = "macos")]
 pub(crate) fn prompt_kind(output: &[u8]) -> &'static str {
     let text = visible_text(&output[frame_start(output)..]).to_lowercase();
-    if text.contains("do you want to") {
+    if text.contains("do you want to proceed?")
+        || text.contains("do you want to allow")
+        || (text.contains("do you want to") && text.contains("1. yes"))
+    {
         "approval"
     } else if text.contains("enter to select") {
         "question"
@@ -511,6 +518,16 @@ mod tests {
             bytes.extend_from_slice(pending);
             assert_eq!(progress(&bytes), Some(true), "{pending:?}");
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_redrawn_choice_does_not_repeat_the_previous_permission_request() {
+        assert_eq!(prompt_kind(PERMISSION), "approval");
+        let mut screen = PERMISSION.to_vec();
+        screen.extend_from_slice(b"\x1b[2JDo you want to see more?\r\nEnter to select");
+        assert_eq!(prompt_kind(&screen), "question");
+        assert!(!excerpt(&screen).contains("Bash command"));
     }
 
     #[test]

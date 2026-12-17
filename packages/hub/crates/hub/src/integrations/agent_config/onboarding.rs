@@ -61,7 +61,7 @@ impl Plan {
         } else {
             inputs(cli, root)?
         };
-        let provider = if root.path.join("gate.yml").is_file() {
+        let provider = if workspaces::project::gate_project(&root.path) {
             "gate"
         } else if root.path.join(".git").exists() {
             "git"
@@ -130,6 +130,13 @@ impl Plan {
     }
 
     pub(crate) fn apply(&self) -> Result<Value> {
+        // The caller validates before any marker write. A registered,
+        // unchanged project needs no effects and no second registry read.
+        if !self.changes() {
+            return Ok(
+                json!({"configuration":"present", "workspace":"registered", "workspace_id":self.workspace}),
+            );
+        }
         self.validate()?;
         if self.create {
             configuration::initialize(

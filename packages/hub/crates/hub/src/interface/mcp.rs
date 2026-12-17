@@ -76,13 +76,10 @@ pub(crate) fn serve(cli: &Cli, check: bool) -> ExitCode {
             }
         }
     };
-    let startup = if check {
-        String::new()
-    } else {
-        startup::read(cli)
-    };
+    let server = (!check).then(|| Server::new(cli));
+    let startup = server.as_ref().map_or("", |server| server.startup.as_str());
     let selection = crate::features::agents::ProjectSelection::of(cli);
-    let mut options = match options(&startup, selection) {
+    let mut options = match options(startup, selection) {
         Ok(options) => options,
         Err(error) => {
             eprintln!("hub: invalid MCP skills: {error}");
@@ -102,9 +99,7 @@ pub(crate) fn serve(cli: &Cli, check: bool) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let protocol = protocol.expect("serving protects protocol descriptors");
-    let mut server = Server::new(cli);
-    server.startup = startup;
-    server.selection = selection;
+    let server = server.expect("serving created a server");
     resources::configure(server.resources.as_ref(), &mut options);
     let server = Arc::new(server);
     let runtime = match update::Runtime::start(server.clone(), &catalog, &options) {
@@ -239,15 +234,19 @@ impl Server {
         };
         #[cfg(not(target_os = "macos"))]
         let tracked_agents: resources::Tracked = Arc::new(Vec::new);
+        let (resources, startup) = match resources::Scope::discover(cli) {
+            Ok((scope, summary)) => (Some(scope), startup::render(&summary)),
+            Err(error) => (None, format!("No startup task ({}).", error.code)),
+        };
         Self {
             worker: None,
             installed_update: Arc::default(),
-            resources: resources::Scope::discover(cli),
+            resources,
             resource_watcher: Arc::default(),
             agent_watcher: Arc::default(),
             tracked_agents,
-            startup: String::new(),
-            selection: crate::features::agents::ProjectSelection::Explicit,
+            startup,
+            selection: crate::features::agents::ProjectSelection::of(cli),
             approvals: Arc::default(),
             selections: Arc::default(),
             #[cfg(target_os = "macos")]

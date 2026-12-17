@@ -84,12 +84,18 @@ progress, next steps, pending checks, and three latest notes. It can supply
 context such as a saved PR URL when the user asks to fix a PR. If both
 `workspace` and `project` are omitted, Hub uses the server’s current checkout.
 
-On connection, Hub includes one saved task snapshot when it has one. Hosts
-can show only part of the instructions, and the saved summary can be stale.
+On connection, Hub identifies the saved workspace and task revision, with
+the goal when it fits. Notes and reports stay out of the connection text.
 Use `task_show` when you need the latest task context. In its response,
 `runtime_observation` is `live` for observations from a serving manager and
 `saved` for committed state, including removed workspaces. The native host
 decides how it presents and follows the instructions.
+
+Use `setup` directly for onboarding or repair. A healthy repeat of either
+`setup` or `setup_preview` returns `{"state":"unchanged"}` in `data`.
+Set `compact: false` for the summary. For a service, call `process_run` with
+`detach: true` and a `wait_ms` budget. Check `ready` before using the service.
+If it is still starting, follow the same execution.
 
 `agent_start`, `agent_run` and `agent_message` act on explicit user requests.
 On macOS, Hub can start supported local CLI agents in a terminal. Use
@@ -97,8 +103,9 @@ On macOS, Hub can start supported local CLI agents in a terminal. Use
 trust, approval or a returned `pending_prompt`, give the user the returned
 attach command. Terminal capture stays paused after the user detaches until
 they resume it locally. If Hub returns
-`outcome: "requires_terminal"`, use its launch command and prompt. Pending setup
-doesn't stop launch. Use `workspace_show` to inspect missing integrations
+`outcome: "requires_terminal"`, use its launch command and prompt. Optional
+integrations can remain pending. If required enforcement fails, use the
+checkout-specific action in the error. Use `workspace_show` to inspect missing integrations
 and `permission_mode_reason` to see why Claude Code
 uses host permissions. For `agent_claude_profile_unavailable`, use
 `next.command` to open an attended Claude Code terminal with the workspace

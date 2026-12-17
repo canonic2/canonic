@@ -280,6 +280,32 @@ pub(crate) fn configure(project: &Path, checkout: &Path) -> Option<Setup> {
 /// Seed the private sources before checkout hooks. A source refusal withholds
 /// agent setup. A failed copy is reported independently of checkout readiness.
 pub(crate) fn seed(project: &Path, checkout: &Path) -> Result<Option<Setup>> {
+    // A first setup can precede the commit of its starter marker. Recreate
+    // only the built-in default, never copy project policy from another tree.
+    if discovery::classify(checkout)? == discovery::State::Absent
+        && let Some(root) = discovery::classify(project)?.project_root(project)
+        && root.source == Path::new(layout::SOURCE)
+        && !crate::integrations::shield::configured(project)
+        && !crate::integrations::shield::configured(checkout)
+    {
+        let source = Snapshot::capture(&root)?;
+        if !source.agents.is_empty()
+            && !source.local_layer
+            && source.definitions.is_empty()
+            && source.skills.is_empty()
+            && state::receipts(&root)?.1.approves_workspaces()?
+            && unresolved(&root).is_ok()
+        {
+            let starter = crate::integrations::agent_config::init::plan(
+                checkout,
+                Scope::Project,
+                &root.source,
+            )?;
+            if source.config.bytes == starter.config().as_bytes() {
+                starter.apply()?;
+            }
+        }
+    }
     match sources::seed_checkout(project, checkout) {
         Ok(_) => Ok(None),
         Err(SeedError::ProjectSource(error)) => source_failure(error, SourceScope::Project),
@@ -859,85 +885,61 @@ pub(crate) fn shield_publication(checkout: &Path, kind: &str) -> Result<ShieldPu
         return Ok(ShieldPublication::NotAuthority);
     }
     let (_, receipts) = state::receipts(&root)?;
+    let Some(server) = effective.servers.get(SHIELD_SERVER).filter(|server| {
+        server.activation == resolve::Activation::Active
+            && server.agents.effective.iter().any(|agent| agent == kind)
+    }) else {
+        return Ok(ShieldPublication::HooksMissing);
+    };
     let mut texts = BTreeMap::new();
-    if kind == "opencode" {
-        let expected = effective
-            .servers
-            .get(SHIELD_SERVER)
-            .filter(|server| {
-                server.activation == resolve::Activation::Active
-                    && server.agents.effective.iter().any(|agent| agent == kind)
-            })
-            .and_then(|server| {
-                server.hooks.iter().find_map(|hook| {
-                    let plugin = hook.plugin.as_deref()?;
-                    let targets_opencode = hook
-                        .agents
-                        .as_ref()
-                        .is_none_or(|agents| agents.iter().any(|agent| agent == kind));
-                    (targets_opencode && hook.events.contains(&HookEvent::PreToolUse)).then(|| {
-                        super::files::retained(true, &super::files::value(plugin.as_bytes(), 0))
-                    })
-                })
-            });
-        let plugins: Vec<_> = receipts
+    let published = if kind == "opencode" {
+        let expected = server.hooks.iter().find_map(|hook| {
+            let plugin = hook.plugin.as_deref()?;
+            let targets_opencode = hook
+                .agents
+                .as_ref()
+                .is_none_or(|agents| agents.iter().any(|agent| agent == kind));
+            (targets_opencode && hook.events.contains(&HookEvent::PreToolUse))
+                .then(|| super::files::retained(true, &super::files::value(plugin.as_bytes(), 0)))
+        });
+        let mut plugins = receipts
             .owned()
             .filter(|receipt| {
                 receipt.server == SHIELD_SERVER
                     && receipt.key.is_empty()
                     && receipt.surfaces.iter().any(|surface| surface == kind)
             })
-            .collect();
-        let published = expected.is_some_and(|expected| {
-            !plugins.is_empty()
-                && plugins.iter().all(|receipt| {
+            .peekable();
+        expected.is_some_and(|expected| {
+            plugins.peek().is_some()
+                && plugins.all(|receipt| {
                     receipt.value == expected
                         && super::drift(&root, receipt, &mut texts) == "in_sync"
                 })
-        });
-        return Ok(if published {
-            ShieldPublication::Published
-        } else {
-            ShieldPublication::HooksMissing
-        });
-    }
-    // A retained receipt cannot authorize a hook deleted from the current source.
-    let declared = effective.servers.get(SHIELD_SERVER).is_some_and(|server| {
-        server.activation == resolve::Activation::Active
-            && server.agents.effective.iter().any(|agent| agent == kind)
-            && server.hooks.iter().any(|hook| {
-                hook.events.contains(&HookEvent::PreToolUse)
-                    && hook.command.is_some()
-                    && hook
-                        .agents
-                        .as_ref()
-                        .is_none_or(|agents| agents.iter().any(|agent| agent == kind))
-            })
-    });
-    if !declared {
-        return Ok(ShieldPublication::HooksMissing);
-    }
-    let hooks: Vec<_> = receipts
-        .owned()
-        .filter(|receipt| {
-            receipt.server == SHIELD_SERVER
-                && receipt.list
-                && receipt.key.first().is_some_and(|key| key == "hooks")
-                && receipt.surfaces.iter().any(|surface| surface == kind)
         })
-        .collect();
-    // Only the pre-tool hook decides tool calls; other Shield hooks, such as
-    // completion records, don't make auto mode safe on their own.
-    let decides =
-        super::projection::native_event(kind, HookEvent::PreToolUse).is_some_and(|pre_tool| {
-            hooks
-                .iter()
-                .any(|receipt| receipt.key.get(1).is_some_and(|event| event == pre_tool))
+    } else {
+        // Verify every rendered hook and require one that decides tool calls.
+        let desired = super::projection::hook_entries(&root, server, kind, &BTreeMap::new(), "")?;
+        let pre_tool = super::projection::native_event(kind, HookEvent::PreToolUse);
+        let decides = desired.iter().any(|hook| {
+            hook.entry
+                .key
+                .get(1)
+                .is_some_and(|event| Some(event.as_str()) == pre_tool)
         });
-    let published = decides
-        && hooks
-            .iter()
-            .all(|receipt| super::drift(&root, receipt, &mut texts) == "in_sync");
+        decides
+            && desired.iter().all(|hook| {
+                receipts
+                    .entries
+                    .get(&hook.entry.id())
+                    .is_some_and(|receipt| {
+                        !receipt.preexisting
+                            && receipt.server == SHIELD_SERVER
+                            && receipt.surfaces.iter().any(|surface| surface == kind)
+                            && super::drift(&root, receipt, &mut texts) == "in_sync"
+                    })
+            })
+    };
     Ok(if published {
         ShieldPublication::Published
     } else {

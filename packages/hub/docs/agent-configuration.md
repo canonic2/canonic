@@ -1,12 +1,12 @@
 # Set up Hub and your agents
 
 MCP `setup` and `setup_preview` return a short result on quiet repeats.
-Use `compact: true` for just `state: unchanged` or `compact: false` for
+The default is just `state: unchanged`. Use `compact: false` for
 the standard summary. Use `setup_preview` with `details: true` for the inventory. Hub
 verifies Shield’s OpenCode V1 reference against its packaged SHA-256 digest
 offline. Upgrade Hub before publishing a referenced adapter.
 
-An unchanged setup keeps optional native login skips in the detailed review.
+Setup keeps optional native login skips in the detailed review.
 Use `hub setup --dry-run --details` to inspect them. If you need a server on
 an agent that cannot use its native login, review
 [sharing a login through Hub](mcp-sessions.md).
@@ -404,7 +404,8 @@ request the adoption review for the same target and selection.
 hub setup --remove
 ```
 
-Removal withdraws Hub's owned agent entries and forgets the agent selection.
+Removal withdraws Hub's owned entries and saves an empty choice. Plain
+setup leaves those agents disconnected. Use `hub setup --select` to reconnect.
 It preserves project configuration, workspace registrations and project files.
 Use `--yes` for unattended removal, or `--dry-run --details` to inspect it.
 

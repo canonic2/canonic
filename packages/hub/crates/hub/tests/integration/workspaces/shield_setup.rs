@@ -426,18 +426,27 @@ fn workspace_creation_sets_up_shield_before_hooks_and_the_first_claude_launch_is
             .contains("refused"),
         "{workspace}"
     );
-    let fallback = client.call(
-        "agent_start",
-        json!({"kind":"claude","workspace":"refused"}),
-    );
-    assert_eq!(
-        fallback["data"]["outcome"], "terminal_started",
-        "{fallback}"
-    );
-    assert_eq!(fallback["data"]["permission_mode"], "host_default");
-    assert_eq!(
-        fallback["data"]["permission_mode_reason"],
-        "shield_not_ready"
-    );
+    let before = fs::read_to_string(&launches).unwrap();
+    for (tool, arguments) in [
+        (
+            "agent_start",
+            json!({"kind":"claude","workspace":"refused"}),
+        ),
+        (
+            "agent_run",
+            json!({"kind":"claude","workspace":"refused","prompt":"Do not start"}),
+        ),
+    ] {
+        let refusal = client.call(tool, arguments);
+        assert_eq!(
+            refusal["error"]["code"], "agent_shield_not_ready",
+            "{refusal}"
+        );
+        assert_eq!(
+            refusal["error"]["context"]["next"]["project"],
+            json!(project.with_file_name("refused"))
+        );
+    }
+    assert_eq!(fs::read_to_string(&launches).unwrap(), before);
     assert!(client.close().success());
 }

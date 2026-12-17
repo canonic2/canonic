@@ -366,6 +366,8 @@ fn task_summary_reports_live_runtime_and_labels_the_saved_fallback() {
     let mut client = Client::start(&runtime.manager.root, &runtime.manager.checkout, json!({}));
     let started = client.call("process_run", json!({"targets":["web"],"detach":true}));
     assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(started["data"]["owner"], "manager", "{started}");
+    assert!(started["data"]["ready"].is_boolean(), "{started}");
     runtime.wait(web_running);
     let workspace = client.call("workspace_show", json!({"workspace":"acme"}));
     assert_eq!(workspace["data"]["state"], "running", "{workspace}");

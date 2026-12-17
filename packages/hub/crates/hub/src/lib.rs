@@ -1022,33 +1022,18 @@ fn validate_removal(cli: &Cli) -> Result<(), CommandError> {
 
 /// Terminal checkout selection leaves registration and progress with its caller.
 fn choose_checkout_path(cli: &Cli, style: output::Style) -> Result<Option<Cli>, CommandError> {
-    // A person always chooses where a checkout goes; the default is offered.
+    // A plain name already determines the destination. Ask only when
+    // the name needs an explicit path and a person can supply it.
     if let Command::Workspace {
-        command:
-            WorkspaceCommand::Create {
-                path: None,
-                name,
-                provider,
-                ..
-            },
+        command: WorkspaceCommand::Create {
+            path: None, name, ..
+        },
     } = &cli.command
         && !cli.json
         && output::interactive()
+        && !workspaces::plain_folder(name)
     {
-        // Without a usable default (a non-folder name, or a location the
-        // provider cannot use) the person types a path; other errors, such as
-        // an invalid project configuration, refuse before asking.
-        let suggested = match workspaces::default_checkout(
-            &cli.root,
-            cli.config.as_deref(),
-            name,
-            provider.as_deref(),
-        ) {
-            Ok(path) => Some(path),
-            Err(error) if error.code == "creation_arguments" => None,
-            Err(error) => return Err(error.into()),
-        };
-        let chosen = output::ask_path(suggested.as_deref(), style)
+        let chosen = output::ask_path(None, style)
             .map_err(|error| workspaces::Error::new("prompt", error.to_string()))?
             .ok_or_else(|| {
                 workspaces::Error::new("creation_arguments", "no checkout path was given")

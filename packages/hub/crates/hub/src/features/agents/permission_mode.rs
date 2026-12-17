@@ -1,5 +1,5 @@
 //! Claude Code's permission mode at launch: `auto` while Shield enforces the
-//! checkout's tool calls. Without that evidence Claude handles permissions.
+//! checkout's tool calls. Required enforcement must be ready before launch.
 
 use crate::integrations::{
     agent_config::publication::checkout::{ShieldPublication, shield_publication},
@@ -16,8 +16,6 @@ pub(crate) enum Reason {
     /// permission authority.
     #[serde(rename = "shield_not_authority")]
     NotAuthority,
-    #[serde(rename = "shield_not_ready")]
-    ShieldNotReady,
     #[serde(rename = "publication_unavailable")]
     PublicationUnavailable,
 }
@@ -42,20 +40,28 @@ impl Selection {
         let Some(arguments) = super::adapter(kind)?.shield_permission_mode_arguments() else {
             return Ok(None);
         };
-        let mode = match shield_publication(checkout, kind) {
-            Ok(ShieldPublication::NotAuthority) => Self::HostDefault(Reason::NotAuthority),
-            Ok(_)
-                if shield::prepare_agent(checkout).is_ok()
-                    && matches!(
-                        shield_publication(checkout, kind),
-                        Ok(ShieldPublication::Published)
-                    ) =>
-            {
-                Self::Auto(arguments)
-            }
-            _ => Self::HostDefault(Reason::ShieldNotReady),
+        let publication = || {
+            shield_publication(checkout, kind).map_err(|error| {
+                crate::workspaces::Error::new("local_configuration", error.to_string())
+            })
         };
-        Ok(Some(mode))
+        if publication()? == ShieldPublication::NotAuthority {
+            return Ok(Some(Self::HostDefault(Reason::NotAuthority)));
+        }
+        // Routine Shield setup may update hooks. Verify the resulting files.
+        shield::prepare_agent(checkout)?;
+        if publication()? != ShieldPublication::Published {
+            let mut error = crate::workspaces::Error::new(
+                "agent_shield_not_ready",
+                "Shield's required agent hooks are missing or changed; finish setup before starting the agent",
+            );
+            error.context.insert(
+                "next".into(),
+                crate::integrations::agent_config::publication::checkout::setup_action(checkout),
+            );
+            return Err(error);
+        }
+        Ok(Some(Self::Auto(arguments)))
     }
 
     /// The launch arguments this selection adds.

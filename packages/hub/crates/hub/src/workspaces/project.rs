@@ -61,18 +61,35 @@ struct Link {
 /// or a linked checkout whose link is followed. Otherwise the nearest ancestor
 /// below the account home with a link, `hub.yml` or `.hub/` is used.
 pub(crate) fn locate(start: &Path, explicit: bool) -> Result<Location> {
-    let start = std::path::absolute(start)?;
-    let start = start.canonicalize().map_err(|_| {
-        Error::new(
-            "project_selection",
-            format!("project directory {} does not exist", start.display()),
-        )
-    })?;
-    locate_canonical(start, explicit)
+    discover(canonical(start)?, explicit, false)
 }
 
 /// Discover from a canonical start without resolving the same path again.
 pub(crate) fn locate_canonical(start: PathBuf, explicit: bool) -> Result<Location> {
+    discover(start, explicit, false)
+}
+
+/// Only checkout creation may establish a new project from a repository.
+/// Other commands, including inspection, still require a Hub marker.
+pub(super) fn for_creation(start: &Path, explicit: bool) -> Result<Location> {
+    discover(canonical(start)?, explicit, true)
+}
+
+fn canonical(start: &Path) -> Result<PathBuf> {
+    let start = std::path::absolute(start)?;
+    start.canonicalize().map_err(|_| {
+        Error::new(
+            "project_selection",
+            format!("project directory {} does not exist", start.display()),
+        )
+    })
+}
+
+pub(crate) fn gate_project(path: &Path) -> bool {
+    path.join("gate.yml").is_file() || path.join(".config/gate.yml").is_file()
+}
+
+fn discover(start: PathBuf, explicit: bool, creating: bool) -> Result<Location> {
     if explicit {
         return if start.join(LINK).exists() {
             follow(&start)
@@ -90,7 +107,8 @@ pub(crate) fn locate_canonical(start: PathBuf, explicit: bool) -> Result<Locatio
         if directory.join(LINK).exists() {
             return follow(directory);
         }
-        if crate::features::configuration::location::present(directory)
+        if (creating && (directory.join(".git").exists() || gate_project(directory)))
+            || crate::features::configuration::location::present(directory)
             || directory.join(".hub").is_dir()
             || directory
                 .join(crate::integrations::agent_config::layout::GROUPED_CONFIG)
@@ -101,7 +119,7 @@ pub(crate) fn locate_canonical(start: PathBuf, explicit: bool) -> Result<Locatio
     }
     Err(Error::new(
         "project_required",
-        "no Hub project contains this directory; run hub init in the project or pass --project PATH",
+        "no Hub project contains this directory. Run hub setup for agents or pass --project PATH",
     ))
 }
 
@@ -514,6 +532,24 @@ mod tests {
         let moved = base.join("elsewhere");
         std::fs::rename(&checkout, &moved).unwrap();
         assert_eq!(locate(&moved, false).unwrap().root, project);
+    }
+
+    #[test]
+    fn creation_can_start_at_the_nearest_repository_without_a_project_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let repo = root.join("acme");
+        let child = repo.join("src");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::create_dir(repo.join(".config")).unwrap();
+        std::fs::write(repo.join(".config/gate.yml"), "").unwrap();
+        assert_eq!(for_creation(&child, false).unwrap().root, repo);
+        assert_eq!(locate(&child, false).unwrap_err().code, "project_required");
+        std::fs::write(root.join("hub.yml"), "version: 2\n").unwrap();
+        std::fs::write(child.join(".git"), "gitdir: ../worktree").unwrap();
+        assert_eq!(for_creation(&child, false).unwrap().root, child);
+        assert_eq!(for_creation(&root, true).unwrap().root, root);
+        assert!(!repo.join(".hub").exists());
     }
 
     #[test]

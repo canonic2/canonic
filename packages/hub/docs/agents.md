@@ -461,11 +461,12 @@ New managed workspaces run Shield's setup before checkout hooks. At launch,
 Hub tries routine repair when Shield isn't ready. Only Shield can accept a
 review. An explicitly disabled policy stays disabled.
 
-If Hub can't verify Shield enforcement, Claude Code starts with
-`permission_mode: host_default` and `permission_mode_reason: shield_not_ready`.
-A session without verified project settings reports
-`permission_mode_reason: publication_unavailable`. These apply to terminal
-launches and relayed turns. Use `hub workspace show` to inspect setup.
+When the checkout requires Shield, Hub verifies the published pre-tool
+command and the policy for this checkout. If either check fails or Claude
+cannot load the project settings, a new terminal or relayed turn stops
+before launch. Follow the action in the error. Existing agents keep their
+original mode. Without required Shield, a session limited to user settings
+reports `permission_mode_reason: publication_unavailable`.
 
 When the checkout doesn't select Shield as its permission authority, Claude
 Code starts in the default mode from your settings. The start result shows:
@@ -660,6 +661,11 @@ interactive CLI kinds, still carry reports, task changes and exit, plus
 `agent.unknown` with reason `not_observable`. Use `done` to wait for the
 agent's completion report, `attention` for an input prompt or blocker report,
 `idle` for a settled turn, or `exited` for process exit.
+
+If a prompt is still open when `agent_wait` times out, check the returned
+`excerpt` and `terminal_cursor` when available. The excerpt can change as the
+terminal redraws. Use the attach command to see the full request before
+answering. A replay marked `resolved` needs no answer.
 
 ### Watch from Claude Code
 

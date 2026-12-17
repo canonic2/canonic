@@ -30,9 +30,9 @@ setup, release archives and updates.
 
 ### Create a workspace
 
-From the root of a Git project with at least one commit, run `hub init` if
-the project has neither `hub.yml` nor `.config/hub.yml`. In a project that
-uses Git worktrees, run the following with an unused workspace and branch name.
+In a Git project with a commit, create a workspace directly. Pick an unused
+branch name. If you want coding agents in your workspaces, run `hub setup`
+once in the project first and review the selected integrations.
 
 ```sh
 hub workspace create feature --from HEAD --goal 'Verify the development setup'

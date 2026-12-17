@@ -17,8 +17,9 @@ its name and identity. If you attach the root itself, your chosen name is used
 for that one workspace. The root stays borrowed: Hub can retire its registration
 but cannot delete its checkout or branches.
 
-`hub init` only creates `hub.yml`; workspace registration starts with create or
-attach. Existing projects without a root workspace get one on their next create
+You can run `hub workspace create feature --from HEAD` in a Git repository
+without a Hub file. `hub setup` registers the current folder when connecting
+agents. Existing projects without a root workspace get one on their next create
 or attach. If `main` is already used for another checkout, explicitly register
 the root under a free name first:
 
@@ -135,8 +136,8 @@ checkout to see those. The readiness summary names Shield's next command.
 Hub asks Shield for this each time, so it shows `configured` once you
 finish `next_action`. The action follows Shield's reported repair, such as pack
 restoration or hook reconciliation; missing status evidence points to Shield
-doctor instead of repeating an already completed setup. Until then, Claude Code
-starts in its own default permission mode. Shield reports its
+doctor instead of repeating an already completed setup. If this checkout
+requires Shield, new Claude launches wait for verified enforcement. Shield reports its
 own readiness even when Hub still has integrations to review.
 
 Hub registers existing Git checkouts or non-Git directories and retains private

@@ -187,25 +187,23 @@ fn current_task_is_present_on_both_connection_paths_and_refreshes_through_tools(
         let initialized = client.initialize(version, json!({}));
         assert_eq!(snapshot(&initialized), discovered);
         assert_eq!(discovered["goal"], "Resolve dependency audit issues");
+        assert!(discovered.to_string().len() < 512);
+        assert!(discovered.get("notes").is_none());
+        assert!(discovered.get("description").is_none());
+        let fresh = client.call("task_show", json!({"section":"summary"}));
+        assert_eq!(fresh["ok"], true, "{fresh}");
         assert_eq!(
-            discovered["description"],
+            fresh["data"]["description"],
             "Make the smallest compatible dependency changes"
         );
         assert_eq!(
-            discovered["pending_checks"][0]["text"],
+            fresh["data"]["pending_checks"][0]["text"],
             "Focused verification passes"
         );
-        assert_eq!(discovered["next"]["state"], "no_steps");
-        assert_eq!(discovered["runtime_observation"], "saved");
-        let notes: Vec<_> = discovered["notes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|note| note["text"].as_str().unwrap())
-            .collect();
-        assert_eq!(notes, ["Fourth note", "Third note", "Second note"]);
-        let fresh = client.call("task_show", json!({"section":"summary"}));
-        assert_eq!(fresh["ok"], true, "{fresh}");
+        assert_eq!(fresh["data"]["next"]["state"], "no_steps");
+        assert_eq!(fresh["data"]["runtime_observation"], "saved");
+        assert_eq!(fresh["data"]["notes"][0]["text"], "Fourth note");
+        assert_eq!(fresh["data"]["notes"].as_array().unwrap().len(), 3);
         assert_eq!(fresh["data"]["workspace_id"], discovered["workspace_id"]);
         assert_eq!(fresh["data"]["revision"], discovered["revision"]);
         assert_eq!(fs::read(root.join("journal.jsonl")).unwrap(), before);

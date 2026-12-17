@@ -54,7 +54,17 @@ fn program() -> Option<PathBuf> {
     std::env::split_paths(&path)
         .filter(|directory| directory.is_absolute())
         .map(|directory| directory.join("shield"))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                candidate
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            candidate.is_file()
+        })
 }
 
 /// Where Shield stands in a folder, after Hub ran its setup or observed it.
@@ -123,8 +133,8 @@ impl Report {
                 "enable",
             ),
             Outcome::Unavailable => (
-                "This folder uses Shield, but Hub couldn't run `shield` or it didn't answer. Install Shield on Hub's PATH or check `shield status` in the folder, then run setup again",
-                "setup",
+                "Hub couldn't verify Shield. Check that the Hub process can run shield on its PATH",
+                "doctor",
             ),
         };
         value["message"] = json!(message);
@@ -187,19 +197,29 @@ pub(crate) fn setup(root: &Path) -> Option<Report> {
 /// A quiet repeat observes the same evidence as preview and agent startup.
 /// New publication still needs Shield to reconcile its own settings.
 pub(crate) fn after_publication(root: &Path, changed: bool) -> Option<(Report, bool)> {
+    reconcile(changed, || readiness(root), || setup(root))
+}
+
+/// The same decision for publication and launch. Only report a repair if
+/// the final observation verifies it, never on the strength of a setup exit.
+fn reconcile(
+    changed: bool,
+    mut observe: impl FnMut() -> Option<Report>,
+    apply: impl FnOnce() -> Option<Report>,
+) -> Option<(Report, bool)> {
     if !changed {
-        let current = readiness(root)?;
-        if matches!(current.outcome, Outcome::Configured | Outcome::Disabled) {
+        let current = observe()?;
+        if current.applied() || current.outcome == Outcome::Unavailable {
             return Some((current, false));
         }
     }
-    let report = setup(root)?;
-    if report.outcome == Outcome::Configured {
-        let verified = readiness(root).unwrap_or_else(|| Report::new(Outcome::Unavailable));
-        let repaired = !changed && verified.outcome == Outcome::Configured;
-        return Some((verified, repaired));
+    let report = apply()?;
+    if report.outcome != Outcome::Configured {
+        return Some((report, false));
     }
-    Some((report, false))
+    let verified = observe().unwrap_or_else(|| Report::new(Outcome::Unavailable));
+    let repaired = !changed && verified.outcome == Outcome::Configured;
+    Some((verified, repaired))
 }
 
 /// Runs Shield's setup as [`setup`] does, for a caller that reports Shield's
@@ -218,7 +238,8 @@ fn run_reported_setup(program: &Path, root: &Path) -> Report {
     let mut report = run_setup(program, root);
     if report.error.is_some()
         && run_status(program, root).is_some_and(|status| {
-            working(&status) && status["enforcement_evidence"]["published_hooks"] == "configured"
+            status_report(&status, root).outcome == Outcome::Configured
+                && status["enforcement_evidence"]["published_hooks"] == "configured"
         })
     {
         report.outcome = Outcome::ReviewRequired;
@@ -239,7 +260,7 @@ fn run_setup(program: &Path, root: &Path) -> Report {
         // A successful setup leaves enforcement as the folder chose it: its
         // receipt says `disabled` when a person turned Shield off, and only
         // Shield's reviewed `enable` changes that.
-        Some((true, Some(value))) if value["error"].is_null() => {
+        Some((true, Some(value))) if value["error"].is_null() && matches_project(&value, root) => {
             Report::new(enforcement(&value, Outcome::Configured))
         }
         Some((_, value)) => Report {
@@ -283,44 +304,31 @@ pub(crate) fn readiness(root: &Path) -> Option<Report> {
     })
 }
 
-/// Finish routine Shield setup before launching an agent that requires it.
-/// Shield owns all reviews; a refusal is returned without starting the agent.
+/// Required policy never falls back to the host on missing evidence.
 #[cfg(target_os = "macos")]
 pub(crate) fn prepare_agent(checkout: &Path) -> crate::workspaces::Result<()> {
-    let report = prepare_agent_report(|| readiness(checkout), || setup(checkout));
+    let report = after_publication(checkout, false)
+        .map_or_else(|| Report::new(Outcome::Unavailable), |(report, _)| report);
     if report.outcome == Outcome::Configured {
         return Ok(());
     }
     let view = report.view(checkout);
     let mut error = crate::workspaces::Error::new(
         "agent_shield_not_ready",
-        "Shield enforcement is not ready in this checkout; finish the reported repair before starting the agent",
+        format!(
+            "Agent not started. {}. {}",
+            view["error"]["message"]
+                .as_str()
+                .or_else(|| view["message"].as_str())
+                .unwrap_or("Shield is unavailable"),
+            view["next_action"]["command"].as_str().unwrap_or_default()
+        ),
     );
     error
         .context
         .insert("next".into(), view["next_action"].clone());
     error.context.insert("shield".into(), view);
     Err(error)
-}
-
-#[cfg(any(all(test, unix), target_os = "macos"))]
-fn prepare_agent_report(
-    mut readiness: impl FnMut() -> Option<Report>,
-    setup: impl FnOnce() -> Option<Report>,
-) -> Report {
-    let or_unavailable =
-        |report: Option<Report>| report.unwrap_or_else(|| Report::new(Outcome::Unavailable));
-    let current = or_unavailable(readiness());
-    // Never change an explicit disable, or republish healthy configuration.
-    if matches!(current.outcome, Outcome::Configured | Outcome::Disabled) {
-        return current;
-    }
-    let applied = or_unavailable(setup());
-    if applied.outcome != Outcome::Configured {
-        return applied;
-    }
-    // A successful setup exit alone does not establish policy/hook readiness.
-    or_unavailable(readiness())
 }
 
 /// `shield --json status` in `checkout`, when it succeeds with JSON.
@@ -350,26 +358,49 @@ fn run_status(_: &Path, _: &Path) -> Option<Value> {
 /// or missing pack shows only as `policy_files.error` with a successful exit:
 /// the files' `digest` is the positive signal that Shield can decide calls.
 fn working(status: &Value) -> bool {
-    let configured = if status["enforcement_evidence"].is_object() {
-        status["enforcement_evidence"]
-            .get("saved_policy")
-            .unwrap_or(&status["enforcement"])
-            == "enabled"
-            && status["enforcement_evidence"]["published_hooks"] == "configured"
-            && status["repair_needed"] != true
-            && status["coverage"]["repair_needed"] != true
+    let no_repair = |value: &Value| value.get("repair_needed").is_none_or(|flag| flag == false);
+    let configured = if let Some(evidence) = status.get("enforcement_evidence") {
+        evidence.is_object()
+            && evidence["published_hooks"] == "configured"
+            && evidence
+                .get("saved_policy")
+                .unwrap_or(&status["enforcement"])
+                == "enabled"
+            && status
+                .get("enforcement")
+                .is_none_or(|value| value == "enabled")
+            && no_repair(status)
     } else {
+        // Without hook evidence the older status must explicitly rule out repair.
         status["enforcement"] == "enabled" && status["repair_needed"] == false
     };
     status["error"].is_null()
         && configured
-        && status["policy_files"]["digest"].is_string()
+        && no_repair(&status["coverage"])
+        && status["policy_files"]["digest"]
+            .as_str()
+            .is_some_and(|digest| !digest.trim().is_empty())
         && status["policy_files"]["error"].is_null()
+}
+
+/// Whether a Shield reply belongs to `root`. Older replies omit
+/// `project_root`; when supplied it must identify this checkout, never an
+/// enclosing project or a caller's workspace.
+fn matches_project(value: &Value, root: &Path) -> bool {
+    value
+        .get("project_root")
+        .is_none_or(|project| project.as_str().is_some_and(|path| Path::new(path) == root))
 }
 
 /// Keep Shield's reason and project-bound repair instead of routing every
 /// refusal back to setup, which can already be complete and change nothing.
 fn status_report(status: &Value, root: &Path) -> Report {
+    if !matches_project(status, root) {
+        let mut report = Report::new(Outcome::Unavailable);
+        report.error = Some(("shield_project_mismatch".into(),
+            "Shield reported a different project. Check the Shield executable and configuration in this checkout".into()));
+        return report;
+    }
     if working(status) {
         return Report::new(Outcome::Configured);
     }
@@ -403,32 +434,8 @@ fn status_report(status: &Value, root: &Path) -> Report {
 fn recovery(status: &Value, root: &Path) -> Option<Value> {
     let next = &status["next"];
     let server = next["server"].as_str()?;
-    if !matches!(server, "hub" | "shield") || next["project"] != json!(root) {
-        return None;
-    }
-    if next["arguments"]
-        .get("project")
-        .is_some_and(|project| *project != json!(root))
-    {
-        return None;
-    }
     let tool = next["tool"].as_str()?;
-    if !matches!(
-        tool,
-        "setup" | "doctor" | "mcp_setup" | "pack_restore" | "enable"
-    ) {
-        return None;
-    }
-    let argv = next["argv"].as_array()?;
-    let arguments: Option<Vec<_>> = argv.iter().map(Value::as_str).collect();
-    let arguments = arguments?;
-    let ["--project", project, rest @ ..] = arguments.as_slice() else {
-        return None;
-    };
-    if Path::new(project) != root {
-        return None;
-    }
-    let prefix: &[&str] = match (server, tool) {
+    let command: &[&str] = match (server, tool) {
         ("hub" | "shield", "setup") => &["setup"],
         ("shield", "doctor") => &["doctor"],
         ("shield", "mcp_setup") => &["mcp", "setup"],
@@ -436,7 +443,47 @@ fn recovery(status: &Value, root: &Path) -> Option<Value> {
         ("shield", "enable") => &["enable"],
         _ => return None,
     };
-    if !rest.starts_with(prefix) {
+    if next["project"] != json!(root)
+        || next["arguments"]
+            .get("project")
+            .is_some_and(|project| *project != next["project"])
+    {
+        return None;
+    }
+    let argv = next["argv"].as_array()?;
+    let arguments = argv.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+    let ["--project", project, rest @ ..] = arguments.as_slice() else {
+        return None;
+    };
+    let selection = &next["arguments"];
+    let suffix = rest.strip_prefix(command)?;
+    let permitted = match (server, tool, suffix) {
+        (_, _, []) => true,
+        ("shield", "mcp_setup", ["--pending", "review"]) => selection["pending"] == "review",
+        ("shield", "mcp_setup", args) => {
+            let args = if selection["repair"] == true {
+                args.strip_suffix(&["--repair"])?
+            } else {
+                args
+            };
+            let args = if selection["remove"] == true {
+                args.strip_prefix(&["--remove"])?
+            } else {
+                args
+            };
+            matches_agents(args, selection)
+        }
+        ("hub", "setup", args) if selection["servers"] == json!(["shield"]) => match args {
+            ["--server", "shield"] => true,
+            ["--adopt", "--server", "shield"] => selection["adopt"] == true,
+            ["--repair-hooks", "--server", "shield", agents @ ..] => {
+                selection["repair_hooks"] == true && matches_agents(agents, selection)
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    if Path::new(project) != root || !permitted {
         return None;
     }
     let words = arguments
@@ -447,6 +494,17 @@ fn recovery(status: &Value, root: &Path) -> Option<Value> {
     Some(
         json!({"server":server,"tool":tool,"project":root,"arguments":next["arguments"],"command":format!("{server} {words}")}),
     )
+}
+
+/// Preserve the agents in a reviewed repair without accepting extra options.
+fn matches_agents(args: &[&str], selection: &Value) -> bool {
+    selection["agents"].as_array().is_some_and(|agents| {
+        !agents.is_empty()
+            && args.len() == 2 * agents.len()
+            && args.chunks_exact(2).zip(agents).all(|(pair, agent)| {
+                pair[0] == "--agent" && !pair[1].starts_with('-') && agent == pair[1]
+            })
+    })
 }
 
 /// Runs `program` with `arguments` in `directory` and returns whether it
@@ -543,63 +601,41 @@ mod tests {
     }
 
     #[test]
-    fn agent_preparation_preserves_ready_disabled_and_review_required_setups() {
-        for outcome in [Outcome::Configured, Outcome::Disabled] {
-            let report = prepare_agent_report(
+    fn preparation_skips_redundant_setup_and_requires_fresh_evidence() {
+        for outcome in [Outcome::Configured, Outcome::Disabled, Outcome::Unavailable] {
+            let (report, changed) = reconcile(
+                false,
                 || Some(Report::new(outcome)),
-                || panic!("healthy or disabled policy must not be republished"),
-            );
+                || panic!("settled or unavailable status cannot justify another setup"),
+            )
+            .unwrap();
             assert_eq!(report.outcome, outcome);
+            assert!(!changed);
         }
-        let calls = std::cell::Cell::new(0);
-        let report = prepare_agent_report(
-            || {
-                calls.set(calls.get() + 1);
-                Some(Report::new(Outcome::SetupRequired))
-            },
-            || {
-                Some(Report {
-                    outcome: Outcome::ReviewRequired,
-                    error: Some((
-                        "review_needed".into(),
-                        "Review the new configuration".into(),
-                    )),
-                    recovery: None,
-                })
-            },
-        );
-        assert_eq!(report.outcome, Outcome::ReviewRequired);
-        assert_eq!(report.error.unwrap().0, "review_needed");
-        assert_eq!(calls.get(), 1);
-    }
-
-    #[test]
-    fn agent_preparation_requires_fresh_readiness_after_setup() {
         for after in [
             Outcome::Configured,
             Outcome::SetupRequired,
             Outcome::Unavailable,
         ] {
-            let reads = std::cell::Cell::new(0);
-            let setups = std::cell::Cell::new(0);
-            let report = prepare_agent_report(
-                || {
-                    reads.set(reads.get() + 1);
-                    Some(Report::new(if reads.get() == 1 {
-                        Outcome::SetupRequired
-                    } else {
-                        after
-                    }))
-                },
-                || {
-                    setups.set(setups.get() + 1);
-                    Some(Report::new(Outcome::Configured))
-                },
-            );
+            let mut reads = [Outcome::SetupRequired, after].into_iter();
+            let (report, repaired) = reconcile(
+                false,
+                || reads.next().map(Report::new),
+                || Some(Report::new(Outcome::Configured)),
+            )
+            .unwrap();
             assert_eq!(report.outcome, after);
-            assert_eq!(reads.get(), 2);
-            assert_eq!(setups.get(), 1);
+            assert_eq!(repaired, after == Outcome::Configured);
+            assert!(reads.next().is_none());
         }
+        let (report, repaired) = reconcile(
+            false,
+            || Some(Report::new(Outcome::SetupRequired)),
+            || Some(Report::new(Outcome::ReviewRequired)),
+        )
+        .unwrap();
+        assert_eq!(report.outcome, Outcome::ReviewRequired);
+        assert!(!repaired);
     }
 
     fn script(folder: &Path, name: &str, body: &str) -> PathBuf {
@@ -771,6 +807,27 @@ mod tests {
     }
 
     #[test]
+    fn a_foreign_or_contradictory_status_cannot_authorize_launch_or_repair() {
+        let root = Path::new("/acme");
+        let foreign = json!({"project_root":"/other","enforcement":"enabled","repair_needed":false,
+            "policy_files":{"digest":"sha256:loaded"}});
+        let report = status_report(&foreign, root).view(root);
+        assert_eq!(report["error"]["code"], "shield_project_mismatch");
+        assert_eq!(report["next_action"]["project"], json!(root));
+        assert_eq!(report["next_action"]["tool"], "doctor");
+        let mut status = json!({"enforcement":"disabled","policy_files":{"digest":"sha256:loaded"},
+            "enforcement_evidence":{"saved_policy":"enabled","published_hooks":"configured"}});
+        assert!(!working(&status));
+        status["enforcement"] = json!("enabled");
+        status["coverage"]["repair_needed"] = json!("unknown");
+        assert!(!working(&status));
+        status["coverage"]["repair_needed"] = json!(false);
+        assert!(working(&status));
+        status["policy_files"]["digest"] = json!("");
+        assert!(!working(&status));
+    }
+
+    #[test]
     fn working_needs_enforcement_no_repair_and_loaded_policy() {
         let status = |enforcement: &str, repair_needed: bool| {
             json!({"schema_version":1,"project_root":"/acme","enforcement":enforcement,
@@ -823,6 +880,34 @@ mod tests {
         rejected = status;
         rejected["policy_files"] = json!({"error":"missing Acme pack","code":"missing_pack"});
         assert!(!working(&rejected));
+    }
+
+    #[test]
+    fn preserves_the_hub_target_in_shields_registration_repair() {
+        let root = Path::new("/acme");
+        let mut status = json!({"next":{"server":"shield","tool":"mcp_setup","project":root,
+            "arguments":{"agents":["hub"]},"argv":["--project","/acme","mcp","setup","--agent","hub"]}});
+        let step = recovery(&status, root).unwrap();
+        assert!(
+            step["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("mcp setup --agent hub")
+        );
+        status["next"]["argv"][5] = json!("other");
+        assert!(recovery(&status, root).is_none());
+        let mut hooks = json!({"next":{"server":"hub","tool":"setup","project":root,
+            "arguments":{"project":root,"agents":["claude"],"servers":["shield"],"repair_hooks":true},
+            "argv":["--project","/acme","setup","--repair-hooks","--server","shield","--agent","claude"]}});
+        assert_eq!(
+            recovery(&hooks, root).unwrap()["arguments"],
+            hooks["next"]["arguments"]
+        );
+        hooks["next"]["argv"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("--yes"));
+        assert!(recovery(&hooks, root).is_none());
     }
 
     #[test]

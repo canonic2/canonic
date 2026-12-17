@@ -1919,7 +1919,7 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
     // `shield --json status` as the CLI prints it for an enrolled project.
     let shield = |enforcement: &str, repair_needed: bool| {
         Some(
-            json!({"schema_version":1,"project_root":"/acme","enforcement":enforcement,
+            json!({"schema_version":1,"project_root":checkout,"enforcement":enforcement,
             "integration_state":"defined-for-hub","repair_needed":repair_needed,
             "policy_files":{"digest":"sha256:acme"}}),
         )
@@ -2008,29 +2008,37 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
         status["policy_files"] = json!({"error":"rule acme is invalid","code":"invalid_rule"});
         status
     });
-    let mut next_launch = 3;
     for reply in [
         shield("enabled", true),
         shield("disabled", false),
         broken_rule,
+        shield("enabled", false).map(|mut status| {
+            status["project_root"] = json!(project);
+            status
+        }),
         None,
     ] {
         set_shield(reply);
-        let fallback = start(&mut client);
-        assert_eq!(fallback["permission_mode"], "host_default");
-        assert_eq!(fallback["permission_mode_reason"], "shield_not_ready");
-        assert!(!arguments_of(next_launch).contains("--permission-mode auto"));
-        next_launch += 1;
+        for (tool, arguments) in [
+            (
+                "agent_start",
+                json!({"kind":"claude","workspace":"shielded"}),
+            ),
+            (
+                "agent_run",
+                json!({"kind":"claude","workspace":"shielded","prompt":"Do not start"}),
+            ),
+        ] {
+            let refused = client.call(tool, arguments);
+            assert_eq!(
+                refused["error"]["code"], "agent_shield_not_ready",
+                "{refused}"
+            );
+        }
+        // Failed fresh launches don't change an existing agent's recorded mode.
         assert_modes(&mut inspection, &working["execution"], "auto", None);
     }
-    set_shield(shield("enabled", true));
-    inspect_relay(
-        &mut client,
-        &mut inspection,
-        next_launch,
-        "host_default",
-        Some("shield_not_ready"),
-    );
+    assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 2);
     assert!(inspection.close().success());
     assert!(client.close().success());
 }

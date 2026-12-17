@@ -272,13 +272,14 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
-    pub(super) fn discover(cli: &Cli) -> Option<Self> {
-        let project = workspaces::project::locate(&cli.root, cli.root_explicit).ok()?;
-        let directory = std::env::current_dir().ok()?.canonicalize().ok()?;
-        let summary = workspaces::saved_summary(&project, &directory).ok()?;
-        let mut scope = Self::new(project.state, summary["workspace_id"].as_str()?.into());
-        scope.baseline = Some(Revision::Present(summary["revision"].as_u64()?));
-        Some(scope)
+    pub(super) fn discover(cli: &Cli) -> workspaces::Result<(Self, Value)> {
+        let project = workspaces::project::locate(&cli.root, cli.root_explicit)?;
+        let directory = std::env::current_dir()?.canonicalize()?;
+        let (workspace, revision, goal) = workspaces::saved_summary(&project, &directory)?;
+        let summary = serde_json::json!({"workspace_id":workspace,"revision":revision,"goal":goal});
+        let mut scope = Self::new(project.state, workspace);
+        scope.baseline = Some(Revision::Present(revision));
+        Ok((scope, summary))
     }
 
     pub(crate) fn new(root: PathBuf, workspace: String) -> Self {

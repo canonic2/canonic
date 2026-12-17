@@ -344,7 +344,11 @@ pub(crate) enum Screen {
     Idle { interrupted: bool },
     /// A prompt only the user answers: `kind` is `approval`, `question` or
     /// `unknown`, with the visible text around it.
-    Attention { kind: &'static str, excerpt: String },
+    Attention {
+        kind: &'static str,
+        id: Option<String>,
+        excerpt: String,
+    },
     /// A turn is running or the screen is still changing.
     Working,
     /// A turn is running by the terminal's progress report alone. It shows
@@ -359,7 +363,7 @@ pub(crate) enum Screen {
 /// yields one milestone however often it redraws.
 #[derive(Debug, Default)]
 pub(crate) struct ScreenWatch {
-    asking: bool,
+    asking: Option<(&'static str, Option<String>)>,
     working: bool,
     unknown: Option<&'static str>,
 }
@@ -368,15 +372,20 @@ impl ScreenWatch {
     pub(crate) fn update(&mut self, screen: Screen) -> Vec<Event> {
         let mut events = Vec::new();
         let terminal = |kind, fields| Event::new(kind, Source::Terminal, fields);
-        if self.asking && matches!(screen, Screen::Idle { .. } | Screen::Working) {
-            self.asking = false;
+        let replaced = matches!((&self.asking, &screen),
+            (Some((old_kind, old_id)), Screen::Attention { kind, id, .. })
+                if old_kind != kind || (id.is_some() && old_id.is_some() && id != old_id));
+        if self.asking.is_some()
+            && (replaced || matches!(screen, Screen::Idle { .. } | Screen::Working))
+        {
+            self.asking = None;
             events.push(terminal("agent.input_resolved", json!({})));
         }
         match screen {
-            Screen::Attention { kind, excerpt } => {
+            Screen::Attention { kind, id, excerpt } => {
                 self.unknown = None;
-                if !self.asking {
-                    self.asking = true;
+                if self.asking.is_none() {
+                    self.asking = Some((kind, id));
                     events.push(terminal(
                         "agent.needs_input",
                         json!({"kind": kind, "excerpt": excerpt}),
@@ -600,6 +609,7 @@ mod tests {
         };
         let prompt = || Screen::Attention {
             kind: "approval",
+            id: None,
             excerpt: "Do you want to proceed?".into(),
         };
         assert_eq!(

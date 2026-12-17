@@ -463,7 +463,7 @@ pub(crate) enum Prepared {
     Discard(Box<Unfinished>),
     /// The reviewed publication, with the marker it creates.
     Publish(Box<Publication>),
-    /// A dry run with an unfinished publication: its review, writing nothing.
+    /// Inspection or a saved opt-out, writing nothing.
     Report(Value),
 }
 
@@ -671,6 +671,24 @@ pub(crate) fn prepare(
         installed,
         &args.servers,
     )?;
+    // Removal saves an empty choice. It must survive detection on the next
+    // run, but a damaged record with entries is not evidence of an opt-out.
+    if chosen.choice == Choice::Recorded
+        && chosen.effective.snapshot.agents.is_empty()
+        && !args.select
+        && !args.remove
+        && !args.adopt
+        && !args.repair_hooks
+        && !scoped
+        && finished.is_none()
+        && publication::state::receipts(&root)?.1.entries.is_empty()
+    {
+        return Ok(Prepared::Report(json!({
+            "root":root.path, "scope":root.scope, "agents":[],
+            "agent_choice":"recorded", "changed":false, "applied":!args.dry_run,
+            "state":"disabled", "changes":[]
+        })));
+    }
     let chosen = pick_agents(&root, marker_text, args, chosen, installed, pick)?;
     let effective = &chosen.effective;
     let selection = Selection {
@@ -690,7 +708,14 @@ pub(crate) fn prepare(
         plan.set("setup_action", json!("remove"));
     } else {
         approve_workspaces(&mut plan, onboarding.as_ref())?;
-        annotate(&mut plan, &chosen, environment)?;
+        annotate(&mut plan, &chosen);
+        if args.details {
+            plan.set("configuration", effective_review(effective));
+            plan.set(
+                "hook_conflicts",
+                json!(publication::hooks::status(effective, environment)?),
+            );
+        }
         if chosen.choice == Choice::Selected && !scoped {
             plan.set("selected_agents", json!(chosen.effective.snapshot.agents));
         }
@@ -699,7 +724,7 @@ pub(crate) fn prepare(
             plan.set("selected_agents", json!(selection.agents));
         }
     }
-    if marker.is_none() {
+    if args.details && marker.is_none() {
         plan.set(
             "owned_entries",
             publication::status(&root)?["owned_entries"].take(),
@@ -735,7 +760,7 @@ fn pick_agents(
         };
         (pick, offered(root, installed)?.1)
     } else if let Some(pick) = pick.filter(|_| {
-        args.select || (chosen.choice != Choice::Recorded && !args.adopt && !args.repair_hooks)
+        args.select || (chosen.choice == Choice::Installed && !args.adopt && !args.repair_hooks)
     }) {
         (pick, chosen.effective.snapshot.agents.clone())
     } else {
@@ -761,14 +786,9 @@ fn approve_workspaces(
     Ok(())
 }
 
-/// The review fields of a publication: the effective configuration, where
-/// the agents came from, the agents left out and inherited hook conflicts.
-fn annotate(
-    plan: &mut publication::Plan,
-    chosen: &Chosen,
-    environment: &Environment,
-) -> Result<()> {
-    plan.set("configuration", effective_review(&chosen.effective));
+/// The review fields of a publication: where the agents came from and the
+/// agents left out. `--details` adds the configuration and hook conflicts.
+fn annotate(plan: &mut publication::Plan, chosen: &Chosen) {
     plan.set("agent_choice", json!(chosen.choice.name()));
     plan.set(
         "agents_skipped",
@@ -779,10 +799,6 @@ fn annotate(
                 .map(|(agent, reason)| json!({"agent": agent, "reason": reason}))
                 .collect::<Vec<_>>()
         ),
-    );
-    plan.set(
-        "hook_conflicts",
-        json!(publication::hooks::status(&chosen.effective, environment)?),
     );
     match chosen.choice {
         Choice::Selected | Choice::Recorded => {}
@@ -797,7 +813,6 @@ fn annotate(
     for (agent, reason) in &chosen.skipped {
         plan.note(format!("Skipped installed agent {agent}: {reason}"));
     }
-    Ok(())
 }
 
 /// The effective configuration with provenance, private values redacted,
@@ -826,7 +841,7 @@ fn empty_choice(chosen: &Chosen) -> Error {
                 .join("; ")
         )),
         Choice::Installed => Error::SelectionEmpty(
-            "No agents are set up in this checkout and Hub found none installed; choose them with `hub setup --agent`".into(),
+            "Hub found none installed. Choose an agent with `hub setup --agent ID`. For workspaces alone, run `hub workspace create NAME --from HEAD` in a Git project.".into(),
         ),
         _ => Error::SelectionEmpty(
             "No agents are set up in this checkout; choose them with `hub setup --agent`, or run `hub setup` in a terminal".into(),

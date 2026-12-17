@@ -24,19 +24,18 @@ the installed command.
 hub --version
 ```
 
-## 2. Initialize your project
+## 2. Connect your agents if you use them
 
-Open a terminal at the root of the project you want to work on. If it
-already has `hub.yml` or `.config/hub.yml`, continue to step 3. To create
-the configuration, run:
+Open a terminal at the project root. For worktrees alone, skip to step 3.
+To connect coding agents, run this once and review what Hub will publish.
 
 ```sh
-hub init
+hub setup
 ```
 
-Hub creates a starter `hub.yml` and adds the ignore entry for its local
-override. See [Project configuration](configuration.md) to see what belongs
-in each file.
+Hub saves the choice on this machine. Run `hub setup --select` to change
+it. If you only want a starter file for services, use `hub init`.
+See [Agent setup](agent-configuration.md) for custom integrations.
 
 ## 3. Create the workspace
 
@@ -51,7 +50,8 @@ and saves its goal. `--from HEAD` selects the current committed revision.
 The new checkout starts from that commit. Uncommitted changes stay in the
 original checkout. Hub can copy selected ignored files when the project
 has [configured a copy list](checkouts.md#copy-dependencies-and-local-files-into-new-workspaces).
-To share new configuration with the worktree, commit it before creation.
+Hub can recreate its default agent configuration in a new worktree even
+before you commit it. Commit any custom project configuration first.
 You can also add it directly in the new checkout. Creating a workspace starts
 no agent or application service.
 See [Checkouts](checkouts.md) for other starting points and custom checkout paths.

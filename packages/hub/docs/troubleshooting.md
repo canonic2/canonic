@@ -21,6 +21,9 @@ with that ID.
 | --- | --- |
 | `hub` is missing or reports an unexpected version | Check the executable on your PATH in [Install and update Hub](installation.md#install-hub). |
 | A project or agent still appears to use an older release | [Check which build is in use](installation.md#check-which-build-is-in-use). |
+| Missing generated agent file | Run `hub setup` in the affected checkout and review the grouped restoration. Use `--select` only to change the agents. |
+| Required Shield enforcement cannot be verified | Follow the command in the launch error. It targets the checkout that needs attention. An open Shield connection for another directory cannot confirm this project's policy. |
+| The host asks for permission | Read the current `agent_wait` prompt. Use the returned attach command to inspect and answer it. A terminal start alone gives no evidence of work completed. |
 | Wrong project, workspace, or configuration | Check [working directory and workspace selection](cli.md#select-the-project-and-workspace) and [configuration precedence](configuration.md#choose-where-the-configuration-lives). |
 | A workspace creation refused or got stuck | Read its operation and [continue blocked creation](checkouts.md#continue-a-blocked-creation). |
 | An ignored file is missing from a new checkout | Check the [copy results](checkouts.md#copy-dependencies-and-local-files-into-new-workspaces) or the [checkout hook](hooks.md#retry-a-blocked-hook) that should have produced it. |

@@ -255,6 +255,17 @@ pub(crate) fn result(
     {
         result["reason"] = json!(reason);
     }
+    if current(snapshot) == "attention"
+        && milestone
+            .is_none_or(|event| event["type"] == "agent.needs_input" && event["resolved"] != true)
+    {
+        if milestone.is_none() && snapshot["excerpt"].is_string() {
+            result["excerpt"] = snapshot["excerpt"].clone();
+        }
+        if snapshot["terminal_cursor"].is_string() {
+            result["terminal_cursor"] = snapshot["terminal_cursor"].clone();
+        }
+    }
     result
 }
 

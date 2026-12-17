@@ -6,6 +6,7 @@ use toml_edit::DocumentMut;
 
 #[cfg(target_os = "macos")]
 mod hook_review;
+mod journeys;
 #[cfg(target_os = "macos")]
 mod live;
 

@@ -215,6 +215,10 @@ pub(crate) fn project(
                             agent: host.clone(),
                             reason,
                         });
+                    } else if host == "agy"
+                        && matches!(&server.connection, Connection::Http(http) if matches!(http.auth, Auth::NativeOAuth { .. }))
+                    {
+                        refusals.push(format!("{} on agy: Antigravity uses a different OAuth callback. Use a Hub-held login through the stdio relay or limit this server to agents that support its callback", server.id));
                     } else {
                         refusals.push(format!("{} on {host}: {reason}", server.id));
                     }

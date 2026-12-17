@@ -414,7 +414,9 @@ pub(super) fn answered(
             }
         }
     }
-    master.write_all(format!("{answer}\r").as_bytes()).unwrap();
+    if !prompt.is_empty() {
+        master.write_all(format!("{answer}\r").as_bytes()).unwrap();
+    }
     let deadline = Instant::now() + Duration::from_secs(30);
     while child.0.try_wait().unwrap().is_none() {
         assert!(
@@ -562,7 +564,7 @@ fn a_terminal_asks_for_the_typed_address_before_deleting_data() {
 }
 
 #[test]
-fn a_terminal_always_asks_where_the_checkout_goes() {
+fn a_terminal_asks_for_a_path_only_when_the_name_needs_one() {
     let mut manager = Manager::new();
     let project = manager.project.clone();
     fs::write(project.join("tracked"), "committed\n").unwrap();
@@ -570,22 +572,21 @@ fn a_terminal_always_asks_where_the_checkout_goes() {
     git(&project, &["add", "."]);
     git(&project, &["commit", "-m", "fixture"]);
     let parent = project.parent().unwrap().to_path_buf();
-    // Enter accepts the offered default beside the repository.
+    // A plain name accepts the default without reading any input.
     let accepted = on_terminal(
         &manager,
         &project,
         &["workspace", "create", "feature", "--from", "HEAD"],
-        "Checkout path [",
+        "",
         "",
     );
-    assert!(accepted.contains("Checkout path ["), "{accepted}");
-    assert!(accepted.contains("project-feature]"), "{accepted}");
+    assert!(!accepted.contains("Checkout path"), "{accepted}");
     assert!(
         accepted.contains("ok created project#feature"),
         "{accepted}"
     );
     assert!(parent.join("project-feature/tracked").exists());
-    // A typed path replaces it; relative paths resolve from the current directory.
+    // A branch-style name needs a path, relative to the current directory.
     let typed = on_terminal(
         &manager,
         &parent,
@@ -594,14 +595,14 @@ fn a_terminal_always_asks_where_the_checkout_goes() {
             project.to_str().unwrap(),
             "workspace",
             "create",
-            "review",
+            "review/topic",
             "--from",
             "HEAD",
         ],
-        "Checkout path [",
+        "Checkout path",
         "elsewhere",
     );
-    assert!(typed.contains("ok created project#review"), "{typed}");
+    assert!(typed.contains("ok created project#review/topic"), "{typed}");
     assert!(parent.join("elsewhere/tracked").exists());
     assert!(!parent.join("project-review").exists());
     // --path never asks.

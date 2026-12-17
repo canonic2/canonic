@@ -427,18 +427,13 @@ fn add_runtime_observation(
 pub(crate) fn saved_summary(
     project: &crate::workspaces::project::Location,
     directory: &std::path::Path,
-) -> Result<Value> {
+) -> Result<(String, u64, Option<String>)> {
     let state = storage::Store::snapshot(&project.state)?;
     let workspace = workflow_workspace(&state, None, directory)?;
     let document = task::storage::load(&project.state, &state, workspace)?;
-    let input = task::model::Input {
-        section: "summary".into(),
-        ..Default::default()
-    };
-    let mut value = task::read(&document, "task_show", &input)?;
-    add_runtime_observation(&mut value, workspace, None)?;
-    add_report_links(&mut value, &project.state, &workspace.id);
-    Ok(value)
+    // Discovery only needs the binding and a hint. The caller reads current
+    // steps, evidence and reports on demand through task_show.
+    Ok((workspace.id.clone(), document.revision, document.goal))
 }
 
 fn export_file(

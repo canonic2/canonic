@@ -120,21 +120,30 @@ fn parse_payload(raw: &[u8]) -> Option<Report> {
 pub(crate) fn excerpt(output: &[u8], id: Option<&str>) -> String {
     const EXCERPT_LINES: usize = 12;
     const EXCERPT_CHARS: usize = 1024;
-    let text = visible_text(&output[output.len().saturating_sub(4096)..]);
+    let recent = &output[output.len().saturating_sub(4096)..];
+    let start = memchr::memmem::rfind(recent, b"\x1b[2J").unwrap_or(0);
+    let text = visible_text(&recent[start..]);
     let mut lines: Vec<_> = text
         .lines()
         .rev()
         .map(str::trim_end)
         .filter(|line| line.chars().filter(|c| c.is_alphabetic()).take(2).count() >= 2)
-        .take(EXCERPT_LINES)
+        .take(EXCERPT_LINES + 1)
         .collect();
     if lines.is_empty() {
         return id.unwrap_or_default().to_owned();
     }
+    let clipped = lines.len() > EXCERPT_LINES;
+    lines.truncate(EXCERPT_LINES);
     lines.reverse();
     let mut excerpt = lines.join("\n");
-    if let Some((start, _)) = excerpt.char_indices().nth_back(EXCERPT_CHARS - 1) {
-        excerpt.replace_range(..start, "");
+    if clipped {
+        excerpt.insert(0, '…');
+    }
+    if excerpt.chars().count() > EXCERPT_CHARS
+        && let Some((start, _)) = excerpt.char_indices().nth_back(EXCERPT_CHARS - 2)
+    {
+        excerpt.replace_range(..start, "…");
     }
     excerpt
 }
@@ -337,7 +346,7 @@ mod tests {
             .join("\n");
         let clipped_lines = excerpt(many_lines.as_bytes(), None);
         assert_eq!(clipped_lines.lines().count(), 12);
-        assert!(clipped_lines.starts_with("line-4\n"));
+        assert!(clipped_lines.starts_with("…line-4\n"));
         assert!(clipped_lines.ends_with("\nline-15"));
         let multibyte = "é".repeat(1200);
         let clipped_chars = excerpt(multibyte.as_bytes(), None);

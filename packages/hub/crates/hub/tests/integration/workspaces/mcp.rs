@@ -636,9 +636,11 @@ fn setup_confirms_through_legacy_and_modern_hosts_without_a_workspace() {
         // The saved choice republishes with nothing left to change.
         let unchanged = client.call("setup", json!({}));
         assert_eq!(unchanged["ok"], true, "{unchanged}");
-        assert_eq!(unchanged["data"]["changed"], false, "{unchanged}");
-        assert_eq!(unchanged["data"]["changes"], json!([]), "{unchanged}");
-        assert_eq!(unchanged["data"]["state"], "unchanged");
+        assert_eq!(unchanged["data"], json!({"state":"unchanged"}));
+        assert_eq!(
+            client.call("setup_preview", json!({}))["data"],
+            unchanged["data"]
+        );
         let minimal = client.call("setup_preview", json!({"compact":true}));
         assert_eq!(minimal["data"], json!({"state":"unchanged"}));
         let applied = client.call("setup", json!({"compact":true}));
@@ -768,6 +770,8 @@ fn scoped_setup_reports_named_approvals_after_confirmation() {
         "{result}"
     );
 
+    let mut arguments = arguments;
+    arguments["compact"] = json!(false);
     let repeat = client.call("setup", arguments);
     assert_eq!(repeat["data"]["changed"], false, "{repeat}");
     assert_eq!(repeat["data"]["permission_notices"], json!([]), "{repeat}");

@@ -63,5 +63,7 @@ for handover and saved-state compatibility.
 
 ## Next step
 
-[Create your first Hub workspace](getting-started.md) and verify its checkout
-path and task goal.
+Run `hub setup` to connect agents, or [create a workspace](getting-started.md)
+directly. After an upgrade, compare `hub --version` with the version in your
+host's MCP connection. If the host still runs an older server and you need
+new behavior, reconnect its Hub integration when its work is settled.
