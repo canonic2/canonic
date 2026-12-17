@@ -86,6 +86,72 @@ async fn load_navigation_follows_client_redirect_without_replaying_navigation() 
 }
 
 #[tokio::test]
+async fn load_navigation_fails_when_a_client_redirect_ends_on_the_network_error_page() {
+    let (mut worker, mut peer, _root, _, page) = super::investigation::owned_page().await;
+    let task = tokio::spawn(async move {
+        let error = worker
+            .navigate(
+                Uuid::new_v4(),
+                page,
+                Navigation::Goto {
+                    url: "https://app.example.com/".into(),
+                    wait_until: Load::Load,
+                },
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "NAVIGATION_FAILED");
+        let partial = error.partial.unwrap();
+        assert_eq!(partial["failedUrl"], "https://auth.example.com/");
+        assert_eq!(partial["url"], "chrome-error://chromewebdata/");
+        worker
+    });
+    let lifecycle = command(&mut peer, "Page.setLifecycleEventsEnabled").await;
+    reply(&mut peer, &lifecycle, json!({})).await;
+    let network = command(&mut peer, "Network.enable").await;
+    reply(&mut peer, &network, json!({})).await;
+    let navigate = command(&mut peer, "Page.navigate").await;
+    send(
+        &mut peer,
+        json!({"method":"Runtime.executionContextsCleared","sessionId":"session-acme","params":{}}),
+    )
+    .await;
+    send(&mut peer,json!({"method":"Page.frameNavigated","sessionId":"session-acme","params":{"type":"Navigation","frame":{"id":"frame-acme","loaderId":"loader-app","url":"https://app.example.com/","domainAndRegistry":"example.com","securityOrigin":"https://app.example.com","mimeType":"text/html","secureContextType":"Secure","crossOriginIsolatedContextType":"NotIsolated","gatedAPIFeatures":[]}}})).await;
+    send(&mut peer,json!({"method":"Page.lifecycleEvent","sessionId":"session-acme","params":{"frameId":"frame-acme","loaderId":"loader-app","name":"init","timestamp":1.0}})).await;
+    reply(
+        &mut peer,
+        &navigate,
+        json!({"frameId":"frame-acme","loaderId":"loader-app"}),
+    )
+    .await;
+    // The page's script redirects to a service that refuses the connection.
+    send(
+        &mut peer,
+        json!({"method":"Runtime.executionContextsCleared","sessionId":"session-acme","params":{}}),
+    )
+    .await;
+    send(&mut peer,json!({"method":"Page.frameNavigated","sessionId":"session-acme","params":{"type":"Navigation","frame":{"id":"frame-acme","loaderId":"loader-error","url":"chrome-error://chromewebdata/","unreachableUrl":"https://auth.example.com/","domainAndRegistry":"","securityOrigin":"://","mimeType":"text/html","secureContextType":"InsecureScheme","crossOriginIsolatedContextType":"NotIsolated","gatedAPIFeatures":[]}}})).await;
+    send(&mut peer,json!({"method":"Page.lifecycleEvent","sessionId":"session-acme","params":{"frameId":"frame-acme","loaderId":"loader-error","name":"init","timestamp":1.5}})).await;
+    send(&mut peer,json!({"method":"Page.lifecycleEvent","sessionId":"session-acme","params":{"frameId":"frame-acme","loaderId":"loader-error","name":"load","timestamp":2.0}})).await;
+    let world = command(&mut peer, "Page.createIsolatedWorld").await;
+    send(&mut peer,json!({"method":"Runtime.executionContextCreated","sessionId":"session-acme","params":{"context":{"id":3,"uniqueId":"isolated-error","origin":"://","name":page::WORLD,"auxData":{"frameId":"frame-acme","isDefault":false}}}})).await;
+    reply(&mut peer, &world, json!({"executionContextId":3})).await;
+    for value in [Value::Null, json!({"url":"chrome-error://chromewebdata/"})] {
+        let evaluate = command(&mut peer, "Runtime.evaluate").await;
+        assert_eq!(evaluate["params"]["uniqueContextId"], "isolated-error");
+        reply(
+            &mut peer,
+            &evaluate,
+            json!({"result":{"type":"object","value":value}}),
+        )
+        .await;
+    }
+    let mut worker = task.await.unwrap();
+    worker.close(deadline()).await.unwrap();
+}
+
+#[tokio::test]
 async fn navigation_method_failure_keeps_cdp_code_and_message_in_the_batch_receipt() {
     let (mut worker, mut peer, _root, _, page) = super::investigation::owned_page().await;
     let id = Uuid::new_v4();
@@ -272,4 +338,56 @@ async fn cancelled_private_read_does_not_lose_the_connection_or_replay_work() {
     .await;
     let mut worker = task.await.unwrap();
     worker.close(deadline()).await.unwrap();
+}
+
+#[tokio::test]
+async fn action_input_that_requests_navigation_waits_for_the_new_document_or_a_dialog() {
+    for ending in ["commit", "same-document", "dialog"] {
+        let (mut worker, mut peer, _root, _, page) = super::investigation::owned_page().await;
+        let running = tokio::spawn(async move {
+            let scope = worker
+                .page_scope(Uuid::new_v4(), page, None, deadline())
+                .await
+                .unwrap();
+            (worker, scope)
+        });
+        isolated_scope(&mut peer, true).await;
+        let (mut worker, scope) = running.await.unwrap();
+        let native = worker.index.native(scope.frame, Kind::Frame).unwrap();
+        let before = worker.navigation.mark(&scope.session, &native);
+        // Input that leaves the document alone verifies as before.
+        assert!(
+            !worker
+                .follow_requested_navigation(Uuid::new_v4(), &scope, &native, before, deadline())
+                .await
+                .unwrap()
+        );
+        send(&mut peer,json!({"method":"Page.frameRequestedNavigation","sessionId":"session-acme","params":{"frameId":"frame-acme","reason":"anchorClick","url":"https://example.com/next","disposition":"currentTab"}})).await;
+        let following = tokio::spawn(async move {
+            let followed = worker
+                .follow_requested_navigation(Uuid::new_v4(), &scope, &native, before, deadline())
+                .await
+                .unwrap();
+            (worker, scope, followed)
+        });
+        match ending {
+            "commit" => {
+                // Chrome clears contexts first; only the frame commit ends the wait.
+                send(&mut peer,json!({"method":"Runtime.executionContextsCleared","sessionId":"session-acme","params":{}})).await;
+                send(&mut peer,json!({"method":"Page.frameNavigated","sessionId":"session-acme","params":{"type":"Navigation","frame":{"id":"frame-acme","loaderId":"loader-next","url":"https://example.com/next","domainAndRegistry":"example.com","securityOrigin":"https://example.com","mimeType":"text/html","secureContextType":"Secure","crossOriginIsolatedContextType":"NotIsolated","gatedAPIFeatures":[]}}})).await;
+            }
+            "same-document" => send(&mut peer,json!({"method":"Page.navigatedWithinDocument","sessionId":"session-acme","params":{"frameId":"frame-acme","url":"https://example.com/#next","navigationType":"fragment"}})).await,
+            _ => send(&mut peer,json!({"method":"Page.javascriptDialogOpening","sessionId":"session-acme","params":{"url":"https://example.com/","frameId":"frame-acme","message":"Leave?","type":"beforeunload","hasBrowserHandler":true}})).await,
+        }
+        let (worker, scope, followed) = tokio::time::timeout(Duration::from_secs(5), following)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(followed, "{ending}");
+        assert_eq!(
+            worker.index.route(scope.frame, Some(Kind::Frame)).is_err(),
+            ending == "commit",
+            "{ending}"
+        );
+    }
 }

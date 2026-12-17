@@ -421,10 +421,11 @@ impl Worker {
                         | "EVALUATION_TIMEOUT"
                         | "HTTP_REQUEST_OUTCOME_UNKNOWN"
                         | "CLEANUP_PENDING"
-                ) || error
-                    .partial
-                    .as_ref()
-                    .is_some_and(|partial| partial["callerEffectsUnknown"] == true) =>
+                ) || error.partial.as_ref().is_some_and(|partial| {
+                    // A batch keeps its failed step's evidence under `partial`.
+                    partial["callerEffectsUnknown"] == true
+                        || partial["partial"]["callerEffectsUnknown"] == true
+                }) =>
             {
                 Outcome::Unknown
             }
@@ -622,7 +623,7 @@ impl Worker {
             CallOptions::Standard,
         )
         .await?
-        .map_err(|error| protocol_call_error(method, error))
+        .map_err(|error| self.held_by_dialog(session, protocol_call_error(method, error)))
     }
     /// The call's raw CDP outcome; the outer error covers local session failures.
     pub(super) async fn responsive_call_raw(
@@ -721,6 +722,7 @@ impl Worker {
             *settlement = true;
         }
         self.controller_current(id, true)?;
+        self.refuse_during_dialog(session)?;
         self.record_call_dispatch(id, method).await.map_err(|mut error| {
             error.partial = Some(json!({"stage":"dispatch_admission","method":method,"dispatch":"not_dispatched","replayed":false}));
             error
@@ -816,7 +818,7 @@ impl Worker {
             }
         };
         self.drain()?;
-        result
+        result.map_err(|error| self.held_by_dialog(session, error))
     }
     async fn staged_fixtures(
         &mut self,

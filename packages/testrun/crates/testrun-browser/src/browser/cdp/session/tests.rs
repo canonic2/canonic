@@ -13,6 +13,7 @@ mod collectors;
 mod context_proxy;
 mod credentials;
 mod diagnostics;
+mod dialogs;
 mod emulation;
 mod evaluation_adoption;
 mod execution_concurrency;

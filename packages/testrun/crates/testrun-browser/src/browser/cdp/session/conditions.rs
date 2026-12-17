@@ -38,7 +38,12 @@ impl Worker {
         {
             return Ok(Some(scope.clone()));
         }
-        let scope = self.page_scope(id, page, frame, deadline).await?;
+        // The main frame can be replaced again between resolving it and
+        // entering its world; a followed wait retries on the next document.
+        let scope = match self.page_scope(id, page, frame, deadline).await {
+            Err(error) if follow_main_frame && error.code == "STALE_REFERENCE" => return Ok(None),
+            result => result?,
+        };
         let initialize = format!(
             "(() => {{const key=Symbol.for({});if(!globalThis[key])Object.defineProperty(globalThis,key,{{value:({})}});return true;}})()",
             json!(QUERY_KEY),

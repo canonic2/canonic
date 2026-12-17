@@ -1,6 +1,7 @@
 //! Native locator actions with pre-dispatch state checks and no input replay.
+use super::navigation::NavigationMark;
 use super::*;
-use crate::browser::page::{Action, Locator};
+use crate::browser::page::{Action, Condition, Locator};
 use crate::browser::reading::{self, CACHED_SELECTOR};
 
 impl Worker {
@@ -63,13 +64,20 @@ impl Worker {
             error
         })?;
         let observed = if let Some(condition) = postcondition {
+            // A URL condition describes the page, not the acted-on element,
+            // which a navigation it triggered may have replaced.
+            let locator = (!matches!(
+                condition,
+                Condition::Url { .. } | Condition::UrlMatch { .. }
+            ))
+            .then_some(locator);
             match self
                 .page_wait(
                     id,
                     Request::PageWait {
                         page,
                         frame,
-                        locator: Some(locator),
+                        locator,
                         condition,
                     },
                     deadline,
@@ -78,9 +86,13 @@ impl Worker {
             {
                 Ok(value) => Some(value),
                 Err(mut error) => {
-                    error.partial = Some(
-                        json!({"dispatchCompleted":true,"postconditionSatisfied":false,"replayed":false}),
-                    );
+                    // Keep the wait's own evidence, such as the dialog to answer.
+                    let partial = error.partial.get_or_insert_with(|| json!({}));
+                    if let Some(partial) = partial.as_object_mut() {
+                        partial.insert("dispatchCompleted".into(), json!(true));
+                        partial.insert("postconditionSatisfied".into(), json!(false));
+                        partial.insert("replayed".into(), json!(false));
+                    }
                     return Err(error);
                 }
             }
@@ -117,6 +129,10 @@ impl Worker {
         deadline: Instant,
     ) -> Result<(), Error> {
         let selector = locator.scoped_selector(scope.frame)?;
+        let native_frame = self
+            .index
+            .native(scope.frame, Kind::Frame)
+            .map_err(resource_error)?;
         let query = reading::query_with_selector(CACHED_SELECTOR);
         let options = json!({"selector":selector,"read":"frame"});
         let editing = matches!(action, Action::Fill { .. } | Action::Clear {});
@@ -211,6 +227,9 @@ impl Worker {
             }
             break object;
         };
+        // Navigation the page requests from here on follows from this input.
+        self.drain()?;
+        let before = self.navigation.mark(&scope.session, &native_frame);
         match action {
             Action::Click {} | Action::DoubleClick {} | Action::Hover {} | Action::Check { .. } => {
                 let point = self
@@ -255,7 +274,13 @@ impl Worker {
                 }
             }
         }
-        if self.index.route(scope.world, Some(Kind::World)).is_err() {
+        // The input made the page navigate: the element left with its
+        // document, so there is nothing to verify.
+        if self
+            .follow_requested_navigation(id, scope, &native_frame, before, deadline)
+            .await?
+            || self.index.route(scope.world, Some(Kind::World)).is_err()
+        {
             return Ok(());
         }
         let verified = self
@@ -340,12 +365,55 @@ impl Worker {
         page::query_result(result["result"]["value"].clone())
     }
 
+    /// When the page requested a navigation of the action's frame after
+    /// `before`, waits until the new document commits, the load stops, the
+    /// frame moves within its document, or the page waits on a JavaScript
+    /// dialog, and returns true. Returns false when the page requested none.
+    pub(super) async fn follow_requested_navigation(
+        &mut self,
+        id: Uuid,
+        scope: &page::Scope,
+        native_frame: &str,
+        before: NavigationMark,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
+        self.drain()?;
+        if !self
+            .navigation
+            .mark(&scope.session, native_frame)
+            .requested_since(before)
+        {
+            return Ok(false);
+        }
+        // Chrome clears the document's contexts before it reports the commit,
+        // so the frame's own generation, not its world, marks the new document.
+        // Cancellation, lost control and the deadline end the wait; the input
+        // was delivered either way.
+        while self.observation_ready(id, deadline).is_ok()
+            && self.index.route(scope.frame, Some(Kind::Frame)).is_ok()
+            && !self
+                .navigation
+                .mark(&scope.session, native_frame)
+                .settled_since(before)
+            && !self.dialog_on(&scope.session).is_some()
+        {
+            self.observation_tick(deadline).await?;
+            self.drain()?;
+        }
+        Ok(true)
+    }
+
     async fn release_action_group(
         &mut self,
         scope: &page::Scope,
         group: &str,
     ) -> Result<(), Error> {
-        if self.index.route(scope.world, Some(Kind::World)).is_err() {
+        // A pending dialog blocks script in the document until it is answered.
+        // The group then stays until the document goes; the next action's
+        // prepare stage replaces its input interceptor.
+        if self.index.route(scope.world, Some(Kind::World)).is_err()
+            || self.dialog_on(&scope.session).is_some()
+        {
             return Ok(());
         }
         if let Some(connection) = &self.connection {
