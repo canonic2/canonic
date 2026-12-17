@@ -53,9 +53,17 @@ reuses saved choices. An unchanged configuration needs no confirmation or
 reload. Shield can restore its exact private Hub launcher. Replacing edited
 settings or restoring a deleted shared definition needs your review.
 
-When only Codex's optional rules file is missing under explicit policy,
-automatic setup leaves Codex's own prompts in place. Run `shield setup` in
-a terminal to publish the rules. The review shows how many command prefixes
+On macOS and Linux, a new Hub workspace can reuse the main project's published
+[Codex command prefixes](policy-rules.md#codex-prefix-rules). Both checkouts
+need the same policy and working Codex hook configuration. Shield verifies
+the workspace and creates only missing, Git-ignored files whose contents
+match the main project exactly. It checks the current files, so a matching
+file installed by hand or by an older Shield version also qualifies.
+Codex still controls project trust and hook approval.
+
+If the optional rules remain unpublished under explicit policy, Codex keeps
+its own prompts. Run `shield setup` in a terminal to publish the rules.
+The review shows how many command prefixes
 can run outside the sandbox. Choose **Inspect details** to see the patterns.
 
 Use an explicit selection to add an agent later:

@@ -8,6 +8,7 @@ use crate::{
     review::integrations::{IntegrationChoice, host_definition::HUB, setup},
 };
 use serde_json::Value;
+use shield_policy::hub_workspace::fixtures;
 use std::fs;
 
 const CLAUDE: &str = claude_permissions::SETTINGS;
@@ -323,10 +324,215 @@ fn a_fresh_worktree_gets_the_agent_outputs_of_its_main_checkout() {
         [CLAUDE, CODEX, ".shield/state/state.json"].map(|path| fs::read(root.join(path)).unwrap())
     };
     let published = files(worktree.path());
+    let context = crate::review::open(worktree.path()).unwrap();
+    let setup = crate::review::admin::prepare(&context, "setup", &json!({}), &|| Ok(())).unwrap();
+    assert!(setup.optional_prefix_setup(), "{:?}", setup.public_review());
+    let receipt = crate::review::operator::integrations::json_setup(worktree.path(), &[]).unwrap();
+    assert_eq!(receipt["setup_status"], "unchanged");
+    assert!(!worktree.path().join(PREFIX_RULES).exists());
+    assert!(
+        !worktree
+            .path()
+            .join(prefix_rules::CODEX_RULES_IGNORE)
+            .exists()
+    );
     crate::review::open(worktree.path()).unwrap();
     assert_eq!(files(worktree.path()), published);
 
     user_edits_stay(worktree.path(), &expected);
+}
+
+/// Install the same native hooks Hub publishes in each checkout. The
+/// project is enrolled through the reviewed setup path, including prefixes.
+fn published_project(main: &Path) {
+    trust(main);
+    main_checkout(main, Policy::Explicit);
+    let context = crate::review::open(main).unwrap();
+    let setup = crate::review::admin::prepare(&context, "setup", &json!({}), &|| Ok(())).unwrap();
+    assert!(setup.needs_review());
+    setup.commit(&context, &|| Ok(())).unwrap();
+    assert!(main.join(PREFIX_RULES).exists());
+    let adapter = crate::agents::find("codex").unwrap();
+    let binary = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let pinned = super::super::native::quoted(&binary).unwrap();
+    let hooks: serde_json::Map<_, _> = adapter
+        .spec()
+        .events
+        .iter()
+        .map(|(event, _)| {
+            let command = super::super::native::posix_hook_command(&pinned, ".", "codex", event);
+            ((*event).to_owned(), json!([adapter.hook_group(&command)]))
+        })
+        .collect();
+    fs::write(
+        main.join(".codex/hooks.json"),
+        json!({"hooks":hooks}).to_string(),
+    )
+    .unwrap();
+    fs::write(main.join(".gitignore"), ".codex/\n").unwrap();
+}
+
+fn stage_pending_setup(main: &Path) {
+    let context = crate::review::open(main).unwrap();
+    let previous = checkpoint(main).operator;
+    let plan = setup::prepare(main, &previous, IntegrationChoice::agent("hub"))
+        .unwrap()
+        .unwrap();
+    Store::open(main)
+        .unwrap()
+        .update_checkpoint(&context, &|| Ok(()), |state| {
+            activation::stage(&mut state.operator, &plan, None)?;
+            Ok(json!({}))
+        })
+        .unwrap();
+}
+
+#[test]
+fn verified_workspace_reproduces_only_matching_published_codex_rules() {
+    if !isolated(concat!(
+        module_path!(),
+        "::verified_workspace_reproduces_only_matching_published_codex_rules"
+    )) {
+        return;
+    }
+    let folder = assert_fs::TempDir::new().unwrap();
+    let base = folder.canonicalize().unwrap();
+    let main = base.join("main");
+    fs::create_dir(&main).unwrap();
+    published_project(&main);
+    let checkout = |name: &str| {
+        let path = base.join(name);
+        fs::create_dir(&path).unwrap();
+        fresh_worktree(&main, &path);
+        path
+    };
+    let worktree = checkout("same");
+    let other = checkout("different");
+    let no_hooks = checkout("no-hooks");
+    let unbound = checkout("unbound");
+    let stale = checkout("stale");
+    let edited = checkout("edited");
+    let visible = checkout("visible");
+    let pending = checkout("pending");
+    assert!(
+        crate::test_support::git()
+            .current_dir(&main)
+            .args(["init", "--quiet"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bind = |path: &Path| {
+        let entry = fixtures::checkout(&main, path);
+        let admin = main.join(".git/worktrees").join(path.file_name().unwrap());
+        fs::write(admin.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+        fixtures::register(&std::env::home_dir().unwrap(), &main, &[&entry]);
+    };
+    let run = crate::review::operator::integrations::json_setup;
+    bind(&worktree);
+    let result = run(&worktree, &[]).unwrap();
+    assert_eq!(result["setup_status"], "unchanged", "{result}");
+    for file in [PREFIX_RULES, prefix_rules::CODEX_RULES_IGNORE] {
+        assert_eq!(read(&worktree, file), read(&main, file));
+    }
+    let context = crate::review::open(&worktree).unwrap();
+    let repeat = crate::review::admin::prepare(&context, "setup", &json!({}), &|| Ok(())).unwrap();
+    assert_eq!(
+        repeat.committed_result().unwrap()["setup_status"],
+        "unchanged"
+    );
+    fs::remove_file(worktree.join(PREFIX_RULES)).unwrap();
+    run(&worktree, &[]).unwrap();
+    assert!(!worktree.join(PREFIX_RULES).exists());
+
+    // An unrelated policy edit leaves exactly the same rendered rules.
+    let config = other.join(".shield/config.yml");
+    fs::write(config, format!("{}\n", read(&other, ".shield/config.yml"))).unwrap();
+    bind(&other);
+    crate::review::open(&other).unwrap();
+    assert!(!other.join(PREFIX_RULES).exists());
+    bind(&no_hooks);
+    fs::remove_file(no_hooks.join(".codex/hooks.json")).unwrap();
+    crate::review::open(&no_hooks).unwrap();
+    assert!(!no_hooks.join(PREFIX_RULES).exists());
+    crate::review::open(&unbound).unwrap();
+    assert!(!unbound.join(PREFIX_RULES).exists());
+
+    bind(&edited);
+    let ignore = prefix_rules::CODEX_RULES_IGNORE;
+    fs::write(edited.join(ignore), "personal.rules\n").unwrap();
+    crate::review::open(&edited).unwrap();
+    assert_eq!(read(&edited, ignore), "personal.rules\n");
+    assert!(!edited.join(PREFIX_RULES).exists());
+
+    bind(&visible);
+    fs::remove_file(main.join(".gitignore")).unwrap();
+    crate::review::open(&visible).unwrap();
+    assert!(!visible.join(PREFIX_RULES).exists());
+    fs::write(main.join(".gitignore"), ".codex/\n").unwrap();
+
+    bind(&stale);
+    fs::write(
+        main.join(PREFIX_RULES),
+        format!("{}# edited\n", read(&main, PREFIX_RULES)),
+    )
+    .unwrap();
+    crate::review::open(&stale).unwrap();
+    assert!(!stale.join(PREFIX_RULES).exists());
+
+    bind(&pending);
+    fs::write(main.join(PREFIX_RULES), expected_prefix_rules(&main)).unwrap();
+    stage_pending_setup(&main);
+    crate::review::open(&pending).unwrap();
+    assert!(!pending.join(PREFIX_RULES).exists());
+}
+
+/// Gate's repository entry is a link to a folder holding the gitfile.
+#[test]
+fn gate_workspace_reproduces_published_rules_before_the_first_agent() {
+    if !isolated(concat!(
+        module_path!(),
+        "::gate_workspace_reproduces_published_rules_before_the_first_agent"
+    )) {
+        return;
+    }
+    let folder = assert_fs::TempDir::new().unwrap();
+    let base = folder.canonicalize().unwrap();
+    let main = base.join("main");
+    let checkout = base.join("feature");
+    fs::create_dir(&main).unwrap();
+    fs::create_dir(&checkout).unwrap();
+    published_project(&main);
+    fresh_worktree(&main, &checkout);
+    let mut entry = fixtures::checkout(&main, &checkout);
+    let repo = ".gate/repos/acme";
+    let gitfile = checkout.join(".gate/worktrees-acme/feature/.git");
+    fs::create_dir_all(gitfile.parent().unwrap()).unwrap();
+    fs::create_dir_all(checkout.join(".gate/repos")).unwrap();
+    std::os::unix::fs::symlink("../worktrees-acme/feature", checkout.join(repo)).unwrap();
+    fs::create_dir_all(main.join(repo)).unwrap();
+    fs::rename(main.join(".git"), main.join(repo).join(".git")).unwrap();
+    assert!(
+        crate::test_support::git()
+            .current_dir(main.join(repo))
+            .args(["init", "--quiet"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let admin = main.join(repo).join(".git/worktrees/feature");
+    fs::write(admin.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+    fs::write(admin.join("gitdir"), format!("{}\n", gitfile.display())).unwrap();
+    fs::remove_file(checkout.join(".git")).unwrap();
+    fs::write(&gitfile, format!("gitdir: {}\n", admin.display())).unwrap();
+    entry["binding"]["gitfiles"] = json!([".gate/repos/acme/.git"]);
+    fixtures::register(&std::env::home_dir().unwrap(), &main, &[&entry]);
+    let run = crate::review::operator::integrations::json_setup;
+    run(&checkout, &[]).unwrap();
+    assert_eq!(read(&checkout, PREFIX_RULES), read(&main, PREFIX_RULES));
+    let repeat = run(&checkout, &[]).unwrap();
+    assert_eq!(repeat["setup_status"], "unchanged");
+    assert!(repeat["advisories"].is_null(), "{repeat}");
 }
 
 /// Upkeep never undoes the user's edits to Shield's outputs in `root`, whose

@@ -1808,10 +1808,6 @@ fn review_tool(
 }
 
 /// Read-only listing and inspection tools.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one dispatch table for the read-only tools"
-)]
 fn inspection_tool(
     context: &Context,
     views: &mut views::Views,
@@ -1827,60 +1823,10 @@ fn inspection_tool(
             }
             super::proposal_lifecycle::drafts::list_page(context, args)
         }
-        "status" if args.get("readiness_agent").is_some() => {
-            fields(args, &["readiness_agent"])?;
-            let agent = required(args, "readiness_agent")?;
-            if crate::agents::find(agent).is_none() {
-                return Err(Error::Invalid("unknown readiness agent"));
-            }
-            let data = status(context, views, false)?;
-            let installed = data["coverage"]["installed_integrations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|row| row["agent"] == agent && row["surface"] == "native-hooks");
-            let evidence = installed.map_or("missing", |row| {
-                row["status"].as_str().unwrap_or("unchecked")
-            });
-            let policy = &data["enforcement_evidence"]["saved_policy"];
-            let mut result = json!({"agent":agent,"enforcement":policy,
-                "hooks":evidence,"live_host_verification":"unchecked"});
-            if policy != "enabled"
-                || evidence != "installed"
-                || data["repair_needed"] == true
-                || data["checkpoint_upgrade_pending"] == true
-            {
-                result["next"] = if data["next"].is_object() {
-                    data["next"].clone()
-                } else {
-                    json!({"actor":"operator","project":context.project_root,
-                        "argv":["shield","--project",context.project_root,"doctor"]})
-                };
-            }
-            Ok(result)
-        }
+        "status" if args.get("readiness_agent").is_some() => readiness_status(context, views, args),
         "status" | "doctor" => {
             if args["compact"] == true {
-                fields(args, &["compact"])?;
-                let data = if name == "doctor" {
-                    status(context, views, true)?
-                } else {
-                    // No diagnostic handle or retained evaluator for a readiness check.
-                    project::status(context)?
-                };
-                if data["state"] == "configured"
-                    && data["pending_approvals"] == 0
-                    && data["pending_configuration_total"] == 0
-                    && data["checkpoint_upgrade_pending"] != true
-                    && data["history"]["integrity"] != "incomplete"
-                    && data["settings_notices"].is_null()
-                    && data["coverage"]["advisories"].is_null()
-                    && data["path_access"]["agent_settings_change"] != "allow"
-                    && data["path_access"]["agent_settings_read"] != "allow"
-                {
-                    return Ok(json!({"state":"configured","live_host_verification":"unchecked"}));
-                }
-                return super::page::sections(context, name, &json!({}), data);
+                return compact_status(context, views, name, args);
             }
             fields(args, &["section", "cursor", "limit", "compact"])?;
             let data = status(context, views, name == "doctor")?;
@@ -1962,6 +1908,71 @@ fn inspection_tool(
         }
         _ => Err(Error::Invalid("unknown tool")),
     }
+}
+
+fn compact_status(
+    context: &Context,
+    views: &mut views::Views,
+    name: &str,
+    args: &Value,
+) -> Result<Value, Error> {
+    fields(args, &["compact"])?;
+    let data = if name == "doctor" {
+        status(context, views, true)?
+    } else {
+        // No diagnostic handle or retained evaluator for a readiness check.
+        project::status(context)?
+    };
+    if data["state"] == "configured"
+        && data["pending_approvals"] == 0
+        && data["pending_configuration_total"] == 0
+        && data["checkpoint_upgrade_pending"] != true
+        && data["history"]["integrity"] != "incomplete"
+        && data["settings_notices"].is_null()
+        && data["coverage"]["advisories"].is_null()
+        && data["path_access"]["agent_settings_change"] != "allow"
+        && data["path_access"]["agent_settings_read"] != "allow"
+    {
+        return Ok(json!({"state":"configured","live_host_verification":"unchecked"}));
+    }
+    super::page::sections(context, name, &json!({}), data)
+}
+
+fn readiness_status(
+    context: &Context,
+    views: &mut views::Views,
+    args: &Value,
+) -> Result<Value, Error> {
+    fields(args, &["readiness_agent"])?;
+    let agent = required(args, "readiness_agent")?;
+    if crate::agents::find(agent).is_none() {
+        return Err(Error::Invalid("unknown readiness agent"));
+    }
+    let data = status(context, views, false)?;
+    let installed = data["coverage"]["installed_integrations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["agent"] == agent && row["surface"] == "native-hooks");
+    let evidence = installed.map_or("missing", |row| {
+        row["status"].as_str().unwrap_or("unchecked")
+    });
+    let policy = &data["enforcement_evidence"]["saved_policy"];
+    let mut result = json!({"agent":agent,"enforcement":policy,
+        "hooks":evidence,"live_host_verification":"unchecked"});
+    if policy != "enabled"
+        || evidence != "installed"
+        || data["repair_needed"] == true
+        || data["checkpoint_upgrade_pending"] == true
+    {
+        result["next"] = if data["next"].is_object() {
+            data["next"].clone()
+        } else {
+            json!({"actor":"operator","project":context.project_root,
+                "argv":["shield","--project",context.project_root,"doctor"]})
+        };
+    }
+    Ok(result)
 }
 
 fn rules_tool(context: &Context, views: &mut views::Views, args: &Value) -> Result<Value, Error> {

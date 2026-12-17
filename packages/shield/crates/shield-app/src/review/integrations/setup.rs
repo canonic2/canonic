@@ -207,10 +207,6 @@ pub(in crate::review) fn current(
             .is_none())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one ordered setup planning sequence for every purpose"
-)]
 fn prepare_selection(
     root: &Path,
     meta: &Value,
@@ -282,39 +278,18 @@ fn prepare_selection(
         &mut files,
         repair_hooks,
     )?;
-    if let Some(definition) = desired.as_ref().and_then(|r| r.definition.as_ref())
-        && handed_over.iter().any(|id| !definition.covers(id))
-    {
-        return Err(Error::Invalid(
-            "Hub does not publish hooks for every direct installation. Keep the existing setup or review removal of the omitted agent first.",
-        ));
-    }
-    check_hub_alone(choice, desired.as_ref())?;
-    if desired.as_ref().is_some_and(|registration| {
-        registration.agents.is_empty()
-            && registration.mcp_surfaces.is_empty()
-            && registration.definition.is_none()
-            && registration.interceptor.is_none()
-    }) {
-        desired = None;
-    }
+    check_desired(choice, &handed_over, &mut desired)?;
     if desired.is_none() && previous.is_none() {
         return Ok(None);
     }
-    let repair_shared = repair_hooks
-        && agents::ADAPTERS
-            .iter()
-            .any(|adapter| adapter.spec().mcp_path.is_none() && choice.contains(adapter.spec().id));
-    let after = if shared {
-        mcp_after(
-            before.as_deref(),
-            planned.as_ref(),
-            desired.as_ref(),
-            repair_shared,
-        )?
-    } else {
-        String::new()
-    };
+    let after = shared_after(
+        choice,
+        shared,
+        before.as_deref(),
+        planned.as_ref(),
+        desired.as_ref(),
+        repair_hooks,
+    )?;
     let (after, policy_revision, claude_mcp_bindings, codex_mcp_bindings) = prepare_connections(
         root,
         &after,
@@ -342,6 +317,49 @@ fn prepare_selection(
     };
     super::maintenance::validate(&plan)?;
     Ok(Some(plan))
+}
+
+fn shared_after(
+    choice: IntegrationChoice,
+    shared: bool,
+    before: Option<&str>,
+    planned: Option<&Registration>,
+    desired: Option<&Registration>,
+    repair_hooks: bool,
+) -> Result<String, Error> {
+    let repair_shared = repair_hooks
+        && agents::ADAPTERS
+            .iter()
+            .any(|adapter| adapter.spec().mcp_path.is_none() && choice.contains(adapter.spec().id));
+    if shared {
+        mcp_after(before, planned, desired, repair_shared)
+    } else {
+        Ok(String::new())
+    }
+}
+
+fn check_desired(
+    choice: IntegrationChoice,
+    handed_over: &[String],
+    desired: &mut Option<Registration>,
+) -> Result<(), Error> {
+    if let Some(definition) = desired.as_ref().and_then(|r| r.definition.as_ref())
+        && handed_over.iter().any(|id| !definition.covers(id))
+    {
+        return Err(Error::Invalid(
+            "Hub does not publish hooks for every direct installation. Keep the existing setup or review removal of the omitted agent first.",
+        ));
+    }
+    check_hub_alone(choice, desired.as_ref())?;
+    if desired.as_ref().is_some_and(|registration| {
+        registration.agents.is_empty()
+            && registration.mcp_surfaces.is_empty()
+            && registration.definition.is_none()
+            && registration.interceptor.is_none()
+    }) {
+        *desired = None;
+    }
+    Ok(())
 }
 
 fn check_retired_publisher(

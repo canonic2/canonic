@@ -3,8 +3,8 @@
 //! what its active policy produces, such as a fresh worktree that just adopted
 //! its committed Hub definition, gets them published as policy activation
 //! would, from the same policy files: native MCP tool permissions through a
-//! staged plan, and, under legacy policy only, the Codex prefix rules file
-//! through its own writer. Explicit policy leaves that file to reviewed setup.
+//! staged plan. A new verified Hub checkout can reproduce the main project's
+//! exact Codex rules once. Ordinary upkeep never restores explicit rules.
 use super::{Context, Error, Plan, State, activation, claude_permissions, codex_permissions};
 use super::{files, json, pending, prefix_rules, registration};
 use crate::{
@@ -65,6 +65,14 @@ fn key(root: &Path, state: &State) -> Result<Option<String>, Error> {
 /// Bring the owned agent outputs to what the active policy produces. `known`
 /// is a checkpoint read by the caller; `None` reads it.
 pub(super) fn resume(context: &Context, known: Option<&State>) -> Result<(), Error> {
+    reconcile(context, known, false)
+}
+
+pub(super) fn after_adoption(context: &Context) -> Result<(), Error> {
+    reconcile(context, None, true)
+}
+
+fn reconcile(context: &Context, known: Option<&State>, adopted: bool) -> Result<(), Error> {
     let root = Path::new(&context.project_root);
     let read;
     let initial = if let Some(state) = known {
@@ -93,8 +101,12 @@ pub(super) fn resume(context: &Context, known: Option<&State>) -> Result<(), Err
     if evaluator.revision() != state.policy_revision {
         return Err(Error::StaleSnapshot);
     }
+    let seed = adopted && evaluator.effective().explicit_access();
     match prepare(root, &state, &evaluator) {
         Ok(Some(plan)) => super::rebind::publish(context, &store, &state, &plan, &guard)?,
+        Err(Error::Invalid(_)) if seed => {
+            return record_checked(context, &store);
+        }
         Ok(None) | Err(Error::Invalid(_)) => {}
         Err(error) => return Err(error),
     }
@@ -105,7 +117,12 @@ pub(super) fn resume(context: &Context, known: Option<&State>) -> Result<(), Err
     if state.policy_revision != evaluator.revision() {
         return Err(Error::StaleSnapshot);
     }
-    match prefix_rules::maintain(root, &state.operator, &evaluator, state.settings.enabled()) {
+    let publication = if seed {
+        prefix_rules::seed_workspace(context, &state, &evaluator)
+    } else {
+        prefix_rules::maintain(root, &state.operator, &evaluator, state.settings.enabled())
+    };
+    match publication {
         Ok(()) | Err(Error::Invalid(_)) => {}
         Err(error) => return Err(error),
     }

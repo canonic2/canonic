@@ -577,9 +577,12 @@ fn mcp_connections_hub_setup_repairs_bindings_and_retains_handover_ownership() {
         fs::write(root.path().join(".hub/config.yml"), "schema_version: 1\n").unwrap();
         if handover {
             let before = meta(&context);
-            let plan = prepare(root.path(), &before, IntegrationChoice::all())
-                .unwrap()
-                .unwrap();
+            // Transfer only the adapters the default Hub definition publishes.
+            // Optional plugins need a separate explicit selection.
+            let direct = IntegrationChoice::Agents(
+                IntegrationChoice::bits(&["claude", "codex", "gemini", "agy"]).unwrap(),
+            );
+            let plan = prepare(root.path(), &before, direct).unwrap().unwrap();
             apply(&context, &before, &plan).unwrap();
         }
         let choice = IntegrationChoice::Agents(IntegrationChoice::bits(&["hub"]).unwrap());

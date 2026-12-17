@@ -6064,9 +6064,14 @@ fn a_sibling_checkouts_shield_state_in_an_approved_read_folder_reads_unless_deni
         // Content reads follow the developer's roots and denials.
         let mut content = vec![tool(&root, "claude", "Read", &json!({"file_path":state}))];
         for agent in ["claude", "codex"] {
-            content.push(call(&root, agent, &format!("cat '{}'", state.display())));
+            // rg has a supported native invocation on both POSIX and Windows.
+            content.push(call(
+                &root,
+                agent,
+                "rg Acme ../acme-feature/.shield/state/history.txt",
+            ));
             // Names follow ordinary policy whatever the denials say.
-            let listing = call(&root, agent, "ls ../acme-feature/.shield/state");
+            let listing = call(&root, agent, "rg --files ../acme-feature/.shield/state");
             assert_ne!(denial_decision(&listing), "deny", "{agent}: {listing}");
         }
         for reply in content {

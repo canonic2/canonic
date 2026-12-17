@@ -10,6 +10,22 @@ pub struct ManagedRoots {
 }
 
 impl ManagedRoots {
+    /// The canonical project that created this checkout. A workspace link
+    /// alone is insufficient without Hub's per-user record and live binding.
+    #[must_use]
+    pub fn verified_project(checkout: &Path) -> Option<PathBuf> {
+        #[cfg(unix)]
+        {
+            let registry = unix::linked(&unix::account_home()?, checkout)?;
+            registry.main().map(Path::to_owned)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = checkout;
+            None
+        }
+    }
+
     #[must_use]
     pub fn verifies_gate_main(checkout: &Path, main: &Path) -> bool {
         Self::verifies(checkout, main, true)
@@ -56,8 +72,8 @@ impl ManagedRoots {
     /// that project's other verified checkouts. Unverified links list nothing.
     /// Callers collapse folders inside another listed folder.
     ///
-    /// Only the published directory-access setting follows the workspace
-    /// link. [`Self::new`] does not, so a workspace's policy roots,
+    /// Publication can follow the workspace link. [`Self::new`] does
+    /// not, so a workspace's policy roots,
     /// exclusions and protected paths never take in the project root or its
     /// sibling checkouts.
     #[must_use]
