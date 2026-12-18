@@ -311,7 +311,7 @@ impl<'a> Launch<'a> {
                 fallback: _,
             },
             permission_mode,
-            _,
+            checkout,
         ) = self.prepare(state)?;
         // Task changes count from the terminal's start.
         let task =
@@ -361,6 +361,8 @@ impl<'a> Launch<'a> {
             output_scope,
             workspace: self.workspace.to_owned(),
             kind: self.kind.to_owned(),
+            checkout,
+            config: self.config.map(Path::to_path_buf),
             permission_mode,
         });
         let session = Session {
@@ -600,6 +602,9 @@ struct Terminal {
     output_scope: Scope,
     workspace: String,
     kind: String,
+    /// Use the launched workspace's configuration, including an explicit selection.
+    checkout: PathBuf,
+    config: Option<PathBuf>,
     /// The permission mode Hub launched Claude Code with; replays report it.
     permission_mode: Option<Selection>,
 }
@@ -1100,9 +1105,21 @@ impl Sessions {
                 "a terminal message needs text and may contain no control characters other than newlines and tabs",
             ));
         };
+        let at_prompt = matches!(
+            screen(observer, &terminal.state(), Instant::now()),
+            Err(NotReady::Screen(TerminalBusy::Prompt))
+        );
+        // Ordinary input must not depend on project configuration. Recheck
+        // readiness after loading, and refuse a newly appeared prompt until
+        // a retry can read its setting outside the terminal lock.
+        let block_on_prompt = if at_prompt {
+            block_on_prompt(&terminal.checkout, terminal.config.as_deref())?
+        } else {
+            true
+        };
         {
             let mut state = terminal.state();
-            busy(observer, &state, Instant::now())?;
+            busy(observer, &state, Instant::now(), block_on_prompt)?;
             state.delivering = true;
         }
         let sent = terminal.send(DATA, &bytes);
@@ -1296,8 +1313,25 @@ fn screen(
     }
 }
 
-/// Refuses unless the terminal's observed output shows it idle and settled.
-fn busy(observer: &dyn TerminalScreen, state: &State, now: Instant) -> Result<()> {
+/// Reads the project's `agent_input.block_on_prompt`; unset or no configuration allows prompt input.
+fn block_on_prompt(checkout: &Path, selected: Option<&Path>) -> Result<bool> {
+    use crate::features::configuration;
+    if !configuration::location::configured(checkout, selected) {
+        return Ok(false);
+    }
+    let config = configuration::load_at(checkout, selected, &BTreeMap::default())
+        .map_err(|error| Error::new("agent_input_config", error.to_string()))?;
+    Ok(config.recipe.agent_input.block_on_prompt)
+}
+
+/// Refuses unless the terminal's observed output shows it idle and settled,
+/// or waiting at a prompt that `block_on_prompt` leaves open.
+fn busy(
+    observer: &dyn TerminalScreen,
+    state: &State,
+    now: Instant,
+    block_on_prompt: bool,
+) -> Result<()> {
     const READ: &str = "Read it with agent_terminal_read and retry later";
     const WAIT: &str = "To reach it, wait with agent_wait and states [\"idle\"], then retry, or add a task note with task_note_add, which reaches an agent that follows its task";
     const READ_OR_WAIT: &str = "Read it with agent_terminal_read. If a turn is running, wait with agent_wait and states [\"idle\"], then retry, or add a task note with task_note_add, which reaches an agent that follows its task";
@@ -1307,6 +1341,9 @@ fn busy(observer: &dyn TerminalScreen, state: &State, now: Instant) -> Result<()
     let Err(reason) = screen(observer, state, now) else {
         return Ok(());
     };
+    if reason == NotReady::Screen(TerminalBusy::Prompt) && !block_on_prompt {
+        return Ok(());
+    }
     let (message, next) = match reason {
         NotReady::Terminal(_, message) | NotReady::Changing(message) => (message, READ),
         NotReady::Screen(busy) => (
@@ -1965,6 +2002,8 @@ mod tests {
                 .unwrap(),
             workspace: "acme".into(),
             kind: "claude".into(),
+            checkout: "fixture".into(),
+            config: None,
             permission_mode: None,
         };
         for mode in [ATTACH_STARTED, ATTACH, RESUME_CAPTURE] {
@@ -2019,6 +2058,8 @@ mod tests {
                 .unwrap(),
             workspace: String::new(),
             kind: "claude".into(),
+            checkout: "fixture".into(),
+            config: None,
             permission_mode: None,
         });
         terminal.state().append("claude", b"existing output");
@@ -2047,9 +2088,32 @@ mod tests {
     }
 
     #[test]
-    fn messages_reach_only_an_idle_settled_claude_terminal() {
+    fn prompt_setting_honors_missing_and_explicit_workspace_configuration() {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path();
+        assert!(!block_on_prompt(checkout, None).unwrap());
+        std::fs::write(checkout.join("hub.yml"), "version: 2\n").unwrap();
+        let selected = checkout.join("selected.yml");
+        std::fs::write(
+            &selected,
+            "version: 2\nagent_input:\n  block_on_prompt: true\n",
+        )
+        .unwrap();
+        assert!(!block_on_prompt(checkout, None).unwrap());
+        assert!(block_on_prompt(checkout, Some(&selected)).unwrap());
+        assert!(block_on_prompt(checkout, Some(&checkout.join("missing.yml"))).is_err());
+    }
+
+    #[test]
+    fn messages_respect_claude_prompt_setting_and_readiness() {
         let sessions = Sessions::default();
-        let root = Path::new("fixture");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(
+            root.join("hub.yml"),
+            "version: 2\nagent_input:\n  block_on_prompt: true\n",
+        )
+        .unwrap();
         let (stream, peer) = UnixStream::pair().unwrap();
         let (owner, _owner_peer) = UnixStream::pair().unwrap();
         let terminal = Arc::new(Terminal {
@@ -2059,6 +2123,8 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
+            checkout: root.into(),
+            config: None,
             permission_mode: None,
         });
         sessions
@@ -2088,6 +2154,19 @@ mod tests {
         );
         settle();
         refusal("waiting_prompt");
+        // The absent setting and explicit false both permit prompt input.
+        for config in [
+            "version: 2\n",
+            "version: 2\nagent_input:\n  block_on_prompt: false\n",
+        ] {
+            std::fs::write(root.join("hub.yml"), config).unwrap();
+            settle();
+            assert_eq!(
+                sessions.message(root, "agent", "Yes").unwrap()["outcome"],
+                "delivered"
+            );
+            assert_eq!(read_frame(&peer).unwrap().unwrap().0, DATA);
+        }
         terminal.state().append(
             "claude",
             b"\x1b[2K\x1b[G\xe2\x94\x82 > \xe2\x94\x82\r\n ? for shortcuts",
@@ -2144,6 +2223,33 @@ mod tests {
         terminal.state().append("claude", b";\x07");
         settle();
         refusal("unknown");
+        std::fs::write(
+            root.join("hub.yml"),
+            "version: 2\nagent_input:\n  block_on_prompt: invalid\n",
+        )
+        .unwrap();
+        terminal.state().append(
+            "claude",
+            b"\x1b[2K Do you want to proceed?\r\n Esc to cancel",
+        );
+        settle();
+        assert_eq!(
+            sessions
+                .message(root, "agent", "Continue")
+                .unwrap_err()
+                .code,
+            "agent_input_config"
+        );
+        terminal
+            .state()
+            .append("claude", b"\x1b[2K\x1b[G> \r\n ? for shortcuts");
+        settle();
+        assert_eq!(
+            sessions.message(root, "agent", "Continue").unwrap()["outcome"],
+            "delivered"
+        );
+        assert_eq!(read_frame(&peer).unwrap().unwrap().0, DATA);
+        std::fs::write(root.join("hub.yml"), "version: 2\n").unwrap();
         terminal.state().closed = true;
         assert_eq!(
             sessions
@@ -2170,6 +2276,8 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
+            checkout: root.into(),
+            config: None,
             permission_mode: None,
         });
         {
@@ -2240,6 +2348,8 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
+            checkout: "fixture".into(),
+            config: None,
             permission_mode: Some(Selection::Auto(&["--permission-mode", "auto"])),
         };
         let settle = |bytes: &[u8]| {
@@ -2326,6 +2436,8 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
+            checkout: "fixture".into(),
+            config: None,
             permission_mode: None,
         };
         let mut state = terminal.state();
@@ -2367,6 +2479,8 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "codex".into(),
+            checkout: "fixture".into(),
+            config: None,
             permission_mode: None,
         };
         let mut state = terminal.state();
@@ -2443,6 +2557,8 @@ mod tests {
                 .unwrap(),
                 workspace: "workspace".into(),
                 kind: "codex".into(),
+                checkout: "fixture".into(),
+                config: None,
                 permission_mode: None,
             };
             terminal.state().append(
@@ -2602,6 +2718,8 @@ mod tests {
                 .unwrap(),
             workspace: String::new(),
             kind: "claude".into(),
+            checkout: "fixture".into(),
+            config: None,
             permission_mode: None,
         };
         let (wake, closed) = UnixStream::pair().unwrap();

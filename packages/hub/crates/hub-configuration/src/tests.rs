@@ -790,6 +790,25 @@ fn port_declarations_keep_field_specific_diagnostics() {
 }
 
 #[test]
+fn agent_input_defaults_and_local_overrides() {
+    let parse = |base: &str, local: Option<&str>| {
+        Configuration::parse(base, local, &BTreeMap::new())
+            .unwrap()
+            .recipe
+            .agent_input
+            .block_on_prompt
+    };
+    assert!(!parse("version: 2\n", None));
+    let enabled = "version: 2\nagent_input:\n  block_on_prompt: true\n";
+    let disabled = "version: 2\nagent_input:\n  block_on_prompt: false\n";
+    assert!(parse(enabled, None));
+    assert!(!parse(disabled, None));
+    assert!(!parse(enabled, Some(disabled)));
+    assert!(parse(disabled, Some(enabled)));
+    assert!(parse(enabled, Some("version: 2\nagent_input: {}\n")));
+}
+
+#[test]
 fn editor_schema_consumers_accept_recipes_and_partial_local_overrides() {
     for (local, shipped) in [
         (false, include_str!("../../../config/hub.schema.json")),
@@ -816,6 +835,15 @@ fn editor_schema_consumers_accept_recipes_and_partial_local_overrides() {
             assert!(validator.is_valid(&value), "{local}: {value}");
             assert!(Configuration::parse(&value.to_string(), None, &BTreeMap::new()).is_ok());
         }
+        for agent_input in [
+            json!({}),
+            json!({"block_on_prompt":false}),
+            json!({"block_on_prompt":true}),
+        ] {
+            let value = json!({"version":2,"agent_input":agent_input});
+            assert!(validator.is_valid(&value), "{local}: {value}");
+            assert!(Configuration::parse(&value.to_string(), None, &BTreeMap::new()).is_ok());
+        }
         // Authors choose how long commands and Compose startup may run.
         let week = 7 * 86_400_000_u64;
         let long = json!({"version":2,
@@ -825,6 +853,9 @@ fn editor_schema_consumers_accept_recipes_and_partial_local_overrides() {
         for invalid in [
             json!({"version":3}),
             json!({"version":2,"unknown":true}),
+            json!({"version":2,"agent_input":null}),
+            json!({"version":2,"agent_input":{"block_on_prompt":"true"}}),
+            json!({"version":2,"agent_input":{"unknown":true}}),
             json!({"version":2,"reporting":null}),
             json!({"version":2,"reporting":{"retention":null}}),
             json!({"version":2,"reporting":{"retention":{"max_age_days":0}}}),
