@@ -482,8 +482,8 @@ control subset behind `testrun manager status|blockers|retry|operation show|stop
 Each device actor runs on its own thread under a supervisor
 (`crates/testrun/src/managed/supervisor.rs`) that holds the device's lease and native handles.
 The data root is `TESTRUN_DATA_ROOT`, else the user-specific
-`/tmp/testrun-qa-<uid>/`; it holds the manager's lease anchor
-(`manager.lock`), its ordinary and control sockets (`manager.sock`,
+`/tmp/testrun-qa-<uid>/`; it holds the manager's lease anchors
+(`manager.lock`, `liveness.lock`), its ordinary and control sockets (`manager.sock`,
 `control.sock`), its log (`owner.log`) and record (`owner.json`), and a
 `v7-<hash>` pool directory with each target's selection, action and device
 actor records.
