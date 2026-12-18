@@ -299,7 +299,10 @@ fn prepare_selection(
         &targets,
     )?;
     let after = super::reconcile::planned(".mcp.json", before.as_deref(), Some(after));
-    if after.as_ref().is_some_and(|after| after.len() as u64 > MAX_CONFIG) {
+    if after
+        .as_ref()
+        .is_some_and(|after| after.len() as u64 > MAX_CONFIG)
+    {
         return Err(Error::Invalid("MCP configuration exceeds limit"));
     }
     let plan = Plan {
