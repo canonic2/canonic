@@ -272,6 +272,20 @@ For headless inventory use `cargo run --locked --features gallery -- --list`
 from the package. The interactive gallery refuses piped input/output before
 changing terminal modes.
 
+To capture every runnable scenario without a terminal, export them as styled
+JSON frames, one file per component:
+
+```sh
+cargo run --locked --features gallery -- --export frames --columns 100 --rows 32
+```
+
+Each frame shows the component alone, without the gallery's header, notes and
+key hints. `--columns` and `--rows` default to 100 and 32. `--light`, `--ascii`
+and `--colors` apply as usual; `--colors auto` exports as truecolor so the files
+don't depend on the terminal that wrote them. Repeating an export writes
+identical files. `--export` can't be combined with `--list`, `--inline` or
+`--component`.
+
 ## Composer workflows
 
 Open **Composer**, or run from `packages/tui-kit`:

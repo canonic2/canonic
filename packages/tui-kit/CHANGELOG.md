@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.4
+
+- `tui-gallery --export DIR` writes every runnable scenario as styled JSON frames, one file per component, without opening a terminal. `--columns` and `--rows` set the frame size (100 × 32 by default), and `--colors auto` exports as truecolor so the files don't depend on the exporting terminal. Exported frames show the component alone, without the gallery's header, notes and key hints, and repeat exports are identical.
+
 ## 0.6.3
 
 - The highlighted row in a choice picker shows its detail text in the default foreground instead of the muted style, so it stays readable over the selection tint. Details on other rows and on disabled choices keep the muted style.
