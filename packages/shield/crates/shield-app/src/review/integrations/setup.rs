@@ -298,20 +298,14 @@ fn prepare_selection(
         &mut files,
         &targets,
     )?;
-    let after = super::reconcile::planned(".mcp.json", before.as_deref(), Some(after));
-    if after
-        .as_ref()
-        .is_some_and(|after| after.len() as u64 > MAX_CONFIG)
-    {
-        return Err(Error::Invalid("MCP configuration exceeds limit"));
-    }
+    let after = planned_mcp(before.as_deref(), after)?;
     let plan = Plan {
         targets: Some(targets),
         scope_reason,
         policy_revision,
         prefix_review: None,
         before,
-        after: after.unwrap_or_default(),
+        after,
         previous,
         desired,
         files,
@@ -321,6 +315,15 @@ fn prepare_selection(
     };
     super::maintenance::validate(&plan)?;
     Ok(Some(plan))
+}
+
+/// Preserve unchanged shared text and bound the rendered MCP configuration.
+fn planned_mcp(before: Option<&str>, after: String) -> Result<String, Error> {
+    let after = super::reconcile::planned(".mcp.json", before, Some(after)).unwrap_or_default();
+    if after.len() as u64 > MAX_CONFIG {
+        return Err(Error::Invalid("MCP configuration exceeds limit"));
+    }
+    Ok(after)
 }
 
 fn shared_after(
