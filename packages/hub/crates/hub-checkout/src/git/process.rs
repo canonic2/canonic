@@ -46,6 +46,19 @@ impl Git {
             .map(|(_, stdout)| stdout)
     }
 
+    /// [`Git::text`] with `input` on standard input.
+    pub(crate) fn text_with_input(
+        &self,
+        root: &Path,
+        args: &[&str],
+        input: Vec<u8>,
+    ) -> Result<String> {
+        let (_, bytes) = self.execute(root, args, Some(input), &[], &[])?;
+        String::from_utf8(bytes)
+            .map(|s| s.strip_suffix('\n').unwrap_or(&s).to_owned())
+            .map_err(|_| Error::new("git_encoding", "Git output is not UTF-8"))
+    }
+
     /// Batch lookup reports a missing object explicitly, apart from Git errors.
     pub(super) fn object_missing(&self, root: &Path, oid: &str) -> Result<bool> {
         let input = format!("{oid}\n").into_bytes();
@@ -109,17 +122,25 @@ impl Git {
     /// exit 129, before Git 2.38). The repository is left unchanged: the
     /// merge's objects go to a temporary object folder that reads the
     /// repository's `objects` folder as an alternate, and are deleted with it.
+    /// `settings` are `-c` values set before the command, such as replaced
+    /// merge drivers.
     pub(crate) fn merged_tree(
         &self,
         root: &Path,
         objects: &Path,
+        settings: &[String],
         ours: &str,
         theirs: &str,
     ) -> Result<Option<String>> {
         let scratch = tempfile::tempdir()?;
+        let mut args: Vec<&str> = settings
+            .iter()
+            .flat_map(|setting| ["-c", setting.as_str()])
+            .collect();
+        args.extend(["merge-tree", "--write-tree", "--no-messages", ours, theirs]);
         let (code, stdout) = self.execute(
             root,
-            &["merge-tree", "--write-tree", "--no-messages", ours, theirs],
+            &args,
             None,
             &[1, 129],
             &[
