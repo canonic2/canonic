@@ -104,6 +104,9 @@ pub fn isolated_home_with(
 }
 
 /// A real Git with test-owned configuration and no detached maintenance.
+///
+/// # Panics
+/// Panics on Windows if no Git executable can be found on PATH.
 #[must_use]
 pub fn git() -> std::process::Command {
     #[cfg(windows)]
@@ -133,6 +136,10 @@ pub fn git() -> std::process::Command {
 }
 
 /// Create a real Windows junction without requiring symbolic-link privileges.
+///
+/// # Errors
+/// Returns an error for invalid paths, unavailable system tools, or a failed
+/// or timed-out junction creation.
 #[cfg(windows)]
 pub fn junction(path: &Path, target: &Path) -> std::io::Result<()> {
     use base64::Engine;

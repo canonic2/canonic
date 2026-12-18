@@ -2389,7 +2389,7 @@ mod windows_tests {
     use super::*;
 
     #[test]
-    fn protected_state_and_settings_include_native_case_and_stream_aliases() {
+    fn protected_state_aliases_leave_project_settings_to_policy() {
         let guard = Guard {
             cache: None,
             working_files: None,
@@ -2399,8 +2399,6 @@ mod windows_tests {
             r"C:\Acme\.SHIELD\ReVieW\state.json",
             r"C:\Acme\.shield.\review\state.json:stream",
             r"C:\Acme\.shield\CACHE\plan.bin",
-            r"C:\Acme\.CoDeX\HOOKS.JSON:stream",
-            r"C:\Acme\.CLAUDE\settings.json::$DATA",
         ] {
             assert!(
                 matches!(
@@ -2410,10 +2408,19 @@ mod windows_tests {
                 "{path}"
             );
         }
-        assert!(matches!(
-            classify(Path::new(r"C:\Acme\notes.txt"), guard, Access::Write),
-            Protection::None
-        ));
+        for path in [
+            r"C:\Acme\notes.txt",
+            r"C:\Acme\.CoDeX\HOOKS.JSON:stream",
+            r"C:\Acme\.CLAUDE\settings.json::$DATA",
+        ] {
+            assert!(
+                matches!(
+                    classify(Path::new(path), guard, Access::Write),
+                    Protection::None
+                ),
+                "{path}"
+            );
+        }
         assert_eq!(
             group(
                 r"C:\Acme\.SHIELD\ReVieW\state.json",

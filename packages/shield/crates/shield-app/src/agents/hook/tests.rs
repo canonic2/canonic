@@ -3935,12 +3935,19 @@ fn operator_cli_behind_pty_carriers_is_refused_like_the_direct_form() {
                     value["hookSpecificOutput"]["permissionDecision"], "deny",
                     "{source}: {value}"
                 );
-                assert_eq!(reason(&value), reason(&direct), "{source}");
+                // PowerShell's bounded native grammar does not admit PTY carriers.
+                if cfg!(windows) && agent == "codex" {
+                    assert_unsupported_shell(&value);
+                } else {
+                    assert_eq!(reason(&value), reason(&direct), "{source}");
+                }
             }
-            assert_permitted(
-                &call(root.path(), agent, &format!("{carrier} shield --version")),
-                agent,
-            );
+            let version = call(root.path(), agent, &format!("{carrier} shield --version"));
+            if cfg!(windows) && agent == "codex" {
+                assert_unsupported_shell(&version);
+            } else {
+                assert_permitted(&version, agent);
+            }
         }
     }
 }
@@ -4903,7 +4910,7 @@ fn native_default_mode_is_scoped_truthful_and_never_permits_failures_or_protecte
     assert_permitted(&call(root.path(), "codex", "git push"), "codex");
     assert_permitted(&call(root.path(), "codex", "git add acme.txt"), "codex");
     // Agent settings in the project are ordinary files under the default mode.
-    for source in ["cd .codex; mv hooks.json backup.json", "rm -rf .claude"] {
+    for source in project_settings_shell_writes() {
         assert_permitted(&call(root.path(), "codex", source), "codex");
     }
     assert_eq!(
@@ -4978,6 +4985,18 @@ fn native_default_mode_is_scoped_truthful_and_never_permits_failures_or_protecte
         call(root.path(), "codex", "acme read")["hookSpecificOutput"]["permissionDecision"],
         "deny"
     );
+}
+
+/// Equivalent project-settings writes in each host's supported shell grammar.
+fn project_settings_shell_writes() -> [&'static str; 2] {
+    if cfg!(windows) {
+        [
+            "git mv .codex/hooks.json .codex/backup.json",
+            "git rm -r .claude",
+        ]
+    } else {
+        ["cd .codex; mv hooks.json backup.json", "rm -rf .claude"]
+    }
 }
 
 /// A Claude Code `PreToolUse` Bash call in `session`, whose hook environment
@@ -6516,12 +6535,32 @@ fn access_path_exclusions_keep_agents_out_of_project_agent_settings() {
     fs::write(root.join(".codex/hooks.json"), "{}").unwrap();
     fs::write(root.join("acme.txt"), "example").unwrap();
     for agent in ["claude", "codex"] {
-        for source in ["cat .mcp.json", "cat acme.txt > .codex/hooks.json"] {
+        for source in [
+            "cat .mcp.json",
+            "rg --no-config . .mcp.json",
+            "cat acme.txt > .codex/hooks.json",
+        ] {
             let value = call(&root, agent, source);
             assert_eq!(denial_decision(&value), "deny", "{agent} {source}: {value}");
         }
+        let write = if agent == "codex" {
+            tool(
+                &root,
+                agent,
+                "apply_patch",
+                &json!({"command":"*** Begin Patch\n*** Update File: .codex/hooks.json\n@@\n-{}\n+{}\n*** End Patch"}),
+            )
+        } else {
+            tool(
+                &root,
+                agent,
+                "Write",
+                &json!({"file_path":root.join(".codex/hooks.json"),"content":"{}"}),
+            )
+        };
+        assert_eq!(denial_decision(&write), "deny", "{agent}: {write}");
         // Neither exclusion reaches the other's access.
-        let value = call(&root, agent, "cat .codex/hooks.json");
+        let value = call(&root, agent, "rg --no-config . .codex/hooks.json");
         assert_ne!(denial_decision(&value), "deny", "{agent}: {value}");
     }
 }
@@ -7255,11 +7294,8 @@ fn command_environment_passes_native_hooks_and_keeps_protected_state() {
             let reply = call(root.path(), agent, &protected);
             assert_eq!(denial_decision(&reply), "deny", "{reply}");
             assert!(reason(&reply).contains("protected path"), "{reply}");
-            for path in [
-                ".shield/config.yml",
-                #[cfg(unix)]
-                "linked",
-            ] {
+            let paths = std::iter::once(".shield/config.yml").chain(cfg!(unix).then_some("linked"));
+            for path in paths {
                 let protected = format!("{launcher}ACME_REGISTRY={path} acme inspect");
                 let reply = call(root.path(), agent, &protected);
                 assert_eq!(denial_decision(&reply), "deny", "{protected}: {reply}");

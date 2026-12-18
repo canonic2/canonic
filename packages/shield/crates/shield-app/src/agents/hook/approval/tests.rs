@@ -1917,10 +1917,15 @@ fn git_restoration_rebase_lifecycle_resolves_continues_and_aborts_in_another_wor
 fn a_git_policy_change_beside_a_project_settings_write_warns_only_about_policy() {
     let (_folder, context) = fixture();
     let root = Path::new(&context.project_root);
-    let command = "git stash pop; cat acme.txt > .claude/settings.json";
-    let agent = if cfg!(windows) { "claude" } else { "codex" };
+    // Windows one-time approval needs a supported native command sequence.
+    let command = if cfg!(windows) {
+        "git stash pop; git mv acme.txt .claude/settings.json"
+    } else {
+        "git stash pop; cat acme.txt > .claude/settings.json"
+    };
+    let agent = "codex";
     let refused = shell(root, agent, command);
-    let id = offered_id(&refused).expect("both effects can be opened once");
+    let id = offered_id(&refused).unwrap_or_else(|| panic!("{refused}"));
     let question =
         review::hook_approval::confirmation(&mcp(root, agent), &json!({"request_id":id})).unwrap();
     assert!(!question.contains("Changing agent settings"), "{question}");
