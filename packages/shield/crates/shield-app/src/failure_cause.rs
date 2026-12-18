@@ -59,13 +59,18 @@ impl Cause {
     const DOCTOR: &str = "Run Shield doctor to find the cause, then retry.";
 
     pub(crate) fn diagnosed(stage: Stage, why: &str) -> Self {
+        Self::resolved(stage, why, Self::DOCTOR)
+    }
+
+    /// A diagnosed failure whose fix is known, so doctor has nothing to add.
+    pub(crate) fn resolved(stage: Stage, why: &str, recovery: &'static str) -> Self {
         Self {
             summary: format!(
                 "Shield could not {}: {}.",
                 stage.action(),
                 why.trim_end_matches('.')
             ),
-            recovery: Self::DOCTOR,
+            recovery,
         }
     }
 

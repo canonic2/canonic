@@ -106,10 +106,10 @@ Shield could not verify the configuration of a bound MCP server. Use the
 before retrying.
 
 Claude Code loads MCP servers from the folder the session started in, so a
-`cd` elsewhere doesn't affect MCP calls. When the refusal says the agent's
-working directory is outside the bound project, the host didn't report that
-session folder: change back to the project folder and retry. Nothing else
-needs repair.
+`cd` elsewhere, such as into one of the project's Hub workspaces, doesn't
+affect MCP calls. When the refusal says the agent's working directory is
+outside the bound project, the host didn't report that session folder: change
+back to the project folder and retry. Doctor has nothing to repair for it.
 
 ### `project-changed`
 

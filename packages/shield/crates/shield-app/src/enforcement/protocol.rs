@@ -1774,6 +1774,17 @@ fn review_failure_with_code(code: &'static str, stage: Stage, error: &ReviewErro
         }
         ReviewError::StaleSnapshot => runtime_failure(code, stage, &RuntimeError::StaleSnapshot),
         ReviewError::Io(error) => Refusal::caused(code, stage, Some(error)),
+        ReviewError::Invalid(reason) if *reason == crate::agents::MCP_OUTSIDE_PROJECT => Refusal {
+            code,
+            detail: Some(
+                Cause::resolved(
+                    stage,
+                    reason,
+                    "Change back to the project folder, then retry.",
+                )
+                .message(),
+            ),
+        },
         ReviewError::Invalid(reason) => Refusal::diagnosed(code, stage, reason),
         ReviewError::StateCorrupt { .. } => Refusal::diagnosed(
             code,

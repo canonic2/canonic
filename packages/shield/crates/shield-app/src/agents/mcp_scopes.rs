@@ -250,16 +250,17 @@ pub(super) fn configuration(override_name: &str, default: &str) -> Result<PathBu
     Ok(path)
 }
 
+/// Why [`project_layers`] refuses a working directory outside the project.
+/// Changing back to the project resolves it, so the refusal names that step.
+pub(crate) const OUTSIDE_PROJECT: &str =
+    "the agent's working directory is outside the bound project";
+
 pub(super) fn project_layers(root: &Path, cwd: &Path) -> Result<Vec<PathBuf>, Error> {
     let root = root.canonicalize()?;
     let cwd = cwd.canonicalize()?;
     let relative = cwd
         .strip_prefix(&root)
-        .map_err(|_| {
-            Error::Invalid(
-                "the agent's working directory is outside the bound project; change back to the project folder",
-            )
-        })?;
+        .map_err(|_| Error::Invalid(OUTSIDE_PROJECT))?;
     let mut layers = vec![root.clone()];
     let mut directory = root;
     for part in relative.components() {
