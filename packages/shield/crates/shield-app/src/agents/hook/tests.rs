@@ -697,7 +697,7 @@ fn claude_hooks_follow_the_session_folder_after_a_move_or_into_a_worktree() {
     assert_eq!(decision, "ask", "{reply}");
     assert!(fresh.join(".shield/state/state.json").is_file());
     assert_eq!(
-        crate::mcp_io::serve_project(Some(root.path()), &fresh, Some(&fresh)).unwrap(),
+        crate::mcp_io::serve_project(Some(Path::new(".")), &fresh, Some(&fresh)).unwrap(),
         fresh.canonicalize().unwrap()
     );
 }
@@ -8006,7 +8006,9 @@ fn revision_paths_to_agent_settings_follow_the_direct_read() {
             "claude",
             "git -c merge.acme.driver=true replay --onto main main~1..main",
         );
-        assert_ne!(denial_decision(&driver), "allow", "{driver}");
+        // The fixture allows arbitrary Git; opaque helper code still cannot
+        // bypass an explicit read exclusion.
+        assert_eq!(*denial_decision(&driver), read, "{driver}");
     }
 }
 

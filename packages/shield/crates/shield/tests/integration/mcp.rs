@@ -231,7 +231,7 @@ impl Server {
 }
 
 #[test]
-fn historical_pinned_launcher_reuses_policy_after_repeated_moves() {
+fn session_launcher_reuses_policy_after_repeated_moves() {
     if super::isolated_home() {
         return;
     }
@@ -254,7 +254,9 @@ fn historical_pinned_launcher_reuses_policy_after_repeated_moves() {
             &std::fs::read(target.join(".shield/state/state.json")).unwrap(),
         )
         .unwrap();
-        let mut server = Server::start_at(&target, &selected, &["mcp", "serve"]);
+        // Setup publishes `--project .` so discovery follows the moved session;
+        // an explicit absolute project intentionally stays pinned to its path.
+        let mut server = Server::start_at(&target, std::path::Path::new("."), &["mcp", "serve"]);
         server.initialize_with(&json!({"elicitation":{"form":{}}}));
         server.send(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{}}}));
         let status = server.receive();
