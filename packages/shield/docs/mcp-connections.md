@@ -1,7 +1,7 @@
 # Configure project MCP servers
 
 Shield automatically applies installed pack permissions to matching MCP servers
-configured in Claude Code and Codex. Choose a pack and confirm it, and its
+configured in Claude Code, Codex and Antigravity CLI. Choose a pack and confirm it, and its
 MCP rules apply without another association or per-tool host approval setup.
 Adding a permission pack never enables or launches a server.
 
@@ -45,6 +45,18 @@ else. A trust decision you recorded for the
 workspace folder, or an untrusted project, leaves them out. Discovery never
 writes trust or approval settings. Host-only approvals or session overrides
 that these files cannot establish remain outside automatic identification.
+
+Antigravity CLI discovery reads the user's `~/.gemini/config/mcp_config.json`
+and `.agents/mcp_config.json` in the same folders Antigravity does: the
+project's parent folders up to its repository root, the project folder and each
+folder down to the session's workspace folder. Antigravity loads those files without a trust
+setting, so Shield reads them the same way. An empty user file holds no servers.
+A server with `"disabled": true` borrows no allowance, and settings such as
+headers or OAuth leave the server to Antigravity's own permission prompt. In a session with folders
+added through `--add-dir`, MCP calls keep Antigravity's prompt, because another
+folder could define the same server name. A policy Allow answers with `auto_approve`, so allowed calls run
+without Antigravity's default prompt; an explicit `permissions.ask` or
+`permissions.deny` rule in Antigravity's settings still applies.
 
 Once a pack update is reviewed and written, its new rules take effect.
 Existing host approval entries for old tool names do not limit

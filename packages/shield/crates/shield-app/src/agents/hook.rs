@@ -354,6 +354,10 @@ fn handle(
     }
     let operation = request.operation.as_ref()?;
     let prepared = if !request.event.post() && operation["kind"] == "mcp" {
+        // Without the host's full MCP context, no file can identify the server.
+        if !request.context_complete {
+            return Some(adapter.abstain(request.event));
+        }
         match prepare_mcp(root, adapter, request, operation["alias"].as_str()?, log) {
             Ok(Some(prepared)) => Some(Ok(prepared)),
             Ok(None) => return Some(adapter.abstain(request.event)),

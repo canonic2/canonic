@@ -232,7 +232,7 @@ fn automatic(
     diagnostics: &mut Vec<&'static str>,
     rows: &mut Vec<Value>,
 ) {
-    for agent in ["claude", "codex"] {
+    for agent in ["claude", "codex", "agy"] {
         let adapter = crate::agents::find(agent).expect("supported discovery adapter");
         let Ok(Some(observation)) = adapter.discover_mcp(root, root) else {
             diagnostics.push("automatic MCP discovery unavailable; inspect host configuration");

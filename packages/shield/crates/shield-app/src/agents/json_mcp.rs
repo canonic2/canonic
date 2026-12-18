@@ -75,7 +75,20 @@ pub(super) fn connection(
         .transpose()
 }
 
-fn decode(entry: &Value, http: Http) -> Result<Transport, Error> {
+/// The server entries of JSON MCP settings, for read-only host observation.
+/// A blank file holds no servers: Antigravity creates its user file empty.
+pub(super) fn servers(source: &str) -> Result<serde_json::Map<String, Value>, Error> {
+    if source.trim().is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    let mut config = document(Some(source))?;
+    Ok(match config["mcpServers"].take() {
+        Value::Object(servers) => servers,
+        _ => serde_json::Map::new(),
+    })
+}
+
+pub(super) fn decode(entry: &Value, http: Http) -> Result<Transport, Error> {
     let mut value = entry
         .as_object()
         .cloned()
@@ -205,13 +218,12 @@ pub(super) fn connections_with(
 }
 
 pub(super) fn check_scope(path: &Path, alias: &str) -> Result<(), Error> {
-    if let Some(source) = super::mcp_scopes::read(path)? {
-        let config = document(Some(&source))?;
-        if config["mcpServers"].get(alias).is_some() {
-            return Err(Error::Invalid(
-                "bound MCP alias is shadowed by another host scope; resolve the conflict before setup",
-            ));
-        }
+    if let Some(source) = super::mcp_scopes::read(path)?
+        && servers(&source)?.contains_key(alias)
+    {
+        return Err(Error::Invalid(
+            "bound MCP alias is shadowed by another host scope; resolve the conflict before setup",
+        ));
     }
     Ok(())
 }

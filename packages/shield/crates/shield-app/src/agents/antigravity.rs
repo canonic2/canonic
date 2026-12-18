@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 mod artifacts;
+mod mcp_scopes;
 mod setup;
 pub(super) struct Antigravity;
 const HTTP: super::json_mcp::Http = super::json_mcp::Http {
@@ -12,6 +13,8 @@ const HTTP: super::json_mcp::Http = super::json_mcp::Http {
     legacy: Some("url"),
     discriminator: None,
 };
+/// The project MCP file, relative to each folder Antigravity loads it from.
+const MCP_FILE: &str = ".agents/mcp_config.json";
 static SPEC: AgentSpec = AgentSpec {
     id: "agy",
     label: "Antigravity CLI",
@@ -20,7 +23,7 @@ static SPEC: AgentSpec = AgentSpec {
         ("PostToolUse", Event::Completed),
     ],
     hooks_path: ".agents/hooks.json",
-    mcp_path: Some(".agents/mcp_config.json"),
+    mcp_path: Some(MCP_FILE),
     settings_paths: &[],
     prefix_rules_path: None,
     needs_default_mode: false,
@@ -91,13 +94,20 @@ impl AgentAdapter for Antigravity {
     ) -> Result<Option<crate::mcp_connections::Transport>, Error> {
         super::json_mcp::connection(source, alias, HTTP)
     }
+    fn discover_mcp(
+        &self,
+        root: &Path,
+        cwd: &Path,
+    ) -> Result<Option<super::mcp_scopes::Observation>, Error> {
+        mcp_scopes::discover(root, cwd).map(Some)
+    }
     fn check_mcp_scopes(&self, root: &Path, cwd: &Path, alias: &str) -> Result<(), Error> {
-        let home = std::env::home_dir().ok_or(Error::Invalid(
-            "cannot resolve Antigravity configuration scope",
-        ))?;
-        super::json_mcp::check_scope(&home.join(".gemini/config/mcp_config.json"), alias)?;
+        super::json_mcp::check_scope(&mcp_scopes::user_file()?, alias)?;
+        for parent in mcp_scopes::repository_parents(root) {
+            super::json_mcp::check_scope(&parent.join(MCP_FILE), alias)?;
+        }
         for layer in super::mcp_scopes::project_layers(root, cwd)?.iter().skip(1) {
-            super::json_mcp::check_scope(&layer.join(".agents/mcp_config.json"), alias)?;
+            super::json_mcp::check_scope(&layer.join(MCP_FILE), alias)?;
         }
         Ok(())
     }
@@ -145,8 +155,11 @@ impl AgentAdapter for Antigravity {
         let ambiguous_file = paths.len() > 1
             && matches!(tool, "read_file" | "edit_file" | "write_file")
             && absolute(&input["Path"]).is_none();
-        let partial = incomplete_shell || ambiguous_file;
-        let mcp = if tool == "call_mcp_tool" {
+        let mcp_call = tool == "call_mcp_tool";
+        // Shield observes MCP files of the first workspace only, so another
+        // workspace could define the same server alias.
+        let partial = incomplete_shell || ambiguous_file || (mcp_call && paths.len() > 1);
+        let mcp = if mcp_call {
             let alias = text(&input["ServerName"], 128)?;
             (alias == "shield" || crate::mcp_connections::valid_name(alias)).then_some(())?;
             let name = text(&input["ToolName"], 128)?;
