@@ -10,7 +10,7 @@ repository = "https://github.com/canonic2/canonic"
 include = ["/src", "/tests", "/examples", "/fixtures", "/docs", "/README.md", "/DEVELOPMENT.md", "/LICENSE", "/CHANGELOG.md"]
 
 [dependencies]
-canonic-process-kit = { version = "0.10.4", path = "../process-kit", optional = true }
+canonic-process-kit = { version = "0.11.0", path = "../process-kit", optional = true }
 iri-string = { version = "0.7.14", default-features = false, features = ["std"] }
 # Compilers pinned before the Pattern trait change need the regex used by 0.60.2.
 # Both versions expose the schema and reference APIs used here.

@@ -16,7 +16,7 @@ canonic-agent-kit.workspace = true
 canonic-tui-kit = { version = "0.6.0", path = "../../../tui-kit" }
 canonic-registry-kit.workspace = true
 canonic-mcp-kit = { workspace = true, features = ["worker-process"] }
-canonic-process-kit = { version = "0.10.0", path = "../../../process-kit" }
+canonic-process-kit = { version = "0.11.0", path = "../../../process-kit" }
 tempfile.workspace = true
 # UTF-16 encoded PowerShell launch commands keep project paths literal on Windows,
 # and callback recognition decodes them on every platform.

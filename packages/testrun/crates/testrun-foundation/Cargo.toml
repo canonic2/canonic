@@ -29,7 +29,7 @@ workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-canonic-process-kit = { path = "../../../process-kit", version = "0.10.0" }
+canonic-process-kit = { path = "../../../process-kit", version = "0.11.0" }
 dirs = "7.0"
 tokio = { version = "1.53.3", features = ["io-util", "io-std", "macros", "process", "rt-multi-thread", "sync", "time", "fs", "signal"] }
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell"] }

@@ -24,4 +24,4 @@ workspace = true
 test-support = []
 
 [target.'cfg(windows)'.dependencies]
-canonic-process-kit = { path = "../../../process-kit", version = "0.10.0" }
+canonic-process-kit = { path = "../../../process-kit", version = "0.11.0" }

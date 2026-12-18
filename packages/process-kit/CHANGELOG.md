@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.0
+
+- Added the Windows-only `pipe` module for clients whose runtime cannot open `AF_UNIX` sockets, including Node.js. `Pipe::open` serves an owner-only local named pipe beside the manager's socket, and `pipe::CAPABILITY` advertises it to clients. Connections use the existing framing, admission and handoff behavior, with a separate pipe connection limit and bounded shutdown. For these connections, `endpoint::peer_pid` reports the manager's process ID, and clients cannot close only their sending side.
+
 ## 0.10.4
 
 - New `generations::Pool` serves independent calls on the newest application process while earlier processes drain. `prepare` reserves capacity for a successor, `admit` binds a call to its exact process, a `Hold` routes continuations to the original process while it drains, and `reap` retires idle draining processes only after the backend proves graceful cleanup and exit. The pool never force-stops work; `close` ends independent admission while origin-bound continuations still settle. The new draining generations guide covers the lifecycle and what the product still owns.
