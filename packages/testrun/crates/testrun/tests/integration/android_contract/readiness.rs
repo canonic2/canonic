@@ -195,6 +195,7 @@ async fn cli_doctor_and_probed_listing_expose_the_same_readiness_without_selecti
     let no_id = Command::new(env!("CARGO_BIN_EXE_testrun"))
         .arg("--json")
         .arg("doctor")
+        .current_dir(mcp._directory.path())
         .env("TESTRUN_DATA_ROOT", mcp._directory.data_root())
         .env("TESTRUN_ADB", mcp.adb.as_ref().unwrap())
         .env("ANDROID_AVD_HOME", crate::NO_AVDS)
@@ -202,8 +203,12 @@ async fn cli_doctor_and_probed_listing_expose_the_same_readiness_without_selecti
         .output()
         .await
         .unwrap();
-    assert!(!no_id.status.success());
-    assert!(String::from_utf8_lossy(&no_id.stderr).contains("--target"));
+    assert!(no_id.status.success(), "{no_id:?}");
+    let report: Value = serde_json::from_slice(&no_id.stdout).unwrap();
+    assert_eq!(
+        report,
+        json!({"configuration":"absent","targetChecked":false})
+    );
 }
 
 #[tokio::test]
