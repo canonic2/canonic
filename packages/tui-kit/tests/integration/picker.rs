@@ -510,6 +510,14 @@ fn selected_label_overrides_dim_underlay_and_details_keep_two_cells_of_space() {
         assert_eq!(b[(10, 3)].symbol(), " ");
         assert_eq!(b[(11, 3)].symbol(), " ");
         assert_eq!(b[(12, 3)].symbol(), "m");
+        // The highlighted row's detail keeps full contrast over the selection
+        // tint; other rows' details stay secondary.
+        let detail = &b[(12, 3)];
+        assert_eq!(detail.fg, Color::Reset);
+        assert!(!detail.modifier.contains(Modifier::DIM));
+        let other = &b[(12, 2)];
+        assert_eq!(other.symbol(), "m");
+        assert!(other.fg != Color::Reset || other.modifier.contains(Modifier::DIM));
         t = Terminal::new(TestBackend::new(24, 8)).unwrap();
         t.draw(|f| {
             p.render(f, f.area(), view, true);

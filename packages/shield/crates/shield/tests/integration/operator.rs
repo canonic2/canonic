@@ -667,8 +667,13 @@ fn guided_add_asks_setup_questions_in_declaration_order_and_reasks_refused_value
     let source_path = source.path().to_str().expect("fixture path");
     let registered = interactive(&root, &["registry", "add", "acme", source_path], "yes\n");
     assert_eq!(registered["code"], 0, "{registered}");
-    // Installation skips optional setup. Configure walks those questions.
-    let added = interactive(&root, &["pack", "add", "acme/cloud@0.1.0"], "yes\n");
+    // Installation with --defaults skips optional setup without asking and
+    // binds nothing. Configure walks those questions.
+    let added = interactive(
+        &root,
+        &["pack", "add", "acme/cloud@0.1.0", "--defaults"],
+        "yes\n",
+    );
     assert_eq!(added["code"], 0, "{added}");
     let config = std::fs::read_to_string(root.path().join(".shield/config.yml")).expect("config");
     let config: Value = serde_saphyr::from_str(&config).expect("config YAML");
@@ -778,13 +783,15 @@ fn guided_add_back_revisits_answered_packs_across_a_pack_without_questions() {
         "yes\n",
     );
     assert_eq!(registered["code"], 0, "{registered}");
+    // Keep pack defaults: required settings without a value are still asked.
     let answers = format!(
         "@{}",
         json!([
-            {"wait":"acme/a: selection","keys":"1"},
-            {"wait":"acme/c: Acme tools · selection","keys":"\u{1b}"},
-            {"wait":"acme/a: selection","keys":"2"},
-            {"wait":"acme/c: Acme tools · selection","keys":"1"},
+            {"wait":"How would you like to set up this pack?","keys":"\r"},
+            {"wait":"acme/a · setting 1 of 1","keys":"1"},
+            {"wait":"acme/c · Acme tools · setting 1 of 1","keys":"\u{1b}"},
+            {"wait":"acme/a · setting 1 of 1","keys":"2"},
+            {"wait":"acme/c · Acme tools · setting 1 of 1","keys":"1"},
             "yes"
         ])
     );
@@ -922,6 +929,8 @@ fn pack_add_saves_required_local_answer_in_local_policy() {
         "yes\n",
     );
     assert_eq!(registered["code"], 0, "{registered}");
+    // A pack with only a required setting skips the defaults-or-customize
+    // page and asks that setting directly.
     let installed = interactive(&root, &["pack", "add", "acme/tools"], "acme-machine\nyes\n");
     assert_eq!(installed["code"], 0, "{installed}");
     let shared = std::fs::read_to_string(root.path().join(".shield/config.yml")).unwrap();
@@ -931,6 +940,90 @@ fn pack_add_saves_required_local_answer_in_local_policy() {
     let listed = &query(&root, &["pack", "list"])["packs"][0];
     assert_eq!(listed["id"], "acme/tools");
     assert!(listed.get("profile").is_none(), "{listed}");
+}
+
+#[test]
+#[cfg(any(unix, windows))]
+fn customizing_a_pack_offers_compatible_installed_answers_and_names_their_source() {
+    let root = TempDir::new().expect("project");
+    let source = TempDir::new().expect("registry");
+    let mut entries = Vec::new();
+    for name in ["first", "second"] {
+        let id = format!("acme/{name}");
+        let path = format!("{name}.json");
+        let pack = json!({"schema_version":2,"kind":"pack","id":id,"version":"0.1.0",
+            "description":"Acme reuse fixture","license":"UNLICENSED","maintainers":["Acme"],"engines":{"shield":"*"},
+            "capabilities":["structured-rules-v1","argument-rules-v1","settings-v1"],
+            "settings":{"region":{"type":"string","description":"Region","default":"us"}},
+            "rules":[{"id":"deploy","decision":"allow","conditions":{"domain":"argv","executable":format!("acme-{name}"),
+                "arguments":{"kind":"sequence","prefix":[{"setting":"region"}],"rest":{"kind":"any"}}}}]})
+        .to_string();
+        source.child(&path).write_str(&pack).unwrap();
+        entries.push(
+            json!({"id":id,"version":"0.1.0","path":path,"sha256":fixture_digest(pack.as_bytes())}),
+        );
+    }
+    source
+        .child("catalog.json")
+        .write_str(&json!({"schema_version":1,"packs":entries}).to_string())
+        .unwrap();
+    assert_eq!(interactive(&root, &["init"], "yes\n")["code"], 0);
+    let registered = interactive(
+        &root,
+        &["registry", "add", "acme", source.path().to_str().unwrap()],
+        "yes\n",
+    );
+    assert_eq!(registered["code"], 0, "{registered}");
+    let first = interactive(
+        &root,
+        &[
+            "pack",
+            "add",
+            "acme/first",
+            "--defaults",
+            "--set",
+            "region=eu",
+        ],
+        "yes\n",
+    );
+    assert_eq!(first["code"], 0, "{first}");
+    // Customize, take acme/first's answer from the offer, and see its source
+    // in the review before the separate permission confirmation.
+    let answers = format!(
+        "@{}",
+        json!([
+            {"wait":"How would you like to set up this pack?","keys":"\u{1b}[B\r"},
+            {"wait":"Use acme/first answers","keys":"\u{1b}[B\r"},
+            {"wait":"from acme/first","keys":"\r"},
+            "yes"
+        ])
+    );
+    let second = interactive(&root, &["pack", "add", "acme/second"], &answers);
+    assert_eq!(second["code"], 0, "{second}");
+    let config = std::fs::read_to_string(root.path().join(".shield/config.yml")).unwrap();
+    let config: Value = serde_saphyr::from_str(&config).unwrap();
+    let packs = config["packs"].as_array().unwrap();
+    let settings = |id: &str| &packs.iter().find(|pack| pack["id"] == id).unwrap()["settings"];
+    assert_eq!(settings("acme/first"), &json!({"region":"eu"}));
+    assert_eq!(settings("acme/second"), &json!({"region":"eu"}));
+    // Keeping defaults binds nothing and asks no setting question.
+    let third = interactive(&root, &["pack", "remove", "acme/second"], "yes\n");
+    assert_eq!(third["code"], 0, "{third}");
+    let answers = format!(
+        "@{}",
+        json!([{"wait":"How would you like to set up this pack?","keys":"\r"}, "yes"])
+    );
+    let kept = interactive(&root, &["pack", "add", "acme/second"], &answers);
+    assert_eq!(kept["code"], 0, "{kept}");
+    let config = std::fs::read_to_string(root.path().join(".shield/config.yml")).unwrap();
+    let config: Value = serde_saphyr::from_str(&config).unwrap();
+    let second = config["packs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pack| pack["id"] == "acme/second")
+        .unwrap();
+    assert!(second.get("settings").is_none(), "{second}");
 }
 
 #[test]

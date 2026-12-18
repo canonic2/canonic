@@ -477,9 +477,12 @@ pub enum PackCommand {
     Add {
         /// Pack name, registry/name, publisher/name, or exact @version.
         reference: String,
-        /// Set a pack setting instead of the guided walk; repeatable.
+        /// Set a pack setting directly; repeatable.
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
+        /// Use inherited pack defaults; still ask for missing required values.
+        #[arg(long)]
+        defaults: bool,
         /// Add the pack to this checkout's local configuration.
         #[arg(long)]
         local: bool,

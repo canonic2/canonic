@@ -21,6 +21,8 @@ pub(super) struct Known<'a> {
     pub(super) answered: Option<&'a Option<Value>>,
     /// An earlier step exists, so Escape reads "back".
     pub(super) back: bool,
+    /// This question's position among the questions that currently apply.
+    pub(super) progress: Option<(usize, usize)>,
 }
 
 /// Ask for one variable; `Done(None)` leaves it unset.
@@ -37,18 +39,14 @@ pub(super) fn ask(
     let suggested = suggestion(project, declaration);
     let context = context(declaration, current, suggested.as_ref());
     let required = declaration.required();
+    // A pack default is never preferred as a concrete value: the inherited row
+    // stays selected, so Enter leaves the setting unbound.
     let preferred = match known.answered {
         Some(answer) => answer.clone(),
-        None => current
-            .or(suggested.as_ref())
-            .or(declaration.default.as_ref())
-            .cloned(),
+        None => current.or(suggested.as_ref()).cloned(),
     };
     let mut question = Question {
-        title: match &declaration.group {
-            Some(group) => format!("{pack}: {group} · {name}"),
-            None => format!("{pack}: {name}"),
-        },
+        title: title(pack, name, declaration, known.progress),
         prompt: setup
             .question
             .clone()
@@ -61,39 +59,17 @@ pub(super) fn ask(
         back: known.back,
     };
     if !required {
-        let detail = if declaration.default.is_some() {
-            ""
-        } else {
-            "rules that use it stay off"
-        };
-        question
-            .choices
-            .push((UNSET.into(), unset_label(declaration), detail.into()));
+        question.choices.push((
+            UNSET.into(),
+            unset_label(declaration),
+            inherited(declaration),
+        ));
         question.default = Some(UNSET.into());
     }
-    let declared = declaration.choices().unwrap_or_default();
     match declaration.kind {
         Kind::Choice | Kind::Boolean => pick(tty, question, declaration, preferred.as_ref()),
         Kind::List if !declaration.typed() => {
-            question.choices = declared
-                .iter()
-                .map(|v| (v.clone(), v.clone(), String::new()))
-                .collect();
-            question.multiple = true;
-            question.default = None;
-            let mut check = |reply: &Reply| match reply {
-                Reply::Choices(ids) if ids.is_empty() && !required => Ok(()),
-                Reply::Choices(ids) => declaration.check(&json!(ids)).map_err(|e| e.to_string()),
-                Reply::Typed(_) => Err("pick from the list".into()),
-            };
-            Ok(match tty.question(&question, &mut check)? {
-                Step::Back => Step::Back,
-                Step::Done(Reply::Choices(ids)) if ids.is_empty() => Step::Done(None),
-                Step::Done(Reply::Choices(ids)) => Step::Done(Some(json!(ids))),
-                Step::Done(Reply::Typed(_)) => {
-                    return Err(Error::Invalid("this question has no typed answer"));
-                }
-            })
+            several(tty, &question, declaration, preferred.as_ref())
         }
         _ => {
             if let Some(value) = &preferred {
@@ -101,10 +77,8 @@ pub(super) fn ask(
                     "your answer"
                 } else if current == Some(value) {
                     "current value"
-                } else if suggested.as_ref() == Some(value) {
-                    "suggested for this project"
                 } else {
-                    "pack default"
+                    "suggested for this project"
                 };
                 question
                     .choices
@@ -149,6 +123,96 @@ fn pick(
             return Err(Error::Invalid("this question has no typed answer"));
         }
     })
+}
+
+/// A list of declared values: marks start on the current or earlier answer, and
+/// confirming nothing marked keeps the pack default or leaves it unset.
+fn several(
+    tty: &mut Terminal,
+    question: &Question,
+    declaration: &Declaration,
+    preferred: Option<&Value>,
+) -> Result<Step<Option<Value>>, Error> {
+    let declared = declaration.choices().unwrap_or_default();
+    let rows: Vec<(&str, &str, &str)> = declared
+        .iter()
+        .map(|v| (v.as_str(), v.as_str(), ""))
+        .collect();
+    let mut marked: Vec<String> = preferred
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let empty = if declaration.required() {
+        "nothing marked".to_owned()
+    } else {
+        unset_label(declaration).to_lowercase()
+    };
+    let context = [question.prompt.as_str(), question.context.as_str()]
+        .iter()
+        .filter(|text| !text.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    loop {
+        let marked_refs: Vec<&str> = marked.iter().map(String::as_str).collect();
+        let Step::Done(ids) = tty.choose_many_step(
+            &question.title,
+            &context,
+            &rows,
+            &marked_refs,
+            &empty,
+            question.back,
+        )?
+        else {
+            return Ok(Step::Back);
+        };
+        if ids.is_empty() && !declaration.required() {
+            return Ok(Step::Done(None));
+        }
+        let value = json!(ids);
+        match declaration.check(&value) {
+            Ok(()) => return Ok(Step::Done(Some(value))),
+            Err(error) => {
+                // Validation may require more items; preserve those already
+                // selected instead of making the person start again.
+                marked = ids;
+                tty.note("Check your selection", &error.to_string())?;
+            }
+        }
+    }
+}
+
+/// The page title: pack, optional group and the applicable position.
+fn title(
+    pack: &str,
+    name: &str,
+    declaration: &Declaration,
+    progress: Option<(usize, usize)>,
+) -> String {
+    let mut title = pack.to_owned();
+    if let Some(group) = &declaration.group {
+        let _ = write!(title, " · {group}");
+    }
+    match progress {
+        Some((position, total)) => {
+            let _ = write!(title, " · setting {position} of {total}");
+        }
+        None => {
+            let _ = write!(title, " · {name}");
+        }
+    }
+    title
+}
+
+/// What the unset row leads to: the inherited default's value, or no check.
+fn inherited(declaration: &Declaration) -> String {
+    declaration
+        .default
+        .as_ref()
+        .map_or_else(|| "rules that use it stay off".into(), render)
 }
 
 /// A string, path or free-text list: listed answers plus the typed row.
@@ -200,8 +264,20 @@ fn context(
     } else {
         String::new()
     };
+    // Multiple selections have no inherited row: make their effective default
+    // visible without marking it and turning inheritance into an explicit value.
+    if declaration.kind == Kind::List
+        && !declaration.typed()
+        && let Some(default) = &declaration.default
+    {
+        let _ = write!(
+            context,
+            "\nPack default: {}. Leave everything unmarked to inherit it.",
+            render(default)
+        );
+    }
+    // Other setting types show their default on the inherited row.
     for (label, value) in [
-        ("Default", declaration.default.as_ref()),
         ("Current", current),
         ("Suggested for this project", suggested),
     ] {
@@ -212,9 +288,14 @@ fn context(
     context
 }
 
-/// How an answer reads in the setup review.
-pub(super) fn describe(declaration: &Declaration, answer: Option<&Value>) -> String {
-    answer.map_or_else(|| unset_label(declaration), render)
+/// How a value reads in the setup review: the effective value, then where it
+/// comes from. An unbound setting shows the default it inherits.
+pub(super) fn describe(declaration: &Declaration, value: Option<&Value>, origin: &str) -> String {
+    match (value, &declaration.default) {
+        (Some(value), _) => format!("{} · {origin}", render(value)),
+        (None, Some(default)) => format!("{} · pack default", render(default)),
+        (None, None) => format!("{} · unset", unset_label(declaration)),
+    }
 }
 
 fn unset_label(declaration: &Declaration) -> String {
@@ -224,7 +305,7 @@ fn unset_label(declaration: &Declaration) -> String {
         .and_then(|s| s.unset.clone())
         .unwrap_or_else(|| {
             if declaration.default.is_some() {
-                "Use the pack default".into()
+                "Use pack default".into()
             } else {
                 "No check".into()
             }
@@ -238,4 +319,64 @@ fn suggestion(project: &Path, declaration: &Declaration) -> Option<Value> {
         .flatten()
         .find(|s| project.join(&s.file).is_file())
         .map(|s| s.value.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn declaration(value: Value) -> Declaration {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn titles_show_applicable_progress_or_the_setting_when_reopened() {
+        let grouped =
+            declaration(json!({"type":"string","description":"Region","group":"AWS access"}));
+        assert_eq!(
+            title("acme/aws", "region", &grouped, Some((2, 3))),
+            "acme/aws · AWS access · setting 2 of 3"
+        );
+        assert_eq!(
+            title("acme/aws", "region", &grouped, None),
+            "acme/aws · AWS access · region"
+        );
+    }
+
+    #[test]
+    fn multiple_choices_show_the_default_that_empty_marks_inherit() {
+        let branches = declaration(json!({"type":"list","description":"Protected branches",
+            "items":{"type":"choice","values":["main","release"]},"default":["main"]}));
+        let shown = context(&branches, None, None);
+        assert!(
+            shown.contains("main"),
+            "inherited value is missing: {shown}"
+        );
+    }
+
+    #[test]
+    fn the_inherited_row_and_review_show_the_effective_default() {
+        let defaulted = declaration(json!({"type":"list","description":"Protected",
+            "items":{"type":"string"},"default":["main","master"]}));
+        let open = declaration(json!({"type":"string","description":"Remote",
+            "setup":{"unset":"Any bound remote"}}));
+        assert_eq!(unset_label(&defaulted), "Use pack default");
+        assert_eq!(inherited(&defaulted), "main, master");
+        assert_eq!(unset_label(&open), "Any bound remote");
+        assert_eq!(inherited(&open), "rules that use it stay off");
+        assert_eq!(
+            describe(&defaulted, None, "your choice"),
+            "main, master · pack default"
+        );
+        assert_eq!(
+            describe(&defaulted, Some(&json!(["trunk"])), "from acme/git"),
+            "trunk · from acme/git"
+        );
+        assert_eq!(
+            describe(&open, None, "your choice"),
+            "Any bound remote · unset"
+        );
+        // The default is never written into the question's context as a value.
+        assert!(!context(&defaulted, None, None).contains("main"));
+    }
 }

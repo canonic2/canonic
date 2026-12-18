@@ -454,8 +454,9 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
             PackCommand::Add {
                 reference,
                 set,
+                defaults,
                 local,
-            } => packs::add(&context, reference, set, *local, input.json),
+            } => packs::add(&context, reference, set, *defaults, *local, input.json),
             PackCommand::Update { reference } => {
                 packs::update(&context, reference.as_deref(), input.json)
             }

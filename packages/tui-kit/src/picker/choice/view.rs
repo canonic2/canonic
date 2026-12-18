@@ -353,7 +353,13 @@ impl ChoicePicker {
                     p.symbols.ellipsis_text(),
                 ),
                 &m.detail,
-                p.muted(),
+                // Muted text over the selection tint loses contrast; the
+                // highlighted row reads its detail in the default foreground.
+                if active && choice.disabled.is_none() {
+                    p.base().fg(Color::Reset).remove_modifier(Modifier::DIM)
+                } else {
+                    p.muted()
+                },
                 choice.disabled.is_none(),
             ));
         }
