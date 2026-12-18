@@ -104,18 +104,7 @@ async fn onboarding_cli_and_mcp_share_discovery_selection_and_creation() {
             .unwrap();
         let mut actual = response["result"]["structuredContent"]["data"].clone();
         if id == 2 {
-            assert!(actual["nextCursor"].is_null());
-            assert_eq!(actual["scanDepth"], 6);
-            assert_eq!(actual["warnings_total"], 0);
-            assert_eq!(actual["deeperProjects"]["tool"], "project_discover");
-            for field in [
-                "nextCursor",
-                "scanDepth",
-                "warnings_total",
-                "deeperProjects",
-            ] {
-                actual.as_object_mut().unwrap().remove(field);
-            }
+            assert_discovery_metadata(&mut actual);
         }
         assert_eq!(actual, *expected, "{response}");
     }
@@ -162,6 +151,21 @@ async fn onboarding_cli_and_mcp_share_discovery_selection_and_creation() {
         .unwrap();
     assert!(!broken.status.success());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "version: [");
+}
+
+fn assert_discovery_metadata(actual: &mut Value) {
+    assert!(actual["nextCursor"].is_null());
+    assert_eq!(actual["scanDepth"], 6);
+    assert_eq!(actual["warnings_total"], 0);
+    assert_eq!(actual["deeperProjects"]["tool"], "project_discover");
+    for field in [
+        "nextCursor",
+        "scanDepth",
+        "warnings_total",
+        "deeperProjects",
+    ] {
+        actual.as_object_mut().unwrap().remove(field);
+    }
 }
 
 #[tokio::test]
