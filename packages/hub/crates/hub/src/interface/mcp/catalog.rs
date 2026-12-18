@@ -178,7 +178,15 @@ pub(crate) fn catalog() -> Result<Catalog, CatalogError> {
             "Assess the selected workspace and its default cleanup without changing it.".into();
     }
     tools.extend(docs);
-    Catalog::new(tools)
+    Catalog::new(
+        tools
+            .into_iter()
+            .map(|tool| {
+                let approval = super::tool_approvals::built_in(&tool.name);
+                tool.with_approval(approval)
+            })
+            .collect(),
+    )
 }
 
 /// Whether `name` is a read-only tool.

@@ -50,6 +50,7 @@ use crate::{configuration, policy};
 pub(crate) use cli::context as cli_context;
 pub(crate) use model::{Context, EventInput, McpWorkerIssue};
 use serde_json::{Value, json};
+pub(crate) use settings::approvals as configured_approvals;
 #[cfg(test)]
 pub(crate) use settings::claude_auto_mode_review_fixture;
 use std::{collections::BTreeMap, path::Path};

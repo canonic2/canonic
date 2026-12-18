@@ -52,6 +52,9 @@
 | Report progress | `stdio::Context::progress`, `Context::progress_reporter`, `stdio::ProgressReporter` |
 | Ask the host's user | `stdio::Outcome::Confirm` with `stdio::Confirm`; `Decision` |
 | Ask on a modern request | `RequestContext::confirmation`, `Outcome::InputRequired`, consumer-owned state validation and `confirmation_decision` |
+| Let configuration choose which tools ask | `Tool::with_approval`, `ToolApproval`, `Catalog::with_approvals`, `Approval`, `ApprovalError`, `Catalog::asks`, `Catalog::driver_asks`; see [configured approvals](../guides/confirmation.md#let-configuration-choose-which-tools-ask) |
+| Ask before tools on your own transport | `approval::message`, `approval::refused`, `Approvals::check`, `Approvals::continued`, `approval::Step` |
+| Keep connection-owned modern questions | `pending::Store`, `pending::Call`, `pending::state`, `pending::measure` |
 | Release workflow state for a discarded modern interim reply | `stdio::PendingInput::new`, `stdio::Outcome::PendingInput` for in-process handlers; see [modern confirmation retries](../guides/skills.md#modern-confirmation-retries) |
 | Change invalid-argument results | `Handler::invalid_arguments` |
 | Record frames for diagnostics | `stdio::Options::observer` |

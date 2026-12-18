@@ -335,7 +335,7 @@ mod tests {
         );
         assert!(matches!(outcome, Outcome::Tool(_)));
         let first = ask(&store);
-        for _ in 1..input::CAPACITY {
+        for _ in 1..canonic_mcp_kit::pending::CAPACITY {
             ask(&store);
         }
         let outcome = store.ask(

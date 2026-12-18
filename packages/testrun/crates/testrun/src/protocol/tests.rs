@@ -307,6 +307,7 @@ fn observe_images_attach_from_the_session_envelope_and_the_bare_screenshot() {
     }
 }
 use super::*;
+mod approvals;
 mod documentation;
 mod onboarding;
 mod skills;

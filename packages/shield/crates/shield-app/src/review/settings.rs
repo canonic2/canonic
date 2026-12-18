@@ -327,8 +327,18 @@ impl Legacy {
             history,
             registries: self.registries.clone(),
             claude_auto_mode_review: None,
+            approvals: BTreeMap::new(),
         }
     }
+}
+
+/// The MCP tool approvals the policy files under `root` set, local layer
+/// applied; none for a folder without policy files.
+///
+/// # Errors
+/// Refuses unreadable files and invalid settings.
+pub(crate) fn approvals(root: &Path) -> Result<BTreeMap<String, settings::Approval>, Error> {
+    Ok(read(root)?.map_or_default(|layer| layer.approvals))
 }
 
 /// Whether `state` holds settings from an earlier checkpoint that its folder's

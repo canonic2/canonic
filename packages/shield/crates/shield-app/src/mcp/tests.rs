@@ -33,6 +33,30 @@ mod skills;
 mod tasks;
 
 #[test]
+fn shields_own_approvals_always_ask_and_other_tools_ask_when_configured() {
+    use canonic_mcp_kit::Approval;
+    let catalog = catalog(None).unwrap();
+    for tool in [
+        "policy_apply",
+        "request_approve",
+        "session_grant_approve",
+        "enable",
+    ] {
+        assert!(catalog.asks(tool), "{tool}");
+        assert!(!catalog.driver_asks(tool), "{tool} asks with Shield's form");
+    }
+    assert!(!catalog.asks("status"));
+    assert!(
+        catalog
+            .clone()
+            .with_approvals([("policy_apply", Approval::Allow)])
+            .is_err()
+    );
+    let configured = catalog.with_approvals([("status", Approval::Ask)]).unwrap();
+    assert!(configured.driver_asks("status"));
+}
+
+#[test]
 fn doctor_nonblocking_storage_warnings_do_not_send_agents_to_repair() {
     let mut envelope = json!({"error":null,"data":{"repair_needed":false,"checks":[{"check":"object_storage","blocking":false}]}});
     assert!(messages::summary("doctor", None, &envelope).ends_with("1 warning."));

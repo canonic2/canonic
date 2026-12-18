@@ -76,6 +76,10 @@ pub(crate) struct SharedConfig {
     pub(crate) attribution: Attribution,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) skills: BTreeMap<String, super::skills::model::Values>,
+    /// Hub MCP tools set to ask before they run, or to run without asking;
+    /// `hub mcp serve` reads them when it starts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) approvals: BTreeMap<String, canonic_mcp_kit::Approval>,
 }
 
 fn attribution_is_empty(attribution: &Attribution) -> bool {

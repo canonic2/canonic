@@ -94,7 +94,7 @@ fn ios() -> Value {
 }
 pub(crate) fn document(local: bool) -> Value {
     object(
-        json!({"version":{"const":2},"ios":ios(),"projects":map(project(local),128),"services":map(service(local),128),"resources":map(object(json!({"path":text()}),if local {&[]} else {&["path"]}),128),"compatibility":object(json!({"v1":object(json!({"project":text(),"profiles":map(text(),128)}),&["project","profiles"])}),&[])}),
+        json!({"version":{"const":2},"approvals":{"type":"object","maxProperties":256,"additionalProperties":{"enum":["ask","allow"]}},"ios":ios(),"projects":map(project(local),128),"services":map(service(local),128),"resources":map(object(json!({"path":text()}),if local {&[]} else {&["path"]}),128),"compatibility":object(json!({"v1":object(json!({"project":text(),"profiles":map(text(),128)}),&["project","profiles"])}),&[])}),
         &["version"],
     )
 }

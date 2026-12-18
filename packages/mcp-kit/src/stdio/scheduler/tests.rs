@@ -39,6 +39,7 @@ fn scheduler_with_progress(frames: Vec<(u64, Value)>) -> (Scheduler, Session) {
                 deadline: Arc::default(),
                 read_only: true,
                 progress_token: None,
+                asks: false,
             },
             worker: 0,
             control: Arc::new(Control::new(Duration::from_mins(1))),

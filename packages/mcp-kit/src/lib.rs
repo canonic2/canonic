@@ -35,6 +35,7 @@
 //! # Ok::<(), canonic_mcp_kit::CatalogError>(())
 //! ```
 
+pub mod approval;
 pub mod apps;
 #[cfg(feature = "docs-build")]
 pub mod build;
@@ -50,6 +51,7 @@ pub mod modern;
 #[cfg(feature = "authorization-server")]
 pub mod oauth;
 pub mod page;
+pub mod pending;
 pub mod prompt;
 pub mod resource;
 pub mod rpc;
@@ -65,6 +67,7 @@ pub mod tool;
 #[cfg(all(feature = "worker-process", any(unix, windows)))]
 pub mod worker;
 
+pub use approval::{Approval, ApprovalError, Approvals, ToolApproval};
 pub use apps::{
     AppsCatalog, AppsError, ToolUi, UiCsp, UiMetadata, UiPermission, UiPermissions, UiResource,
     UiVisibility,

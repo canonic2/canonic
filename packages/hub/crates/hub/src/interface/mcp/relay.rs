@@ -275,7 +275,9 @@ impl Runs {
             Ok(prepared) => Ok((resume, prepared)),
             Err(error) => {
                 let mut resumes = self.resumes.lock().unwrap_or_else(PoisonError::into_inner);
-                if !self.disconnected.load(Ordering::Acquire) && resumes.len() < input::CAPACITY {
+                if !self.disconnected.load(Ordering::Acquire)
+                    && resumes.len() < canonic_mcp_kit::pending::CAPACITY
+                {
                     let index = index.min(resumes.len());
                     resumes.insert(index, (token.to_owned(), resume));
                 }
@@ -290,7 +292,7 @@ impl Runs {
         if self.disconnected.load(Ordering::Acquire) {
             return None;
         }
-        if resumes.len() == input::CAPACITY {
+        if resumes.len() == canonic_mcp_kit::pending::CAPACITY {
             resumes.pop_front();
         }
         resumes.push_back((token.clone(), resume));

@@ -50,6 +50,9 @@ pub(crate) struct Document {
     pub compatibility: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ios: Option<Value>,
+    /// MCP tools that ask before they run, or run without asking; read when the server starts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub approvals: BTreeMap<String, canonic_mcp_kit::Approval>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
