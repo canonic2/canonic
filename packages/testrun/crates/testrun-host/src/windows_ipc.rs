@@ -61,15 +61,23 @@ impl ScratchRoot {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        let anchor = path.join("manager.lock");
-        match fs::symlink_metadata(&anchor) {
-            Ok(_) => {
-                let lease = self.acquire()?;
-                lease.verify()?;
-                fs::remove_file(&anchor)?;
+        // A lease keeps two anchors; the exclusion anchor goes last so a
+        // concurrent acquirer never sees a liveness anchor without one.
+        let anchors = ["liveness.lock", "manager.lock"].map(|name| path.join(name));
+        let mut present = false;
+        for anchor in &anchors {
+            match fs::symlink_metadata(anchor) {
+                Ok(_) => present = true,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        }
+        if present {
+            let lease = self.acquire()?;
+            lease.verify()?;
+            for anchor in &anchors {
+                fs::remove_file(anchor)?;
+            }
         }
         fs::remove_dir(path)?;
         Ok(())
@@ -79,5 +87,25 @@ impl ScratchRoot {
 impl Drop for ScratchRoot {
     fn drop(&mut self) {
         let _ = self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ScratchRoot;
+
+    #[test]
+    fn close_removes_a_served_root_with_both_lease_anchors() {
+        let root = ScratchRoot::create().unwrap();
+        let directory = root.root.path().to_path_buf();
+        {
+            let lease = root.acquire().unwrap();
+            let endpoint = lease.bind(false).unwrap();
+            endpoint.unlink().unwrap();
+        }
+        assert!(directory.join("liveness.lock").exists());
+        root.close().unwrap();
+        assert!(!directory.exists());
+        root.close().unwrap();
     }
 }
