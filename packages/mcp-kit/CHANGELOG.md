@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.0
+
+- **Breaking:** the optional `worker-process` feature requires Process Kit 0.11. Its worker traits and `Origin::identity` use Process Kit types, so servers that implement them or name those types must depend on Process Kit 0.11 as well.
+
 ## 0.31.0
 
 - **Breaking:** `stdio::Options` has a new `generations` field with the `worker-process` feature. Code that builds `Options` with a struct literal must add `..Options::default()` or set the field.
