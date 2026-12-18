@@ -15,6 +15,7 @@ pub(super) struct Lifecycle {
     omitted_events: u64,
     events: VecDeque<(&'static str, u64)>,
     owned_children: owned_child::Children,
+    kill_requested: Option<Instant>,
 }
 impl Default for Lifecycle {
     fn default() -> Self {
@@ -26,12 +27,21 @@ impl Default for Lifecycle {
             omitted_events: 0,
             events: VecDeque::new(),
             owned_children: owned_child::Children::default(),
+            kill_requested: None,
         }
     }
 }
 impl Lifecycle {
     pub(super) fn elapsed_ms(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+    /// When the driver first logged that it is force-closing or killing its
+    /// browser. Kept apart from the bounded event list so loss cannot hide it.
+    /// A connection's driver launches one browser, so any such request means
+    /// that browser's orderly close is over.
+    #[cfg(any(windows, test))]
+    pub(super) fn kill_requested(&self) -> Option<Instant> {
+        self.kill_requested
     }
     pub(super) fn feed(&mut self, bytes: &[u8]) {
         for byte in bytes {
@@ -40,6 +50,14 @@ impl Lifecycle {
                     let elapsed = self.elapsed_ms();
                     let _ = self.owned_children.feed(&self.line, elapsed);
                     if let Some(phase) = phase(&self.line) {
+                        if matches!(
+                            phase,
+                            "browser_force_close_requested"
+                                | "browser_kill_requested"
+                                | "browser_group_kill_requested"
+                        ) {
+                            self.kill_requested.get_or_insert_with(Instant::now);
+                        }
                         if self.events.len() == MAX_EVENTS {
                             self.events.pop_front();
                             self.omitted_events = self.omitted_events.saturating_add(1);
@@ -216,6 +234,20 @@ mod tests {
         assert!(!snapshot.to_string().contains("Acme"));
         assert!(!snapshot.to_string().contains("pid"));
         assert_eq!(snapshot["partialLine"], false);
+    }
+    #[test]
+    fn driver_kill_request_is_remembered_beyond_event_loss_and_ignores_child_output() {
+        let mut lifecycle = Lifecycle::default();
+        lifecycle.feed(line("[err] <kill>").as_bytes());
+        lifecycle.feed(line("<gracefully close start>").as_bytes());
+        assert!(lifecycle.kill_requested().is_none());
+        lifecycle.feed(line("<forcefully close>").as_bytes());
+        let first = lifecycle.kill_requested().unwrap();
+        for _ in 0..MAX_EVENTS + 1 {
+            lifecycle.feed(line("<kill>").as_bytes());
+        }
+        assert_eq!(lifecycle.kill_requested(), Some(first));
+        assert!(lifecycle.snapshot()["omittedEvents"].as_u64().unwrap() > 0);
     }
     #[test]
     fn driver_lifecycle_evidence_rejects_child_output_and_incomplete_or_forged_lines() {

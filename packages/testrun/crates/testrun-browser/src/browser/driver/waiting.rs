@@ -7,7 +7,6 @@ use crate::browser::processes::Tracker;
 #[cfg(unix)]
 use std::sync::Mutex;
 use std::{collections::VecDeque, time::Duration};
-#[cfg(unix)]
 use tokio::time::Instant;
 
 const MAX_SAMPLES: usize = 32;
@@ -49,6 +48,19 @@ fn capture(root: u32, witnesses: &Tracker, diagnostics: &Mutex<Diagnostics>) -> 
 /// Once every witnessed browser process is gone, the closed-pipe driver owns
 /// nothing left to finalize; past this grace it is ended (owner decision).
 pub(super) const RELEASED_DRIVER_GRACE: Duration = Duration::from_secs(2);
+
+/// After the driver itself logs that it is force-closing or killing its
+/// browser, orderly finalization is over. If its kill has not emptied the
+/// owned job within this grace, Testrun ends the job (Windows).
+#[cfg(any(windows, test))]
+pub(super) const KILLED_BROWSER_GRACE: Duration = Duration::from_secs(3);
+
+/// Whether the driver's own browser kill is overdue at `now`.
+#[cfg(any(windows, test))]
+pub(super) fn driver_kill_overdue(requested: Option<Instant>, now: Instant) -> bool {
+    requested
+        .is_some_and(|requested| now.saturating_duration_since(requested) >= KILLED_BROWSER_GRACE)
+}
 
 /// The witness table includes the driver itself; only its descendants decide.
 /// Zombies count as gone: their processes have exited.
@@ -112,6 +124,22 @@ pub(super) async fn exit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_driver_kill_becomes_overdue_only_after_its_grace() {
+        let now = Instant::now();
+        assert!(!driver_kill_overdue(None, now));
+        assert!(!driver_kill_overdue(Some(now), now));
+        assert!(!driver_kill_overdue(
+            Some(now),
+            now + KILLED_BROWSER_GRACE - Duration::from_millis(1)
+        ));
+        assert!(driver_kill_overdue(Some(now), now + KILLED_BROWSER_GRACE));
+        // A request stamped after the sample is never overdue.
+        assert!(!driver_kill_overdue(
+            Some(now + Duration::from_secs(9)),
+            now
+        ));
+    }
     #[test]
     fn driver_lifecycle_process_samples_bound_loss_and_preserve_unknown_inspections() {
         let mut samples = Samples::default();

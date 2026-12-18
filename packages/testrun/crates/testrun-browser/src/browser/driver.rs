@@ -537,9 +537,12 @@ impl Driver {
 
     /// Close the pipe and wait for the unchanged driver's orderly browser
     /// finalizers. A timeout keeps the same process and stderr reader for retry;
-    /// it never force-kills a driver that may still own browser processes, and
-    /// ends one whose witnessed browser processes are all gone and that a fresh
-    /// observation finds without live descendants (`forced`).
+    /// it never force-kills a driver that may still own browser processes while
+    /// finalization is orderly, and ends one whose witnessed browser processes
+    /// are all gone and that a fresh observation finds without live descendants
+    /// (`forced`). On Windows it also ends the owned job once the driver has
+    /// logged its own browser kill and that kill has not emptied the job within
+    /// a short grace (`forced`).
     /// A failed descendant inspection still closes the pipe, so browsers
     /// finalize, but their release stays unknown and cleanup stays pending.
     pub async fn shutdown(&mut self, deadline: Instant) -> Result<Exit, Error> {
@@ -572,7 +575,10 @@ impl Driver {
             )
             .await?;
             #[cfg(windows)]
-            let status = self.owned.exit_after_eof(deadline).await?;
+            let status = self
+                .owned
+                .exit_after_eof(&self.diagnostics, deadline)
+                .await?;
             step(&mut self.shutdown_steps, "driver_exit");
             self.exit = Some(exit(status, self.owned.forced));
         }

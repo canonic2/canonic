@@ -5,6 +5,7 @@ use std::{
     io,
     os::windows::io::{AsHandle, OwnedHandle},
     process::ExitStatus,
+    sync::Mutex,
     time::Duration,
 };
 use tokio::{fs::File, process::Command, time::Instant};
@@ -77,7 +78,16 @@ impl OwnedChild {
         Ok(true)
     }
 
-    pub(super) async fn exit_after_eof(&mut self, deadline: Instant) -> Result<ExitStatus, Error> {
+    /// Waits for the driver after its pipe closed. The job is ended early in two
+    /// cases: the driver is alone past [`super::waiting::RELEASED_DRIVER_GRACE`],
+    /// or the driver logged its own browser kill and the job is still not empty
+    /// past [`super::waiting::KILLED_BROWSER_GRACE`]. That kill can stall on
+    /// Windows, where it runs through console helpers.
+    pub(super) async fn exit_after_eof(
+        &mut self,
+        diagnostics: &Mutex<super::Diagnostics>,
+        deadline: Instant,
+    ) -> Result<ExitStatus, Error> {
         let mut lone_since = None;
         loop {
             if let Some(status) = self.child.try_wait()? {
@@ -86,7 +96,14 @@ impl OwnedChild {
             if Instant::now() >= deadline {
                 return Err(Error::CleanupPending);
             }
-            if self.is_lone()? {
+            let kill_requested = diagnostics
+                .lock()
+                .expect("Private driver evidence")
+                .lifecycle
+                .kill_requested();
+            if super::waiting::driver_kill_overdue(kill_requested, Instant::now()) {
+                self.signal()?;
+            } else if self.is_lone()? {
                 let since = *lone_since.get_or_insert_with(Instant::now);
                 if since.elapsed() >= super::waiting::RELEASED_DRIVER_GRACE && self.is_lone()? {
                     self.signal()?;
