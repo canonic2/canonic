@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.2
+
+- The gallery and tests build for macOS 15 or later, through `MACOSX_DEPLOYMENT_TARGET` in the package's Cargo configuration. The library's own API and requirements are unchanged.
+- Update locked dependencies, including `unicode-segmentation` 1.14, `memchr` 2.8.4 and `getrandom` 0.4.4.
+- Restructure the README and guides as a user manual, with a getting-started guide, and move source development notes to `DEVELOPMENT.md`.
+- Document handing an existing terminal lease directly to a guided prompt, and make the PTY review-expiry test wait for the review selection reliably.
+
 ## 0.6.1
 
 - On Unix, a guided prompt or the gallery suspended with Ctrl-Z raises `SIGSTOP` on the thread that owns the terminal, and restores raw mode only once the process is back in the foreground. Before, another thread could take the process-directed stop while the terminal owner went on to restore raw mode.
