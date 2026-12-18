@@ -74,6 +74,12 @@ impl ClaudeRelay {
             usage: Usage::default(),
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn measured(mut self) -> Self {
+        self.measure = true;
+        self
+    }
 }
 
 impl RelayProtocol for ClaudeRelay {
@@ -198,11 +204,10 @@ impl RelayProtocol for ClaudeRelay {
     fn finish_usage(
         &mut self,
         outcome: Outcome,
-        _obs: &Observation,
+        obs: &Observation,
     ) -> (Tokens, Coverage, Option<String>) {
-        let complete = outcome == Outcome::Completed;
-        let (tokens, coverage) = self.usage.claude_counters(complete);
-        (tokens, coverage, self.usage.model.take())
+        self.usage
+            .claude_counters(outcome == Outcome::Completed, || obs.claude_usage())
     }
 }
 

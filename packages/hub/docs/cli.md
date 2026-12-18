@@ -20,6 +20,9 @@ Use `hub --help` to see the commands in your installed version and
 | Validate the project configuration | `hub config check` | [Project configuration](configuration.md) |
 | Connect the project’s agents | `hub setup` | [Set up Hub and your agents](agent-configuration.md) |
 | Find your project and workspace | `hub status` | [Where am I?](workspaces.md#see-where-you-are) |
+| See where agent tokens and time went | `hub report summary --last 7d` · `hub report compare --by agent claude codex` | [Summarize, compare and benchmark runs](agents.md#summarize-compare-and-benchmark-runs) |
+| Stop a build on an agent regression | `hub report benchmark --baseline FILE --max-token-regression-pct 15 --check` | [Summarize, compare and benchmark runs](agents.md#summarize-compare-and-benchmark-runs) |
+| Export agent runs | `hub report export --last 30d --format csv` | [Export runs](agents.md#export-runs) |
 | Read a saved operation | `hub operation show OPERATION_ID --json` | [Troubleshoot Hub](troubleshooting.md) |
 | Check the host and project | `hub doctor` | [Troubleshoot Hub](troubleshooting.md) |
 | Lint agent instructions, rules and skills | `hub lint` · `hub lint --path DIR --agent agy` | [Check agent instructions](agent-configuration.md#check-agent-instructions) |
@@ -53,7 +56,8 @@ and [agent configuration locations](agent-configuration.md#configuration-locatio
 
 Most commands that accept `--json` return a versioned envelope. Read `data`
 after an `ok: true` result, and inspect `error.code` and `error.context`
-on a refusal. For an operation that continues past the initial reply,
+on a refusal. `hub report benchmark --check` exits with status 1 when a
+group fails, with or without `--json`. For an operation that continues past the initial reply,
 keep the returned operation ID and check its phase. For a stop, check
 `data.stop_outcome` to tell whether cleanup finished.
 

@@ -1,8 +1,8 @@
 //! Canonical per-run records and their disposable search index.
 
 use super::{
-    ExecutionMetadata, Filters, MAX_EXECUTIONS, Metadata, Report, VERSION, model_label,
-    overall_outcome, settings,
+    Coverage, ExecutionMetadata, Filters, MAX_EXECUTIONS, Metadata, Normalized, Report, VERSION,
+    model_label, overall_outcome, settings,
 };
 use crate::{
     features::pagination,
@@ -20,9 +20,13 @@ use std::{
 };
 
 const DIRECTORY: &str = "run-reports";
-const INDEX_VERSION: u32 = 1;
+/// Version 2 adds timings, counters and parent IDs. Any other version is
+/// rebuilt from the canonical record on its next read.
+const INDEX_VERSION: u32 = 2;
 const TASK_PREVIEW: usize = 16;
 const MAX_SCAN: usize = 256;
+/// Aggregates read at most this many newest reports and say when they stop early.
+const MAX_ANALYSIS: usize = 10_000;
 const MAX_REPORT_BYTES: usize = 256 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -485,6 +489,87 @@ pub(crate) fn list(root: &Path, filter: &Filters, page: &pagination::Arguments) 
     Ok(result)
 }
 
+/// Index rows of every report matching `filter`, newest first, for aggregate
+/// views. Each row comes from its index sidecar when that is current.
+#[derive(Default)]
+pub(super) struct Scanned {
+    pub(super) rows: Vec<Metadata>,
+    pub(super) unavailable_total: usize,
+    pub(super) unavailable: Vec<Value>,
+    /// The scan stopped at the analysis limit with older candidates left.
+    pub(super) truncated: bool,
+}
+
+/// Hub's report IDs start with the complement of the report's start second,
+/// so they sort newest first and reports newer than `before` are skipped
+/// without reading them. The limit counts matching reports, so an old window
+/// behind many newer reports is still reached.
+pub(super) fn scan(root: &Path, filter: &Filters) -> Result<Scanned> {
+    scan_up_to(root, filter, MAX_ANALYSIS)
+}
+
+pub(super) fn scan_up_to(root: &Path, filter: &Filters, limit: usize) -> Result<Scanned> {
+    filter.validate()?;
+    let Some(store) = Store::open(root, Access::Read)? else {
+        return Ok(Scanned::default());
+    };
+    let mut scanned = Scanned::default();
+    let mut unavailable = Unavailable::default();
+    for id in store.candidates(None, usize::MAX)? {
+        let start = encoded_start(&id);
+        if filter
+            .before
+            .is_some_and(|before| start.is_some_and(|start| start >= before))
+        {
+            continue;
+        }
+        let older = filter
+            .since
+            .is_some_and(|since| start.is_some_and(|start| start < since));
+        if scanned.rows.len() == limit {
+            scanned.truncated = !older;
+            break;
+        }
+        let Some(row) = unavailable.metadata(&store, &id) else {
+            continue;
+        };
+        // Once a verified ID is older than the window, every later one is too.
+        if older && start == Some(row.started_at) {
+            break;
+        }
+        if filter.matches(&row) {
+            scanned.rows.push(row);
+        }
+    }
+    scanned.unavailable_total = unavailable.total;
+    scanned.unavailable = unavailable.items;
+    Ok(scanned)
+}
+
+/// Saves a complete canonical record and its index, as settlement would.
+#[cfg(test)]
+pub(super) fn write_fixture(root: &Path, report: &Report) {
+    Store::open(root, Access::Create)
+        .unwrap()
+        .unwrap()
+        .write(report)
+        .unwrap();
+}
+
+/// The index sidecar's path for a record, for upgrade tests.
+#[cfg(test)]
+pub(super) fn index_path(root: &Path, id: &str) -> PathBuf {
+    root.join(DIRECTORY)
+        .join("records")
+        .join(format!("{id}.index"))
+}
+
+fn encoded_start(id: &str) -> Option<u64> {
+    u64::from_str_radix(id.get(..16)?, 16)
+        .ok()
+        .map(|complement| u64::MAX - complement)
+}
+
 pub(crate) fn show(root: &Path, id: &str) -> Result<Value> {
     super::id(id)?;
     let report = Store::open(root, Access::Read)?
@@ -497,6 +582,26 @@ pub(crate) fn show(root: &Path, id: &str) -> Result<Value> {
     let mut result = serde_json::to_value(&report)?;
     result["outcome"] = json!(outcome);
     result["wall_elapsed_ms"] = json!(report.executions[0].elapsed_ms);
+    // Comparable counts beside each provider's raw counters; measured rows only.
+    let mut total = Normalized::default();
+    for (index, execution) in report.executions.iter().enumerate() {
+        if execution.facets.coverage == Coverage::Unknown {
+            continue;
+        }
+        let tokens = Normalized::from_raw(execution.facets.agent, execution.tokens);
+        total.add(&tokens);
+        result["executions"][index]["normalized_tokens"] = tokens.view();
+    }
+    let coverage = Coverage::combined(
+        report.executions.iter().map(|row| row.facets.coverage),
+        report.omitted_executions,
+    );
+    result["coverage"] = json!(coverage);
+    result["tokens"] = if coverage == Coverage::Unknown {
+        Value::Null
+    } else {
+        total.view()
+    };
     Ok(result)
 }
 

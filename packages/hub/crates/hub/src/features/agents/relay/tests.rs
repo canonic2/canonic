@@ -276,10 +276,25 @@ fn run_protocol(
     filter: Filter,
     stop: StopCheck,
 ) -> (Run, UnixStream, UnixStream) {
+    run_with(protocol, filter, stop, false)
+}
+
+fn run_with(
+    protocol: Box<dyn RelayProtocol>,
+    filter: Filter,
+    stop: StopCheck,
+    measure: bool,
+) -> (Run, UnixStream, UnixStream) {
     let (stream, peer) = UnixStream::pair().unwrap();
     let (owner, parent) = UnixStream::pair().unwrap();
     let run = Run {
-        io: Connection::new(ProtocolSession::fixture(stream, owner), filter, false, stop).unwrap(),
+        io: Connection::new(
+            ProtocolSession::fixture(stream, owner),
+            filter,
+            measure,
+            stop,
+        )
+        .unwrap(),
         protocol,
         root: "/workspace".into(),
         workspace: "workspace".into(),
@@ -555,6 +570,108 @@ fn acp_lifecycle_streams_chunks_ignores_load_replay_and_reports_usage() {
             )
         );
     }
+}
+
+fn claude_assistant(id: &str, session: &str, output: u64) -> Value {
+    json!({"type":"assistant","session_id":session,"parent_tool_use_id":null,"message":{
+        "id":id,"model":"claude-observed","content":[],
+        "usage":{"input_tokens":10,"output_tokens":output,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}
+    }})
+}
+
+/// A measured Claude run whose peer has sent `init` and then `frames`.
+fn claude_turn(frames: &[Value]) -> (Run, UnixStream, UnixStream) {
+    let (run, mut peer, parent) = run_with(
+        Box::new(ClaudeRelay::fixture().measured()),
+        Filter::Claude,
+        Arc::new(|| None),
+        true,
+    );
+    send_wire_frame(
+        &mut peer,
+        &json!({"type":"system","subtype":"init","session_id":"session"}),
+    );
+    for frame in frames {
+        send_wire_frame(&mut peer, frame);
+    }
+    (run, peer, parent)
+}
+
+/// Advances until the driver settles the turn or has read every queued frame.
+fn drain(run: &mut Run) -> Option<Value> {
+    (0..3).find_map(|_| run.advance(Duration::from_millis(200)).unwrap())
+}
+
+#[test]
+fn claude_turns_without_a_result_keep_partial_usage_from_each_api_message_once() {
+    let (mut turn, mut peer, _parent) = claude_turn(&[
+        claude_assistant("msg-1", "session", 1),
+        // The same API message again, with its final usage.
+        claude_assistant("msg-1", "session", 7),
+        claude_assistant("msg-2", "session", 3),
+        claude_assistant("msg-3", "other-session", 1_000),
+        {
+            let mut subagent = claude_assistant("msg-5", "session", 1_000);
+            subagent["parent_tool_use_id"] = json!("toolu-1");
+            subagent
+        },
+        json!({"type":"assistant","session_id":"session","message":{"id":"msg-4","content":[]}}),
+    ]);
+    send_wire_frame(
+        &mut peer,
+        &json!({"type":"control_cancel_request","request_id":"absent"}),
+    );
+    assert!(drain(&mut turn).is_none());
+    let (tokens, coverage, model) = turn
+        .protocol
+        .finish_usage(Outcome::Interrupted, turn.io.observation());
+    assert_eq!(
+        tokens,
+        Tokens {
+            input: Some(20),
+            output: Some(10),
+            cache_read_input: Some(200),
+            cache_write_input: Some(10),
+            reasoning_output: None,
+        }
+    );
+    assert_eq!(coverage, Coverage::Partial);
+    assert_eq!(model.as_deref(), Some("claude-observed"));
+
+    // Without measurement nothing is observed, and the turn stays unknown.
+    let (mut unmeasured, mut peer, _parent) = run(TestKind::Claude);
+    send_wire_frame(
+        &mut peer,
+        &json!({"type":"system","subtype":"init","session_id":"session"}),
+    );
+    send_wire_frame(&mut peer, &claude_assistant("msg-1", "session", 1));
+    send_wire_frame(
+        &mut peer,
+        &json!({"type":"control_cancel_request","request_id":"absent"}),
+    );
+    assert!(drain(&mut unmeasured).is_none());
+    let (_, coverage, _) = unmeasured
+        .protocol
+        .finish_usage(Outcome::Cancelled, unmeasured.io.observation());
+    assert_eq!(coverage, Coverage::Unknown);
+}
+
+#[test]
+fn a_claude_result_stays_authoritative_over_observed_messages() {
+    let (mut turn, mut peer, _parent) = claude_turn(&[claude_assistant("msg-1", "session", 1)]);
+    send_wire_frame(
+        &mut peer,
+        &json!({"type":"result","subtype":"success","is_error":false,"session_id":"session",
+            "result":"done","usage":{"input_tokens":1,"output_tokens":2,
+            "cache_read_input_tokens":3,"cache_creation_input_tokens":4}}),
+    );
+    let settled = drain(&mut turn).expect("completed");
+    assert_eq!(settled["outcome"], "completed");
+    let (tokens, coverage, _) = turn
+        .protocol
+        .finish_usage(Outcome::Completed, turn.io.observation());
+    assert_eq!((tokens.input, tokens.output), (Some(1), Some(2)));
+    assert_eq!(coverage, Coverage::Complete);
 }
 
 #[test]

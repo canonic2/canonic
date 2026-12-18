@@ -160,7 +160,9 @@ fn dispatch(cli: &Cli) -> ExitCode {
                                 && data["exit_status"]
                                     .as_u64()
                                     .is_some_and(|status| status != 0)
-                            || matches!(command, Command::Lint(_)) && data["passed"] == false,
+                            || matches!(command, Command::Lint(_)) && data["passed"] == false
+                            || matches!(command, Command::Report { .. })
+                                && output::report_status(&data) != 0,
                     ),
                 )
             } else if configuration_command(command) {

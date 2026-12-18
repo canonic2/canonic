@@ -1,9 +1,13 @@
 //! Project-local foreground agent reports. The report ID is independent of
 //! task revisions and the lifetime of the originating workspace.
 
+mod analysis;
+mod export;
 mod storage;
 #[cfg(test)]
 mod tests;
+pub(crate) mod time;
+mod tokens;
 
 use crate::{
     features::{
@@ -12,9 +16,12 @@ use crate::{
     },
     workspaces::{Error, Result, model, project},
 };
+pub(crate) use analysis::{BenchmarkArgs, CompareArgs, SummaryArgs};
+pub(crate) use export::ExportArgs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
+use tokens::Normalized;
 
 #[cfg(target_os = "macos")]
 pub(crate) use storage::Measurement;
@@ -28,11 +35,11 @@ pub(crate) const MODEL_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$";
 #[derive(Clone, Debug, Default, PartialEq, Eq, clap::Args, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Filters {
-    /// Earliest start time, inclusive, as Unix seconds in UTC.
-    #[arg(long)]
+    /// Earliest report start, inclusive: Unix seconds, a UTC date or an RFC 3339 time.
+    #[arg(long, value_parser = time::instant)]
     pub(crate) since: Option<u64>,
-    /// Latest start time, exclusive, as Unix seconds in UTC.
-    #[arg(long)]
+    /// Latest report start, exclusive: Unix seconds, a UTC date or an RFC 3339 time.
+    #[arg(long, value_parser = time::instant)]
     pub(crate) before: Option<u64>,
     /// Task ID (the workspace ID).
     #[arg(long)]
@@ -164,12 +171,55 @@ pub(crate) enum Outcome {
     Cancelled,
 }
 
+impl Outcome {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Incomplete => "incomplete",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Coverage {
     Unknown,
     Partial,
     Complete,
+}
+
+impl Coverage {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Partial => "partial",
+            Self::Complete => "complete",
+        }
+    }
+
+    /// The coverage of several executions together: complete only when every
+    /// one is complete and none was omitted, unknown only when none is measured.
+    fn combined(rows: impl Iterator<Item = Self>, omitted: u64) -> Self {
+        let (mut complete, mut unknown, mut total) = (0, 0, 0);
+        for row in rows {
+            total += 1;
+            match row {
+                Self::Complete => complete += 1,
+                Self::Unknown => unknown += 1,
+                Self::Partial => {}
+            }
+        }
+        if unknown == total {
+            Self::Unknown
+        } else if complete == total && omitted == 0 {
+            Self::Complete
+        } else {
+            Self::Partial
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +290,8 @@ struct Report {
     executions: Vec<Execution>,
 }
 
+/// The disposable index row of one report: everything list, summary,
+/// compare, benchmark and export read, so they never reopen the canonical record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Metadata {
@@ -247,6 +299,7 @@ struct Metadata {
     task_id: String,
     started_at: u64,
     last_activity: u64,
+    wall_elapsed_ms: Option<u64>,
     omitted_executions: u64,
     executions: Vec<ExecutionMetadata>,
 }
@@ -255,7 +308,19 @@ struct Metadata {
 #[serde(deny_unknown_fields)]
 struct ExecutionMetadata {
     id: String,
+    parent_execution_id: Option<String>,
+    started_at: u64,
+    ended_at: Option<u64>,
+    elapsed_ms: Option<u64>,
+    input_wait_ms: Option<u64>,
+    tokens: Tokens,
     facets: Facets,
+}
+
+impl ExecutionMetadata {
+    fn normalized(&self) -> Normalized {
+        Normalized::from_raw(self.facets.agent, self.tokens)
+    }
 }
 
 impl Report {
@@ -270,12 +335,19 @@ impl Report {
                 .map(|execution| execution.ended_at.unwrap_or(execution.started_at))
                 .max()
                 .expect("report has a root execution"),
+            wall_elapsed_ms: self.executions[0].elapsed_ms,
             omitted_executions: self.omitted_executions,
             executions: self
                 .executions
                 .iter()
                 .map(|execution| ExecutionMetadata {
                     id: execution.id.clone(),
+                    parent_execution_id: execution.parent_execution_id.clone(),
+                    started_at: execution.started_at,
+                    ended_at: execution.ended_at,
+                    elapsed_ms: execution.elapsed_ms,
+                    input_wait_ms: execution.input_wait_ms,
+                    tokens: execution.tokens,
                     facets: execution.facets.clone(),
                 })
                 .collect(),
@@ -290,10 +362,30 @@ impl Metadata {
             self.executions.iter().map(|row| row.facets.outcome),
             self.omitted_executions,
         );
+        let coverage = Coverage::combined(
+            self.executions.iter().map(|row| row.facets.coverage),
+            self.omitted_executions,
+        );
+        let mut tokens = Normalized::default();
+        for row in self
+            .executions
+            .iter()
+            .filter(|row| row.facets.coverage != Coverage::Unknown)
+        {
+            tokens.add(&row.normalized());
+        }
+        let evidence = &root.facets.evidence;
         json!({
             "id":self.id, "task_id":self.task_id, "workspace_id":self.task_id,
             "started_at":self.started_at, "outcome":outcome, "agent":root.facets.agent,
             "execution_count":self.executions.len(), "omitted_executions":self.omitted_executions,
+            "wall_elapsed_ms":self.wall_elapsed_ms, "coverage":coverage,
+            "model":root.facets.model, "category":evidence.category, "role":evidence.role,
+            "skill":evidence.skill,
+            "tokens":(coverage != Coverage::Unknown).then(|| json!({
+                "total":tokens.total, "non_cache_read":tokens.non_cache_read(),
+                "output":tokens.output, "cache_hit_rate":tokens.cache_hit_rate(),
+            })),
         })
     }
 }
@@ -440,6 +532,14 @@ pub enum Command {
     },
     /// Show one foreground agent report.
     Show { id: String },
+    /// Summarize project health, token use and time by agent, model, skill or time.
+    Summary(SummaryArgs),
+    /// Compare two cohorts of executions: two agents, models or skills, or two time windows.
+    Compare(CompareArgs),
+    /// Score efficiency, latency and reliability per group, optionally against a baseline.
+    Benchmark(BenchmarkArgs),
+    /// Write matching executions or grouped rows as CSV, JSON Lines or Markdown.
+    Export(ExportArgs),
     /// Delete a saved report. Pass --yes to perform the deletion.
     Delete {
         id: String,
@@ -458,6 +558,10 @@ impl Command {
         match self {
             Self::List { filters, page } => list(root, filters, page),
             Self::Show { id } => show(root, id),
+            Self::Summary(args) => analysis::summary(root, args),
+            Self::Compare(args) => analysis::compare(root, args),
+            Self::Benchmark(args) => analysis::benchmark(root, args),
+            Self::Export(args) => export::run(root, args),
             Self::Delete { id, yes } => delete(root, id, *yes),
             Self::Prune { yes } => prune(root, *yes),
         }

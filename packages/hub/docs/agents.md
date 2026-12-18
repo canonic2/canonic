@@ -280,11 +280,96 @@ verify. Child durations can overlap, so read wall time from
 Missing counters are null. Codex resumed turns need a cumulative baseline
 from the preceding turn. Hub verifies the preceding turn before launch and
 checks adjacency when the new turn ends. Claude's result supplies turn
-counters.
+counters. When a Claude turn is cancelled, interrupted or fails before its
+result, Hub keeps the usage of the messages Claude streamed so far, with
+`partial` coverage.
 Model names appear when the native evidence supports the attribution.
-Provider cache counters follow their respective provider's definitions.
 Each execution carries its own counters so overlapping provider aggregates
 stay separate.
+
+Raw counters follow each provider's definitions: Claude's `input` excludes
+cache reads and writes, while Codex's `input` includes cache reads and its
+`output` includes reasoning. To compare agents, read the `tokens` summary that
+`report list` items carry, or the `tokens` and `normalized_tokens` fields of
+`report_show`. They use one shape for every agent: `total_input` (uncached
+plus cache reads plus cache writes), `output` (including reasoning), `total`,
+`non_cache_read` (everything except cache reads) and `cache_hit_rate`.
+Unmeasured executions have no such summary.
+
+#### Summarize, compare and benchmark runs
+
+`hub report summary` answers where the tokens and time went. It prints the
+selection's health (runs, outcomes, token coverage, unmeasured unfinished
+runs), totals and one row per group, then the runs that used the most tokens:
+
+```sh
+hub report summary --last 7d
+hub report summary --last 30d --group-by agent,skill --sort non_cache_read
+hub report summary --since 2026-12-01 --group-by week --agent codex
+```
+
+Group by up to four of `agent`, `model`, `skill`, `role`, `category`,
+`outcome`, `coverage`, `task`, `day` and `week`. Sort by `total_tokens`,
+`non_cache_read`, `output`, `avg_tokens`, `p95_tokens`, `elapsed_ms`,
+`p95_elapsed_ms`, `runs`, `completion_rate` or `cache_hit_rate`. Times accept
+Unix seconds, a UTC date or an RFC 3339 time; `--last` takes `s`, `m`, `h`,
+`d` or `w`. Token averages and percentiles cover measured runs only, while run
+counts include every run, so check coverage before reading a small sample.
+
+`hub report compare` puts two sets of runs side by side, with the change in
+each metric and which side it favors:
+
+```sh
+hub report compare --by agent claude codex --breakdown skill
+hub report compare --by model gpt-5 gpt-5-mini --skill code-review
+hub report compare --window 7d
+hub report compare --baseline-before 2026-12-01 --candidate-since 2026-12-01
+```
+
+`--by` compares two values of `agent`, `model`, `skill`, `role` or
+`category` under the same filters. `--window 7d` compares the last seven days
+with the seven before. `--breakdown` pairs the two sides within each value of
+another dimension. Warnings flag small samples and uneven coverage.
+
+`hub report benchmark` scores each group for token efficiency, latency and
+reliability, with a pass, warn or fail verdict. Save a baseline, then check
+later runs against it:
+
+```sh
+hub report benchmark --last 30d --save-baseline bench/baseline.json
+hub report benchmark --last 7d --baseline bench/baseline.json \
+  --max-token-regression-pct 15 --max-latency-regression-pct 25 \
+  --min-completion-rate 0.8 --check
+```
+
+A baseline can also be a time window: `--since 2026-12-01
+--baseline-before 2026-12-01` scores the runs since December 1 against the
+runs that started earlier. The two windows can't overlap. A group whose
+baseline used zero tokens or time fails a regression limit on any increase. With `--check`, a failed
+group makes the command exit with status 1, also with `--json`, so a script or
+CI job can stop on a regression. The baseline must use the same `--group-by`.
+
+The MCP tools `report_summary`, `report_compare` and `report_benchmark` take
+the same options in snake case, with times in Unix seconds. They read no
+baseline files and write none.
+
+#### Export runs
+
+`hub report export` writes every matching execution, or one row per group with
+`--group-by`, as `csv` (the default), `jsonl` or `markdown`:
+
+```sh
+hub report export --last 30d > runs.csv
+hub report export --last 30d --group-by agent,model --format markdown
+hub report export --agent claude --format jsonl --output claude-runs.jsonl
+```
+
+Rows hold report, task and execution IDs, labels, outcome, coverage, timings
+and both raw and comparable counters. `--output` replaces the file. When
+rows are left out (an unreadable report, or more than 10,000 matching
+reports), Hub prints a warning to standard error so redirected output stays
+clean. Exports leave out prompts, responses and native session IDs, and CSV
+cells that a spreadsheet would run as a formula start with `'`.
 
 The originating task links to its latest reports. You can still list reports
 by task ID after workspace removal or task forgetting. Reports contain
