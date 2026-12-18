@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.89.0
+
+- `hub workspace create` and `workspace_create` accept a branch, pull request or task instead of a name: a local or remote branch, a GitHub pull request or issue URL, `owner/repo#number`, or a full Trello card URL. Hub derives the workspace name and branch from the reference, checks out a pull request's head (including fork pull requests), and uses an issue's title and URL as the task goal and description. Explicit `--branch`, revision, goal and description options still take precedence. GitHub references need an authenticated `gh` and one matching project remote.
+- Gate-backed workspace creation and removal no longer fail with `gate_timeout` while other workspaces are being created or removed in the same project. Each Gate call now waits its turn, with a 60-minute deadline that only ends a call that hangs.
+- Recovering an interrupted process now releases its ports reliably.
+
 ## 0.88.0
 
 - Breaking change: plain `hub setup` reuses the checkout's saved agent selection. Use `hub setup --select` to reopen the picker. Removing integrations saves an empty selection so repeat setup leaves them disconnected.
