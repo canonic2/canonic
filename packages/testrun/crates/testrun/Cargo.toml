@@ -35,7 +35,7 @@ canonic-testrun-native = { path = "../testrun-native" }
 canonic-testrun-host = { path = "../testrun-host" }
 canonic-testrun-diagnostics = { path = "../testrun-diagnostics" }
 canonic-testrun-foundation = { path = "../testrun-foundation" }
-canonic-agent-kit = { path = "../../../agent-kit", version = "0.12.0" }
+canonic-agent-kit = { path = "../../../agent-kit", version = "0.13.0" }
 canonic-process-kit = { path = "../../../process-kit", version = "0.11.0" }
 canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.31.0" }
 canonic-tui-kit = { path = "../../../tui-kit", version = "0.6.0" }

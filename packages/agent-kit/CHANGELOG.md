@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.0
+
+- Setup reuses matching project definitions without a local ownership receipt and keeps them unowned, so removal remains refused. Products that need no prompt hook can also reuse a plain stdio definition with the expected command and arguments without granting tool approvals.
+- Added `offer_hub_publication` to offer reviewed publication of a newly written project definition through a co-installed Hub. It requires an interactive terminal, asks before starting Hub, and preserves registration if publication fails.
+- Interactive project setup selects Hub automatically when it is the sole default under an exclusive-route policy. Unchanged registration checks use a shorter confirmation message when no version requirements or other registrations need attention.
+
 ## 0.12.0
 
 - Added the `access` module for agents' native directory-access settings: per-agent destinations (Claude Code `permissions.additionalDirectories`, Codex `writable_roots`, Gemini CLI `context.includeDirectories`, OpenCode version 1 `permission.external_directory`), root validation, parent collapse, and an owned merge that adds only missing entries, withdraws one occurrence of each owned root and preserves user entries, duplicates and surrounding settings. OpenCode allow maps keep their pattern order, and roots that would widen access there are not granted. A withdrawal that empties the setting removes it, and its parent object when nothing else is left.
