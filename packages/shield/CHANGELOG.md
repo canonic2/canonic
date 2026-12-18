@@ -1,5 +1,24 @@
 # Shield changelog
 
+## 0.90.0
+
+### MCP server
+
+- A new `approvals` setting in `config.yml` or `config.local.yml` chooses which of Shield's own MCP tools ask you before they run. Set a tool such as `pack_list` to `ask`, and the agent shows its arguments in a form before the call runs. Tools that change policy or settings always ask, and a setting that allows one of them, or names a tool Shield doesn't publish, stops the MCP server with an error. Reconnect the server after changing it. See [settings](docs/policy-files.md#settings).
+
+### Agent hooks
+
+- Read-only and reviewable commands near protected paths follow ordinary policy instead of being treated as changes. This covers `cd`, `pushd`, `realpath`, `readlink`, `df`, `du`, `dirname` and `basename`, `git hash-object` without `-w`, `git archive` scoped to the paths it names, and `cherry-pick` or `revert` with `--continue`, `--skip` or `--abort`. Branch switches in other checkouts no longer refuse when the project's policy covers private state.
+- Restoring a policy file with `--git-dir` and `--work-tree` in the project or one of its Hub checkouts opens the one-time review instead of a refusal.
+- `mcp serve` is refused only when the program may be Shield itself. Gate, Hub, Testrun and Workbench servers launched plainly follow ordinary policy.
+- When an MCP call comes from outside the project and the host doesn't report its session folder, the refusal tells the agent to change back to the project folder instead of running doctor.
+
+### Antigravity CLI
+
+- Shield decides MCP calls to servers configured in Antigravity's own `mcp_config.json` files, so calls your permission packs allow run without Antigravity's own prompt. Servers with headers or OAuth, and sessions with more than one workspace folder, keep Antigravity's prompt. Status and doctor list the servers Shield found. See [Gemini CLI and Antigravity CLI](docs/google-agents.md).
+- Commands that request `BypassSandbox`, such as `gh`, follow policy like other commands instead of falling back to Antigravity's prompt.
+- An empty MCP settings file, which Antigravity creates for new users, no longer makes setup refuse.
+
 ## 0.89.0
 
 ### Permission packs
