@@ -1,11 +1,14 @@
 //! JSON lines over a managed workspace pipe, with bounded frames and foreground ownership.
 
 use super::{
-    Stop, StopCheck, acp, adapter::MAX_TEXT_BYTES, claude, codex, error, request_cancelled,
-    usage::CodexSnapshots,
+    Stop, StopCheck, acp,
+    adapter::MAX_TEXT_BYTES,
+    claude, codex, error, request_cancelled,
+    usage::{ClaudeMessages, CodexSnapshots},
 };
 use crate::{
     execution::process::terminal::{DATA, MAX_FRAME, read_frame, write_frame},
+    features::reporting::Tokens,
     workspaces::{Error, Result, client::agent_terminal::ProtocolSession},
 };
 use serde_json::Value;
@@ -57,6 +60,7 @@ pub(super) struct Observation(Arc<Mutex<Option<Capture>>>);
 enum Capture {
     Codex(Box<CodexCapture>),
     Acp(AcpCapture),
+    Claude(ClaudeMessages),
 }
 
 impl Capture {
@@ -64,6 +68,7 @@ impl Capture {
         match self {
             Self::Codex(codex) => codex.record(frame),
             Self::Acp(acp) => acp.record(frame),
+            Self::Claude(claude) => claude.record(frame),
         }
     }
 }
@@ -173,6 +178,14 @@ impl Observation {
         }
     }
 
+    /// Usage from the bound Claude session's `assistant` frames.
+    pub(super) fn claude_usage(&self) -> (Tokens, Option<String>) {
+        match self.capture().as_ref() {
+            Some(Capture::Claude(claude)) => claude.total(),
+            _ => (Tokens::default(), None),
+        }
+    }
+
     pub(super) fn codex_usage(&self, turn: Option<&str>) -> (CodexSnapshots, bool) {
         match self.capture().as_ref() {
             Some(Capture::Codex(capture)) if turn.is_some() && capture.turn.as_deref() == turn => {
@@ -218,6 +231,10 @@ impl Connection {
         let stream = session.stream.try_clone()?;
         let (send, frames) = mpsc::sync_channel(16);
         let observation = Observation::default();
+        if measure && filter == Filter::Claude {
+            // Bound before the reader starts, so no early frame goes unseen.
+            *observation.capture() = Some(Capture::Claude(ClaudeMessages::default()));
+        }
         let source = observation.clone();
         let reader = thread::Builder::new().spawn(move || {
             read(&stream, &send, &source, filter, measure);
@@ -353,6 +370,7 @@ fn read(
                             Some("thread/tokenUsage/updated" | "model/rerouted")
                         ))
                         || (filter == Filter::Acp && acp::chunk_update(frame))
+                        || (measure && filter == Filter::Claude && frame["type"] == "assistant")
                 });
                 if !protocol && !observed {
                     continue;

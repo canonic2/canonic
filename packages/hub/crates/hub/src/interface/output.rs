@@ -11,7 +11,9 @@ use serde_json::Value;
 use std::{collections::BTreeMap, fmt::Write as _, io::IsTerminal};
 
 mod configuration;
+mod reports;
 pub(crate) use crate::interface::output::configuration::render as config;
+pub(crate) use reports::status as report_status;
 
 /// Color and symbol choices for one invocation.
 #[derive(Debug, Clone, Copy)]
@@ -303,6 +305,7 @@ fn render_body(command: &Command, data: &Value, style: Style) -> (String, u8) {
                 Some("cancelled" | "failed" | "recovery_required")
             )),
         ),
+        Command::Report { command } => reports::render(command, data, style),
         Command::Setup(_) => (config(data), 0),
         Command::Mcp {
             command: crate::interface::cli::McpCommand::Catalog { .. },

@@ -29,6 +29,78 @@ fn mcp_report_list_accepts_whole_json_numbers_and_refuses_overflow() {
     assert!(client.close().success());
 }
 
+#[test]
+fn mcp_report_views_summarize_compare_and_score_without_writing() {
+    let project = tempfile::tempdir().unwrap();
+    let mut client = Client::start(&project.path().join("state"), project.path(), json!({}));
+    let root = project.path();
+    let summary = client.call(
+        "report_summary",
+        json!({"project":root,"last":"7d","group_by":["agent","day"],"sort":"runs","top":2.0}),
+    );
+    assert_eq!(summary["ok"], true, "{summary}");
+    assert_eq!(summary["data"]["health"]["reports"], 0, "{summary}");
+    assert_eq!(
+        summary["data"]["group_by"],
+        json!(["agent", "day"]),
+        "{summary}"
+    );
+    assert_eq!(
+        summary["data"]["warnings"][0]["code"], "no_matches",
+        "{summary}"
+    );
+    let compare = client.call(
+        "report_compare",
+        json!({"project":root,"by":["agent","claude","codex"],"breakdown":"skill"}),
+    );
+    assert_eq!(compare["data"]["split"]["dimension"], "agent", "{compare}");
+    let windows = client.call("report_compare", json!({"project":root,"window":"1d"}));
+    assert_eq!(windows["data"]["split"]["mode"], "time", "{windows}");
+    let benchmark = client.call(
+        "report_benchmark",
+        json!({"project":root,"since":1_700_000_000,"baseline_before":1_700_000_000,"max_token_regression_pct":10}),
+    );
+    assert_eq!(benchmark["data"]["check"]["enforced"], false, "{benchmark}");
+    let overlapping = client.call(
+        "report_benchmark",
+        json!({"project":root,"baseline_before":1_700_000_000,"max_token_regression_pct":10}),
+    );
+    assert_eq!(
+        overlapping["error"]["code"], "invalid_arguments",
+        "{overlapping}"
+    );
+    let crossing = client.call(
+        "report_compare",
+        json!({"project":root,"baseline_since":100,"baseline_before":300,"candidate_since":200}),
+    );
+    assert_eq!(crossing["error"]["code"], "invalid_arguments", "{crossing}");
+    for (tool, arguments) in [
+        ("report_compare", json!({"project":root})),
+        (
+            "report_compare",
+            json!({"project":root,"by":["agent","claude","codex"],"window":"1d"}),
+        ),
+        (
+            "report_summary",
+            json!({"project":root,"since":1,"last":"1h"}),
+        ),
+        ("report_summary", json!({"project":root,"top":17})),
+        (
+            "report_benchmark",
+            json!({"project":root,"max_latency_regression_pct":5}),
+        ),
+    ] {
+        let refused = client.call(tool, arguments.clone());
+        assert_eq!(
+            refused["error"]["code"], "invalid_arguments",
+            "{tool} {arguments} {refused}"
+        );
+    }
+    // Reading reports creates no report store.
+    assert!(!root.join(".hub/local/state/run-reports").exists());
+    assert!(client.close().success());
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn mcp_workspace_tasks_keep_their_existing_contract() {

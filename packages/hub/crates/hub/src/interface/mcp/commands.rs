@@ -79,32 +79,48 @@ fn trace(name: &str, arguments: &Value) -> Option<crate::features::tracing::Comm
 }
 
 fn report(name: &str, arguments: &Value) -> Option<crate::features::reporting::Command> {
-    use crate::features::reporting::Command;
-    Some(match name {
-        "report_list" => {
-            let mut arguments = arguments.clone();
-            for (name, maximum) in [
-                ("since", REPORT_TIME_MAX),
-                ("before", REPORT_TIME_MAX),
-                ("limit", canonic_mcp_kit::page::Limits::STANDARD.max),
-            ] {
-                if let Some(value) = arguments.get_mut(name) {
-                    // JSON Schema accepts mathematical integers like 1.0.
-                    let integer = value
-                        .as_u64()
-                        .or_else(|| value.as_f64()?.to_string().parse().ok())
-                        .filter(|integer| *integer <= maximum)?;
-                    *value = Value::from(integer);
-                }
-            }
-            Command::List {
-                filters: serde_json::from_value(arguments.clone()).ok()?,
-                page: crate::features::pagination::Arguments::from_json(&arguments),
-            }
-        }
-        "report_show" => Command::Show {
+    use crate::features::reporting::{BenchmarkArgs, Command, CompareArgs, SummaryArgs};
+    if !name.starts_with("report_") {
+        return None;
+    }
+    if name == "report_show" {
+        return Some(Command::Show {
             id: Arguments(arguments).required("id"),
+        });
+    }
+    let page_max = if name == "report_list" {
+        canonic_mcp_kit::page::Limits::STANDARD.max
+    } else {
+        16
+    };
+    let mut arguments = arguments.clone();
+    for (field, maximum) in [
+        ("since", REPORT_TIME_MAX),
+        ("before", REPORT_TIME_MAX),
+        ("baseline_since", REPORT_TIME_MAX),
+        ("baseline_before", REPORT_TIME_MAX),
+        ("candidate_since", REPORT_TIME_MAX),
+        ("candidate_before", REPORT_TIME_MAX),
+        ("top", 16),
+        ("limit", page_max),
+    ] {
+        if let Some(value) = arguments.get_mut(field) {
+            // JSON Schema accepts mathematical integers like 1.0.
+            let integer = value
+                .as_u64()
+                .or_else(|| value.as_f64()?.to_string().parse().ok())
+                .filter(|integer| *integer <= maximum)?;
+            *value = Value::from(integer);
+        }
+    }
+    Some(match name {
+        "report_list" => Command::List {
+            filters: serde_json::from_value(arguments.clone()).ok()?,
+            page: crate::features::pagination::Arguments::from_json(&arguments),
         },
+        "report_summary" => Command::Summary(SummaryArgs::from_json(&arguments)?),
+        "report_compare" => Command::Compare(CompareArgs::from_json(&arguments)?),
+        "report_benchmark" => Command::Benchmark(BenchmarkArgs::from_json(&arguments)?),
         _ => return None,
     })
 }

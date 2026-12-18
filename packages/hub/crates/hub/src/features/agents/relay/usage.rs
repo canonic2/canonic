@@ -7,9 +7,91 @@ use serde_json::Value;
 #[derive(Default)]
 pub(super) struct Usage {
     pub(super) baseline: Option<Tokens>,
-    claude: Tokens,
+    claude: Option<Tokens>,
     acp: Tokens,
     pub(super) model: Option<String>,
+}
+
+/// Most distinct Claude API messages one turn keeps usage for.
+const CLAUDE_MESSAGES: usize = 4_096;
+
+/// Usage from Claude's `assistant` frames, kept for a turn that ends without
+/// a `result`. Each API message counts once, with its latest usage, as
+/// stream-JSON can repeat a message for each content block.
+#[derive(Default)]
+pub(super) struct ClaudeMessages {
+    session: Option<String>,
+    messages: std::collections::BTreeMap<String, (Tokens, Option<String>)>,
+}
+
+impl ClaudeMessages {
+    pub(super) fn record(&mut self, frame: &Value) {
+        match frame["type"].as_str() {
+            // The relay binds the first `init`; so does this observer.
+            Some("system") if frame["subtype"] == "init" && self.session.is_none() => {
+                self.session = frame["session_id"]
+                    .as_str()
+                    .filter(|session| !session.is_empty())
+                    .map(str::to_owned);
+            }
+            Some("assistant") if self.session.is_some() => self.message(frame),
+            _ => {}
+        }
+    }
+
+    fn message(&mut self, frame: &Value) {
+        // Only the main thread: whether `result.usage` includes subagent
+        // messages is unverified, and a partial count must not exceed it.
+        if frame["session_id"].as_str() != self.session.as_deref()
+            || !frame["parent_tool_use_id"].is_null()
+        {
+            return;
+        }
+        let message = &frame["message"];
+        let usage = &message["usage"];
+        let Some(id) = message["id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 512)
+        else {
+            return;
+        };
+        let tokens = Tokens {
+            input: usage["input_tokens"].as_u64(),
+            output: usage["output_tokens"].as_u64(),
+            cache_read_input: usage["cache_read_input_tokens"].as_u64(),
+            cache_write_input: usage["cache_creation_input_tokens"].as_u64(),
+            reasoning_output: None,
+        };
+        if tokens == Tokens::default()
+            || (self.messages.len() >= CLAUDE_MESSAGES && !self.messages.contains_key(id))
+        {
+            return;
+        }
+        let model = message["model"]
+            .as_str()
+            .filter(|model| crate::features::reporting::model_label(model))
+            .map(str::to_owned);
+        self.messages.insert(id.to_owned(), (tokens, model));
+    }
+
+    /// The summed counters and the model when every message names the same one.
+    pub(super) fn total(&self) -> (Tokens, Option<String>) {
+        let mut total = Tokens::default();
+        let mut models = std::collections::BTreeSet::new();
+        for (tokens, model) in self.messages.values() {
+            total = combine(total, *tokens, |sum, value| match (sum, value) {
+                (Some(sum), Some(value)) => Some(sum.saturating_add(value)),
+                (sum, value) => sum.or(value),
+            });
+            models.insert(model);
+        }
+        let model = if models.len() == 1 {
+            models.pop_first().cloned().flatten()
+        } else {
+            None
+        };
+        (total, model)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -85,11 +167,20 @@ impl Usage {
                 && counters.cache_write_input == usage["cacheCreationInputTokens"].as_u64())
             .then(|| model.clone())
         });
-        self.claude = counters;
+        self.claude = Some(counters);
     }
 
-    pub(super) fn claude_counters(&self, complete: bool) -> (Tokens, Coverage) {
-        let tokens = self.claude;
+    /// The matching `result` is authoritative and can seal complete coverage.
+    /// Without one, usage observed in `assistant` frames is at most partial.
+    pub(super) fn claude_counters(
+        &mut self,
+        complete: bool,
+        partial: impl FnOnce() -> (Tokens, Option<String>),
+    ) -> (Tokens, Coverage, Option<String>) {
+        let Some(tokens) = self.claude else {
+            let (tokens, model) = partial();
+            return (tokens, coverage(tokens, false), model);
+        };
         let sealed = complete
             && [
                 tokens.input,
@@ -99,7 +190,7 @@ impl Usage {
             ]
             .iter()
             .all(Option::is_some);
-        (tokens, coverage(tokens, sealed))
+        (tokens, coverage(tokens, sealed), self.model.take())
     }
 
     pub(super) fn acp_result(&mut self, result: &Value) {
