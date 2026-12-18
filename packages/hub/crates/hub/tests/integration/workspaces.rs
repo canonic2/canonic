@@ -533,6 +533,8 @@ fn isolated_command(executable: &str, home: &Path, path: &std::ffi::OsStr) -> Co
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
         .env("CODEX_HOME", home.join(".codex"))
+        // Claude Code's managed settings come from the fixture, not the host.
+        .env("HUB_TEST_CLAUDE_MANAGED_ROOT", home.join("managed"))
         .env("TERM", "xterm-256color")
         .env("HUB_GIT", Path::new(GIT_DIR).join("run.sh"))
         .env("GIT_CONFIG_GLOBAL", Path::new(GIT_DIR).join("config"))

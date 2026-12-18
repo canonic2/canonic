@@ -456,6 +456,7 @@ without asking you. This applies to `agent_start`, `hub agent start` and
   `PreToolUse` hook that decides each tool call, and they are still in place.
 - `shield --json status`, run there, reports enforcement enabled, no repair
   needed and policy files without errors, within five seconds.
+- Your Claude Code settings let the checkout's hooks run (see below).
 
 New managed workspaces run Shield's setup before checkout hooks. At launch,
 Hub tries routine repair when Shield isn't ready. Only Shield can accept a
@@ -480,9 +481,32 @@ With auto mode on, the result has `"permission_mode": "auto"` and no reason.
 Repeating a start with the same request ID reports the mode the running
 terminal started with. Codex starts with its own approval settings.
 
-Hub checks its own publication, not what Claude Code loads. If your Claude
-Code settings allow only managed hooks, Shield's project hook doesn't run,
-and Hub still starts Claude Code in auto mode.
+Shield's hook is a project hook, and Claude Code skips project hooks when
+managed settings set `allowManagedHooksOnly` or any settings layer turns on
+`disableAllHooks`. Before choosing auto mode, Hub reads those two keys from
+Claude Code's managed settings (the `com.anthropic.claudecode` profile,
+`/Library/Application Support/ClaudeCode/managed-settings.json` and its
+`managed-settings.d/` files) and `disableAllHooks` from the checkout's
+`.claude/settings.local.json` and `.claude/settings.json` and your user
+`settings.json`. If either key would skip the hook, Claude Code starts in the
+default mode from your settings, even in a checkout that requires Shield. The
+result names the layer, file and setting:
+
+```json
+{"outcome": "terminal_started", "permission_mode": "host_default",
+ "permission_mode_reason": "shield_hooks_suppressed",
+ "permission_mode_detail": {"layer": "project",
+   "path": "/Users/me/acme/.claude/settings.json", "setting": "disableAllHooks"}}
+```
+
+A settings file Hub can't read or parse, or a key that isn't `true` or
+`false`, counts as suppressing hooks. Then `permission_mode_detail` has
+`problem: "unreadable"` or `"invalid_value"` in place of, or beside,
+`setting`. Remove the setting or fix the file, then start a new agent.
+
+Hub doesn't read server-managed settings, which Claude Code fetches from
+Anthropic at startup. If your organization turns off project hooks there,
+Hub can still choose auto mode.
 
 ## See the agents in a workspace
 
@@ -515,9 +539,10 @@ output, terminal entries have `"source": "terminal"` and the agents above
 `agent_show` in the same workspace to see that terminal on its own.
 For a live Claude Code session, both commands show the permission mode Hub
 selected when it launched the session. JSON output names it `permission_mode`
-and includes `permission_mode_reason` for a `host_default` launch. The fields
-are available while the session's owner can report them. Other agent kinds omit
-both fields.
+and includes `permission_mode_reason` for a `host_default` launch, plus
+`permission_mode_detail` when Claude Code's settings skip Shield's hook. The
+fields are available while the session's owner can report them. Other agent
+kinds omit them.
 `state` is the execution phase, such as `running` or `stopping`.
 When the owner can observe the screen, `turn_state` reports `idle`, `working`,
 `attention` or `unknown`. `turn_state_reason` explains gaps such as paused capture.

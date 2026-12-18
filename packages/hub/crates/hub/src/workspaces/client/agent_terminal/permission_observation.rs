@@ -18,7 +18,11 @@ pub(super) fn read(path: &Path, timeout: Duration, report: &mut Value) {
                 report["turn_state_reason"] = json!(reason);
             }
         }
-        for field in ["permission_mode", "permission_mode_reason"] {
+        for field in [
+            "permission_mode",
+            "permission_mode_reason",
+            "permission_mode_detail",
+        ] {
             if let Some(value) = observed.get(field) {
                 report[field] = value.clone();
             }
@@ -28,7 +32,7 @@ pub(super) fn read(path: &Path, timeout: Duration, report: &mut Value) {
 
 /// Answers only permission-mode observations until the protocol session drops
 /// the returned stream. The socket never accepts terminal input or attachments.
-pub(super) fn serve(listener: Listener, mode: Selection) -> Result<UnixStream> {
+pub(super) fn serve(listener: Listener, mode: &Selection) -> Result<UnixStream> {
     let (owner, closed) = UnixStream::pair()?;
     let mut report = json!({});
     mode.extend(&mut report);

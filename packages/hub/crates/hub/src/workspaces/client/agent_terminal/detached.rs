@@ -111,7 +111,7 @@ pub(crate) fn serve(root: &Path) -> Result<()> {
         Ok((session, operator)) => {
             send(
                 &mut client,
-                &Ok(launch.result(session.terminal.permission_mode)),
+                &Ok(launch.result(session.terminal.permission_mode.as_ref())),
             )?;
             drop(client);
             operator.serve(Some(&launch.digest));
