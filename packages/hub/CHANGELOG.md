@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.88.0
+
+- Breaking change: plain `hub setup` reuses the checkout's saved agent selection. Use `hub setup --select` to reopen the picker. Removing integrations saves an empty selection so repeat setup leaves them disconnected.
+- Breaking change: finite commands, recorded execs, shells, agent turns and Compose build, pull and lifecycle operations no longer stop at implicit time limits. Set `timeout_ms`, `--timeout-ms` or Compose `startup_timeout_ms` where you need a deadline. Readiness windows retain their own limits.
+- Setup groups restoration of missing project MCP, hook and settings files into one review, offers to restore missing owned keys, and preserves edited settings. Healthy MCP setup repeats return `state: unchanged`; request `compact: false` for a summary or `setup_preview` with `details: true` for the inventory.
+- Agents can start while optional integrations need repair. Hub tries to restore the project's reviewed configuration in managed workspaces, preserves agent choices, and reports outstanding work in workspace details. Claude Code keeps other reviewed servers when one connection changes; when settings cannot be verified, it starts with user settings and no project MCP servers for that session.
+- Required Shield enforcement is checked for the checkout being launched, including before checkout hooks run. Hub reports a repair action for that checkout and respects explicitly disabled enforcement.
+- Claude Code uses host-default permissions when local or managed settings suppress Shield's project hooks. Agent results report the settings layer, file and setting or read error under `permission_mode_detail`.
+- MCP Tasks do not expire while work is running and remain readable for one hour after settling. When all 32 retained handles are occupied, a new Task replaces the oldest settled one; if all are running, the call waits for capacity through a retryable error.
+- Agent wait timeouts include the current prompt excerpt and terminal cursor when available, so callers can inspect an unresolved request before answering.
+
 ## 0.87.0
 
 - Breaking change: the macOS downloads require macOS 15 or later.
