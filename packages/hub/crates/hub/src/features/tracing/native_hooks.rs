@@ -58,17 +58,37 @@ impl Host {
     }
 }
 
+/// How long a native hook waits for the trace store before losing its event.
+/// Hosts stop a command hook after a few seconds; Hub publishes 5 s.
+#[cfg(target_os = "macos")]
+const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The Hub execution a native hook ran under, verified once. `anchor` is the
+/// execution's recorded process found in the hook's ancestry, or none for an
+/// execution that is not an agent.
+#[cfg(target_os = "macos")]
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct HookHost {
+    owner: String,
+    anchor: Option<crate::execution::process::model::Native>,
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn observe(root: &Path, host: Host) -> Result<()> {
     use std::io::Read as _;
     const MAX_INPUT: usize = 1024 * 1024;
 
+    super::storage::wait_for_lock_until(std::time::Instant::now() + LOCK_PATIENCE);
     let settings = super::settings(root)?;
     if settings.disabled {
         return Ok(());
     }
-    let state = workspaces::storage::Store::snapshot(root)?;
-    let execution = workspaces::closure::caller::Caller::current().direct_agent(&state);
+    let caller = workspaces::closure::caller::Caller::current();
+    // The registry is read at most once, only when the trace store cannot answer.
+    let mut state = None;
+    let hints = workspaces::closure::caller::Hints::inherited();
+    let execution = hosting_agent(root, &caller, hints.execution(), &mut state)?;
     let mut input = Vec::new();
     std::io::stdin()
         .take((MAX_INPUT + 1) as u64)
@@ -102,32 +122,20 @@ pub(crate) fn observe(root: &Path, host: Host) -> Result<()> {
         && identifier(&event.session_id).is_some();
     let native = has_evidence
         .then(|| super::codex::observe(&event.session_id, event.hook_event_name == "Stop"))
-        .and_then(Result::ok)
-        .and_then(|native| {
-            let workspace =
-                workspaces::select_registered(&state, &native.cwd.canonicalize().ok()?).ok()?;
-            workspaces::storage::verify(&state.workspaces[&workspace].checkout).ok()?;
-            Some((native, workspace))
-        });
+        .and_then(Result::ok);
     let execution = if let Some(execution) = execution {
         execution
     } else {
-        let claude_workspace = if claude.is_some() && event.hook_event_name == "SessionStart" {
-            std::env::current_dir()
-                .ok()
-                .and_then(|here| here.canonicalize().ok())
-                .and_then(|here| workspaces::select_registered(&state, &here).ok())
-                .filter(|workspace| {
-                    workspaces::storage::verify(&state.workspaces[workspace].checkout).is_ok()
-                })
-        } else {
-            None
-        };
-        let workspace = native
-            .as_ref()
-            .map(|(_, workspace)| workspace.as_str())
-            .or(claude_workspace.as_deref());
-        external_session(root, workspace, &event, host, settings.tags)?
+        external_session(root, &event, host, settings.tags, || {
+            let here = match &native {
+                Some(native) => Some(native.cwd.clone()),
+                None if claude.is_some() && event.hook_event_name == "SessionStart" => {
+                    std::env::current_dir().ok()
+                }
+                None => None,
+            };
+            here.map_or(Ok(None), |here| registered(root, &mut state, &here))
+        })?
     };
     if event.hook_event_name == "SessionStart"
         && let Some(process) = claude
@@ -147,7 +155,11 @@ pub(crate) fn observe(root: &Path, host: Host) -> Result<()> {
                 .map_or((None, main), |path| (event.agent_id.as_deref(), path));
             super::claude::capture(root, &execution, &event.session_id, agent, main, path)?;
         }
-        if let Some((native, workspace)) = native {
+        // A resumed Codex thread can move to another checkout, so every
+        // snapshot must still name the workspace its owner was recorded in.
+        if let Some(native) = native
+            && let Some(workspace) = registered(root, &mut state, &native.cwd)?
+        {
             codex_evidence(root, &execution, &workspace, &event, native)?;
         }
         Ok(())
@@ -158,15 +170,107 @@ pub(crate) fn observe(root: &Path, host: Host) -> Result<()> {
     observed
 }
 
+/// The agent execution Hub started that hosts this hook. Hub names it in the
+/// environment of every agent it starts, so without that name the hook
+/// belongs to an agent Hub did not start and the registry is not read. The
+/// name is only a key: the answer is verified against the registry once and
+/// kept in the trace store, tied to a process in this hook's ancestry.
+#[cfg(target_os = "macos")]
+fn hosting_agent(
+    root: &Path,
+    caller: &workspaces::closure::caller::Caller,
+    hint: Option<&str>,
+    state: &mut Option<workspaces::model::Registry>,
+) -> Result<Option<String>> {
+    let Some(hint) = hint else {
+        return Ok(None);
+    };
+    let key = derived_id(&format!("hook-host\0{hint}"));
+    // An entry this Hub cannot read, in a newer format or damaged, is a miss
+    // the registry answers. Failing on it would lose every later event of
+    // that agent, since nothing else rewrites the entry.
+    let known = match Store::open(root, false)? {
+        Some(store) => store.index::<HookHost>("hook-host", &key).ok().flatten(),
+        None => None,
+    };
+    if let Some(known) = known.filter(|known| known.owner == hint) {
+        // `record` accepts events only for an incomplete owner whose Hub
+        // terminal still holds its lease, so a finished execution whose
+        // anchor outlives it gains nothing from a hit.
+        match known.anchor {
+            None => return Ok(None),
+            Some(anchor) if caller.descends_from(&anchor) => return Ok(Some(known.owner)),
+            Some(_) => {}
+        }
+    }
+    let state = loaded(root, state)?;
+    let found = caller.direct_agent_anchor(state);
+    let anchor = match &found {
+        Some((id, anchor)) if id == hint => Some(anchor.clone()),
+        // A retired or finished execution never runs again, and one that is
+        // not an agent never becomes one, so processes that outlive their
+        // agent, such as a terminal multiplexer, stop reading the registry.
+        None if state
+            .executions
+            .executions
+            .get(hint)
+            .is_none_or(|execution| {
+                execution.phase.terminal() || execution.agent_kind.is_none()
+            }) =>
+        {
+            None
+        }
+        // Nothing verified to remember.
+        _ => return Ok(found.map(|(id, _)| id)),
+    };
+    if let Some(store) = Store::open(root, true)? {
+        let owner = hint.to_owned();
+        // The entry only saves work. A write refused to preserve an entry in
+        // a newer format leaves this answer, verified above, unchanged.
+        let _ = store.write_index("hook-host", &key, &HookHost { owner, anchor });
+    }
+    Ok(found.map(|(id, _)| id))
+}
+
+#[cfg(target_os = "macos")]
+fn loaded<'a>(
+    root: &Path,
+    state: &'a mut Option<workspaces::model::Registry>,
+) -> Result<&'a workspaces::model::Registry> {
+    if state.is_none() {
+        *state = Some(workspaces::storage::Store::snapshot(root)?);
+    }
+    Ok(state.as_ref().expect("loaded registry"))
+}
+
+/// The registered workspace whose checkout holds `here`, if it is present.
+#[cfg(target_os = "macos")]
+fn registered(
+    root: &Path,
+    state: &mut Option<workspaces::model::Registry>,
+    here: &Path,
+) -> Result<Option<String>> {
+    let Ok(here) = here.canonicalize() else {
+        return Ok(None);
+    };
+    let state = loaded(root, state)?;
+    Ok(workspaces::select_registered(state, &here)
+        .ok()
+        .filter(|workspace| {
+            workspaces::storage::verify(&state.workspaces[workspace].checkout).is_ok()
+        }))
+}
+
 /// The session ID for a host Hub did not start. Only native evidence of a
-/// registered `workspace` creates its record; other events need an existing one.
+/// registered workspace, found by `workspace` while the session has no record,
+/// creates one; other events need an existing record.
 #[cfg(target_os = "macos")]
 fn external_session(
     root: &Path,
-    workspace: Option<&str>,
     event: &Event,
     host: Host,
     tags: super::Tags,
+    workspace: impl FnOnce() -> Result<Option<String>>,
 ) -> Result<String> {
     let project = workspaces::storage::root_id(root)?;
     let id = derived_id(&format!(
@@ -174,19 +278,24 @@ fn external_session(
         host.name(),
         event.session_id
     ));
-    if let Some(workspace) = workspace {
+    if let Some(store) = Store::open(root, false)?
+        && let Some(mut session) = store.read(&id)?
+    {
+        if event.hook_event_name == "SessionStart" && session.outcome != Outcome::Incomplete {
+            session.outcome = Outcome::Incomplete;
+            session.ended_at = None;
+            session.elapsed_ms = None;
+            session.stop_observed = false;
+            store.write(&session)?;
+        }
+        return Ok(id);
+    }
+    // The registry is read without holding the trace store.
+    if let Some(workspace) = workspace()? {
         let store = Store::open(root, true)?.expect("created trace store");
-        if let Some(mut session) = store.read(&id)? {
-            if event.hook_event_name == "SessionStart" && session.outcome != Outcome::Incomplete {
-                session.outcome = Outcome::Incomplete;
-                session.ended_at = None;
-                session.elapsed_ms = None;
-                session.stop_observed = false;
-                store.write(&session)?;
-            }
-        } else {
+        if store.read(&id)?.is_none() {
             let mut session =
-                Span::session(id.clone(), project, workspace, host.name(), Source::Native);
+                Span::session(id.clone(), project, &workspace, host.name(), Source::Native);
             session.tags = tags;
             session.activity_coverage = Coverage::Partial;
             store.write(&session)?;
@@ -856,6 +965,66 @@ mod tests {
         assert_eq!(tool.outcome, Outcome::Failed);
         let exported = serde_json::to_string(&tool).expect("render tool span");
         assert!(!exported.contains("private MCP"));
+    }
+
+    /// The hook-host index entry for `hint`, as the hook stores it.
+    #[cfg(target_os = "macos")]
+    fn hook_host_path(root: &Path, hint: &str) -> std::path::PathBuf {
+        let key = derived_id(&format!("hook-host\0{hint}"));
+        root.join("agent-traces")
+            .join(format!("hook-host-{key}.json"))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unreadable_hook_host_entry_is_a_cache_miss_not_a_lost_hook() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("state");
+        crate::workspaces::storage::directory(&root).unwrap();
+        drop(Store::open(&root, true).unwrap());
+        let entry = hook_host_path(&root, EXECUTION);
+        std::fs::write(&entry, b"{\"version\":9,\"value\":{}}").unwrap();
+        std::fs::set_permissions(&entry, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+        let caller = workspaces::closure::caller::Caller::current();
+        let mut state = Some(workspaces::model::Registry::default());
+        assert_eq!(
+            hosting_agent(&root, &caller, Some(EXECUTION), &mut state).unwrap(),
+            None
+        );
+        // A newer entry is preserved for the Hub that wrote it.
+        assert_eq!(
+            std::fs::read(hook_host_path(&root, EXECUTION)).unwrap(),
+            b"{\"version\":9,\"value\":{}}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_named_execution_that_cannot_run_again_is_remembered_as_no_agent() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("state");
+        crate::workspaces::storage::directory(&root).unwrap();
+        let caller = workspaces::closure::caller::Caller::current();
+        // The registry no longer holds the execution the environment names.
+        let mut state = Some(workspaces::model::Registry::default());
+        assert_eq!(
+            hosting_agent(&root, &caller, Some(EXECUTION), &mut state).unwrap(),
+            None
+        );
+        let store = Store::open(&root, false).unwrap().unwrap();
+        let key = derived_id(&format!("hook-host\0{EXECUTION}"));
+        let known: HookHost = store.index("hook-host", &key).unwrap().unwrap();
+        assert_eq!(known.owner, EXECUTION);
+        assert!(known.anchor.is_none());
+        drop(store);
+        // The next hook answers from the trace store, without a registry.
+        let mut unread = None;
+        assert_eq!(
+            hosting_agent(&root, &caller, Some(EXECUTION), &mut unread).unwrap(),
+            None
+        );
+        assert!(unread.is_none());
     }
 
     #[cfg(target_os = "macos")]

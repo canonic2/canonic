@@ -16,6 +16,16 @@ use std::{
 const DIRECTORY: &str = "agent-traces";
 const MAX_BYTES: u64 = 16 * 1024;
 
+/// The instant at which this process stops waiting for the store lock. A
+/// native hook runs under the host's timeout, so it gives up with `trace_busy`
+/// and loses that one event instead of holding up the agent. Only macOS sets it.
+static GIVE_UP: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+pub(super) fn wait_for_lock_until(deadline: std::time::Instant) {
+    let _ = GIVE_UP.set(deadline);
+}
+
 #[cfg(any(target_os = "macos", test))]
 pub(crate) struct Launch<'a> {
     pub(crate) workspace: &'a str,
@@ -334,16 +344,36 @@ impl Store {
         }
         storage::private_directory(&path)?;
         let lock = lock_file(&path.join("lock"), create)?;
-        if wait {
+        if let Some(&deadline) = GIVE_UP.get().filter(|_| wait) {
+            Self::lock_before(&lock, deadline)?;
+        } else if wait {
             fs2::FileExt::lock_exclusive(&lock)?;
         } else if let Err(error) = lock.try_lock_exclusive() {
             return Err(if error.kind() == ErrorKind::WouldBlock {
-                Error::new("trace_busy", "The project trace store is busy")
+                busy()
             } else {
                 error.into()
             });
         }
         Ok(Some(Self { path, _lock: lock }))
+    }
+
+    /// Flock has no timed wait, so retry with a short backoff until `deadline`.
+    fn lock_before(lock: &File, deadline: std::time::Instant) -> Result<()> {
+        let mut pause = std::time::Duration::from_millis(1);
+        loop {
+            match lock.try_lock_exclusive() {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() != ErrorKind::WouldBlock => return Err(error.into()),
+                Err(_) => {}
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(busy());
+            }
+            std::thread::sleep(pause.min(left));
+            pause = (pause * 2).min(std::time::Duration::from_millis(50));
+        }
     }
 
     fn record(&self, id: &str) -> PathBuf {
@@ -567,7 +597,11 @@ impl Store {
             if !model::valid_id(id)
                 || !matches!(
                     namespace,
-                    "trace-alias" | "native-process" | "native-span" | "claude-cursor"
+                    "trace-alias"
+                        | "native-process"
+                        | "native-span"
+                        | "claude-cursor"
+                        | "hook-host"
                 )
             {
                 continue;
@@ -608,6 +642,10 @@ fn invalid() -> Error {
         "trace_invalid",
         "The trace record is invalid or unavailable",
     )
+}
+
+fn busy() -> Error {
+    Error::new("trace_busy", "The project trace store is busy")
 }
 
 pub(super) fn validate_id(id: &str) -> Result<()> {
@@ -845,6 +883,13 @@ mod tests {
         store
             .write_index("claude-cursor", TURN, &serde_json::json!({"owner":FIRST}))
             .unwrap();
+        store
+            .write_index(
+                "hook-host",
+                TURN,
+                &serde_json::json!({"owner":FIRST,"anchor":null}),
+            )
+            .unwrap();
         let cutoff = model::now().saturating_add(1);
         assert_eq!(store.prune(cutoff, true).unwrap(), 1);
         assert!(
@@ -862,6 +907,12 @@ mod tests {
         assert!(
             store
                 .index::<serde_json::Value>("claude-cursor", TURN)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .index::<serde_json::Value>("hook-host", TURN)
                 .unwrap()
                 .is_none()
         );
@@ -928,6 +979,24 @@ mod tests {
                 .expect("read active span")
                 .is_some()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_with_a_lock_deadline_gives_up_on_a_held_store_and_reopens_it_later() {
+        let temp = tempfile::tempdir().expect("temporary folder");
+        let root = temp.path().join("state");
+        storage::directory(&root).expect("private state");
+        let held = Store::open(&root, true)
+            .expect("create trace store")
+            .expect("store");
+        let deadline = Instant::now() + std::time::Duration::from_millis(100);
+        wait_for_lock_until(deadline);
+        let refused = Store::open(&root, false).err().expect("held store refuses");
+        assert_eq!(refused.code, "trace_busy");
+        assert!(Instant::now() >= deadline);
+        drop(held);
+        assert!(Store::open(&root, false).expect("free store").is_some());
     }
 
     #[test]

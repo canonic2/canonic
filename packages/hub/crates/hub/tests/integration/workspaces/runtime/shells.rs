@@ -100,13 +100,15 @@ fn agent_terminal_uses_a_real_pty_and_transfers_control_to_the_operator() {
     // agent terminal without the starting client carrying it.
     let manager = Manager::new();
     let test_user_dir = user_dir(&manager.root);
+    let hook_reports = manager.temp().join("hook-reports.jsonl");
     let runtime = Runtime::with_manager(
         manager,
         json!({"version":2,"env":{
             "PATH":"tools:/usr/bin:/bin",
             "ACME_AGENT_SETTING":"block",
             "ACME_TRACE_HOOK":env!("CARGO_BIN_EXE_hub"),
-            "ACME_TRACE_TEST_USER_DIR":test_user_dir
+            "ACME_TRACE_TEST_USER_DIR":test_user_dir,
+            "ACME_TRACE_REPORT":hook_reports
         }}),
     );
     let path = agent_terminal_fixture_path(&runtime);
@@ -136,6 +138,25 @@ fn agent_terminal_uses_a_real_pty_and_transfers_control_to_the_operator() {
     );
     let skill = other.call("trace_list", json!({"skill":"review"}));
     assert_eq!(skill["data"]["items"][0]["trace_id"], execution, "{skill}");
+    // The first hook verifies its execution against the registry; the
+    // others find that answer in the trace store.
+    let registry_reads: Vec<u64> = fs::read_to_string(&hook_reports)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let report: Value = serde_json::from_str(line).unwrap();
+            report["phases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|phase| {
+                    phase["phase"].as_str().unwrap().rsplit(" > ").next() == Some("state.snapshot")
+                })
+                .map(|phase| phase["calls"].as_u64().unwrap())
+                .sum()
+        })
+        .collect();
+    assert_eq!(registry_reads, [1, 0, 0]);
     assert!(
         !skill.to_string().contains("fixture-private-skill-args"),
         "{skill}"
@@ -621,9 +642,9 @@ fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
                 "printf 'checkout: %s\\n' \"$PWD\"\n",
                 "printf 'agent setting: %s\\n' \"${ACME_AGENT_SETTING-unset}\"\n",
                 "if [ -n \"${ACME_TRACE_HOOK-}\" ]; then\n",
-                "  printf '%s\\n' '{\"session_id\":\"fixture-native-session\",\"hook_event_name\":\"SessionStart\",\"model\":\"fixture-native-claude\"}' | HUB_TEST_USER_DIR=\"$ACME_TRACE_TEST_USER_DIR\" \"$ACME_TRACE_HOOK\" __trace-hook claude\n",
-                "  printf '%s\\n' '{\"session_id\":\"fixture-native-session\",\"prompt_id\":\"fixture-native-prompt\",\"hook_event_name\":\"UserPromptSubmit\"}' | HUB_TEST_USER_DIR=\"$ACME_TRACE_TEST_USER_DIR\" \"$ACME_TRACE_HOOK\" __trace-hook claude\n",
-                "  printf '%s\\n' '{\"session_id\":\"fixture-native-session\",\"prompt_id\":\"fixture-native-prompt\",\"hook_event_name\":\"PostToolUse\",\"tool_use_id\":\"fixture-native-skill\",\"tool_name\":\"Skill\",\"tool_input\":{\"skill\":\"review\",\"args\":\"fixture-private-skill-args\"}}' | HUB_TEST_USER_DIR=\"$ACME_TRACE_TEST_USER_DIR\" \"$ACME_TRACE_HOOK\" __trace-hook claude\n",
+                "  printf '%s\\n' '{\"session_id\":\"fixture-native-session\",\"hook_event_name\":\"SessionStart\",\"model\":\"fixture-native-claude\"}' | HUB_TRACE=\"${ACME_TRACE_REPORT-}\" HUB_TEST_USER_DIR=\"$ACME_TRACE_TEST_USER_DIR\" \"$ACME_TRACE_HOOK\" __trace-hook claude\n",
+                "  printf '%s\\n' '{\"session_id\":\"fixture-native-session\",\"prompt_id\":\"fixture-native-prompt\",\"hook_event_name\":\"UserPromptSubmit\"}' | HUB_TRACE=\"${ACME_TRACE_REPORT-}\" HUB_TEST_USER_DIR=\"$ACME_TRACE_TEST_USER_DIR\" \"$ACME_TRACE_HOOK\" __trace-hook claude\n",
+                "  printf '%s\\n' '{\"session_id\":\"fixture-native-session\",\"prompt_id\":\"fixture-native-prompt\",\"hook_event_name\":\"PostToolUse\",\"tool_use_id\":\"fixture-native-skill\",\"tool_name\":\"Skill\",\"tool_input\":{\"skill\":\"review\",\"args\":\"fixture-private-skill-args\"}}' | HUB_TRACE=\"${ACME_TRACE_REPORT-}\" HUB_TEST_USER_DIR=\"$ACME_TRACE_TEST_USER_DIR\" \"$ACME_TRACE_HOOK\" __trace-hook claude\n",
                 "fi\n",
                 "printf 'argument: %s\\n' \"$@\"\n",
                 "while IFS= read -r line; do\n",

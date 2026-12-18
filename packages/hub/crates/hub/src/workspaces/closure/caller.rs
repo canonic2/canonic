@@ -25,6 +25,12 @@ impl Hints {
         )
     }
 
+    /// The execution this process's environment names, unverified.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn execution(&self) -> Option<&str> {
+        self.execution.as_deref()
+    }
+
     /// A direct exec or shell names its command but no execution. No stop can
     /// end it, so its workspace is not a hosting hint; recorded commands always
     /// carry their execution ID.
@@ -39,6 +45,24 @@ impl Hints {
             execution,
         }
     }
+}
+
+/// The first of `run`'s recorded processes found in `lineage`.
+fn hosting_process<'a>(
+    run: &'a crate::execution::process::model::Run,
+    lineage: &[Native],
+) -> Option<&'a Native> {
+    run.services.values().find_map(|service| {
+        service
+            .guard
+            .iter()
+            .chain(service.report.iter().flat_map(|report| {
+                std::iter::once(&report.guard)
+                    .chain(&report.application)
+                    .chain(&report.members)
+            }))
+            .find(|process| lineage.contains(process))
+    })
 }
 
 /// The manager bounds hints in bytes, so cut there at a character boundary.
@@ -193,6 +217,33 @@ impl Caller {
             .map(|_| id.to_owned())
     }
 
+    /// [`Self::direct_agent`] with the recorded process of that execution
+    /// found in this caller's ancestry, which ties later calls from the same
+    /// process tree to it without reading the registry again.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn direct_agent_anchor(&self, state: &Registry) -> Option<(String, Native)> {
+        let id = self.direct_agent(state)?;
+        let lineage = native::ancestry(self.process.as_ref()?).processes;
+        let anchor = state
+            .executions
+            .executions
+            .get(&id)?
+            .nodes
+            .iter()
+            .filter_map(|node| state.runs.get(node))
+            .find_map(|run| hosting_process(run, &lineage))?
+            .clone();
+        Some((id, anchor))
+    }
+
+    /// Whether `process`, under its recorded birth, is an ancestor of this caller.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn descends_from(&self, process: &Native) -> bool {
+        self.process
+            .as_ref()
+            .is_some_and(|own| native::ancestry(own).processes.contains(process))
+    }
+
     pub(crate) fn peer(stream: &UnixStream, hints: Hints, allow_self_stop: bool) -> Result<Self> {
         Ok(Self {
             process: peer_process(stream)?,
@@ -229,19 +280,10 @@ impl Caller {
             .filter(|(_, e)| !e.phase.terminal())
         {
             let contained = execution.nodes.iter().filter(|node| {
-                state.runs.get(*node).is_some_and(|run| {
-                    run.services.values().any(|service| {
-                        service.guard.as_ref().is_some_and(|p| lineage.contains(p))
-                            || service.report.as_ref().is_some_and(|report| {
-                                lineage.contains(&report.guard)
-                                    || report
-                                        .application
-                                        .as_ref()
-                                        .is_some_and(|p| lineage.contains(p))
-                                    || report.members.iter().any(|p| lineage.contains(p))
-                            })
-                    })
-                })
+                state
+                    .runs
+                    .get(*node)
+                    .is_some_and(|run| hosting_process(run, lineage).is_some())
             });
             for node in contained {
                 hosting.push(json!({"workspace_id":execution.workspace_id,"execution_id":execution.id,"generation_id":node}));
