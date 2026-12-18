@@ -2620,7 +2620,7 @@ fn shared_connection_only_definition_keeps_approvals_empty() {
     fs::write(&path, source).unwrap();
     let selected = options(&["hub"]);
     let plan = prepare(&context, &selected).unwrap();
-    assert!(plan.approvals()["hub"].is_empty());
+    assert_eq!(plan.approvals()["hub"], Vec::<String>::new());
     let result = plan.apply().unwrap();
     assert_eq!(result["status"], "unchanged");
     assert_eq!(human(&result), "Agent registration unchanged.");

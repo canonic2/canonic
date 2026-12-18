@@ -53,7 +53,9 @@ pub fn offer_hub_publication(result: &Value) -> Result<bool> {
     }
     writeln!(
         io::stdout().lock(),
-        "Review publication of {product:?} in {root:?} with {hub:?}."
+        "Review publication of {product:?} in {} with {}.",
+        root.display(),
+        hub.display()
     )?;
     if !canonic_tui_kit::runtime::prompts::setup::confirm("Continue to Hub setup for this server?")?
     {
@@ -67,7 +69,8 @@ pub fn offer_hub_publication(result: &Value) -> Result<bool> {
         .status()?;
     if !status.success() {
         return Err(Error::Conflict(format!(
-            "Definition kept. Review publication with hub setup --server {product} in {root:?}"
+            "Definition kept. Review publication with hub setup --server {product} in {}",
+            root.display()
         )));
     }
     Ok(true)
@@ -1004,14 +1007,9 @@ fn definition_change(
         && options.scope == Scope::Project
         && context.prompt_hook.is_none()
         && ledger.record.is_none()
-        && before.as_deref().is_some_and(|source| {
-            serde_saphyr::from_str::<Value>(source).is_ok_and(|value| {
-                value
-                    == json!({"schema_version":1,"connection":{
-                        "transport":"stdio","command":context.product,"args":context.arguments
-                    }})
-            })
-        })
+        && before
+            .as_deref()
+            .is_some_and(|source| matching_connection(context, source))
         && agents::launch_command(context, options.scope)? == context.product;
     let after = if connection_only {
         before.clone()
@@ -1095,6 +1093,16 @@ fn definition_change(
             ownership
         },
     }))
+}
+
+/// Whether a shared definition contains only this product's stdio connection.
+fn matching_connection(context: &Context, source: &str) -> bool {
+    serde_saphyr::from_str::<Value>(source).is_ok_and(|value| {
+        value
+            == json!({"schema_version":1,"connection":{
+                "transport":"stdio","command":context.product,"args":context.arguments
+            }})
+    })
 }
 
 /// Tools left unapproved by this setup that Claude Code still approves through
