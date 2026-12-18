@@ -1,5 +1,21 @@
 # Testrun changelog
 
+## 0.26.0
+
+### Browsers on Linux
+
+- Run isolated Chrome, Firefox and WebKit on any Linux x86_64 distribution, including Ubuntu 22.04 and later, Debian and Fedora. Testrun selects the Firefox and WebKit builds that match the distribution. The browser libraries are still required.
+- Launch browsers without a systemd user manager, as in many containers. Testrun then follows the browser's process tree instead of using a systemd scope. `testrun browser doctor --include-details` reports the method as `lifecycle.processContainment`, which replaces `processPrerequisite`.
+
+### Browsers on Windows
+
+- Disconnecting Chrome waits for it to exit fully before removing its isolated profile, so the disconnect no longer stays at `CLEANUP_PENDING` on `temporary_profile`.
+- Browsers that used a preview, viewer or recording finish disconnecting instead of staying at `CLEANUP_PENDING` on every retry, and their temporary folders are removed.
+
+### MCP tool approvals
+
+- Choose which MCP tools ask before they run with `approvals` in `testrun.yml`, such as `app_uninstall: ask`. The agent's form shows the tool and its arguments, and a declined or unavailable answer returns an error without running the tool. Tools run without asking by default. Reconnect the server after changing the setting.
+
 ## 0.25.0
 
 ### Browsers
