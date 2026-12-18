@@ -532,7 +532,7 @@ impl Owners {
             return Err(Error::new(
                 "HOST_UNAVAILABLE",
                 super::preparation::host_prerequisite().unwrap_or(
-                    "Browser launch requires macOS 15 (Apple Silicon or Intel), Ubuntu 26.04 x64, Windows x64, or Windows 11 ARM64 with x64 emulation",
+                    "Browser launch requires macOS, Linux x64, Windows x64, or Windows 11 ARM64 with x64 emulation",
                 ),
             ));
         }

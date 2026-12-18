@@ -22,8 +22,8 @@ pub use channels::Channel;
 use manifest::{Artifact, Host};
 
 #[cfg(target_os = "linux")]
-pub(super) fn ubuntu_bundle_host() -> bool {
-    matches!(Host::current(), Some(Host::Ubuntu26X64))
+pub(super) fn linux_bundle_host() -> bool {
+    matches!(Host::current(), Some(Host::LinuxX64(_)))
 }
 
 #[cfg(all(test, feature = "acceptance-browser-lifecycle"))]
@@ -31,13 +31,13 @@ pub(super) fn macos_bundle_host() -> bool {
     Host::current().is_some_and(Host::is_macos)
 }
 
-/// macOS or Ubuntu: the hosts whose owned launch needs no Windows console checks.
+/// macOS or Linux: the hosts whose owned launch needs no Windows console checks.
 pub(super) fn unix_bundle_host() -> bool {
     Host::current().is_some_and(unix_host)
 }
 
 fn unix_host(host: Host) -> bool {
-    host.is_macos() || matches!(host, Host::Ubuntu26X64)
+    host.is_macos() || matches!(host, Host::LinuxX64(_))
 }
 
 pub(super) fn windows_bundle_host() -> bool {
@@ -112,14 +112,15 @@ fn capabilities_for_session(
         capabilities["lifecycle"]["acceptance"] = json!("pending-native-arm64");
         capabilities["preview"]["acceptance"] = json!("pending-native-arm64");
     }
-    if matches!(host, Some(Host::Ubuntu26X64)) {
+    if matches!(host, Some(Host::LinuxX64(_))) {
         capabilities["lifecycle"]["acceptance"] = json!("pending-installed-linux");
         capabilities["lifecycle"]["headedPrerequisite"] = json!(if engine == Engine::Firefox {
             "manager-x11-graphical-session"
         } else {
             "manager-graphical-session"
         });
-        capabilities["lifecycle"]["processPrerequisite"] = json!("systemd-user-manager-cgroup-v2");
+        capabilities["lifecycle"]["processContainment"] =
+            json!(super::processes::linux_containment());
         capabilities["preview"]["acceptance"] = json!("pending-installed-linux");
         #[cfg(target_os = "linux")]
         {
@@ -331,8 +332,11 @@ pub(super) async fn prepare_in(
         )
         .details(json!({"cause":error.to_string()}))
     })?;
-    if matches!(host, Host::Ubuntu26X64) && engine == Engine::Firefox {
+    if matches!(host, Host::LinuxX64(_)) && engine == Engine::Firefox {
         bundle.verify_linux_firefox_capture();
+    }
+    if let Some(platform) = host.playwright_platform() {
+        bundle.select_platform(platform);
     }
     Ok(bundle)
 }

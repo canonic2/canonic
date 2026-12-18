@@ -7,7 +7,8 @@ The installed CLI and stdio MCP can launch managed Chrome for Testing, Firefox
 and WebKit on **Windows x64** and on **Windows 11 ARM64** with x64 user-mode
 emulation available. On ARM64, the Testrun manager can run natively while the
 pinned browsers and Playwright's Node runtime run under Windows emulation.
-Managed browser launches also accept **Ubuntu 26.04 x86_64**. See
+Managed browser launches also run on **Linux x86_64**, including Ubuntu 22.04
+and later, Debian, Fedora and other distributions. See
 [Linux prerequisites](#linux-prerequisites) before connecting.
 For a headed launch, start the Testrun manager in the active Windows console
 session. From an SSH service session, use a headless managed launch. On Windows
@@ -29,11 +30,22 @@ results and native query output through the shared diagnostic evidence workflow.
 
 ## Linux prerequisites
 
-Ubuntu browser launches require the signed-in user's systemd manager and cgroup
-v2. Headed launches also need a graphical session, with its display and session
+Testrun selects the Firefox and WebKit builds that Playwright publishes for your
+distribution: the Ubuntu 22.04 builds on Ubuntu 22.04, Linux Mint 21 and
+Debian 12 or earlier, the Ubuntu 26.04 WebKit build on Ubuntu 26.04 and later,
+and the Ubuntu 24.04 builds everywhere else. Chrome for Testing and Node are the
+same on every distribution.
+
+When the signed-in user has a systemd user manager with cgroup v2, each browser
+runs in its own systemd scope, and its processes end with the session.
+Without one, as in many containers, Testrun follows the browser's process tree
+instead. `testrun browser doctor --include-details` reports the method as
+`lifecycle.processContainment`.
+
+Headed launches also need a graphical session, with its display and session
 environment inherited by the Testrun manager. Start Testrun from a terminal in
-that session. Headless launches need the same browser libraries and systemd
-user manager but do not need a visible window.
+that session. Headless launches need the same browser libraries but do not
+need a visible window.
 
 Testrun starts headed Firefox on X11. A Wayland session must also provide
 an X11 compatibility display through `DISPLAY` and its authorization environment. An
@@ -71,8 +83,8 @@ with `qtdemux` and `avdec_h264` before publication. `browser doctor
 recording plugins leave browser control and JPEG preview available. GStreamer
 uses the signed-in user's installed plugin registry and configuration.
 
-The managed Linux browser bundle selects Ubuntu 26.04 x86_64. Other Linux
-distributions and architectures do not have a selected managed bundle.
+Linux ARM64 has no managed bundle, because Chrome for Testing publishes no
+Linux ARM64 build.
 For [browser steps in a goal](cli-targets.md#test-a-page-in-a-browser),
 use `browser.chrome`, `browser.firefox` or `browser.webkit`. All three run
 headless and close their isolated profiles when the goal ends.
@@ -373,10 +385,12 @@ access. The default cache depends on the Testrun build.
 | --- | --- |
 | Apple Silicon macOS 15 or later | `~/.local/share/testrun/browser-bundles/v1-darwin-arm64-macos15/` |
 | Intel macOS 15 or later | `~/.local/share/testrun/browser-bundles/v1-darwin-x64-macos15/` |
+| Linux x86_64 | `~/.local/share/testrun/browser-bundles/v1-linux-x64-ubuntu22.04/`, `…-ubuntu24.04/` or `…-ubuntu26.04/`, matching the selected builds |
 | Windows x64 and Windows 11 ARM64 | `%LOCALAPPDATA%\Testrun\browser-bundles\v1-win32-x64\` |
 
 The `macos15` cache suffix identifies the pinned bundle's minimum macOS version.
-Newer macOS hosts reuse the same bundle for their architecture.
+Newer macOS hosts reuse the same bundle for their architecture. A Linux
+suffix names the Ubuntu release whose Firefox and WebKit builds the host uses.
 
 The advanced host variable `TESTRUN_BROWSER_ROOT` selects an absolute private
 cache root, including for isolated development fixtures. Give each archive family

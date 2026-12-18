@@ -391,7 +391,7 @@ pub(super) fn seal(root: &Path, artifact: &Artifact) -> Result<()> {
         )
     })?;
     let mut record = json!({"id":artifact.id,"archiveSha256":artifact.sha256,"archiveBytes":artifact.bytes,"treeSha256":tree_sha256,"source":artifact.url,"license":artifact.license});
-    if artifact.id == super::firefox_capture::ARTIFACT {
+    if super::firefox_capture::patches(artifact) {
         record["recipeSha256"] = json!(super::firefox_capture::recipe_sha256());
     }
     crate::artifacts::write(
@@ -439,7 +439,7 @@ pub(super) fn verify_install(root: &Path, artifact: &Artifact) -> Result<()> {
 
 pub(super) fn matches_receipt(record: &Value, artifact: &Artifact) -> bool {
     record["id"] == artifact.id
-        && (artifact.id != super::firefox_capture::ARTIFACT
+        && (!super::firefox_capture::patches(artifact)
             || record["recipeSha256"] == super::firefox_capture::recipe_sha256())
         && record["archiveSha256"] == artifact.sha256
         && record["archiveBytes"] == artifact.bytes
