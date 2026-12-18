@@ -135,11 +135,17 @@ pub fn installed() -> Result<(PathBuf, String)> {
 
 pub fn status(root: &Path) -> Result<Value> {
     let (executable, _) = installed()?;
-    process::json(&executable, root, &["status"], None, 30)
+    process::json(&executable, root, &["status"], None, process::DEADLINE)
 }
 
 fn list(executable: &Path, root: &Path) -> Result<Vec<Value>> {
-    let data = process::json(executable, root, &["worktree", "list"], None, 30)?;
+    let data = process::json(
+        executable,
+        root,
+        &["worktree", "list"],
+        None,
+        process::DEADLINE,
+    )?;
     let worktrees = data["worktrees"]
         .as_array()
         .ok_or_else(|| Error::new("gate_capability", "Gate worktree list lacks worktrees"))?;
@@ -527,7 +533,13 @@ fn attach_observation(intent: &Intent) -> Result<Value> {
 
 fn main_observation(executable: &Path, root: &Path) -> Result<Value> {
     // Gate's list is scoped to the main checkout and reports its absolute source.
-    let inventory = process::json(executable, root, &["worktree", "list"], None, 30)?;
+    let inventory = process::json(
+        executable,
+        root,
+        &["worktree", "list"],
+        None,
+        process::DEADLINE,
+    )?;
     if !inventory["source"].as_str().is_some_and(|source| {
         let source = Path::new(source);
         source.is_absolute() && canonical(source) == root
@@ -580,7 +592,13 @@ pub fn prepare(intent: &Intent) -> Result<Receipt> {
         for revision in &revisions {
             args.extend(["--repo-from", revision.as_str()]);
         }
-        process::json(&intent.executable, &intent.source.path, &args, None, 300)?
+        process::json(
+            &intent.executable,
+            &intent.source.path,
+            &args,
+            None,
+            process::DEADLINE,
+        )?
     } else {
         attach_observation(intent)?
     };
@@ -608,7 +626,7 @@ pub fn reselect(intent: &Intent, selectors: BTreeMap<String, String>) -> Result<
         &intent.source.path,
         &["worktree", "list"],
         None,
-        30,
+        process::DEADLINE,
     )?;
     if inventory["preparation_observation"] != "verified"
         || inventory["source"].as_str() != intent.source.path.to_str()
@@ -668,7 +686,7 @@ fn unregistered(intent: &Intent) -> Result<bool> {
         &intent.source.path,
         &["worktree", "list"],
         None,
-        30,
+        process::DEADLINE,
     )?;
     Ok(inventory["preparation_observation"] == "verified"
         && inventory["source"]
@@ -943,7 +961,13 @@ pub fn ignored_paths(root: &Path, paths: &[String], source: &Path) -> Result<BTr
         }
         input.push(0);
     }
-    let data = process::json(&executable, root, &["explain", "--stdin"], Some(&input), 30)?;
+    let data = process::json(
+        &executable,
+        root,
+        &["explain", "--stdin"],
+        Some(&input),
+        process::DEADLINE,
+    )?;
     let results = data["paths"]
         .as_array()
         .ok_or_else(|| Error::new("gate_capability", "Gate explain lacks path results"))?;
@@ -1068,9 +1092,6 @@ fn removal_report(
     if let Some(digest) = confirm {
         args.extend(["--confirm", digest]);
     }
-    // Confirmed removal recursively deletes copied dependencies with the root.
-    // Inspection's short bound must not interrupt that owned effect.
-    let seconds = if confirm.is_some() { 300 } else { 30 };
     let turn = removal_turn(&intent.source.path);
     let _turn = if confirm.is_some() {
         turn.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1082,7 +1103,7 @@ fn removal_report(
         &intent.source.path,
         &args,
         None,
-        seconds,
+        process::DEADLINE,
     ) {
         Ok(data) => data,
         Err(error) => return refused_removal(intent, confirm, discard_changes, error),

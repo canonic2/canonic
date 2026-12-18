@@ -16,7 +16,7 @@ pub(super) fn entries(executable: &Path, source: &Path) -> Result<BTreeMap<Strin
         source,
         &["status", "--all-repos", "--entries-only"],
         None,
-        30,
+        process::DEADLINE,
     )?;
     if report["entries_only"] != true {
         return Err(capability());
@@ -71,7 +71,7 @@ pub fn creation_bases(
     let git = Git::installed()?;
     let mut pins = BTreeMap::new();
     let mut bases = BTreeMap::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(process::DEADLINE);
     for (id, entry) in &project {
         let source = &sources[id];
         let binding_root = if explicit.contains_key(id) {

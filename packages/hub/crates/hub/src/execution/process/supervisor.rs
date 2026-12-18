@@ -71,7 +71,13 @@ pub(crate) fn guard_elsewhere(directory: &Path, guard: &super::model::Native) ->
         Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
     };
     drop(file);
-    Ok(free && native::running(guard)?)
+    if !free || !native::running(guard)? {
+        return Ok(false);
+    }
+    // A guard that is exiting has released its lock but may not have ended
+    // yet. A guard serving a copy keeps running, so wait briefly for an exit.
+    native::wait_exit(&[guard.pid], Duration::from_secs(1));
+    native::running(guard)
 }
 
 pub(super) fn run(path: &Path, name: &str) -> Result<()> {
@@ -133,8 +139,10 @@ pub(super) fn run_inner(path: &Path, name: &str) -> Result<()> {
     let directory = generation.join(name);
     storage::identity(&directory)?;
     // Held until this guard exits; Rust opens it close-on-exec, so children
-    // never keep it.
-    let _folder = hold_folder(&directory)?;
+    // never keep it. The kernel releases it with the process: dropping it on
+    // return would leave a live guard without its lock, which recovery reads
+    // as a guard serving a copy of the project.
+    std::mem::forget(hold_folder(&directory)?);
     let own = native::identity(std::process::id())?
         .ok_or_else(|| Error::new("process_identity", "guard identity is unavailable"))?;
     let signals = Arc::new(AtomicBool::new(false));

@@ -10,6 +10,10 @@ use std::{
 };
 
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+/// Bounds a hung Gate call, never ordinary waiting: writers queue for the
+/// main worktree's lease, so one call can wait out several concurrent
+/// workspace creations, removals and fetches before it starts.
+pub(super) const DEADLINE: u64 = 60 * 60;
 const RUNTIME_STATUS: &[&str] = &["--json", "worktree", "status", "--runtime"];
 
 #[cfg(any(test, feature = "test-support"))]
@@ -54,7 +58,7 @@ pub(super) fn executable() -> Result<PathBuf> {
 }
 
 pub(super) fn version(executable: &Path, root: &Path) -> Result<String> {
-    let output = execute(executable, root, &["--version"], None, 30)?;
+    let output = execute(executable, root, &["--version"], None, DEADLINE)?;
     let version = std::str::from_utf8(&output)
         .map_err(|_| Error::new("gate_encoding", "Gate version is not UTF-8"))?
         .trim();
@@ -69,7 +73,13 @@ pub(super) fn version(executable: &Path, root: &Path) -> Result<String> {
 
 /// Local prerelease builds can share a version while advertising different layouts.
 pub(super) fn supports_nested_worktrees(executable: &Path, root: &Path) -> Result<bool> {
-    let output = execute(executable, root, &["worktree", "add", "--help"], None, 30)?;
+    let output = execute(
+        executable,
+        root,
+        &["worktree", "add", "--help"],
+        None,
+        DEADLINE,
+    )?;
     Ok(String::from_utf8_lossy(&output).contains(".gate/worktrees/"))
 }
 
@@ -88,12 +98,12 @@ pub(super) fn json(
 
 pub(super) fn worktree_status(executable: &Path, root: &Path, runtime: bool) -> Result<Value> {
     if runtime {
-        match json(executable, root, &RUNTIME_STATUS[1..], None, 30) {
+        match json(executable, root, &RUNTIME_STATUS[1..], None, DEADLINE) {
             Err(error) if error.code == "gate_runtime_status_unsupported" => {}
             result => return result,
         }
     }
-    json(executable, root, &["worktree", "status"], None, 30)
+    json(executable, root, &["worktree", "status"], None, DEADLINE)
 }
 
 fn decode(output: &[u8]) -> Result<Value> {

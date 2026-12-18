@@ -495,8 +495,9 @@ workspace's worktree. Otherwise runtime checks and cleanup refuse with
 `gate_changed`; the checkout is preserved, so inspect it with Gate. A missing
 source refuses cleanup.
 
-Gate creation and confirmed checkout deletion have a five-minute deadline.
-Inspection and deletion previews have a 30-second deadline. A `gate_timeout`
+Each Gate CLI call has a 60-minute deadline, which ends only a call that hangs.
+Gate runs one writer at a time in a main worktree, so a call made while
+other workspaces are being created or removed waits its turn. A `gate_timeout`
 error names the Gate CLI operation and reports the elapsed time. If the removal
 preview times out before Hub records an operation, retry the preview. If
 confirmed deletion times out, inspect the saved operation with

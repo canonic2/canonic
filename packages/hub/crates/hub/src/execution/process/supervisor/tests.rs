@@ -148,6 +148,30 @@ fn replaced_generation_receipts_and_log_symlinks_preserve_foreign_files() {
 }
 
 #[test]
+fn an_exiting_guard_without_its_lock_is_not_a_copy_but_a_live_one_is() {
+    let folder = assert_fs::TempDir::new().unwrap();
+    fs::write(folder.path().join(FOLDER_LOCK), b"").unwrap();
+    let spawn = |seconds: &str| {
+        let child = std::process::Command::new("/bin/sleep")
+            .arg(seconds)
+            .spawn()
+            .unwrap();
+        let identity = native::identity(child.id()).unwrap().unwrap();
+        (child, identity)
+    };
+    // Released its lock and is about to exit, as a guard does after owner loss.
+    let (mut exiting, guard) = spawn("0.2");
+    let reaper = std::thread::spawn(move || exiting.wait());
+    assert!(!guard_elsewhere(folder.path(), &guard).unwrap());
+    reaper.join().unwrap().unwrap();
+    // Keeps running without this folder's lock: it serves a copy.
+    let (mut copy, guard) = spawn("5");
+    assert!(guard_elsewhere(folder.path(), &guard).unwrap());
+    copy.kill().unwrap();
+    copy.wait().unwrap();
+}
+
+#[test]
 fn late_same_group_discovery_and_zombie_exit_do_not_become_escape_evidence() {
     use std::os::unix::process::CommandExt;
     let mut child = std::process::Command::new("/bin/sleep")
