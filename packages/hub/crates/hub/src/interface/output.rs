@@ -244,6 +244,9 @@ fn address(workspace: &Value) -> String {
 
 /// Renders a workspace command's result and its exit status.
 pub(crate) fn render(command: &Command, data: &Value, style: Style) -> (String, u8) {
+    if data["batch"] == true {
+        return crate::interface::batch::render(data);
+    }
     let (mut output, code) = render_body(command, data, style);
     if let Some(summary) = crate::checkout::preparation::view::summary(data) {
         output = format!("{summary}\n{output}");

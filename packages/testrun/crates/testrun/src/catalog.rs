@@ -153,6 +153,7 @@ fn build() -> Vec<Value> {
     result.extend(crate::program::schema::tools());
     result.extend(crate::documentation::tools());
     declare_pages(&mut result);
+    crate::batch::extend_catalog(&mut result);
     result
 }
 

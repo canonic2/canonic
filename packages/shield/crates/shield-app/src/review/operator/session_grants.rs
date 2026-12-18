@@ -36,7 +36,16 @@ pub(super) fn run(
             }
             session_grants::show(context, &args)
         }
-        SessionGrantCommand::Show { id } => session_grants::show(context, &selection(id)),
+        SessionGrantCommand::Show { ids } => {
+            let ids = crate::review::batch::validate_items(ids, crate::review::batch::MAX_ITEMS)?;
+            if ids.len() == 1 {
+                return session_grants::show(context, &selection(&ids[0]));
+            }
+            let outcomes = crate::review::batch::parallel_map(&ids, |id| {
+                session_grants::show(context, &selection(id))
+            });
+            Ok(crate::review::batch::envelope(outcomes, None))
+        }
         SessionGrantCommand::Approve { proposal_id } => {
             let mut tty = terminal::Terminal::required(json_mode)?;
             let row = session_grants::show(context, &json!({"proposal_id":proposal_id}))?;
@@ -51,12 +60,40 @@ pub(super) fn run(
             }
             session_grants::apply(context, args, true)
         }
-        SessionGrantCommand::Revoke { id } => {
+        SessionGrantCommand::Revoke { ids } => {
+            let ids =
+                crate::review::batch::validate_items(ids, crate::review::batch::MAX_REVIEW_ITEMS)?;
             let mut tty = terminal::Terminal::required(json_mode)?;
-            let args = selection(id);
-            let row = session_grants::show(context, &args)?;
-            tty.confirm(&json!({"session_grant_review":format!("Revoke this session grant?\n{}\nGrant: {}\nProposal: {}",row["review"].as_str().unwrap_or_default(),row["grant_id"],row["proposal_id"])}))?;
-            session_grants::revoke(context, &args, true)
+            if ids.len() == 1 {
+                let args = selection(&ids[0]);
+                let row = session_grants::show(context, &args)?;
+                tty.confirm(&json!({"session_grant_review":format!("Revoke this session grant?\n{}\nGrant: {}\nProposal: {}",row["review"].as_str().unwrap_or_default(),row["grant_id"],row["proposal_id"])}))?;
+                return session_grants::revoke(context, &args, true);
+            }
+            let mut previews = Vec::with_capacity(ids.len());
+            for id in &ids {
+                let args = selection(id);
+                let row = session_grants::show(context, &args)?;
+                previews.push(format!(
+                    "- {id} (grant: {}, proposal: {})",
+                    row["grant_id"], row["proposal_id"]
+                ));
+            }
+            tty.confirm(&json!({
+                "session_grant_review": format!(
+                    "Revoke these {} session grants/proposals?\n{}",
+                    ids.len(),
+                    previews.join("\n")
+                )
+            }))?;
+            let outcomes = ids
+                .iter()
+                .map(|id| crate::review::batch::ItemOutcome {
+                    item: id.clone(),
+                    result: session_grants::revoke(context, &selection(id), true),
+                })
+                .collect();
+            Ok(crate::review::batch::envelope(outcomes, None))
         }
     }
 }

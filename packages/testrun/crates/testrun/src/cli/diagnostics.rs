@@ -18,9 +18,10 @@ pub(super) enum DiagnosticCommand {
         #[arg(long)]
         options: Option<String>,
     },
-    /// Verify an explicitly selected bundled dependency; no download or installation.
+    /// Verify one or more explicitly selected bundled dependencies; no download or installation.
     Prepare {
-        component: String,
+        #[arg(required = true)]
+        components: Vec<String>,
         #[arg(long)]
         version: Option<String>,
     },
@@ -63,8 +64,11 @@ pub(super) enum DiagnosticCommand {
         #[arg(long)]
         limits: Option<String>,
     },
-    /// Inspect retained state without starting the manager.
-    Status { investigation_id: String },
+    /// Inspect retained state of one or more investigations without starting the manager.
+    Status {
+        #[arg(required = true)]
+        investigation_ids: Vec<String>,
+    },
     /// Read private evidence bytes as base64.
     Read {
         investigation_id: String,
@@ -72,16 +76,22 @@ pub(super) enum DiagnosticCommand {
         #[command(flatten)]
         page: super::arguments::PageArgs,
     },
-    /// Stop one or all collectors, preserving output.
+    /// Stop one, several, or all collectors, preserving output.
     Stop {
         investigation_id: String,
-        #[arg(long)]
-        collector_id: Option<String>,
+        #[arg(long = "collector-id")]
+        collector_ids: Vec<String>,
     },
-    /// Close the investigation and stop its collectors.
-    Close { investigation_id: String },
-    /// Remove a closed, settled investigation's owned evidence.
-    Remove { investigation_id: String },
+    /// Close one or more investigations and stop their collectors.
+    Close {
+        #[arg(required = true)]
+        investigation_ids: Vec<String>,
+    },
+    /// Remove one or more closed, settled investigations' owned evidence.
+    Remove {
+        #[arg(required = true)]
+        investigation_ids: Vec<String>,
+    },
     /// Build a reusable index from finalized evidence in an isolated parser.
     Analyze {
         investigation_id: String,
@@ -126,7 +136,15 @@ pub(super) async fn run(command: DiagnosticCommand, machine: bool) -> Result<()>
     let (name, args) = command_arguments(command)?;
     let definition = crate::diagnostics::definition(name).unwrap();
     crate::schema::validate(&definition["inputSchema"], &args)?;
-    let result = crate::managed::Client::new().call(name, args).await;
+    let result = if let Some(items) = crate::batch::expand_mcp(name, &args)? {
+        let outcomes = crate::batch::parallel_map(items, |item_args| async move {
+            crate::managed::Client::new().call(name, item_args).await
+        })
+        .await;
+        Ok(crate::batch::envelope(outcomes))
+    } else {
+        crate::managed::Client::new().call(name, args).await
+    };
     super::presentation::print_result(result?, machine, "Diagnostics")
 }
 
@@ -155,8 +173,16 @@ fn command_arguments(command: DiagnosticCommand) -> Result<(&'static str, Value)
             args["platform"] = json!(platform);
             ("diagnostics_plan", args)
         }
-        DiagnosticCommand::Prepare { component, version } => {
-            let mut args = json!({"component":component});
+        DiagnosticCommand::Prepare {
+            components,
+            version,
+        } => {
+            let components = crate::batch::validate_items(&components)?;
+            let mut args = if components.len() == 1 {
+                json!({"component":components[0]})
+            } else {
+                json!({"components":components})
+            };
             if let Some(version) = version {
                 args["version"] = json!(version);
             }
@@ -271,10 +297,15 @@ fn collector_arguments(command: DiagnosticCommand) -> Result<(&'static str, Valu
             }
             ("diagnostics_start", args)
         }
-        DiagnosticCommand::Status { investigation_id } => (
-            "diagnostics_status",
-            json!({"investigationId":investigation_id}),
-        ),
+        DiagnosticCommand::Status { investigation_ids } => {
+            let ids = crate::batch::validate_items(&investigation_ids)?;
+            let args = if ids.len() == 1 {
+                json!({"investigationId":ids[0]})
+            } else {
+                json!({"investigationIds":ids})
+            };
+            ("diagnostics_status", args)
+        }
         DiagnosticCommand::Read {
             investigation_id,
             collector_id,
@@ -286,22 +317,37 @@ fn collector_arguments(command: DiagnosticCommand) -> Result<(&'static str, Valu
         }),
         DiagnosticCommand::Stop {
             investigation_id,
-            collector_id,
+            collector_ids,
         } => {
             let mut args = json!({"investigationId":investigation_id});
-            if let Some(id) = collector_id {
-                args["collectorId"] = json!(id);
+            if !collector_ids.is_empty() {
+                let ids = crate::batch::validate_items(&collector_ids)?;
+                if ids.len() == 1 {
+                    args["collectorId"] = json!(ids[0]);
+                } else {
+                    args["collectorIds"] = json!(ids);
+                }
             }
             ("diagnostics_stop", args)
         }
-        DiagnosticCommand::Close { investigation_id } => (
-            "diagnostics_close",
-            json!({"investigationId":investigation_id}),
-        ),
-        DiagnosticCommand::Remove { investigation_id } => (
-            "diagnostics_remove",
-            json!({"investigationId":investigation_id}),
-        ),
+        DiagnosticCommand::Close { investigation_ids } => {
+            let ids = crate::batch::validate_items(&investigation_ids)?;
+            let args = if ids.len() == 1 {
+                json!({"investigationId":ids[0]})
+            } else {
+                json!({"investigationIds":ids})
+            };
+            ("diagnostics_close", args)
+        }
+        DiagnosticCommand::Remove { investigation_ids } => {
+            let ids = crate::batch::validate_items(&investigation_ids)?;
+            let args = if ids.len() == 1 {
+                json!({"investigationId":ids[0]})
+            } else {
+                json!({"investigationIds":ids})
+            };
+            ("diagnostics_remove", args)
+        }
         _ => unreachable!("Planning and analysis commands are converted separately"),
     })
 }

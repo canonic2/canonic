@@ -499,6 +499,8 @@ thread_local! {
     /// Commands and MCP handlers run synchronously on their worker thread.
     /// Only the call that opened an owner waits for and releases its work.
     static LOCAL: RefCell<LocalOwners> = const { RefCell::new(BTreeMap::new()) };
+    /// True on scoped batch worker threads borrowing the parent thread's local owner.
+    static BORROWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Other calls may inspect an owner without inheriting its lifetime or write
@@ -535,14 +537,47 @@ fn finish_local() {
 /// Scopes in-process owners to one command, for the CLI and for each MCP call.
 pub(crate) struct Local {
     previous: LocalOwners,
+    borrowed: bool,
     // A scope must finish on the thread whose owners it contains.
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+/// Scoped guard on a batch worker thread that shares the parent's in-process
+/// owner without taking responsibility for tearing it down.
+pub(crate) struct BorrowedLocal {
+    previous: LocalOwners,
+    previous_borrowed: bool,
     _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 impl Local {
     pub(crate) fn enter() -> Self {
+        if BORROWED.with(std::cell::Cell::get) {
+            return Self {
+                previous: BTreeMap::new(),
+                borrowed: true,
+                _thread: std::marker::PhantomData,
+            };
+        }
         Self {
             previous: LOCAL.with(|owners| std::mem::take(&mut *owners.borrow_mut())),
+            borrowed: false,
+            _thread: std::marker::PhantomData,
+        }
+    }
+
+    /// Borrows an already-opened in-process `Engine` on a scoped worker thread.
+    pub(crate) fn borrow(root: std::path::PathBuf, engine: Arc<Engine>) -> BorrowedLocal {
+        let previous = LOCAL.with(|owners| {
+            let mut map = owners.borrow_mut();
+            let prev = std::mem::take(&mut *map);
+            map.insert(root, engine);
+            prev
+        });
+        let previous_borrowed = BORROWED.with(|flag| flag.replace(true));
+        BorrowedLocal {
+            previous,
+            previous_borrowed,
             _thread: std::marker::PhantomData,
         }
     }
@@ -550,8 +585,36 @@ impl Local {
 
 impl Drop for Local {
     fn drop(&mut self) {
+        if self.borrowed {
+            return;
+        }
         finish_local();
         LOCAL.with(|owners| *owners.borrow_mut() = std::mem::take(&mut self.previous));
+    }
+}
+
+impl Drop for BorrowedLocal {
+    fn drop(&mut self) {
+        BORROWED.with(|flag| flag.set(self.previous_borrowed));
+        LOCAL.with(|owners| *owners.borrow_mut() = std::mem::take(&mut self.previous));
+    }
+}
+
+/// Opens or reuses an in-process `Engine` for `root` when no background manager
+/// is serving, so parallel batch workers share one writer lease instead of
+/// contending with one another.
+pub(crate) fn share_local(root: &Path) -> Option<(std::path::PathBuf, Arc<Engine>)> {
+    let root = std::path::absolute(root).ok()?;
+    if let Some(existing) = LOCAL.with(|owners| owners.borrow().get(&root).cloned()) {
+        return Some((root, existing));
+    }
+    let runtime = runtime_root(&root).ok()?;
+    if running(&runtime).ok().flatten().is_some() {
+        return None;
+    }
+    match open_local(&root, &runtime, true) {
+        Ok(Owner::Local(engine)) => Some((root, engine)),
+        Ok(Owner::Manager) | Err(_) => None,
     }
 }
 
@@ -781,7 +844,12 @@ fn send_request(
         }
         other => other?,
     };
-    if let Some(engine) = local_owner(&root, !mutation(&action)) {
+    // A batch worker borrowing an in-process owner may use it for reads and
+    // in-process mutations, never to bypass the manager for actions that must
+    // run in a manager (such as workspace creation, preparation or detached work).
+    let borrowed = BORROWED.with(std::cell::Cell::get);
+    let can_use_local = !borrowed || !mutation(&action) || (local && in_process(&action));
+    if can_use_local && let Some(engine) = local_owner(&root, !mutation(&action)) {
         if engine.state_binding.capability() != state_requirement(&root)? {
             return Err(identity_mismatch());
         }

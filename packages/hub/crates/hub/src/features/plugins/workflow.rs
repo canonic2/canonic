@@ -44,6 +44,10 @@ pub(super) fn execute(cli: &Cli, command: &api::Command) -> Result<Value> {
     execute_with(cli, command, &|| false)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Workflow command variants share project lookup and batch execution"
+)]
 pub(crate) fn execute_with(
     cli: &Cli,
     command: &api::Command,
@@ -122,11 +126,21 @@ pub(crate) fn execute_with(
                 Ok(result)
             }
             WorkflowCommand::Show {
-                operation,
+                operations,
                 workspace,
             } => {
-                let (_, _, operation) = load(&project, workspace.as_deref(), operation)?;
-                Ok(json!({"workflow_operation":operation}))
+                crate::interface::batch::validate_items(operations, "operation")?;
+                if operations.len() == 1 {
+                    let (_, _, operation) = load(&project, workspace.as_deref(), &operations[0])?;
+                    return Ok(json!({"workflow_operation":operation}));
+                }
+                let outcomes =
+                    crate::interface::batch::parallel_map(None, operations.clone(), |op_id| {
+                        let result = load(&project, workspace.as_deref(), &op_id)
+                            .map(|(_, _, operation)| json!({"workflow_operation":operation}));
+                        crate::interface::batch::ItemOutcome::from_workspace_result(op_id, result)
+                    });
+                Ok(crate::interface::batch::envelope(outcomes))
             }
             WorkflowCommand::Reconcile {
                 operation,
@@ -140,10 +154,31 @@ pub(crate) fn execute_with(
                 interrupted,
             ),
             WorkflowCommand::Abandon {
-                operation,
+                operations,
                 workspace,
                 reason,
-            } => recovery::abandon(&project, workspace.as_deref(), operation, reason),
+            } => {
+                crate::interface::batch::validate_items(operations, "operation")?;
+                if operations.len() == 1 {
+                    return recovery::abandon(
+                        &project,
+                        workspace.as_deref(),
+                        &operations[0],
+                        reason,
+                    );
+                }
+                // Preflight every operation exists before abandoning any.
+                for op_id in operations {
+                    load(&project, workspace.as_deref(), op_id)?;
+                }
+                let outcomes =
+                    crate::interface::batch::parallel_map(None, operations.clone(), |op_id| {
+                        let result =
+                            recovery::abandon(&project, workspace.as_deref(), &op_id, reason);
+                        crate::interface::batch::ItemOutcome::from_workspace_result(op_id, result)
+                    });
+                Ok(crate::interface::batch::envelope(outcomes))
+            }
         },
         _ => Err(Error::new("invocation", "not a plugin operation")),
     }
@@ -688,6 +723,16 @@ pub(super) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
     let operation = text("operation").unwrap_or_default();
+    let list_or_single = |single: &str, plural: &str| -> Vec<String> {
+        if let Some(items) = value[plural].as_array() {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        } else {
+            text(single).into_iter().collect()
+        }
+    };
     let command = match name {
         "plugin_workflow_run" => WorkflowCommand::Run {
             plugin: text("plugin").unwrap_or_default(),
@@ -705,7 +750,7 @@ pub(super) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
             page: crate::features::pagination::Arguments::from_json(value),
         },
         "plugin_workflow_show" => WorkflowCommand::Show {
-            operation,
+            operations: list_or_single("operation", "operations"),
             workspace,
         },
         "plugin_workflow_reconcile" => WorkflowCommand::Reconcile {
@@ -714,7 +759,7 @@ pub(super) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
             external_run: text("external_run"),
         },
         "plugin_workflow_abandon" => WorkflowCommand::Abandon {
-            operation,
+            operations: list_or_single("operation", "operations"),
             workspace,
             reason: text("reason").unwrap_or_default(),
         },

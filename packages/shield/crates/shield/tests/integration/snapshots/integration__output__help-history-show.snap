@@ -1,13 +1,13 @@
 ---
-source: tests/integration/output.rs
+source: crates/shield/tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
-Explain the request and its decision/approval/completion observations
+Explain one or more requests and their decision/approval/completion observations
 
-Usage: shield history show [OPTIONS] <ENTRY>
+Usage: shield history show [OPTIONS] <ENTRY>...
 
 Arguments:
-  <ENTRY>
+  <ENTRY>...
 
 Options:
       --project <PROJECT>              Select a project; otherwise discover the nearest enrolled ancestor

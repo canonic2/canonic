@@ -118,9 +118,19 @@ fn build() -> Vec<Value> {
     for name in ["allowAllocationRecording", "allowHeapInspection"] {
         native["properties"][name] = json!({"type":"boolean","default":false});
     }
-    let select = object(json!({"investigationId":reference}), &["investigationId"]);
-    let mut stop = select.clone();
-    stop["properties"]["collectorId"] = reference.clone();
+    let mut select = object(
+        json!({"investigationId":reference,"investigationIds":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":reference}}),
+        &[],
+    );
+    select["if"] = json!({"required":["investigationId"]});
+    select["then"] = json!({"not":{"required":["investigationIds"]}});
+    select["else"] = json!({"required":["investigationIds"]});
+    let mut stop = object(
+        json!({"investigationId":reference,"collectorId":reference,"collectorIds":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":reference}}),
+        &["investigationId"],
+    );
+    stop["if"] = json!({"required":["collectorId"]});
+    stop["then"] = json!({"not":{"required":["collectorIds"]}});
     let read = object(
         json!({"investigationId":reference,"collectorId":reference,"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":65536}}),
         &["investigationId", "collectorId"],
@@ -180,7 +190,13 @@ fn build() -> Vec<Value> {
         ("diagnostics_compare","Compare compatible retained observations or explain unknown/mismatched identities, clocks and measurement definitions",object(json!({"investigationId":reference,"analysisId":reference,"otherInvestigationId":reference,"otherAnalysisId":reference}),&["investigationId","analysisId","otherInvestigationId","otherAnalysisId"]),true),
         ("diagnostics_capabilities","List registered diagnostic sources and planning tools. Use includeDetails for effects, costs, engine capabilities and bundled templates.",object(json!({"includeDetails":{"type":"boolean","default":false}}),&[]),true),
         ("diagnostics_plan","Plan bounded reproduction collectors and existing fault-control owners without executing actions or probing readiness",object(json!({"preset":{"enum":["crash","hang","memory_growth","slow_interaction","startup","network","background_media","soak"]},"platform":{"enum":["android","ios","browser","import"]},"targetId":label,"appId":label,"userId":{"type":"integer","minimum":0,"maximum":99999},"durationMs":{"type":"integer","minimum":1000,"maximum":300000,"default":30000},"intervalMs":{"type":"integer","minimum":500,"maximum":60000,"default":1000},"fault":{"enum":["none","offline","delay","response","lifecycle","permission","pressure"],"default":"none"}}),&["preset","platform"]),true),
-        ("diagnostics_prepare","Verify the bundled parser through a bounded same-executable round trip without installing dependencies or changing app/device state",object(json!({"component":label,"version":label}),&["component"]),false),
+        ("diagnostics_prepare","Verify one or more bundled parsers through a bounded same-executable round trip without installing dependencies or changing app/device state",{
+            let mut schema = object(json!({"component":label,"components":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":label},"version":label}),&[]);
+            schema["if"] = json!({"required":["component"]});
+            schema["then"] = json!({"not":{"required":["components"]}});
+            schema["else"] = json!({"required":["components"]});
+            schema
+        },false),
         ("diagnostics_project","Read a bounded numeric projection that omits free text and unselected app scope; numeric/timing data can remain sensitive",projection,true),
         ("diagnostics_export","Write explicit minimal/private JSON or Markdown reports, projections or native artifacts without uploading or replacing different bytes",export,false),
     ].into_iter().map(|(name,description,schema,read)|json!({"name":name,"description":description,"inputSchema":schema,"annotations":{"readOnlyHint":read,"destructiveHint":!read,"idempotentHint":read,"openWorldHint":false}})).collect();

@@ -1,13 +1,13 @@
 ---
-source: tests/integration/output.rs
+source: crates/shield/tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
-Remove an installed selection after reviewing its effects
+Remove one or more installed selections after reviewing their effects
 
-Usage: shield pack remove [OPTIONS] <REFERENCE>
+Usage: shield pack remove [OPTIONS] <REFERENCE>...
 
 Arguments:
-  <REFERENCE>
+  <REFERENCE>...
 
 Options:
       --local                          Disable shared selections or remove local selections in your local configuration

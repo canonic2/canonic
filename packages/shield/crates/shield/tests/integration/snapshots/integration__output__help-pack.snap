@@ -1,5 +1,5 @@
 ---
-source: tests/integration/output.rs
+source: crates/shield/tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
 Install, update, configure, remove, find or inspect permission packs
@@ -8,11 +8,11 @@ Usage: shield pack [OPTIONS] <COMMAND>
 
 Commands:
   list       List installed packs
-  show       Show an installed selection, its rules and source
-  add        Install a permission pack, after confirmation
-  update     Update one selection or all direct selections, including pinned packs, after confirmation
+  show       Show one or more installed selections, their rules and source
+  add        Install one or more permission packs, after confirmation
+  update     Update selected packs or all direct selections, including pinned packs, after confirmation
   restore    Restore missing locked pack artifacts to this machine without changing policy
-  remove     Remove an installed selection after reviewing its effects
+  remove     Remove one or more installed selections after reviewing their effects
   configure  Change a selection's settings and rule overrides, after confirmation
   search     Search the default or named source without installing policy
   info       Show a pack's available releases, settings and rules from its registry

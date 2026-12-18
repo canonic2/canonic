@@ -147,20 +147,22 @@ pub enum SessionGrantCommand {
         #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u64).range(1..=100))]
         limit: u64,
     },
-    /// Inspect a proposal or grant.
+    /// Inspect one or more proposals or grants.
     Show {
-        /// Retained proposal or grant ID.
-        id: String,
+        /// Retained proposal or grant IDs.
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<String>,
     },
     /// Review and confirm a retained session-grant candidate.
     Approve {
         /// Retained proposal ID.
         proposal_id: String,
     },
-    /// Revoke a grant or withdraw a pending candidate.
+    /// Revoke one or more grants or withdraw pending candidates.
     Revoke {
-        /// Retained proposal or grant ID.
-        id: String,
+        /// Retained proposal or grant IDs.
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<String>,
     },
 }
 
@@ -389,9 +391,10 @@ pub enum PolicyCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Reject a live proposal after confirmation.
+    /// Reject one or more live proposals after confirmation.
     Reject {
-        proposal_id: String,
+        #[arg(required = true, value_name = "PROPOSAL_ID")]
+        proposal_ids: Vec<String>,
         #[arg(long)]
         reason: Option<String>,
     },
@@ -471,29 +474,37 @@ pub enum PackCommand {
         #[command(flatten)]
         page: PageArgs,
     },
-    /// Show an installed selection, its rules and source.
-    Show { reference: String },
-    /// Install a permission pack, after confirmation.
+    /// Show one or more installed selections, their rules and source.
+    Show {
+        #[arg(required = true, value_name = "REFERENCE")]
+        references: Vec<String>,
+    },
+    /// Install one or more permission packs, after confirmation.
     Add {
         /// Pack name, registry/name, publisher/name, or exact @version.
-        reference: String,
-        /// Set a pack setting directly; repeatable.
+        #[arg(required = true, value_name = "REFERENCE")]
+        references: Vec<String>,
+        /// Set a pack setting directly; repeatable (single pack only).
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
         /// Use inherited pack defaults; still ask for missing required values.
         #[arg(long)]
         defaults: bool,
-        /// Add the pack to this checkout's local configuration.
+        /// Add the pack(s) to this checkout's local configuration.
         #[arg(long)]
         local: bool,
     },
-    /// Update one selection or all direct selections, including pinned packs, after confirmation.
-    Update { reference: Option<String> },
+    /// Update selected packs or all direct selections, including pinned packs, after confirmation.
+    Update {
+        #[arg(value_name = "REFERENCE")]
+        references: Vec<String>,
+    },
     /// Restore missing locked pack artifacts to this machine without changing policy.
     Restore,
-    /// Remove an installed selection after reviewing its effects.
+    /// Remove one or more installed selections after reviewing their effects.
     Remove {
-        reference: String,
+        #[arg(required = true, value_name = "REFERENCE")]
+        references: Vec<String>,
         /// Disable shared selections or remove local selections in your local configuration.
         #[arg(long)]
         local: bool,
@@ -559,8 +570,11 @@ pub enum RegistryCommand {
     },
     /// Enroll a local directory or signed HTTPS registry, after confirmation.
     Add { name: String, location: String },
-    /// Remove a registration, preserving installed policy, after confirmation.
-    Remove { name: String },
+    /// Remove one or more registrations, preserving installed policy, after confirmation.
+    Remove {
+        #[arg(required = true, value_name = "NAME")]
+        names: Vec<String>,
+    },
     /// Choose the source for future unqualified search and add, after confirmation.
     Default { name: String },
 }
@@ -598,9 +612,10 @@ pub enum RuleCommand {
         #[arg(long)]
         local: bool,
     },
-    /// Remove a selected project custom rule, after confirmation.
+    /// Remove one or more selected project custom rules, after confirmation.
     Remove {
-        id: String,
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<String>,
         #[arg(long)]
         local: bool,
     },
@@ -622,12 +637,21 @@ pub enum RequestCommand {
         #[command(flatten)]
         page: PageArgs,
     },
-    /// Explain a stored request.
-    Show { request: String },
-    /// Authorize one stored Ask request once, after confirmation.
-    Approve { request: String },
-    /// Deny a pending request or revoke an unused grant, after confirmation.
-    Deny { request: String },
+    /// Explain one or more stored requests.
+    Show {
+        #[arg(required = true, value_name = "REQUEST")]
+        requests: Vec<String>,
+    },
+    /// Authorize one or more stored Ask requests once, after confirmation.
+    Approve {
+        #[arg(required = true, value_name = "REQUEST")]
+        requests: Vec<String>,
+    },
+    /// Deny one or more pending requests or revoke unused grants, after confirmation.
+    Deny {
+        #[arg(required = true, value_name = "REQUEST")]
+        requests: Vec<String>,
+    },
 }
 
 /// Request history.
@@ -670,9 +694,10 @@ pub enum HistoryCommand {
         #[arg(long)]
         grant_id: Option<String>,
     },
-    /// Explain the request and its decision/approval/completion observations.
+    /// Explain one or more requests and their decision/approval/completion observations.
     Show {
-        entry: String,
+        #[arg(required = true, value_name = "ENTRY")]
+        entries: Vec<String>,
         #[arg(long,value_parser=["observations"])]
         section: Option<String>,
         #[command(flatten)]

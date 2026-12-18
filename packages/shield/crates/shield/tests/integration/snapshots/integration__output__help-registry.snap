@@ -1,5 +1,5 @@
 ---
-source: tests/integration/output.rs
+source: crates/shield/tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
 List, add, remove or choose registry sources
@@ -10,7 +10,7 @@ Commands:
   trust    Review delegated root roles and signed revocations for a custom HTTPS source
   list     List effective registry sources
   add      Enroll a local directory or signed HTTPS registry, after confirmation
-  remove   Remove a registration, preserving installed policy, after confirmation
+  remove   Remove one or more registrations, preserving installed policy, after confirmation
   default  Choose the source for future unqualified search and add, after confirmation
   help     Print this message or the help of the given subcommand(s)
 

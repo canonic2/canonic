@@ -287,18 +287,38 @@ pub(crate) fn claim_native_web_review(
     Ok(false)
 }
 
-/// Present the exact stored request whose pending decision or unused grant is revoked.
+/// Present the exact stored request(s) whose pending decision or unused grant is revoked.
 pub(crate) fn deny_confirmation(context: &Context, args: &Value) -> Result<String, Error> {
-    fields(args, &["request_id"])?;
-    let (_, request) = approvals::request_view(context, required(args, "request_id")?)?;
-    if request["terminal"] == true {
-        return Err(Error::Invalid("request is terminal"));
+    fields(args, &["request_id", "request_ids"])?;
+    let (ids, plural) = super::batch::extract_targets(
+        args,
+        "request_id",
+        "request_ids",
+        super::batch::MAX_REQUEST_ITEMS,
+    )?
+    .ok_or(Error::Invalid("supply request_id or request_ids"))?;
+    let mut views = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let (_, request) = approvals::request_view(context, id)?;
+        if request["terminal"] == true {
+            return Err(Error::Invalid("request is terminal"));
+        }
+        views.push(request);
     }
-    let message = format!(
-        "Deny this pending request or revoke its unused grant?\n{}",
-        serde_json::to_string_pretty(&request)
-            .map_err(|_| Error::Invalid("request review encoding"))?
-    );
+    let message = if !plural && views.len() == 1 {
+        format!(
+            "Deny this pending request or revoke its unused grant?\n{}",
+            serde_json::to_string_pretty(&views[0])
+                .map_err(|_| Error::Invalid("request review encoding"))?
+        )
+    } else {
+        format!(
+            "Deny these {} pending requests or revoke their unused grants?\n{}",
+            views.len(),
+            serde_json::to_string_pretty(&views)
+                .map_err(|_| Error::Invalid("request review encoding"))?
+        )
+    };
     if message.len() > 48 * 1024 {
         return Err(Error::Invalid(
             "request review exceeds the in-session form bound; reduce the reviewed group",
@@ -1075,7 +1095,12 @@ fn operator_action(context: &Context, name: &str, arguments: &Value) -> Option<V
             if arguments["scope"] == "user" {
                 argv.extend([json!("--scope"), json!("user")]);
             }
-            argv.extend([json!("--"), arguments["name"].clone()]);
+            argv.push(json!("--"));
+            if let Some(names) = arguments["names"].as_array() {
+                argv.extend(names.iter().cloned());
+            } else {
+                argv.push(arguments["name"].clone());
+            }
             if let Some(location) = arguments["location"].as_str() {
                 argv.push(if location.starts_with("https://") {
                     json!(location)
@@ -1098,7 +1123,12 @@ fn operator_action(context: &Context, name: &str, arguments: &Value) -> Option<V
             if let Some(reason) = arguments["reason"].as_str() {
                 argv.push(json!(format!("--reason={reason}")));
             }
-            argv.extend([json!("--"), arguments["proposal_id"].clone()]);
+            argv.push(json!("--"));
+            if let Some(ids) = arguments["proposal_ids"].as_array() {
+                argv.extend(ids.iter().cloned());
+            } else {
+                argv.push(arguments["proposal_id"].clone());
+            }
         }
         _ => {}
     }
@@ -1633,6 +1663,10 @@ fn integration_recovery(context: &Context, data: &mut Value) {
 }
 
 /// Tools with MCP-specific refusals first, then the shared review tools.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Top-level MCP tool dispatch keeps refusal and routing order together"
+)]
 fn dispatch(
     context: &Context,
     views: &mut views::Views,
@@ -1650,11 +1684,21 @@ fn dispatch(
             Ok(super::proposal_lifecycle::drafts::save(context, args)?)
         }
         "policy_draft_remove" => {
-            fields(args, &["draft_id"])?;
-            Ok(super::proposal_lifecycle::drafts::remove(
-                context,
-                required(args, "draft_id")?,
-            )?)
+            fields(args, &["draft_id", "draft_ids"])?;
+            let (ids, plural) = super::batch::extract_targets(
+                args,
+                "draft_id",
+                "draft_ids",
+                super::batch::MAX_ITEMS,
+            )?
+            .ok_or(Error::Invalid("supply draft_id or draft_ids"))?;
+            if !plural && ids.len() == 1 {
+                Ok(super::proposal_lifecycle::drafts::remove(context, &ids[0])?)
+            } else {
+                Ok(super::proposal_lifecycle::drafts::remove_many(
+                    context, &ids,
+                )?)
+            }
         }
         "session_grant_show" | "session_grant_list" => {
             Ok(super::session_grants::show(context, args)?)
@@ -1681,8 +1725,45 @@ fn dispatch(
             })
         }
         "policy_withdraw" => {
-            fields(args, &["proposal_id"])?;
-            inspection::withdraw(context, required(args, "proposal_id")?, checkpoint)
+            fields(args, &["proposal_id", "proposal_ids"])?;
+            let (ids, plural) = super::batch::extract_targets(
+                args,
+                "proposal_id",
+                "proposal_ids",
+                super::batch::MAX_REVIEW_ITEMS,
+            )?
+            .ok_or(Error::Invalid("supply proposal_id or proposal_ids"))?;
+            if !plural && ids.len() == 1 {
+                return inspection::withdraw(context, &ids[0], checkpoint);
+            }
+            // Preflight all proposal IDs exist and are owned before withdrawing any.
+            let state = super::storage::Store::open(std::path::Path::new(&context.project_root))?
+                .read_checkpoint()?;
+            state.check(context)?;
+            state.check_operations()?;
+            for id in &ids {
+                let row = state
+                    .proposals
+                    .iter()
+                    .find(|p| p.id == *id)
+                    .ok_or(Error::Missing)?;
+                if !super::proposal_lifecycle::owns(row, context) {
+                    return Err(Failure::Refused(&FOREIGN_WITHDRAWAL));
+                }
+            }
+            let revision = state.policy_revision.clone();
+            drop(state);
+            let mut outcomes = Vec::with_capacity(ids.len());
+            for id in ids {
+                let result = match inspection::withdraw(context, &id, checkpoint) {
+                    Ok(value) => Ok(value),
+                    Err(Failure::Review(error)) => Err(error),
+                    Err(Failure::Refused(_)) => Err(Error::ApprovalRequired),
+                    Err(_) => Err(Error::Invalid("withdrawal failed")),
+                };
+                outcomes.push(super::batch::ItemOutcome { item: id, result });
+            }
+            Ok(super::batch::envelope(outcomes, Some(json!(revision))))
         }
         "review_defer" => {
             fields(args, &["session_id", "review_ids"])?;
@@ -1705,12 +1786,32 @@ fn dispatch(
                 error => error.into(),
             }),
         "request_deny" => {
-            fields(args, &["request_id"])?;
-            Ok(approvals::deny(
-                context,
-                required(args, "request_id")?,
-                confirmed,
-            )?)
+            fields(args, &["request_id", "request_ids"])?;
+            let (ids, plural) = super::batch::extract_targets(
+                args,
+                "request_id",
+                "request_ids",
+                super::batch::MAX_REQUEST_ITEMS,
+            )?
+            .ok_or(Error::Invalid("supply request_id or request_ids"))?;
+            if !plural && ids.len() == 1 {
+                return Ok(approvals::deny(context, &ids[0], confirmed)?);
+            }
+            // Preflight all IDs before denying any.
+            for id in &ids {
+                let (_, view) = approvals::request_view(context, id)?;
+                if view["terminal"] == true {
+                    return Err(Error::Invalid("request is terminal").into());
+                }
+            }
+            let outcomes = ids
+                .into_iter()
+                .map(|id| super::batch::ItemOutcome {
+                    result: approvals::deny(context, &id, confirmed),
+                    item: id,
+                })
+                .collect();
+            Ok(super::batch::envelope(outcomes, None))
         }
         _ => Ok(review_tool(
             context, views, name, args, checkpoint, confirmed,
@@ -1756,6 +1857,10 @@ pub(crate) fn supports_guided_review(name: &str) -> bool {
     name == "registry_add" || (name != "policy_propose" && prepares_review(name))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Mutating review tools share one dispatch table and confirmation context"
+)]
 fn review_tool(
     context: &Context,
     views: &mut views::Views,
@@ -1775,7 +1880,15 @@ fn review_tool(
         | "rule_remove" => {
             fields(
                 args,
-                if name.starts_with("rule_") {
+                if name == "rule_remove" {
+                    &[
+                        "rule_id",
+                        "rule_ids",
+                        "layer",
+                        "idempotency_key",
+                        "agent_reason",
+                    ]
+                } else if name.starts_with("rule_") {
                     &[
                         "rule",
                         "rule_id",
@@ -1795,15 +1908,104 @@ fn review_tool(
                         "agent_reason",
                     ]
                 } else if name == "pack_remove" {
-                    &["reference", "layer", "idempotency_key", "agent_reason"]
+                    &[
+                        "reference",
+                        "references",
+                        "layer",
+                        "idempotency_key",
+                        "agent_reason",
+                    ]
                 } else {
-                    &["reference", "idempotency_key", "agent_reason"]
+                    &["reference", "references", "idempotency_key", "agent_reason"]
                 },
             )?;
-            if !name.starts_with("rule_") && name != "pack_update" {
+            let mut proposal = json!({});
+            for key in ["idempotency_key", "agent_reason"] {
+                if let Some(value) = args.get(key) {
+                    proposal[key] = value.clone();
+                }
+            }
+            if name == "pack_remove" {
+                let (refs, _) = super::batch::extract_targets(
+                    args,
+                    "reference",
+                    "references",
+                    super::batch::MAX_REVIEW_ITEMS,
+                )?
+                .ok_or(Error::Invalid("supply reference or references"))?;
+                if refs.len() == 1 {
+                    let mut change = json!({"kind":"pack_remove","reference":refs[0]});
+                    if let Some(layer) = args.get("layer") {
+                        change["layer"] = layer.clone();
+                    }
+                    proposal["change"] = change;
+                } else {
+                    let changes: Vec<Value> = refs
+                        .into_iter()
+                        .map(|reference| {
+                            let mut change = json!({"kind":"pack_remove","reference":reference});
+                            if let Some(layer) = args.get("layer") {
+                                change["layer"] = layer.clone();
+                            }
+                            change
+                        })
+                        .collect();
+                    proposal["changes"] = json!(changes);
+                }
+                return propose(context, views, &proposal, checkpoint);
+            }
+            if name == "rule_remove" {
+                let (ids, _) = super::batch::extract_targets(
+                    args,
+                    "rule_id",
+                    "rule_ids",
+                    super::batch::MAX_REVIEW_ITEMS,
+                )?
+                .ok_or(Error::Invalid("supply rule_id or rule_ids"))?;
+                if ids.len() == 1 {
+                    let mut change = json!({"kind":"rule_remove","rule_id":ids[0]});
+                    if let Some(layer) = args.get("layer") {
+                        change["layer"] = layer.clone();
+                    }
+                    proposal["change"] = change;
+                } else {
+                    let changes: Vec<Value> = ids
+                        .into_iter()
+                        .map(|rule_id| {
+                            let mut change = json!({"kind":"rule_remove","rule_id":rule_id});
+                            if let Some(layer) = args.get("layer") {
+                                change["layer"] = layer.clone();
+                            }
+                            change
+                        })
+                        .collect();
+                    proposal["changes"] = json!(changes);
+                }
+                return propose(context, views, &proposal, checkpoint);
+            }
+            if name == "pack_update" {
+                if let Some((refs, _)) = super::batch::extract_targets(
+                    args,
+                    "reference",
+                    "references",
+                    super::batch::MAX_REVIEW_ITEMS,
+                )? {
+                    if refs.len() == 1 {
+                        proposal["change"] = json!({"kind":"pack_update","reference":refs[0]});
+                    } else {
+                        let changes: Vec<Value> = refs
+                            .into_iter()
+                            .map(|reference| json!({"kind":"pack_update","reference":reference}))
+                            .collect();
+                        proposal["changes"] = json!(changes);
+                    }
+                } else {
+                    proposal["change"] = json!({"kind":"pack_update"});
+                }
+                return propose(context, views, &proposal, checkpoint);
+            }
+            if !name.starts_with("rule_") {
                 required(args, "reference")?;
-            } else if name == "pack_update" {
-                text(args, "reference")?;
             }
             if name == "pack_configure"
                 && !["set", "unset", "override", "clear_override"]
@@ -1815,11 +2017,8 @@ fn review_tool(
                 ));
             }
             let mut change = args.clone();
-            let mut proposal = json!({});
             for key in ["idempotency_key", "agent_reason"] {
-                if let Some(value) = change.as_object_mut().and_then(|fields| fields.remove(key)) {
-                    proposal[key] = value;
-                }
+                change.as_object_mut().and_then(|fields| fields.remove(key));
             }
             change["kind"] = json!(name);
             proposal["change"] = change;
@@ -1831,6 +2030,10 @@ fn review_tool(
 }
 
 /// Read-only listing and inspection tools.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Read-only inspection tools share pagination validation and dispatch"
+)]
 fn inspection_tool(
     context: &Context,
     views: &mut views::Views,
@@ -1865,8 +2068,21 @@ fn inspection_tool(
             views::Views::page(context, name, args, data, "packs")
         }
         "pack_show" => {
-            fields(args, &["reference"])?;
-            packs::show(context, required(args, "reference")?)
+            fields(args, &["reference", "references"])?;
+            let (refs, plural) = super::batch::extract_targets(
+                args,
+                "reference",
+                "references",
+                super::batch::MAX_ITEMS,
+            )?
+            .ok_or(Error::Invalid("supply reference or references"))?;
+            if !plural && refs.len() == 1 {
+                packs::show(context, &refs[0])
+            } else {
+                let outcomes =
+                    super::batch::parallel_map(&refs, |reference| packs::show(context, reference));
+                Ok(super::batch::envelope(outcomes, None))
+            }
         }
         "registry_list" => {
             fields(args, &["scope", "cursor", "limit"])?;
@@ -1903,6 +2119,23 @@ fn inspection_tool(
             inspection::policy(context, views, args)
         }
         "request_list" | "request_show" => {
+            if name == "request_show" {
+                fields(args, &["request_id", "request_ids"])?;
+                let (ids, plural) = super::batch::extract_targets(
+                    args,
+                    "request_id",
+                    "request_ids",
+                    super::batch::MAX_ITEMS,
+                )?
+                .ok_or(Error::Invalid("supply request_id or request_ids"))?;
+                if !plural && ids.len() == 1 {
+                    let data = approvals::inspect(context, Some(&ids[0]))?;
+                    return views::Views::page(context, name, args, data, "requests");
+                }
+                let outcomes =
+                    super::batch::parallel_map(&ids, |id| approvals::inspect(context, Some(id)));
+                return Ok(super::batch::envelope(outcomes, None));
+            }
             fields(
                 args,
                 &[
@@ -1913,12 +2146,8 @@ fn inspection_tool(
                     "approvable_only",
                 ],
             )?;
-            if name == "request_show" {
-                fields(args, &["request_id"])?;
-                required(args, "request_id")?;
-            }
             selector(args, "request_id")?;
-            if name == "request_list" && args.get("request_id").is_none() {
+            if args.get("request_id").is_none() {
                 return approvals::list_page(context, args);
             }
             let data = approvals::inspect(context, text(args, "request_id")?)?;
@@ -2024,13 +2253,44 @@ fn rules_tool(context: &Context, views: &mut views::Views, args: &Value) -> Resu
 
 fn history_tool(context: &Context, name: &str, args: &Value) -> Result<Value, Error> {
     if name == "history_show" {
-        fields(args, &["project", "entry_id", "section", "cursor", "limit"])?;
-        required(args, "entry_id")?;
-        return Ok(history_selection(
-            context,
+        fields(
             args,
-            history::page(context, name, args)?,
-        ));
+            &[
+                "project",
+                "entry_id",
+                "entry_ids",
+                "section",
+                "cursor",
+                "limit",
+            ],
+        )?;
+        let (ids, plural) =
+            super::batch::extract_targets(args, "entry_id", "entry_ids", super::batch::MAX_ITEMS)?
+                .ok_or(Error::Invalid("supply entry_id or entry_ids"))?;
+        if !plural && ids.len() == 1 {
+            return Ok(history_selection(
+                context,
+                args,
+                history::page(context, name, args)?,
+            ));
+        }
+        if args.get("section").is_some()
+            || args.get("cursor").is_some()
+            || args.get("limit").is_some()
+        {
+            return Err(Error::Invalid(
+                "section, cursor and limit apply only to a single history entry",
+            ));
+        }
+        let outcomes = super::batch::parallel_map(&ids, |entry| {
+            let mut single = json!({"entry_id": entry});
+            if let Some(project) = args.get("project") {
+                single["project"] = project.clone();
+            }
+            history::page(context, name, &single)
+                .map(|data| history_selection(context, &single, data))
+        });
+        return Ok(super::batch::envelope(outcomes, None));
     }
     fields(
         args,

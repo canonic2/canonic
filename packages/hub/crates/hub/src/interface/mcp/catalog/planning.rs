@@ -166,7 +166,7 @@ pub(super) fn tools() -> Vec<Tool> {
             for field in fields(name) {
                 properties.push((field, schema(field)));
             }
-            if (name.ends_with("_update") && *name != "task_update") || name.ends_with("_remove") {
+            if name.ends_with("_update") && *name != "task_update" {
                 required.push("id");
             }
             match *name {
@@ -220,12 +220,15 @@ fn fields(name: &str) -> &'static [&'static str] {
         ],
         "task_note_add" => &["text", "related"],
         "task_note_update" => &["id", "text", "related"],
-        _ => &["id"],
+        _ => &["id", "ids"],
     }
 }
 
 fn schema(field: &str) -> Value {
     match field {
+        "ids" => {
+            super::batch_strings("IDs of steps, checks or notes to remove atomically; excludes id.")
+        }
         "clear_goal" => {
             json!({"type":"boolean","description":"Clear the goal explicitly; excludes goal."})
         }

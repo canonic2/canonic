@@ -91,49 +91,63 @@ impl Retained {
     }
 }
 
-pub(in crate::review::packs) fn update(
+#[expect(
+    clippy::too_many_lines,
+    reason = "Multi-pack update validates references, resolves closure and merges one lock update"
+)]
+pub(in crate::review::packs) fn update_many(
     context: &Context,
     before: &State,
-    reference: Option<&str>,
+    references: &[String],
 ) -> Result<(Value, Value, Option<usize>), Error> {
     let mut retained = Retained::load(before)?;
     let aliases = super::super::current_aliases(&before.settings);
-    let requested = requested_version(reference)?;
-    let target = reference
-        .map(|r| super::super::selection(&retained.rows, &aliases, r))
-        .transpose()?;
+    let mut targets = Vec::with_capacity(references.len());
+    let mut seen_targets = BTreeSet::new();
+    let mut exact_versions = BTreeMap::new();
+    for reference in references {
+        let requested = requested_version(Some(reference.as_str()))?;
+        let index = super::super::selection(&retained.rows, &aliases, reference)?;
+        if !seen_targets.insert(index) {
+            return Err(Error::Invalid("select each pack only once"));
+        }
+        if let Some(version) = requested {
+            exact_versions.insert(retained.releases[index].instance.clone(), version);
+        }
+        targets.push(index);
+    }
+    let single_target = (targets.len() == 1).then(|| targets[0]);
     let seeds: BTreeSet<_> = retained
         .rows
         .iter()
         .zip(&retained.releases)
         .enumerate()
-        .filter(|(i, (row, _))| target.map_or(row["direct"] != false, |t| t == *i))
+        .filter(|(i, (row, _))| {
+            if targets.is_empty() {
+                row["direct"] != false
+            } else {
+                seen_targets.contains(i)
+            }
+        })
         .map(|(_, (_, r))| r.instance.clone())
         .collect();
     if seeds.is_empty() {
         return Ok((
             before.candidates["project"].clone(),
             before.operator.clone(),
-            target,
+            single_target,
         ));
     }
     let mut roots = retained.roots(&seeds, &BTreeSet::new())?;
-    if let (Some(index), Some(version)) = (target, requested.as_ref())
-        && let Some(root) = roots
-            .iter_mut()
-            .find(|root| root.instance == retained.releases[index].instance)
-    {
-        // Direct exact requests can select prereleases; dependency requests
-        // still need their parents to explicitly permit the prerelease.
-        root.requirement = format!("={version}")
-            .parse()
-            .map_err(|_| Error::Invalid("invalid update version"))?;
+    for (instance, version) in &exact_versions {
+        if let Some(root) = roots.iter_mut().find(|root| &root.instance == instance) {
+            // Direct exact requests can select prereleases; dependency requests
+            // still need their parents to explicitly permit the prerelease.
+            root.requirement = format!("={version}")
+                .parse()
+                .map_err(|_| Error::Invalid("invalid update version"))?;
+        }
     }
-    let exact_versions = target
-        .zip(requested)
-        .map(|(index, version)| (retained.releases[index].instance.clone(), version))
-        .into_iter()
-        .collect();
     let locked = retained
         .rows
         .iter()
@@ -179,11 +193,11 @@ pub(in crate::review::packs) fn update(
         return Ok((
             before.candidates["project"].clone(),
             before.operator.clone(),
-            target,
+            single_target,
         ));
     }
     let (candidate, rows) = render(before, &retained.rows, &selected, &retained.artifacts)?;
-    let target = target
+    let target = single_target
         .map(|index| {
             let instance = &retained.releases[index].instance;
             rows.as_array()

@@ -8,7 +8,7 @@
 mod approvals;
 pub(crate) mod apps;
 pub(crate) mod catalog;
-mod commands;
+pub(super) mod commands;
 mod configuration;
 mod confirmation;
 mod creation;
@@ -597,12 +597,28 @@ impl Server {
             },
             #[cfg(unix)]
             "proxy_disconnect" => {
-                match self
-                    .proxy_connections
-                    .disconnect(arguments["connection_id"].as_str().unwrap_or_default())
+                let ids = Arguments(arguments).items("connection_id", "connection_ids");
+                if ids.len() <= 1 {
+                    match self
+                        .proxy_connections
+                        .disconnect(ids.first().map_or("", String::as_str))
+                    {
+                        Ok(value) => envelopes::success(2, value),
+                        Err(error) => envelopes::workspace_error(&error),
+                    }
+                } else if let Err(error) =
+                    crate::interface::batch::validate_items(&ids, "connection_id")
                 {
-                    Ok(value) => envelopes::success(2, value),
-                    Err(error) => envelopes::workspace_error(&error),
+                    envelopes::workspace_error(&error)
+                } else {
+                    let outcomes = ids
+                        .into_iter()
+                        .map(|id| {
+                            let res = self.proxy_connections.disconnect(&id);
+                            crate::interface::batch::ItemOutcome::from_workspace_result(id, res)
+                        })
+                        .collect();
+                    envelopes::success(2, crate::interface::batch::envelope(outcomes))
                 }
             }
             "proxy_login" => {
@@ -705,7 +721,8 @@ impl Server {
             let stop = &envelope["error"]["context"]["stop_tool"]["arguments"];
             return self.stop(self.cli(stop), root, stop, public, context);
         }
-        if name == "workspace_show" && context.supports_apps() {
+        if name == "workspace_show" && envelope["data"]["batch"] != true && context.supports_apps()
+        {
             apps::augment(&self.cli(arguments), &mut envelope);
         }
         let result = if name == "process_logs" {
@@ -926,16 +943,21 @@ fn pin_workspace(cli: &mut Cli) -> Result<(), Value> {
             command:
                 crate::interface::cli::ProcessCommand::Stop {
                     workspace,
-                    execution: None,
+                    execution,
                     ..
                 },
-        } => workspace.clone(),
+        } if execution.is_empty() && workspace.len() <= 1 => workspace.first().cloned(),
         crate::interface::cli::Command::Workspace {
             command:
                 crate::interface::cli::WorkspaceCommand::Remove {
-                    workspace, removal, ..
+                    workspace,
+                    workspaces,
+                    removal,
+                    ..
                 },
-        } if removal.selection().is_empty() => workspace.clone(),
+        } if removal.selection().is_empty() && workspace.len() + workspaces.len() <= 1 => {
+            workspace.first().or_else(|| workspaces.first()).cloned()
+        }
         _ => return Ok(()),
     };
     let workspace_id = workspaces::state_root(cli)
@@ -944,10 +966,18 @@ fn pin_workspace(cli: &mut Cli) -> Result<(), Value> {
     match &mut cli.command {
         crate::interface::cli::Command::Process {
             command: crate::interface::cli::ProcessCommand::Stop { workspace, .. },
+        } => *workspace = vec![workspace_id],
+        crate::interface::cli::Command::Workspace {
+            command:
+                crate::interface::cli::WorkspaceCommand::Remove {
+                    workspace,
+                    workspaces,
+                    ..
+                },
+        } => {
+            *workspace = vec![workspace_id];
+            workspaces.clear();
         }
-        | crate::interface::cli::Command::Workspace {
-            command: crate::interface::cli::WorkspaceCommand::Remove { workspace, .. },
-        } => *workspace = Some(workspace_id),
         _ => unreachable!("selected workspace command"),
     }
     Ok(())

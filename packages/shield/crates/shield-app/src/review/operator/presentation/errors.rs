@@ -572,55 +572,82 @@ fn retry(command: &PublicCommand) -> &'static str {
     }
 }
 fn missing(command: &PublicCommand) -> Report {
+    let first = |items: &[String]| items.first().cloned();
     let (heading, message, help, reference) = match command {
         PublicCommand::Request(Request {
             command:
-                RequestCommand::Approve { request }
-                | RequestCommand::Deny { request }
-                | RequestCommand::Show { request },
+                RequestCommand::Approve { requests }
+                | RequestCommand::Deny { requests }
+                | RequestCommand::Show { requests },
         }) => (
             "Request is not available",
             "The request may have been used, closed when its agent session ended, or belong to another project.",
             "Run shield request list and select a current request; request a fresh attempt when needed.",
-            Some(request),
+            first(requests),
         ),
         PublicCommand::History(History {
-            command: HistoryCommand::Show { entry, .. },
+            command: HistoryCommand::Show { entries, .. },
         }) => (
             "History entry is not available",
             "This entry is not retained in the selected project's history.",
             "Run shield history list to select an available entry.",
-            Some(entry),
+            first(entries),
         ),
         PublicCommand::Rule(Rule {
-            command: RuleCommand::Edit { id, .. } | RuleCommand::Remove { id, .. },
+            command: RuleCommand::Edit { id, .. },
         }) => (
             "Rule was not found",
             "No current project rule has this identifier.",
             "Run shield rule list to select the exact rule identifier.",
-            Some(id),
+            Some(id.clone()),
+        ),
+        PublicCommand::Rule(Rule {
+            command: RuleCommand::Remove { ids, .. },
+        }) => (
+            "Rule was not found",
+            "No current project rule has this identifier.",
+            "Run shield rule list to select the exact rule identifier.",
+            first(ids),
         ),
         PublicCommand::Pack(Pack {
-            command:
-                PackCommand::Remove { reference, .. }
-                | PackCommand::Update {
-                    reference: Some(reference),
-                }
-                | PackCommand::Show { reference }
-                | PackCommand::Configure { reference, .. },
+            command: PackCommand::Remove { references, .. } | PackCommand::Show { references },
         }) => (
             "Installed pack was not found",
             "No retained selection matches this reference.",
             "Run shield pack list to select a current pack reference.",
-            Some(reference),
+            first(references),
         ),
         PublicCommand::Pack(Pack {
-            command: PackCommand::Add { reference, .. } | PackCommand::Info { reference, .. },
+            command: PackCommand::Update { references },
+        }) if !references.is_empty() => (
+            "Installed pack was not found",
+            "No retained selection matches this reference.",
+            "Run shield pack list to select a current pack reference.",
+            first(references),
+        ),
+        PublicCommand::Pack(Pack {
+            command: PackCommand::Configure { reference, .. },
+        }) => (
+            "Installed pack was not found",
+            "No retained selection matches this reference.",
+            "Run shield pack list to select a current pack reference.",
+            Some(reference.clone()),
+        ),
+        PublicCommand::Pack(Pack {
+            command: PackCommand::Add { references, .. },
         }) => (
             "Permission pack was not found",
             "No available release matches this reference in the selected source.",
             "Use shield pack search to find the publisher/name and source, then retry.",
-            Some(reference),
+            first(references),
+        ),
+        PublicCommand::Pack(Pack {
+            command: PackCommand::Info { reference, .. },
+        }) => (
+            "Permission pack was not found",
+            "No available release matches this reference in the selected source.",
+            "Use shield pack search to find the publisher/name and source, then retry.",
+            Some(reference.clone()),
         ),
         _ => (
             "Requested object is not available",
@@ -631,7 +658,7 @@ fn missing(command: &PublicCommand) -> Report {
     };
     let mut r = Report::new(heading, message, &[help]);
     if let Some(reference) = reference {
-        r.field("Reference", reference.clone());
+        r.field("Reference", reference);
     }
     r
 }
@@ -726,7 +753,7 @@ mod tests {
     fn approve(request: &str) -> PublicCommand {
         PublicCommand::Request(Request {
             command: RequestCommand::Approve {
-                request: request.into(),
+                requests: vec![request.into()],
             },
         })
     }
@@ -870,7 +897,7 @@ mod tests {
     #[test]
     fn ambiguous_references_list_bounded_alternatives() {
         let command = pack(PackCommand::Remove {
-            reference: "test".into(),
+            references: vec!["test".into()],
             local: false,
         });
         let names: Vec<String> = (0..10).map(|i| format!("acme-{i}/acme/test")).collect();
@@ -889,7 +916,7 @@ mod tests {
         let commands = [
             PublicCommand::Status(crate::cli::public::InspectionArgs::default()),
             pack(PackCommand::Add {
-                reference: "acme/git".into(),
+                references: vec!["acme/git".into()],
                 set: vec![],
                 defaults: false,
                 local: false,

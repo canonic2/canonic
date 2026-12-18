@@ -26,9 +26,10 @@ pub enum Command {
         #[arg(long, id = "tool_root")]
         root: Option<String>,
     },
-    /// Inspect a plugin's capabilities and selection.
+    /// Inspect one or more plugins' capabilities and selection.
     Show {
-        plugin: String,
+        #[arg(required = true, num_args = 1.., value_name = "PLUGIN")]
+        plugins: Vec<String>,
         #[arg(long)]
         workspace: Option<String>,
         #[arg(long, id = "tool_root")]
@@ -50,7 +51,8 @@ pub enum Command {
     },
     /// Disable new plugin actions while retaining bindings and external artifacts.
     Disable {
-        plugin: String,
+        #[arg(required = true, num_args = 1.., value_name = "PLUGIN")]
+        plugins: Vec<String>,
         #[arg(long)]
         local: bool,
         #[arg(long)]
@@ -58,7 +60,8 @@ pub enum Command {
     },
     /// Remove this developer's override and restore shared selection.
     Reset {
-        plugin: String,
+        #[arg(required = true, num_args = 1.., value_name = "PLUGIN")]
+        plugins: Vec<String>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -129,9 +132,10 @@ pub enum BindingCommand {
         #[command(flatten)]
         mutation: crate::features::task::api::MutationArgs,
     },
-    /// Remove a binding without changing the external tool or its artifacts.
+    /// Remove one or more bindings without changing the external tool or its artifacts.
     Remove {
-        binding: String,
+        #[arg(required = true, num_args = 1.., value_name = "BINDING")]
+        bindings: Vec<String>,
         #[command(flatten)]
         mutation: crate::features::task::api::MutationArgs,
     },
@@ -210,9 +214,10 @@ pub enum WorkflowCommand {
         #[arg(long)]
         workspace: Option<String>,
     },
-    /// Inspect one operation, including external run and runtime references.
+    /// Inspect one or more operations, including external run and runtime references.
     Show {
-        operation: String,
+        #[arg(required = true, num_args = 1.., value_name = "OPERATION")]
+        operations: Vec<String>,
         #[arg(long)]
         workspace: Option<String>,
     },
@@ -225,9 +230,10 @@ pub enum WorkflowCommand {
         #[arg(long)]
         external_run: Option<String>,
     },
-    /// Acknowledge an unresolved outcome after its Hub execution has stopped.
+    /// Acknowledge one or more unresolved outcomes after their Hub executions have stopped.
     Abandon {
-        operation: String,
+        #[arg(required = true, num_args = 1.., value_name = "OPERATION")]
+        operations: Vec<String>,
         #[arg(long)]
         workspace: Option<String>,
         #[arg(long)]
@@ -248,8 +254,22 @@ pub(crate) fn read_only(name: &str) -> bool {
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One mapping keeps plugin MCP tool arguments and CLI variants aligned"
+)]
 pub(crate) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::Command> {
     let string = |name: &str| value[name].as_str().map(str::to_owned);
+    let list_or_single = |single: &str, plural: &str| -> Vec<String> {
+        if let Some(items) = value[plural].as_array() {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        } else {
+            string(single).into_iter().collect()
+        }
+    };
     let offset = value["offset"]
         .as_u64()
         .and_then(|offset| usize::try_from(offset).ok());
@@ -274,7 +294,7 @@ pub(crate) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
             workspace: string("workspace"),
         },
         "plugin_show" => Command::Show {
-            plugin,
+            plugins: list_or_single("plugin", "plugins"),
             root: string("root"),
             workspace: string("workspace"),
         },
@@ -296,12 +316,12 @@ pub(crate) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
             dry_run: value["dry_run"] == true,
         },
         "plugin_disable" => Command::Disable {
-            plugin,
+            plugins: list_or_single("plugin", "plugins"),
             local: value["local"] == true,
             dry_run: value["dry_run"] == true,
         },
         "plugin_reset" => Command::Reset {
-            plugin,
+            plugins: list_or_single("plugin", "plugins"),
             dry_run: value["dry_run"] == true,
         },
         "plugin_binding_add" => Command::Binding {
@@ -320,7 +340,7 @@ pub(crate) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
         },
         "plugin_binding_remove" => Command::Binding {
             command: BindingCommand::Remove {
-                binding: string("binding").unwrap_or_default(),
+                bindings: list_or_single("binding", "bindings"),
                 mutation,
             },
         },

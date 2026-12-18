@@ -136,6 +136,51 @@ fn paging_with(mut properties: Value, limits: canonic_mcp_kit::page::Limits) -> 
         );
     properties
 }
+fn xor_selector(
+    mut properties: Value,
+    singular: &str,
+    singular_schema: Value,
+    plural: &str,
+    item_schema: Value,
+    max_items: usize,
+) -> Value {
+    properties[singular] = singular_schema;
+    let mut plural_schema = json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": max_items,
+        "uniqueItems": true
+    });
+    plural_schema["items"] = item_schema;
+    properties[plural] = plural_schema;
+    let mut schema = object(properties, &[]);
+    schema["if"] = json!({"required":[singular]});
+    schema["then"] = json!({"not":{"required":[plural]}});
+    schema["else"] = json!({"required":[plural]});
+    schema
+}
+fn optional_xor_selector(
+    mut properties: Value,
+    singular: &str,
+    singular_schema: Value,
+    plural: &str,
+    item_schema: Value,
+    max_items: usize,
+) -> Value {
+    properties[singular] = singular_schema;
+    let mut plural_schema = json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": max_items,
+        "uniqueItems": true
+    });
+    plural_schema["items"] = item_schema;
+    properties[plural] = plural_schema;
+    let mut schema = object(properties, &[]);
+    schema["if"] = json!({"required":[singular]});
+    schema["then"] = json!({"not":{"required":[plural]}});
+    schema
+}
 fn selectable(selector: &str, properties: Value, selector_type: Value) -> Value {
     let mut properties = paging(properties);
     properties[selector] = selector_type;
@@ -458,11 +503,15 @@ fn admin_inventory() -> Vec<Definition> {
         ),
         (
             "registry_remove",
-            "Ask the user to remove a registry registration while preserving installed policy",
+            "Ask the user to remove one or more registry registrations while preserving installed policy",
             || {
-                object(
-                    json!({"name":string(),"scope":{"enum":["project","user"],"default":"project"}}),
-                    &["name"],
+                xor_selector(
+                    json!({"scope":{"enum":["project","user"],"default":"project"}}),
+                    "name",
+                    string(),
+                    "names",
+                    string(),
+                    16,
                 )
             },
         ),
@@ -488,11 +537,15 @@ fn admin_inventory() -> Vec<Definition> {
         ),
         (
             "policy_reject",
-            "Ask the user to reject a pending proposal; distinct from withdrawing your own proposal",
+            "Ask the user to reject one or more pending proposals; distinct from withdrawing your own proposal",
             || {
-                object(
-                    json!({"proposal_id":id(),"reason":string()}),
-                    &["proposal_id"],
+                xor_selector(
+                    json!({"reason":string()}),
+                    "proposal_id",
+                    id(),
+                    "proposal_ids",
+                    id(),
+                    16,
                 )
             },
         ),
@@ -518,6 +571,10 @@ fn inspection_page_schema() -> Value {
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Policy inventory tool definitions stay grouped in one schema table"
+)]
 fn policy_inventory() -> Vec<Definition> {
     let mut tools: Vec<Definition> = vec![
         (
@@ -546,8 +603,8 @@ fn policy_inventory() -> Vec<Definition> {
         ),
         (
             "pack_show",
-            "Show one installed pack's selection, rules and source; accepts the pack:<uuid> selector returned by pack_list",
-            || object(json!({"reference":string()}), &["reference"]),
+            "Show one or more installed packs' selections, rules and sources; accepts pack:<uuid> selectors returned by pack_list",
+            || xor_selector(json!({}), "reference", string(), "references", string(), 64),
         ),
         (
             "pack_restore",
@@ -574,11 +631,15 @@ fn policy_inventory() -> Vec<Definition> {
         pack_configure(),
         (
             "pack_update",
-            "Prepare an update of one installed pack or all direct packs, including pins. Preserve pin mode. Append @version for an exact release. Set review: true to request human confirmation.",
+            "Prepare an update of one installed pack, 1-16 selected packs, or all direct packs, including pins. Preserve pin mode. Append @version for an exact release. Set review: true to request human confirmation.",
             || {
-                object(
-                    json!({"reference":string(),"idempotency_key":id(),"agent_reason":string()}),
-                    &[],
+                optional_xor_selector(
+                    json!({"idempotency_key":id(),"agent_reason":string()}),
+                    "reference",
+                    string(),
+                    "references",
+                    string(),
+                    16,
                 )
             },
         ),
@@ -608,8 +669,8 @@ fn policy_inventory() -> Vec<Definition> {
         defer_tool(),
         (
             "policy_withdraw",
-            "Withdraw your own pending proposal",
-            || object(json!({"proposal_id":id()}), &["proposal_id"]),
+            "Withdraw one or more of your own pending proposals",
+            || xor_selector(json!({}), "proposal_id", id(), "proposal_ids", id(), 16),
         ),
         (
             "policy_review",
@@ -637,14 +698,20 @@ fn policy_apply() -> Definition {
 fn pack_remove() -> Definition {
     (
         "pack_remove",
-        "Prepare pack removal with dependency checks. Supply a reference for local removal, or omit the reference to let the person select project removals. Set review: true to continue to human confirmation.",
+        "Prepare removal of one or 1-16 packs with dependency checks. Supply reference or references for local removal, or omit both to let the person select project removals. Set review: true to continue to human confirmation.",
         || {
-            let mut schema = object(
-                json!({"reference":string(),"layer":layer(),"idempotency_key":id(),"agent_reason":string()}),
-                &[],
+            let mut schema = optional_xor_selector(
+                json!({"layer":layer(),"idempotency_key":id(),"agent_reason":string()}),
+                "reference",
+                string(),
+                "references",
+                string(),
+                16,
             );
-            schema["if"] = json!({"required":["layer"],"properties":{"layer":{"const":"local"}}});
-            schema["then"] = json!({"required":["reference"]});
+            schema["else"] = json!({
+                "if": {"required":["layer"],"properties":{"layer":{"const":"local"}}},
+                "then": {"required":["references"]}
+            });
             schema
         },
     )
@@ -678,8 +745,8 @@ fn draft_inventory() -> Vec<Definition> {
         ),
         (
             "policy_draft_remove",
-            "Remove deferred intent; does not change policy or any committed receipt.",
-            || object(json!({"draft_id":id()}), &["draft_id"]),
+            "Remove one or more deferred intents; does not change policy or any committed receipt.",
+            || xor_selector(json!({}), "draft_id", id(), "draft_ids", id(), 64),
         ),
     ]
 }
@@ -700,24 +767,31 @@ fn request_inventory() -> Vec<Definition> {
         request_approve(),
         (
             "request_show",
-            "Inspect one stored request without changing its authority",
-            || object(json!({"request_id":id()}), &["request_id"]),
+            "Inspect one or more stored requests without changing their authority",
+            || xor_selector(json!({}), "request_id", id(), "request_ids", id(), 64),
         ),
         (
             "request_deny",
-            "Ask the user to deny a pending request or revoke its unused grant",
-            || object(json!({"request_id":id()}), &["request_id"]),
+            "Ask the user to deny one or 1-8 pending requests or revoke unused grants",
+            || xor_selector(json!({}), "request_id", id(), "request_ids", id(), 8),
         ),
         (
             "history_show",
-            "Inspect one retained history entry; optional project selects an exact enrolled root inside this connection's project for this read only",
+            "Inspect one or more retained history entries; optional project selects an exact enrolled root inside this connection's project for this read only",
             || {
-                object(
-                    paging(
-                        json!({"project":string(),"entry_id":id(),"section":{"enum":["observations"]}}),
-                    ),
-                    &["entry_id"],
-                )
+                let mut schema = xor_selector(
+                    paging(json!({"project":string(),"section":{"enum":["observations"]}})),
+                    "entry_id",
+                    id(),
+                    "entry_ids",
+                    id(),
+                    64,
+                );
+                schema["else"] = json!({
+                    "required": ["entry_ids"],
+                    "not": {"anyOf": [{"required":["section"]},{"required":["cursor"]},{"required":["limit"]}]}
+                });
+                schema
             },
         ),
         (
@@ -797,19 +871,27 @@ fn rule_inventory() -> Vec<Definition> {
         ),
         (
             "rule_remove",
-            "Prepare a custom rule removal. Set review: true to request human confirmation.",
+            "Prepare removal of one or 1-16 custom rules. Set review: true to request human confirmation.",
             || {
-                object(
-                    json!({"rule_id":id(),"layer":layer(),"idempotency_key":id(),"agent_reason":string()}),
-                    &["rule_id"],
+                xor_selector(
+                    json!({"layer":layer(),"idempotency_key":id(),"agent_reason":string()}),
+                    "rule_id",
+                    id(),
+                    "rule_ids",
+                    id(),
+                    16,
                 )
             },
         ),
         (
             "session_grant_revoke",
-            "Revoke your session grant or withdraw its pending proposal. Revoking an issued temporary policy batch asks for human confirmation before restoring the underlying policy. Another connection's grant needs the operator route.",
+            "Revoke one or more session grants or withdraw pending proposals. Revoking an issued temporary policy batch asks for human confirmation before restoring the underlying policy. Another connection's grant needs the operator route.",
             || {
-                let mut schema = object(json!({"grant_id":id(),"proposal_id":id()}), &[]);
+                let ids = json!({"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":id()});
+                let mut schema = object(
+                    json!({"grant_id":id(),"proposal_id":id(),"grant_ids":ids.clone(),"proposal_ids":ids}),
+                    &[],
+                );
                 schema["minProperties"] = json!(1);
                 schema["maxProperties"] = json!(1);
                 schema

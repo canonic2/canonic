@@ -228,10 +228,11 @@ pub enum StepCommand {
         #[command(flatten)]
         fields: Box<StepFields>,
     },
-    /// Remove a step; references to it must be removed first.
+    /// Remove one or more steps; references to them must be removed first or in the same change.
     Remove {
-        /// Step ID.
-        step: String,
+        /// Step IDs.
+        #[arg(required = true, num_args = 1.., value_name = "STEP")]
+        steps: Vec<String>,
         #[command(flatten)]
         mutation: MutationArgs,
     },
@@ -261,10 +262,11 @@ pub enum CheckCommand {
         #[arg(long, value_name = "EVIDENCE")]
         remove_evidence: Vec<String>,
     },
-    /// Remove a check.
+    /// Remove one or more checks.
     Remove {
-        /// Check ID.
-        check: String,
+        /// Check IDs.
+        #[arg(required = true, num_args = 1.., value_name = "CHECK")]
+        checks: Vec<String>,
         #[command(flatten)]
         mutation: MutationArgs,
     },
@@ -294,10 +296,11 @@ pub enum NoteCommand {
         #[command(flatten)]
         fields: NoteFields,
     },
-    /// Remove a note.
+    /// Remove one or more notes.
     Remove {
-        /// Note ID.
-        note: String,
+        /// Note IDs.
+        #[arg(required = true, num_args = 1.., value_name = "NOTE")]
+        notes: Vec<String>,
         #[command(flatten)]
         mutation: MutationArgs,
     },
@@ -602,12 +605,18 @@ fn task(command: &TaskCommand) -> Result<(String, Input)> {
                 mutation,
                 step_fields(Some(step), fields)?,
             ),
-            StepCommand::Remove { step, mutation } => single(
-                "task_step_remove",
-                "step_remove",
-                mutation,
-                Map::from_iter([("id".into(), json!(step))]),
-            ),
+            StepCommand::Remove { steps, mutation } => {
+                crate::interface::batch::validate_items(steps, "step")?;
+                let changes = steps
+                    .iter()
+                    .map(|step| Change {
+                        op: "step_remove".into(),
+                        fields: json!({"id": step}),
+                        key: None,
+                    })
+                    .collect();
+                ("task_step_remove".into(), mutation_input(mutation, changes))
+            }
         },
         TaskCommand::Check { command } => match command {
             CheckCommand::Add {
@@ -633,12 +642,21 @@ fn task(command: &TaskCommand) -> Result<(String, Input)> {
                 }
                 single("task_check_update", "check_update", mutation, fields)
             }
-            CheckCommand::Remove { check, mutation } => single(
-                "task_check_remove",
-                "check_remove",
-                mutation,
-                Map::from_iter([("id".into(), json!(check))]),
-            ),
+            CheckCommand::Remove { checks, mutation } => {
+                crate::interface::batch::validate_items(checks, "check")?;
+                let changes = checks
+                    .iter()
+                    .map(|check| Change {
+                        op: "check_remove".into(),
+                        fields: json!({"id": check}),
+                        key: None,
+                    })
+                    .collect();
+                (
+                    "task_check_remove".into(),
+                    mutation_input(mutation, changes),
+                )
+            }
         },
         TaskCommand::Note { command } => match command {
             NoteCommand::Add {
@@ -669,12 +687,18 @@ fn task(command: &TaskCommand) -> Result<(String, Input)> {
                 );
                 single("task_note_update", "note_update", mutation, map)
             }
-            NoteCommand::Remove { note, mutation } => single(
-                "task_note_remove",
-                "note_remove",
-                mutation,
-                Map::from_iter([("id".into(), json!(note))]),
-            ),
+            NoteCommand::Remove { notes, mutation } => {
+                crate::interface::batch::validate_items(notes, "note")?;
+                let changes = notes
+                    .iter()
+                    .map(|note| Change {
+                        op: "note_remove".into(),
+                        fields: json!({"id": note}),
+                        key: None,
+                    })
+                    .collect();
+                ("task_note_remove".into(), mutation_input(mutation, changes))
+            }
         },
     })
 }
@@ -762,6 +786,18 @@ pub(crate) fn tool(name: &str, args: &Value) -> Option<crate::interface::cli::Co
         if let Some(changes) = args.get("changes") {
             input.changes = serde_json::from_value(changes.clone()).ok()?;
         }
+    } else if matches!(op, "step_remove" | "check_remove" | "note_remove")
+        && let Some(ids) = args.get("ids").and_then(Value::as_array)
+    {
+        input.changes = ids
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|id| Change {
+                op: op.into(),
+                fields: json!({"id": id}),
+                key: None,
+            })
+            .collect();
     } else if !op.is_empty() {
         let mut fields = args.clone();
         for key in [

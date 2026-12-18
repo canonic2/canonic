@@ -16,25 +16,47 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
     };
     let (name, args) = match &input.command {
         Action::App(AppCommand::Install {
-            path,
+            paths,
             artifact_ref,
             replace,
             play_protect,
         }) => ("app_install", {
             let mut args =
                 json!({"targetId":input.target,"replace":replace,"playProtect":play_protect});
-            if let Some(path) = path {
-                args["path"] = json!(path);
+            if paths.len() == 1 {
+                args["path"] = json!(&paths[0]);
+            } else if paths.len() > 1 {
+                let raw: Vec<String> = paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                match crate::batch::validate_items(&raw) {
+                    Ok(valid) => args["paths"] = json!(valid),
+                    Err(error) => return Some(Err(error)),
+                }
             }
             if let Some(reference) = artifact_ref {
                 args["artifactRef"] = json!(reference);
             }
             args
         }),
-        Action::App(AppCommand::Uninstall { app_id }) => (
-            "app_uninstall",
-            json!({"targetId":input.target,"appId":app_id}),
-        ),
+        Action::App(AppCommand::Uninstall { app_ids }) => {
+            let ids = match crate::batch::validate_items(app_ids) {
+                Ok(ids) => ids,
+                Err(error) => return Some(Err(error)),
+            };
+            if ids.len() == 1 {
+                (
+                    "app_uninstall",
+                    json!({"targetId":input.target,"appId":ids[0]}),
+                )
+            } else {
+                (
+                    "app_uninstall",
+                    json!({"targetId":input.target,"appIds":ids}),
+                )
+            }
+        }
         Action::ManagedOwner {
             root,
             #[cfg(target_os = "macos")]
@@ -329,21 +351,53 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
                 .as_ref()
                 .map_or(json!({}), |format| json!({"format":format})),
         ),
-        Action::Preview(PreviewCommand::Status { preview_id }) => {
-            ("preview_status", json!({"previewId":preview_id}))
+        Action::Preview(PreviewCommand::Status { preview_ids }) => {
+            let ids = match crate::batch::validate_items(preview_ids) {
+                Ok(ids) => ids,
+                Err(error) => return Some(Err(error)),
+            };
+            if ids.len() == 1 {
+                ("preview_status", json!({"previewId":ids[0]}))
+            } else {
+                ("preview_status", json!({"previewIds":ids}))
+            }
         }
-        Action::Preview(PreviewCommand::Stop { preview_id }) => {
-            ("preview_stop", json!({"previewId":preview_id}))
+        Action::Preview(PreviewCommand::Stop { preview_ids }) => {
+            let ids = match crate::batch::validate_items(preview_ids) {
+                Ok(ids) => ids,
+                Err(error) => return Some(Err(error)),
+            };
+            if ids.len() == 1 {
+                ("preview_stop", json!({"previewId":ids[0]}))
+            } else {
+                ("preview_stop", json!({"previewIds":ids}))
+            }
         }
         Action::Recording(RecordingCommand::Start { max_duration_ms }) => (
             "recording_start",
             max_duration_ms.map_or(json!({}), |ms| json!({"maxDurationMs":ms})),
         ),
-        Action::Recording(RecordingCommand::Status { recording_id }) => {
-            ("recording_status", json!({"recordingId":recording_id}))
+        Action::Recording(RecordingCommand::Status { recording_ids }) => {
+            let ids = match crate::batch::validate_items(recording_ids) {
+                Ok(ids) => ids,
+                Err(error) => return Some(Err(error)),
+            };
+            if ids.len() == 1 {
+                ("recording_status", json!({"recordingId":ids[0]}))
+            } else {
+                ("recording_status", json!({"recordingIds":ids}))
+            }
         }
-        Action::Recording(RecordingCommand::Stop { recording_id }) => {
-            ("recording_stop", json!({"recordingId":recording_id}))
+        Action::Recording(RecordingCommand::Stop { recording_ids }) => {
+            let ids = match crate::batch::validate_items(recording_ids) {
+                Ok(ids) => ids,
+                Err(error) => return Some(Err(error)),
+            };
+            if ids.len() == 1 {
+                ("recording_stop", json!({"recordingId":ids[0]}))
+            } else {
+                ("recording_stop", json!({"recordingIds":ids}))
+            }
         }
         Action::Status {
             page,
@@ -369,7 +423,17 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
             }
             ("status", args)
         }
-        Action::Cancel { action_id } => ("cancel", json!({"actionId":action_id})),
+        Action::Cancel { action_ids } => {
+            let ids = match crate::batch::validate_items(action_ids) {
+                Ok(ids) => ids,
+                Err(error) => return Some(Err(error)),
+            };
+            if ids.len() == 1 {
+                ("cancel", json!({"actionId":ids[0]}))
+            } else {
+                ("cancel", json!({"actionIds":ids}))
+            }
+        }
         Action::Disconnect {
             save_goal,
             keep_root,
@@ -479,6 +543,21 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
     if let Some(target) = &input.target {
         args["targetId"] = json!(target);
     }
+    if let Some(map) = args.as_object_mut() {
+        map.retain(|_, v| !v.is_null());
+    }
+    match crate::batch::expand_mcp(name, &args) {
+        Err(error) => return Some(Err(error)),
+        Ok(Some(items)) => {
+            let outcomes = crate::batch::parallel_map(items, |item_args| async move {
+                let mut client = Client::new();
+                crate::device_setup::managed_call(&mut client, name, item_args).await
+            })
+            .await;
+            return Some(Ok(crate::batch::envelope(outcomes)));
+        }
+        Ok(None) => {}
+    }
     let mut client = Client::new();
     Some(crate::device_setup::managed_call(&mut client, name, args).await)
 }
@@ -487,24 +566,75 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
 /// and drain.
 pub(crate) async fn manager(
     command: &crate::cli::ManagerCommand,
-    target: Option<&str>,
+    targets: &[String],
 ) -> Result<Value> {
     use crate::cli::{ManagerCommand, ManagerOperationCommand};
     let client = Client::new();
     match command {
-        ManagerCommand::Status => client.control("pool", json!({})).await,
-        ManagerCommand::Blockers => client.control("blockers", json!({})).await,
+        ManagerCommand::Status => {
+            if !targets.is_empty() {
+                return Err(Error::invalid("manager status does not accept --target"));
+            }
+            client.control("pool", json!({})).await
+        }
+        ManagerCommand::Blockers => {
+            if !targets.is_empty() {
+                return Err(Error::invalid("manager blockers does not accept --target"));
+            }
+            client.control("blockers", json!({})).await
+        }
         ManagerCommand::Retry => {
-            let fields = target.map_or(json!({}), |target| json!({"targetId":target}));
-            client.control("retry", fields).await
+            if targets.is_empty() {
+                return client.control("retry", json!({})).await;
+            }
+            let targets = crate::batch::validate_items(targets)?;
+            if targets.len() == 1 {
+                return client
+                    .control("retry", json!({"targetId":targets[0]}))
+                    .await;
+            }
+            let items = targets.into_iter().map(|t| (t.clone(), t)).collect();
+            let outcomes = crate::batch::parallel_map(items, |target| async move {
+                Client::new()
+                    .control("retry", json!({"targetId":target}))
+                    .await
+            })
+            .await;
+            Ok(crate::batch::envelope(outcomes))
         }
-        ManagerCommand::Operation(ManagerOperationCommand::Show { operation_id }) => {
-            client
-                .control("operation", json!({"operationId":operation_id}))
-                .await
+        ManagerCommand::Operation(ManagerOperationCommand::Show { operation_ids }) => {
+            if !targets.is_empty() {
+                return Err(Error::invalid(
+                    "manager operation show does not accept --target",
+                ));
+            }
+            let ids = crate::batch::validate_items(operation_ids)?;
+            if ids.len() == 1 {
+                return client
+                    .control("operation", json!({"operationId":ids[0]}))
+                    .await;
+            }
+            let items = ids.into_iter().map(|id| (id.clone(), id)).collect();
+            let outcomes = crate::batch::parallel_map(items, |operation_id| async move {
+                Client::new()
+                    .control("operation", json!({"operationId":operation_id}))
+                    .await
+            })
+            .await;
+            Ok(crate::batch::envelope(outcomes))
         }
-        ManagerCommand::Stop => client.control("retire", json!({})).await,
-        ManagerCommand::Drain => client.control("drain", json!({})).await,
+        ManagerCommand::Stop => {
+            if !targets.is_empty() {
+                return Err(Error::invalid("manager stop does not accept --target"));
+            }
+            client.control("retire", json!({})).await
+        }
+        ManagerCommand::Drain => {
+            if !targets.is_empty() {
+                return Err(Error::invalid("manager drain does not accept --target"));
+            }
+            client.control("drain", json!({})).await
+        }
     }
 }
 

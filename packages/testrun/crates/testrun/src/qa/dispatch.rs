@@ -6,6 +6,55 @@ use serde_json::{Value, json};
 
 impl Server {
     pub async fn call(&mut self, name: &str, args: Value) -> Result<Value> {
+        if let Some(items) = crate::batch::expand_mcp(name, &args)? {
+            return self.call_batch(name, items).await;
+        }
+        self.call_single(name, args).await
+    }
+
+    async fn call_batch(&mut self, name: &str, items: Vec<(String, Value)>) -> Result<Value> {
+        if crate::builds::config_handles(name) {
+            let outcomes = crate::batch::parallel_map(items, |item_args| async move {
+                crate::builds::config(name, &item_args)
+            })
+            .await;
+            return Ok(crate::batch::envelope(outcomes));
+        }
+        if matches!(name, "browser_list" | "browser_doctor") {
+            let outcomes = crate::batch::parallel_map(items, |item_args| async move {
+                crate::browser::runtime::inspect(name, item_args)
+            })
+            .await;
+            return Ok(crate::batch::envelope(outcomes));
+        }
+        if name == "doctor" {
+            let reader = self.discovery_reader();
+            let outcomes = crate::batch::parallel_map(items, |item_args| {
+                let reader = reader.clone();
+                async move { reader.call(name, item_args).await }
+            })
+            .await;
+            return Ok(crate::batch::envelope(outcomes));
+        }
+        let client_template = self.managed.clone();
+        let outcomes = crate::batch::parallel_map(items, |item_args| {
+            let mut client = client_template.clone();
+            async move {
+                if matches!(
+                    name,
+                    "connect" | "disconnect" | "app_install" | "app_uninstall"
+                ) {
+                    crate::device_setup::managed_call(&mut client, name, item_args).await
+                } else {
+                    client.call(name, item_args).await
+                }
+            }
+        })
+        .await;
+        Ok(crate::batch::envelope(outcomes))
+    }
+
+    async fn call_single(&mut self, name: &str, args: Value) -> Result<Value> {
         if crate::builds::config_handles(name) {
             return crate::builds::config(name, &args);
         }

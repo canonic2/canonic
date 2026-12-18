@@ -86,13 +86,14 @@ pub enum Command {
         #[arg(long)]
         refresh: bool,
     },
-    /// Show one host-thread agent or a live agent terminal.
+    /// Show one or more host-thread agents or live agent terminals.
     Show {
-        /// Agent ID or terminal execution ID.
-        agent: String,
+        /// Agent IDs or terminal execution IDs.
+        #[arg(required = true, num_args = 1.., value_name = "AGENT")]
+        agents: Vec<String>,
         #[command(flatten)]
         selection: Selection,
-        /// Ask the agent's host for current status.
+        /// Ask the agents' hosts for current status.
         #[arg(long)]
         refresh: bool,
     },
@@ -111,10 +112,11 @@ pub enum Command {
         #[arg(long)]
         request_id: Option<String>,
     },
-    /// End a host-thread agent and archive its thread when supported; use hub process stop for terminals.
+    /// End one or more host-thread agents and archive their threads when supported; use hub process stop for terminals.
     Stop {
-        /// Agent ID, or terminal execution ID for stop instructions.
-        agent: String,
+        /// Agent IDs, or terminal execution IDs for stop instructions.
+        #[arg(required = true, num_args = 1.., value_name = "AGENT")]
+        agents: Vec<String>,
         #[command(flatten)]
         selection: Selection,
         /// Refuse unless the agent's operation sequence still has this value from agent show or list.
@@ -227,14 +229,14 @@ impl Command {
                 },
             )),
             Self::Show {
-                agent,
+                agents,
                 selection,
                 refresh,
             } => Ok((
                 "agent_show",
                 Input {
                     workspace: workspace(selection),
-                    id: Some(agent.clone()),
+                    id: agents.first().cloned(),
                     refresh: *refresh,
                     ..Input::default()
                 },
@@ -257,7 +259,7 @@ impl Command {
                 },
             )),
             Self::Stop {
-                agent,
+                agents,
                 selection,
                 if_operation_sequence,
                 request_id,
@@ -265,7 +267,7 @@ impl Command {
                 "agent_stop",
                 Input {
                     workspace: workspace(selection),
-                    id: Some(agent.clone()),
+                    id: agents.first().cloned(),
                     if_operation_sequence: *if_operation_sequence,
                     request_id: request_id.clone(),
                     ..Input::default()
@@ -299,6 +301,16 @@ pub(crate) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
         workspace: text("workspace"),
     };
     let agent = text("agent").unwrap_or_default();
+    let agents_list = |single: &str, plural: &str| -> Vec<String> {
+        if let Some(items) = value[plural].as_array() {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        } else {
+            text(single).into_iter().collect()
+        }
+    };
     let sequence = value["if_operation_sequence"].as_u64();
     let command = match name {
         "agent_start" => Command::Start {
@@ -326,7 +338,7 @@ pub(crate) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
             refresh: value["refresh"] == true,
         },
         "agent_show" => Command::Show {
-            agent,
+            agents: agents_list("agent", "agents"),
             selection,
             refresh: value["refresh"] == true,
         },
@@ -341,7 +353,7 @@ pub(crate) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
             request_id: text("request_id"),
         },
         "agent_stop" => Command::Stop {
-            agent,
+            agents: agents_list("agent", "agents"),
             selection,
             if_operation_sequence: sequence,
             request_id: text("request_id"),

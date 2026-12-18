@@ -701,8 +701,16 @@ fn inspection() -> Vec<Tool> {
         list_tool(),
         tool(
             "workspace_show",
-            "Return one workspace's checkout, provider, operations, runtime state, processes, agents, task summary and blockers.",
-            &[workspace()],
+            "Return one or more workspaces' checkout, provider, operations, runtime state, processes, agents, task summary and blockers.",
+            &[
+                workspace(),
+                (
+                    "workspaces",
+                    batch_strings(
+                        "Workspace IDs, names or project#workspace addresses to inspect in parallel; excludes workspace.",
+                    ),
+                ),
+            ],
             &[],
         ),
         tool(
@@ -713,9 +721,13 @@ fn inspection() -> Vec<Tool> {
         ),
         tool(
             "operation_show",
-            "Return a durable operation's phase and outcome, optionally waiting for it to settle.",
+            "Return one or more durable operations' phase and outcome, optionally waiting for a single operation to settle.",
             &[
-                ("id", text("Operation ID.")),
+                ("id", text("Operation ID; give this or ids.")),
+                (
+                    "ids",
+                    batch_strings("Operation IDs to inspect in parallel; excludes id and wait_ms."),
+                ),
                 (
                     "wait_ms",
                     integer(
@@ -725,7 +737,7 @@ fn inspection() -> Vec<Tool> {
                     ),
                 ),
             ],
-            &["id"],
+            &[],
         ),
     ]
 }
@@ -850,9 +862,15 @@ fn project_configuration() -> Vec<Tool> {
 fn prepare_tool() -> Tool {
     tool(
         "workspace_prepare",
-        "Retry the selected workspace's current blocked checkout with its recorded revision, or supply an explicit replacement when a source choice is needed.",
+        "Retry one or more selected workspaces' current blocked checkouts with their recorded revisions, or supply an explicit replacement when a source choice is needed.",
         &[
             workspace(),
+            (
+                "workspaces",
+                batch_strings(
+                    "Workspace IDs, names or project#workspace addresses to prepare in parallel; excludes workspace, operation, generation and request_id.",
+                ),
+            ),
             (
                 "operation",
                 json!({"type":"string","pattern":"^[0-9a-f]{32}$","description":"Pin a preparation operation with generation; omit both to select the current attempt."}),
@@ -918,9 +936,15 @@ fn workspace_changes() -> Vec<Tool> {
         data_reset_tool(),
         tool(
             "operation_cancel",
-            "Request cancellation of an operation, or acknowledge an agent request whose outcome is unknown.",
+            "Request cancellation of one or more operations, or acknowledge an agent request whose outcome is unknown.",
             &[
-                ("id", text("Operation ID.")),
+                ("id", text("Operation ID; give this or ids.")),
+                (
+                    "ids",
+                    batch_strings(
+                        "Operation IDs to cancel in parallel; excludes id and generation.",
+                    ),
+                ),
                 (
                     "generation",
                     text(
@@ -934,7 +958,7 @@ fn workspace_changes() -> Vec<Tool> {
                     ),
                 ),
             ],
-            &["id"],
+            &[],
         ),
     ]
 }
@@ -942,12 +966,18 @@ fn workspace_changes() -> Vec<Tool> {
 fn create_tool() -> Tool {
     tool(
         "workspace_create",
-        "Create a coding workspace, fetching its integration base by default; register the project root as needed and offer a terminal handoff without starting services or agents.",
+        "Create one or more coding workspaces in parallel, fetching their integration base by default; register the project root as needed and offer a terminal handoff without starting services or agents.",
         &[
             (
                 "name",
                 text(
-                    "Workspace name, local/remote branch, GitHub PR/issue URL, owner/repo#issue, or full Trello card URL. References derive the workspace name, branch and task context.",
+                    "Workspace name, local/remote branch, GitHub PR/issue URL, owner/repo#issue, or full Trello card URL; give this or names.",
+                ),
+            ),
+            (
+                "names",
+                batch_strings(
+                    "Workspace names or references to create in parallel; excludes name, path, branch, existing_branch and request_id.",
                 ),
             ),
             (
@@ -1016,16 +1046,22 @@ fn create_tool() -> Tool {
             request_id(),
             no_wait(),
         ],
-        &["name"],
+        &[],
     )
 }
 
 fn remove_tool() -> Tool {
     tool(
         "workspace_remove",
-        "Review and confirm which resources to remove from the selected workspace in one call.",
+        "Review and confirm which resources to remove from one or more selected workspaces in one call.",
         &[
             workspace(),
+            (
+                "workspaces",
+                batch_strings(
+                    "Workspace IDs, names or project#workspace addresses to remove in parallel under one combined confirmation; excludes workspace, request_id and allow_self_stop.",
+                ),
+            ),
             (
                 "keep",
                 json!({"type":"array","uniqueItems":true,
@@ -1066,8 +1102,18 @@ fn remove_tool() -> Tool {
 fn data_reset_tool() -> Tool {
     tool(
         "workspace_data_reset",
-        "Delete a workspace's retained data and volumes after the user confirms.",
-        &[workspace(), request_id(), no_wait()],
+        "Delete one or more workspaces' retained data and volumes after the user confirms.",
+        &[
+            workspace(),
+            (
+                "workspaces",
+                batch_strings(
+                    "Workspace IDs or names to reset in parallel under one combined confirmation; excludes workspace and request_id.",
+                ),
+            ),
+            request_id(),
+            no_wait(),
+        ],
         &[],
     )
 }
@@ -1264,20 +1310,32 @@ fn process_work() -> Vec<Tool> {
 
 fn process_stop() -> Tool {
     // Hosts refuse root-level unions, so `commands::conflict` requires
-    // exactly one of workspace and execution.
+    // exactly one selector group (workspace/workspaces or execution/executions).
     tool(
         "process_stop",
-        "Stop one execution, or every execution of a workspace, keeping checkout and data.",
+        "Stop one or more executions, or every execution of one or more workspaces, keeping checkout and data.",
         &[
             (
                 "workspace",
                 text(
-                    "Workspace ID, name or project#workspace whose executions to stop; give this or execution.",
+                    "Workspace ID, name or project#workspace whose executions to stop; give this, workspaces, execution or executions.",
+                ),
+            ),
+            (
+                "workspaces",
+                batch_strings(
+                    "Workspace IDs, names or project#workspace addresses whose executions to stop in parallel; excludes workspace, execution, executions, request_id and allow_self_stop.",
                 ),
             ),
             (
                 "execution",
-                text("Exact execution to stop; give this or workspace."),
+                text("Exact execution to stop; give this, executions, workspace or workspaces."),
+            ),
+            (
+                "executions",
+                batch_strings(
+                    "Exact execution IDs to stop in parallel; excludes execution, workspace, workspaces, request_id and allow_self_stop.",
+                ),
             ),
             (
                 "allow_self_stop",
@@ -1475,6 +1533,18 @@ fn nonempty_strings(description: &str) -> Value {
     let mut schema = strings(description);
     schema["minItems"] = json!(1);
     schema
+}
+
+/// A bounded, duplicate-free list of target identifiers for multi-item tools.
+pub(super) fn batch_strings(description: &str) -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": crate::interface::batch::MAX_ITEMS,
+        "uniqueItems": true,
+        "items": {"type": "string", "minLength": 1},
+        "description": description,
+    })
 }
 
 fn integer(minimum: i64, maximum: i64, description: &str) -> Value {

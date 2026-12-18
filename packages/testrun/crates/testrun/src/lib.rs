@@ -6,6 +6,7 @@ mod agent_setup;
 pub mod android;
 mod app_lifecycle;
 mod applications;
+pub(crate) mod batch;
 pub use canonic_testrun_browser::browser;
 pub use canonic_testrun_foundation::artifacts;
 mod builds;

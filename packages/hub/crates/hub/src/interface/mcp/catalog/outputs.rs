@@ -5,9 +5,9 @@ use serde_json::{Value, json};
 pub(super) fn schema(name: &str) -> Option<Value> {
     let data = match name {
         "task_show" => task(),
-        "workspace_show" => workspace(),
+        "workspace_show" => single_or_batch(&workspace()),
         "status" => status(),
-        "operation_show" => operation(),
+        "operation_show" => single_or_batch(&operation()),
         _ => return None,
     };
     Some(json!({
@@ -19,6 +19,32 @@ pub(super) fn schema(name: &str) -> Option<Value> {
             {"properties":{"ok":{"const":false},"error":object(json!({"code":{"type":"string"},"context":{}}), &["code","context"])},"required":["error"],"not":{"required":["data"]}}
         ]
     }))
+}
+
+fn single_or_batch(single: &Value) -> Value {
+    let item_outcome = json!({
+        "type": "object",
+        "properties": {
+            "item": {"type": "string"},
+            "ok": {"type": "boolean"}
+        },
+        "required": ["item", "ok"],
+        "oneOf": [
+            {"properties": {"ok": {"const": true}, "data": single}, "required": ["data"]},
+            {"properties": {"ok": {"const": false}, "error": {"type": "object"}}, "required": ["error"]}
+        ]
+    });
+    let batch = object(
+        json!({
+            "batch": {"const": true},
+            "total": {"type": "integer", "minimum": 0},
+            "succeeded": {"type": "integer", "minimum": 0},
+            "failed": {"type": "integer", "minimum": 0},
+            "results": {"type": "array", "items": item_outcome}
+        }),
+        &["batch", "total", "succeeded", "failed", "results"],
+    );
+    json!({"oneOf": [single, batch]})
 }
 
 fn object(properties: Value, required: &[&str]) -> Value {
@@ -333,5 +359,30 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn batch_envelopes_satisfy_workspace_show_and_operation_show_output_schemas() {
+        let catalog = catalog::catalog().unwrap();
+        let work =
+            crate::features::task::summary(&crate::features::task::model::Document::default());
+        let ws = json!({"id":"ws","name":"feature","state":"stopped","work":work});
+        let op = json!({"operation":{"id":"op","workspace_id":"ws","generation_id":"gen","phase":"succeeded"},"live":false});
+        for (tool, item_data) in [("workspace_show", ws), ("operation_show", op)] {
+            let contract = catalog.result_schema(tool).unwrap();
+            let batch_data = json!({
+                "batch": true,
+                "total": 2,
+                "succeeded": 1,
+                "failed": 1,
+                "results": [
+                    {"item": "a", "ok": true, "data": item_data},
+                    {"item": "b", "ok": false, "error": {"code": "not_found", "message": "missing"}}
+                ]
+            });
+            contract
+                .validate(&envelopes::result(envelopes::success(2, batch_data)))
+                .unwrap_or_else(|e| panic!("{tool} batch schema failed: {e}"));
+        }
     }
 }

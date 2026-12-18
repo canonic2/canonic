@@ -449,15 +449,18 @@ fn policy_next(command: &PolicyCommand) -> Option<(Vec<String>, Option<u64>)> {
 fn history_next(command: &HistoryCommand) -> Option<(Vec<String>, Option<u64>)> {
     Some(match command {
         HistoryCommand::Show {
-            entry,
+            entries,
             section,
             page,
         } => {
+            if entries.len() != 1 {
+                return None;
+            }
             let mut words = vec![
                 "shield".into(),
                 "history".into(),
                 "show".into(),
-                entry.clone(),
+                entries[0].clone(),
             ];
             if let Some(section) = section {
                 words.extend(["--section".into(), section.clone()]);
@@ -495,6 +498,9 @@ fn history_next(command: &HistoryCommand) -> Option<(Vec<String>, Option<u64>)> 
 }
 
 fn render(command: &PublicCommand, value: &Value) -> String {
+    if value["batch"] == true {
+        return crate::review::batch::render(value);
+    }
     let mut output = primary_result(command, value);
     if shows_pack_updates(command)
         && let Some(updates) = value.get("pack_updates")

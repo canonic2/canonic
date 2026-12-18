@@ -1,13 +1,13 @@
 ---
-source: tests/integration/output.rs
+source: crates/shield/tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
-Show an installed selection, its rules and source
+Show one or more installed selections, their rules and source
 
-Usage: shield pack show [OPTIONS] <REFERENCE>
+Usage: shield pack show [OPTIONS] <REFERENCE>...
 
 Arguments:
-  <REFERENCE>
+  <REFERENCE>...
 
 Options:
       --project <PROJECT>              Select a project; otherwise discover the nearest enrolled ancestor

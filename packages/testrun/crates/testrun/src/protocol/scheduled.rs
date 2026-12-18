@@ -71,6 +71,9 @@ impl Jobs {
         if name == "run.end" {
             return self.admit_barrier(targets, request, &args, admitted);
         }
+        if crate::batch::is_mcp_batch(name, &args) {
+            return None;
+        }
         if !targets.handles(name, &args) {
             return None;
         }

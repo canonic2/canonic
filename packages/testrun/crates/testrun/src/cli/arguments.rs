@@ -392,10 +392,10 @@ pub enum Action {
         #[arg(long, value_parser = ["fast", "evidence"])]
         profile: Option<String>,
     },
-    /// Request cancellation of a browser action without undoing dispatched work.
+    /// Request cancellation of one or more browser actions without undoing dispatched work.
     Cancel {
-        #[arg(long)]
-        action_id: String,
+        #[arg(long = "action-id", required = true)]
+        action_ids: Vec<String>,
     },
     /// Wait until a condition holds, without sending input.
     ///
@@ -624,13 +624,13 @@ pub enum AppCommand {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Install a local .app or .apk; --replace updates an installed app without uninstalling it.
+    /// Install one or more local .app or .apk files; --replace updates an installed app without uninstalling it.
     Install {
         #[arg(
             required_unless_present = "artifact_ref",
             conflicts_with = "artifact_ref"
         )]
-        path: Option<PathBuf>,
+        paths: Vec<PathBuf>,
         /// Retained artifact from a build in this workspace.
         #[arg(long)]
         artifact_ref: Option<String>,
@@ -640,8 +640,11 @@ pub enum AppCommand {
         #[arg(long, value_parser = ["fail", "dont_send", "send"], default_value = "fail")]
         play_protect: String,
     },
-    /// Uninstall an app and its data.
-    Uninstall { app_id: String },
+    /// Uninstall one or more apps and their data.
+    Uninstall {
+        #[arg(required = true)]
+        app_ids: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -749,10 +752,16 @@ pub enum PreviewCommand {
         #[arg(long, value_parser = ["h264", "jpeg", "hevc"])]
         format: Option<String>,
     },
-    /// Show a live preview's health, size and frame age.
-    Status { preview_id: String },
-    /// Stop a live preview.
-    Stop { preview_id: String },
+    /// Show one or more live previews' health, size and frame age.
+    Status {
+        #[arg(required = true)]
+        preview_ids: Vec<String>,
+    },
+    /// Stop one or more live previews.
+    Stop {
+        #[arg(required = true)]
+        preview_ids: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -762,10 +771,16 @@ pub enum RecordingCommand {
         #[arg(long, value_parser = clap::value_parser!(u64).range(100..=600000))]
         max_duration_ms: Option<u64>,
     },
-    /// Show a recording's progress or its finished file.
-    Status { recording_id: String },
-    /// Stop a recording and save the MP4.
-    Stop { recording_id: String },
+    /// Show one or more recordings' progress or finished files.
+    Status {
+        #[arg(required = true)]
+        recording_ids: Vec<String>,
+    },
+    /// Stop one or more recordings and save their MP4s.
+    Stop {
+        #[arg(required = true)]
+        recording_ids: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -780,8 +795,8 @@ pub enum BrowserCommand {
     },
     /// Check browser host support and private dependencies.
     Doctor {
-        #[arg(long,value_parser=["chrome","firefox","webkit"])]
-        engine: String,
+        #[arg(long = "engine", required = true, value_parser = ["chrome", "firefox", "webkit"])]
+        engines: Vec<String>,
         /// Include the engine's full capability contract.
         #[arg(long)]
         include_details: bool,
@@ -849,8 +864,8 @@ pub enum BrowserCommand {
     },
     /// Request cancellation without replaying dispatched browser work.
     Cancel {
-        #[arg(long)]
-        operation_id: String,
+        #[arg(long = "operation-id", required = true)]
+        operation_ids: Vec<String>,
     },
     /// Close one browser while keeping the other connected targets.
     Disconnect,
@@ -913,8 +928,11 @@ pub enum ManagerCommand {
 }
 #[derive(Subcommand)]
 pub enum ManagerOperationCommand {
-    /// Show a retry operation by its ID.
-    Show { operation_id: String },
+    /// Show one or more retry operations by ID.
+    Show {
+        #[arg(required = true)]
+        operation_ids: Vec<String>,
+    },
 }
 
 #[derive(Parser)]
@@ -927,9 +945,9 @@ pub struct CommandLine {
     /// Print one JSON result or error, with no prompts or human notices.
     #[arg(long, global = true)]
     pub json: bool,
-    /// Target from `target list`, such as simulator:UDID, device:SERIAL or android:SERIAL.
-    #[arg(long, global = true)]
-    pub(super) target: Option<String>,
+    /// Target from `target list`, such as simulator:UDID, device:SERIAL or android:SERIAL; repeatable on multi-target commands.
+    #[arg(long = "target", global = true)]
+    pub(super) targets: Vec<String>,
     #[command(subcommand)]
     pub(super) command: Command,
 }
@@ -1101,15 +1119,15 @@ pub(super) enum BuildCommand {
         #[arg(long, value_name = "CURSOR")]
         cursor: Option<String>,
     },
-    /// Cancel a build or stop before its next device stage.
+    /// Cancel one or more builds or stop before their next device stage.
     Cancel {
         #[arg(
-            required_unless_present = "submission_id",
-            conflicts_with = "submission_id"
+            required_unless_present = "submission_ids",
+            conflicts_with = "submission_ids"
         )]
-        operation_id: Option<String>,
-        #[arg(long)]
-        submission_id: Option<String>,
+        operation_ids: Vec<String>,
+        #[arg(long = "submission-id")]
+        submission_ids: Vec<String>,
     },
 }
 #[derive(Subcommand)]
@@ -1569,7 +1587,7 @@ mod tests {
     #[test]
     fn signing_setup_is_independent_of_target_and_accepts_an_unattended_default_selection() {
         let CommandLine {
-            target,
+            targets,
             command:
                 Command::Signing(SigningCommand::Setup {
                     runner_team_id,
@@ -1590,7 +1608,7 @@ mod tests {
         else {
             panic!("Expected signing setup");
         };
-        assert!(target.is_none());
+        assert!(targets.is_empty());
         assert_eq!(runner_team_id.as_deref(), Some("ACME000001"));
         assert_eq!(
             runner_bundle_id.as_deref(),
@@ -1873,19 +1891,19 @@ mod tests {
             );
         }
         let CommandLine {
-            target,
+            targets,
             command: Command::Mobile(Action::Act { actions, .. }),
             ..
         } = parse(&["act", "--target", "simulator:Acme", "{\"action\":\"tap\"}"])
         else {
             panic!("Expected act")
         };
-        assert_eq!(target.as_deref(), Some("simulator:Acme"));
+        assert_eq!(targets, vec!["simulator:Acme"]);
         assert_eq!(actions, "{\"action\":\"tap\"}");
         // Clients name no session: every client reaches the same devices.
         assert!(CommandLine::try_parse_from(["testrun", "status", "--session", "acme"]).is_err());
         let CommandLine {
-            target,
+            targets,
             command:
                 Command::Manager {
                     command: ManagerCommand::Retry,
@@ -1895,19 +1913,19 @@ mod tests {
         else {
             panic!("Expected manager retry")
         };
-        assert_eq!(target.as_deref(), Some("device:Acme"));
+        assert_eq!(targets, vec!["device:Acme"]);
         let CommandLine {
             command:
                 Command::Manager {
                     command:
-                        ManagerCommand::Operation(ManagerOperationCommand::Show { operation_id }),
+                        ManagerCommand::Operation(ManagerOperationCommand::Show { operation_ids }),
                 },
             ..
         } = parse(&["manager", "operation", "show", "acme-1"])
         else {
             panic!("Expected manager operation show")
         };
-        assert_eq!(operation_id, "acme-1");
+        assert_eq!(operation_ids, vec!["acme-1"]);
         parse(&["manager", "stop"]);
         assert!(CommandLine::try_parse_from(["testrun", "manager", "retire"]).is_err());
         let CommandLine {

@@ -26,28 +26,38 @@ fn fixture(decision: &str) -> assert_fs::TempDir {
     root
 }
 
+fn shield_command(root: &Path) -> assert_cmd::Command {
+    let home = crate::fixture_home(root);
+    let mut command = cargo_bin_cmd!("shield");
+    command
+        .env("USERPROFILE", &home)
+        .env("HOME", &home)
+        .env("LOCALAPPDATA", &home)
+        .arg("--no-debug-log");
+    command
+}
+
 fn execute(
     root: &Path,
     executable: &Path,
     arguments: &[&str],
     options: &[&str],
 ) -> assert_cmd::Command {
-    let mut command = cargo_bin_cmd!("shield");
+    let mut command = shield_command(root);
     command
-        .arg("--no-debug-log")
         .args(["__internal", "run", "--project"])
         .arg(root)
         .args(options)
         .arg("--")
         .arg(executable)
         .args(arguments)
-        .timeout(Duration::from_secs(10));
+        // Only a hang should reach this; a busy Windows runner takes >10s under parallel load.
+        .timeout(Duration::from_secs(60));
     command
 }
 
 fn query(root: &Path, arguments: &[&str]) -> Value {
-    let output = cargo_bin_cmd!("shield")
-        .arg("--no-debug-log")
+    let output = shield_command(root)
         .args(arguments)
         .arg("--project")
         .arg(root)
@@ -58,13 +68,13 @@ fn query(root: &Path, arguments: &[&str]) -> Value {
 }
 
 fn events(root: &Path) -> Vec<Value> {
-    let output = cargo_bin_cmd!("shield")
-        .arg("--no-debug-log")
+    let output = shield_command(root)
         .args(["__internal", "history-events", "--project"])
         .arg(root)
         .assert()
         .success();
-    serde_json::from_slice::<Value>(&output.get_output().stdout).expect("JSON history response")["events"]
+    serde_json::from_slice::<Value>(&output.get_output().stdout).expect("JSON history response")
+        ["events"]
         .as_array()
         .expect("history events array")
         .clone()

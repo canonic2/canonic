@@ -140,9 +140,19 @@ pub(super) fn tools() -> Vec<Tool> {
         ),
         super::tool(
             "report_show",
-            "Read a saved foreground run's timing, execution tree, token counters and coverage.",
-            &[("id", id("Run report ID."))],
-            &["id"],
+            "Read one or more saved foreground runs' timing, execution trees, token counters and coverage.",
+            &[
+                ("id", id("Run report ID; give this or ids.")),
+                (
+                    "ids",
+                    json!({
+                        "type":"array","minItems":1,"maxItems":64,"uniqueItems":true,
+                        "items":{"type":"string","pattern":"^[0-9a-f]{32}$","maxLength":32},
+                        "description":"Run report IDs to inspect in parallel; excludes id."
+                    }),
+                ),
+            ],
+            &[],
         ),
         super::tool(
             "report_summary",

@@ -817,18 +817,40 @@ fn issue_grant(
 }
 
 /// A caller may reduce only its own authority; the operator can revoke any record.
-fn revoke_id(args: &Value) -> Result<&str, Error> {
+fn revoke_ids(args: &Value) -> Result<(Vec<String>, bool), Error> {
     let fields = args
         .as_object()
         .ok_or(Error::Invalid("invalid session revoke arguments"))?;
     if fields.len() != 1 {
-        return Err(Error::Invalid("select exactly one grant_id or proposal_id"));
+        return Err(Error::Invalid(
+            "select exactly one of grant_id, proposal_id, grant_ids or proposal_ids",
+        ));
     }
-    fields
+    if let Some(id) = fields
         .get("grant_id")
         .or_else(|| fields.get("proposal_id"))
         .and_then(Value::as_str)
-        .ok_or(Error::Invalid("select grant_id or proposal_id"))
+    {
+        return Ok((vec![id.to_owned()], false));
+    }
+    if let Some(list) = fields
+        .get("grant_ids")
+        .or_else(|| fields.get("proposal_ids"))
+        .and_then(Value::as_array)
+    {
+        let mut raw = Vec::with_capacity(list.len());
+        for value in list {
+            let text = value
+                .as_str()
+                .ok_or(Error::Invalid("session grant IDs must be strings"))?;
+            raw.push(text.to_owned());
+        }
+        let ids = super::batch::validate_items(&raw, super::batch::MAX_REVIEW_ITEMS)?;
+        return Ok((ids, true));
+    }
+    Err(Error::Invalid(
+        "select grant_id, proposal_id, grant_ids or proposal_ids",
+    ))
 }
 
 fn revoke_target<'a>(state: &'a State, context: &Context, id: &str) -> Result<&'a Record, Error> {
@@ -851,39 +873,59 @@ fn revoke_target<'a>(state: &'a State, context: &Context, id: &str) -> Result<&'
 }
 
 pub(crate) fn revoke(context: &Context, args: &Value, confirmed: bool) -> Result<Value, Error> {
-    let id = revoke_id(args)?;
+    let (ids, plural) = revoke_ids(args)?;
     let now = super::clock::now_ms()?;
     store(context)?.update_checkpoint(context, &|| Ok(()), |state| {
-        let row = revoke_target(state, context, id)?;
-        let status = row.effective(state, now);
-        if !["active", "pending", "suspended"].contains(&status) {
-            return Ok(view::public(row, state, now));
-        }
-        if !confirmed && row.revocation_needs_review(status) {
-            return Err(Error::ApprovalRequired);
-        }
-        let mut row = row.clone();
-        row.terminal = Some(now);
-        row.terminal_reason = Some(
-            if row.grant.is_some() {
-                "revoked"
-            } else {
-                "withdrawn"
+        // Preflight all targets and confirmation requirements before mutating any record.
+        let mut targets = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let row = revoke_target(state, context, id)?.clone();
+            let status = row.effective(state, now);
+            if !confirmed && row.revocation_needs_review(status) {
+                return Err(Error::ApprovalRequired);
             }
-            .into(),
-        );
-        if let Some(g) = &mut row.grant {
-            g.revoked = Some(now);
-        } else {
-            row.status = "withdrawn".into();
+            targets.push((id.clone(), row, status));
         }
-        event(state, context, "session_grant_revoked", &row);
-        state
-            .session_grants
-            .records
-            .insert(row.id.clone(), row.clone());
+        let mut outcomes = Vec::with_capacity(targets.len());
+        for (id, mut row, status) in targets {
+            if !["active", "pending", "suspended"].contains(&status) {
+                let value = view::public(&row, state, now);
+                outcomes.push(super::batch::ItemOutcome {
+                    item: id,
+                    result: Ok(value),
+                });
+                continue;
+            }
+            row.terminal = Some(now);
+            row.terminal_reason = Some(
+                if row.grant.is_some() {
+                    "revoked"
+                } else {
+                    "withdrawn"
+                }
+                .into(),
+            );
+            if let Some(g) = &mut row.grant {
+                g.revoked = Some(now);
+            } else {
+                row.status = "withdrawn".into();
+            }
+            event(state, context, "session_grant_revoked", &row);
+            state
+                .session_grants
+                .records
+                .insert(row.id.clone(), row.clone());
+            let value = view::public(&row, state, now);
+            outcomes.push(super::batch::ItemOutcome {
+                item: id,
+                result: Ok(value),
+            });
+        }
         state.session_grants.compact(now);
-        Ok(view::public(&row, state, now))
+        if !plural && outcomes.len() == 1 {
+            return outcomes.pop().expect("single revoke outcome").result;
+        }
+        Ok(super::batch::envelope(outcomes, None))
     })
 }
 

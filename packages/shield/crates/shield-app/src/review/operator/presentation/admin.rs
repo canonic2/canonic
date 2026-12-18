@@ -84,6 +84,22 @@ pub(crate) fn review(value: &Value, project: &str) -> Review {
             ),
             false,
         ),
+        "reject policy proposals" => {
+            let ids: Vec<String> = rows(&value["proposals"])
+                .map(|proposal| label(&proposal["proposal_id"]))
+                .collect();
+            (
+                format!(
+                    "Reject {} pending proposals ({}). The proposals will close without applying.\nReason: {}\n",
+                    ids.len(),
+                    ids.join(", "),
+                    value["reason"]
+                        .as_str()
+                        .map_or_else(|| "none supplied".into(), |_| label(&value["reason"]))
+                ),
+                false,
+            )
+        }
         _ => setup::review(value)
             .or_else(|| registries::review(value))
             .map_or_else(

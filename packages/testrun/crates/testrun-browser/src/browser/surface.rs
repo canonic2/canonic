@@ -81,14 +81,20 @@ fn build(name: &str) -> Option<Value> {
             ),
             true,
         ),
-        "browser_doctor" => (
-            "Check one browser's host readiness and private dependencies. Use includeDetails for its complete capabilities.",
-            object(
-                json!({"engine":{"enum":["chrome","firefox","webkit"]},"includeDetails":{"type":"boolean","default":false}}),
-                &["engine"],
-            ),
-            true,
-        ),
+        "browser_doctor" => {
+            let mut input = object(
+                json!({"engine":{"enum":["chrome","firefox","webkit"]},"engines":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"enum":["chrome","firefox","webkit"]}},"includeDetails":{"type":"boolean","default":false}}),
+                &[],
+            );
+            input["if"] = json!({"required":["engine"]});
+            input["then"] = json!({"not":{"required":["engines"]}});
+            input["else"] = json!({"required":["engines"]});
+            (
+                "Check one or more browsers' host readiness and private dependencies. Use includeDetails for complete capabilities.",
+                input,
+                true,
+            )
+        }
         "browser_connect" => (
             "Launch a browser with an isolated or selected profile, or attach to an explicit running browser endpoint",
             CONTRACT["launch"].clone(),
@@ -116,19 +122,33 @@ fn build(name: &str) -> Option<Value> {
                 false,
             )
         }
-        "browser_cancel" => (
-            "Request cancellation of a browser operation without replaying or undoing dispatched work",
-            object(
-                json!({"targetId":target(),"operationId":{"type":"string","format":"uuid"}}),
-                &["operationId"],
-            ),
-            false,
-        ),
-        "browser_disconnect" => (
-            "Close one browser for every client, keeping the other browsers and devices",
-            object(json!({"targetId":target()}), &[]),
-            false,
-        ),
+        "browser_cancel" => {
+            let mut input = object(
+                json!({"targetId":target(),"operationId":{"type":"string","format":"uuid"},"operationIds":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string","format":"uuid"}}}),
+                &[],
+            );
+            input["if"] = json!({"required":["operationId"]});
+            input["then"] = json!({"not":{"required":["operationIds"]}});
+            input["else"] = json!({"required":["operationIds"]});
+            (
+                "Request cancellation of one or more browser operations without replaying or undoing dispatched work",
+                input,
+                false,
+            )
+        }
+        "browser_disconnect" => {
+            let mut input = object(
+                json!({"targetId":target(),"targetIds":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string","minLength":1}}}),
+                &[],
+            );
+            input["if"] = json!({"required":["targetId"]});
+            input["then"] = json!({"not":{"required":["targetIds"]}});
+            (
+                "Close one or more browsers for every client, keeping the other browsers and devices",
+                input,
+                false,
+            )
+        }
         _ => return None,
     };
     let mut tool = json!({"name":name,"description":description,"inputSchema":input,"annotations":{"readOnlyHint":read,"destructiveHint":!read,"idempotentHint":read,"openWorldHint":true}});

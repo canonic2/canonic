@@ -171,12 +171,20 @@ fn connections() -> [Tool; 2] {
         ),
         tool(
             "proxy_disconnect",
-            "Stop a connector owned by this MCP connection while preserving its grant for reconnection.",
-            &[(
-                "connection_id",
-                text("Connection ID returned by proxy_connect."),
-            )],
-            &["connection_id"],
+            "Stop one or more connectors owned by this MCP connection while preserving their grants for reconnection.",
+            &[
+                (
+                    "connection_id",
+                    text("Connection ID returned by proxy_connect; give this or connection_ids."),
+                ),
+                (
+                    "connection_ids",
+                    super::batch_strings(
+                        "Connection IDs returned by proxy_connect; excludes connection_id.",
+                    ),
+                ),
+            ],
+            &[],
         ),
     ]
 }

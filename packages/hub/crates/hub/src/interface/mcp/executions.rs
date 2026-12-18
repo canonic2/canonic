@@ -686,9 +686,13 @@ pub(super) fn stop(owners: &Owners, root: &Path, cli: &Cli, arguments: &Value) -
     if envelope["ok"] != true {
         return envelope;
     }
-    match Arguments(arguments).text("execution") {
-        Some(execution) => owners.release(root, execution),
-        None => owners.prune(root),
+    let executions = Arguments(arguments).items("execution", "executions");
+    if executions.is_empty() {
+        owners.prune(root);
+    } else {
+        for execution in executions {
+            owners.release(root, execution);
+        }
     }
     envelope
 }

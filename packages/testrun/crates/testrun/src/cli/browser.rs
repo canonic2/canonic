@@ -18,6 +18,20 @@ pub(super) async fn execute(input: &Mobile) -> Option<Result<Value>> {
                 return Err(target_refused());
             }
             crate::browser::surface::validate(name, &args)?;
+            if let Some(items) = crate::batch::expand_mcp(name, &args)? {
+                let outcomes = if matches!(name, "browser_list" | "browser_doctor") {
+                    crate::batch::parallel_map(items, |item_args| async move {
+                        crate::browser::runtime::inspect(name, item_args)
+                    })
+                    .await
+                } else {
+                    crate::batch::parallel_map(items, |item_args| async move {
+                        crate::managed::Client::new().call(name, item_args).await
+                    })
+                    .await
+                };
+                return Ok(crate::batch::envelope(outcomes));
+            }
             if matches!(name, "browser_list" | "browser_doctor") {
                 return crate::browser::runtime::inspect(name, args);
             }
@@ -27,6 +41,10 @@ pub(super) async fn execute(input: &Mobile) -> Option<Result<Value>> {
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Browser CLI commands map directly to their MCP tool names and arguments"
+)]
 async fn arguments(input: &Mobile, command: &BrowserCommand) -> Result<(&'static str, Value)> {
     Ok(match command {
         BrowserCommand::List {
@@ -40,12 +58,22 @@ async fn arguments(input: &Mobile, command: &BrowserCommand) -> Result<(&'static
             ("browser_list", args)
         }
         BrowserCommand::Doctor {
-            engine,
+            engines,
             include_details,
-        } => (
-            "browser_doctor",
-            json!({"engine":engine,"includeDetails":include_details}),
-        ),
+        } => {
+            let engines = crate::batch::validate_items(engines)?;
+            if engines.len() == 1 {
+                (
+                    "browser_doctor",
+                    json!({"engine":engines[0],"includeDetails":include_details}),
+                )
+            } else {
+                (
+                    "browser_doctor",
+                    json!({"engines":engines,"includeDetails":include_details}),
+                )
+            }
+        }
         BrowserCommand::Connect {
             engine,
             mode,
@@ -116,8 +144,13 @@ async fn arguments(input: &Mobile, command: &BrowserCommand) -> Result<(&'static
             "browser_send",
             send_arguments(request, operation_id, *timeout_ms, page)?,
         ),
-        BrowserCommand::Cancel { operation_id } => {
-            ("browser_cancel", json!({"operationId":operation_id}))
+        BrowserCommand::Cancel { operation_ids } => {
+            let ids = crate::batch::validate_items(operation_ids)?;
+            if ids.len() == 1 {
+                ("browser_cancel", json!({"operationId":ids[0]}))
+            } else {
+                ("browser_cancel", json!({"operationIds":ids}))
+            }
         }
         BrowserCommand::Disconnect => ("browser_disconnect", json!({})),
     })

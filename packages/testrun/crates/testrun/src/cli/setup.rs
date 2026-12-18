@@ -964,7 +964,7 @@ mod tests {
             ),
         ] {
             let super::super::CommandLine {
-                target,
+                targets,
                 command: super::super::arguments::Command::Mobile(command),
                 ..
             } = super::super::CommandLine::try_parse_from(std::iter::once("testrun").chain(args))
@@ -972,6 +972,7 @@ mod tests {
             else {
                 panic!("Expected mobile command");
             };
+            let target = targets.into_iter().next();
             assert_eq!(needs_signing(&Mobile { target, command }), expected);
         }
     }

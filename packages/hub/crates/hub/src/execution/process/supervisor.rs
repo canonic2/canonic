@@ -297,7 +297,7 @@ pub(super) fn run_inner(path: &Path, name: &str) -> Result<()> {
     };
     report.application = app
         .as_ref()
-        .map(|child| native::identity(child.id()))
+        .map(application_identity)
         .transpose()?
         .flatten();
     let running_since = Instant::now();
@@ -906,6 +906,35 @@ fn save(directory: &Path, report: &Report) -> Result<()> {
             .join("plan.json"),
     )?;
     storage::atomic(&directory.join("report.json"), &storage::encode(report)?)
+}
+
+/// Observes the native birth of a freshly spawned, unreaped child, retrying
+/// briefly while the child is still live in case the kernel has not yet made
+/// its BSD process metadata visible.
+fn application_identity(child: &Child) -> Result<Option<super::model::Native>> {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(identity) = native::identity(child.id())? {
+            return Ok(Some(identity));
+        }
+        let exited = waitid(
+            WaitId::Pid(Pid::from_child(child)),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        )
+        .map_err(std::io::Error::from)?
+        .is_some();
+        if exited {
+            return Ok(None);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::new(
+                "process_identity",
+                "application birth remained unavailable while the child was still live",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn drain(stream: impl Read + Send + 'static, path: PathBuf) -> JoinHandle<()> {

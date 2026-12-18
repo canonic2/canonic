@@ -1,21 +1,21 @@
 ---
-source: tests/integration/output.rs
+source: crates/shield/tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
-Install a permission pack, after confirmation
+Install one or more permission packs, after confirmation
 
-Usage: shield pack add [OPTIONS] <REFERENCE>
+Usage: shield pack add [OPTIONS] <REFERENCE>...
 
 Arguments:
-  <REFERENCE>  Pack name, registry/name, publisher/name, or exact @version
+  <REFERENCE>...  Pack name, registry/name, publisher/name, or exact @version
 
 Options:
       --project <PROJECT>              Select a project; otherwise discover the nearest enrolled ancestor
-      --set <NAME=VALUE>               Set a pack setting directly; repeatable
+      --set <NAME=VALUE>               Set a pack setting directly; repeatable (single pack only)
       --defaults                       Use inherited pack defaults; still ask for missing required values
       --json                           Print one JSON result; commands that change policy refuse JSON mode
       --debug-log-dir <DEBUG_LOG_DIR>  Write private per-process diagnostics in this directory (also `SHIELD_DEBUG_LOG_DIR`)
-      --local                          Add the pack to this checkout's local configuration
+      --local                          Add the pack(s) to this checkout's local configuration
       --no-debug-log                   Disable diagnostic logging, including automatic debug-build logs
       --cache-dir <CACHE_DIR>          Folder for this project's compiled policy plans, chosen at init or MCP setup
       --config <PATH>                  Shared configuration file; otherwise .shield/config.yml, then .config/shield/config.yml
