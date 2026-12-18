@@ -1029,8 +1029,8 @@ fn remove_tool() -> Tool {
             (
                 "keep",
                 json!({"type":"array","uniqueItems":true,
-                    "items":{"type":"string","enum":["checkout","branches","data"]},
-                    "description":"Resources to keep instead of deleting."}),
+                    "items":{"type":"string","enum":["checkout","branches","data","record"]},
+                    "description":"Resources to keep instead of deleting. The removed-workspace record, with its task, is forgotten once nothing else is left unless record, checkout or data is kept."}),
             ),
             (
                 "discard_changes",
@@ -1041,7 +1041,7 @@ fn remove_tool() -> Tool {
             (
                 "forget",
                 flag(
-                    "Also delete the removed-workspace record and its task content once nothing else is kept.",
+                    "Refuse instead of keeping the record when checkout or data is kept; forgetting is otherwise the default.",
                 ),
             ),
             (

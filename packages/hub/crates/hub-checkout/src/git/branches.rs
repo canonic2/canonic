@@ -46,6 +46,18 @@ impl Target {
         self.blocked.as_deref()
     }
 
+    /// The branch name, without `refs/heads/`.
+    #[must_use]
+    pub fn branch(&self) -> &str {
+        &self.branch
+    }
+
+    /// The repository entry the branch belongs to.
+    #[must_use]
+    pub fn repository(&self) -> &Path {
+        &self.repository.path
+    }
+
     #[must_use]
     pub fn view(&self) -> serde_json::Value {
         serde_json::json!({"repository":self.repository.path,"branch":self.branch,"head":self.head,"retained_reason":self.blocked})

@@ -1209,12 +1209,23 @@ pub(super) fn recovery_command<'a>(
     checkout: &Path,
 ) -> Result<Cow<'a, Command>> {
     use crate::execution::process::plan as process_plan;
+    // Workspace removal deletes the checkout, the recorded working directory,
+    // before the volumes. Docker cannot start in a missing directory, and the
+    // object commands recovery runs never read it, so they run from `/`.
+    let command = if command.cwd.path.is_dir() {
+        Cow::Borrowed(command)
+    } else {
+        Cow::Owned(Command {
+            cwd: crate::workspaces::storage::binding(Path::new("/"))?,
+            ..command.clone()
+        })
+    };
     let recorded_path = process_plan::executable_receipt(&command.executable.path);
     if recorded_path
         .as_ref()
         .is_ok_and(|executable| executable == &command.executable)
     {
-        return Ok(Cow::Borrowed(command));
+        return Ok(command);
     }
     let executable = if command.program.as_deref() == Some("docker") {
         process_plan::command(
@@ -1235,7 +1246,7 @@ pub(super) fn recovery_command<'a>(
     }
     let command = Command {
         executable,
-        ..command.clone()
+        ..command.into_owned()
     };
     if super::engine::endpoint(&command, &plan.context, &|| false)? != plan.endpoint {
         return Err(Error::new(

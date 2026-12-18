@@ -71,7 +71,140 @@ pub(super) fn summary(
     )
 }
 
+/// Whether a removed workspace still holds anything this inventory would delete.
+fn nothing_left(inventory: &Inventory) -> bool {
+    let Some(Item::Selected {
+        checkout,
+        data,
+        branches,
+        ..
+    }) = inventory.items.first()
+    else {
+        return false;
+    };
+    let data_left = data.as_ref().is_some_and(|data| {
+        data.items
+            .iter()
+            .any(|item| !matches!(item, Item::Volume { present: false, .. }))
+    });
+    checkout.is_none() && !data_left && branches.iter().all(|branch| branch.kept().is_some())
+}
+
+/// Lists the workspace's branches that the branch checks kept, each with its
+/// reason, in a removal's result. The user's own branches are not listed. An
+/// unmerged branch of a Gate checkout gets Gate's branch-removal review, which
+/// can delete it once the user chooses to.
+fn kept_branches(
+    result: &mut Value,
+    workspace: &Workspace,
+    kept: &[(&git::branches::Target, &str)],
+) {
+    let kept: Vec<_> = kept
+        .iter()
+        .filter(|(_, reason)| !reason.starts_with("branch_preexisting"))
+        .collect();
+    if kept.is_empty() {
+        return;
+    }
+    result["kept_branches"] = json!(
+        kept.iter()
+            .map(|(branch, reason)| {
+                let mut view = branch.view();
+                view["retained_reason"] = json!(reason);
+                view
+            })
+            .collect::<Vec<_>>()
+    );
+    let gate = workspace.gate_receipt.as_ref();
+    let mut actions = Vec::new();
+    for (branch, reason) in &kept {
+        if !reason.starts_with("branch_unmerged") {
+            continue;
+        }
+        // Gate's report names each repository's entry in the source checkout.
+        let repository = gate.and_then(|receipt| {
+            receipt.report["repository_details"]
+                .as_object()?
+                .iter()
+                .find(|(_, details)| {
+                    details["source_entry"]
+                        .as_str()
+                        .and_then(|entry| Path::new(entry).canonicalize().ok())
+                        .is_some_and(|entry| {
+                            branch
+                                .repository()
+                                .canonicalize()
+                                .is_ok_and(|ours| ours == entry)
+                        })
+                })
+                .map(|(id, _)| id.clone())
+        });
+        if let (Some(receipt), Some(repository)) = (gate, repository) {
+            actions.push(json!({
+                "server":"gate","tool":"branch_remove_preview",
+                "arguments":{"project":receipt.source,"repo":repository,"branches":[branch.branch()],"force":true},
+                "prerequisites":"Hub could not confirm this branch's commits are integrated. Review Gate's inventory; only if the commits are no longer needed, call branch_remove with the same arguments for ordinary confirmation."
+            }));
+        }
+    }
+    if !actions.is_empty() {
+        let mut existing = result["next_actions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        existing.extend(actions);
+        result["next_actions"] = json!(existing);
+    }
+}
+
 impl Engine {
+    /// Names, in a finished removal's view, the branches its checks kept, from
+    /// the confirmed inventory while the workspace record still holds it.
+    pub(crate) fn report_kept_branches(&self, view: &mut Value) {
+        if view.get("kept_branches").is_some()
+            || view["operation"]["cleanup"]["kind"] != "cleanup"
+            || view["operation"]["phase"] != "succeeded"
+        {
+            return;
+        }
+        let Some(results) = view["operation"]["cleanup"]["results"].as_object() else {
+            return;
+        };
+        let reasons: Vec<(usize, String)> = results
+            .iter()
+            .filter_map(|(key, outcome)| {
+                let index = key.strip_prefix("branch/")?.parse().ok()?;
+                Some((index, outcome["kept"].as_str()?.to_owned()))
+            })
+            .collect();
+        if reasons.is_empty() {
+            return;
+        }
+        let version = self.version();
+        let Some((op, workspace)) = view["operation"]["id"]
+            .as_str()
+            .and_then(|id| version.state.operations.get(id))
+            .and_then(|op| Some((op, version.state.workspaces.get(&op.workspace_id)?)))
+        else {
+            return;
+        };
+        let Some(Ok(inventory)) = op
+            .cleanup
+            .as_ref()
+            .map(|cleanup| super::read_inventory(cleanup, workspace))
+        else {
+            return;
+        };
+        let Some(Item::Selected { branches, .. }) = inventory.items.first() else {
+            return;
+        };
+        let kept: Vec<_> = reasons
+            .iter()
+            .filter_map(|(index, reason)| Some((branches.get(*index)?, reason.as_str())))
+            .collect();
+        kept_branches(view, workspace, &kept);
+    }
+
     fn cleanup_checkout_available(&self, workspace: &Workspace) -> Result<()> {
         let store = lock(&self.store)?;
         if store.state.workspaces.values().any(|other| {
@@ -125,6 +258,19 @@ impl Engine {
             selection.discard_changes,
             confirm,
         )?;
+        // A retried request whose removal forgot the workspace gets that removal.
+        if confirm.is_some()
+            && let Some(forget) = super::forgotten(self, request)?
+            && let Some(view) = forget.view.filter(|_| forget.done)
+        {
+            if &forget.selection != selection {
+                return Err(Error::new(
+                    "request_conflict",
+                    "request ID already has different arguments",
+                ));
+            }
+            return Ok(view);
+        }
         // Cleanup never silently chooses a new workspace over a retired workspace with the same name.
         let workspace = {
             let store = lock(&self.store)?;
@@ -169,36 +315,30 @@ impl Engine {
         }
         // Removing a removed workspace again deletes what it kept; with nothing
         // left, the earlier removal is the answer and no new operation starts.
+        // Branches the checks still keep are listed with how to delete them.
         if let Some(removed) = &workspace.removal
             && !selection.history
             && confirm.is_none()
-            && self.nothing_left(&workspace, selection)?
         {
-            return self.operation(&removed.operation_id);
+            let inventory = self.selected_inventory(&workspace, selection)?;
+            if let Some(Item::Selected { branches, .. }) = inventory.items.first()
+                && nothing_left(&inventory)
+            {
+                let mut result = self.operation(&removed.operation_id)?;
+                // Today's checks, not the earlier removal's, say why each stays.
+                let kept: Vec<_> = branches
+                    .iter()
+                    .filter_map(|branch| Some((branch, branch.kept()?)))
+                    .collect();
+                if let Some(view) = result.as_object_mut() {
+                    view.remove("kept_branches");
+                    view.remove("next_actions");
+                }
+                kept_branches(&mut result, &workspace, &kept);
+                return Ok(result);
+            }
         }
         self.admit(&workspace, &input)
-    }
-
-    /// Whether a removed workspace still holds anything this selection would delete.
-    fn nothing_left(&self, workspace: &Workspace, selection: &CleanupSelection) -> Result<bool> {
-        let inventory = self.selected_inventory(workspace, selection)?;
-        let Some(Item::Selected {
-            checkout,
-            data,
-            branches,
-            ..
-        }) = inventory.items.first()
-        else {
-            return Ok(false);
-        };
-        let data_left = data.as_ref().is_some_and(|data| {
-            data.items
-                .iter()
-                .any(|item| !matches!(item, Item::Volume { present: false, .. }))
-        });
-        Ok(checkout.is_none()
-            && !data_left
-            && branches.iter().all(|branch| branch.kept().is_some()))
     }
 
     pub(super) fn selected_inventory(

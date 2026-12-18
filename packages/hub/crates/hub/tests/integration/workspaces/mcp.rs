@@ -1439,7 +1439,11 @@ fn modern_named_removal_reviews_and_keeps_a_borrowed_checkout() {
     assert_eq!(result["ok"], true, "{accepted}");
     assert_eq!(result["data"]["outcomes"]["registration"], "closed");
     assert_eq!(result["data"]["outcomes"]["data"], "cleared");
-    assert_eq!(result["data"]["outcomes"]["history"], "retained");
+    // With nothing of Hub's left, the record goes too.
+    assert_eq!(
+        result["data"]["outcomes"]["history"], "forgotten",
+        "{accepted}"
+    );
     assert!(!counter.exists());
     assert_eq!(
         fs::read_to_string(manager.checkout.join("sentinel")).unwrap(),

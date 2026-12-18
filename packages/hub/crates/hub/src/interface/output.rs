@@ -1574,6 +1574,19 @@ fn cleanup_resources(data: &Value, reset: bool) -> (Vec<String>, Vec<String>) {
             if volumes == 1 { "volume" } else { "volumes" }
         ));
     }
+    let unobserved = targets["volumes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|volume| volume["state"] == "unobserved")
+        .count();
+    if unobserved != 0 {
+        deletes.push(format!(
+            "{unobserved} owned {} if Docker answers; Docker is unreachable now, so a failed deletion keeps {} for a repeated removal",
+            if unobserved == 1 { "volume" } else { "volumes" },
+            if unobserved == 1 { "it" } else { "them" }
+        ));
+    }
     let (kept_branches, deleted_branches): (usize, usize) = targets["branches"]
         .as_array()
         .into_iter()
@@ -2330,7 +2343,7 @@ fn hint(code: &str) -> Option<&'static str> {
         "checkout_dirty" => "commit, move or delete those files, then try again",
         "checkout_borrowed" => "attached folders stay yours when their workspace is removed",
         "checkout_retained" => {
-            "delete the kept checkout first with hub workspace remove -w WORKSPACE_ID, which keeps the record unless --forget is given"
+            "delete the kept checkout first with hub workspace remove -w WORKSPACE_ID, which also forgets the record unless --keep record is given"
         }
         "registration_active" => "cancel preparation and wait for its outcome before cleanup",
         "manager_unavailable" | "manager_busy" => "hub doctor checks the manager",

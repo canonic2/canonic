@@ -112,6 +112,7 @@ fn skill_references_only_published_tools_fields_and_bundled_guides() {
                         | "invalid_cursor"
                         | "running"
                         | "branch_unmerged"
+                        | "kept_branches"
                 );
                 assert!(
                     tools.get(name).is_some() || argument || result_field,

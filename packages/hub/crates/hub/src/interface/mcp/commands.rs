@@ -386,7 +386,6 @@ pub(super) fn conflict(name: &str, arguments: &Value) -> Option<String> {
                 ("dry_run", "request_id"),
                 ("dry_run", "no_wait"),
                 ("dry_run", "allow_self_stop"),
-                ("forget", "no_wait"),
                 ("allow_self_stop", "forget"),
                 ("allow_self_stop", "no_wait"),
             ],

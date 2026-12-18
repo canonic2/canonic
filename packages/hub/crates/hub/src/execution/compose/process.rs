@@ -280,10 +280,16 @@ fn launch(
         process.args(["--host", endpoint]);
     }
     let traced = crate::interface::trace::spawn(process.get_program());
-    let child = process
-        .args(args)
-        .spawn()
-        .map_err(|_| Error::new("compose_unavailable", "cannot launch installed Docker"))?;
+    let child = process.args(args).spawn().map_err(|error| {
+        Error::new(
+            "compose_unavailable",
+            format!(
+                "cannot launch installed Docker {} in {}: {error}",
+                command.executable.path.display(),
+                command.cwd.path.display()
+            ),
+        )
+    })?;
     Ok((child, traced))
 }
 

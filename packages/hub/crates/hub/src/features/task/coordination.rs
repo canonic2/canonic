@@ -1141,6 +1141,13 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "corrupt_state");
+        // The refusal names the failed check and the file to preserve.
+        assert_eq!(error.context["check"], "digest", "{error:?}");
+        assert_eq!(error.context["expected"], reference.digest.as_str());
+        assert!(
+            error.message.contains(&path.display().to_string()),
+            "{error:?}"
+        );
         assert_eq!(
             lock(&engine.store).unwrap().state.planning[&workspace],
             reference

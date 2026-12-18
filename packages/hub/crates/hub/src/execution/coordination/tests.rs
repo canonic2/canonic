@@ -1867,6 +1867,125 @@ esac
     );
 }
 
+/// A Docker CLI in `installation` that resolves its context while the engine
+/// behind it does not answer.
+fn unreachable_docker(installation: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let docker = installation.join("docker");
+    fs::write(
+        &docker,
+        r#"#!/bin/sh
+if [ "$1" = context ] && [ "$2" = inspect ] && [ "$3" = fixture ]; then
+    printf '[{"Endpoints":{"docker":{"Host":"unix:///fixture.sock"}}}]\n'
+    exit 0
+fi
+echo 'Cannot connect to the Docker daemon' >&2
+exit 1
+"#,
+    )
+    .expect("write the fixture Docker CLI");
+    fs::set_permissions(&docker, fs::Permissions::from_mode(0o700))
+        .expect("make the fixture Docker CLI executable");
+    docker
+}
+
+#[test]
+fn workspace_removal_keeps_volumes_it_cannot_observe_for_a_repeated_removal() {
+    let f = Fixture::new();
+    let (_, generation) = f.failed_node();
+    let docker = unreachable_docker(f.checkout.parent().unwrap());
+    let mut state = lock(&f.engine.store).unwrap().state.clone();
+    let plan = Arc::make_mut(state.node_plans.get_mut(&generation).unwrap());
+    let worker = plan.services.get_mut("worker").unwrap();
+    worker.command.executable = process::plan::executable_receipt(&docker).unwrap();
+    worker.command.program = Some("docker".into());
+    worker.compose = Some(
+        serde_json::from_value(json!({
+            "engine":"recorded-engine", "endpoint":"unix:///fixture.sock", "context":"fixture",
+            "directory":f.checkout, "project":"fixture", "owner":"fixture", "generation":generation,
+            "model":{"services":{"worker":{"image":"fixture"}}}, "inputs":[], "volumes":{}
+        }))
+        .unwrap(),
+    );
+    let mut run = state.runs[&generation].clone();
+    run.plan_digest =
+        process::plan::digest(plan, &process::plan::project_of(&run.plan_path).unwrap()).unwrap();
+    fs::remove_file(run.plan_path.parent().unwrap().parent().unwrap()).unwrap();
+    f.engine.prepare_storage(&mut run, plan).unwrap();
+    process::plan::write(&run.plan_path, plan, &run.plan_digest).unwrap();
+    let report: process::model::Report = serde_json::from_value(json!({
+        "generation_id":generation, "service":"worker", "phase":"cleaned",
+        "guard":{"pid":2_147_483_647,"birth_seconds":1,"birth_micros":0},
+        "members":[], "cleaned":true, "issues":[],
+        "compose":{"engine":"recorded-engine","creation_settled":true,"sealed":true,
+            "containers":{},"networks":{},"volumes":{"fixture_data":{
+                "id":"fixture_data","name":"fixture_data","created":"original",
+                "labels":{"com.docker.compose.project":"fixture","io.canonic.hub.owner":"fixture"}}}}
+    }))
+    .unwrap();
+    let worker = run.services.get_mut("worker").unwrap();
+    worker.guard = Some(report.guard.clone());
+    worker.report = Some(report);
+    state.runs.insert(generation.clone(), run);
+    lock(&f.engine.store).unwrap().commit(state).unwrap();
+
+    // A data reset deletes only volumes it observed, so it refuses.
+    let reset = f.engine.dispatch(Action::DataReset {
+        workspace: "acme".into(),
+        confirm: None,
+        request_id: id().unwrap(),
+    });
+    assert_eq!(reset.unwrap_err().code, "compose_engine_unavailable");
+    // A removal still goes ahead and lists the volume as unobserved.
+    let cleanup = |confirm: Option<&str>| {
+        f.engine.dispatch(Action::Cleanup {
+            workspace: "acme".into(),
+            selection: crate::workspaces::model::CleanupSelection {
+                data: true,
+                ..Default::default()
+            },
+            confirm: confirm.map(str::to_owned),
+            request_id: id().unwrap(),
+        })
+    };
+    let plan = cleanup(None).unwrap();
+    assert_eq!(
+        plan["targets"]["volumes"],
+        json!([{"name":"fixture_data","engine":"recorded-engine","state":"unobserved"}]),
+        "{plan}"
+    );
+    let admitted = cleanup(plan["digest"].as_str()).unwrap();
+    let operation = admitted["operation"]["id"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let done = loop {
+        let done = f.engine.operation(&operation).unwrap();
+        if !matches!(
+            done["operation"]["phase"].as_str(),
+            Some("accepted" | "effect_pending")
+        ) {
+            break done;
+        }
+        assert!(Instant::now() < deadline, "removal did not settle: {done}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // The registration closes; the volume is kept with Docker's own error,
+    // not a missing plan after its generation's temporary folder was deleted.
+    assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+    assert_eq!(done["operation"]["detail"], "cleanup_partial", "{done}");
+    assert_eq!(
+        done["operation"]["cleanup"]["results"]["temporary"]["deleted"], 1,
+        "{done}"
+    );
+    let failure = done["operation"]["cleanup"]["results"]["volume/fixture_data"]["failed"][0]
+        .as_str()
+        .unwrap();
+    assert!(
+        failure.starts_with("compose_engine_unavailable: "),
+        "{failure}"
+    );
+    assert!(done["workspace"]["removal"].is_object(), "{done}");
+}
+
 #[test]
 fn confirmed_forget_releases_a_blocked_execution_and_keeps_its_receipts() {
     let f = Fixture::new();

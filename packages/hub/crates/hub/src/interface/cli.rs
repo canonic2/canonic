@@ -12,6 +12,8 @@ pub enum Keep {
     Branches,
     /// Data, temporary files, named volumes and finished command history.
     Data,
+    /// The removed-workspace record, with its task, plan and notes.
+    Record,
 }
 
 impl Keep {
@@ -20,12 +22,14 @@ impl Keep {
             Self::Checkout => "checkout",
             Self::Branches => "branches",
             Self::Data => "data",
+            Self::Record => "record",
         }
     }
 }
 
 /// What `workspace remove` deletes besides the registration. The default deletes
-/// every resource Hub owns and keeps the removed-workspace record.
+/// every resource Hub owns and, once nothing is left, the removed-workspace
+/// record. Keeping the checkout or the data keeps the record too.
 #[derive(Debug, Clone, Default, clap::Args)]
 pub struct RemovalOptions {
     /// Keep this resource instead of deleting it; repeat for several.
@@ -34,7 +38,8 @@ pub struct RemovalOptions {
     /// Permanently discard uncommitted files when deleting the managed checkout.
     #[arg(long)]
     pub discard_changes: bool,
-    /// Also delete the removed-workspace record and its task content after a complete removal.
+    /// Require the record to be forgotten: refuse instead of keeping it when
+    /// the checkout or the data is kept. Forgetting is the default.
     #[arg(long)]
     pub forget: bool,
     /// The execution IDs included in a Hub MCP removal review.
@@ -58,7 +63,10 @@ impl RemovalOptions {
             worktree: !self.keeps(Keep::Checkout),
             branches: !self.keeps(Keep::Branches),
             data: !self.keeps(Keep::Data),
-            history: self.forget,
+            history: self.forget
+                || ![Keep::Record, Keep::Checkout, Keep::Data]
+                    .into_iter()
+                    .any(|kept| self.keeps(kept)),
         }
     }
 
@@ -66,6 +74,9 @@ impl RemovalOptions {
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if self.discard_changes && self.keeps(Keep::Checkout) {
             return Err("--discard-changes conflicts with --keep checkout");
+        }
+        if self.forget && self.keeps(Keep::Record) {
+            return Err("--forget conflicts with --keep record");
         }
         if self.forget && self.keeps(Keep::Checkout) {
             return Err("--forget needs the checkout deleted; drop --keep checkout");
@@ -368,10 +379,12 @@ pub enum WorkspaceCommand {
     /// Remove a workspace and delete its checkout, merged branches and data unless kept.
     ///
     /// The review summarizes what is deleted and kept; confirming it also stops the
-    /// workspace's running services and commands. The removed-workspace record,
-    /// with its goal, plan and notes, stays until --forget. Run from the workspace's
-    /// own hub shell or process exec, it stops the workspace's other work and removes the
-    /// workspace when that session exits.
+    /// workspace's running services and commands. Once nothing is left, the
+    /// removed-workspace record, with its goal, plan and notes, is forgotten too;
+    /// --keep record, --keep checkout or --keep data keeps it, and so does a
+    /// partial removal. Run from the workspace's own hub shell or process exec, it
+    /// stops the workspace's other work, removes the workspace when that session
+    /// exits and keeps the record.
     Remove {
         /// Workspace ID, unambiguous name or project#workspace address; a reused
         /// name needs the exact ID. Defaults to the workspace containing the current directory.
@@ -388,7 +401,7 @@ pub enum WorkspaceCommand {
         #[arg(long)]
         request_id: Option<String>,
         /// Return the operation handle without waiting for deletion.
-        #[arg(long, conflicts_with = "forget")]
+        #[arg(long)]
         no_wait: bool,
         /// From inside the workspace, end this session now instead of closing the
         /// workspace when the session exits.
@@ -1279,14 +1292,28 @@ mod tests {
     }
 
     #[test]
-    fn removal_deletes_every_resource_by_default_and_keeps_the_record() {
+    fn removal_deletes_every_resource_and_the_record_by_default() {
         let selected = removal(&[]).unwrap().selection();
         assert!(selected.worktree && selected.branches && selected.data);
-        assert!(!selected.history && !selected.discard_changes);
+        assert!(selected.history && !selected.discard_changes);
         let options = removal(&["--keep", "data", "--keep", "branches"]).unwrap();
         let selected = options.selection();
         assert!(selected.worktree && !selected.branches && !selected.data);
+        assert!(!selected.history, "kept data keeps the record");
         assert!(options.chosen());
+        assert!(
+            !removal(&["--keep", "checkout"])
+                .unwrap()
+                .selection()
+                .history
+        );
+        assert!(!removal(&["--keep", "record"]).unwrap().selection().history);
+        assert!(
+            removal(&["--keep", "branches"])
+                .unwrap()
+                .selection()
+                .history
+        );
         let selected = removal(&["--forget", "--discard-changes"])
             .unwrap()
             .selection();
@@ -1301,6 +1328,7 @@ mod tests {
             &["--keep", "checkout", "--discard-changes"][..],
             &["--keep", "checkout", "--forget"],
             &["--keep", "data", "--forget"],
+            &["--keep", "record", "--forget"],
         ] {
             assert!(
                 removal(arguments).unwrap().validate().is_err(),
@@ -1317,13 +1345,14 @@ mod tests {
             &["--dry-run", "--keep", "data"][..],
             &["--dry-run", "--forget"],
             &["--dry-run", "--confirm", "digest"],
-            &["--forget", "--no-wait"],
             &["--delete-checkout"],
             &["--cleanup"],
             &["--all"],
         ] {
             assert!(removal(arguments).is_err(), "{arguments:?}");
         }
+        // The manager forgets after the removal, so the caller need not wait.
+        assert!(removal(&["--forget", "--no-wait"]).is_ok());
         assert!(super::Cli::try_parse_from(["hub", "workspace", "cleanup", "feature"]).is_err());
     }
     #[test]
