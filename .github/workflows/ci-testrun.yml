@@ -98,7 +98,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" > run.json
           node .github/scripts/testrun-qualification.mjs resume
 
-  archives:
+  archives-linux:
     name: Archive ${{ matrix.target }}
     needs: prepare
     runs-on: ${{ matrix.runner }}
@@ -109,17 +109,13 @@ jobs:
         include:
           - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-          - { runner: windows-2025, target: x86_64-pc-windows-msvc, arch: amd64 }
-          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64 }
-          - { runner: nomac, target: x86_64-apple-darwin }
-          - { runner: nomac, target: aarch64-apple-darwin }
-    env:
+    env: &archive-env
       RELEASE_COMMIT: ${{ github.sha }}
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_TARGET: ${{ matrix.target }}
       CARGO_NET_RETRY: 10
       RUSTUP_MAX_RETRIES: 10
-    steps:
+    steps: &archive-steps
       - *checkout
       - *node
       - name: Look for previously verified target
@@ -169,7 +165,7 @@ jobs:
         shell: powershell
         working-directory: packages/testrun
         env:
-          RELEASE_ARCH: ${{ matrix.arch }}
+          RELEASE_ARCH: ${{ startsWith(matrix.target, 'aarch64-') && 'arm64' || 'amd64' }}
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $install = & $vswhere -latest -products * -property installationPath
@@ -199,9 +195,37 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+  archives-windows:
+    name: Archive ${{ matrix.target }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+    env: *archive-env
+    steps: *archive-steps
+
+  archives-macos:
+    name: Archive ${{ matrix.target }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: nomac, target: x86_64-apple-darwin }
+          - { runner: nomac, target: aarch64-apple-darwin }
+    env: *archive-env
+    steps: *archive-steps
+
   qualification:
     name: Release qualification
-    needs: [prepare, archives, check, windows, scripts]
+    needs: [prepare, archives-linux, archives-windows, archives-macos, check, windows, scripts]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
