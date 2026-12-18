@@ -37,7 +37,7 @@ pub(super) fn serve_completed(terminal: &Terminal, listener: &UnixListener) {
                     let _ = relay_operator(terminal, stream, None);
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) if super::accept_retryable(&error) => {}
             Err(_) => break,
         }
     }

@@ -445,6 +445,18 @@ fn dispatch_with_caller(
                 |workspace, execution| owns_delivery(engine, &caller, workspace, execution),
             )
         }
+        Action::Planning {
+            name,
+            input,
+            origin,
+        } if !crate::features::task::api::read_only(&name)
+            && input.changes.iter().any(|change| change.op == "note_add") =>
+        {
+            let caller = caller::Caller::peer(stream, caller::Hints::default(), false)?;
+            engine.planning_from_hosts(&name, &input, origin, |state, workspace| {
+                caller.workspace_hosts(state, workspace)
+            })
+        }
         Action::StopWorkspace {
             workspace,
             request_id,

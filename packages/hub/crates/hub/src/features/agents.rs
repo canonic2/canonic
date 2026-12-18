@@ -322,6 +322,7 @@ pub(crate) fn terminal_turn_observable(kind: &str) -> bool {
 }
 
 pub(crate) const TERMINAL_OBSERVATION_HINT: &str = "Hub cannot infer turn state from this interactive terminal. Attach to inspect it, or follow agent reports, task changes and process exit with agent_wait or hub agent watch.";
+pub(crate) const RELAY_OBSERVATION_HINT: &str = "This execution is a foreground agent_run turn over protocol pipes and has no interactive terminal to attach to or watch. Read reports with task_show (section: messages) and wait for the agent_run call or Task result.";
 
 /// Try the reviewed checkout publisher once. Missing integrations affect what
 /// the agent can use, never whether Hub can start it. Attached folders and the

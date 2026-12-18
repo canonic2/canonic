@@ -379,6 +379,7 @@ pub(super) fn note(
                 created_at: now(),
                 updated_at: now(),
                 updated_revision: revision,
+                execution_id: None,
             });
         }
         "note_update" => {

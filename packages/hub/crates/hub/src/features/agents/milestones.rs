@@ -237,8 +237,8 @@ impl TaskWatch {
 
     /// The milestones `document` adds since the last call, oldest first. A
     /// step or check changed several times since then yields one milestone
-    /// with its latest state. Reports verified as another execution's are
-    /// not this agent's.
+    /// with its latest state. Only reports verified as this execution's count,
+    /// and notes verified as another execution's are omitted.
     pub(crate) fn changes(&mut self, document: &Document, execution: &str) -> Vec<Event> {
         if document.revision <= self.seen {
             return Vec::new();
@@ -249,10 +249,7 @@ impl TaskWatch {
             if message.direction != Direction::FromAgent
                 || message.revision <= since
                 || message.kind == MessageKind::Message
-                || message
-                    .execution_id
-                    .as_deref()
-                    .is_some_and(|id| id != execution)
+                || message.execution_id.as_deref() != Some(execution)
             {
                 continue;
             }
@@ -313,7 +310,12 @@ impl TaskWatch {
             }
         }
         for note in &document.notes {
-            if self.notes.insert(note.id.clone()) {
+            if self.notes.insert(note.id.clone())
+                && note
+                    .execution_id
+                    .as_deref()
+                    .is_none_or(|id| id == execution)
+            {
                 changes.push((
                     note.updated_revision,
                     Event {
@@ -533,7 +535,11 @@ mod tests {
             report(2, MessageKind::Question, Some(EXECUTION)),
             report(4, MessageKind::Progress, Some(EXECUTION)),
             report(5, MessageKind::Blocked, Some(&other)),
-            report(6, MessageKind::Done, None),
+            // An unverified report from another session must not end this execution's wait.
+            Message {
+                identity: Identity::Unknown,
+                ..report(6, MessageKind::Done, None)
+            },
         ];
         document.steps.insert(
             "s".into(),
@@ -550,8 +556,20 @@ mod tests {
             ..Check::default()
         });
         document.notes.push(Note {
-            id: "new".into(),
+            id: "sibling".into(),
+            updated_revision: 4,
+            execution_id: Some(other.clone()),
+            ..Note::default()
+        });
+        document.notes.push(Note {
+            id: "own".into(),
             updated_revision: 5,
+            execution_id: Some(EXECUTION.into()),
+            ..Note::default()
+        });
+        document.notes.push(Note {
+            id: "new".into(),
+            updated_revision: 6,
             ..Note::default()
         });
         let events = watch.changes(&document, EXECUTION);
@@ -563,8 +581,8 @@ mod tests {
             ids,
             [
                 ("agent.report", "m4".to_owned()),
+                ("task.note_added", "own".into()),
                 ("task.note_added", "new".into()),
-                ("agent.report", "m6".into()),
                 ("task.step_changed", "s@7".into()),
             ]
         );

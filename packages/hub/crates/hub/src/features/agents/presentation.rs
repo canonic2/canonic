@@ -30,12 +30,14 @@ fn agent(out: &mut String, agent: &Value) {
     if agent["source"] == "terminal" {
         let _ = writeln!(
             out,
-            "Terminal {}  {}  {}\n  attach        {}",
+            "Terminal {}  {}  {}",
             text(&agent["execution"]),
             text(&agent["kind"]),
             text(&agent["state"]),
-            text(&agent["attach_command"])
         );
+        if let Some(attach) = agent["attach_command"].as_str() {
+            let _ = writeln!(out, "  attach        {attach}");
+        }
         if let Some(turn) = agent["turn_state"].as_str() {
             let _ = write!(out, "  turn          {turn}");
             if let Some(reason) = agent["turn_state_reason"].as_str() {

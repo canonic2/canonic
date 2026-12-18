@@ -600,6 +600,7 @@ fn terminal_view_marks_observable_and_non_observable_agent_kinds() {
     use std::path::Path;
 
     let root = Path::new("/tmp/acme/.hub/local/state");
+    let state = crate::workspaces::model::Registry::default();
     for (kind, observable) in [
         ("claude", true),
         ("codex", true),
@@ -629,8 +630,9 @@ fn terminal_view_marks_observable_and_non_observable_agent_kinds() {
             agent_kind: Some(kind.into()),
             finished: None,
         };
-        let view = super::read::terminal_view(root, &execution);
+        let view = super::read::terminal_view(root, &state, &execution);
         assert_eq!(view["turn_observable"], observable, "{kind}: {view}");
+        assert!(view["attach_command"].is_string(), "{kind}: {view}");
         if observable {
             assert!(view.get("observation_hint").is_none(), "{kind}: {view}");
         } else {
@@ -641,4 +643,24 @@ fn terminal_view_marks_observable_and_non_observable_agent_kinds() {
             );
         }
     }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn terminal_view_omits_attach_command_for_relayed_agent_run_turns() {
+    use crate::execution::graph::ExecutionPhase;
+    use crate::workspaces::client::agent_terminal::wait::tests::execution_fixture;
+
+    let (_temp, root, id, _) = execution_fixture(true, ExecutionPhase::Running);
+    let mut state = crate::workspaces::storage::Store::snapshot(&root).unwrap();
+    // Without a cached node plan, the run's plan file decides.
+    state.node_plans.clear();
+    let execution = state.executions.executions.get(&id).unwrap();
+    let view = super::read::terminal_view(&root, &state, execution);
+    assert_eq!(view["turn_observable"], false, "{view}");
+    assert!(view.get("attach_command").is_none(), "{view}");
+    assert_eq!(view["observation_hint"], super::RELAY_OBSERVATION_HINT);
+    let rendered = super::presentation::render(&json!({"agent": view}));
+    assert!(!rendered.contains("  attach"), "{rendered}");
+    assert!(rendered.contains("task_show"), "{rendered}");
 }
