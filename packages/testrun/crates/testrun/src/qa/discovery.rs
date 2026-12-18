@@ -207,41 +207,55 @@ impl Server {
                 })
                 .transpose()?;
         }
-        if list.compact {
-            for row in &mut page.items {
-                row.as_object_mut().unwrap().retain(|key, value| {
-                    !value.is_null()
-                        && matches!(
-                            key.as_str(),
-                            "targetId"
-                                | "name"
-                                | "platform"
-                                | "kind"
-                                | "model"
-                                | "osVersion"
-                                | "runtime"
-                                | "state"
-                                | "transport"
-                                | "pairingState"
-                                | "readiness"
-                        )
-                });
-            }
-        }
-        let mut result = json!({"targets":page.items,"nextCursor":page.next_cursor});
-        if list.compact
-            && list.cursor.is_none()
-            && result["nextCursor"].is_null()
-            && matches!(list.kind.as_deref(), Some("simulator" | "android"))
-            && let Some(next) = suggested_connection(&page.items)
-        {
-            result["next"] = next;
-        }
-        if !unavailable.is_empty() {
-            result["unavailable"] = json!(unavailable);
-        }
-        Ok(result)
+        Ok(discovery_page(
+            &mut page.items,
+            page.next_cursor.as_deref(),
+            &unavailable,
+            &list,
+        ))
     }
+}
+
+fn discovery_page(
+    targets: &mut [Value],
+    next_cursor: Option<&str>,
+    unavailable: &[Value],
+    list: &ListTargets,
+) -> Value {
+    if list.compact {
+        for row in targets.iter_mut() {
+            row.as_object_mut().unwrap().retain(|key, value| {
+                !value.is_null()
+                    && matches!(
+                        key.as_str(),
+                        "targetId"
+                            | "name"
+                            | "platform"
+                            | "kind"
+                            | "model"
+                            | "osVersion"
+                            | "runtime"
+                            | "state"
+                            | "transport"
+                            | "pairingState"
+                            | "readiness"
+                    )
+            });
+        }
+    }
+    let mut result = json!({"targets":targets,"nextCursor":next_cursor});
+    if list.compact
+        && list.cursor.is_none()
+        && result["nextCursor"].is_null()
+        && matches!(list.kind.as_deref(), Some("simulator" | "android"))
+        && let Some(next) = suggested_connection(targets)
+    {
+        result["next"] = next;
+    }
+    if !unavailable.is_empty() {
+        result["unavailable"] = json!(unavailable);
+    }
+    result
 }
 
 // A discovery hint never authorizes booting a device or taking someone's lease.

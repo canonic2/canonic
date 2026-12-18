@@ -398,17 +398,7 @@ impl Client {
             "name":name,"args":args,
         });
         prepare_requirements(name, &args, &mut message);
-        if let Some(deadline) = deadline {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return Err(Error::new(
-                    "TIMEOUT",
-                    "Media operation deadline expired before controller dispatch",
-                )
-                .details(json!({"admitted":false,"dispatched":false})));
-            }
-            message["deadlineMs"] = json!(remaining.as_millis());
-        }
+        apply_media_deadline(&mut message, deadline)?;
         if inspects(name) {
             return self.inspect(name, args, &identity, &message).await;
         }
@@ -676,6 +666,22 @@ impl Client {
             _ => json!({"owner":"absent"}),
         }
     }
+}
+
+/// Apply the remaining media budget immediately before controller dispatch.
+fn apply_media_deadline(message: &mut Value, deadline: Option<tokio::time::Instant>) -> Result<()> {
+    if let Some(deadline) = deadline {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::new(
+                "TIMEOUT",
+                "Media operation deadline expired before controller dispatch",
+            )
+            .details(json!({"admitted":false,"dispatched":false})));
+        }
+        message["deadlineMs"] = json!(remaining.as_millis());
+    }
+    Ok(())
 }
 
 /// The pool's durable record, never reported as live.
