@@ -3887,6 +3887,63 @@ fn agents_use_mcp_tools_instead_of_the_operator_cli() {
     }
 }
 
+/// A PTY carrier the project allows still cannot run the operator CLI: the
+/// wrapped form gets the direct form's refusal, through env and nested carriers.
+#[test]
+fn operator_cli_behind_pty_carriers_is_refused_like_the_direct_form() {
+    for carrier in ["script", "unbuffer"] {
+        let root = argv_fixture(carrier, "allow");
+        for agent in ["claude", "codex"] {
+            for (source, direct) in [
+                (
+                    "printf 'yes\\n' | script -q /dev/null env HOME=/tmp/acme shield enable",
+                    "shield enable",
+                ),
+                (
+                    "script -q /dev/null env -i PATH=/usr/bin shield rule add",
+                    "shield rule add",
+                ),
+                (
+                    "script -q -c 'env HOME=/tmp/acme shield enable' /dev/null",
+                    "shield enable",
+                ),
+                (
+                    "script -q /dev/null unbuffer env shield enable",
+                    "shield enable",
+                ),
+                ("unbuffer env HOME=/tmp/acme shield enable", "shield enable"),
+                (
+                    "unbuffer script -q /dev/null shield enable",
+                    "shield enable",
+                ),
+                ("unbuffer sh -c 'shield enable'", "shield enable"),
+            ] {
+                if !source
+                    .trim_start_matches("printf 'yes\\n' | ")
+                    .starts_with(carrier)
+                {
+                    continue;
+                }
+                let direct = call(root.path(), agent, direct);
+                assert_eq!(
+                    direct["hookSpecificOutput"]["permissionDecision"], "deny",
+                    "{direct}"
+                );
+                let value = call(root.path(), agent, source);
+                assert_eq!(
+                    value["hookSpecificOutput"]["permissionDecision"], "deny",
+                    "{source}: {value}"
+                );
+                assert_eq!(reason(&value), reason(&direct), "{source}");
+            }
+            assert_permitted(
+                &call(root.path(), agent, &format!("{carrier} shield --version")),
+                agent,
+            );
+        }
+    }
+}
+
 #[test]
 fn operator_cli_help_only_requests_follow_policy_without_opening_actions() {
     let root = argv_fixture("shield", "allow");
@@ -7907,6 +7964,50 @@ fn native_content_reads_use_explicit_exclusions_with_metadata_and_writes_separat
     };
     assert_permitted(&write(".hub/private/example.txt"), "claude");
     assert_eq!(denial_decision(&write(".shield/state/example.txt")), "deny");
+}
+
+/// A revision path that names agent settings prints their committed blob. It
+/// gets the decision a direct read of the file gets: the project's read access
+/// in a verified repository, and its read exclusions. Only a Git invocation
+/// that can run caller-supplied code leaves the project's read access.
+#[test]
+fn revision_paths_to_agent_settings_follow_the_direct_read() {
+    let root = settings_fixture("git");
+    let init = crate::test_support::git()
+        .current_dir(root.path())
+        .args(["init", "-q"])
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    let sources = [
+        "git show HEAD:.mcp.json",
+        "git show :.mcp.json",
+        "git cat-file -p HEAD:.mcp.json",
+        "git -C src show HEAD:../.mcp.json",
+    ];
+    for excluded in [false, true] {
+        if excluded {
+            deny_fixture_reads(root.path(), &[".mcp.json"]);
+        }
+        let read = tool(
+            root.path(),
+            "claude",
+            "Read",
+            &json!({"file_path":root.path().join(".mcp.json")}),
+        );
+        let read = denial_decision(&read).clone();
+        assert_eq!(read, if excluded { "deny" } else { "allow" });
+        for source in sources {
+            let value = call(root.path(), "claude", source);
+            assert_eq!(*denial_decision(&value), read, "{source}: {value}");
+        }
+        let driver = call(
+            root.path(),
+            "claude",
+            "git -c merge.acme.driver=true replay --onto main main~1..main",
+        );
+        assert_ne!(denial_decision(&driver), "allow", "{driver}");
+    }
 }
 
 #[test]

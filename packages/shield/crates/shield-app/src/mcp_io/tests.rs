@@ -56,15 +56,39 @@ fn serve_project_agrees_with_hooks_in_a_fresh_worktree() {
     )
     .unwrap();
     let worktree = worktree.canonicalize().unwrap();
-    // The inherited server entry names the parent; the server still serves
-    // the worktree, from its launch folder or the agent's session folder.
-    let served = serve_project(Some(&parent), &worktree, None).unwrap();
+    // The published entry's `--project .` serves the worktree, from its
+    // launch folder or the agent's session folder.
+    let published = Some(Path::new("."));
+    let served = serve_project(published, &worktree, None).unwrap();
     assert_eq!(served, worktree);
+    assert_eq!(serve_project(None, &worktree, None).unwrap(), worktree);
     assert_eq!(
-        serve_project(Some(&parent), &parent, Some(&worktree)).unwrap(),
+        serve_project(published, &parent, Some(&worktree)).unwrap(),
         worktree
     );
     assert_eq!(session_project(&worktree).as_ref(), Some(&served));
+    assert_eq!(
+        session_mismatch(published, &served, &parent, Some(&worktree)),
+        None
+    );
+    // An explicit project wins over the launch folder and the session folder,
+    // and the session's own project is reported.
+    assert_eq!(
+        serve_project(Some(&parent), &worktree, None).unwrap(),
+        parent
+    );
+    assert_eq!(
+        serve_project(Some(&parent), &parent, Some(&worktree)).unwrap(),
+        parent
+    );
+    assert_eq!(
+        session_mismatch(Some(&parent), &parent, &parent, Some(&worktree)),
+        Some(worktree.clone())
+    );
+    assert_eq!(
+        session_mismatch(Some(&parent), &parent, &parent, None),
+        None
+    );
     // The worktree's files are its policy: it opens with no enrollment step.
     let opened = review_context(&ReviewContext {
         project: served.clone(),

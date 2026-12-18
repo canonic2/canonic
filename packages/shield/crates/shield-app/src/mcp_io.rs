@@ -93,8 +93,12 @@ pub(crate) fn run(
         "mcp_start",
         || serde_json::json!({"session_id":context.session_id,"agent":context.agent}),
     );
+    let mismatch = session_mismatch(project, &target, &cwd, session.as_deref());
     let context = match review_context(&context) {
-        Ok(context) => context,
+        Ok(mut context) => {
+            context.session_project = mismatch.map(|path| path.display().to_string());
+            context
+        }
         Err(error) => {
             if matches!(
                 error,
@@ -141,7 +145,7 @@ pub(crate) fn project_path(
     cwd: &Path,
 ) -> Result<PathBuf, crate::review::Error> {
     let cwd = cwd.canonicalize()?;
-    Ok(match project.filter(|path| *path != Path::new(".")) {
+    Ok(match explicit(project) {
         Some(project) => absolute_project(project, &cwd),
         None => nearest_project(&cwd).unwrap_or(&cwd).into(),
     })
@@ -153,20 +157,40 @@ fn session_dir(agent: Option<&str>) -> Option<PathBuf> {
         .session_dir(&serde_json::Value::Null, &|name| std::env::var_os(name))
 }
 
-/// The project an MCP server serves, chosen like a native hook's: the nearest
-/// project holding the folder the host started the session in (the agent's
-/// session folder, else the server's launch folder), so the server and hooks
-/// agree after a move or in a worktree that inherited an absolute `--project`.
-/// Outside every project the launch selection stands.
+/// The project an MCP server serves. An explicit `--project` always selects
+/// it, whatever the folder and environment the server inherited. Without one,
+/// or with the published `--project .`, the server finds its project like a
+/// native hook: the nearest project holding the agent's session folder, else
+/// its launch folder, so the server and hooks agree in a fresh worktree.
 pub(crate) fn serve_project(
     project: Option<&Path>,
     cwd: &Path,
     session: Option<&Path>,
 ) -> Result<PathBuf, crate::review::Error> {
+    if explicit(project).is_some() {
+        return project_path(project, cwd);
+    }
     match session_project(session.unwrap_or(cwd)) {
         Some(found) => Ok(found),
         None => project_path(project, cwd),
     }
+}
+
+/// A `--project` that names a folder; the published `.` defers to discovery.
+fn explicit(project: Option<&Path>) -> Option<&Path> {
+    project.filter(|path| *path != Path::new("."))
+}
+
+/// The project holding the session folder (else the launch folder) when an
+/// explicit selection serves another one.
+fn session_mismatch(
+    project: Option<&Path>,
+    served: &Path,
+    cwd: &Path,
+    session: Option<&Path>,
+) -> Option<PathBuf> {
+    explicit(project)?;
+    session_project(session.unwrap_or(cwd)).filter(|found| found != served)
 }
 
 /// The nearest folder at or above a canonical `cwd` that holds Shield project files.

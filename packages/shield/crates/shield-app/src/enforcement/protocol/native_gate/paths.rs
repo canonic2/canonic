@@ -566,31 +566,15 @@ pub(super) fn operator_route(value: &Value, cwd: &Path) -> Option<&'static str> 
             value["executable"]
                 .as_str()
                 .and_then(|executable| {
-                    let name = Path::new(executable).file_name();
-                    let resolved = submitted_path(executable, cwd).canonicalize().ok();
-                    let names = || {
-                        name.into_iter()
-                            .chain(resolved.as_deref().and_then(Path::file_name))
-                    };
-                    let shield = names().any(operator_name);
-                    let arguments = &value["arguments"];
-                    if arguments
+                    // A word the analyzer could not resolve matches no
+                    // read-only or Hub form, so it keeps its route.
+                    let arguments: Vec<&str> = value["arguments"]
                         .as_array()
-                        .is_some_and(|args| hub_confirmation(names(), args, cwd))
-                    {
-                        return Some("hub-shield-confirmation");
-                    }
-                    if shield
-                        && (version_only(arguments) || help_only(arguments) || read_only(arguments))
-                    {
-                        return None;
-                    }
-                    let server = arguments.as_array().is_some_and(|arguments| {
-                        arguments
-                            .windows(2)
-                            .any(|pair| pair[0] == "mcp" && pair[1] == "serve")
-                    });
-                    (server || shield).then(|| recovery_category(arguments))
+                        .into_iter()
+                        .flatten()
+                        .map(|word| word.as_str().unwrap_or(""))
+                        .collect();
+                    launch_route(executable, &arguments, cwd, 0)
                 })
                 .or_else(|| {
                     fields
@@ -604,73 +588,131 @@ pub(super) fn operator_route(value: &Value, cwd: &Path) -> Option<&'static str> 
     }
 }
 
-fn hub_confirmation<'a>(
-    names: impl Iterator<Item = &'a std::ffi::OsStr> + Clone,
-    arguments: &[Value],
+/// How many `env` launches and Hub forwards one request may stack before
+/// Shield stops unwrapping them and inspects every remaining word instead.
+const LAUNCH_DEPTH: usize = 16;
+
+/// The recovery route of one literal launch: the operator CLI, a possible
+/// copy of its MCP server, or a Hub start that reaches Shield's terminal
+/// confirmation. Looks through `env`, Hub's forwarded command and PTY carriers.
+fn launch_route(
+    program: &str,
+    arguments: &[&str],
     cwd: &Path,
-) -> bool {
-    let words = arguments.iter().filter_map(Value::as_str);
-    if names.clone().any(hub_name) {
-        if allowing_hub_start(words.clone()) {
-            return true;
-        }
-        let split = arguments.iter().position(|arg| arg == "--");
-        if hub_subcommand(&mut words.take_while(|word| *word != "--"))
-            .is_none_or(|command| matches!(command, "shell" | "exec"))
-            && let Some((program, forwarded)) =
-                split.and_then(|index| arguments[index + 1..].split_first())
-            && let Some(program) = program.as_str()
-        {
-            let resolved = submitted_path(program, cwd).canonicalize().ok();
-            let names = Path::new(program)
-                .file_name()
-                .into_iter()
-                .chain(resolved.as_deref().and_then(Path::file_name));
-            return hub_confirmation(names, forwarded, cwd);
-        }
-        return false;
+    depth: usize,
+) -> Option<&'static str> {
+    if depth > LAUNCH_DEPTH {
+        return carried_route(&[&[program], arguments].concat(), cwd);
     }
-    // These PTY carriers can forward an argv that the shell analyzer sees
-    // only as arguments to the carrier itself.
-    let carriers = names.filter_map(std::ffi::OsStr::to_str);
-    let script = carriers.clone().any(|name| name == "script");
-    if !script
-        && !carriers
-            .clone()
-            .any(|name| matches!(name, "unbuffer" | "winpty" | "winpty.exe"))
+    let program_names = program_names(program, cwd);
+    let named =
+        |test: &dyn Fn(&std::ffi::OsStr) -> bool| program_names.iter().any(|name| test(name));
+    if named(&hub_name)
+        && let Some(route) = hub_route(arguments, cwd, depth)
     {
-        return false;
+        return Some(route);
     }
-    let hub = |word: &str| {
-        Path::new(word).file_name().is_some_and(hub_name)
-            || submitted_path(word, cwd)
-                .canonicalize()
-                .is_ok_and(|path| path.file_name().is_some_and(hub_name))
-    };
-    let mut words = words.peekable();
-    while let Some(word) = words.next() {
-        if hub(word) && allowing_hub_start(words.clone()) {
-            return true;
-        }
-        // util-linux script can also carry a command string. Recognize the
-        // literal Hub prefix without interpreting arbitrary shell source.
-        let command = if script && matches!(word, "-c" | "--command") {
-            words.peek().copied()
-        } else if script {
-            word.strip_prefix("--command=")
+    if named(&operator_name) {
+        return shield_route(arguments);
+    }
+    if arguments.windows(2).any(|pair| pair == ["mcp", "serve"]) {
+        return Some(recovery_category(arguments));
+    }
+    if named(&|name| native_name(name, "env".as_ref())) {
+        let words = [&["env"], arguments].concat();
+        return match crate::shell::literal_launcher_offset(&words) {
+            Some(offset) => words[offset..]
+                .split_first()
+                .and_then(|(program, arguments)| launch_route(program, arguments, cwd, depth + 1)),
+            None => carried_route(arguments, cwd),
+        };
+    }
+    named(&pty_carrier)
+        .then(|| carried_route(arguments, cwd))
+        .flatten()
+}
+
+/// A Hub start that allows Shield Asks, or the command Hub forwards after `--`.
+fn hub_route(arguments: &[&str], cwd: &Path, depth: usize) -> Option<&'static str> {
+    if allowing_hub_start(arguments.iter().copied()) {
+        return Some("hub-shield-confirmation");
+    }
+    let split = arguments.iter().position(|word| *word == "--")?;
+    let (program, forwarded) = arguments[split + 1..].split_first()?;
+    hub_subcommand(&mut arguments[..split].iter().copied())
+        .is_none_or(|command| matches!(command, "shell" | "exec"))
+        .then(|| launch_route(program, forwarded, cwd, depth + 1))
+        .flatten()
+}
+
+/// Shield commands that change nothing follow ordinary policy; every other
+/// command routes the agent to its reviewed replacement.
+fn shield_route(arguments: &[&str]) -> Option<&'static str> {
+    (!(version_only(arguments) || help_only(arguments) || read_only(arguments)))
+        .then(|| recovery_category(arguments))
+}
+
+/// These PTY carriers forward an argv that the shell analyzer sees only as
+/// the carrier's own arguments.
+fn pty_carrier(name: &std::ffi::OsStr) -> bool {
+    ["script", "unbuffer", "winpty", "winpty.exe"]
+        .iter()
+        .any(|carrier| native_name(name, carrier.as_ref()))
+}
+
+/// The route of whatever a carrier may run. Carrier options, `env` chains,
+/// nested carriers and shells all sit in front of the carried program, so
+/// every word that names Hub or Shield is taken as a launch with the words
+/// after it. A word naming Shield never passes unexamined, whatever form
+/// the carrier uses.
+fn carried_route(arguments: &[&str], cwd: &Path) -> Option<&'static str> {
+    let words = carried_words(arguments);
+    (0..words.len()).find_map(|index| {
+        let names = program_names(words[index], cwd);
+        let rest = &words[index + 1..];
+        if names.iter().any(|name| hub_name(name)) && allowing_hub_start(rest.iter().copied()) {
+            Some("hub-shield-confirmation")
+        } else if names.iter().any(|name| operator_name(name)) {
+            shield_route(rest)
+        } else if rest.starts_with(&["mcp", "serve"]) {
+            Some(recovery_category(rest))
         } else {
             None
-        };
-        if let Some(command) = command {
-            let mut args = command
-                .split_ascii_whitespace()
-                .map(|word| word.trim_matches(['\'', '"']));
-            if args.next().is_some_and(hub) && allowing_hub_start(args) {
-                return true;
-            }
         }
+    })
+}
+
+/// A carrier's words, with every argument split at whitespace, shell
+/// separators and `=`, so a command string passed through `script -c`,
+/// `--command=`, `env -S`, a shell's `-c` or an interpreter is seen word by
+/// word. The split only finds candidate programs; it interprets no source.
+fn carried_words<'a>(arguments: &[&'a str]) -> Vec<&'a str> {
+    arguments
+        .iter()
+        .flat_map(|word| {
+            word.split(|c: char| c.is_ascii_whitespace() || ";&|()`{}<>=".contains(c))
+                .map(|word| word.trim_matches(['\'', '"', '$']))
+                .filter(|word| !word.is_empty())
+        })
+        .collect()
+}
+
+/// The names a submitted program runs as: its own file name and, for an
+/// existing file, the name of the file it resolves to.
+fn program_names(program: &str, cwd: &Path) -> Vec<std::ffi::OsString> {
+    if program.is_empty() {
+        return Vec::new();
     }
-    false
+    let resolved = submitted_path(program, cwd)
+        .canonicalize()
+        .ok()
+        .filter(|path| path.is_file());
+    Path::new(program)
+        .file_name()
+        .into_iter()
+        .chain(resolved.as_deref().and_then(Path::file_name))
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 fn hub_name(name: &std::ffi::OsStr) -> bool {
@@ -717,11 +759,8 @@ fn allowing_hub_start<'a>(words: impl Iterator<Item = &'a str>) -> bool {
     false
 }
 
-fn recovery_category(arguments: &Value) -> &'static str {
-    let Some(arguments) = arguments.as_array() else {
-        return "administration";
-    };
-    let mut words = arguments.iter().filter_map(Value::as_str);
+fn recovery_category(arguments: &[&str]) -> &'static str {
+    let mut words = arguments.iter().copied();
     let mut command = words.next();
     while let Some(word) = command {
         if matches!(word, "--project" | "--debug-log-dir" | "--cache-dir") {
@@ -771,15 +810,12 @@ const OPERATOR_READ_VERBS: &[&str] = &[
 /// A Shield command that changes nothing: an inspection verb, or any
 /// command's `--dry-run` preview. Agents run these from the shell like any
 /// other read-only program; ordinary policy and path guards still decide it.
-fn read_only(arguments: &Value) -> bool {
-    let Some(arguments) = arguments.as_array() else {
-        return false;
-    };
-    let mut words = arguments.iter().filter_map(Value::as_str);
+fn read_only(arguments: &[&str]) -> bool {
+    let mut words = arguments.iter().copied();
     if arguments
         .iter()
-        .take_while(|word| *word != "--")
-        .any(|word| word == "--dry-run")
+        .take_while(|word| **word != "--")
+        .any(|word| *word == "--dry-run")
     {
         return true;
     }
@@ -797,37 +833,33 @@ fn read_only(arguments: &Value) -> bool {
 }
 
 /// Clap prints the top-level version and exits before running Shield.
-fn version_only(arguments: &Value) -> bool {
-    matches!(arguments.as_array().map(Vec::as_slice), Some([flag]) if flag == "--version" || flag == "-V")
+fn version_only(arguments: &[&str]) -> bool {
+    matches!(arguments, ["--version" | "-V"])
 }
 
 /// A trailing help flag after plain words cannot select an operator action.
 /// Only project selection may precede the command words; ordinary policy and path guards
 /// still decide the command and any redirections or neighboring operations.
-fn help_only(arguments: &Value) -> bool {
-    let Some(arguments) = arguments.as_array() else {
-        return false;
-    };
+fn help_only(arguments: &[&str]) -> bool {
     let Some((last, commands)) = arguments.split_last() else {
         return false;
     };
-    if last != "--help" && last != "-h" {
+    if !matches!(*last, "--help" | "-h") {
         return false;
     }
     let mut commands = commands.iter();
     while let Some(word) = commands.next() {
-        if word == "--project" {
-            if !commands.next().is_some_and(|path| {
-                path.as_str()
-                    .is_some_and(|s| !s.is_empty() && !s.starts_with('-'))
-            }) {
+        if *word == "--project" {
+            if !commands
+                .next()
+                .is_some_and(|path| !path.is_empty() && !path.starts_with('-'))
+            {
                 return false;
             }
-        } else if !word.as_str().is_some_and(|word| {
-            (word.starts_with("--project=") && word.len() > 10)
-                || (word.starts_with(|c: char| c.is_ascii_lowercase())
-                    && word.bytes().all(|c| c.is_ascii_lowercase() || c == b'-'))
-        }) {
+        } else if !((word.starts_with("--project=") && word.len() > 10)
+            || (word.starts_with(|c: char| c.is_ascii_lowercase())
+                && word.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')))
+        {
             return false;
         }
     }
@@ -2083,17 +2115,70 @@ mod historical_skills {
             assert!(shield(arguments.clone()).is_some(), "{arguments}");
         }
         assert_eq!(
-            recovery_category(&json!(["--debug-log-dir", "/tmp/acme", "mcp", "setup"])),
+            recovery_category(&["--debug-log-dir", "/tmp/acme", "mcp", "setup"]),
             "registration"
         );
         assert_eq!(
-            recovery_category(&json!(["--cache-dir=/tmp/acme", "pack", "update"])),
+            recovery_category(&["--cache-dir=/tmp/acme", "pack", "update"]),
             "policy"
         );
         assert_eq!(
-            recovery_category(&json!(["--unknown", "status"])),
+            recovery_category(&["--unknown", "status"]),
             "administration"
         );
+    }
+
+    /// PTY carriers hide their argv from the shell analyzer; the operator
+    /// CLI behind them, through env chains, nested carriers and command
+    /// strings, keeps the direct form's route.
+    #[test]
+    fn carried_operator_cli_keeps_the_direct_route() {
+        let fixture = assert_fs::TempDir::new().unwrap();
+        let cwd = fixture.path().canonicalize().unwrap();
+        // Words are separated by `|`, so one word can hold a command string.
+        let route = |argv: &str| {
+            let argv: Vec<&str> = argv.split('|').collect();
+            operator_route(&json!({"executable":argv[0],"arguments":&argv[1..]}), &cwd)
+        };
+        for argv in [
+            "script|-q|/dev/null|shield|init",
+            "script|-q|/dev/null|env|HOME=/tmp/acme|shield|enable",
+            "script|-qF|/dev/null|env|-i|--|A=1|shield|rule|add",
+            "script|-q|-c|env HOME=/tmp/acme shield init|/dev/null",
+            "script|--command=shield enable|/dev/null",
+            "script|-q|/dev/null|sh|-c|true; shield enable",
+            "script|-q|/dev/null|bash|-lc|$(command -v shield) enable",
+            "script|-q|/dev/null|unbuffer|env|shield|pack|update",
+            "unbuffer|-p|shield|enable",
+            "unbuffer|env|-u|PATH|/usr/local/bin/shield|setup",
+            "winpty|-Xallow-non-tty|shield|enable",
+            "script|--unknown-option|x|shield|enable",
+            "env|-S|shield enable",
+            "env|HOME=/tmp/acme|script|-q|/dev/null|shield|enable",
+            "hub|--|script|-q|/dev/null|shield|enable",
+            "script|-q|/dev/null|acme-server|mcp|serve",
+        ] {
+            assert!(route(argv).is_some(), "{argv}");
+        }
+        #[cfg(windows)]
+        assert!(route("winpty.exe|shield.exe|enable").is_some());
+        assert_eq!(
+            route("script|-q|/dev/null|env|A=1|shield|mcp|setup"),
+            Some("registration")
+        );
+        assert_eq!(route("unbuffer|shield|rule|add"), Some("policy"));
+        // Read-only commands and carriers that never run Shield follow ordinary policy.
+        for argv in [
+            "script|-q|/dev/null|shield|status",
+            "script|-q|/dev/null|env|A=1|shield|--version",
+            "unbuffer|shield|rule|add|--dry-run",
+            "script|-q|/dev/null|cargo|test",
+            "script|-q|shield.log|ls",
+            "unbuffer|git|status",
+            "script|-q|/dev/null|ls|.",
+        ] {
+            assert_eq!(route(argv), None, "{argv}");
+        }
     }
 
     #[test]
