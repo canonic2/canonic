@@ -9,6 +9,12 @@ use std::{
 };
 use tokio::{process::Command, time::Instant};
 
+/// How long Chrome may take to exit after `Browser.close` before its job is
+/// terminated. A terminated headed Chrome can keep its main process, and its
+/// profile files, for tens of seconds after the job reports empty; an orderly
+/// exit releases them.
+const GRACEFUL_CLOSE: Duration = Duration::from_secs(10);
+
 pub(super) struct Child {
     tree: OwnedTree,
     pipe: Option<(tokio::fs::File, tokio::fs::File)>,
@@ -47,10 +53,10 @@ impl Child {
         connection: Option<&Connection>,
         deadline: Instant,
     ) -> Result<()> {
-        if self.tree.empty().map_err(|_| "CLEANUP_PENDING")? {
+        if self.empty_by(Instant::now()).await? {
             return Ok(());
         }
-        let graceful = deadline.min(Instant::now() + Duration::from_secs(2));
+        let graceful = deadline.min(Instant::now() + GRACEFUL_CLOSE);
         if let Some(connection) = connection {
             let _ = connection
                 .call(
@@ -74,8 +80,14 @@ impl Child {
         }
     }
 
+    /// Waits until the job is empty and its root process has fully exited. A
+    /// terminating root leaves the job's count before it releases its handles.
     async fn empty_by(&self, deadline: Instant) -> Result<bool> {
-        while !self.tree.empty().map_err(|_| "CLEANUP_PENDING")? {
+        let gone = || -> Result<bool> {
+            Ok(self.tree.empty().map_err(|_| "CLEANUP_PENDING")?
+                && self.tree.exited().map_err(|_| "CLEANUP_PENDING")?)
+        };
+        while !gone()? {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Ok(false);
