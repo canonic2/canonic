@@ -1831,7 +1831,8 @@ fn agent_start_continues_without_publication_and_repairs_a_lost_document() {
 
 /// Claude Code launches with `--permission-mode auto` only while Shield is the
 /// checkout's permission authority with its hooks published and its status
-/// reporting enforcement working. Each start reports the selection.
+/// reporting enforcement working, and Claude Code's own settings let project
+/// hooks run. Each start reports the selection.
 #[cfg(target_os = "macos")]
 #[test]
 #[expect(
@@ -2004,6 +2005,63 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
     inspect_relay(&mut client, &mut inspection, 2, "auto", None);
     assert_modes(&mut inspection, &working["execution"], "auto", None);
 
+    // Claude Code settings that skip project hooks leave the mode to the host,
+    // naming the setting and the file that holds it.
+    set_shield(shield("enabled", false));
+    let managed = home.join("managed/Library/Application Support/ClaudeCode");
+    fs::create_dir_all(&managed).unwrap();
+    let managed = managed.join("managed-settings.json");
+    let user = home.join(".claude/settings.json");
+    for (file, settings, launch, layer) in [
+        (
+            &managed,
+            json!({"allowManagedHooksOnly": true}),
+            3,
+            "managed",
+        ),
+        (&user, json!({"disableAllHooks": true}), 5, "user"),
+    ] {
+        fs::write(file, settings.to_string()).unwrap();
+        let suppressed = start(&mut client);
+        let setting = settings.as_object().unwrap().keys().next().unwrap().clone();
+        assert_eq!(
+            (
+                &suppressed["permission_mode"],
+                &suppressed["permission_mode_reason"],
+                &suppressed["permission_mode_detail"]
+            ),
+            (
+                &json!("host_default"),
+                &json!("shield_hooks_suppressed"),
+                &json!({"layer": layer, "path": file, "setting": setting})
+            ),
+            "{suppressed}"
+        );
+        let arguments = arguments_of(launch);
+        assert!(!arguments.contains("--permission-mode"), "{arguments}");
+        let listed = list(&mut inspection)
+            .into_iter()
+            .find(|row| row["execution"] == suppressed["execution"])
+            .unwrap();
+        assert_eq!(
+            listed["permission_mode_detail"], suppressed["permission_mode_detail"],
+            "{listed}"
+        );
+        if layer == "managed" {
+            inspect_relay(
+                &mut client,
+                &mut inspection,
+                4,
+                "host_default",
+                Some("shield_hooks_suppressed"),
+            );
+        }
+        fs::remove_file(file).unwrap();
+    }
+    let restored = start(&mut client);
+    assert_eq!(restored["permission_mode"], "auto", "{restored}");
+    assert!(arguments_of(6).contains("--permission-mode auto"));
+
     let broken_rule = shield("enabled", false).map(|mut status| {
         status["policy_files"] = json!({"error":"rule acme is invalid","code":"invalid_rule"});
         status
@@ -2038,7 +2096,7 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
         // Failed fresh launches don't change an existing agent's recorded mode.
         assert_modes(&mut inspection, &working["execution"], "auto", None);
     }
-    assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 2);
+    assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 6);
     assert!(inspection.close().success());
     assert!(client.close().success());
 }

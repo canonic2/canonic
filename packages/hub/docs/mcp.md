@@ -619,7 +619,9 @@ inspect the terminal. For a finished execution still in the workspace registry,
 on the original connection. For Claude Code started by `agent_start` or `agent_run`,
 both tools report the launch selection while the session's owner can report it.
 `permission_mode` is `auto` or `host_default`; `permission_mode_reason` is
-present for `host_default`. Other agent kinds omit both fields. A terminal started through a
+present for `host_default`. For `shield_hooks_suppressed`,
+`permission_mode_detail` names the Claude Code settings layer, file and
+setting that skip Shield's hook. Other agent kinds omit these fields. A terminal started through a
 project manager from an earlier Hub release isn't listed; see
 [See the agents in a workspace](agents.md#see-the-agents-in-a-workspace). Read a terminal's output with
 `agent_terminal_read` from the connection that started it. The output is

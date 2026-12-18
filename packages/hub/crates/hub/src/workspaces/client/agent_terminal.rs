@@ -165,7 +165,7 @@ impl<'a> Launch<'a> {
 
     /// The start result, with the permission mode the terminal launched with
     /// when that is known.
-    fn result(&self, permission_mode: Option<Selection>) -> Value {
+    fn result(&self, permission_mode: Option<&Selection>) -> Value {
         let mut result = json!({
             "outcome": "terminal_started",
             "kind": self.kind,
@@ -232,10 +232,10 @@ impl<'a> Launch<'a> {
             );
             return Err(error);
         }
-        let mode = setup.fallback.map(Selection::HostDefault).or(mode);
+        let mode = setup.fallback.clone().map(Selection::HostDefault).or(mode);
         setup
             .arguments
-            .extend(mode.into_iter().flat_map(Selection::arguments));
+            .extend(mode.iter().flat_map(Selection::arguments));
         Ok((setup, mode, checkout))
     }
 
@@ -509,6 +509,7 @@ pub(crate) fn open_protocol(
     check_terminal_cancellation(Some(cancelled))?;
     let (setup, permission_mode, checkout) = launch.prepare(&state)?;
     let permission_observation = permission_mode
+        .as_ref()
         .map(|mode| permission_observation::serve(launch.listen()?, mode))
         .transpose()?;
     let argv = std::iter::once(setup.program)
@@ -907,7 +908,7 @@ impl Terminal {
         }
         // Inspection and replay can request the launch selection directly.
         if request["permission_mode"] == true
-            && let Some(mode) = self.permission_mode
+            && let Some(mode) = &self.permission_mode
         {
             mode.extend(&mut observation);
         }
@@ -1017,16 +1018,16 @@ impl Sessions {
                 thread::Builder::new().spawn(move || operator.serve(None))?;
                 // Read before publishing: a sweep may retire a slot whose
                 // terminal has already closed.
-                let mode = session.terminal.permission_mode;
+                let mode = session.terminal.permission_mode.clone();
                 reservation.publish(session);
                 mode
             } else {
                 // A replay reports the selection its live terminal launched with.
                 self.sessions()
                     .get(&key)
-                    .and_then(|slot| slot.session.as_ref()?.terminal.permission_mode)
+                    .and_then(|slot| slot.session.as_ref()?.terminal.permission_mode.clone())
             };
-        Ok(launch.result(permission_mode))
+        Ok(launch.result(permission_mode.as_ref()))
     }
 
     fn terminal(&self, root: &Path, id: &str) -> Result<Arc<Terminal>> {

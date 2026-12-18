@@ -159,7 +159,7 @@ impl Run {
             &|| stop().is_some(),
         )
         .and_then(|session| {
-            let permission_mode = session.permission_mode;
+            let permission_mode = session.permission_mode.clone();
             let checkout = session.checkout.clone();
             Connection::new(session, config.filter(), measure, Arc::clone(stop))
                 .map(|io| (io, permission_mode, checkout))
@@ -306,7 +306,7 @@ impl Run {
         if let Some(report_id) = &self.report_id {
             result["report_id"] = json!(report_id);
         }
-        if let Some(mode) = self.permission_mode {
+        if let Some(mode) = &self.permission_mode {
             mode.extend(&mut result);
         }
         result
