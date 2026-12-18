@@ -4,6 +4,7 @@ pub mod base;
 pub mod copy;
 pub mod gate;
 pub mod git;
+pub mod reference;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 

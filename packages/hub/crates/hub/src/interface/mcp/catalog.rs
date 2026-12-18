@@ -933,7 +933,7 @@ fn create_tool() -> Tool {
             (
                 "name",
                 text(
-                    "Workspace name, 1–255 characters without control characters; also the default branch and folder suffix.",
+                    "Workspace name, local/remote branch, GitHub PR/issue URL, owner/repo#issue, or full Trello card URL. References derive the workspace name, branch and task context.",
                 ),
             ),
             (
@@ -943,7 +943,7 @@ fn create_tool() -> Tool {
             (
                 "branch",
                 text(
-                    "Workspace branch; defaults to the workspace name. Git requires a new branch; Gate reuses an unoccupied branch or creates it where absent. A matching remote branch is never selected automatically.",
+                    "Explicit workspace branch override; defaults to the resolved reference branch or workspace name. Git requires a new branch; Gate reuses an unoccupied branch or creates it where absent.",
                 ),
             ),
             (

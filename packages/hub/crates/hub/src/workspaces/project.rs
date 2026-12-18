@@ -71,7 +71,7 @@ pub(crate) fn locate_canonical(start: PathBuf, explicit: bool) -> Result<Locatio
 
 /// Only checkout creation may establish a new project from a repository.
 /// Other commands, including inspection, still require a Hub marker.
-pub(super) fn for_creation(start: &Path, explicit: bool) -> Result<Location> {
+pub(crate) fn for_creation(start: &Path, explicit: bool) -> Result<Location> {
     discover(canonical(start)?, explicit, true)
 }
 

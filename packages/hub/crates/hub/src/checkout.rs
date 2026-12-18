@@ -9,3 +9,4 @@ mod gate_coordination;
 mod git_coordination;
 pub(crate) mod hooks;
 pub(crate) mod preparation;
+pub(crate) mod reference;
