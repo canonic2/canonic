@@ -336,7 +336,12 @@ fn google_antigravity_shell_retains_host_permissions_for_unmodeled_context() {
             None,
             Some("force_ask"),
         ),
-        ("BypassSandbox", json!(true), None, Some("force_ask")),
+        (
+            "BypassSandbox",
+            json!(true),
+            Some("auto_approve"),
+            Some("force_ask"),
+        ),
         (
             "BypassSandbox",
             json!(false),

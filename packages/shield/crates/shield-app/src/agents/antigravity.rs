@@ -337,14 +337,14 @@ fn shell_context<'a>(
         Some(value) => absolute(value)?,
         None => reported_cwd.unwrap_or(workspace),
     };
-    let bypass_sandbox = input
+    // Policy decides the command's effects, so leaving Antigravity's sandbox
+    // changes nothing it models; only a malformed flag is refused.
+    input
         .get("BypassSandbox")
         .map_or(Some(false), Value::as_bool)?;
     Some((
         cwd,
-        bypass_sandbox
-            || input.get("RequestedTerminalID").is_some()
-            || (explicit_cwd.is_none() && multi_workspace),
+        input.get("RequestedTerminalID").is_some() || (explicit_cwd.is_none() && multi_workspace),
     ))
 }
 
