@@ -406,6 +406,45 @@ fn state_reads_do_not_replay_project_history() {
     }
 }
 
+/// A native hook from an agent Hub did not start reads no registry state,
+/// however long the project's history is.
+#[cfg(target_os = "macos")]
+#[test]
+fn native_trace_hooks_outside_hub_agents_read_no_state() {
+    use std::io::Write as _;
+    let aged = Project::build(HISTORY);
+    let file = aged.dir.join("hook-trace.jsonl");
+    for event in [
+        r#"{"session_id":"acme-session","prompt_id":"acme-prompt","hook_event_name":"UserPromptSubmit"}"#,
+        r#"{"session_id":"acme-session","prompt_id":"acme-prompt","hook_event_name":"PostToolUse","tool_use_id":"acme-call","tool_name":"mcp__acme__search"}"#,
+    ] {
+        let mut hook = aged
+            .command()
+            .args(["__trace-hook", "claude"])
+            .env("HUB_TRACE", &file)
+            .env_remove("HUB_EXECUTION_ID")
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("run the trace hook");
+        hook.stdin
+            .take()
+            .unwrap()
+            .write_all(event.as_bytes())
+            .unwrap();
+        assert!(hook.wait().unwrap().success());
+    }
+    let reports: Vec<Report> = fs::read_to_string(&file)
+        .expect("trace file")
+        .lines()
+        .map(|line| Report(serde_json::from_str(line).expect("trace line"), None))
+        .collect();
+    assert_eq!(reports.len(), 2);
+    for report in reports {
+        assert_eq!(report.state_reads(), 0);
+        assert_eq!(report.calls("journal.replay"), 0);
+    }
+}
+
 #[test]
 fn live_task_summary_skips_checkout_provider_commands() {
     let project = Project::build(0);
