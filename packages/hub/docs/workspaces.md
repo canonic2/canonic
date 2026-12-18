@@ -42,6 +42,47 @@ rules. Long generated sibling folder names receive a stable shortened suffix.
 Request IDs are generated automatically; supply one only to retry a specific
 request. Repeating the same ready Hub creation returns the registered workspace.
 
+## Create from a branch, pull request or task
+
+Run these from the project that owns the work:
+
+```sh
+hub workspace create https://github.com/acme/app/pull/66
+hub workspace create origin/issue-390-blank-first-screenshot
+hub workspace create https://github.com/acme/app/issues/407
+hub workspace create 'acme/app#407'
+hub workspace create https://trello.com/c/Acme123/877-fix-toolbar
+```
+
+A local branch uses its existing tip. A remote branch is fetched and uses the
+branch name without the remote prefix. Hub reuses a matching local branch, or
+creates it when absent. A local branch that differs from the selected remote
+tip requires reconciliation first. Git's protection against checking out a branch
+in two worktrees still applies. Workspace names keep the branch's case and
+punctuation, replacing slashes with hyphens to make a single folder component.
+
+GitHub references need an authenticated `gh` command and exactly one project
+remote matching that repository. A PR uses its head branch and commit, including
+a fork PR's head acquired through the target repository's pull ref. Fork PRs
+use `pr-NUMBER-HEAD` locally to avoid collisions with branches such as `main`.
+Shorthand references pointing to PRs select their heads too. Issue URLs
+and `owner/repo#number` use `issue-NUMBER-TITLE` for the workspace and new branch.
+The title becomes the task goal and the canonical URL becomes its description.
+Trello's full card URL uses `trello-NUMBER-CARDID-TITLE`; Hub reads the name
+from the URL without contacting Trello. Title slugs are limited to 100 characters.
+
+Explicit branch and revision options retain their selection semantics. With
+an ordinary workspace name, those options bypass branch detection. With a task
+URL, Hub still resolves the name and context; explicit options select the branch
+and base. Explicit goals and descriptions take precedence over task metadata;
+the description also retains the original selector on a final `Source:` line.
+Repeating an accepted request ID uses its recorded selection before lookup,
+even if creation has since made the branch or the remote is unavailable.
+Use `--no-fetch` to use cached Git objects; GitHub metadata still needs access.
+Malformed references, failed lookups and ambiguous project matches stop creation.
+References do not open an interactive terminal automatically: add `--shell` or
+`-- COMMAND` to enter the created checkout.
+
 After you approve [project setup](agent-configuration.md), Hub publishes the
 same agent configuration into each Git or Gate checkout it creates. When the
 installed Hub adds its built-in native trace callbacks, new checkouts receive

@@ -138,6 +138,32 @@ pub fn status(root: &Path) -> Result<Value> {
     process::json(&executable, root, &["status"], None, 30)
 }
 
+/// Public navigation entries for resolving a workspace input in this project.
+pub fn reference_entries(root: &Path) -> Result<BTreeMap<String, PathBuf>> {
+    base::entries(&process::executable()?, root)
+}
+
+/// Check the selected remote through Gate before a reference performs transport.
+pub fn reference_remote(root: &Path, repo: &str, remote: &str) -> Result<String> {
+    let value = process::json(
+        &process::executable()?,
+        root,
+        &["remote", "show", "-r", repo, remote],
+        None,
+        30,
+    )?;
+    if value["repo"] != repo || value["remote"] != remote {
+        return Err(Error::new(
+            "gate_capability",
+            "Gate remote binding does not match the reference",
+        ));
+    }
+    value["url"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Error::new("gate_capability", "Gate remote binding lacks its URL"))
+}
+
 fn list(executable: &Path, root: &Path) -> Result<Vec<Value>> {
     let data = process::json(executable, root, &["worktree", "list"], None, 30)?;
     let worktrees = data["worktrees"]

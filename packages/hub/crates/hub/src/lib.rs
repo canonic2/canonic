@@ -1074,6 +1074,8 @@ fn workspace(
     wait: Option<&workspaces::Wait<'_>>,
     report: Option<&mut dyn FnMut(&Value)>,
 ) -> Result<(Value, Option<Command>), CommandError> {
+    let resolved = checkout::reference::resolve(cli)?;
+    let cli = resolved.as_ref().unwrap_or(cli);
     if let Command::Workspace {
         command:
             WorkspaceCommand::Create {

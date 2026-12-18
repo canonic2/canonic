@@ -316,7 +316,8 @@ pub enum WorkspaceCommand {
     Create {
         #[command(flatten)]
         initial: crate::features::task::initial::Initial,
-        /// Workspace name (1–255 characters); also the default branch and folder suffix.
+        /// Workspace name, local/remote branch, GitHub PR/issue URL, owner/repo#issue,
+        /// or full Trello card URL. References derive the workspace name and branch.
         name: String,
         /// New destination with an existing parent; defaults to `../<repository>-<name>`,
         /// or to `.gate/worktrees/<name>` with checkout.location gate.
@@ -324,6 +325,7 @@ pub enum WorkspaceCommand {
         path: Option<PathBuf>,
         /// Workspace branch; defaults to the workspace name. With git it must not exist yet;
         /// with gate an unoccupied one is reused and a missing one is created.
+        /// Overrides the branch inferred from a reference.
         #[arg(long, conflicts_with = "existing_branch")]
         branch: Option<String>,
         /// Use an unoccupied local branch at its tip; with gate it is created in

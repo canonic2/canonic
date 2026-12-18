@@ -127,6 +127,100 @@ fn invoke(manager: &Manager, args: &[String]) -> Value {
 }
 
 #[test]
+fn workspace_reference_retry_preserves_accepted_selection_without_remote() {
+    let manager = Manager::create(true);
+    initialize(&manager);
+    let commit = git(&manager.project, &["rev-parse", "HEAD"]);
+    git(
+        &manager.project,
+        &["remote", "add", "origin", "https://github.com/acme/app.git"],
+    );
+    git(
+        &manager.project,
+        &["update-ref", "refs/remotes/origin/Fix_first", &commit],
+    );
+    let request = fresh_id();
+    let arguments = [
+        "workspace",
+        "create",
+        "origin/Fix_first",
+        "--no-fetch",
+        "--request-id",
+        &request,
+    ];
+    let first = settled(&manager, call(&manager.root, &arguments));
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["workspace"]["name"], "Fix_first", "{first}");
+    let checkout = first["data"]["workspace"]["checkout"]["path"]
+        .as_str()
+        .unwrap();
+    assert_eq!(git(Path::new(checkout), &["rev-parse", "HEAD"]), commit);
+    git(&manager.project, &["remote", "remove", "origin"]);
+    let replay = settled(&manager, call(&manager.root, &arguments));
+    assert_eq!(replay["ok"], true, "{replay}");
+    assert_eq!(
+        replay["data"]["workspace"]["id"], first["data"]["workspace"]["id"],
+        "{replay}"
+    );
+    let changed = command(&manager.root)
+        .args([
+            "workspace",
+            "create",
+            "origin/Fix_first",
+            "--no-fetch",
+            "--request-id",
+            &request,
+            "--goal",
+            "Different task",
+        ])
+        .output()
+        .unwrap();
+    assert!(!changed.status.success());
+    let changed: Value = serde_json::from_slice(&changed.stdout).unwrap();
+    assert_eq!(changed["error"]["code"], "request_conflict", "{changed}");
+}
+
+#[test]
+fn workspace_reference_literal_retries_keep_explicit_option_conflicts() {
+    let manager = Manager::create(true);
+    initialize(&manager);
+    let request = fresh_id();
+    let first = settled(
+        &manager,
+        call(
+            &manager.root,
+            &[
+                "workspace",
+                "create",
+                "literal",
+                "--branch",
+                "chosen",
+                "--request-id",
+                &request,
+            ],
+        ),
+    );
+    assert_eq!(first["ok"], true, "{first}");
+    let changed = command(&manager.root)
+        .args(["workspace", "create", "literal", "--request-id", &request])
+        .output()
+        .unwrap();
+    assert!(!changed.status.success());
+    let changed: Value = serde_json::from_slice(&changed.stdout).unwrap();
+    assert_eq!(changed["error"]["code"], "request_conflict", "{changed}");
+    let request = fresh_id();
+    let arguments = ["workspace", "create", "plain", "--request-id", &request];
+    let first = settled(&manager, call(&manager.root, &arguments));
+    let again = settled(&manager, call(&manager.root, &arguments));
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(again["ok"], true, "{again}");
+    assert_eq!(
+        first["data"]["workspace"]["id"],
+        again["data"]["workspace"]["id"]
+    );
+}
+
+#[test]
 fn managed_checkout_attestation_follows_verified_directory_lifecycle() {
     use std::os::unix::fs::MetadataExt;
 
