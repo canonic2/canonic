@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.33.0
+
+- **Breaking:** `Tool` has a new public `approval` field. Code that builds `Tool` with a struct literal must set it, or use `Tool::new` and `Tool::with_approval`.
+- Tools carry a built-in approval, `ToolApproval::Allow` (the default), `Ask`, `Review` or `Required`. `Catalog::with_approvals` applies `ask` or `allow` settings from a server's own configuration over those defaults, and refuses a setting that names an unknown tool or allows a `Required` one, so mistakes fail at startup.
+- The stdio driver asks before running a tool whose effective approval asks: a confirmation form for legacy clients, or an input-required round with single-use `requestState` for modern ones. A declined or unavailable answer returns an error result and the tool never runs. `Review` and `Required` tools keep their own review, and `Catalog::asks` tells their handlers whether to show it.
+- Servers with their own transport can apply the same rules with `Approvals::check`, `Catalog::driver_asks`, `approval::message` and `approval::refused`.
+- New `pending::Store`, a bounded store for open questions that servers can share between their own transports.
+- `getrandom` is a regular dependency, since pending input rounds need unguessable state. The `authorization-server` feature no longer adds it.
+
 ## 0.32.0
 
 - **Breaking:** the optional `worker-process` feature requires Process Kit 0.11. Its worker traits and `Origin::identity` use Process Kit types, so servers that implement them or name those types must depend on Process Kit 0.11 as well.

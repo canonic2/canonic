@@ -31,7 +31,7 @@ serde_path_to_error = "0.1"
 dirs = "7.0"
 toml_edit.workspace = true
 canonic-tui-kit = { path = "../../../tui-kit", version = "0.6.1" }
-canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.32.0", features = ["worker-process"] }
+canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.33.0", features = ["worker-process"] }
 canonic-process-kit = { path = "../../../process-kit", version = "0.11.0" }
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
@@ -55,7 +55,7 @@ keyring = { version = "3.6", default-features = false, features = ["apple-native
 
 [build-dependencies]
 sha2.workspace = true
-canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.32.0", features = ["docs-build"] }
+canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.33.0", features = ["docs-build"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
@@ -83,7 +83,7 @@ canonic-hub-foundation = { path = "../hub-foundation", features = ["test-support
 canonic-hub-execution = { path = "../hub-execution", features = ["test-support"] }
 canonic-hub-checkout = { path = "../hub-checkout", features = ["test-support"] }
 canonic-hub-configuration = { path = "../hub-configuration", features = ["test-support"] }
-canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.32.0", features = ["http-server"] }
+canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.33.0", features = ["http-server"] }
 jsonschema = { version = "0.65.0", default-features = false }
 assert_cmd = "2.2"
 assert_fs = "1.1"
