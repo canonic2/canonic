@@ -14,6 +14,15 @@
 - Changes to the agent's own configuration folder, such as `~/.claude` or `CODEX_HOME`, stay blocked when it lies outside the approved folders, with one-time approval. Direct edits of the `.shield` policy files, runtime state and caches stay blocked.
 - `gate rm --cached` and `gate apply --cached` count as index access, like `git rm --cached` and `git apply --cached`, so unstaging agent settings follows policy.
 
+### Commands and setup
+
+- Execution trust works in plain pipelines and command lists. Every stage still follows policy, and commands whose rules need file checks ask when another stage could change those files. When trust cannot apply, the message explains why.
+- Wildcard checks account for later loop iterations that may create matching files.
+- Chained BSD `sed -i ''` edits follow file policy without an unnecessary approval request.
+- Repeated setup stays unchanged when agent settings contain the same JSON keys in a different order.
+- Agents cannot run Shield's operator commands through PTY programs such as `script`, `unbuffer` or `winpty` to answer terminal confirmations themselves.
+- `shield mcp serve --project PATH` serves the named project even when the session belongs to another project. The setup-generated `--project .` still discovers the session's project.
+
 ## 0.87.0
 
 ### Permission packs
