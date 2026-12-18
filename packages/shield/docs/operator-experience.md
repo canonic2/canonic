@@ -71,6 +71,43 @@ approval with `policy_apply`, or the operator can confirm with
 `shield policy review`. Native hooks, MCP and SDK interfaces never acquire this
 operator UI or emit human presentation.
 
+## Add a pack
+
+`shield pack add git` first asks how to set up the pack:
+
+- **Use pack defaults** leaves optional settings unbound, using their declared
+  defaults or leaving them unset. A later pack release can change an inherited
+  default. Shield still asks for any required setting that has no default.
+- **Customize settings** asks each setting of the packs this command adds.
+  Packs you already installed are not asked again; use `shield pack configure`
+  for them.
+
+Both routes end in the same permission review, which defaults to **Cancel**.
+`--defaults` takes the first route without asking. Values given with `--set`
+are kept on either route and are not asked again. When the added packs have no
+optional settings, Shield skips the question and asks only for the required
+ones.
+
+Choose **Use pack default** to keep a setting inherited; its row shows the
+inherited value. For a multiple-choice list, confirming with nothing marked
+inherits the displayed default. Existing values and project suggestions are
+preselected when available.
+
+When you customize, a pack you already installed may have answers this pack
+can use: settings with the same name and type, holding a value this pack
+accepts and that differs from its own default. Shield then offers
+**Use *pack* answers**, with **Choose separately** highlighted. Copied answers
+are never reused silently: the settings review lists each one as `from
+pack`, and you can change any of them before the permission review. Settings
+the other pack leaves at its default are not copied.
+
+The settings review lists each setting with its effective value and where it
+comes from: `your choice`, `from pack`, `already set` or `pack default`.
+Choose a row to change it, or **Review permissions** to continue.
+
+Agents use MCP `pack_add`: `set` binds values directly, and settings it
+neither sets nor collects in its form keep their defaults.
+
 ## Command workflows
 
 | Command | Workflow |
@@ -80,7 +117,7 @@ operator UI or emit human presentation.
 | `mcp setup [--agent AGENT]... [--remove] [--pending review\|cancel] [--dry-run]` | Install, repair or remove project hooks/MCP integrations; omission opens guided selection or resumes confirmed work; pending reviews conflicts or cancellation; removal keeps unselected agents; restart/trust the agent after registration changes |
 | `status`, `doctor` | Inspect the policy files, history, registrations and reported problems |
 | `pack search`, `pack info` | Discover releases and inspect source, compatibility, settings and rules before installation |
-| `pack add`, `pack update`, `pack remove` | Review resolved changes before Shield writes them. `pack add` asks for the pack's settings. An unqualified update includes all direct selections, including pins. |
+| `pack add`, `pack update`, `pack remove` | Review resolved changes before Shield writes them. `pack add` keeps pack defaults or [customizes settings](#add-a-pack); `--defaults` skips that choice. An unqualified update includes all direct selections, including pins. |
 | `pack list`, `pack show` | List retained selections or inspect their exact source and artifact |
 | `pack configure` | Set a selection's setting values and rule overrides, guided or with `--set`, `--unset`, `--override` and `--clear-override` |
 | `registry list/add/remove/default [--scope user]` | Inspect or confirm project or user discovery changes independently of installed policy |

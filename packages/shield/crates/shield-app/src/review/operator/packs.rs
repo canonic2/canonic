@@ -21,6 +21,7 @@ pub(super) fn add(
     context: &Context,
     reference: &str,
     set: &[String],
+    defaults: bool,
     local: bool,
     json_mode: bool,
 ) -> Result<Value, Error> {
@@ -36,16 +37,126 @@ pub(super) fn add(
     let target = (!set.is_empty())
         .then(|| crate::review::packs::addition_selection(&meta, &before.settings, reference))
         .transpose()?;
-    let (candidate, meta) = settle(
-        &mut tty,
-        &crate::review::project::root(context),
-        candidate,
-        meta,
-        &edits,
-        target,
-    )?
-    .or_cancel()?;
+    let project = crate::review::project::root(context);
+    let (added, kinds) = added_selections(&before, &candidate, &meta)?;
+    // The defaults-or-customize page appears only when a newly added pack has
+    // an optional setting to customize; `--defaults` skips it. Required
+    // settings are asked on either route.
+    let asks = !defaults && kinds.optional;
+    let mut choice = "defaults".to_owned();
+    let (candidate, meta) = loop {
+        if asks {
+            choice = setup_choice(
+                &mut tty,
+                reference,
+                !set.is_empty(),
+                kinds.required,
+                &choice,
+            )?;
+        }
+        let plan = Setup {
+            customize: if choice == "customize" { &added } else { &[] },
+            earlier: asks,
+        };
+        match settle(
+            &mut tty,
+            &project,
+            candidate.clone(),
+            meta.clone(),
+            &edits,
+            target,
+            &plan,
+        )? {
+            Step::Done(settled) => break settled,
+            Step::Back if asks => {}
+            Step::Back => return Err(Error::Cancelled),
+        }
+    };
     finish(context, &before, candidate, meta, &mut tty, &base)
+}
+
+/// The first page of a guided add: keep pack defaults or customize settings.
+/// Escape here cancels.
+fn setup_choice(
+    tty: &mut Terminal,
+    reference: &str,
+    supplied: bool,
+    required: bool,
+    current: &str,
+) -> Result<String, Error> {
+    let mut context = "How would you like to set up this pack?\n\
+        You will review permissions before anything is installed."
+        .to_owned();
+    if supplied {
+        context.push_str("\nValues you supplied are kept.");
+    }
+    tty.choose_step(
+        &format!("{reference} settings"),
+        &context,
+        &[
+            (
+                "defaults",
+                "Use pack defaults",
+                if required {
+                    "Answer only required settings, then review permissions"
+                } else {
+                    "Skip settings and review permissions"
+                },
+            ),
+            (
+                "customize",
+                "Customize settings",
+                "Choose the answers for this project",
+            ),
+        ],
+        current,
+        false,
+    )?
+    .or_cancel()
+}
+
+/// Which kinds of setting the newly added selections declare.
+#[derive(Default)]
+struct Declared {
+    /// A setting the defaults route leaves unasked.
+    optional: bool,
+    /// A required setting without a default, asked on either route.
+    required: bool,
+}
+
+/// Indices of the selections this addition brings in, with settings to ask
+/// about: rows whose selector the project did not have before.
+fn added_selections(
+    before: &crate::review::model::State,
+    candidate: &Value,
+    meta: &Value,
+) -> Result<(Vec<usize>, Declared), Error> {
+    let known = crate::review::project::metadata(before);
+    let known = known["installed"].as_array().map_or(&[][..], Vec::as_slice);
+    let artifacts: Vec<String> = serde_json::from_value(candidate["packs"].clone())
+        .map_err(|_| Error::Invalid("pack artifacts missing"))?;
+    let rows = meta["installed"]
+        .as_array()
+        .ok_or(Error::Invalid("installed packs missing"))?;
+    let mut added = Vec::new();
+    let mut declared = Declared::default();
+    for (index, row) in rows.iter().enumerate() {
+        if known.iter().any(|old| old["selector"] == row["selector"]) {
+            continue;
+        }
+        let declarations = policy::declarations(&artifacts[index])?;
+        for declaration in declarations.values() {
+            if declaration.required() {
+                declared.required |= declaration.default.is_none();
+            } else {
+                declared.optional = true;
+            }
+        }
+        if !declarations.is_empty() {
+            added.push(index);
+        }
+    }
+    Ok((added, declared))
 }
 
 /// Change one installed selection's setting values and rule overrides: the
@@ -127,24 +238,46 @@ pub(super) fn settle_first(
         meta,
         &setup::Edits::default(),
         None,
+        &Setup::default(),
     )?
     .or_cancel()
 }
 
-/// Apply explicit settings to the named selection and ask for required values
-/// still missing in the captured closure.
-pub(super) fn settle(
+/// How [`settle`] walks the captured closure.
+#[derive(Default)]
+struct Setup<'a> {
+    /// Selections the operator chose to customize: every unset setting is
+    /// asked, after an offer to copy compatible answers from an installed
+    /// pack. Other selections are asked only for missing required values.
+    customize: &'a [usize],
+    /// A page comes before the walk, so going back from its first step
+    /// returns [`Step::Back`] labeled as back rather than cancel.
+    earlier: bool,
+}
+
+/// Apply explicit settings to the named selection and ask for the settings
+/// `plan` selects in the captured closure.
+#[expect(
+    clippy::too_many_lines,
+    reason = "One staged dependency walk owns cross-pack Back navigation until a single atomic bind"
+)]
+fn settle(
     tty: &mut Terminal,
     project: &std::path::Path,
     candidate: Value,
     mut meta: Value,
     edits: &setup::Edits<'_>,
     target: Option<usize>,
+    plan: &Setup<'_>,
 ) -> Result<Step<(Value, Value)>, Error> {
     struct Visit {
         base: Settings,
         result: Option<Settings>,
         navigation: setup::Navigation,
+        /// Installed packs with compatible answers to offer, by pack ID.
+        offers: Vec<(String, Vec<(String, Value)>)>,
+        /// The copy offer was answered for this visit.
+        offered: bool,
     }
     let artifacts: Vec<String> = serde_json::from_value(candidate["packs"].clone())
         .map_err(|_| Error::Invalid("pack artifacts missing"))?;
@@ -164,6 +297,7 @@ pub(super) fn settle(
         }
         let row = &rows[index];
         let local = row["layer"] == "local";
+        let customize = plan.customize.contains(&index);
         let visit = match &mut visited[index] {
             Some(visit) => visit,
             slot => {
@@ -174,23 +308,62 @@ pub(super) fn settle(
                     })?;
                 }
                 crate::review::packs::discovery::settings(&artifacts[index], &mut base, &scope)?;
+                let mut offers = Vec::new();
+                if customize {
+                    for source in (0..rows.len()).filter(|i| !plan.customize.contains(i)) {
+                        let theirs =
+                            crate::review::inspection::selection_settings(&candidate, source)?;
+                        let values =
+                            setup::reusable(&artifacts[index], &base, &artifacts[source], &theirs)?;
+                        if !values.is_empty() {
+                            let id = rows[source]["id"].as_str().unwrap_or_default();
+                            offers.push((id.to_owned(), values));
+                        }
+                    }
+                }
                 slot.insert(Visit {
                     base,
                     result: None,
                     navigation: setup::Navigation::default(),
+                    offers,
+                    offered: false,
                 })
             }
         };
+        let id = row["id"].as_str().unwrap_or_default().to_owned();
+        let earlier = plan.earlier || !walked.is_empty();
+        if !visit.offered && !visit.offers.is_empty() {
+            match offer(tty, &id, &visit.offers, earlier)? {
+                Step::Done(chosen) => {
+                    match chosen.and_then(|i| visit.offers.get(i)) {
+                        Some((source, values)) => visit.navigation.copy(source, values),
+                        None => visit.navigation.copy("", &[]),
+                    }
+                    visit.offered = true;
+                }
+                Step::Back => match walked.pop() {
+                    Some(previous) => {
+                        index = previous;
+                        resume = true;
+                        continue;
+                    }
+                    None => return Ok(Step::Back),
+                },
+            }
+        }
         // The missing-question scope and new bindings both start from the
         // values before the walk, including explicit and discovered settings.
         let mut settings = visit.base.clone();
         let options = setup::Options {
-            scope: setup::Walk::Missing,
+            scope: if customize {
+                setup::Walk::Unconfigured
+            } else {
+                setup::Walk::Missing
+            },
             local: local || (Some(index) == target && edits.local),
-            earlier: !walked.is_empty(),
+            earlier: earlier || visit.offered,
             resume,
         };
-        let id = row["id"].as_str().unwrap_or_default().to_owned();
         match setup::walk(
             tty,
             project,
@@ -201,11 +374,16 @@ pub(super) fn settle(
             &mut visit.navigation,
         )? {
             Step::Done(()) => {
-                if visit.navigation.has_questions() {
+                if visit.navigation.has_questions() || visit.offered {
                     walked.push(index);
                 }
                 visit.result = Some(settings);
                 index += 1;
+                resume = false;
+            }
+            // Going back from the first question shows the copy offer again.
+            Step::Back if visit.offered => {
+                visit.offered = false;
                 resume = false;
             }
             Step::Back => match walked.pop() {
@@ -233,6 +411,61 @@ pub(super) fn settle(
     let candidate = rebuild(&candidate, rows, &artifacts, None)?;
     unbind(rows);
     Ok(Step::Done((candidate, meta)))
+}
+
+/// Offer to copy compatible answers from installed packs into `pack`. Copying
+/// is never the default: Enter keeps answers separate. Returns the chosen
+/// offer's index, or `None` to choose separately.
+fn offer(
+    tty: &mut Terminal,
+    pack: &str,
+    offers: &[(String, Vec<(String, Value)>)],
+    back: bool,
+) -> Result<Step<Option<usize>>, Error> {
+    let ids: Vec<String> = (0..offers.len()).map(|i| i.to_string()).collect();
+    let labels: Vec<(String, String)> = offers
+        .iter()
+        .map(|(source, values)| {
+            let names: Vec<&str> = values.iter().map(|(name, _)| name.as_str()).collect();
+            (format!("Use {source} answers"), names.join(", "))
+        })
+        .collect();
+    let mut rows = vec![(
+        "separate",
+        "Choose separately",
+        "Answer each setting for this pack",
+    )];
+    rows.extend(
+        ids.iter()
+            .zip(&labels)
+            .map(|(id, (label, detail))| (id.as_str(), label.as_str(), detail.as_str())),
+    );
+    let context = match offers {
+        [(source, values)] => format!(
+            "Use the same answers as {source}?\n{} compatible {} can be copied. You review them next and answer the rest.",
+            values.len(),
+            if values.len() == 1 {
+                "answer"
+            } else {
+                "answers"
+            },
+        ),
+        _ => "Use the same answers as an installed pack?\n\
+            Copied answers are shown for review next; you answer the rest."
+            .to_owned(),
+    };
+    Ok(
+        match tty.choose_step(
+            &format!("{pack} settings"),
+            &context,
+            &rows,
+            "separate",
+            back,
+        )? {
+            Step::Done(id) => Step::Done(id.parse().ok()),
+            Step::Back => Step::Back,
+        },
+    )
 }
 
 pub(super) fn remove(

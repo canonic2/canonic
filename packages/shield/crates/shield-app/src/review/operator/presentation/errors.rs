@@ -891,6 +891,7 @@ mod tests {
             pack(PackCommand::Add {
                 reference: "acme/git".into(),
                 set: vec![],
+                defaults: false,
                 local: false,
             }),
             approve("run-1"),
