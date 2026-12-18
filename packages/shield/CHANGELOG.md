@@ -8,7 +8,7 @@
 
 ### Agent hooks
 
-- Claude Code MCP calls keep working after the agent changes into another folder, such as a sibling worktree. Shield binds them to the folder the session started in instead of refusing them with `mcp-binding-changed`. MCP calls from a folder granted by `access_paths` are also accepted, like file and web tools. When the host doesn't report the session folder, the refusal tells the agent to change back to the project folder.
+- Claude Code MCP calls keep working after the agent changes into another folder, such as a sibling worktree. Shield binds them to the folder the session started in instead of refusing them with `mcp-binding-changed`. MCP calls from the project's Hub workspaces, or from a folder granted by `access_paths`, are also accepted, like file and web tools. When the host doesn't report the session folder, the refusal tells the agent to change back to the project folder instead of sending it to doctor, which has nothing to repair.
 
 ## 0.88.0
 
