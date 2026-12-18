@@ -37,6 +37,7 @@ use report::ReportCoverage;
 pub(crate) use report::{
     ArgumentRewrite, Coverage, Operation, PolicyRequest, Report, SourceUnit, TrustGap,
 };
+pub use wrappers::literal_launcher_offset;
 
 /// Programs whose arguments are another command line that argv policy alone
 /// does not unwrap.

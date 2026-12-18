@@ -1533,6 +1533,13 @@ fn status(context: &Context, views: &mut views::Views, doctor: bool) -> Result<V
     }
     let mut data = project::status(context)?;
     integration_recovery(context, &mut data);
+    if let Some(session) = &context.session_project {
+        data["session_project"] = json!({
+            "project_root": session,
+            "detail": "This server serves the project its --project names, not the project that holds the agent's session folder.",
+            "next_action": "Restart the server without an absolute --project, or with --project naming the session's project, to review that project.",
+        });
+    }
     if data["checkpoint_upgrade_pending"] == true {
         data["policy_candidate_id"] = Value::Null;
         return Ok(data);

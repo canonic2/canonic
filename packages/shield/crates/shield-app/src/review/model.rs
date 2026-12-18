@@ -42,6 +42,10 @@ pub(crate) struct Context {
     pub(crate) confirmed_mcp_forms: bool,
     pub(crate) mcp_worker_issue: Option<McpWorkerIssue>,
     pub(crate) cwd: Option<String>,
+    /// The project holding the agent's session folder, when an explicit
+    /// `--project` selected a different one. Status reports it; it selects
+    /// nothing.
+    pub(crate) session_project: Option<String>,
     pub(crate) source: String,
     pub(crate) host_event_name: Option<String>,
     pub(crate) occurred_at: Option<String>,
@@ -66,6 +70,7 @@ impl Context {
             confirmed_mcp_forms: false,
             mcp_worker_issue: None,
             cwd: None,
+            session_project: None,
             source: "caller".into(),
             host_event_name: None,
             occurred_at: None,

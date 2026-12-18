@@ -221,9 +221,10 @@ pub(super) fn offset(words: &[structure::Word]) -> Option<Wrapper> {
     })
 }
 
-/// Locate an explicit env or sudo launch in already expanded argv.
-pub(super) fn literal_launcher_offset(words: &[String]) -> Option<usize> {
-    launcher_offset(|index| words.get(index).map(String::as_str)).map(|wrapper| wrapper.offset)
+/// Locate the command an explicit env or sudo launch runs in already
+/// expanded argv, after its options and assignments.
+pub fn literal_launcher_offset<S: AsRef<str>>(words: &[S]) -> Option<usize> {
+    launcher_offset(|index| words.get(index).map(AsRef::as_ref)).map(|wrapper| wrapper.offset)
 }
 
 fn launcher_offset<'a>(word: impl Fn(usize) -> Option<&'a str>) -> Option<Wrapper> {

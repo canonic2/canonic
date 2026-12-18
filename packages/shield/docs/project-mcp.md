@@ -1278,10 +1278,14 @@ launch `shield mcp serve --project /workspace/acme` explicitly, replacing
 the example path with the selected project. A project without policy starts with
 in-session initialization available. Startup failure exits 1 with a
 fixed stderr diagnostic and empty stdout.
-Launch from the selected project's directory. Shield serves the nearest
+A `--project` that names a folder always selects that project, whatever the
+working directory and environment the server inherits. Without `--project`, or
+with `--project .` as Shield's own setup writes it, Shield serves the nearest
 configured project holding the agent's session folder, or else its working
-directory; `--project` applies only when no configured project holds that
-folder. A moved, copied or worktree folder therefore serves itself.
+directory, so a moved, copied or worktree folder serves itself. When an
+explicit `--project` serves a different project from the one holding the
+agent's session folder, `status` reports the session's project under
+`session_project`.
 
 A launch may supply an agent and an explicitly mapped host session through
 internal registration arguments; tool input cannot appoint either. Client names
