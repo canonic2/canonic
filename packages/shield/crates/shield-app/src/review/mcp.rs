@@ -1734,6 +1734,24 @@ pub(crate) fn prepares_review(name: &str) -> bool {
     )
 }
 
+/// Whether a tool asks for Shield's own approval or input form whenever its
+/// call changes something. Configured approvals cannot turn those off.
+pub(crate) fn confirms_itself(name: &str) -> bool {
+    admin_route(name).is_some()
+        || supports_guided_review(name)
+        || prepares_review(name)
+        || matches!(
+            name,
+            "policy_apply"
+                | "policy_review"
+                | "request_approve"
+                | "request_deny"
+                | "session_grant_approve"
+                | "session_grant_revoke"
+                | "session_mode_set"
+        )
+}
+
 pub(crate) fn supports_guided_review(name: &str) -> bool {
     name == "registry_add" || (name != "policy_propose" && prepares_review(name))
 }

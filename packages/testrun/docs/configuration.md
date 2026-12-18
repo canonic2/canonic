@@ -351,6 +351,27 @@ ios:
     team_id: ACME000002
 ```
 
+## Ask before chosen MCP tools
+
+Testrun's MCP tools run without asking by default. To approve each call of a
+tool first, set it to `ask` under `approvals`:
+
+```yaml
+version: 2
+approvals:
+  app_uninstall: ask
+  suite_run: ask
+```
+
+The agent's form then shows the tool and its arguments, and the call runs only
+if you accept. If you decline, or the agent can't show forms, the call returns
+an error and nothing runs. `allow` keeps the default. Testrun reads `approvals`
+from the configuration in the folder `testrun mcp` starts in, including
+`testrun.local.yml`, when the server starts. Reconnect the server after
+changing it. A tool name Testrun doesn't publish stops the server with
+`CONFIG_INVALID`. If the configuration can't be loaded, no tool asks, and tools
+that read the configuration report its error.
+
 ## Local settings and existing files
 
 An ignored `testrun.local.yml` beside the selected base file uses the same version and may specialize

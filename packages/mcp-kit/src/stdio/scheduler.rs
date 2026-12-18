@@ -51,6 +51,8 @@ struct Meta {
     deadline: Arc<DeadlineMessages>,
     read_only: bool,
     progress_token: Option<Value>,
+    /// The driver asks the user before this tool call's handler runs.
+    asks: bool,
 }
 
 impl Meta {
@@ -73,6 +75,8 @@ enum Work {
     Call(Request),
     Resume(Resume, Decision),
     ElicitResume(ElicitResume, crate::elicitation::Answer),
+    /// A legacy tool call the user answered; it runs only when accepted.
+    Approved(crate::ToolCall, Decision),
 }
 
 struct Job {
@@ -124,6 +128,8 @@ struct Assignment {
     reply_kind: ReplyKind,
     sequence: u64,
     work: Work,
+    /// Modern approvals, for a tool call the driver asks about.
+    gate: Option<Arc<crate::approval::Approvals>>,
 }
 
 enum Finish {
@@ -157,12 +163,13 @@ struct Waiting {
 enum Continuation {
     Confirm(Resume),
     Elicit(ElicitResume),
+    Approve(crate::ToolCall),
 }
 
 impl Continuation {
     fn closed_message(&self) -> &'static str {
         match self {
-            Self::Confirm(_) => "Connection closed before confirmation",
+            Self::Confirm(_) | Self::Approve(_) => "Connection closed before confirmation",
             Self::Elicit(_) => "Connection closed before elicitation",
         }
     }
@@ -225,6 +232,7 @@ pub(crate) struct Scheduler {
     disconnect_grace: Duration,
     max_output_bytes: usize,
     disconnected: bool,
+    approvals: Arc<crate::approval::Approvals>,
 }
 
 /// One submission binds work, protocol identity and diagnostic ownership.
@@ -285,6 +293,7 @@ impl Scheduler {
             disconnect_grace: options.disconnect_grace,
             max_output_bytes: options.max_output_bytes,
             disconnected: false,
+            approvals: Arc::default(),
         };
         for lane in &options.lanes {
             let mut idle = Vec::new();
@@ -374,32 +383,42 @@ impl Scheduler {
                 return out;
             }
         };
-        lane.queue.push_back(Job {
-            queued: trace.span(Stage::Queue),
-            meta: Meta {
-                binding,
-                apps: session.supports_apps(id.as_ref()),
-                trace,
-                reply_kind: ReplyKind::of(&request, session),
-                result_schema: match &request {
-                    Request::Tool(call) => session.catalog().result_schema(&call.name),
-                    _ => None,
-                },
-                rich_rounds: 0,
-                request_context,
-                grant,
-                id,
-                lane: admission.lane,
-                key: admission.key,
-                timeout,
-                deadline: Arc::new(deadline),
-                read_only,
-                progress_token,
+        let asks =
+            matches!(&request, Request::Tool(call) if session.catalog().driver_asks(&call.name));
+        let meta = Meta {
+            binding,
+            apps: session.supports_apps(id.as_ref()),
+            trace,
+            reply_kind: ReplyKind::of(&request, session),
+            result_schema: match &request {
+                Request::Tool(call) => session.catalog().result_schema(&call.name),
+                _ => None,
             },
-            work: Work::Call(request),
-            control: request_control(timeout),
-            holds_key: false,
-        });
+            rich_rounds: 0,
+            request_context,
+            grant,
+            id,
+            lane: admission.lane,
+            key: admission.key,
+            timeout,
+            deadline: Arc::new(deadline),
+            read_only,
+            progress_token,
+            asks,
+        };
+        match request {
+            // Modern calls ask on their worker, with an input-required reply.
+            Request::Tool(call) if asks && meta.request_context.is_none() => {
+                self.begin_approval(session, meta, call, &mut out);
+            }
+            request => self.lanes[admission.lane].queue.push_back(Job {
+                queued: meta.trace.span(Stage::Queue),
+                meta,
+                work: Work::Call(request),
+                control: request_control(timeout),
+                holds_key: false,
+            }),
+        }
         out
     }
 
@@ -509,10 +528,15 @@ impl Scheduler {
 
     /// Continues the request whose confirmation `elicitation` was answered.
     pub(crate) fn confirmed(&mut self, elicitation: &Value, decision: Decision, source: &Trace) {
-        if let Some((meta, Continuation::Confirm(resume), holds_key)) =
-            self.answered(elicitation, source)
-        {
-            self.queue_resume(meta, Work::Resume(resume, decision), holds_key);
+        match self.answered(elicitation, source) {
+            Some((meta, Continuation::Confirm(resume), holds_key)) => {
+                self.queue_resume(meta, Work::Resume(resume, decision), holds_key);
+            }
+            // The approved call takes its key like a new call.
+            Some((meta, Continuation::Approve(call), _)) => {
+                self.queue_resume(meta, Work::Approved(call, decision), false);
+            }
+            _ => {}
         }
     }
 
@@ -547,6 +571,7 @@ impl Scheduler {
     /// Applies the end-of-input rules.
     pub(crate) fn disconnect(&mut self, session: &mut Session) -> Vec<Outgoing> {
         self.execution.close();
+        self.approvals.disconnect();
         let mut out = Vec::new();
         self.disconnected = true;
         if let Some(notice) = session.close() {
@@ -840,6 +865,58 @@ impl Scheduler {
         }
     }
 
+    /// Asks a legacy client to approve a tool call before it is queued. The
+    /// call holds no key while the user decides.
+    fn begin_approval(
+        &mut self,
+        session: &mut Session,
+        meta: Meta,
+        call: crate::ToolCall,
+        out: &mut Vec<Outgoing>,
+    ) {
+        if self.disconnected {
+            refuse(
+                session,
+                meta.id.as_ref(),
+                rpc::REQUEST_CANCELLED,
+                "Connection closed before confirmation",
+                out,
+                &meta.trace,
+            );
+            return;
+        }
+        if self.waiting.is_some() {
+            self.queue_resume(meta, Work::Approved(call, Decision::Unavailable), false);
+            return;
+        }
+        match session.request_confirmation(&crate::approval::message(&call)) {
+            Ok((elicitation, request)) => {
+                let encoded = {
+                    let _encode = meta.trace.span(Stage::Encode);
+                    json::encode(&request, self.max_output_bytes)
+                };
+                let Ok(bytes) = encoded else {
+                    meta.trace.event(ObservationKind::EncodeFailed);
+                    session.cancel_confirmation(&elicitation);
+                    self.queue_resume(meta, Work::Approved(call, Decision::Unavailable), false);
+                    return;
+                };
+                let interaction = meta.trace.span(Stage::Interaction);
+                out.push(Outgoing::Bytes(bytes).observed(&meta.trace, FrameKind::Interaction));
+                self.lanes[meta.lane].waiting += 1;
+                self.waiting = Some(Waiting {
+                    interaction,
+                    meta,
+                    resume: Continuation::Approve(call),
+                    elicitation,
+                    holds_key: false,
+                    source_closed: None,
+                });
+            }
+            Err(decision) => self.queue_resume(meta, Work::Approved(call, decision), false),
+        }
+    }
+
     fn park(&mut self, meta: &Meta) -> bool {
         let lane = &mut self.lanes[meta.lane];
         lane.waiting += 1;
@@ -1057,6 +1134,8 @@ impl Scheduler {
                     trace: job.meta.trace.clone(),
                     reply_kind: job.meta.reply_kind.clone(),
                     sequence,
+                    gate: (job.meta.asks && matches!(job.work, Work::Call(_)))
+                        .then(|| Arc::clone(&self.approvals)),
                     work: job.work,
                 };
                 lane.idle.pop();
@@ -1165,12 +1244,13 @@ fn work<H: Handler>(
                             .trace
                             .span_with_parent(Stage::Handler, Stage::Worker)
                     });
-                match assignment.work {
-                    Work::Call(Request::Resource(read)) => Outcome::Bundled(read),
-                    Work::Call(request) => assignment.binding.call(handler, request, &context),
-                    Work::Resume(resume, decision) => resume(decision, &context),
-                    Work::ElicitResume(resume, answer) => resume(answer, &context),
-                }
+                run(
+                    handler,
+                    &assignment.binding,
+                    assignment.work,
+                    assignment.gate.as_deref(),
+                    &context,
+                )
             };
             let outcome = assignment.binding.retain(outcome);
             let outcome = checked_outcome(&assignment.reply_kind, outcome);
@@ -1247,6 +1327,54 @@ fn work<H: Handler>(
         }
         dispatcher.wake();
     }
+}
+
+/// Runs one assignment's work on its handler.
+fn run<H: Handler>(
+    handler: &H,
+    binding: &super::execution::Binding,
+    work: Work,
+    gate: Option<&crate::approval::Approvals>,
+    context: &Context,
+) -> Outcome {
+    match (work, gate) {
+        (Work::Call(Request::Resource(read)), _) => Outcome::Bundled(read),
+        (Work::Call(Request::Tool(call)), Some(gate)) => {
+            gated_call(gate, handler, binding, &call, context)
+        }
+        (Work::Call(request), _) => binding.call(handler, request, context),
+        (Work::Approved(call, Decision::Accepted), _) => {
+            binding.call(handler, Request::Tool(call), context)
+        }
+        (Work::Approved(call, decision), _) => {
+            Outcome::Tool(crate::approval::refused(&call.name, decision))
+        }
+        (Work::Resume(resume, decision), _) => resume(decision, context),
+        (Work::ElicitResume(resume, answer), _) => resume(answer, context),
+    }
+}
+
+/// Runs a modern tool call the user must approve, or replies with the question.
+fn gated_call<H: Handler>(
+    gate: &crate::approval::Approvals,
+    handler: &H,
+    binding: &super::execution::Binding,
+    call: &crate::ToolCall,
+    context: &Context,
+) -> Outcome {
+    let Some(protocol) = context.protocol.as_deref() else {
+        return Outcome::Tool(crate::approval::refused(&call.name, Decision::Unavailable));
+    };
+    if let Some(reply) = Option::<Outcome>::from(gate.check(protocol, call)) {
+        return reply;
+    }
+    let outcome = binding.call(handler, Request::Tool(call.clone()), context);
+    match &outcome {
+        Outcome::PendingInput(pending) => gate.continued(protocol, call, pending.result()),
+        Outcome::InputRequired(interim) => gate.continued(protocol, call, interim),
+        _ => {}
+    }
+    outcome
 }
 
 fn checked_outcome(kind: &ReplyKind, outcome: Outcome) -> Outcome {

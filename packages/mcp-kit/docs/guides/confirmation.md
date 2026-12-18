@@ -59,6 +59,47 @@ The library does not authenticate the user or the host. A confirmation is the
 host's report of its user's choice; your server decides whether that is
 enough for the action.
 
+## Let configuration choose which tools ask
+
+Give each tool a built-in approval, then apply the settings your server's own
+configuration file holds when it starts. The driver asks before running a tool
+that asks; your handler never sees a call the user did not accept.
+
+```rust,ignore
+use canonic_mcp_kit::{Approval, Catalog, Tool, ToolApproval};
+
+let catalog = Catalog::new(vec![
+    Tool::new("acme_status", "Show status", schema.clone()),
+    Tool::new("acme_deploy", "Deploy", schema.clone()).with_approval(ToolApproval::Ask),
+    Tool::new("acme_remove", "Remove", schema.clone()).with_approval(ToolApproval::Review),
+    Tool::new("acme_setup", "Set up", schema).with_approval(ToolApproval::Required),
+])?
+// From `approvals: {acme_status: ask, acme_remove: allow}` in your configuration.
+.with_approvals([("acme_status", Approval::Ask), ("acme_remove", Approval::Allow)])?;
+```
+
+| Built-in approval | Who asks | `ask` | `allow` |
+| --- | --- | --- | --- |
+| `Allow` (default) | nobody | the driver asks | runs without asking |
+| `Ask` | the driver | the driver asks | runs without asking |
+| `Review` | your handler, with its own review | your handler asks | your handler skips its review |
+| `Required` | your handler, always | your handler asks | refused |
+
+`Catalog::asks(name)` tells a `Review` handler whether to ask. A setting that
+names an unknown tool, or allows a `Required` one, is refused, so a typo fails
+at startup instead of silently changing nothing.
+
+The driver's question names the tool and shows its arguments. It uses a legacy
+confirmation or a modern input-required round, whichever the call uses. A
+modern retry repeats the call with its `requestState` and the user's answer.
+Each state is single use, bound to the tool, arguments and client, and lost
+when the connection ends. A client without form elicitation gets an error
+result and nothing runs. That result says the configuration can let the tool
+run without asking.
+
+Servers with their own transport build the same behavior from `approval::message`,
+`approval::refused`, `Approvals::check` and `Catalog::driver_asks`.
+
 Client capability declarations do not prove that the prompt is visible. The
 driver relies on the live pending request and connection, and stops waiting on
 explicit cancellation or disconnect. A host may impose its own deadline;

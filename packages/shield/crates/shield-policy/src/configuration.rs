@@ -416,6 +416,8 @@ struct Document {
     registries: Option<canonic_registry_kit::registrations::Registrations>,
     #[serde(default)]
     claude_auto_mode_review: Option<bool>,
+    #[serde(default)]
+    approvals: BTreeMap<String, settings::Approval>,
     /// The local layer's settings, which the layer merge carries here.
     #[serde(default)]
     local_settings: Option<settings::Layer>,
@@ -647,6 +649,7 @@ impl Candidate {
             history: document.history,
             registries: document.registries,
             claude_auto_mode_review: document.claude_auto_mode_review,
+            approvals: document.approvals,
         };
         shared_settings.validate()?;
         if let Some(local) = &document.local_settings {

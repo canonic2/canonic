@@ -73,15 +73,65 @@ fn identity() -> canonic_mcp_kit::ServerInfo {
 pub struct Protocol {
     session: std::sync::Arc<std::sync::Mutex<canonic_mcp_kit::Session>>,
     connection_id: String,
+    /// Modern questions for tools configured to ask.
+    approvals: std::sync::Arc<canonic_mcp_kit::Approvals>,
+    /// The legacy tool call waiting for the user's answer.
+    asking: std::sync::Arc<std::sync::Mutex<Option<Asking>>>,
+}
+/// A legacy confirmation and the call it approves.
+struct Asking {
+    elicitation: Value,
+    id: Value,
+    call: canonic_mcp_kit::ToolCall,
+}
+/// What a tool call does before it runs.
+pub(super) enum Gate {
+    /// Run it.
+    Run(Value),
+    /// Send this question to the client; the call waits for its answer.
+    Question(Value),
+    /// Reply with this modern input-required round, then mark it delivered.
+    Interim(Value, canonic_mcp_kit::stdio::PendingInput),
+    /// Reply without running it.
+    Reply(Value),
 }
 impl Default for Protocol {
     fn default() -> Self {
-        Self::try_new().expect("Bundled MCP skills and modern options are valid")
+        Self::configured(std::collections::BTreeMap::new())
+            .expect("Bundled MCP skills and modern options are valid")
+    }
+}
+/// The approvals `testrun.yml` in the server's folder sets. A configuration
+/// Testrun cannot load leaves the built-in approvals; its tools report the error.
+fn configured_approvals() -> std::collections::BTreeMap<String, canonic_mcp_kit::Approval> {
+    let Ok(folder) = std::env::current_dir() else {
+        return std::collections::BTreeMap::new();
+    };
+    match crate::configuration::optional(&folder, None) {
+        Ok(loaded) => loaded
+            .map(|loaded| loaded.document.approvals)
+            .unwrap_or_default(),
+        Err(error) => {
+            eprintln!(
+                "testrun mcp: approvals unavailable, configuration did not load: {}",
+                error.message
+            );
+            std::collections::BTreeMap::new()
+        }
     }
 }
 impl Protocol {
-    /// Validates the tool catalog, skill catalog and modern options before any input.
+    /// Validates the tool catalog, skill catalog, configured approvals and
+    /// modern options before any input.
     pub(crate) fn try_new() -> Result<Self, Error> {
+        Self::configured(configured_approvals())
+    }
+    fn configured(
+        approvals: std::collections::BTreeMap<String, canonic_mcp_kit::Approval>,
+    ) -> Result<Self, Error> {
+        let catalog = canonic_mcp_kit::Catalog::clone(&tools())
+            .with_approvals(approvals)
+            .map_err(|error| Error::new("CONFIG_INVALID", format!("testrun.yml: {error}")))?;
         let skills = crate::skills::catalog()
             .map_err(|error| Error::new("INTERNAL", format!("Invalid bundled skills: {error}")))?;
         let mut modern = canonic_mcp_kit::ModernOptions::new(identity());
@@ -89,7 +139,7 @@ impl Protocol {
             canonic_mcp_kit::CachePolicy::new(SKILLS_CACHE_MS, canonic_mcp_kit::CacheScope::Public)
                 .expect("Skill cache policy is within bounds");
         let session = canonic_mcp_kit::Session::try_new(
-            tools(),
+            std::sync::Arc::new(catalog),
             canonic_mcp_kit::SessionOptions {
                 modern: Some(modern),
                 skills: Some(std::sync::Arc::new(skills)),
@@ -103,7 +153,102 @@ impl Protocol {
         Ok(Self {
             session: std::sync::Arc::new(std::sync::Mutex::new(session)),
             connection_id: uuid::Uuid::new_v4().to_string(),
+            approvals: std::sync::Arc::default(),
+            asking: std::sync::Arc::default(),
         })
+    }
+    /// Asks before a call to a tool configured to ask: a legacy confirmation,
+    /// or a modern input-required round answered by repeating the call.
+    pub(super) fn gate(&self, id: Value, call: canonic_mcp_kit::ToolCall) -> Gate {
+        use canonic_mcp_kit::approval::{Step, message, refused};
+        let mut session = self.session.lock().expect("MCP session owner");
+        if !session.catalog().driver_asks(&call.name) {
+            return Gate::Run(tool_request(id, call));
+        }
+        let name = call.name.clone();
+        let refusal = |id, decision| {
+            Gate::Reply(canonic_mcp_kit::rpc::success(
+                id,
+                json!(refused(&name, decision)),
+            ))
+        };
+        if let Some(context) = session.request_context(&id) {
+            drop(session);
+            return match self.approvals.check(&context, &call) {
+                Step::Run => Gate::Run(tool_request(id, call)),
+                Step::Ask(pending) => Gate::Interim(id, pending),
+                Step::Refuse(result) => {
+                    Gate::Reply(canonic_mcp_kit::rpc::success(id, json!(result)))
+                }
+                Step::Fail(error) => Gate::Reply(canonic_mcp_kit::rpc::failure(id, &error)),
+            };
+        }
+        let mut asking = self.asking.lock().expect("MCP approval owner");
+        if asking.is_some() {
+            return refusal(id, canonic_mcp_kit::Decision::Unavailable);
+        }
+        match session.request_confirmation(&message(&call)) {
+            Ok((elicitation, request)) => {
+                *asking = Some(Asking {
+                    elicitation,
+                    id,
+                    call,
+                });
+                Gate::Question(request)
+            }
+            Err(decision) => refusal(id, decision),
+        }
+    }
+    /// The call a legacy confirmation answer approves or refuses.
+    pub(super) fn answered(
+        &self,
+        elicitation: &Value,
+        decision: canonic_mcp_kit::Decision,
+    ) -> Option<Gate> {
+        let mut asking = self.asking.lock().expect("MCP approval owner");
+        if asking.as_ref()?.elicitation != *elicitation {
+            return None;
+        }
+        let Asking { id, call, .. } = asking.take()?;
+        Some(if decision == canonic_mcp_kit::Decision::Accepted {
+            Gate::Run(tool_request(id, call))
+        } else {
+            Gate::Reply(canonic_mcp_kit::rpc::success(
+                id,
+                json!(canonic_mcp_kit::approval::refused(&call.name, decision)),
+            ))
+        })
+    }
+    /// Withdraws the confirmation of a cancelled call; returns the notice for the client.
+    pub(super) fn withdraw(&self, id: &Value) -> Option<Value> {
+        let mut asking = self.asking.lock().expect("MCP approval owner");
+        if asking.as_ref()?.id != *id {
+            return None;
+        }
+        let Asking { elicitation, .. } = asking.take()?;
+        self.session
+            .lock()
+            .expect("MCP session owner")
+            .cancel_confirmation(&elicitation)
+    }
+    /// The encoded input-required reply for `id`, or `None` when it was cancelled.
+    pub(super) fn interim(
+        &self,
+        id: &Value,
+        pending: &canonic_mcp_kit::stdio::PendingInput,
+    ) -> Option<Vec<u8>> {
+        let context = self.context(id)?;
+        let encoded = context.encode_interim(id, pending.result(), MAX_REPLY, &|| Ok(()));
+        if !self.finish(id) {
+            return None;
+        }
+        Some(encoded.unwrap_or_else(|_| {
+            frame(&rpc_error(
+                id.clone(),
+                canonic_mcp_kit::rpc::INTERNAL_ERROR,
+                "The approval question could not be sent",
+            ))
+        }))
     }
 }
 pub fn tools() -> std::sync::Arc<canonic_mcp_kit::Catalog> {
@@ -260,8 +405,18 @@ impl Protocol {
                 return Some(self.initialize(&mut server.managed, id));
             }
             canonic_mcp_kit::Inbound::Tool { id, call } => {
-                self.admitted_request(server, tool_request(id, call), Instant::now())
-                    .await?
+                let gate = self.gate(id, call);
+                match self.gated(server, gate).await {
+                    Ok(response) => response?,
+                    Err(sent) => return sent,
+                }
+            }
+            canonic_mcp_kit::Inbound::Confirmation { id, decision } => {
+                let gate = self.answered(&id, decision)?;
+                match self.gated(server, gate).await {
+                    Ok(response) => response?,
+                    Err(sent) => return sent,
+                }
             }
             canonic_mcp_kit::Inbound::InvalidArguments { id, call, error } => {
                 invalid_arguments(id, &call, error)
@@ -292,13 +447,30 @@ impl Protocol {
                     )
                     .await;
             }
-            canonic_mcp_kit::Inbound::Cancel { .. }
-            | canonic_mcp_kit::Inbound::Confirmation { .. }
-            | canonic_mcp_kit::Inbound::Elicitation { .. }
-            | canonic_mcp_kit::Inbound::Ignored => return None,
+            canonic_mcp_kit::Inbound::Cancel { id } => return self.withdraw(&id),
+            canonic_mcp_kit::Inbound::Elicitation { .. } | canonic_mcp_kit::Inbound::Ignored => {
+                return None;
+            }
         };
         let encoded = self.settle(&response)?;
         Some(serde_json::from_slice(&encoded).expect("Settled reply is JSON"))
+    }
+    /// Runs or answers a gated call. A reply to settle is `Ok`; a question
+    /// is `Err`, final as it is.
+    async fn gated(
+        &mut self,
+        server: &mut Server,
+        gate: Gate,
+    ) -> Result<Option<Value>, Option<Value>> {
+        match gate {
+            Gate::Run(request) => Ok(self.admitted_request(server, request, Instant::now()).await),
+            Gate::Reply(response) => Ok(Some(response)),
+            Gate::Question(request) => Err(Some(request)),
+            Gate::Interim(id, pending) => Err(self.interim(&id, &pending).map(|encoded| {
+                pending.mark_delivered();
+                serde_json::from_slice(&encoded).expect("Interim reply is JSON")
+            })),
+        }
     }
     /// Execute an already admitted tool or product extension without repeating protocol admission.
     pub(super) async fn admitted_request(

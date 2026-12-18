@@ -103,6 +103,8 @@ struct LocalDocument {
     registries: Option<canonic_registry_kit::registrations::Registrations>,
     #[serde(default)]
     claude_auto_mode_review: Option<bool>,
+    #[serde(default)]
+    approvals: BTreeMap<String, super::settings::Approval>,
 }
 
 impl LocalDocument {
@@ -116,6 +118,7 @@ impl LocalDocument {
             history: self.history,
             registries: self.registries.clone(),
             claude_auto_mode_review: self.claude_auto_mode_review,
+            approvals: self.approvals.clone(),
         }
     }
 }

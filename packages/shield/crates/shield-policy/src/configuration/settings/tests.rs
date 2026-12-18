@@ -37,6 +37,30 @@ fn claude_auto_mode_review_takes_the_local_value_over_the_shared_one() {
 }
 
 #[test]
+fn tool_approvals_merge_per_tool_and_leave_the_policy_revision_alone() {
+    let shared = layer("approvals: {status: ask, doctor: ask}\n");
+    let local = layer("approvals: {doctor: allow}\n");
+    let values = shared.under(&local).values();
+    assert_eq!(values.approvals["status"], Approval::Ask);
+    assert_eq!(values.approvals["doctor"], Approval::Allow);
+    assert!(
+        layer("approvals: {\"bad tool\": ask}\n")
+            .validate()
+            .is_err()
+    );
+    assert!(crate::policy::parse::<Layer>("approvals: {status: always}\n").is_err());
+    // Like every setting, approvals are not policy.
+    let plain = "schema_version: 1\npacks: []\n";
+    assert_eq!(
+        config_digest(&format!("{plain}history: {{limit: 10}}\n")).unwrap(),
+        config_digest(&format!(
+            "{plain}history: {{limit: 10}}\napprovals: {{status: ask}}\n"
+        ))
+        .unwrap()
+    );
+}
+
+#[test]
 fn earlier_releases_keys_read_as_their_current_names() {
     // `enforcement: paused` reads as disabled.
     let values = layer("enforcement: paused\n").values();

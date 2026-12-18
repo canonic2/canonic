@@ -66,6 +66,9 @@ pub struct Tool {
     pub output_schema: Option<Value>,
     /// Behavior hints.
     pub annotations: Annotations,
+    /// Whether the user approves calls before they run, unless configured otherwise.
+    /// It is not published.
+    pub approval: crate::approval::ToolApproval,
 }
 
 impl Serialize for Tool {
@@ -123,7 +126,15 @@ impl Tool {
             input_schema,
             output_schema: None,
             annotations: Annotations::default(),
+            approval: crate::approval::ToolApproval::default(),
         }
+    }
+
+    /// Sets the built-in approval.
+    #[must_use]
+    pub fn with_approval(mut self, approval: crate::approval::ToolApproval) -> Self {
+        self.approval = approval;
+        self
     }
 
     /// Sets the output schema.
@@ -177,6 +188,8 @@ pub struct Catalog {
     headers: Vec<Vec<ParameterHeader>>,
     outputs: Vec<ResultSchema>,
     pages: pagination::Pages,
+    /// Whether each tool's effective approval asks the user.
+    asks: Vec<bool>,
 }
 
 impl Catalog {
@@ -267,6 +280,7 @@ impl Catalog {
             });
         }
         let pages = pagination::Pages::new(&tools, &outputs);
+        let asks = tools.iter().map(|tool| tool.approval.asks()).collect();
         Ok(Self {
             tools,
             names,
@@ -274,7 +288,50 @@ impl Catalog {
             headers,
             outputs,
             pages,
+            asks,
         })
+    }
+
+    /// Applies configured approvals over the tools' built-in ones. Tools the
+    /// settings leave out keep their built-in approval.
+    ///
+    /// # Errors
+    /// Returns the first setting that names an unknown tool or allows a
+    /// [`ToolApproval::Required`](crate::approval::ToolApproval::Required) tool.
+    pub fn with_approvals<K: AsRef<str>>(
+        mut self,
+        settings: impl IntoIterator<Item = (K, crate::approval::Approval)>,
+    ) -> Result<Self, crate::approval::ApprovalError> {
+        use crate::approval::{Approval, ApprovalError, ToolApproval};
+        for (name, approval) in settings {
+            let name = name.as_ref();
+            let index = *self
+                .names
+                .get(name)
+                .ok_or_else(|| ApprovalError::UnknownTool(name.to_owned()))?;
+            if approval == Approval::Allow && self.tools[index].approval == ToolApproval::Required {
+                return Err(ApprovalError::Required(name.to_owned()));
+            }
+            self.asks[index] = approval == Approval::Ask;
+        }
+        Ok(self)
+    }
+
+    /// Whether calls to the tool need the user's approval, after configuration.
+    /// Handlers of [`ToolApproval::Review`](crate::approval::ToolApproval::Review)
+    /// tools show their review only when this holds. Unknown tools never ask.
+    #[must_use]
+    pub fn asks(&self, name: &str) -> bool {
+        self.names.get(name).is_some_and(|index| self.asks[*index])
+    }
+
+    /// Whether the driver, rather than the tool's handler, asks before the tool
+    /// runs. Servers with their own transport ask for these calls themselves.
+    #[must_use]
+    pub fn driver_asks(&self, name: &str) -> bool {
+        self.names
+            .get(name)
+            .is_some_and(|index| self.asks[*index] && self.tools[*index].approval.driver_asks())
     }
 
     /// The prepared `x-mcp-header` annotations of a tool.

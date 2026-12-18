@@ -1,6 +1,7 @@
 //! Shield's settings, held as keys of the configuration files: native
 //! enforcement, each agent's default session mode, request history, project
-//! registries and Shield review of Claude Code auto-mode Asks. A key may
+//! registries, Shield review of Claude Code auto-mode Asks and which MCP
+//! tools ask before they run. A key may
 //! appear in the shared or the local layer; the local value wins, leaf by
 //! leaf, except `registries`, which the local layer replaces whole so it can
 //! also remove a shared registry. Keys earlier releases wrote
@@ -125,6 +126,19 @@ where
 #[serde(transparent)]
 pub struct RetiredProtection(Value);
 
+/// Whether one of Shield's MCP tools asks the user before it runs. Tools
+/// whose own confirmation is Shield's approval always ask; MCP serve refuses
+/// a setting that names one with `allow`, or names no tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Approval {
+    Ask,
+    Allow,
+}
+
+/// The most tools `approvals` may name in a layer.
+const MAX_APPROVALS: usize = 256;
+
 /// Request history, each choice optional in a layer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,6 +173,9 @@ pub struct Layer {
     /// Asks in Claude Code auto mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_auto_mode_review: Option<bool>,
+    /// MCP tools set to ask before they run, or to run without asking.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub approvals: BTreeMap<String, Approval>,
 }
 
 /// Every setting with its value in effect.
@@ -178,6 +195,8 @@ pub struct Values {
     /// Refuse Claude Code auto-mode Asks and offer Shield's approval; off by
     /// default, so auto mode decides them.
     pub claude_auto_mode_review: bool,
+    /// MCP tool approvals both layers set, the local one winning per tool.
+    pub approvals: BTreeMap<String, Approval>,
 }
 
 impl Default for Values {
@@ -240,6 +259,18 @@ impl Layer {
         }) {
             return Err(Error::Limit);
         }
+        if self.approvals.len() > MAX_APPROVALS
+            || !self.approvals.keys().all(|tool| {
+                (1..=128).contains(&tool.len())
+                    && tool
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            })
+        {
+            return Err(Error::Contract(
+                "approvals keys must be Shield MCP tool names such as policy_show",
+            ));
+        }
         Ok(())
     }
 
@@ -261,7 +292,10 @@ impl Layer {
         // Kept only so status can name the earlier keys still written.
         let mut ask_fallback = self.ask_fallback.clone();
         ask_fallback.extend(local.ask_fallback.clone());
+        let mut approvals = self.approvals.clone();
+        approvals.extend(local.approvals.clone());
         Self {
+            approvals,
             enforcement: local.enforcement.or(self.enforcement),
             protection: local.protection.clone().or_else(|| self.protection.clone()),
             default_mode,
@@ -310,6 +344,7 @@ impl Layer {
             history_limit: history.limit.unwrap_or(DEFAULT_HISTORY_LIMIT),
             registries: self.registries.clone().unwrap_or_default(),
             claude_auto_mode_review: self.claude_auto_mode_review.unwrap_or(false),
+            approvals: self.approvals.clone(),
         }
     }
 
@@ -345,13 +380,19 @@ impl Layer {
         if current.claude_auto_mode_review != target.claude_auto_mode_review {
             changes.claude_auto_mode_review = Some(target.claude_auto_mode_review);
         }
+        for (tool, approval) in &target.approvals {
+            if current.approvals.get(tool) != Some(approval) {
+                changes.approvals.insert(tool.clone(), *approval);
+            }
+        }
         changes
     }
 }
 
 /// The keys of a configuration document that hold settings, including the
 /// local layer's settings as the layer merge carries them.
-pub const KEYS: [&str; 8] = [
+pub const KEYS: [&str; 9] = [
+    "approvals",
     "enforcement",
     "protection",
     "default_mode",

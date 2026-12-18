@@ -1053,7 +1053,7 @@ result; call `setup` again for the publication.
 
 | Path | Committed | Contents |
 | --- | --- | --- |
-| `.hub/config.yml` | Yes | `schema_version`, optional `packages`, `permissions.authority`, `attribution` |
+| `.hub/config.yml` | Yes | `schema_version`, optional `packages`, `permissions.authority`, `attribution`, `approvals` ([Hub's own MCP tools](mcp.md#choose-which-tools-ask)) |
 | `.hub/mcp/<id>.yml` | Yes | One server: `connection`, optional `enabled`, `agents`, `permissions`, `exposure`, `targets`, `hooks` |
 | `.hub/local/config.yml` | No | Per-server `mcp.<id>` overrides |
 | `.hub/local/mcp/<id>.yml` | No | `schema_version` and a complete `connection` |

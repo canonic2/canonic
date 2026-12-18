@@ -100,7 +100,12 @@ enum Admitted {
     Reply(Value),
     Completed(Value),
     Fatal(Value),
-    Cancel(Value),
+    /// A cancelled request, with the notice withdrawing its confirmation, if it had one.
+    Cancel(Value, Option<Value>),
+    /// A confirmation request to the client, for a call configured to ask.
+    Question(Value),
+    /// A modern input-required reply, for a call configured to ask.
+    Interim(Value, canonic_mcp_kit::stdio::PendingInput),
     Ignored,
 }
 fn admit(
@@ -140,7 +145,12 @@ fn admit(
         Inbound::Reply(reply) => Admitted::Reply(reply),
         Inbound::Fatal { reply, .. } => Admitted::Fatal(reply),
         Inbound::Initialize { id, .. } => Admitted::Reply(protocol.initialize(client, id)),
-        Inbound::Tool { id, call } => Admitted::Call(super::tool_request(id, call), received),
+        Inbound::Tool { id, call } => Admitted::gated(protocol.gate(id, call), received),
+        Inbound::Confirmation { id, decision } => protocol
+            .answered(&id, decision)
+            .map_or(Admitted::Ignored, |gate| {
+                Admitted::gated(gate, Instant::now())
+            }),
         Inbound::InvalidArguments { id, call, error } => {
             Admitted::Completed(super::invalid_arguments(id, &call, error))
         }
@@ -167,11 +177,34 @@ fn admit(
                 Admitted::Ignored
             }
         }
-        Inbound::Cancel { id } => Admitted::Cancel(id),
-        Inbound::Confirmation { .. } | Inbound::Elicitation { .. } | Inbound::Ignored => {
-            Admitted::Ignored
+        Inbound::Cancel { id } => {
+            let notice = protocol.withdraw(&id);
+            Admitted::Cancel(id, notice)
         }
+        Inbound::Elicitation { .. } | Inbound::Ignored => Admitted::Ignored,
     })
+}
+impl Admitted {
+    fn gated(gate: super::Gate, received: Instant) -> Self {
+        match gate {
+            super::Gate::Run(request) => Self::Call(request, received),
+            super::Gate::Question(request) => Self::Question(request),
+            super::Gate::Interim(id, pending) => Self::Interim(id, pending),
+            super::Gate::Reply(response) => Self::Completed(response),
+        }
+    }
+}
+/// Sends a modern input-required reply; once it is written the question stays answerable.
+async fn interim(
+    protocol: &Protocol,
+    id: &Value,
+    pending: canonic_mcp_kit::stdio::PendingInput,
+) -> Result<()> {
+    if let Some(encoded) = protocol.interim(id, &pending) {
+        write(encoded).await?;
+        pending.mark_delivered();
+    }
+    Ok(())
 }
 enum Decision {
     Reply(Option<Value>),
@@ -187,6 +220,7 @@ async fn dispatch(
     events: &mut tokio::sync::mpsc::Receiver<Value>,
 ) -> Result<()> {
     let result = dispatch_connection(&mut protocol, server, requests, events).await;
+    protocol.approvals.disconnect();
     let closed = match protocol.close() {
         Some(notice) => respond(notice).await,
         None => Ok(()),
@@ -258,11 +292,22 @@ async fn dispatch_connection(
                     jobs.finish().await?;
                     return Ok(());
                 }
-                Admitted::Cancel(id) => {
+                Admitted::Cancel(id, notice) => {
+                    if let Some(notice) = notice {
+                        respond(notice).await?;
+                    }
                     reads.cancel(&id);
                     long_reads.cancel(&id);
                     jobs.cancel(&id);
                     queue.retain(|(request, _)| request.get("id") != Some(&id));
+                    continue;
+                }
+                Admitted::Question(request) => {
+                    respond(request).await?;
+                    continue;
+                }
+                Admitted::Interim(id, pending) => {
+                    interim(protocol, &id, pending).await?;
                     continue;
                 }
                 Admitted::Ignored => continue,
@@ -336,7 +381,10 @@ async fn dispatch_connection(
                             Ok(Admitted::Fatal(response))=>{core_reply(protocol,response).await?;break Decision::Fatal;},
                             Ok(Admitted::Ignored)=>{},
                             Ok(Admitted::Bundled(read_id, read))=>if let Some(error)=reads.admit_bundled(read_id, read){reply(protocol,error).await?;},
-                            Ok(Admitted::Cancel(cancelled))=>{
+                            Ok(Admitted::Question(request))=>respond(request).await?,
+                            Ok(Admitted::Interim(next, pending))=>interim(protocol,&next,pending).await?,
+                            Ok(Admitted::Cancel(cancelled, notice))=>{
+                                if let Some(notice)=notice{respond(notice).await?;}
                                 reads.cancel(&cancelled); long_reads.cancel(&cancelled); jobs.cancel(&cancelled);
                                 queue.retain(|(request,_)|request.get("id")!=Some(&cancelled));
                                 if cancelled==id&&!id.is_null(){break Decision::Cancelled;}

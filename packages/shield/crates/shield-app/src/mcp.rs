@@ -1209,11 +1209,17 @@ pub(crate) fn catalog(agent: Option<&str>) -> Result<Catalog, CatalogError> {
         .flatten()
         .map(|tool| {
             let hint = |key: &str| tool["annotations"][key].as_bool();
+            let name = tool["name"].as_str().unwrap_or_default();
             Tool::new(
-                tool["name"].as_str().unwrap_or_default(),
+                name,
                 tool["description"].as_str().unwrap_or_default(),
                 tool["inputSchema"].clone(),
             )
+            .with_approval(if crate::review::mcp::confirms_itself(name) {
+                canonic_mcp_kit::ToolApproval::Required
+            } else {
+                canonic_mcp_kit::ToolApproval::Allow
+            })
             .with_output_schema(tool["outputSchema"].clone())
             .with_annotations(Annotations {
                 read_only_hint: hint("readOnlyHint"),
@@ -1261,7 +1267,23 @@ pub(crate) fn serve(
     } else {
         review.agent.as_deref()
     };
-    let catalog = catalog(agent).map_err(ServeError::Catalog)?;
+    let root = std::path::PathBuf::from(&review.project_root);
+    // Shield repairs its own configuration, so files it cannot read leave
+    // the built-in approvals in place rather than stopping the server.
+    let configured = crate::review::configured_approvals(&root).unwrap_or_else(|error| {
+        eprintln!("Shield MCP: built-in tool approvals apply; config.yml unreadable: {error}");
+        BTreeMap::new()
+    });
+    let catalog = catalog(agent)
+        .map_err(ServeError::Catalog)?
+        .with_approvals(configured.into_iter().map(|(tool, approval)| {
+            let approval = match approval {
+                crate::configuration::settings::Approval::Ask => canonic_mcp_kit::Approval::Ask,
+                crate::configuration::settings::Approval::Allow => canonic_mcp_kit::Approval::Allow,
+            };
+            (tool, approval)
+        }))
+        .map_err(|error| ServeError::Approvals(error.to_string()))?;
     if let Some(schema) = catalog.result_schema("policy_propose") {
         let _ = server.task_schema.set(schema);
     }
@@ -1360,6 +1382,8 @@ pub(crate) enum ServeError {
     Skills(#[source] canonic_mcp_kit::SkillError),
     #[error("Cannot start Shield MCP server: invalid tool catalog")]
     Catalog(#[source] CatalogError),
+    #[error("Cannot start Shield MCP server: approvals in config.yml: {0}")]
+    Approvals(String),
     #[error("Shield review server transport failed")]
     Transport(#[source] stdio::ServeError),
 }

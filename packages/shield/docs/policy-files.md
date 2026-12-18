@@ -253,6 +253,17 @@ claude_auto_mode_review: false
 | `history.limit` | 1 to 10000 entries | 5000 | `shield policy review` |
 | `registries` | `sources` by alias and an optional `default` alias | None | `shield registry add`, `remove` and `default` |
 | `claude_auto_mode_review` | `true`, `false` | `false` | Editing the file |
+| `approvals.<tool>` | `ask`, `allow` | Shield's built-in approvals | Editing the file |
+
+`approvals` chooses which of Shield's own MCP tools ask you before they run.
+Set a tool such as `pack_list` or `status` to `ask`. The agent's form then shows
+the tool and its arguments, and the call runs only if you accept. Tools that
+already ask with Shield's own approval always ask: `policy_apply`,
+`request_approve`, `session_grant_approve`, `enable`, `setup` and the other
+tools that change policy or settings. Setting one of them to `allow` stops the
+MCP server with an error, as does a tool name Shield doesn't publish. Shield
+reads `approvals` when its MCP server starts, so reconnect the server after
+changing it. If the files can't be read, the built-in approvals apply.
 
 Agent settings in approved folders, such as `.mcp.json`, `.claude/settings.json`
 and `.codex/config.toml`, follow ordinary policy for reads and writes, including

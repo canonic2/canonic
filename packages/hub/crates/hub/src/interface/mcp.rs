@@ -22,6 +22,7 @@ pub(crate) mod resources;
 mod selections;
 mod startup;
 mod tasks;
+mod tool_approvals;
 mod update;
 #[cfg(unix)]
 pub(crate) use update::{HANDOVER_IMAGE_OUTSIDE_INSTALLATION, verify_handover_image};
@@ -34,7 +35,7 @@ use crate::interface::mcp::commands::Arguments;
 use crate::interface::mcp::confirmation::Step;
 use crate::workspaces;
 use canonic_mcp_kit::{
-    Client, Decision, RpcError, ServerInfo, ToolResult,
+    Client, Decision, RpcError, ServerInfo, ToolApproval, ToolResult,
     schema::ArgumentError,
     stdio::{Admission, BudgetStart, Confirm, Context, Handler, Lane, Options, Outcome, Request},
     tool::{ToolCall, preview},
@@ -99,7 +100,20 @@ pub(crate) fn serve(cli: &Cli, check: bool) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let protocol = protocol.expect("serving protects protocol descriptors");
-    let server = server.expect("serving created a server");
+    let mut server = server.expect("serving created a server");
+    let catalog = match tool_approvals::apply(catalog, cli) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            eprintln!("hub mcp serve: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    server.reviews_off = catalog
+        .tools()
+        .iter()
+        .filter(|tool| tool.approval == ToolApproval::Review && !catalog.asks(&tool.name))
+        .map(|tool| tool.name.clone())
+        .collect();
     resources::configure(server.resources.as_ref(), &mut options);
     let server = Arc::new(server);
     let runtime = match update::Runtime::start(server.clone(), &catalog, &options) {
@@ -209,6 +223,9 @@ struct Server {
     /// Whether handoff commands need `--project`.
     selection: crate::features::agents::ProjectSelection,
     approvals: Arc<approvals::Approvals>,
+    /// Tools whose own review the configuration turned off: they run as
+    /// reviewed without asking. A self-stop still asks.
+    reviews_off: std::collections::BTreeSet<String>,
     selections: Arc<selections::Selections>,
     #[cfg(target_os = "macos")]
     relay_runs: Arc<relay::Runs>,
@@ -248,6 +265,7 @@ impl Server {
             startup,
             selection: crate::features::agents::ProjectSelection::of(cli),
             approvals: Arc::default(),
+            reviews_off: std::collections::BTreeSet::new(),
             selections: Arc::default(),
             #[cfg(target_os = "macos")]
             relay_runs: Arc::default(),
@@ -827,6 +845,21 @@ impl Server {
             && let Err(envelope) = pin_workspace(cli)
         {
             return Outcome::Tool(envelopes::result(envelope));
+        }
+        // A review the configuration turned off runs exactly what was
+        // reviewed. Ending the agent's own session always asks.
+        if self.reviews_off.contains(name)
+            && arguments["allow_self_stop"] != true
+            && !matches!(action, approvals::Action::Stop { .. })
+        {
+            return complete_confirmation(
+                &self.owners,
+                name,
+                arguments,
+                action,
+                Decision::Accepted,
+                context,
+            );
         }
         if let Some(protocol) = protocol {
             return self.approvals.ask(protocol, name, public, &message, action);

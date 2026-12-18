@@ -838,6 +838,33 @@ A legacy MCP host can show up to 16 KiB of confirmation text. Hub summarizes
 setup by integration so the form stays short as the catalog grows. If a form
 exceeds the active limit, Hub returns the same terminal review command.
 
+### Choose which tools ask
+
+`approvals` in `.hub/config.yml` changes which tools ask. Set a tool to `ask`
+to approve each call first, or to `allow` to turn off a review it asks for
+itself:
+
+```yaml
+schema_version: 1
+approvals:
+  workspace_remove: allow
+  process_run: ask
+```
+
+- `allow` on `workspace_remove`, `workspace_data_reset`, `process_forget`,
+  `plugin_workflow_run`, `plugin_workflow_resume` or `mcp_catalog_probe` runs
+  exactly what Hub reviewed, without asking. A call that may end the agent's
+  own session, with `allow_self_stop`, still asks.
+- `ask` on any other tool shows the tool and its arguments before the call
+  runs. If you decline, or the agent can't show forms, the call returns an
+  error and nothing runs.
+- `setup` always asks; `allow` on it is refused.
+
+Hub reads `approvals` when `hub mcp serve` starts, so reconnect the Hub MCP
+server after changing it. A tool name Hub doesn't publish stops the server
+with an error naming the file. If `.hub/config.yml` can't be read, Hub keeps
+its built-in approvals.
+
 ## Troubleshooting
 
 | Result | Meaning |
