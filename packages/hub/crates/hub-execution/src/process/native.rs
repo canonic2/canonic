@@ -185,6 +185,7 @@ fn info(pid: u32) -> Result<Option<libproc::bsd_info::BSDInfo>> {
         return Ok(None);
     }
     let raw = i32::try_from(pid).map_err(|_| Error::new("process_identity", "invalid PID"))?;
+    Errno::set_raw(0);
     match libproc::proc_pid::pidinfo(raw, 0) {
         Ok(info) => Ok(Some(info)),
         Err(error) => {

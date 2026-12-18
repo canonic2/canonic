@@ -635,12 +635,12 @@ mod tests {
                 Command::Operation {
                     command:
                         OperationCommand::Cancel {
-                            id,
+                            ids,
                             generation: actual,
                             ..
                         },
                 } => {
-                    assert_eq!(id, &operation);
+                    assert_eq!(ids, &vec![operation.clone()]);
                     assert_eq!(actual.as_ref(), Some(&generation));
                     cancelled = true;
                     envelopes::success(2, json!({}))
@@ -765,8 +765,11 @@ mod tests {
             &json!({"name":"feature"}),
             |invocation| match &invocation.command {
                 crate::interface::cli::Command::Operation {
-                    command: crate::interface::cli::OperationCommand::Show { id },
-                } => envelopes::success(2, json!({"operation":{"id":id,"phase":"effect_pending"}})),
+                    command: crate::interface::cli::OperationCommand::Show { ids },
+                } => envelopes::success(
+                    2,
+                    json!({"operation":{"id":ids[0],"phase":"effect_pending"}}),
+                ),
                 _ => panic!("capacity must refuse before effects"),
             },
         )
@@ -801,8 +804,9 @@ mod tests {
             &json!({"name":"feature"}),
             |invocation| match &invocation.command {
                 crate::interface::cli::Command::Operation {
-                    command: crate::interface::cli::OperationCommand::Show { id },
+                    command: crate::interface::cli::OperationCommand::Show { ids },
                 } => {
+                    let id = &ids[0];
                     let phase = if id == &finished {
                         "succeeded"
                     } else {
@@ -1004,21 +1008,21 @@ mod tests {
             },
             |invocation| match &invocation.command {
                 Command::Operation {
-                    command: OperationCommand::Show { id },
+                    command: OperationCommand::Show { ids },
                 } => {
-                    assert_eq!(id, &operation);
+                    assert_eq!(ids, &vec![operation.clone()]);
                     view("effect_pending")
                 }
                 Command::Operation {
                     command:
                         OperationCommand::Cancel {
-                            id,
+                            ids,
                             generation: actual,
                             ..
                         },
                 } => {
                     assert!(load(&root).unwrap().records[task_id.as_str()].cancel_requested);
-                    assert_eq!(id, &operation);
+                    assert_eq!(ids, &vec![operation.clone()]);
                     assert_eq!(actual.as_ref(), Some(&generation));
                     cancelled = true;
                     envelopes::success(2, json!({}))

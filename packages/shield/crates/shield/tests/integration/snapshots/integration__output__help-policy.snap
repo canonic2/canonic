@@ -1,5 +1,5 @@
 ---
-source: tests/integration/output.rs
+source: crates/shield/tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
 Show policy or review pending changes and history settings
@@ -10,7 +10,7 @@ Commands:
   show      Show the policy, live reviews and history settings
   review    Review a live change or history settings in a terminal
   migrate   Review a legacy project's move to explicit access policy
-  reject    Reject a live proposal after confirmation
+  reject    Reject one or more live proposals after confirmation
   evaluate  Preview a normalized request from a JSON input/context object; never executes it
   compare   Compare the current policy with a proposal's, or a proposal's two sides, without changing anything
   help      Print this message or the help of the given subcommand(s)

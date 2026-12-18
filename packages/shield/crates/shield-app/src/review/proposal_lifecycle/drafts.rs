@@ -157,3 +157,25 @@ pub(in crate::review) fn remove(context: &Context, id: &str) -> Result<Value, Er
         Ok(json!({"draft_id":id,"removed":true}))
     })
 }
+
+pub(in crate::review) fn remove_many(context: &Context, ids: &[String]) -> Result<Value, Error> {
+    let ids = crate::review::batch::validate_items(ids, crate::review::batch::MAX_ITEMS)?;
+    Store::open(Path::new(&context.project_root))?.update_checkpoint(context, &|| Ok(()), |state| {
+        for id in &ids {
+            if let Some(draft) = state.policy_drafts.iter().find(|d| d.id == *id)
+                && !draft.owns(context)
+            {
+                return Err(Error::Invalid("cannot remove another session's draft"));
+            }
+        }
+        let mut outcomes = Vec::with_capacity(ids.len());
+        for id in ids {
+            state.policy_drafts.retain(|d| d.id != id);
+            outcomes.push(crate::review::batch::ItemOutcome {
+                result: Ok(json!({"draft_id":id,"removed":true})),
+                item: id,
+            });
+        }
+        Ok(crate::review::batch::envelope(outcomes, None))
+    })
+}

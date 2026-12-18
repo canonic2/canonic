@@ -530,8 +530,11 @@ pub enum Command {
         #[command(flatten)]
         page: pagination::Arguments,
     },
-    /// Show one foreground agent report.
-    Show { id: String },
+    /// Show one or more foreground agent reports.
+    Show {
+        #[arg(required = true, num_args = 1.., value_name = "ID")]
+        ids: Vec<String>,
+    },
     /// Summarize project health, token use and time by agent, model, skill or time.
     Summary(SummaryArgs),
     /// Compare two cohorts of executions: two agents, models or skills, or two time windows.
@@ -540,9 +543,10 @@ pub enum Command {
     Benchmark(BenchmarkArgs),
     /// Write matching executions or grouped rows as CSV, JSON Lines or Markdown.
     Export(ExportArgs),
-    /// Delete a saved report. Pass --yes to perform the deletion.
+    /// Delete one or more saved reports. Pass --yes to perform the deletion.
     Delete {
-        id: String,
+        #[arg(required = true, num_args = 1.., value_name = "ID")]
+        ids: Vec<String>,
         #[arg(long)]
         yes: bool,
     },
@@ -557,12 +561,58 @@ impl Command {
     pub(crate) fn run(&self, root: &Path) -> Result<Value> {
         match self {
             Self::List { filters, page } => list(root, filters, page),
-            Self::Show { id } => show(root, id),
+            Self::Show { ids } => {
+                crate::interface::batch::validate_items(ids, "report")?;
+                if ids.len() == 1 {
+                    return show(root, &ids[0]);
+                }
+                for report_id in ids {
+                    id(report_id)?;
+                }
+                let outcomes =
+                    crate::interface::batch::parallel_map(None, ids.clone(), |report_id| {
+                        let result = show(root, &report_id);
+                        crate::interface::batch::ItemOutcome::from_workspace_result(
+                            report_id, result,
+                        )
+                    });
+                Ok(crate::interface::batch::envelope(outcomes))
+            }
             Self::Summary(args) => analysis::summary(root, args),
             Self::Compare(args) => analysis::compare(root, args),
             Self::Benchmark(args) => analysis::benchmark(root, args),
             Self::Export(args) => export::run(root, args),
-            Self::Delete { id, yes } => delete(root, id, *yes),
+            Self::Delete { ids, yes } => {
+                crate::interface::batch::validate_items(ids, "report")?;
+                if ids.len() == 1 {
+                    return delete(root, &ids[0], *yes);
+                }
+                // Preflight every report before deleting any.
+                let mut previews = Vec::with_capacity(ids.len());
+                for report_id in ids {
+                    id(report_id)?;
+                    previews.push(delete(root, report_id, false)?);
+                }
+                if !*yes {
+                    let outcomes = ids
+                        .iter()
+                        .cloned()
+                        .zip(previews)
+                        .map(|(report_id, data)| {
+                            crate::interface::batch::ItemOutcome::success(report_id, data)
+                        })
+                        .collect();
+                    return Ok(crate::interface::batch::envelope(outcomes));
+                }
+                let outcomes =
+                    crate::interface::batch::parallel_map(None, ids.clone(), |report_id| {
+                        let result = delete(root, &report_id, true);
+                        crate::interface::batch::ItemOutcome::from_workspace_result(
+                            report_id, result,
+                        )
+                    });
+                Ok(crate::interface::batch::envelope(outcomes))
+            }
             Self::Prune { yes } => prune(root, *yes),
         }
     }

@@ -1,13 +1,13 @@
 ---
-source: tests/integration/output.rs
+source: crates/shield/tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
-Remove a selected project custom rule, after confirmation
+Remove one or more selected project custom rules, after confirmation
 
-Usage: shield rule remove [OPTIONS] <ID>
+Usage: shield rule remove [OPTIONS] <ID>...
 
 Arguments:
-  <ID>
+  <ID>...
 
 Options:
       --local

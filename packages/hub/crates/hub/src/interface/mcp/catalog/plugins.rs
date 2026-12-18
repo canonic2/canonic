@@ -41,22 +41,30 @@ pub(super) fn tools() -> Vec<Tool> {
         ),
         tool(
             "plugin_disable",
-            "Disable new plugin actions; retain external files, bindings and executions.",
+            "Disable new plugin actions for one or more plugins; retain external files, bindings and executions.",
             &[
                 plugin.clone(),
+                (
+                    "plugins",
+                    super::batch_strings("Workflow plugin IDs to disable; excludes plugin."),
+                ),
                 ("local", flag("Write a developer-local override.")),
                 ("dry_run", flag("Preview without writing.")),
             ],
-            &["plugin"],
+            &[],
         ),
         tool(
             "plugin_reset",
-            "Remove this developer's plugin override, restoring shared intent.",
+            "Remove this developer's plugin overrides for one or more plugins, restoring shared intent.",
             &[
                 plugin.clone(),
+                (
+                    "plugins",
+                    super::batch_strings("Workflow plugin IDs to reset; excludes plugin."),
+                ),
                 ("dry_run", flag("Preview without writing.")),
             ],
-            &["plugin"],
+            &[],
         ),
         tool(
             "plugin_context_show",
@@ -108,16 +116,24 @@ fn discovery_tools(root: &Property, workspace: &Property) -> [Tool; 3] {
         ),
         tool(
             "plugin_show",
-            "Inspect a workflow or secret provider plugin's capabilities without requesting credentials.",
+            "Inspect one or more workflow or secret provider plugins' capabilities without requesting credentials.",
             &[
                 (
                     "plugin",
-                    text("Registered plugin ID, such as speckit or 1password."),
+                    text(
+                        "Registered plugin ID, such as speckit or 1password; give this or plugins.",
+                    ),
+                ),
+                (
+                    "plugins",
+                    super::batch_strings(
+                        "Registered plugin IDs to inspect in parallel; excludes plugin.",
+                    ),
                 ),
                 root.clone(),
                 workspace.clone(),
             ],
-            &["plugin"],
+            &[],
         ),
     ]
 }
@@ -132,9 +148,18 @@ fn receipt_tools(workspace: Property, operation: Property) -> Vec<Tool> {
         ),
         tool(
             "plugin_workflow_show",
-            "Read one accepted plugin operation and its external/runtime references.",
-            &[workspace.clone(), operation.clone()],
-            &["operation"],
+            "Read one or more accepted plugin operations and their external/runtime references.",
+            &[
+                workspace.clone(),
+                operation.clone(),
+                (
+                    "operations",
+                    super::batch_strings(
+                        "Retained plugin operation IDs to inspect in parallel; excludes operation.",
+                    ),
+                ),
+            ],
+            &[],
         ),
         tool(
             "plugin_workflow_reconcile",
@@ -153,16 +178,22 @@ fn receipt_tools(workspace: Property, operation: Property) -> Vec<Tool> {
         ),
         tool(
             "plugin_workflow_abandon",
-            "Acknowledge an unresolved stopped operation without deleting external artifacts or replaying effects.",
+            "Acknowledge one or more unresolved stopped operations without deleting external artifacts or replaying effects.",
             &[
                 workspace,
                 operation,
+                (
+                    "operations",
+                    super::batch_strings(
+                        "Retained plugin operation IDs to abandon in parallel; excludes operation.",
+                    ),
+                ),
                 (
                     "reason",
                     text("Reason for acknowledging the retained outcome."),
                 ),
             ],
-            &["operation", "reason"],
+            &["reason"],
         ),
     ]
 }
@@ -274,11 +305,15 @@ fn binding_tools(
     tools.push(tool("plugin_binding_add", "Bind selected external work through a revisioned task change; never imports external tasks.", &bind, &["plugin", "work", "if_revision"]));
     let mut unbind = edits;
     unbind.push(binding);
+    unbind.push((
+        "bindings",
+        super::batch_strings("Exact binding IDs to remove atomically; excludes binding."),
+    ));
     tools.push(tool(
         "plugin_binding_remove",
-        "Remove a binding through a revisioned task change without touching the external tool.",
+        "Remove one or more bindings through a revisioned task change without touching the external tool.",
         &unbind,
-        &["binding", "if_revision"],
+        &["if_revision"],
     ));
     tools
 }

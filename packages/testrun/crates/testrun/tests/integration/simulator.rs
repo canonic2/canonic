@@ -14,10 +14,11 @@ async fn mcp_starts_in_any_directory_and_ignores_stale_configuration() {
         let listed = client.request("tools/list", json!({})).await;
         let tools = listed["result"]["tools"].as_array().unwrap();
         let connect = tools.iter().find(|tool| tool["name"] == "connect").unwrap();
-        assert_eq!(
-            connect["inputSchema"]["anyOf"][0]["required"],
-            json!(["targetId"])
-        );
+        let mobile = &connect["inputSchema"]["anyOf"][0];
+        assert!(mobile["properties"].get("targetId").is_some());
+        assert!(mobile["properties"].get("targetIds").is_some());
+        assert_eq!(mobile["if"], json!({"required": ["targetId"]}));
+        assert_eq!(mobile["else"], json!({"required": ["targetIds"]}));
         assert_eq!(
             connect["inputSchema"]["anyOf"][1]["required"],
             json!(["engine"])

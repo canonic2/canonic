@@ -115,7 +115,7 @@ pub(crate) fn copy_position(view: &serde_json::Value) -> Option<(u64, u64, &str)
 /// early while the admitted operation continues.
 pub(crate) struct Wait<'a> {
     pub(crate) limit: std::time::Duration,
-    pub(crate) stopped: &'a dyn Fn() -> bool,
+    pub(crate) stopped: &'a (dyn Fn() -> bool + Sync),
 }
 
 pub(crate) fn command(
@@ -123,6 +123,63 @@ pub(crate) fn command(
     progress: &mut dyn FnMut(&serde_json::Value),
 ) -> Result<serde_json::Value> {
     command_waiting(cli, Some(progress), None)
+}
+
+/// Rejects any multi-item command that bypassed batch dispatch so `.first()`
+/// lookups in [`command_waiting`] can never silently drop extra selectors.
+fn ensure_single_selector(command: &crate::interface::cli::Command) -> Result<()> {
+    use crate::interface::cli::{Command, OperationCommand, ProcessCommand};
+    let multi = match command {
+        Command::Workspace {
+            command: WorkspaceCommand::Create { names, .. },
+        } => names.len() > 1,
+        Command::Workspace {
+            command:
+                WorkspaceCommand::Remove {
+                    workspace,
+                    workspaces,
+                    ..
+                }
+                | WorkspaceCommand::Show {
+                    workspace,
+                    workspaces,
+                }
+                | WorkspaceCommand::Prepare {
+                    workspace,
+                    workspaces,
+                    ..
+                }
+                | WorkspaceCommand::DataReset {
+                    workspace,
+                    workspaces,
+                    ..
+                },
+        } => workspace.len() + workspaces.len() > 1,
+        Command::Process {
+            command:
+                ProcessCommand::Stop {
+                    workspace,
+                    execution,
+                    ..
+                },
+        } => workspace.len() > 1 || execution.len() > 1,
+        Command::Operation {
+            command: OperationCommand::Show { ids } | OperationCommand::Cancel { ids, .. },
+        } => ids.len() > 1,
+        Command::Agent {
+            command:
+                crate::features::agents::api::Command::Show { agents, .. }
+                | crate::features::agents::api::Command::Stop { agents, .. },
+        } => agents.len() > 1,
+        _ => false,
+    };
+    if multi {
+        return Err(Error::new(
+            "invocation",
+            "multiple targets must be dispatched through the multi-item batch path",
+        ));
+    }
+    Ok(())
 }
 
 #[expect(
@@ -137,6 +194,7 @@ pub(crate) fn command_waiting(
     use crate::interface::cli::{
         Command, GatewayCommand, ManagerCommand, OperationCommand, ProcessCommand,
     };
+    ensure_single_selector(&cli.command)?;
     if let Command::Trace { command } = &cli.command
         && command.all_projects()
     {
@@ -163,6 +221,7 @@ pub(crate) fn command_waiting(
         command:
             WorkspaceCommand::Remove {
                 workspace,
+                workspaces: _,
                 removal,
                 dry_run,
                 confirm,
@@ -187,7 +246,11 @@ pub(crate) fn command_waiting(
                     "remove --dry-run cannot combine --keep, --discard-changes, --forget, confirmation, request IDs, --no-wait or --allow-self-stop",
                 ));
             }
-            return assessment::inspect(cli, &root, &select(&root, workspace.as_deref())?);
+            return assessment::inspect(
+                cli,
+                &root,
+                &select(&root, workspace.first().map(String::as_str))?,
+            );
         }
     }
     #[cfg(unix)]
@@ -251,12 +314,13 @@ pub(crate) fn command_waiting(
         Command::Process {
             command:
                 ProcessCommand::Stop {
-                    execution: Some(execution),
+                    execution,
                     allow_self_stop,
                     check_replacement,
                     ..
                 },
-        } => {
+        } if !execution.is_empty() => {
+            let execution = &execution[0];
             let assessment = if *check_replacement {
                 let assessment =
                     check_compose_replacement(&root, execution, cli.config.as_deref())?;
@@ -280,7 +344,7 @@ pub(crate) fn command_waiting(
                     ..
                 },
         } => {
-            let workspace = select(&root, workspace.as_deref())?;
+            let workspace = select(&root, workspace.first().map(String::as_str))?;
             let result = caller::stop(
                 &root,
                 caller::Action::Workspace {
@@ -306,7 +370,7 @@ pub(crate) fn command_waiting(
         } => {
             if let Some(result) = close_from_inside(
                 &root,
-                &select(&root, workspace.as_deref())?,
+                &select(&root, workspace.first().map(String::as_str))?,
                 removal,
                 confirm.as_deref(),
                 *allow_self_stop,
@@ -425,7 +489,7 @@ pub(crate) fn command_waiting(
                     ..
                 },
         } if !removal.selection().is_empty() => {
-            let workspace = select(&root, workspace.as_deref())?;
+            let workspace = select(&root, workspace.first().map(String::as_str))?;
             if let Some(confirm) = confirm {
                 stop_before_removal(
                     &root,
@@ -444,13 +508,9 @@ pub(crate) fn command_waiting(
             }
         }
         Command::Process {
-            command:
-                ProcessCommand::Stop {
-                    execution: Some(execution),
-                    ..
-                },
-        } => Action::StopExecution {
-            execution: execution.clone(),
+            command: ProcessCommand::Stop { execution, .. },
+        } if !execution.is_empty() => Action::StopExecution {
+            execution: execution[0].clone(),
             reason: None,
         },
         Command::Process {
@@ -467,7 +527,7 @@ pub(crate) fn command_waiting(
                     ..
                 },
         } => Action::StopWorkspace {
-            workspace: select(&root, workspace.as_deref())?,
+            workspace: select(&root, workspace.first().map(String::as_str))?,
             request_id: request_id.clone().map_or_else(model::id, Ok)?,
         },
         Command::Process {
@@ -495,7 +555,7 @@ pub(crate) fn command_waiting(
             command:
                 WorkspaceCommand::Create {
                     initial,
-                    name,
+                    names,
                     path,
                     branch,
                     existing_branch,
@@ -510,6 +570,9 @@ pub(crate) fn command_waiting(
                     ..
                 },
         } => {
+            let name = names
+                .first()
+                .ok_or_else(|| Error::new("invocation", "select at least one workspace"))?;
             let (settings, uses_gate) =
                 creation_settings(&project.root, cli.config.as_deref(), provider.as_deref())?;
             Action::Create {
@@ -559,7 +622,7 @@ pub(crate) fn command_waiting(
         } => {
             let (workspace, operation, generation) = crate::checkout::preparation::pin(
                 &root,
-                workspace.as_deref(),
+                workspace.first().map(String::as_str),
                 operation.as_deref(),
                 generation.as_deref(),
             )?;
@@ -587,7 +650,7 @@ pub(crate) fn command_waiting(
                     ..
                 },
         } => Action::Remove {
-            workspace: select(&root, workspace.as_deref())?,
+            workspace: select(&root, workspace.first().map(String::as_str))?,
             delete_checkout: false,
             discard_changes: false,
             confirm: None,
@@ -602,7 +665,7 @@ pub(crate) fn command_waiting(
                     ..
                 },
         } => Action::DataReset {
-            workspace: select(&root, workspace.as_deref())?,
+            workspace: select(&root, workspace.first().map(String::as_str))?,
             confirm: confirm.clone(),
             request_id: request_id.clone().map_or_else(model::id, Ok)?,
         },
@@ -657,24 +720,30 @@ pub(crate) fn command_waiting(
             command: OperationCommand::List { workspace, page },
         } => workspace_collection("operation_list", workspace.as_deref(), page.clone())?,
         Command::Workspace {
-            command: WorkspaceCommand::Show { workspace },
+            command: WorkspaceCommand::Show { workspace, .. },
         } => Action::Status {
-            workspace: select(&root, workspace.as_deref())?,
+            workspace: select(&root, workspace.first().map(String::as_str))?,
         },
         Command::Operation {
-            command: OperationCommand::Show { id },
+            command: OperationCommand::Show { ids },
         } => Action::Operation {
-            operation: id.clone(),
+            operation: ids
+                .first()
+                .ok_or_else(|| Error::new("invocation", "select at least one operation"))?
+                .clone(),
         },
         Command::Operation {
             command:
                 OperationCommand::Cancel {
-                    id,
+                    ids,
                     generation,
                     reason,
                 },
         } => Action::Cancel {
-            operation: id.clone(),
+            operation: ids
+                .first()
+                .ok_or_else(|| Error::new("invocation", "select at least one operation"))?
+                .clone(),
             generation: generation.clone(),
             reason: reason.clone(),
             origin: model::Origin::current(),

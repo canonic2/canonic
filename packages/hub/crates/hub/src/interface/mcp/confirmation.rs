@@ -196,27 +196,46 @@ fn digest(cli: &Cli) -> Step {
     {
         removal.reviewed_stops = Some(super::commands::Arguments(data).strings("stops"));
     }
+    let pinned_workspaces: Vec<String> = if data["batch"] == true {
+        super::commands::Arguments(data).strings("workspace_ids")
+    } else {
+        data["workspace_id"]
+            .as_str()
+            .map_or_default(|id| vec![id.to_owned()])
+    };
     match &mut confirmed.command {
         Command::Workspace {
             command:
                 WorkspaceCommand::Remove {
-                    confirm, workspace, ..
+                    confirm,
+                    workspace,
+                    workspaces,
+                    ..
                 }
                 | WorkspaceCommand::DataReset {
-                    confirm, workspace, ..
+                    confirm,
+                    workspace,
+                    workspaces,
+                    ..
                 },
         } => {
             *confirm = Some(digest.to_owned());
-            *workspace = data["workspace_id"].as_str().map(str::to_owned);
+            *workspace = pinned_workspaces;
+            workspaces.clear();
         }
         _ => unreachable!("only digest-confirmed commands are previewed"),
     }
-    let mut message = crate::interface::output::cleanup_review(
-        &cli.command,
-        data,
-        crate::interface::output::Style::plain(true),
-    );
-    if let Some(workspace) = data["workspace_id"].as_str()
+    let mut message = if data["batch"] == true {
+        crate::interface::batch::render(data).0
+    } else {
+        crate::interface::output::cleanup_review(
+            &cli.command,
+            data,
+            crate::interface::output::Style::plain(true),
+        )
+    };
+    if data["batch"] != true
+        && let Some(workspace) = data["workspace_id"].as_str()
         && let Some(details) =
             crate::interface::output::cleanup_command(&confirmed, &cli.command, workspace, true)
         && details.len() <= 4096
@@ -249,17 +268,46 @@ fn terminal_command(name: &str, arguments: &Value, cli: &Cli) -> std::io::Result
     let command = match name {
         "plugin_workflow_run" | "plugin_workflow_resume" => workflow_terminal(&cli.command)?,
         "workspace_remove" | "workspace_data_reset" => {
-            let workspace = match &cli.command {
+            let workspaces = match &cli.command {
                 Command::Workspace {
                     command:
-                        WorkspaceCommand::Remove { workspace, .. }
-                        | WorkspaceCommand::DataReset { workspace, .. },
-                } => workspace.as_deref(),
-                _ => None,
-            }
-            .ok_or_else(|| std::io::Error::other("reviewed workspace is missing"))?;
-            return crate::interface::output::cleanup_command(cli, &cli.command, workspace, false)
+                        WorkspaceCommand::Remove {
+                            workspace,
+                            workspaces,
+                            ..
+                        }
+                        | WorkspaceCommand::DataReset {
+                            workspace,
+                            workspaces,
+                            ..
+                        },
+                } => crate::interface::batch::combine_selectors(workspace, workspaces),
+                _ => Vec::new(),
+            };
+            if workspaces.len() > 1 {
+                let sub = if name == "workspace_remove" {
+                    "remove"
+                } else {
+                    "data-reset"
+                };
+                let args = workspaces
+                    .iter()
+                    .map(|ws| shell_quote(ws))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("workspace {sub} {args}")
+            } else {
+                let workspace = workspaces
+                    .first()
+                    .ok_or_else(|| std::io::Error::other("reviewed workspace is missing"))?;
+                return crate::interface::output::cleanup_command(
+                    cli,
+                    &cli.command,
+                    workspace,
+                    false,
+                )
                 .ok_or_else(|| std::io::Error::other("could not resolve the cleanup command"));
+            }
         }
         "process_stop" => match arguments["execution"].as_str() {
             Some(execution) => format!(

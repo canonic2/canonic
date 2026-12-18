@@ -33,7 +33,10 @@ enum Input {
     },
     #[serde(rename = "registry_remove")]
     RegistryRemove {
-        name: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        names: Option<Vec<String>>,
         #[serde(default)]
         scope: Scope,
     },
@@ -52,7 +55,10 @@ enum Input {
     },
     #[serde(rename = "policy_reject")]
     Reject {
-        proposal_id: String,
+        #[serde(default)]
+        proposal_id: Option<String>,
+        #[serde(default)]
+        proposal_ids: Option<Vec<String>>,
         reason: Option<String>,
     },
     #[serde(rename = "mcp_setup")]
@@ -492,9 +498,21 @@ fn prepare_operation(
                 location: &location,
             },
         )?,
-        Input::RegistryRemove { name, scope } => {
-            registry(context, scope, registries::Change::Remove { name: &name })?
-        }
+        Input::RegistryRemove { name, names, scope } => match (name, names) {
+            (Some(name), None) => {
+                registry(context, scope, registries::Change::Remove { name: &name })?
+            }
+            (None, Some(names)) => registry(
+                context,
+                scope,
+                registries::Change::RemoveMany { names: &names },
+            )?,
+            _ => {
+                return Err(Error::Invalid(
+                    "supply either name or names for registry_remove",
+                ));
+            }
+        },
         Input::RegistryDefault { name, scope } => {
             registry(context, scope, registries::Change::Default { name: &name })?
         }
@@ -509,9 +527,19 @@ fn prepare_operation(
         }
         Input::Reject {
             proposal_id,
+            proposal_ids,
             reason,
         } => {
-            let plan = policy::Reject::new(context, &proposal_id, reason.as_deref())?;
+            let (ids, batch) = match (proposal_id, proposal_ids) {
+                (Some(id), None) => (vec![id], false),
+                (None, Some(ids)) => (ids, true),
+                _ => {
+                    return Err(Error::Invalid(
+                        "supply either proposal_id or proposal_ids for policy_reject",
+                    ));
+                }
+            };
+            let plan = policy::Reject::new_many(context, &ids, batch, reason.as_deref())?;
             let review = plan.review();
             (Operation::Reject(plan), review)
         }

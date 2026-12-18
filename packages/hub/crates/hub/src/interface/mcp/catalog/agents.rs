@@ -44,9 +44,9 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         "agent_show",
-        "Show a host-thread agent with its capabilities, or a live agent terminal with its execution state and attach command.",
-        &["workspace", "agent", "refresh"],
-        &["agent"],
+        "Show one or more host-thread agents with their capabilities, or live agent terminals with execution state and attach commands.",
+        &["workspace", "agent", "agents", "refresh"],
+        &[],
     ),
     (
         "agent_message",
@@ -68,9 +68,15 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         "agent_stop",
-        "Stop a terminal this connection started, return a process_stop action for other terminals, or end a host thread and archive it where supported.",
-        &["workspace", "agent", "if_operation_sequence", "request_id"],
-        &["agent"],
+        "Stop terminals this connection started, return process_stop actions for other terminals, or end host threads and archive them where supported.",
+        &[
+            "workspace",
+            "agent",
+            "agents",
+            "if_operation_sequence",
+            "request_id",
+        ],
+        &[],
     ),
     (
         "agent_terminal_read",
@@ -103,6 +109,10 @@ fn text(description: &str) -> Value {
     json!({"type":"string","description":description})
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "All agent MCP parameter schemas stay in one lookup table"
+)]
 fn schema(tool: &str, field: &str) -> Value {
     match field {
         "kind" if tool == "agent_report" => {
@@ -127,9 +137,19 @@ fn schema(tool: &str, field: &str) -> Value {
         "agent" if tool == "agent_message" => text(
             "Agent ID, or the execution ID agent_start returned for a terminal this connection started.",
         ),
-        "agent" if tool == "agent_show" => text("Agent ID or terminal execution ID."),
-        "agent" if tool == "agent_stop" => text("Agent ID or terminal execution ID."),
+        "agent" if tool == "agent_show" => {
+            text("Agent ID or terminal execution ID; give this or agents.")
+        }
+        "agent" if tool == "agent_stop" => {
+            text("Agent ID or terminal execution ID; give this or agents.")
+        }
         "agent" => text("Agent ID."),
+        "agents" if tool == "agent_show" => super::batch_strings(
+            "Agent IDs or terminal execution IDs to inspect in parallel; excludes agent.",
+        ),
+        "agents" if tool == "agent_stop" => super::batch_strings(
+            "Agent IDs or terminal execution IDs to stop in parallel; excludes agent, if_operation_sequence and request_id.",
+        ),
         "execution" if tool == "agent_wait" => text(
             "Execution ID returned by agent_start or hub agent start; any same-user terminal of this project.",
         ),

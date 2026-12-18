@@ -202,6 +202,26 @@ impl Protocol {
                 crate::schema::validate(&definition["inputSchema"], &arguments)
             {
                 Err(error)
+            } else if let Some(items) = match crate::batch::expand_mcp(&name, &arguments) {
+                Ok(items) => items,
+                Err(error) => {
+                    return json!({"jsonrpc":"2.0","id":id,"result":presentation::tool_result(&name, Err(error), admitted.elapsed())});
+                }
+            } {
+                let outcomes = crate::batch::parallel_map(items, |item_args| {
+                    let reader = reader.clone();
+                    let mut client = client.clone();
+                    let name = name.clone();
+                    async move {
+                        if managed {
+                            client.call(&name, item_args).await
+                        } else {
+                            reader.call(&name, item_args).await
+                        }
+                    }
+                })
+                .await;
+                Ok(crate::batch::envelope(outcomes))
             } else if managed {
                 client.call(&name, arguments).await
             } else if name == "target_list" && arguments["compact"] != true {
@@ -231,7 +251,18 @@ impl Protocol {
             let arguments = request["params"]["arguments"].clone();
             return Some(Box::pin(async move {
                 let started = Instant::now();
-                let result = crate::builds::config(&name, &arguments);
+                let result = match crate::batch::expand_mcp(&name, &arguments) {
+                    Err(error) => Err(error),
+                    Ok(Some(items)) => {
+                        let outcomes = crate::batch::parallel_map(items, |item_args| {
+                            let name = name.clone();
+                            async move { crate::builds::config(&name, &item_args) }
+                        })
+                        .await;
+                        Ok(crate::batch::envelope(outcomes))
+                    }
+                    Ok(None) => crate::builds::config(&name, &arguments),
+                };
                 json!({"jsonrpc":"2.0","id":id,"result":presentation::tool_result(&name,result,started.elapsed())})
             }));
         }
@@ -290,7 +321,19 @@ impl Protocol {
         ));
         Some(Box::pin(async move {
             let started = Instant::now();
-            let result = client.call(&name, arguments).await;
+            let result = match crate::batch::expand_mcp(&name, &arguments) {
+                Err(error) => Err(error),
+                Ok(Some(items)) => {
+                    let outcomes = crate::batch::parallel_map(items, |item_args| {
+                        let mut client = client.clone();
+                        let name = name.clone();
+                        async move { client.call(&name, item_args).await }
+                    })
+                    .await;
+                    Ok(crate::batch::envelope(outcomes))
+                }
+                Ok(None) => client.call(&name, arguments).await,
+            };
             json!({"jsonrpc":"2.0","id":id,"result":presentation::tool_result(&name, result, started.elapsed())})
         }))
     }

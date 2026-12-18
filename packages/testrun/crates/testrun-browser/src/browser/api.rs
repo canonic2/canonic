@@ -533,7 +533,38 @@ pub fn extend(tools: &mut Vec<Value>) {
         }
         tool["inputSchema"] = json!({"type":"object","anyOf":[mobile,browser]});
     }
-    tools.push(json!({"name":"cancel","description":"Request cancellation of a retained browser action; dispatched effects are never undone or replayed","inputSchema":object(json!({"targetId":target,"actionId":{"type":"string","format":"uuid"}}), &["targetId","actionId"]),"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}}));
+    tools.push(cancel_tool(target));
+}
+
+fn cancel_tool(target: Value) -> Value {
+    let mut schema = object(
+        json!({
+            "targetId": target,
+            "actionId": {"type": "string", "format": "uuid"},
+            "actionIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "uniqueItems": true,
+                "items": {"type": "string", "format": "uuid"}
+            }
+        }),
+        &["targetId"],
+    );
+    schema["if"] = json!({"required": ["actionId"]});
+    schema["then"] = json!({"not": {"required": ["actionIds"]}});
+    schema["else"] = json!({"required": ["actionIds"]});
+    json!({
+        "name": "cancel",
+        "description": "Request cancellation of a retained browser action; dispatched effects are never undone or replayed",
+        "inputSchema": schema,
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true
+        }
+    })
 }
 
 pub fn selected(name: &str, args: &Value) -> bool {

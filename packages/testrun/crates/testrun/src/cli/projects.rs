@@ -25,9 +25,10 @@ pub(super) enum ProjectCommand {
         #[command(flatten)]
         page: super::arguments::PageArgs,
     },
-    /// Show a named application's configuration.
+    /// Show one or more named applications' configurations.
     Show {
-        project: String,
+        #[arg(required = true)]
+        projects: Vec<String>,
         #[arg(long, default_value = ".")]
         root: PathBuf,
     },
@@ -76,28 +77,55 @@ pub(super) enum ProjectCommand {
         replace: bool,
     },
 }
+#[expect(
+    clippy::too_many_lines,
+    reason = "Project CLI subcommands share config resolution and multi-target dispatch"
+)]
 pub(super) async fn run(
     command: ProjectCommand,
     config: Option<PathBuf>,
-    target: Option<String>,
+    targets: Vec<String>,
     machine: bool,
 ) -> Result<()> {
     let config = super::config_path(config)?;
+    let single_target = |targets: Vec<String>| -> Result<Option<String>> {
+        if targets.len() > 1 {
+            return Err(Error::invalid("This command accepts at most one --target"));
+        }
+        Ok(targets.into_iter().next())
+    };
     let (name, mut args) = match command {
-        ProjectCommand::Discover { root, paths, page } => ("project_discover", {
-            let mut args = json!({"root":canonical(root)?,"paths":paths});
-            page.add_to(&mut args);
-            args
-        }),
-        ProjectCommand::List { root, page } => ("project_list", {
-            let mut args = json!({"root":canonical(root)?});
-            page.add_to(&mut args);
-            args
-        }),
-        ProjectCommand::Show { root, project } => (
-            "project_show",
-            json!({"root":canonical(root)?,"project":project}),
-        ),
+        ProjectCommand::Discover { root, paths, page } => {
+            single_target(targets)?;
+            ("project_discover", {
+                let mut args = json!({"root":canonical(root)?,"paths":paths});
+                page.add_to(&mut args);
+                args
+            })
+        }
+        ProjectCommand::List { root, page } => {
+            single_target(targets)?;
+            ("project_list", {
+                let mut args = json!({"root":canonical(root)?});
+                page.add_to(&mut args);
+                args
+            })
+        }
+        ProjectCommand::Show { root, projects } => {
+            single_target(targets)?;
+            let projects = crate::batch::validate_items(&projects)?;
+            if projects.len() == 1 {
+                (
+                    "project_show",
+                    json!({"root":canonical(root)?,"project":projects[0]}),
+                )
+            } else {
+                (
+                    "project_show",
+                    json!({"root":canonical(root)?,"projects":projects}),
+                )
+            }
+        }
         ProjectCommand::Open {
             profile,
             project,
@@ -105,8 +133,15 @@ pub(super) async fn run(
             root,
         } => ("project_open", {
             let mut args = selection(profile, project, app_profile, root)?;
-            args["targetId"] =
-                json!(target.ok_or_else(|| Error::invalid("project open requires --target"))?);
+            if targets.is_empty() {
+                return Err(Error::invalid("project open requires --target"));
+            }
+            let targets = crate::batch::validate_items(&targets)?;
+            if targets.len() == 1 {
+                args["targetId"] = json!(targets[0]);
+            } else {
+                args["targetIds"] = json!(targets);
+            }
             args
         }),
         ProjectCommand::Status {
@@ -114,11 +149,14 @@ pub(super) async fn run(
             project,
             app_profile,
             root,
-        } => ("project_status", {
-            let mut args = selection(profile, project, app_profile, root)?;
-            args["targetId"] = json!(target);
-            args
-        }),
+        } => {
+            let target = single_target(targets)?;
+            ("project_status", {
+                let mut args = selection(profile, project, app_profile, root)?;
+                args["targetId"] = json!(target);
+                args
+            })
+        }
         ProjectCommand::Start {
             profile,
             project,
@@ -132,6 +170,7 @@ pub(super) async fn run(
             launch,
             replace,
         } => {
+            let target = single_target(targets)?;
             let mut value = selection(profile, project, app_profile, root)?;
             value.as_object_mut().unwrap().extend(json!({"config":config,"task":task,"check":check,"submissionId":submission_id,"prepare":prepare,"install":install,"launch":launch,"replace":replace,"targetId":target}).as_object().unwrap().clone());
             let mut request: Request = serde_json::from_value(value)
@@ -145,7 +184,20 @@ pub(super) async fn run(
         map.insert("config".into(), json!(config));
         map.retain(|_, v| !v.is_null());
     }
-    let result = if matches!(name, "project_list" | "project_show" | "project_discover") {
+    let result = if let Some(items) = crate::batch::expand_mcp(name, &args)? {
+        let outcomes = if matches!(name, "project_list" | "project_show" | "project_discover") {
+            crate::batch::parallel_map(items, |item_args| async move {
+                crate::builds::config(name, &item_args)
+            })
+            .await
+        } else {
+            crate::batch::parallel_map(items, |item_args| async move {
+                crate::managed::Client::new().call(name, item_args).await
+            })
+            .await
+        };
+        crate::batch::envelope(outcomes)
+    } else if matches!(name, "project_list" | "project_show" | "project_discover") {
         crate::builds::config(name, &args)?
     } else {
         crate::managed::Client::new().call(name, args).await?

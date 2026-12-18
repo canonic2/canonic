@@ -139,6 +139,28 @@ fn configuration_review(value: &Value) -> Option<String> {
             text.push_str("Installed packs keep their source and policy.\n");
             text
         }
+        "remove_many" => {
+            let aliases: Vec<String> = value["aliases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(label)
+                .collect();
+            let mut text = format!(
+                "Remove {} registries ({}) from {}\nInstalled packs keep their source.\n",
+                aliases.len(),
+                aliases.join(", "),
+                scope(value),
+            );
+            if value["default"]["before"] != value["default"]["after"] {
+                let _ = writeln!(
+                    text,
+                    "The default registry becomes {}.",
+                    label(&value["default"]["after"])
+                );
+            }
+            text
+        }
         "remove" => {
             let mut text = format!(
                 "Remove registry {alias} from {}\n  {}\nInstalled packs keep their source.\n",
@@ -185,6 +207,20 @@ pub(super) fn receipt(value: &Value) -> String {
         Some("add") => format!("Registered {alias} for {}.", scope(value)),
         Some("replace") => format!("Replaced registry {alias} for {}.", scope(value)),
         Some("remove") => format!("Removed registry {alias} from {}.", scope(value)),
+        Some("remove_many") => {
+            let aliases: Vec<String> = value["aliases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(label)
+                .collect();
+            format!(
+                "Removed {} registries ({}) from {}.",
+                aliases.len(),
+                aliases.join(", "),
+                scope(value)
+            )
+        }
         Some("default") => format!("{alias} is the default registry for {}.", scope(value)),
         Some("adopt-versioned-trust") => format!(
             "Trusted delegated registry roles for {alias} across this user's projects. Known revoked artifacts are blocked; policy permissions require separate review."

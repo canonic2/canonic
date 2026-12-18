@@ -85,7 +85,7 @@ fn report(name: &str, arguments: &Value) -> Option<crate::features::reporting::C
     }
     if name == "report_show" {
         return Some(Command::Show {
-            id: Arguments(arguments).required("id"),
+            ids: Arguments(arguments).items("id", "ids"),
         });
     }
     let page_max = if name == "report_list" {
@@ -129,8 +129,8 @@ fn report(name: &str, arguments: &Value) -> Option<crate::features::reporting::C
 fn process(name: &str, get: &Arguments<'_>) -> Option<ProcessCommand> {
     Some(match name {
         "process_stop" => ProcessCommand::Stop {
-            workspace: get.text("workspace"),
-            execution: get.text("execution"),
+            workspace: get.items("workspace", "workspaces"),
+            execution: get.items("execution", "executions"),
             request_id: get.text("request_id"),
             allow_self_stop: get.flag("allow_self_stop"),
             check_replacement: get.flag("check_replacement"),
@@ -202,13 +202,14 @@ fn workspaces(name: &str, get: &Arguments<'_>) -> Option<Command> {
         },
         "workspace_show" => Command::Workspace {
             command: crate::interface::cli::WorkspaceCommand::Show {
-                workspace: get.text("workspace"),
+                workspace: get.items("workspace", "workspaces"),
+                workspaces: Vec::new(),
             },
         },
         "status" => Command::Status,
         "operation_show" => Command::Operation {
             command: OperationCommand::Show {
-                id: get.required("id"),
+                ids: get.items("id", "ids"),
             },
         },
         "operation_list" => Command::Operation {
@@ -220,7 +221,7 @@ fn workspaces(name: &str, get: &Arguments<'_>) -> Option<Command> {
         "workspace_create" => Command::Workspace {
             command: crate::interface::cli::WorkspaceCommand::Create {
                 initial: initial(get.0),
-                name: get.required("name"),
+                names: get.items("name", "names"),
                 path: get.path("path"),
                 branch: get.text("branch"),
                 existing_branch: get.text("existing_branch"),
@@ -239,7 +240,8 @@ fn workspaces(name: &str, get: &Arguments<'_>) -> Option<Command> {
         },
         "workspace_prepare" => Command::Workspace {
             command: crate::interface::cli::WorkspaceCommand::Prepare {
-                workspace: get.text("workspace"),
+                workspace: get.items("workspace", "workspaces"),
+                workspaces: Vec::new(),
                 operation: get.text("operation"),
                 generation: get.text("generation"),
                 request_id: get.text("request_id"),
@@ -260,7 +262,8 @@ fn workspaces(name: &str, get: &Arguments<'_>) -> Option<Command> {
         },
         "workspace_remove" => Command::Workspace {
             command: crate::interface::cli::WorkspaceCommand::Remove {
-                workspace: get.text("workspace"),
+                workspace: get.items("workspace", "workspaces"),
+                workspaces: Vec::new(),
                 removal: crate::interface::cli::RemovalOptions {
                     keep: get
                         .strings("keep")
@@ -285,7 +288,8 @@ fn workspaces(name: &str, get: &Arguments<'_>) -> Option<Command> {
         },
         "workspace_data_reset" => Command::Workspace {
             command: crate::interface::cli::WorkspaceCommand::DataReset {
-                workspace: get.text("workspace"),
+                workspace: get.items("workspace", "workspaces"),
+                workspaces: Vec::new(),
                 confirm: None,
                 request_id: get.text("request_id"),
                 no_wait: get.flag("no_wait"),
@@ -293,7 +297,7 @@ fn workspaces(name: &str, get: &Arguments<'_>) -> Option<Command> {
         },
         "operation_cancel" => Command::Operation {
             command: OperationCommand::Cancel {
-                id: get.required("id"),
+                ids: get.items("id", "ids"),
                 generation: get.text("generation"),
                 reason: get.text("reason"),
             },
@@ -353,7 +357,11 @@ fn project(name: &str, get: &Arguments<'_>) -> Option<Command> {
 }
 
 /// Reject argument combinations that the equivalent CLI command refuses.
-pub(super) fn conflict(name: &str, arguments: &Value) -> Option<String> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "One conflict table keeps CLI and MCP mutual-exclusion rules together"
+)]
+pub(crate) fn conflict(name: &str, arguments: &Value) -> Option<String> {
     /// Argument pairs: both given, or the first given without the second.
     type Pairs = &'static [(&'static str, &'static str)];
     // A call carries no client working directory to resolve a relative path
@@ -377,6 +385,165 @@ pub(super) fn conflict(name: &str, arguments: &Value) -> Option<String> {
             message.replace("--", "").replace('-', "_")
         ));
     }
+    let given = |field: &str| argument_given(arguments, field);
+    let xor_required = |single: &str, plural: &str| -> Option<String> {
+        match (given(single), given(plural)) {
+            (true, true) => Some(format!(
+                "{name} cannot combine {single} with {plural}; pass only one of them."
+            )),
+            (false, false) => Some(format!("{name} needs {single} or {plural}.")),
+            _ => None,
+        }
+    };
+    let xor_optional = |single: &str, plural: &str| -> Option<String> {
+        (given(single) && given(plural)).then(|| {
+            format!("{name} cannot combine {single} with {plural}; pass only one of them.")
+        })
+    };
+    let multi = |plural: &str| {
+        arguments[plural]
+            .as_array()
+            .is_some_and(|items| items.len() > 1)
+    };
+    match name {
+        "workspace_create" => {
+            if let Some(error) = xor_required("name", "names") {
+                return Some(error);
+            }
+            if multi("names") {
+                for field in [
+                    "path",
+                    "branch",
+                    "existing_branch",
+                    "request_id",
+                    "deferred",
+                ] {
+                    if given(field) {
+                        return Some(format!(
+                            "workspace_create cannot combine multiple names with {field}."
+                        ));
+                    }
+                }
+            }
+        }
+        "workspace_remove" | "workspace_remove_preview" => {
+            if let Some(error) = xor_optional("workspace", "workspaces") {
+                return Some(error);
+            }
+            if multi("workspaces") {
+                for field in ["request_id", "allow_self_stop"] {
+                    if given(field) {
+                        return Some(format!(
+                            "{name} cannot combine multiple workspaces with {field}."
+                        ));
+                    }
+                }
+            }
+        }
+        "workspace_show" => {
+            if let Some(error) = xor_optional("workspace", "workspaces") {
+                return Some(error);
+            }
+        }
+        "workspace_prepare" => {
+            if let Some(error) = xor_optional("workspace", "workspaces") {
+                return Some(error);
+            }
+            if multi("workspaces") {
+                for field in ["operation", "generation", "request_id", "deferred"] {
+                    if given(field) {
+                        return Some(format!(
+                            "workspace_prepare cannot combine multiple workspaces with {field}."
+                        ));
+                    }
+                }
+            }
+        }
+        "workspace_data_reset" => {
+            if let Some(error) = xor_optional("workspace", "workspaces") {
+                return Some(error);
+            }
+            if multi("workspaces") && given("request_id") {
+                return Some(
+                    "workspace_data_reset cannot combine multiple workspaces with request_id."
+                        .to_owned(),
+                );
+            }
+        }
+        "operation_show" => {
+            if let Some(error) = xor_required("id", "ids") {
+                return Some(error);
+            }
+            if multi("ids") && arguments["wait_ms"].as_u64().is_some_and(|ms| ms > 0) {
+                return Some("operation_show cannot combine multiple ids with wait_ms.".to_owned());
+            }
+        }
+        "operation_cancel" => {
+            if let Some(error) = xor_required("id", "ids") {
+                return Some(error);
+            }
+            if multi("ids") && given("generation") {
+                return Some(
+                    "operation_cancel cannot combine multiple ids with generation.".to_owned(),
+                );
+            }
+        }
+        "report_show"
+        | "task_step_remove"
+        | "task_step_remove_preview"
+        | "task_check_remove"
+        | "task_check_remove_preview"
+        | "task_note_remove"
+        | "task_note_remove_preview" => {
+            if let Some(error) = xor_required("id", "ids") {
+                return Some(error);
+            }
+        }
+        "agent_show" => {
+            if let Some(error) = xor_required("agent", "agents") {
+                return Some(error);
+            }
+        }
+        "agent_stop" => {
+            if let Some(error) = xor_required("agent", "agents") {
+                return Some(error);
+            }
+            if multi("agents") {
+                for field in ["if_operation_sequence", "request_id"] {
+                    if given(field) {
+                        return Some(format!(
+                            "agent_stop cannot combine multiple agents with {field}."
+                        ));
+                    }
+                }
+            }
+        }
+        "plugin_show"
+        | "plugin_disable"
+        | "plugin_disable_preview"
+        | "plugin_reset"
+        | "plugin_reset_preview" => {
+            if let Some(error) = xor_required("plugin", "plugins") {
+                return Some(error);
+            }
+        }
+        "plugin_binding_remove" | "plugin_binding_remove_preview" => {
+            if let Some(error) = xor_required("binding", "bindings") {
+                return Some(error);
+            }
+        }
+        "plugin_workflow_show" | "plugin_workflow_abandon" => {
+            if let Some(error) = xor_required("operation", "operations") {
+                return Some(error);
+            }
+        }
+        "proxy_disconnect" => {
+            if let Some(error) = xor_required("connection_id", "connection_ids") {
+                return Some(error);
+            }
+        }
+        _ => {}
+    }
     let (conflicts, requirements): (Pairs, Pairs) = match name {
         "workspace_remove" => (
             &[
@@ -392,8 +559,20 @@ pub(super) fn conflict(name: &str, arguments: &Value) -> Option<String> {
             &[],
         ),
         "process_stop" => (
-            &[("execution", "workspace"), ("execution", "request_id")],
-            &[("check_replacement", "execution")],
+            &[
+                ("execution", "workspace"),
+                ("execution", "workspaces"),
+                ("executions", "workspace"),
+                ("executions", "workspaces"),
+                ("execution", "executions"),
+                ("workspace", "workspaces"),
+                ("execution", "request_id"),
+                ("executions", "request_id"),
+                ("workspaces", "request_id"),
+                ("workspaces", "allow_self_stop"),
+                ("executions", "allow_self_stop"),
+            ],
+            &[],
         ),
         "workspace_create" => (
             &[
@@ -433,13 +612,26 @@ pub(super) fn conflict(name: &str, arguments: &Value) -> Option<String> {
         ),
         _ => return None,
     };
-    let given = |field: &str| argument_given(arguments, field);
     if name == "process_logs" && !given("service") && !given("operation") {
         return Some("process_logs needs service or operation.".to_owned());
     }
     // Unlike the CLI, process_stop never selects the workspace containing the server's folder.
-    if name == "process_stop" && !given("workspace") && !given("execution") {
-        return Some("process_stop needs workspace or execution.".to_owned());
+    if name == "process_stop" {
+        if !given("workspace")
+            && !given("workspaces")
+            && !given("execution")
+            && !given("executions")
+        {
+            return Some(
+                "process_stop needs workspace, workspaces, execution or executions.".to_owned(),
+            );
+        }
+        if given("check_replacement") && !given("execution") && !given("executions") {
+            return Some(
+                "process_stop needs execution or executions when check_replacement is given."
+                    .to_owned(),
+            );
+        }
     }
     if let Some((first, second)) = conflicts
         .iter()
@@ -510,5 +702,15 @@ impl Arguments<'_> {
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Reads either the plural array field or the singular string field as a list.
+    pub(super) fn items(&self, single: &str, plural: &str) -> Vec<String> {
+        let many = self.strings(plural);
+        if many.is_empty() {
+            self.text(single).into_iter().collect()
+        } else {
+            many
+        }
     }
 }

@@ -8,7 +8,7 @@ pub(crate) fn resolve(cli: &Cli) -> Result<Option<Cli>> {
     let Command::Workspace {
         command:
             WorkspaceCommand::Create {
-                name,
+                names,
                 branch,
                 existing_branch,
                 from,
@@ -22,6 +22,9 @@ pub(crate) fn resolve(cli: &Cli) -> Result<Option<Cli>> {
             },
     } = &cli.command
     else {
+        return Ok(None);
+    };
+    let Some(name) = names.first().filter(|_| names.len() == 1) else {
         return Ok(None);
     };
     // Explicit revision choices retain literal workspace-name semantics. URL
@@ -96,7 +99,7 @@ fn apply(
     if let Command::Workspace {
         command:
             WorkspaceCommand::Create {
-                name,
+                names,
                 initial,
                 branch: new_branch,
                 existing_branch: existing,
@@ -106,7 +109,7 @@ fn apply(
             },
     } = &mut resolved.command
     {
-        *name = selected.name;
+        *names = vec![selected.name];
         *initial = original_initial;
         if initial.goal.is_none() && initial.goal_file.is_none() {
             initial.goal = selected.goal;
@@ -173,7 +176,7 @@ fn replay(
     if let Command::Workspace {
         command:
             WorkspaceCommand::Create {
-                name,
+                names,
                 initial,
                 branch,
                 existing_branch,
@@ -183,7 +186,7 @@ fn replay(
             },
     } = &mut replay.command
     {
-        name.clone_from(&arguments.name);
+        *names = vec![arguments.name.clone()];
         *initial = original_initial.clone();
         if initial.goal.is_none() {
             initial.goal = arguments.initial.as_ref().and_then(|i| i.goal.clone());
@@ -219,8 +222,8 @@ fn replay(
 fn cli_name(cli: &Cli) -> String {
     match &cli.command {
         Command::Workspace {
-            command: WorkspaceCommand::Create { name, .. },
-        } => name.clone(),
+            command: WorkspaceCommand::Create { names, .. },
+        } => names.first().cloned().unwrap_or_default(),
         _ => unreachable!("only creation resolves a reference"),
     }
 }

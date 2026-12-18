@@ -107,24 +107,55 @@ fn compact_targets(mut value: Value) -> Value {
         .or_insert(Value::Null);
     value
 }
+#[expect(
+    clippy::too_many_lines,
+    reason = "Top-level CLI dispatch keeps single-target validation and subcommand routing together"
+)]
 pub async fn run(input: CommandLine) -> Result<()> {
     validate_setup_selectors(&input)?;
     let machine = input.machine_output();
+    let targets = input.targets;
+    let single_target = |targets: Vec<String>| -> Result<Option<String>> {
+        if targets.len() > 1 {
+            return Err(Error::invalid("This command accepts at most one --target"));
+        }
+        Ok(targets.into_iter().next())
+    };
     match input.command {
-        Command::Docs(command) => run_documentation(command, machine).await,
-        Command::Init(options) => super::init::run(options, machine),
+        Command::Docs(command) => {
+            single_target(targets)?;
+            run_documentation(command, machine).await
+        }
+        Command::Init(options) => {
+            single_target(targets)?;
+            super::init::run(options, machine)
+        }
         Command::Config {
             project,
             config,
             command,
-        } => super::builds::config(project, config, command, machine),
-        Command::Project { config, command } => {
-            super::projects::run(command, config, input.target, machine).await
+        } => {
+            single_target(targets)?;
+            super::builds::config(project, config, command, machine)
         }
-        Command::Diagnostics(command) => super::diagnostics::run(command, machine).await,
-        Command::Suite(command) => super::suites::run(command, machine).await,
-        Command::Snapshot(command) => super::suites::snapshot(command, machine),
-        Command::Build(command) => run_build_command(command, input.target, machine).await,
+        Command::Project { config, command } => {
+            super::projects::run(command, config, targets, machine).await
+        }
+        Command::Diagnostics(command) => {
+            single_target(targets)?;
+            super::diagnostics::run(command, machine).await
+        }
+        Command::Suite(command) => {
+            single_target(targets)?;
+            super::suites::run(command, machine).await
+        }
+        Command::Snapshot(command) => {
+            single_target(targets)?;
+            super::suites::snapshot(command, machine)
+        }
+        Command::Build(command) => {
+            run_build_command(command, single_target(targets)?, machine).await
+        }
         Command::Setup(options) => super::setup::run_mcp(options, machine, true).await,
         Command::Mcp(McpCommand::Setup(options)) => {
             super::setup::run_mcp(options, machine, false).await
@@ -135,6 +166,7 @@ pub async fn run(input: CommandLine) -> Result<()> {
             default_runner_bundle_id,
             non_interactive,
         }) => {
+            single_target(targets)?;
             let bundle = match runner_bundle_id {
                 Some(id) => crate::host_setup::BundleChange::Set(id),
                 None if default_runner_bundle_id => crate::host_setup::BundleChange::Reset,
@@ -143,14 +175,18 @@ pub async fn run(input: CommandLine) -> Result<()> {
             super::setup::run_signing(runner_team_id, bundle, non_interactive, machine).await
         }
         Command::Mobile(command) => {
-            run_mobile(
-                Mobile {
-                    target: input.target,
-                    command,
-                },
-                machine,
-            )
-            .await
+            if targets.len() > 1 {
+                run_mobile_multi(targets, command, machine).await
+            } else {
+                run_mobile(
+                    Mobile {
+                        target: targets.into_iter().next(),
+                        command,
+                    },
+                    machine,
+                )
+                .await
+            }
         }
         #[cfg(target_os = "macos")]
         Command::NativeIdentity(native) => {
@@ -179,13 +215,16 @@ pub async fn run(input: CommandLine) -> Result<()> {
             "UNSUPPORTED_HOST",
             "Simulator capture requires macOS",
         )),
-        Command::Task(TaskCommand::Stop) => print_result(
-            crate::managed::Client::new().end_task().await?,
-            machine,
-            "Task stop",
-        ),
+        Command::Task(TaskCommand::Stop) => {
+            single_target(targets)?;
+            print_result(
+                crate::managed::Client::new().end_task().await?,
+                machine,
+                "Task stop",
+            )
+        }
         Command::Manager { command } => print_result(
-            crate::managed::manager_command(&command, input.target.as_deref()).await?,
+            crate::managed::manager_command(&command, &targets).await?,
             machine,
             "Manager",
         ),
@@ -203,7 +242,10 @@ pub async fn run(input: CommandLine) -> Result<()> {
             "UNSUPPORTED_HOST",
             "Simulator accessibility requires macOS",
         )),
-        Command::Mcp(McpCommand::Serve { check }) => run_server(check, machine).await,
+        Command::Mcp(McpCommand::Serve { check }) => {
+            single_target(targets)?;
+            run_server(check, machine).await
+        }
     }
 }
 
@@ -270,11 +312,39 @@ async fn run_build_command(
             build_operation("build_status", args, machine).await
         }
         BuildCommand::Cancel {
-            operation_id,
-            submission_id,
+            operation_ids,
+            submission_ids,
         } => {
-            let args = build_arguments(operation_id, submission_id, json!({}));
-            build_operation("build_cancel", args, machine).await
+            let args = if !operation_ids.is_empty() {
+                let ids = crate::batch::validate_items(&operation_ids)?;
+                if ids.len() == 1 {
+                    json!({"operationId": ids[0]})
+                } else {
+                    json!({"operationIds": ids})
+                }
+            } else {
+                let ids = crate::batch::validate_items(&submission_ids)?;
+                if ids.len() == 1 {
+                    json!({"submissionId": ids[0]})
+                } else {
+                    json!({"submissionIds": ids})
+                }
+            };
+            if let Some(items) = crate::batch::expand_mcp("build_cancel", &args)? {
+                let outcomes = crate::batch::parallel_map(items, |item_args| async move {
+                    crate::managed::Client::new()
+                        .call("build_cancel", item_args)
+                        .await
+                })
+                .await;
+                print_result(
+                    crate::batch::envelope(outcomes),
+                    machine,
+                    "Build cancellation",
+                )
+            } else {
+                build_operation("build_cancel", args, machine).await
+            }
         }
     }
 }
@@ -360,11 +430,166 @@ fn validate_setup_selectors(input: &CommandLine) -> Result<()> {
     if matches!(
         &input.command,
         Command::Setup(_) | Command::Mcp(McpCommand::Setup(_))
-    ) && input.target.is_some()
+    ) && !input.targets.is_empty()
     {
         return Err(Error::invalid("Setup does not accept --target"));
     }
     Ok(())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Multi-target mobile CLI commands share one argument mapping and dispatch table"
+)]
+async fn run_mobile_multi(targets: Vec<String>, command: Action, machine: bool) -> Result<()> {
+    let targets = crate::batch::validate_items(&targets)?;
+    let title = operation_name(&command);
+    let (name, args) = match &command {
+        Action::Doctor => ("doctor", json!({"targetIds": targets})),
+        Action::DeveloperMode(DeveloperModeCommand::Reveal) => {
+            ("developer_mode_reveal", json!({"targetIds": targets}))
+        }
+        Action::DeveloperSupport(DeveloperSupportCommand::Install) => {
+            ("developer_support_install", json!({"targetIds": targets}))
+        }
+        Action::Connect {
+            program,
+            engine,
+            mode,
+            context,
+            proxy,
+            android_capture,
+            boot,
+            window,
+            control_path,
+            app_id,
+            setup,
+            prepare_support,
+            runner_team_id,
+            runner_bundle_id,
+            ..
+        } => {
+            if program.kind.is_some() || engine.is_some() {
+                return Err(Error::invalid(
+                    "Multiple --target flags apply only to mobile targets, not browser or program connects",
+                ));
+            }
+            if mode.is_some() || context.is_some() || proxy.is_some() {
+                return Err(Error::invalid(
+                    "--mode, --context and --proxy require --engine",
+                ));
+            }
+            let mut args = json!({"targetIds": targets, "boot": boot, "window": window, "setup": setup, "prepareSupport": prepare_support});
+            for (field, value) in [
+                ("androidCapture", android_capture),
+                ("controlPath", control_path),
+                ("appId", app_id),
+                ("runnerTeamId", runner_team_id),
+                ("runnerBundleId", runner_bundle_id),
+            ] {
+                if let Some(value) = value {
+                    args[field] = json!(value);
+                }
+            }
+            ("connect", args)
+        }
+        Action::Disconnect {
+            save_goal: None,
+            keep_root: false,
+        } => ("disconnect", json!({"targetIds": targets})),
+        Action::Disconnect { .. } => {
+            return Err(Error::invalid(
+                "--save-goal and --keep-root apply only to a single program --target",
+            ));
+        }
+        Action::Browser(BrowserCommand::Disconnect) => {
+            for target in &targets {
+                if !target.starts_with(crate::browser::runtime::TARGET_PREFIX) {
+                    return Err(Error::invalid(
+                        "Browser disconnect takes browser: --target IDs from `testrun browser connect`",
+                    ));
+                }
+            }
+            ("browser_disconnect", json!({"targetIds": targets}))
+        }
+        Action::Network(NetworkCommand::Set {
+            mode,
+            method,
+            timeout_ms,
+        }) => {
+            let mut args = json!({"targetIds": targets, "mode": mode});
+            if let Some(method) = method {
+                args["method"] = json!(method);
+            }
+            if let Some(timeout) = timeout_ms {
+                args["timeoutMs"] = json!(timeout);
+            }
+            ("network_set", args)
+        }
+        Action::App(AppCommand::Install {
+            paths,
+            artifact_ref,
+            replace,
+            play_protect,
+        }) => {
+            let mut args =
+                json!({"targetIds": targets, "replace": replace, "playProtect": play_protect});
+            if paths.len() == 1 {
+                args["path"] = json!(&paths[0]);
+            } else if paths.len() > 1 {
+                let raw: Vec<String> = paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                args["paths"] = json!(crate::batch::validate_items(&raw)?);
+            }
+            if let Some(reference) = artifact_ref {
+                args["artifactRef"] = json!(reference);
+            }
+            ("app_install", args)
+        }
+        Action::App(AppCommand::Uninstall { app_ids }) => {
+            let ids = crate::batch::validate_items(app_ids)?;
+            let mut args = json!({"targetIds": targets});
+            if ids.len() == 1 {
+                args["appId"] = json!(ids[0]);
+            } else {
+                args["appIds"] = json!(ids);
+            }
+            ("app_uninstall", args)
+        }
+        Action::Preview(PreviewCommand::Start { format }) => {
+            let mut args = json!({"targetIds": targets});
+            if let Some(format) = format {
+                args["format"] = json!(format);
+            }
+            ("preview_start", args)
+        }
+        Action::Recording(RecordingCommand::Start { max_duration_ms }) => {
+            let mut args = json!({"targetIds": targets});
+            if let Some(ms) = max_duration_ms {
+                args["maxDurationMs"] = json!(ms);
+            }
+            ("recording_start", args)
+        }
+        _ => {
+            return Err(Error::invalid("This command accepts at most one --target"));
+        }
+    };
+    let mut server = Server::new();
+    server.managed = crate::managed::Client::new();
+    let result = if long_operation(&command) {
+        work(title, machine, server.call(name, args)).await
+    } else {
+        server.call(name, args).await
+    };
+    let cleanup = server.shutdown().await;
+    let value = match (result, cleanup) {
+        (Ok(value), Ok(())) => value,
+        (Err(error), _) => return Err(error),
+        (_, Err(error)) => return Err(error),
+    };
+    print_result(value, machine, title)
 }
 
 async fn run_mobile(mut mobile: Mobile, machine: bool) -> Result<()> {

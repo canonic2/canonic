@@ -115,19 +115,38 @@ pub(crate) fn execute(cli: &Cli, command: &api::Command) -> Result<(Value, Optio
             ));
         }
         api::Command::Show {
-            plugin,
+            plugins,
             root,
             workspace,
         } => {
-            if let Some(provider) = provider_plugin(plugin) {
-                provider.inspect()
+            crate::interface::batch::validate_items(plugins, "plugin")?;
+            let show_one = |plugin: &str| -> Result<Value> {
+                if let Some(provider) = provider_plugin(plugin) {
+                    Ok(provider.inspect())
+                } else {
+                    inspect(
+                        &project.root,
+                        &inspection_checkout(&project, workspace.as_deref())?,
+                        adapter(plugin)?,
+                        root.as_deref(),
+                    )
+                }
+            };
+            if plugins.len() == 1 {
+                show_one(&plugins[0])?
             } else {
-                inspect(
-                    &project.root,
-                    &inspection_checkout(&project, workspace.as_deref())?,
-                    adapter(plugin)?,
-                    root.as_deref(),
-                )?
+                // Preflight every plugin ID before inspecting.
+                for plugin in plugins {
+                    if provider_plugin(plugin).is_none() {
+                        adapter(plugin)?;
+                    }
+                }
+                let outcomes =
+                    crate::interface::batch::parallel_map(None, plugins.clone(), |plugin| {
+                        let result = show_one(&plugin);
+                        crate::interface::batch::ItemOutcome::from_workspace_result(plugin, result)
+                    });
+                crate::interface::batch::envelope(outcomes)
             }
         }
         api::Command::Enable {
@@ -150,21 +169,76 @@ pub(crate) fn execute(cli: &Cli, command: &api::Command) -> Result<(Value, Optio
             json!({"plugin":plugin,"selection":selection,"local":local,"dry_run":dry_run})
         }
         api::Command::Disable {
-            plugin,
+            plugins,
             local,
             dry_run,
         } => {
-            adapter(plugin)?;
-            let selection =
-                configuration::configure(&project.root, plugin, false, &[], *local, *dry_run, &[])?;
-            json!({"plugin":plugin,"selection":selection,"local":local,"dry_run":dry_run})
-        }
-        api::Command::Reset { plugin, dry_run } => {
-            adapter(plugin)?;
-            if !dry_run {
-                configuration::reset(&project.root, plugin)?;
+            crate::interface::batch::validate_items(plugins, "plugin")?;
+            for plugin in plugins {
+                adapter(plugin)?;
             }
-            json!({"plugin":plugin,"reset_local":true,"dry_run":dry_run})
+            if plugins.len() == 1 {
+                let plugin = &plugins[0];
+                let selection = configuration::configure(
+                    &project.root,
+                    plugin,
+                    false,
+                    &[],
+                    *local,
+                    *dry_run,
+                    &[],
+                )?;
+                json!({"plugin":plugin,"selection":selection,"local":local,"dry_run":dry_run})
+            } else {
+                let mut outcomes = Vec::with_capacity(plugins.len());
+                for plugin in plugins {
+                    let result = configuration::configure(
+                        &project.root,
+                        plugin,
+                        false,
+                        &[],
+                        *local,
+                        *dry_run,
+                        &[],
+                    )
+                    .map(|selection| {
+                        json!({"plugin":plugin,"selection":selection,"local":local,"dry_run":dry_run})
+                    });
+                    outcomes.push(crate::interface::batch::ItemOutcome::from_workspace_result(
+                        plugin.clone(),
+                        result,
+                    ));
+                }
+                crate::interface::batch::envelope(outcomes)
+            }
+        }
+        api::Command::Reset { plugins, dry_run } => {
+            crate::interface::batch::validate_items(plugins, "plugin")?;
+            for plugin in plugins {
+                adapter(plugin)?;
+            }
+            if plugins.len() == 1 {
+                let plugin = &plugins[0];
+                if !dry_run {
+                    configuration::reset(&project.root, plugin)?;
+                }
+                json!({"plugin":plugin,"reset_local":true,"dry_run":dry_run})
+            } else {
+                let mut outcomes = Vec::with_capacity(plugins.len());
+                for plugin in plugins {
+                    let result = if *dry_run {
+                        Ok(json!({"plugin":plugin,"reset_local":true,"dry_run":dry_run}))
+                    } else {
+                        configuration::reset(&project.root, plugin)
+                            .map(|()| json!({"plugin":plugin,"reset_local":true,"dry_run":dry_run}))
+                    };
+                    outcomes.push(crate::interface::batch::ItemOutcome::from_workspace_result(
+                        plugin.clone(),
+                        result,
+                    ));
+                }
+                crate::interface::batch::envelope(outcomes)
+            }
         }
         api::Command::Binding {
             command:
@@ -206,20 +280,24 @@ pub(crate) fn execute(cli: &Cli, command: &api::Command) -> Result<(Value, Optio
             workspaces::workflow_apply(&project.state, input)?
         }
         api::Command::Binding {
-            command: api::BindingCommand::Remove { binding, mutation },
+            command: api::BindingCommand::Remove { bindings, mutation },
         } => {
+            crate::interface::batch::validate_items(bindings, "binding")?;
             let (workspace, _) =
                 workspaces::workflow_context(&project, mutation.workspace.as_deref())?;
-            let change = Change {
-                op: "plugin_binding_remove".into(),
-                fields: json!({"id":binding}),
-                key: None,
-            };
+            let changes = bindings
+                .iter()
+                .map(|binding| Change {
+                    op: "plugin_binding_remove".into(),
+                    fields: json!({"id":binding}),
+                    key: None,
+                })
+                .collect();
             workspaces::workflow_apply(
                 &project.state,
                 Input {
                     workspace: workspace.id,
-                    ..mutation_input(mutation, vec![change])
+                    ..mutation_input(mutation, changes)
                 },
             )?
         }

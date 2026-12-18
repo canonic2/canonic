@@ -1,0 +1,842 @@
+//! Multi-item preflight, bounded parallel execution, combined confirmation
+//! digests and uniform batch envelopes for Hub's CLI and MCP surfaces.
+
+use crate::interface::cli::Cli;
+use crate::workspaces::{self, Error, Result};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    fmt::Write as _,
+    path::Path,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+/// Maximum items accepted in one multi-item CLI or MCP invocation.
+pub(crate) const MAX_ITEMS: usize = 64;
+
+/// Maximum concurrent worker threads for independent batch items.
+const MAX_WORKERS: usize = 8;
+
+/// Combines repeatable selector flags and positional targets in caller order.
+pub(crate) fn combine_selectors(flags: &[String], positionals: &[String]) -> Vec<String> {
+    flags.iter().chain(positionals.iter()).cloned().collect()
+}
+
+/// Validates a non-empty, bounded, duplicate-free batch of identifiers.
+pub(crate) fn validate_items(items: &[String], label: &str) -> Result<()> {
+    if items.is_empty() {
+        return Err(Error::new(
+            "invocation",
+            format!("select at least one {label}"),
+        ));
+    }
+    if items.len() > MAX_ITEMS {
+        return Err(Error::new(
+            "invocation",
+            format!(
+                "at most {MAX_ITEMS} {label} items may be selected at once; received {}",
+                items.len()
+            ),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for item in items {
+        if item.trim().is_empty() {
+            return Err(Error::new(
+                "invocation",
+                format!("{label} entries must not be empty"),
+            ));
+        }
+        if !seen.insert(item.as_str()) {
+            return Err(Error::new(
+                "invocation",
+                format!("duplicate {label} in batch: {item}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validates that resolved canonical identifiers contain no duplicates.
+pub(crate) fn validate_unique_resolved(ids: &[String], label: &str) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for id in ids {
+        if !seen.insert(id.as_str()) {
+            return Err(Error::new(
+                "invocation",
+                format!("duplicate {label} in batch: {id}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Resolves every workspace selector to its ID as `(selector, id)` pairs and
+/// refuses the batch when two selectors name the same workspace.
+pub(crate) fn resolve_workspaces(
+    state: &Path,
+    selected: &[String],
+) -> Result<Vec<(String, String)>> {
+    let resolved = selected
+        .iter()
+        .map(|selector| {
+            Ok((
+                selector.clone(),
+                workspaces::select_id(state, Some(selector))?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let ids: Vec<String> = resolved.iter().map(|(_, id)| id.clone()).collect();
+    validate_unique_resolved(&ids, "workspace")?;
+    Ok(resolved)
+}
+
+/// Runs each prepared single-item command in parallel and returns the batch envelope.
+pub(crate) fn run_commands(
+    state_root: Option<&Path>,
+    items: Vec<(String, Cli)>,
+    wait: Option<&workspaces::Wait<'_>>,
+) -> Value {
+    let outcomes = parallel_map(state_root, items, |(item, single)| {
+        ItemOutcome::from_workspace_result(item, workspaces::command_waiting(&single, None, wait))
+    });
+    envelope(outcomes)
+}
+
+/// Runs `work` across `items` concurrently with bounded parallelism while
+/// preserving exact caller input order. When `state_root` is provided on Unix
+/// and no background manager is running, worker threads borrow a shared
+/// in-process `Engine` so they do not contend on the project writer lease.
+pub(crate) fn parallel_map<T, R, F>(state_root: Option<&Path>, items: Vec<T>, work: F) -> Vec<R>
+where
+    T: Send,
+    R: Send,
+    F: Fn(T) -> R + Sync,
+{
+    if items.len() <= 1 {
+        return items.into_iter().map(work).collect();
+    }
+    #[cfg(unix)]
+    let _local = workspaces::manager::transport::Local::enter();
+    #[cfg(unix)]
+    let shared_engine = state_root.and_then(workspaces::manager::transport::share_local);
+    #[cfg(not(unix))]
+    let _ = state_root;
+
+    let count = items.len();
+    let workers = count.min(MAX_WORKERS);
+    let queue: Vec<Mutex<Option<T>>> = items
+        .into_iter()
+        .map(|item| Mutex::new(Some(item)))
+        .collect();
+    let slots: Vec<Mutex<Option<R>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let queue = &queue;
+            let slots = &slots;
+            let next = &next;
+            let work = &work;
+            #[cfg(unix)]
+            let shared_engine = &shared_engine;
+            scope.spawn(move || {
+                #[cfg(unix)]
+                let _borrowed = shared_engine.as_ref().map(|(root, engine)| {
+                    workspaces::manager::transport::Local::borrow(
+                        root.clone(),
+                        std::sync::Arc::clone(engine),
+                    )
+                });
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= count {
+                        break;
+                    }
+                    let item = queue[index]
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take()
+                        .expect("each batch index is claimed once");
+                    let outcome = work(item);
+                    *slots[index]
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
+                }
+            });
+        }
+    });
+
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .expect("every batch slot is populated")
+        })
+        .collect()
+}
+
+/// Deterministic combined digest over an ordered list of `(id, item_digest)` pairs.
+pub(crate) fn combined_digest(kind: &str, items: &[(String, String)]) -> String {
+    let payload = json!({
+        "version": 1,
+        "kind": kind,
+        "items": items
+            .iter()
+            .map(|(id, digest)| json!({"id": id, "digest": digest}))
+            .collect::<Vec<_>>(),
+    });
+    let bytes = serde_json::to_vec(&payload).expect("batch digest serialization");
+    crate::interface::hash::digest(&bytes)
+}
+
+/// One settled item outcome in a multi-item batch envelope.
+pub(crate) struct ItemOutcome {
+    pub(crate) item: String,
+    pub(crate) ok: bool,
+    pub(crate) data: Option<Value>,
+    pub(crate) error: Option<Value>,
+}
+
+impl ItemOutcome {
+    pub(crate) fn success(item: String, data: Value) -> Self {
+        let failed = item_result_failed(&data);
+        Self {
+            item,
+            ok: !failed,
+            data: Some(data),
+            error: None,
+        }
+    }
+
+    pub(crate) fn failure(item: String, code: &str, message: &str, context: &Value) -> Self {
+        Self {
+            item,
+            ok: false,
+            data: None,
+            error: Some(json!({
+                "code": code,
+                "message": message,
+                "context": context,
+            })),
+        }
+    }
+
+    pub(crate) fn from_workspace_result(item: String, result: Result<Value>) -> Self {
+        match result {
+            Ok(data) => Self::success(item, data),
+            Err(error) => {
+                let context = serde_json::to_value(&error).unwrap_or_else(|_| json!({}));
+                Self::failure(item, &error.code, &error.message, &context)
+            }
+        }
+    }
+
+    fn into_json(self) -> Value {
+        if self.ok {
+            json!({
+                "item": self.item,
+                "ok": true,
+                "data": self.data.unwrap_or(Value::Null),
+            })
+        } else if let Some(error) = self.error {
+            json!({
+                "item": self.item,
+                "ok": false,
+                "error": error,
+            })
+        } else {
+            json!({
+                "item": self.item,
+                "ok": false,
+                "data": self.data.unwrap_or(Value::Null),
+            })
+        }
+    }
+}
+
+/// Whether a single-item `Ok(Value)` payload itself represents a partial or failed operation.
+fn item_result_failed(data: &Value) -> bool {
+    data["stop_outcome"] == "recovery_required"
+        || matches!(
+            data["operation"]["detail"].as_str(),
+            Some("cleanup_partial" | "cleanup_cancelled")
+        )
+        || (data["operation"]["cleanup"]["kind"] == "cleanup"
+            && matches!(
+                data["operation"]["phase"].as_str(),
+                Some("failed" | "recovery_required")
+            ))
+        || data["forget_error"].is_object()
+}
+
+/// Builds the uniform multi-item batch data object.
+pub(crate) fn envelope(outcomes: Vec<ItemOutcome>) -> Value {
+    let total = outcomes.len();
+    let succeeded = outcomes.iter().filter(|item| item.ok).count();
+    let failed = total - succeeded;
+    let results: Vec<Value> = outcomes.into_iter().map(ItemOutcome::into_json).collect();
+    json!({
+        "batch": true,
+        "total": total,
+        "succeeded": succeeded,
+        "failed": failed,
+        "results": results,
+    })
+}
+
+/// Renders a multi-item batch preview or settled batch result for human CLI output.
+pub(crate) fn render(data: &Value) -> (String, u8) {
+    if data["confirmation_required"] == true {
+        let count = data["count"].as_u64().unwrap_or(0);
+        let action = data["action"].as_str().unwrap_or("modify");
+        let mut out = format!("Reviewing {action} for {count} workspaces:");
+        for entry in data["workspaces"].as_array().into_iter().flatten() {
+            let address = entry["address"]
+                .as_str()
+                .or_else(|| entry["workspace_id"].as_str())
+                .unwrap_or("workspace");
+            let id = entry["workspace_id"].as_str().unwrap_or_default();
+            let stops = entry["stops"].as_array().map_or(0, Vec::len);
+            if stops > 0 {
+                let _ = write!(out, "\n  - {address} ({id}; stops {stops} running)");
+            } else {
+                let _ = write!(out, "\n  - {address} ({id})");
+            }
+        }
+        if let Some(digest) = data["digest"].as_str() {
+            let _ = write!(out, "\n\nDigest: {digest}");
+        }
+        return (out, 0);
+    }
+    let total = data["total"].as_u64().unwrap_or(0);
+    let succeeded = data["succeeded"].as_u64().unwrap_or(0);
+    let failed = data["failed"].as_u64().unwrap_or(0);
+    let mut out = format!("Batch completed: {succeeded}/{total} succeeded");
+    if failed > 0 {
+        let _ = write!(out, ", {failed} failed");
+    }
+    for entry in data["results"].as_array().into_iter().flatten() {
+        let item = entry["item"].as_str().unwrap_or("item");
+        if entry["ok"] == true {
+            let detail = entry["data"]["workspace"]["address"]
+                .as_str()
+                .or_else(|| entry["data"]["address"].as_str())
+                .or_else(|| entry["data"]["operation"]["phase"].as_str())
+                .unwrap_or("ok");
+            let _ = write!(out, "\n  [ok] {item}: {detail}");
+        } else {
+            let code = entry["error"]["code"].as_str().unwrap_or("failed");
+            let message = entry["error"]["message"]
+                .as_str()
+                .or_else(|| entry["data"]["operation"]["detail"].as_str())
+                .unwrap_or("failed");
+            let _ = write!(out, "\n  [failed] {item}: {code}: {message}");
+        }
+    }
+    (out, u8::from(failed > 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interface::cli::{Cli, Command, OperationCommand, ProcessCommand, WorkspaceCommand};
+    use clap::Parser;
+    use std::sync::atomic::AtomicUsize;
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_from(std::iter::once("hub").chain(args.iter().copied())).unwrap()
+    }
+
+    #[test]
+    fn cli_parses_multi_item_positionals_and_repeatable_flags() {
+        let create = parse(&["workspace", "create", "alpha", "beta", "gamma"]);
+        let Command::Workspace {
+            command: WorkspaceCommand::Create { names, .. },
+        } = create.command
+        else {
+            panic!("expected workspace create");
+        };
+        assert_eq!(names, ["alpha", "beta", "gamma"]);
+
+        let remove_pos = parse(&["workspace", "remove", "alpha", "beta"]);
+        let Command::Workspace {
+            command:
+                WorkspaceCommand::Remove {
+                    workspace,
+                    workspaces,
+                    ..
+                },
+        } = remove_pos.command
+        else {
+            panic!("expected workspace remove");
+        };
+        assert_eq!(
+            combine_selectors(&workspace, &workspaces),
+            ["alpha", "beta"]
+        );
+
+        let remove_flags = parse(&["workspace", "remove", "-w", "alpha", "-w", "beta"]);
+        let Command::Workspace {
+            command:
+                WorkspaceCommand::Remove {
+                    workspace,
+                    workspaces,
+                    ..
+                },
+        } = remove_flags.command
+        else {
+            panic!("expected workspace remove");
+        };
+        assert_eq!(
+            combine_selectors(&workspace, &workspaces),
+            ["alpha", "beta"]
+        );
+
+        let stop = parse(&["process", "stop", "-w", "a", "-w", "b"]);
+        let Command::Process {
+            command: ProcessCommand::Stop { workspace, .. },
+        } = stop.command
+        else {
+            panic!("expected process stop");
+        };
+        assert_eq!(workspace, ["a", "b"]);
+
+        let ops = parse(&["operation", "show", "op1", "op2"]);
+        let Command::Operation {
+            command: OperationCommand::Show { ids },
+        } = ops.command
+        else {
+            panic!("expected operation show");
+        };
+        assert_eq!(ids, ["op1", "op2"]);
+    }
+
+    #[test]
+    fn validate_items_rejects_empty_duplicates_and_oversized_batches() {
+        assert_eq!(validate_items(&[], "workspace").unwrap_err().exit_code(), 2);
+        assert_eq!(
+            validate_items(&["a".into(), "a".into()], "workspace")
+                .unwrap_err()
+                .exit_code(),
+            2
+        );
+        let too_many: Vec<String> = (0..=MAX_ITEMS).map(|i| format!("ws-{i}")).collect();
+        assert_eq!(
+            validate_items(&too_many, "workspace")
+                .unwrap_err()
+                .exit_code(),
+            2
+        );
+        validate_items(&["a".into(), "b".into()], "workspace").unwrap();
+    }
+
+    #[test]
+    fn parallel_map_preserves_input_order_and_runs_concurrently() {
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let items: Vec<usize> = (0..6).collect();
+        let results = parallel_map(None, items, |i| {
+            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            active.fetch_sub(1, Ordering::SeqCst);
+            i * 10
+        });
+        assert_eq!(results, vec![0, 10, 20, 30, 40, 50]);
+        assert!(
+            peak.load(Ordering::SeqCst) >= 2,
+            "expected parallel workers"
+        );
+    }
+
+    #[test]
+    fn combined_digest_binds_every_item_and_envelope_reports_partial_failure() {
+        let d1 = combined_digest(
+            "workspace_remove",
+            &[("id1".into(), "dig1".into()), ("id2".into(), "dig2".into())],
+        );
+        let d2 = combined_digest(
+            "workspace_remove",
+            &[
+                ("id1".into(), "dig1".into()),
+                ("id2".into(), "changed".into()),
+            ],
+        );
+        assert_ne!(d1, d2);
+
+        let data = envelope(vec![
+            ItemOutcome::success("a".into(), json!({"address": "proj#a"})),
+            ItemOutcome::failure("b".into(), "not_found", "missing", &json!({})),
+        ]);
+        assert_eq!(data["batch"], true);
+        assert_eq!(data["total"], 2);
+        assert_eq!(data["succeeded"], 1);
+        assert_eq!(data["failed"], 1);
+        let (text, code) = render(&data);
+        assert_eq!(code, 1);
+        assert!(text.contains("1/2 succeeded, 1 failed"));
+        assert!(text.contains("[ok] a: proj#a"));
+        assert!(text.contains("[failed] b: not_found: missing"));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Table-driven test validates every multi-item MCP tool schema and conflict rule together"
+    )]
+    fn mcp_catalog_accepts_plural_arrays_and_rejects_conflicts() {
+        let catalog = crate::interface::mcp::catalog::catalog().unwrap();
+        for (name, valid, conflicting) in [
+            (
+                "workspace_create",
+                json!({"names": ["alpha", "beta"]}),
+                vec![
+                    json!({"name": "alpha", "names": ["beta"]}),
+                    json!({}),
+                    json!({"names": ["alpha", "beta"], "path": "/tmp/x"}),
+                    json!({"names": ["alpha", "beta"], "branch": "feat"}),
+                    json!({"names": ["alpha", "beta"], "deferred": true}),
+                ],
+            ),
+            (
+                "workspace_remove",
+                json!({"workspaces": ["alpha", "beta"]}),
+                vec![
+                    json!({"workspace": "alpha", "workspaces": ["beta"]}),
+                    json!({"workspaces": ["alpha", "beta"], "allow_self_stop": true}),
+                ],
+            ),
+            (
+                "workspace_remove_preview",
+                json!({"workspaces": ["alpha", "beta"]}),
+                vec![json!({"workspace": "alpha", "workspaces": ["beta"]})],
+            ),
+            (
+                "workspace_show",
+                json!({"workspaces": ["alpha", "beta"]}),
+                vec![json!({"workspace": "alpha", "workspaces": ["beta"]})],
+            ),
+            (
+                "workspace_prepare",
+                json!({"workspaces": ["alpha", "beta"]}),
+                vec![
+                    json!({"workspace": "alpha", "workspaces": ["beta"]}),
+                    json!({"workspaces": ["alpha", "beta"], "operation": "a".repeat(32), "generation": "b".repeat(32)}),
+                ],
+            ),
+            (
+                "workspace_data_reset",
+                json!({"workspaces": ["alpha", "beta"]}),
+                vec![
+                    json!({"workspace": "alpha", "workspaces": ["beta"]}),
+                    json!({"workspaces": ["alpha", "beta"], "request_id": "a".repeat(32)}),
+                ],
+            ),
+            (
+                "process_stop",
+                json!({"workspaces": ["alpha", "beta"]}),
+                vec![
+                    json!({}),
+                    json!({"workspace": "alpha", "workspaces": ["beta"]}),
+                    json!({"workspaces": ["alpha", "beta"], "executions": ["e1"]}),
+                    json!({"workspaces": ["alpha", "beta"], "allow_self_stop": true}),
+                ],
+            ),
+            (
+                "operation_show",
+                json!({"ids": ["op1", "op2"]}),
+                vec![
+                    json!({}),
+                    json!({"id": "op1", "ids": ["op2"]}),
+                    json!({"ids": ["op1", "op2"], "wait_ms": 1000}),
+                ],
+            ),
+            (
+                "operation_cancel",
+                json!({"ids": ["op1", "op2"]}),
+                vec![
+                    json!({}),
+                    json!({"id": "op1", "ids": ["op2"]}),
+                    json!({"ids": ["op1", "op2"], "generation": "g1"}),
+                ],
+            ),
+            (
+                "task_step_remove",
+                json!({"ids": ["s1", "s2"], "if_revision": 0}),
+                vec![
+                    json!({"if_revision": 0}),
+                    json!({"id": "s1", "ids": ["s2"], "if_revision": 0}),
+                ],
+            ),
+            (
+                "agent_show",
+                json!({"agents": ["a1", "a2"]}),
+                vec![json!({}), json!({"agent": "a1", "agents": ["a2"]})],
+            ),
+            (
+                "agent_stop",
+                json!({"agents": ["a1", "a2"]}),
+                vec![
+                    json!({}),
+                    json!({"agent": "a1", "agents": ["a2"]}),
+                    json!({"agents": ["a1", "a2"], "if_operation_sequence": 1}),
+                ],
+            ),
+            (
+                "plugin_show",
+                json!({"plugins": ["speckit", "1password"]}),
+                vec![
+                    json!({}),
+                    json!({"plugin": "speckit", "plugins": ["1password"]}),
+                ],
+            ),
+        ] {
+            let tool = catalog.get(name).expect(name);
+            canonic_mcp_kit::schema::validate(&tool.input_schema, &valid).unwrap_or_else(|e| {
+                panic!("{name} valid schema failed: {e}");
+            });
+            assert!(
+                crate::interface::mcp::commands::conflict(name, &valid).is_none(),
+                "{name} valid call unexpectedly conflicted"
+            );
+            for bad in conflicting {
+                let schema_ok = canonic_mcp_kit::schema::validate(&tool.input_schema, &bad).is_ok();
+                if schema_ok {
+                    assert!(
+                        crate::interface::mcp::commands::conflict(name, &bad).is_some(),
+                        "{name} conflicting call {bad} was not rejected"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn batch_create_preflight_refuses_duplicates_and_single_item_modifiers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        for args in [
+            vec!["--project", &root, "workspace", "create", "a", "a"],
+            vec![
+                "--project",
+                &root,
+                "workspace",
+                "create",
+                "a",
+                "b",
+                "--branch",
+                "feat",
+            ],
+            vec![
+                "--project",
+                &root,
+                "workspace",
+                "create",
+                "a",
+                "b",
+                "--path",
+                "/tmp/out",
+            ],
+            vec!["--project", &root, "workspace", "remove", "a", "a"],
+            vec![
+                "--project",
+                &root,
+                "workspace",
+                "remove",
+                "a",
+                "b",
+                "--allow-self-stop",
+            ],
+            vec![
+                "--project",
+                &root,
+                "operation",
+                "cancel",
+                "op1",
+                "op2",
+                "--generation",
+                "g1",
+            ],
+        ] {
+            let cli = parse(&args);
+            let env = crate::envelope(&cli);
+            assert_eq!(env["ok"], false, "expected refusal for {args:?}: {env}");
+            assert_eq!(env["error"]["code"], "invocation", "args={args:?}: {env}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn batch_attach_show_and_combined_digest_remove_in_parallel() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let root_str = project.to_string_lossy().into_owned();
+        let dir_a = temp.path().join("ws-a");
+        let dir_b = temp.path().join("ws-b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        for (name, path) in [("alpha", &dir_a), ("beta", &dir_b)] {
+            let cli = parse(&[
+                "--project",
+                &root_str,
+                "workspace",
+                "attach",
+                name,
+                &path.to_string_lossy(),
+            ]);
+            let env = crate::envelope(&cli);
+            assert_eq!(env["ok"], true, "attach {name} failed: {env}");
+        }
+
+        // Preflight rejects unknown sibling before inspecting anything.
+        let bad_show = crate::envelope(&parse(&[
+            "--project",
+            &root_str,
+            "workspace",
+            "show",
+            "alpha",
+            "does-not-exist",
+        ]));
+        assert_eq!(bad_show["ok"], false, "{bad_show}");
+
+        // Parallel multi-workspace show preserves caller order.
+        let show = crate::envelope(&parse(&[
+            "--project",
+            &root_str,
+            "workspace",
+            "show",
+            "beta",
+            "alpha",
+        ]));
+        assert_eq!(show["ok"], true, "{show}");
+        assert_eq!(show["data"]["batch"], true);
+        assert_eq!(show["data"]["total"], 2);
+        assert_eq!(show["data"]["succeeded"], 2);
+        assert_eq!(show["data"]["failed"], 0);
+        assert_eq!(show["data"]["results"][0]["item"], "beta");
+        assert_eq!(show["data"]["results"][1]["item"], "alpha");
+
+        // Multi-workspace remove produces ONE combined review and ONE confirmation digest.
+        let preview = crate::envelope(&parse(&[
+            "--project",
+            &root_str,
+            "workspace",
+            "remove",
+            "alpha",
+            "beta",
+        ]));
+        assert_eq!(preview["ok"], true, "{preview}");
+        assert_eq!(preview["data"]["batch"], true);
+        assert_eq!(preview["data"]["confirmation_required"], true);
+        assert_eq!(preview["data"]["count"], 2);
+        let digest = preview["data"]["digest"].as_str().expect("combined digest");
+
+        // Wrong digest is refused before deleting either workspace.
+        let stale = crate::envelope(&parse(&[
+            "--project",
+            &root_str,
+            "workspace",
+            "remove",
+            "alpha",
+            "beta",
+            "--confirm",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ]));
+        assert_eq!(stale["ok"], false, "{stale}");
+        assert_eq!(stale["error"]["code"], "inventory_changed");
+
+        // Matching combined digest removes both workspaces in parallel in one call.
+        let removed = crate::envelope(&parse(&[
+            "--project",
+            &root_str,
+            "workspace",
+            "remove",
+            "alpha",
+            "beta",
+            "--confirm",
+            digest,
+        ]));
+        assert_eq!(removed["ok"], true, "{removed}");
+        assert_eq!(removed["data"]["batch"], true);
+        assert_eq!(removed["data"]["total"], 2);
+        assert_eq!(removed["data"]["succeeded"], 2);
+        assert_eq!(removed["data"]["failed"], 0);
+        assert_eq!(removed["data"]["results"][0]["item"], "alpha");
+        assert_eq!(removed["data"]["results"][1]["item"], "beta");
+    }
+
+    #[test]
+    fn single_item_handler_rejects_multi_selector_commands() {
+        for args in [
+            vec!["workspace", "create", "alpha", "beta"],
+            vec!["workspace", "remove", "alpha", "beta"],
+            vec!["workspace", "remove", "alpha", "beta", "--dry-run"],
+            vec!["workspace", "show", "alpha", "beta"],
+            vec!["workspace", "prepare", "alpha", "beta"],
+            vec!["workspace", "data-reset", "alpha", "beta"],
+            vec!["process", "stop", "-w", "alpha", "-w", "beta"],
+            vec!["process", "stop", "--execution", "e1", "--execution", "e2"],
+            vec!["operation", "show", "op1", "op2"],
+            vec!["operation", "cancel", "op1", "op2"],
+            vec!["agent", "show", "a1", "a2"],
+            vec!["agent", "stop", "a1", "a2"],
+        ] {
+            let cli = parse(&args);
+            let err = workspaces::command_waiting(&cli, None, None).unwrap_err();
+            assert_eq!(err.code, "invocation", "args={args:?}: {err:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dry_run_remove_and_show_batch_without_holding_writer_engine() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let root_str = project.to_string_lossy().into_owned();
+        let dir_a = temp.path().join("ws-a");
+        let dir_b = temp.path().join("ws-b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        for (name, path) in [("alpha", &dir_a), ("beta", &dir_b)] {
+            let env = crate::envelope(&parse(&[
+                "--project",
+                &root_str,
+                "workspace",
+                "attach",
+                name,
+                &path.to_string_lossy(),
+            ]));
+            assert_eq!(env["ok"], true, "attach {name} failed: {env}");
+        }
+
+        // Multi-workspace `remove --dry-run` inspects all targets in one batch.
+        let dry = crate::envelope(&parse(&[
+            "--project",
+            &root_str,
+            "workspace",
+            "remove",
+            "alpha",
+            "beta",
+            "--dry-run",
+        ]));
+        assert_eq!(dry["ok"], true, "{dry}");
+        assert_eq!(dry["data"]["batch"], true);
+        assert_eq!(dry["data"]["total"], 2);
+        assert_eq!(dry["data"]["succeeded"], 2);
+        assert_eq!(dry["data"]["results"][0]["item"], "alpha");
+        assert_eq!(dry["data"]["results"][1]["item"], "beta");
+
+        // Pure read batch leaves no active local writer owner.
+        assert!(!workspaces::manager::transport::local_active());
+    }
+}

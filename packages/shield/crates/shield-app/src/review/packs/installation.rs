@@ -183,17 +183,30 @@ impl Installation {
         context: &Context,
         reference: Option<&str>,
     ) -> Result<Self, Error> {
+        let refs: Vec<String> = reference.map_or_default(|r| vec![r.to_owned()]);
+        Self::update_many(context, &refs)
+    }
+
+    /// Capture an update of 0 (all direct), 1, or 2-16 selected packs in one closure.
+    pub(in crate::review) fn update_many(
+        context: &Context,
+        references: &[String],
+    ) -> Result<Self, Error> {
         let before = crate::review::project::load(context)?;
-        let (candidate, metadata) = super::prepare_update(context, &before, reference)?;
+        let (candidate, metadata) = super::prepare_update_many(context, &before, references)?;
         let settings = collect_settings(&candidate, &metadata, &BTreeMap::new())?;
-        let mut change = json!({"kind":"pack_update"});
-        if let Some(reference) = reference {
-            change["reference"] = json!(reference);
-        }
+        let changes = if references.is_empty() {
+            vec![json!({"kind":"pack_update"})]
+        } else {
+            references
+                .iter()
+                .map(|reference| json!({"kind":"pack_update","reference":reference}))
+                .collect()
+        };
         Ok(Self {
             settings,
             revision: before.policy_revision.clone(),
-            changes: vec![change],
+            changes,
             binding: changes::prepared_binding(&before),
             candidate,
             metadata,

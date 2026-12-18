@@ -293,15 +293,39 @@ pub(crate) fn revoke_confirmation(
     context: &Context,
     args: &Value,
 ) -> Result<Option<String>, Error> {
-    let id = super::revoke_id(args)?;
+    let (ids, plural) = super::revoke_ids(args)?;
     let now = super::super::clock::now_ms()?;
     store(context)?.inspect_checkpoint(context, &|| Ok(()), |state| {
-        let row = super::revoke_target(state, context, id)?;
-        Ok(row.revocation_needs_review(row.effective(state, now))
-            .then(|| format!(
+        let mut lines = Vec::new();
+        for id in &ids {
+            let row = super::revoke_target(state, context, id)?;
+            if row.revocation_needs_review(row.effective(state, now)) {
+                lines.push(format!(
+                    "{} ({} conversation {})",
+                    quote(id),
+                    quote(&row.session.agent),
+                    quote(&row.session.session_id)
+                ));
+            }
+        }
+        if lines.is_empty() {
+            return Ok(None);
+        }
+        if !plural && lines.len() == 1 {
+            let id = &ids[0];
+            let row = super::revoke_target(state, context, id)?;
+            return Ok(Some(format!(
                 "End the temporary Shield policy grant {} for {} conversation {}?\n\nThe underlying project policy will apply again, including where this grant added restrictions.",
-                quote(id), quote(&row.session.agent), quote(&row.session.session_id),
-            )))
+                quote(id),
+                quote(&row.session.agent),
+                quote(&row.session.session_id),
+            )));
+        }
+        Ok(Some(format!(
+            "End these {} temporary Shield policy grants?\n- {}\n\nThe underlying project policy will apply again, including where these grants added restrictions.",
+            lines.len(),
+            lines.join("\n- "),
+        )))
     })
 }
 

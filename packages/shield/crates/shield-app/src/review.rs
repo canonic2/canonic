@@ -2,6 +2,7 @@
 pub(crate) mod admin;
 pub(crate) mod approvals;
 mod authorization_receipts;
+pub(crate) mod batch;
 pub(crate) mod bootstrap;
 mod cache;
 mod changes;

@@ -859,7 +859,8 @@ mod tests {
             json: true,
             command: crate::interface::cli::Command::Workspace {
                 command: crate::interface::cli::WorkspaceCommand::Show {
-                    workspace: Some(workspace.clone()),
+                    workspace: vec![workspace.clone()],
+                    workspaces: Vec::new(),
                 },
             },
         };

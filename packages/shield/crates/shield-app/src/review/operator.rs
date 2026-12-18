@@ -82,6 +82,9 @@ pub(crate) fn run(input: &Cli) -> ExitCode {
             if let Some(context) = context.as_ref() {
                 pack_update_notice(input, &value, context);
             }
+            if value["batch"] == true && value["failed"].as_u64().is_some_and(|n| n > 0) {
+                return ExitCode::from(1);
+            }
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -371,10 +374,13 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
             PolicyCommand::Review => rules::policy(&context, input.json),
             PolicyCommand::Migrate { dry_run } => rules::migrate(&context, input.json, *dry_run),
             PolicyCommand::Reject {
-                proposal_id,
+                proposal_ids,
                 reason,
             } => {
-                let mut args = json!({"proposal_id":proposal_id});
+                let mut args = match proposal_ids.as_slice() {
+                    [proposal_id] => json!({"proposal_id":proposal_id}),
+                    ids => json!({"proposal_ids":ids}),
+                };
                 if let Some(reason) = reason {
                     args["reason"] = json!(reason);
                 }
@@ -409,7 +415,17 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
             PackCommand::List { page } => {
                 super::mcp::operator_list(&context, "pack_list", &page.arguments())
             }
-            PackCommand::Show { reference } => super::packs::show(&context, reference),
+            PackCommand::Show { references } => {
+                let refs = super::batch::validate_items(references, super::batch::MAX_ITEMS)?;
+                if refs.len() == 1 {
+                    super::packs::show(&context, &refs[0])
+                } else {
+                    let outcomes = super::batch::parallel_map(&refs, |reference| {
+                        super::packs::show(&context, reference)
+                    });
+                    Ok(super::batch::envelope(outcomes, None))
+                }
+            }
             PackCommand::Restore => {
                 unreachable!("pack restore is dispatched without opening runtime state")
             }
@@ -452,25 +468,33 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 input.json,
             ),
             PackCommand::Add {
-                reference,
+                references,
                 set,
                 defaults,
                 local,
-            } => packs::add(&context, reference, set, *defaults, *local, input.json),
-            PackCommand::Update { reference } => {
-                packs::update(&context, reference.as_deref(), input.json)
-            }
-            PackCommand::Remove { reference, local } => {
-                packs::remove(&context, reference, *local, input.json)
+            } => packs::add(&context, references, set, *defaults, *local, input.json),
+            PackCommand::Update { references } => packs::update(&context, references, input.json),
+            PackCommand::Remove { references, local } => {
+                packs::remove(&context, references, *local, input.json)
             }
         },
         PublicCommand::Request(request) => match &request.command {
             RequestCommand::List { page } => {
                 super::mcp::operator_list(&context, "request_list", &page.arguments())
             }
-            RequestCommand::Show { request } => approvals::inspect(&context, Some(request)),
-            RequestCommand::Approve { request } => decide(&context, request, false, input.json),
-            RequestCommand::Deny { request } => decide(&context, request, true, input.json),
+            RequestCommand::Show { requests } => {
+                let ids = super::batch::validate_items(requests, super::batch::MAX_ITEMS)?;
+                if ids.len() == 1 {
+                    approvals::inspect(&context, Some(&ids[0]))
+                } else {
+                    let outcomes = super::batch::parallel_map(&ids, |id| {
+                        approvals::inspect(&context, Some(id))
+                    });
+                    Ok(super::batch::envelope(outcomes, None))
+                }
+            }
+            RequestCommand::Approve { requests } => decide(&context, requests, false, input.json),
+            RequestCommand::Deny { requests } => decide(&context, requests, true, input.json),
         },
         PublicCommand::History(crate::cli::public::History {
             command:
@@ -517,17 +541,34 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 }
                 super::mcp::operator_list(&context, "history_list", &args)
             } else if let HistoryCommand::Show {
-                entry,
+                entries,
                 section,
                 page,
             } = &history.command
             {
-                let mut args = page.arguments();
-                args["entry_id"] = json!(entry);
-                if let Some(section) = section {
-                    args["section"] = json!(section);
+                let ids = super::batch::validate_items(entries, super::batch::MAX_ITEMS)?;
+                if ids.len() == 1 {
+                    let mut args = page.arguments();
+                    args["entry_id"] = json!(&ids[0]);
+                    if let Some(section) = section {
+                        args["section"] = json!(section);
+                    }
+                    super::mcp::operator_list(&context, "history_show", &args)
+                } else {
+                    if section.is_some() || page.cursor.is_some() || page.limit.is_some() {
+                        return Err(Error::Invalid(
+                            "--section, --cursor and --limit apply only to a single history entry",
+                        ));
+                    }
+                    let outcomes = super::batch::parallel_map(&ids, |entry| {
+                        super::mcp::operator_list(
+                            &context,
+                            "history_show",
+                            &json!({"entry_id": entry}),
+                        )
+                    });
+                    Ok(super::batch::envelope(outcomes, None))
                 }
-                super::mcp::operator_list(&context, "history_show", &args)
             } else {
                 unreachable!("configuration handled above")
             }
@@ -606,15 +647,44 @@ fn configured(root: &Path) -> bool {
     crate::layout::discovery_root(root)
 }
 
-fn decide(context: &Context, id: &str, deny: bool, json_mode: bool) -> Result<Value, Error> {
+fn decide(context: &Context, ids: &[String], deny: bool, json_mode: bool) -> Result<Value, Error> {
     // Refuse JSON and missing terminals before reading any request.
     let mut tty = terminal::Terminal::required(json_mode)?;
-    let (_, value) = approvals::request_view(context, id)?;
-    if value["terminal"] == true {
-        return Err(Error::Missing);
+    let ids = super::batch::validate_items(ids, super::batch::MAX_REQUEST_ITEMS)?;
+    if ids.len() == 1 {
+        let id = &ids[0];
+        let (_, value) = approvals::request_view(context, id)?;
+        if value["terminal"] == true {
+            return Err(Error::Missing);
+        }
+        tty.confirm(
+            &json!({"operation":if deny {"deny/revoke"} else {"approve once"},"request":value,"scope":if deny {"Deny the pending request or revoke an unused grant"} else {"One use; five-minute expiry; the exact stored request and resource binding"}}),
+        )?;
+        return approvals::authorize(context, id, deny);
     }
-    tty.confirm(
-        &json!({"operation":if deny {"deny/revoke"} else {"approve once"},"request":value,"scope":if deny {"Deny the pending request or revoke an unused grant"} else {"One use; five-minute expiry; the exact stored request and resource binding"}}),
-    )?;
-    approvals::authorize(context, id, deny)
+    let mut views = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let (_, value) = approvals::request_view(context, id)?;
+        if value["terminal"] == true {
+            return Err(Error::Missing);
+        }
+        views.push(value);
+    }
+    tty.confirm(&json!({
+        "operation": if deny { "deny/revoke" } else { "approve once" },
+        "requests": views,
+        "scope": if deny {
+            "Deny the pending requests or revoke their unused grants"
+        } else {
+            "One use each; five-minute expiry; exact stored requests and resource bindings"
+        }
+    }))?;
+    let outcomes = ids
+        .iter()
+        .map(|id| super::batch::ItemOutcome {
+            item: id.clone(),
+            result: approvals::authorize(context, id, deny),
+        })
+        .collect();
+    Ok(super::batch::envelope(outcomes, None))
 }

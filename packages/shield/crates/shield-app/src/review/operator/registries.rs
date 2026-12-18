@@ -27,7 +27,10 @@ pub(super) fn mutate(
     }
     let change = match &input.command {
         RegistryCommand::Add { name, location } => Change::Add { name, location },
-        RegistryCommand::Remove { name } => Change::Remove { name },
+        RegistryCommand::Remove { names } => match names.as_slice() {
+            [name] => Change::Remove { name },
+            names => Change::RemoveMany { names },
+        },
         RegistryCommand::Default { name } => Change::Default { name },
         RegistryCommand::List { .. } | RegistryCommand::Trust { .. } => {
             return Err(Error::Invalid("invalid operator command"));

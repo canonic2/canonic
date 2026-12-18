@@ -7,11 +7,11 @@ use super::{
 use crate::{
     policy,
     review::{
-        Context, Error,
+        Context, Error, batch,
         inspection::Settings,
         packs::{
-            bind, prepare_add_unconfigured as prepare_add, prepare_configure, prepare_remove,
-            prepare_update, rebuild, unbind,
+            add_layer, bind, prepare_add_unconfigured as prepare_add, prepare_configure,
+            prepare_remove_many, prepare_remove_many_local, prepare_update_many, rebuild, unbind,
         },
     },
 };
@@ -19,24 +19,67 @@ use serde_json::{Value, json};
 
 pub(super) fn add(
     context: &Context,
-    reference: &str,
+    references: &[String],
     set: &[String],
     defaults: bool,
     local: bool,
     json_mode: bool,
 ) -> Result<Value, Error> {
+    let references = batch::validate_items(references, batch::MAX_REVIEW_ITEMS)?;
+    if references.len() > 1 && !set.is_empty() {
+        return Err(Error::Invalid(
+            "--set applies to a single pack; omit --set when adding multiple packs",
+        ));
+    }
     let mut tty = Terminal::required(json_mode)?;
-    tty.progress(&format!("Resolving {reference} and its dependencies…"))?;
-    let (before, base) = crate::review::project::load_prepared(context)?;
+    let label = if references.len() == 1 {
+        references[0].clone()
+    } else {
+        format!("{} packs ({})", references.len(), references.join(", "))
+    };
+    tty.progress(&format!("Resolving {label} and its dependencies…"))?;
+    let (mut before, base) = crate::review::project::load_prepared(context)?;
     let edits = setup::Edits {
         set,
         local,
         ..setup::Edits::default()
     };
-    let (candidate, meta) = prepare_add(context, &before, reference, local)?;
-    let target = (!set.is_empty())
-        .then(|| crate::review::packs::addition_selection(&meta, &before.settings, reference))
-        .transpose()?;
+    let (candidate, meta, target) = if references.len() == 1 {
+        let reference = &references[0];
+        let (candidate, meta) = prepare_add(context, &before, reference, local)?;
+        let target = (!set.is_empty())
+            .then(|| crate::review::packs::addition_selection(&meta, &before.settings, reference))
+            .transpose()?;
+        (candidate, meta, target)
+    } else {
+        let original = before.candidates["project"].clone();
+        let original_meta = before.operator.clone();
+        let mut seen = std::collections::BTreeSet::new();
+        for reference in &references {
+            let (candidate, metadata) = prepare_add(context, &before, reference, false)?;
+            let rows = metadata["installed"]
+                .as_array()
+                .ok_or(Error::Invalid("installed packs missing"))?;
+            let index =
+                crate::review::packs::addition_selection(&metadata, &before.settings, reference)?;
+            let selector = rows[index]["selector"]
+                .as_str()
+                .ok_or(Error::Invalid("pack selector missing"))?
+                .to_owned();
+            if !seen.insert(selector) {
+                return Err(Error::Invalid("select each pack only once"));
+            }
+            before.candidates.insert("project".into(), candidate);
+            before.operator = metadata;
+        }
+        let candidate = before
+            .candidates
+            .insert("project".into(), original)
+            .ok_or(Error::Invalid("project candidate missing"))?;
+        let metadata = std::mem::replace(&mut before.operator, original_meta);
+        let (candidate, meta) = add_layer(&before, candidate, metadata, local)?;
+        (candidate, meta, None)
+    };
     let project = crate::review::project::root(context);
     let (added, kinds) = added_selections(&before, &candidate, &meta)?;
     // The defaults-or-customize page appears only when a newly added pack has
@@ -46,13 +89,7 @@ pub(super) fn add(
     let mut choice = "defaults".to_owned();
     let (candidate, meta) = loop {
         if asks {
-            choice = setup_choice(
-                &mut tty,
-                reference,
-                !set.is_empty(),
-                kinds.required,
-                &choice,
-            )?;
+            choice = setup_choice(&mut tty, &label, !set.is_empty(), kinds.required, &choice)?;
         }
         let plan = Setup {
             customize: if choice == "customize" { &added } else { &[] },
@@ -470,28 +507,34 @@ fn offer(
 
 pub(super) fn remove(
     context: &Context,
-    reference: &str,
+    references: &[String],
     local: bool,
     json_mode: bool,
 ) -> Result<Value, Error> {
+    let references = batch::validate_items(references, batch::MAX_REVIEW_ITEMS)?;
     let mut tty = Terminal::required(json_mode)?;
     let (before, base) = crate::review::project::load_prepared(context)?;
     let (candidate, meta) = if local {
-        crate::review::packs::prepare_remove_local(&before, reference)?
+        prepare_remove_many_local(&before, &references)?
     } else {
-        prepare_remove(&before, reference)?
+        prepare_remove_many(&before, &references)?
     };
     finish(context, &before, candidate, meta, &mut tty, &base)
 }
 pub(super) fn update(
     context: &Context,
-    reference: Option<&str>,
+    references: &[String],
     json_mode: bool,
 ) -> Result<Value, Error> {
+    let references = if references.is_empty() {
+        Vec::new()
+    } else {
+        batch::validate_items(references, batch::MAX_REVIEW_ITEMS)?
+    };
     let mut tty = Terminal::required(json_mode)?;
     let (before, base) = crate::review::project::load_prepared(context)?;
     tty.progress("Checking for newer releases…")?;
-    let (candidate, meta) = prepare_update(context, &before, reference)?;
+    let (candidate, meta) = prepare_update_many(context, &before, &references)?;
     let (candidate, meta) = settle_first(
         &mut tty,
         &crate::review::project::root(context),

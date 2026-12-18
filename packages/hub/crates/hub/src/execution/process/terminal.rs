@@ -117,30 +117,53 @@ pub(crate) fn child(
     ))
 }
 
+/// Maximum time the terminal helper waits for its guard to durably record
+/// its native birth in `report.json` before calling `setsid` and `exec`.
+#[cfg(unix)]
+const RECEIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 #[cfg(unix)]
 fn await_receipt(path: &std::path::Path) -> Result<()> {
     use crate::execution::process::model::Report;
     use crate::execution::process::native;
     use crate::workspaces::storage;
+    use std::time::{Duration, Instant};
     let _waiting = crate::interface::trace::span("terminal.application_receipt");
     let own = native::identity(std::process::id())?
         .ok_or_else(|| Error::new("process_identity", "terminal helper birth unavailable"))?;
     let parent = native::identity(std::os::unix::process::parent_id())?
         .ok_or_else(|| Error::new("process_identity", "terminal guard disappeared"))?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while native::running(&parent)? && std::time::Instant::now() < deadline {
+    // Register the directory watch before the first read so an atomic rename
+    // after this point wakes the helper immediately instead of polling.
+    let watch = path.parent().and_then(native::DirectoryWatch::new);
+    let deadline = Instant::now() + RECEIPT_TIMEOUT;
+    let reason = loop {
         let report: Report = storage::decode(&storage::read(path)?)?;
-        if report.guard != parent || !matches!(report.phase.as_str(), "waiting" | "running") {
-            break;
+        if report.guard != parent {
+            break "guard identity mismatch";
         }
-        if report.application.as_ref() == Some(&own) && report.phase == "running" {
-            return Ok(());
+        match report.phase.as_str() {
+            "running" if report.application.as_ref() == Some(&own) => return Ok(()),
+            "running" => break "guard entered running without matching helper birth",
+            "waiting" => {}
+            _ => break "guard left waiting phase before publishing helper birth",
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        if !native::running(&parent)? {
+            break "guard exited before publishing helper birth";
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break "timed out waiting for guard receipt";
+        }
+        if let Some(watch) = &watch {
+            let _ = watch.wait(remaining.min(Duration::from_millis(50)));
+        } else {
+            std::thread::sleep(remaining.min(Duration::from_millis(10)));
+        }
+    };
     Err(Error::new(
         "terminal_child",
-        "guard did not publish the terminal helper's native birth before exec",
+        format!("guard did not publish the terminal helper's native birth before exec ({reason})"),
     ))
 }
 
@@ -174,12 +197,48 @@ mod tests {
             "terminal_child"
         );
         report.phase = "running".into();
+        report.application = None;
+        storage::atomic(&path, &storage::encode(&report).unwrap()).unwrap();
+        assert_eq!(
+            super::await_receipt(&path).unwrap_err().code,
+            "terminal_child"
+        );
+        report.application = Some(own);
         report.guard.birth_seconds += 1;
         storage::atomic(&path, &storage::encode(&report).unwrap()).unwrap();
         assert_eq!(
             super::await_receipt(&path).unwrap_err().code,
             "terminal_child"
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn terminal_helper_wakes_when_waiting_report_publishes_its_birth() {
+        use crate::execution::process::model::Report;
+        use crate::execution::process::native;
+        use crate::workspaces::storage;
+        let directory = assert_fs::TempDir::new().unwrap();
+        let path = directory.path().join("report.json");
+        let own = native::identity(std::process::id()).unwrap().unwrap();
+        let parent = native::identity(std::os::unix::process::parent_id())
+            .unwrap()
+            .unwrap();
+        let waiting: Report = serde_json::from_value(serde_json::json!({
+            "generation_id":"fixture", "service":"command", "guard":parent, "phase":"waiting",
+            "application":null, "members":[], "exit_code":null,"signal":null,"healthy":null,"cleaned":false,"issues":[]
+        })).unwrap();
+        storage::atomic(&path, &storage::encode(&waiting).unwrap()).unwrap();
+        let publisher_path = path.clone();
+        let mut published = waiting;
+        published.phase = "running".into();
+        published.application = Some(own);
+        let publisher = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            storage::atomic(&publisher_path, &storage::encode(&published).unwrap()).unwrap();
+        });
+        super::await_receipt(&path).unwrap();
+        publisher.join().unwrap();
     }
 
     #[test]

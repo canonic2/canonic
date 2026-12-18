@@ -1,5 +1,5 @@
 ---
-source: tests/integration/output/human.rs
+source: crates/shield/tests/integration/output/human.rs
 expression: text
 ---
 $ shield pack add acme/parent --profile strict
@@ -8,7 +8,7 @@ error: unexpected argument '--profile' found
 
   tip: a similar argument exists: '--project'
 
-Usage: shield pack add --project <PROJECT> <REFERENCE>
+Usage: shield pack add --project <PROJECT> <REFERENCE>...
 
 For more information, try '--help'.
 --- exit 2

@@ -1273,7 +1273,15 @@ pub(super) fn prepare_remove_local(
     before: &crate::review::model::State,
     reference: &str,
 ) -> Result<(Value, Value), Error> {
-    let (candidate, mut meta) = prepare_remove(before, reference)?;
+    prepare_remove_many_local(before, &[reference.to_owned()])
+}
+
+/// Remove multiple effective selections locally, retaining every shared definition.
+pub(super) fn prepare_remove_many_local(
+    before: &crate::review::model::State,
+    references: &[String],
+) -> Result<(Value, Value), Error> {
+    let (candidate, mut meta) = prepare_remove_many(before, references)?;
     let source = &before.candidates["project"];
     let previous = crate::configuration::layers::merged(source)?;
     let mut config = crate::configuration::layers::merged(&candidate)?;
@@ -1342,7 +1350,15 @@ pub(super) fn prepare_update(
     before: &crate::review::model::State,
     reference: Option<&str>,
 ) -> Result<(Value, Value), Error> {
-    let (candidate, meta, selected) = closure::mutations::update(context, before, reference)?;
+    let refs: Vec<String> = reference.map_or_default(|r| vec![r.to_owned()]);
+    prepare_update_many(context, before, &refs)
+}
+pub(super) fn prepare_update_many(
+    context: &Context,
+    before: &crate::review::model::State,
+    references: &[String],
+) -> Result<(Value, Value), Error> {
+    let (candidate, meta, selected) = closure::mutations::update_many(context, before, references)?;
     let (candidate, mut meta) =
         discovery::candidate(&state::root(context), candidate, meta, selected)?;
     refresh_after_mutation(before, &candidate, &mut meta)?;

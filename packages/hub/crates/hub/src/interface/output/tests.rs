@@ -26,7 +26,8 @@ fn remove(
 ) -> Command {
     Command::Workspace {
         command: crate::interface::cli::WorkspaceCommand::Remove {
-            workspace: Some(workspace.into()),
+            workspace: vec![workspace.into()],
+            workspaces: Vec::new(),
             removal,
             dry_run: false,
             confirm: confirm.map(str::to_owned),
@@ -222,7 +223,10 @@ fn creation_handoff_quotes_the_actual_address_and_project_and_requires_success()
 
 fn status_command() -> Command {
     Command::Workspace {
-        command: crate::interface::cli::WorkspaceCommand::Show { workspace: None },
+        command: crate::interface::cli::WorkspaceCommand::Show {
+            workspace: Vec::new(),
+            workspaces: Vec::new(),
+        },
     }
 }
 
@@ -541,7 +545,7 @@ fn administrative_successes_and_raw_logs_keep_their_own_verbs() {
 fn execution_inspection_separates_successful_startup_from_running_or_failed_work() {
     let command = Command::Operation {
         command: crate::interface::cli::OperationCommand::Show {
-            id: "startup".into(),
+            ids: vec!["startup".into()],
         },
     };
     let mut value = json!({"execution":{"id":"execution","workspace_id":"workspace","phase":"running","detached":true,"failure":null},"startup_operation_id":"startup","operation":{"phase":"succeeded"},"instances":[{"id":"generation","target":"api","phase":"ready","reused":true,"waiting_for":[]}]});
@@ -933,7 +937,8 @@ fn operations_lead_with_one_result_line() {
 fn inventories_show_what_is_deleted_and_kept() {
     let reset = Command::Workspace {
         command: crate::interface::cli::WorkspaceCommand::DataReset {
-            workspace: Some("acme#feature".into()),
+            workspace: vec!["acme#feature".into()],
+            workspaces: Vec::new(),
             confirm: None,
             request_id: None,
             no_wait: false,
@@ -1052,7 +1057,7 @@ fn drain_progress_renders_optional_blocker_details() {
 fn operation_show_reports_compose_cleanup_and_retry_activity() {
     let command = Command::Operation {
         command: crate::interface::cli::OperationCommand::Show {
-            id: "cleanup".into(),
+            ids: vec!["cleanup".into()],
         },
     };
     let mut data = json!({

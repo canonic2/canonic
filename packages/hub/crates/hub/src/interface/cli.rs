@@ -281,11 +281,14 @@ pub fn shortcut(arguments: impl IntoIterator<Item = OsString>) -> Vec<OsString> 
 /// Workspace lifecycle: checkout, registration, inspection, removal and data.
 #[derive(Debug, Clone, Subcommand)]
 pub enum WorkspaceCommand {
-    /// Retry a blocked checkout, with its recorded revision selection or a revised one, preserving its task.
+    /// Retry blocked checkouts, with their recorded revision selection or a revised one, preserving tasks.
     Prepare {
-        /// Workspace ID, name or project#workspace; defaults to the workspace containing the current directory.
+        /// Workspace ID, name or project#workspace; repeat for several. Defaults to the current directory.
         #[arg(short = 'w', long, value_name = "WORKSPACE")]
-        workspace: Option<String>,
+        workspace: Vec<String>,
+        /// Workspace IDs, names or project#workspace addresses.
+        #[arg(value_name = "WORKSPACE")]
+        workspaces: Vec<String>,
         /// Pin the exact attempt with --generation; otherwise select the current attempt.
         #[arg(long, requires = "generation")]
         operation: Option<String>,
@@ -323,13 +326,14 @@ pub enum WorkspaceCommand {
         #[arg(long, default_value = "directory", value_parser = ["directory", "gate"])]
         provider: String,
     },
-    /// Create a checkout and register its project. Git and Gate projects need no hub.yml.
+    /// Create one or more checkouts in parallel and register the project. Git and Gate projects need no hub.yml.
     Create {
         #[command(flatten)]
         initial: crate::features::task::initial::Initial,
-        /// Workspace name, local/remote branch, GitHub PR/issue URL, owner/repo#issue,
-        /// or full Trello card URL. References derive the workspace name and branch.
-        name: String,
+        /// Workspace names, local/remote branches, GitHub PR/issue URLs, owner/repo#issue,
+        /// or full Trello card URLs. References derive workspace names and branches.
+        #[arg(required = true, num_args = 1.., value_name = "NAME")]
+        names: Vec<String>,
         /// New destination with an existing parent; defaults to `../<repository>-<name>`,
         /// or to `.gate/worktrees/<name>` with checkout.location gate.
         #[arg(long)]
@@ -386,10 +390,13 @@ pub enum WorkspaceCommand {
     /// stops the workspace's other work, removes the workspace when that session
     /// exits and keeps the record.
     Remove {
-        /// Workspace ID, unambiguous name or project#workspace address; a reused
-        /// name needs the exact ID. Defaults to the workspace containing the current directory.
+        /// Workspace ID, unambiguous name or project#workspace address; repeat for several.
+        /// Defaults to the workspace containing the current directory.
         #[arg(short = 'w', long, value_name = "WORKSPACE")]
-        workspace: Option<String>,
+        workspace: Vec<String>,
+        /// Workspace IDs, unambiguous names or project#workspace addresses.
+        #[arg(value_name = "WORKSPACE")]
+        workspaces: Vec<String>,
         #[command(flatten)]
         removal: RemovalOptions,
         /// Assess every resource and blocker without selection, prompts or deletion.
@@ -408,11 +415,14 @@ pub enum WorkspaceCommand {
         #[arg(long, conflicts_with_all = ["forget", "no_wait"])]
         allow_self_stop: bool,
     },
-    /// Review and clear the workspace's data and volumes; --json shows the inventory.
+    /// Review and clear one or more workspaces' data and volumes; --json shows the inventory.
     DataReset {
-        /// Workspace ID or name, a removed workspace by its ID; defaults to the workspace containing the current directory.
+        /// Workspace ID or name, a removed workspace by its ID; repeat for several. Defaults to the current directory.
         #[arg(short = 'w', long, value_name = "WORKSPACE")]
-        workspace: Option<String>,
+        workspace: Vec<String>,
+        /// Workspace IDs or names to reset.
+        #[arg(value_name = "WORKSPACE")]
+        workspaces: Vec<String>,
         /// Delete exactly the inventory printed with this digest.
         #[arg(long, value_name = "DIGEST")]
         confirm: Option<String>,
@@ -432,11 +442,14 @@ pub enum WorkspaceCommand {
         #[arg(long)]
         removed: bool,
     },
-    /// Show one workspace: checkout, provider, operations, processes, agents and task summary.
+    /// Show one or more workspaces: checkout, provider, operations, processes, agents and task summary.
     Show {
-        /// Workspace ID, name or project#workspace; defaults to the workspace containing the current directory.
+        /// Workspace ID, name or project#workspace; repeat for several. Defaults to the current directory.
         #[arg(short = 'w', long, value_name = "WORKSPACE")]
-        workspace: Option<String>,
+        workspace: Vec<String>,
+        /// Workspace IDs, names or project#workspace addresses.
+        #[arg(value_name = "WORKSPACE")]
+        workspaces: Vec<String>,
     },
 }
 
@@ -731,14 +744,14 @@ pub enum ProcessCommand {
         #[arg(long)]
         request_id: Option<String>,
     },
-    /// Stop the workspace's executions, or one exact execution, retaining checkout and data.
+    /// Stop one or more workspaces' executions, or exact executions, retaining checkout and data.
     Stop {
-        /// Workspace ID, name or project#workspace; defaults to the current checkout.
+        /// Workspace ID, name or project#workspace; repeat for several. Defaults to the current checkout.
         #[arg(short = 'w', long, value_name = "WORKSPACE")]
-        workspace: Option<String>,
-        /// Cancel only this exact execution, preserving other service owners.
-        #[arg(long, conflicts_with = "workspace")]
-        execution: Option<String>,
+        workspace: Vec<String>,
+        /// Cancel only these exact executions, preserving other service owners; repeat for several.
+        #[arg(long, conflicts_with = "workspace", value_name = "EXECUTION")]
+        execution: Vec<String>,
         /// Retry this exact workspace-wide stop without selecting later executions.
         #[arg(long, conflicts_with = "execution")]
         request_id: Option<String>,
@@ -1115,11 +1128,15 @@ pub enum OperationCommand {
         #[command(flatten)]
         page: crate::features::pagination::Arguments,
     },
-    /// Show a durable operation's phase and outcome.
-    Show { id: String },
-    /// Request cancellation of an operation, or acknowledge an agent request whose outcome is unknown.
+    /// Show one or more durable operations' phase and outcome.
+    Show {
+        #[arg(required = true, num_args = 1.., value_name = "ID")]
+        ids: Vec<String>,
+    },
+    /// Request cancellation of one or more operations, or acknowledge an agent request whose outcome is unknown.
     Cancel {
-        id: String,
+        #[arg(required = true, num_args = 1.., value_name = "ID")]
+        ids: Vec<String>,
         /// Cancel only this exact generation; the operation's current one by default.
         #[arg(long)]
         generation: Option<String>,
@@ -1227,22 +1244,15 @@ mod tests {
         assert!(super::Cli::try_parse_from(["hub", "workspace"]).is_err());
         assert!(super::Cli::try_parse_from(["hub", "workspace", "run", "web"]).is_err());
         assert!(super::Cli::try_parse_from(["hub", "process", "run", "web"]).is_ok());
-        // Only create and attach name the workspace positionally.
+        // Workspace lifecycle commands accept positional workspace names (for single or batch selection).
         for positional in [
             vec!["show", "review"],
+            vec!["show", "alpha", "beta"],
             vec!["remove", "review"],
+            vec!["remove", "alpha", "beta"],
             vec!["data-reset", "review"],
-            vec!["data", "reset", "review"],
-            vec![
-                "prepare",
-                "review",
-                "--operation",
-                "o",
-                "--generation",
-                "g",
-                "--request-id",
-                "r",
-            ],
+            vec!["data-reset", "alpha", "beta"],
+            vec!["prepare", "alpha", "beta"],
         ] {
             assert!(
                 super::Cli::try_parse_from(
@@ -1250,10 +1260,13 @@ mod tests {
                         .into_iter()
                         .chain(positional.iter().copied())
                 )
-                .is_err(),
+                .is_ok(),
                 "{positional:?}"
             );
         }
+        assert!(
+            super::Cli::try_parse_from(["hub", "workspace", "data", "reset", "review"]).is_err()
+        );
         let super::Command::Workspace {
             command: super::WorkspaceCommand::Prepare { workspace, .. },
         } = super::Cli::try_parse_from([
@@ -1272,7 +1285,7 @@ mod tests {
         else {
             panic!("expected prepare");
         };
-        assert_eq!(workspace, None);
+        assert_eq!(workspace, Vec::<String>::new());
     }
 
     fn removal(arguments: &[&str]) -> Result<super::RemovalOptions, clap::Error> {
@@ -1790,7 +1803,7 @@ mod tests {
         let Command::Workspace {
             command:
                 crate::interface::cli::WorkspaceCommand::Create {
-                    name,
+                    names,
                     shell,
                     command,
                     ..
@@ -1799,7 +1812,7 @@ mod tests {
         else {
             panic!("expected create");
         };
-        assert_eq!(name, "feature");
+        assert_eq!(names, ["feature"]);
         assert!(!shell);
         assert_eq!(command, ["claude", "-p", "literal ; $HOME"]);
         assert!(matches!(
@@ -1909,8 +1922,8 @@ mod tests {
             ),
         ] {
             let workspace = match process(parse(&arguments)) {
-                ProcessCommand::Stop { workspace, .. }
-                | ProcessCommand::Url { workspace, .. }
+                ProcessCommand::Stop { workspace, .. } => workspace.into_iter().next(),
+                ProcessCommand::Url { workspace, .. }
                 | ProcessCommand::List { workspace, .. }
                 | ProcessCommand::Logs { workspace, .. } => workspace,
                 other => panic!("unexpected {other:?}"),

@@ -1,13 +1,13 @@
 ---
-source: tests/integration/output.rs
+source: crates/shield/tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
-Remove a registration, preserving installed policy, after confirmation
+Remove one or more registrations, preserving installed policy, after confirmation
 
-Usage: shield registry remove [OPTIONS] <NAME>
+Usage: shield registry remove [OPTIONS] <NAME>...
 
 Arguments:
-  <NAME>
+  <NAME>...
 
 
 Options:

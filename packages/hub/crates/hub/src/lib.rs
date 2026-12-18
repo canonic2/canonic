@@ -162,7 +162,8 @@ fn dispatch(cli: &Cli) -> ExitCode {
                                     .is_some_and(|status| status != 0)
                             || matches!(command, Command::Lint(_)) && data["passed"] == false
                             || matches!(command, Command::Report { .. })
-                                && output::report_status(&data) != 0,
+                                && output::report_status(&data) != 0
+                            || (data["batch"] == true && data["failed"].as_u64().unwrap_or(0) > 0),
                     ),
                 )
             } else if configuration_command(command) {
@@ -1028,12 +1029,13 @@ fn choose_checkout_path(cli: &Cli, style: output::Style) -> Result<Option<Cli>, 
     // the name needs an explicit path and a person can supply it.
     if let Command::Workspace {
         command: WorkspaceCommand::Create {
-            path: None, name, ..
+            path: None, names, ..
         },
     } = &cli.command
+        && names.len() == 1
         && !cli.json
         && output::interactive()
-        && !workspaces::plain_folder(name)
+        && !workspaces::plain_folder(&names[0])
     {
         let chosen = output::ask_path(None, style)
             .map_err(|error| workspaces::Error::new("prompt", error.to_string()))?
@@ -1076,16 +1078,30 @@ fn workspace(
     wait: Option<&workspaces::Wait<'_>>,
     report: Option<&mut dyn FnMut(&Value)>,
 ) -> Result<(Value, Option<Command>), CommandError> {
+    let normalized = normalize_single_positional(cli);
+    let cli = normalized.as_ref().unwrap_or(cli);
+    if let Some(batch_result) = workspace_batch(cli, wait)? {
+        return Ok((batch_result, None));
+    }
     let resolved = checkout::reference::resolve(cli)?;
     let cli = resolved.as_ref().unwrap_or(cli);
     if let Command::Workspace {
-        command:
-            WorkspaceCommand::Create {
-                name, request_id, ..
-            }
-            | WorkspaceCommand::Attach {
-                name, request_id, ..
-            },
+        command: WorkspaceCommand::Create {
+            names, request_id, ..
+        },
+    } = &cli.command
+    {
+        let name = names
+            .first()
+            .ok_or_else(|| workspaces::Error::new("invocation", "select at least one workspace"))?;
+        workspaces::model::workspace_name(name)?;
+        if let Some(request) = request_id {
+            workspaces::model::creation_arguments(name, request)?;
+        }
+    } else if let Command::Workspace {
+        command: WorkspaceCommand::Attach {
+            name, request_id, ..
+        },
     } = &cli.command
     {
         workspaces::model::workspace_name(name)?;
@@ -1095,6 +1111,650 @@ fn workspace(
     }
     validate_removal(cli)?;
     workspace_chosen(cli, wait, report)
+}
+
+/// Normalizes a single positional workspace selector (e.g. `hub workspace remove foo`)
+/// into the canonical `-w` field so single-item handlers stay uniform.
+fn normalize_single_positional(cli: &Cli) -> Option<Cli> {
+    let mut normalized = cli.clone();
+    match &mut normalized.command {
+        Command::Workspace {
+            command:
+                WorkspaceCommand::Remove {
+                    workspace,
+                    workspaces,
+                    ..
+                }
+                | WorkspaceCommand::Show {
+                    workspace,
+                    workspaces,
+                }
+                | WorkspaceCommand::Prepare {
+                    workspace,
+                    workspaces,
+                    ..
+                }
+                | WorkspaceCommand::DataReset {
+                    workspace,
+                    workspaces,
+                    ..
+                },
+        } if workspace.is_empty() && workspaces.len() == 1 => {
+            *workspace = std::mem::take(workspaces);
+            Some(normalized)
+        }
+        _ => None,
+    }
+}
+
+/// Preflights and executes multi-item workspace, process, operation and agent commands.
+#[expect(
+    clippy::too_many_lines,
+    reason = "One dispatch table keeps multi-item preflight, combined review and parallel execution consistent"
+)]
+fn workspace_batch(
+    cli: &Cli,
+    wait: Option<&workspaces::Wait<'_>>,
+) -> Result<Option<Value>, CommandError> {
+    use crate::interface::batch;
+    match &cli.command {
+        Command::Workspace {
+            command:
+                WorkspaceCommand::Create {
+                    names,
+                    path,
+                    branch,
+                    existing_branch,
+                    request_id,
+                    shell,
+                    command,
+                    ..
+                },
+        } if names.len() > 1 => {
+            batch::validate_items(names, "workspace")?;
+            if path.is_some()
+                || branch.is_some()
+                || existing_branch.is_some()
+                || request_id.is_some()
+                || *shell
+                || !command.is_empty()
+            {
+                return Err(workspaces::Error::new(
+                    "invocation",
+                    "multi-workspace create cannot combine --path, --branch, --existing-branch, --request-id, --shell or a command",
+                )
+                .into());
+            }
+            let mut prepared = Vec::with_capacity(names.len());
+            let mut resolved_names = Vec::with_capacity(names.len());
+            for raw in names {
+                let mut single = cli.clone();
+                if let Command::Workspace {
+                    command: WorkspaceCommand::Create { names, .. },
+                } = &mut single.command
+                {
+                    *names = vec![raw.clone()];
+                }
+                let resolved = checkout::reference::resolve(&single)?.unwrap_or(single);
+                let resolved_name = match &resolved.command {
+                    Command::Workspace {
+                        command: WorkspaceCommand::Create { names, .. },
+                    } => names[0].clone(),
+                    _ => unreachable!(),
+                };
+                workspaces::model::workspace_name(&resolved_name)?;
+                resolved_names.push(resolved_name);
+                prepared.push((raw.clone(), resolved));
+            }
+            batch::validate_unique_resolved(&resolved_names, "workspace")?;
+            let project = workspaces::project::for_creation(&cli.root, cli.root_explicit)?;
+            if project.state.join("format.json").exists() {
+                let state = workspaces::storage::Store::snapshot(&project.state)?;
+                for resolved_name in &resolved_names {
+                    if let Some(existing) = state
+                        .workspaces
+                        .values()
+                        .find(|ws| ws.removal.is_none() && ws.name == *resolved_name)
+                    {
+                        return Err(workspaces::Error::new(
+                            "name_conflict",
+                            format!(
+                                "workspace {resolved_name} already exists at {}; no workspaces were created",
+                                existing.checkout.path.display()
+                            ),
+                        )
+                        .into());
+                    }
+                }
+            }
+            Ok(Some(batch::run_commands(None, prepared, wait)))
+        }
+        Command::Workspace {
+            command:
+                WorkspaceCommand::Remove {
+                    workspace,
+                    workspaces: positionals,
+                    removal,
+                    dry_run,
+                    confirm,
+                    request_id,
+                    no_wait,
+                    allow_self_stop,
+                },
+        } => {
+            let selected = batch::combine_selectors(workspace, positionals);
+            if selected.len() <= 1 {
+                return Ok(None);
+            }
+            validate_removal(cli)?;
+            batch::validate_items(&selected, "workspace")?;
+            if request_id.is_some() || *allow_self_stop {
+                return Err(workspaces::Error::new(
+                    "invocation",
+                    "multi-workspace remove cannot combine --request-id or --allow-self-stop",
+                )
+                .into());
+            }
+            if *dry_run {
+                if removal.chosen() || confirm.is_some() || *no_wait {
+                    return Err(workspaces::Error::new(
+                        "invocation",
+                        "remove --dry-run cannot combine --keep, --discard-changes, --forget, confirmation, request IDs, --no-wait or --allow-self-stop",
+                    )
+                    .into());
+                }
+            } else if removal.forget && *no_wait {
+                return Err(workspaces::Error::new(
+                    "invocation",
+                    "--forget waits for the removal it follows; drop --no-wait",
+                )
+                .into());
+            }
+            let project = workspaces::project::locate(&cli.root, cli.root_explicit)?;
+            let resolved = batch::resolve_workspaces(&project.state, &selected)?;
+            let make_single =
+                |id: &str, item_confirm: Option<String>, stops: Option<Vec<String>>| {
+                    let mut single = cli.clone();
+                    if let Command::Workspace {
+                        command:
+                            WorkspaceCommand::Remove {
+                                workspace,
+                                workspaces,
+                                confirm,
+                                removal,
+                                ..
+                            },
+                    } = &mut single.command
+                    {
+                        *workspace = vec![id.to_owned()];
+                        workspaces.clear();
+                        *confirm = item_confirm;
+                        removal.reviewed_stops = stops;
+                    }
+                    single
+                };
+            if *dry_run || removal.selection().is_empty() {
+                let items: Vec<_> = resolved
+                    .into_iter()
+                    .map(|(label, id)| (label, make_single(&id, None, None)))
+                    .collect();
+                let shared = (!*dry_run).then_some(project.state.as_path());
+                return Ok(Some(batch::run_commands(shared, items, wait)));
+            }
+            Ok(Some(batch_digest_confirmed(
+                cli,
+                &project.state,
+                "workspace_remove",
+                "remove",
+                &resolved,
+                confirm.as_deref(),
+                wait,
+                &make_single,
+            )?))
+        }
+        Command::Workspace {
+            command:
+                WorkspaceCommand::DataReset {
+                    workspace,
+                    workspaces: positionals,
+                    confirm,
+                    request_id,
+                    ..
+                },
+        } => {
+            let selected = batch::combine_selectors(workspace, positionals);
+            if selected.len() <= 1 {
+                return Ok(None);
+            }
+            batch::validate_items(&selected, "workspace")?;
+            if request_id.is_some() {
+                return Err(workspaces::Error::new(
+                    "invocation",
+                    "multi-workspace data-reset cannot combine --request-id",
+                )
+                .into());
+            }
+            let project = workspaces::project::locate(&cli.root, cli.root_explicit)?;
+            let resolved = batch::resolve_workspaces(&project.state, &selected)?;
+            let make_single =
+                |id: &str, item_confirm: Option<String>, _stops: Option<Vec<String>>| {
+                    let mut single = cli.clone();
+                    if let Command::Workspace {
+                        command:
+                            WorkspaceCommand::DataReset {
+                                workspace,
+                                workspaces,
+                                confirm,
+                                ..
+                            },
+                    } = &mut single.command
+                    {
+                        *workspace = vec![id.to_owned()];
+                        workspaces.clear();
+                        *confirm = item_confirm;
+                    }
+                    single
+                };
+            Ok(Some(batch_digest_confirmed(
+                cli,
+                &project.state,
+                "workspace_data_reset",
+                "data-reset",
+                &resolved,
+                confirm.as_deref(),
+                wait,
+                &make_single,
+            )?))
+        }
+        Command::Workspace {
+            command:
+                WorkspaceCommand::Show {
+                    workspace,
+                    workspaces: positionals,
+                },
+        } => {
+            let selected = batch::combine_selectors(workspace, positionals);
+            if selected.len() <= 1 {
+                return Ok(None);
+            }
+            batch::validate_items(&selected, "workspace")?;
+            let project = workspaces::project::locate(&cli.root, cli.root_explicit)?;
+            let items = batch::resolve_workspaces(&project.state, &selected)?
+                .into_iter()
+                .map(|(selector, id)| {
+                    let mut single = cli.clone();
+                    single.command = Command::Workspace {
+                        command: WorkspaceCommand::Show {
+                            workspace: vec![id],
+                            workspaces: Vec::new(),
+                        },
+                    };
+                    (selector, single)
+                })
+                .collect();
+            Ok(Some(batch::run_commands(None, items, wait)))
+        }
+        Command::Workspace {
+            command:
+                WorkspaceCommand::Prepare {
+                    workspace,
+                    workspaces: positionals,
+                    operation,
+                    generation,
+                    request_id,
+                    ..
+                },
+        } => {
+            let selected = batch::combine_selectors(workspace, positionals);
+            if selected.len() <= 1 {
+                return Ok(None);
+            }
+            batch::validate_items(&selected, "workspace")?;
+            if operation.is_some() || generation.is_some() || request_id.is_some() {
+                return Err(workspaces::Error::new(
+                    "invocation",
+                    "multi-workspace prepare cannot combine --operation, --generation or --request-id",
+                )
+                .into());
+            }
+            let project = workspaces::project::locate(&cli.root, cli.root_explicit)?;
+            let items = batch::resolve_workspaces(&project.state, &selected)?
+                .into_iter()
+                .map(|(selector, id)| {
+                    let mut single = cli.clone();
+                    if let Command::Workspace {
+                        command:
+                            WorkspaceCommand::Prepare {
+                                workspace,
+                                workspaces,
+                                ..
+                            },
+                    } = &mut single.command
+                    {
+                        *workspace = vec![id];
+                        workspaces.clear();
+                    }
+                    (selector, single)
+                })
+                .collect();
+            Ok(Some(batch::run_commands(None, items, wait)))
+        }
+        Command::Process {
+            command:
+                cli::ProcessCommand::Stop {
+                    workspace,
+                    execution,
+                    request_id,
+                    allow_self_stop,
+                    ..
+                },
+        } if workspace.len() > 1 || execution.len() > 1 => {
+            if request_id.is_some() || *allow_self_stop {
+                return Err(workspaces::Error::new(
+                    "invocation",
+                    "multi-target process stop cannot combine --request-id or --allow-self-stop",
+                )
+                .into());
+            }
+            let project = workspaces::project::locate(&cli.root, cli.root_explicit)?;
+            let items = if execution.len() > 1 {
+                batch::validate_items(execution, "execution")?;
+                execution
+                    .iter()
+                    .map(|exec_id| {
+                        let mut single = cli.clone();
+                        if let Command::Process {
+                            command: cli::ProcessCommand::Stop { execution, .. },
+                        } = &mut single.command
+                        {
+                            *execution = vec![exec_id.clone()];
+                        }
+                        (exec_id.clone(), single)
+                    })
+                    .collect()
+            } else {
+                batch::validate_items(workspace, "workspace")?;
+                batch::resolve_workspaces(&project.state, workspace)?
+                    .into_iter()
+                    .map(|(selector, id)| {
+                        let mut single = cli.clone();
+                        if let Command::Process {
+                            command: cli::ProcessCommand::Stop { workspace, .. },
+                        } = &mut single.command
+                        {
+                            *workspace = vec![id];
+                        }
+                        (selector, single)
+                    })
+                    .collect()
+            };
+            let shared = execution.is_empty().then_some(project.state.as_path());
+            Ok(Some(batch::run_commands(shared, items, wait)))
+        }
+        Command::Operation {
+            command: cli::OperationCommand::Show { ids },
+        } if ids.len() > 1 => {
+            batch::validate_items(ids, "operation")?;
+            let _project = workspaces::project::locate(&cli.root, cli.root_explicit)?;
+            let items: Vec<_> = ids
+                .iter()
+                .map(|op_id| {
+                    let mut single = cli.clone();
+                    single.command = Command::Operation {
+                        command: cli::OperationCommand::Show {
+                            ids: vec![op_id.clone()],
+                        },
+                    };
+                    (op_id.clone(), single)
+                })
+                .collect();
+            Ok(Some(batch::run_commands(None, items, wait)))
+        }
+        Command::Operation {
+            command:
+                cli::OperationCommand::Cancel {
+                    ids, generation, ..
+                },
+        } if ids.len() > 1 => {
+            batch::validate_items(ids, "operation")?;
+            if generation.is_some() {
+                return Err(workspaces::Error::new(
+                    "invocation",
+                    "multi-operation cancel cannot combine --generation",
+                )
+                .into());
+            }
+            let project = workspaces::project::locate(&cli.root, cli.root_explicit)?;
+            let items: Vec<_> = ids
+                .iter()
+                .map(|op_id| {
+                    let mut single = cli.clone();
+                    if let Command::Operation {
+                        command: cli::OperationCommand::Cancel { ids, .. },
+                    } = &mut single.command
+                    {
+                        *ids = vec![op_id.clone()];
+                    }
+                    (op_id.clone(), single)
+                })
+                .collect();
+            Ok(Some(batch::run_commands(Some(&project.state), items, wait)))
+        }
+        Command::Agent {
+            command: features::agents::api::Command::Show { agents, .. },
+        } if agents.len() > 1 => {
+            batch::validate_items(agents, "agent")?;
+            let _project = workspaces::project::locate(&cli.root, cli.root_explicit)?;
+            let items: Vec<_> = agents
+                .iter()
+                .map(|agent_id| {
+                    let mut single = cli.clone();
+                    if let Command::Agent {
+                        command: features::agents::api::Command::Show { agents, .. },
+                    } = &mut single.command
+                    {
+                        *agents = vec![agent_id.clone()];
+                    }
+                    (agent_id.clone(), single)
+                })
+                .collect();
+            Ok(Some(batch::run_commands(None, items, wait)))
+        }
+        Command::Agent {
+            command:
+                features::agents::api::Command::Stop {
+                    agents,
+                    if_operation_sequence,
+                    request_id,
+                    ..
+                },
+        } if agents.len() > 1 => {
+            batch::validate_items(agents, "agent")?;
+            if if_operation_sequence.is_some() || request_id.is_some() {
+                return Err(workspaces::Error::new(
+                    "invocation",
+                    "multi-agent stop cannot combine --if-operation-sequence or --request-id",
+                )
+                .into());
+            }
+            let _project = workspaces::project::locate(&cli.root, cli.root_explicit)?;
+            let items: Vec<_> = agents
+                .iter()
+                .map(|agent_id| {
+                    let mut single = cli.clone();
+                    if let Command::Agent {
+                        command: features::agents::api::Command::Stop { agents, .. },
+                    } = &mut single.command
+                    {
+                        *agents = vec![agent_id.clone()];
+                    }
+                    (agent_id.clone(), single)
+                })
+                .collect();
+            Ok(Some(batch::run_commands(None, items, wait)))
+        }
+        _ => Ok(None),
+    }
+}
+
+type SingleWorkspaceCli<'a> = &'a dyn Fn(&str, Option<String>, Option<Vec<String>>) -> Cli;
+
+struct ConfirmedBatchItem {
+    label: String,
+    id: String,
+    digest: Option<String>,
+    stops: Option<Vec<String>>,
+}
+
+/// Shared combined-review, single-confirmation-digest and parallel-execution
+/// flow for destructive multi-workspace commands (`remove` and `data-reset`).
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "Combines preview, digest binding, interactive prompt and parallel apply for one destructive batch"
+)]
+fn batch_digest_confirmed(
+    cli: &Cli,
+    state_root: &std::path::Path,
+    kind: &str,
+    action_label: &str,
+    resolved: &[(String, String)],
+    confirm: Option<&str>,
+    wait: Option<&workspaces::Wait<'_>>,
+    make_single: SingleWorkspaceCli<'_>,
+) -> Result<Value, CommandError> {
+    use crate::interface::batch;
+    let preview_all = || -> Result<Vec<(String, String, Value)>, CommandError> {
+        let preview_inputs: Vec<_> = resolved
+            .iter()
+            .map(|(label, id)| (label.clone(), id.clone(), make_single(id, None, None)))
+            .collect();
+        let previews = batch::parallel_map(None, preview_inputs, |(label, id, single)| {
+            workspaces::command_waiting(&single, None, None).map(|data| (label, id, data))
+        });
+        Ok(previews.into_iter().collect::<workspaces::Result<_>>()?)
+    };
+    let preview_envelope = |previews: Vec<(String, String, Value)>| {
+        batch::envelope(
+            previews
+                .into_iter()
+                .map(|(label, _, data)| batch::ItemOutcome::success(label, data))
+                .collect(),
+        )
+    };
+    let build_plan = |previews: &[(String, String, Value)]| -> Result<
+        (String, Value, Vec<ConfirmedBatchItem>),
+        CommandError,
+    > {
+        let mut digest_pairs = Vec::with_capacity(previews.len());
+        let mut entries = Vec::with_capacity(previews.len());
+        let mut all_stops = Vec::new();
+        let mut per_item = Vec::with_capacity(previews.len());
+        for (label, id, data) in previews {
+            let item_digest = data["digest"].as_str().map(str::to_owned);
+            let stops: Option<Vec<String>> = data["stops"].as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            });
+            if let Some(list) = &stops {
+                all_stops.extend(list.iter().cloned());
+            }
+            let bound_digest = match &item_digest {
+                Some(d) => d.clone(),
+                None if data["confirmation_required"] == true => {
+                    return Err(workspaces::Error::new(
+                        "internal",
+                        format!(
+                            "preview for workspace {label} ({id}) requires confirmation but returned no digest"
+                        ),
+                    )
+                    .into());
+                }
+                None => "none".to_owned(),
+            };
+            digest_pairs.push((id.clone(), bound_digest));
+            entries.push(data.clone());
+            per_item.push(ConfirmedBatchItem {
+                label: label.clone(),
+                id: id.clone(),
+                digest: item_digest,
+                stops,
+            });
+        }
+        let combined = batch::combined_digest(kind, &digest_pairs);
+        let needs_confirm = previews
+            .iter()
+            .any(|(_, _, data)| data["confirmation_required"] == true);
+        let plan = json!({
+            "batch": true,
+            "action": action_label,
+            "confirmation_required": needs_confirm,
+            "digest": combined,
+            "count": previews.len(),
+            "address": format!("{action_label} {} workspaces", previews.len()),
+            "workspace_ids": previews.iter().map(|(_, id, _)| id.clone()).collect::<Vec<_>>(),
+            "workspaces": entries,
+            "stops": all_stops,
+        });
+        Ok((combined, plan, per_item))
+    };
+    let apply_items = |per_item: Vec<ConfirmedBatchItem>| -> Value {
+        let work: Vec<_> = per_item
+            .into_iter()
+            .map(|item| (item.label, make_single(&item.id, item.digest, item.stops)))
+            .collect();
+        batch::run_commands(Some(state_root), work, wait)
+    };
+
+    if let Some(provided) = confirm {
+        let previews = preview_all()?;
+        let (combined, _, per_item) = build_plan(&previews)?;
+        if combined != provided {
+            return Err(workspaces::Error::new(
+                "inventory_changed",
+                "one or more workspaces changed since you reviewed the batch; review again",
+            )
+            .into());
+        }
+        return Ok(apply_items(per_item));
+    }
+
+    if !cli.json && output::interactive() {
+        let style = output::Style::detect();
+        loop {
+            let previews = preview_all()?;
+            let (combined, plan, _) = build_plan(&previews)?;
+            if plan["confirmation_required"] != true {
+                return Ok(preview_envelope(previews));
+            }
+            let (text, _) = batch::render(&plan);
+            let _ = writeln!(io::stdout().lock(), "{text}");
+            let prompt_target = plan["address"].as_str().unwrap_or("confirm");
+            if !output::confirm(prompt_target, style)
+                .map_err(|error| workspaces::Error::new("prompt", error.to_string()))?
+            {
+                return Ok(json!({"cancelled_by_user": true}));
+            }
+            let fresh = preview_all()?;
+            let (fresh_combined, _, per_item) = build_plan(&fresh)?;
+            if fresh_combined != combined {
+                let _ = writeln!(
+                    io::stdout().lock(),
+                    "\nThis changed since you reviewed it. Review it again:\n"
+                );
+                continue;
+            }
+            return Ok(apply_items(per_item));
+        }
+    }
+
+    let previews = preview_all()?;
+    let (_, plan, _) = build_plan(&previews)?;
+    if plan["confirmation_required"] != true {
+        return Ok(preview_envelope(previews));
+    }
+    Ok(plan)
 }
 
 fn workspace_chosen(
@@ -1143,14 +1803,23 @@ fn workspace_chosen(
                 Command::Workspace {
                     command:
                         WorkspaceCommand::Remove {
-                            confirm, workspace, ..
+                            confirm,
+                            workspace,
+                            workspaces,
+                            ..
                         }
                         | WorkspaceCommand::DataReset {
-                            confirm, workspace, ..
+                            confirm,
+                            workspace,
+                            workspaces,
+                            ..
                         },
                 } => {
                     *confirm = digest;
-                    *workspace = plan["workspace_id"].as_str().map(str::to_owned);
+                    *workspace = plan["workspace_id"]
+                        .as_str()
+                        .map_or_default(|id| vec![id.to_owned()]);
+                    workspaces.clear();
                 }
                 _ => unreachable!("only destructive requests are confirmed"),
             }

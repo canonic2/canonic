@@ -378,7 +378,7 @@ fn removal_assessment_is_read_only_and_never_enters_confirmation() {
     )
     .unwrap();
     assert!(
-        matches!(&command, Command::Workspace { command: crate::interface::cli::WorkspaceCommand::Remove{ workspace, dry_run: true, .. } } if workspace.as_deref() == Some("feature"))
+        matches!(&command, Command::Workspace { command: crate::interface::cli::WorkspaceCommand::Remove{ workspace, dry_run: true, .. } } if workspace.first().map(String::as_str) == Some("feature"))
     );
     // Like the CLI's -w, an omitted workspace selects the server's current checkout.
     let catalog = catalog::catalog().unwrap();
@@ -403,14 +403,10 @@ fn removal_assessment_is_read_only_and_never_enters_confirmation() {
         assert!(matches!(
             commands::command(name, &json!({})),
             Some(Command::Workspace {
-                command: crate::interface::cli::WorkspaceCommand::Remove {
-                    workspace: None,
-                    ..
-                } | crate::interface::cli::WorkspaceCommand::DataReset {
-                    workspace: None,
-                    ..
-                } | crate::interface::cli::WorkspaceCommand::Show { workspace: None }
-            })
+                command: crate::interface::cli::WorkspaceCommand::Remove { workspace, .. }
+                    | crate::interface::cli::WorkspaceCommand::DataReset { workspace, .. }
+                    | crate::interface::cli::WorkspaceCommand::Show { workspace, .. }
+            }) if workspace.is_empty()
         ));
     }
     // The same tool deletes resources, so its annotation remains conservative.
@@ -1107,7 +1103,7 @@ fn tools_never_accept_confirmation_or_assertion_arguments() {
     schema::validate(&stop.input_schema, &json!({})).unwrap();
     assert_eq!(
         commands::conflict("process_stop", &json!({})).as_deref(),
-        Some("process_stop needs workspace or execution.")
+        Some("process_stop needs workspace, workspaces, execution or executions.")
     );
     assert!(
         commands::conflict("process_stop", &json!({"workspace":"a","execution":"b"})).is_some()

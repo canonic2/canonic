@@ -46,12 +46,35 @@ impl PackQuestion {
         capture: impl FnOnce(Option<&str>) -> Result<PackUpdatePlan, E>,
         error: impl Fn(Error) -> E,
     ) -> Result<Self, E> {
-        fields(args, &["reference", "idempotency_key", "agent_reason"]).map_err(&error)?;
-        let reference = super::text(args, "reference").map_err(&error)?;
-        let mut proposal = json!({"change":{"kind":"pack_update"},
-                "agent_reason":"Pack review prepared through guided MCP input; final approval required."});
-        if let Some(reference) = reference {
-            proposal["change"]["reference"] = json!(reference);
+        fields(
+            args,
+            &["reference", "references", "idempotency_key", "agent_reason"],
+        )
+        .map_err(&error)?;
+        let selected = crate::review::batch::extract_targets(
+            args,
+            "reference",
+            "references",
+            crate::review::batch::MAX_REVIEW_ITEMS,
+        )
+        .map_err(&error)?;
+        let mut proposal = json!({
+            "agent_reason": "Pack review prepared through guided MCP input; final approval required."
+        });
+        match &selected {
+            None => {
+                proposal["change"] = json!({"kind":"pack_update"});
+            }
+            Some((refs, _)) if refs.len() == 1 => {
+                proposal["change"] = json!({"kind":"pack_update","reference":refs[0]});
+            }
+            Some((refs, _)) => {
+                let changes: Vec<Value> = refs
+                    .iter()
+                    .map(|reference| json!({"kind":"pack_update","reference":reference}))
+                    .collect();
+                proposal["changes"] = json!(changes);
+            }
         }
         for key in ["idempotency_key", "agent_reason"] {
             if let Some(value) = args.get(key) {
@@ -74,7 +97,11 @@ impl PackQuestion {
                 replay: Some(input),
             });
         }
-        let installation = capture(reference)?;
+        let installation = match &selected {
+            None => capture(None)?,
+            Some((refs, false)) => capture(Some(&refs[0]))?,
+            Some((refs, true)) => PackUpdatePlan::update_many(context, refs).map_err(&error)?,
+        };
         Self::captured("pack_update", args, installation, "updated packs").map_err(error)
     }
 

@@ -151,6 +151,24 @@ fn write_error(
 }
 
 pub(super) fn print_result(value: Value, machine: bool, title: &str) -> Result<()> {
+    if value["batch"] == true {
+        if machine {
+            writeln!(io::stdout().lock(), "{value}").map_err(output_error)?;
+        } else {
+            let text = crate::batch::render(title, &value);
+            io::stdout()
+                .lock()
+                .write_all(text.as_bytes())
+                .map_err(output_error)?;
+        }
+        if value["failed"].as_u64().is_some_and(|n| n > 0) {
+            return Err(Error::new(
+                "CLI_RESULT_FAILED",
+                "One or more batch items failed",
+            ));
+        }
+        return Ok(());
+    }
     if !machine && io::stdout().is_terminal() {
         let text = document::result(title, &value)
             .render_with(width(true), canonic_tui_kit::runtime::profile::detect());

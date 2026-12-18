@@ -1,13 +1,13 @@
 ---
-source: tests/integration/output.rs
+source: crates/shield/tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
-Deny a pending request or revoke an unused grant, after confirmation
+Deny one or more pending requests or revoke unused grants, after confirmation
 
-Usage: shield request deny [OPTIONS] <REQUEST>
+Usage: shield request deny [OPTIONS] <REQUEST>...
 
 Arguments:
-  <REQUEST>
+  <REQUEST>...
 
 Options:
       --project <PROJECT>              Select a project; otherwise discover the nearest enrolled ancestor

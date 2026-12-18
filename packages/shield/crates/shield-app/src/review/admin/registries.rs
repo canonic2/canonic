@@ -15,6 +15,7 @@ use std::path::Path;
 pub(in crate::review) enum Change<'a> {
     Add { name: &'a str, location: &'a str },
     Remove { name: &'a str },
+    RemoveMany { names: &'a [String] },
     Default { name: &'a str },
 }
 
@@ -84,6 +85,10 @@ impl Prepared {
         Ok(plan)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Registry mutation variants share one snapshot capture and diff path"
+    )]
     fn captured(
         root: Option<String>,
         global: Registrations,
@@ -100,6 +105,77 @@ impl Prepared {
         )?;
         let mut after = before.clone();
         let intent = intent(change)?;
+        if let Change::RemoveMany { names } = change {
+            let names = crate::review::batch::validate_items(
+                names,
+                crate::review::batch::MAX_REVIEW_ITEMS,
+            )?;
+            let mut removed = Vec::with_capacity(names.len());
+            for alias in &names {
+                let source = after.remove(alias, BUILTIN).map_err(registration_error)?;
+                removed.push((alias.clone(), source));
+            }
+            let resolved = |registrations: &Registrations| {
+                if metadata.is_some() {
+                    merge(&global, Some(registrations))
+                } else {
+                    merge(registrations, None)
+                }
+            };
+            let before_effective = resolved(&before)?;
+            let after_effective = resolved(&after)?;
+            let results: Vec<Value> = removed
+                .iter()
+                .map(|(alias, source)| {
+                    json!({
+                        "item": alias,
+                        "ok": true,
+                        "data": {
+                            "committed": true,
+                            "change": "remove",
+                            "alias": alias,
+                            "scope": if metadata.is_some() { "project" } else { "user" },
+                            "source": source,
+                            "trust": trust_review(source),
+                        }
+                    })
+                })
+                .collect();
+            let total = results.len();
+            let receipt = json!({
+                "batch": true,
+                "total": total,
+                "succeeded": total,
+                "failed": 0,
+                "results": results,
+                "committed": true,
+                "change": "remove_many",
+                "aliases": names,
+                "scope": if metadata.is_some() { "project" } else { "user" },
+                "intent": intent,
+                "scope_effect": if metadata.is_some() {
+                    "Only this project's registry configuration changes."
+                } else {
+                    "User-wide registry configuration changes; other projects using this user's sources are affected."
+                },
+                "default": {
+                    "before": before_effective.default_alias(),
+                    "after": after_effective.default_alias()
+                },
+                "installed_policy": "preserved"
+            });
+            return Ok(Self {
+                root,
+                global,
+                before,
+                after,
+                metadata,
+                receipt,
+                snapshot: None,
+                reconciled: false,
+                file: None,
+            });
+        }
         let (kind, alias, source) = match change {
             Change::Add { name, location } => {
                 addable(&after, name)?;
@@ -118,6 +194,7 @@ impl Prepared {
                 let source = after.remove(name, BUILTIN).map_err(registration_error)?;
                 ("remove", name, Some(source))
             }
+            Change::RemoveMany { .. } => unreachable!("handled above"),
             Change::Default { name } => {
                 after
                     .set_default(name, &merge(&global, metadata.as_ref().map(|_| &before))?)
@@ -276,6 +353,7 @@ fn intent(change: Change<'_>) -> Result<Value, Error> {
             json!({"change":"add","alias":name,"location":location})
         }
         Change::Remove { name } => json!({"change":"remove","alias":name}),
+        Change::RemoveMany { names } => json!({"change":"remove_many","aliases":names}),
         Change::Default { name } => json!({"change":"default","alias":name}),
     })
 }

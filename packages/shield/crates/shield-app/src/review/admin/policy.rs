@@ -71,8 +71,8 @@ impl History {
 }
 
 pub(in crate::review) struct Reject {
-    id: String,
-    before: Value,
+    entries: Vec<(String, Value)>,
+    batch: bool,
     revision: String,
     reason: Option<String>,
 }
@@ -83,33 +83,52 @@ impl Reject {
         id: &str,
         reason: Option<&str>,
     ) -> Result<Self, Error> {
+        Self::new_many(context, &[id.to_owned()], false, reason)
+    }
+
+    pub(in crate::review) fn new_many(
+        context: &Context,
+        ids: &[String],
+        batch: bool,
+        reason: Option<&str>,
+    ) -> Result<Self, Error> {
+        let ids =
+            crate::review::batch::validate_items(ids, crate::review::batch::MAX_REVIEW_ITEMS)?;
         if reason.is_some_and(|r| r.len() > 4096) {
             return Err(crate::policy::Error::Limit.into());
         }
         let store = Store::open(Path::new(&context.project_root))?;
         let mut state = project::checkpoint(context)?;
-        let proposal = state
-            .proposals
-            .iter_mut()
-            .find(|p| p.id == id)
-            .ok_or(Error::Missing)?;
-        store.hydrate_proposal(proposal)?;
-        if proposal.status != "pending" {
-            return Err(Error::Invalid("proposal is terminal or stale"));
-        }
-        if proposal.policy_revision != state.policy_revision {
-            return Err(Error::StaleSnapshot);
+        let mut entries = Vec::with_capacity(ids.len());
+        for id in ids {
+            let proposal = state
+                .proposals
+                .iter_mut()
+                .find(|p| p.id == id)
+                .ok_or(Error::Missing)?;
+            store.hydrate_proposal(proposal)?;
+            if proposal.status != "pending" {
+                return Err(Error::Invalid("proposal is terminal or stale"));
+            }
+            if proposal.policy_revision != state.policy_revision {
+                return Err(Error::StaleSnapshot);
+            }
+            entries.push((id, proposal.public()));
         }
         Ok(Self {
-            id: id.into(),
-            before: proposal.public(),
+            entries,
+            batch,
             revision: state.policy_revision,
             reason: reason.map(str::to_owned),
         })
     }
 
     pub(in crate::review) fn review(&self) -> Value {
-        json!({"operation":"reject policy proposal","proposal":self.before,"reason":self.reason})
+        if !self.batch && self.entries.len() == 1 {
+            return json!({"operation":"reject policy proposal","proposal":self.entries[0].1,"reason":self.reason});
+        }
+        let proposals: Vec<&Value> = self.entries.iter().map(|(_, before)| before).collect();
+        json!({"operation":"reject policy proposals","proposals":proposals,"reason":self.reason})
     }
 
     pub(in crate::review) fn commit(
@@ -122,32 +141,49 @@ impl Reject {
             if state.policy_revision != self.revision {
                 return Err(Error::StaleSnapshot);
             }
-            let index = state
-                .proposals
-                .iter()
-                .position(|p| p.id == self.id)
-                .ok_or(Error::Missing)?;
-            store.hydrate_proposal(&mut state.proposals[index])?;
-            if state.proposals[index].public() != self.before {
-                return Err(Error::StaleSnapshot);
+            let mut indices = Vec::with_capacity(self.entries.len());
+            for (id, before) in &self.entries {
+                let index = state
+                    .proposals
+                    .iter()
+                    .position(|p| p.id == *id)
+                    .ok_or(Error::Missing)?;
+                store.hydrate_proposal(&mut state.proposals[index])?;
+                if state.proposals[index].public() != *before {
+                    return Err(Error::StaleSnapshot);
+                }
+                indices.push(index);
             }
             let operator = crate::review::approvals::operator_identity(context);
-            crate::review::proposal_lifecycle::close(
-                &mut state.proposals[index],
-                "rejected",
-                "rejected",
-            );
-            state.proposals[index].operator = Some(operator.clone());
-            let mut event = state.event(
-                "proposal_rejected",
-                context,
-                json!({"proposal_id":self.id}),
-                json!({"operator_reason":self.reason}),
-                json!({"policy_revision":state.policy_revision}),
-            );
-            event["operator"] = operator;
-            state.record(event);
-            Ok(state.proposals[index].public())
+            let mut outcomes = Vec::with_capacity(indices.len());
+            for ((id, _), index) in self.entries.iter().zip(indices) {
+                crate::review::proposal_lifecycle::close(
+                    &mut state.proposals[index],
+                    "rejected",
+                    "rejected",
+                );
+                state.proposals[index].operator = Some(operator.clone());
+                let mut event = state.event(
+                    "proposal_rejected",
+                    context,
+                    json!({"proposal_id":id}),
+                    json!({"operator_reason":self.reason}),
+                    json!({"policy_revision":state.policy_revision}),
+                );
+                event["operator"] = operator.clone();
+                state.record(event);
+                outcomes.push(crate::review::batch::ItemOutcome {
+                    item: id.clone(),
+                    result: Ok(state.proposals[index].public()),
+                });
+            }
+            if !self.batch && outcomes.len() == 1 {
+                return outcomes.pop().expect("single reject outcome").result;
+            }
+            Ok(crate::review::batch::envelope(
+                outcomes,
+                Some(json!(state.policy_revision)),
+            ))
         })
     }
 }

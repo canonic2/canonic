@@ -23,7 +23,7 @@ pub(super) fn mutate(
 ) -> Result<Value, Error> {
     use crate::review::changes::{Change, Layer};
     let mut tty = Terminal::required(json_mode)?;
-    let (before, base) = crate::review::project::load_prepared(context)?;
+    let (mut before, base) = crate::review::project::load_prepared(context)?;
     let local = match input {
         RuleCommand::Add { local }
         | RuleCommand::Edit { local, .. }
@@ -35,11 +35,28 @@ pub(super) fn mutate(
     let rows = document["rules"]
         .as_array()
         .ok_or(Error::Invalid("custom rules missing"))?;
-    let change = match input {
-        RuleCommand::Remove { id, .. } => Change::RuleRemove {
-            rule_id: id.clone(),
-            layer,
-        },
+    let (next, meta) = match input {
+        RuleCommand::Remove { ids, .. } => {
+            let ids =
+                crate::review::batch::validate_items(ids, crate::review::batch::MAX_REVIEW_ITEMS)?;
+            let original = before.candidates["project"].clone();
+            let original_meta = before.operator.clone();
+            let mut latest_meta = crate::review::project::metadata(&before);
+            for id in ids {
+                let change = Change::RuleRemove { rule_id: id, layer };
+                let (candidate, meta, _) =
+                    crate::review::changes::custom_rule(&before, &change, None)?;
+                before.candidates.insert("project".into(), candidate);
+                before.operator = meta.clone();
+                latest_meta = meta;
+            }
+            let candidate = before
+                .candidates
+                .insert("project".into(), original)
+                .ok_or(Error::Invalid("project candidate missing"))?;
+            before.operator = original_meta;
+            (candidate, latest_meta)
+        }
         RuleCommand::Add { .. } | RuleCommand::Edit { .. } => {
             let id = match input {
                 RuleCommand::Edit { id, .. } => id.clone(),
@@ -55,7 +72,7 @@ pub(super) fn mutate(
             let row = guided_rule(&id, existing, &mut tty)?;
             let rule =
                 serde_json::from_value(row).map_err(|_| Error::Invalid("invalid custom rule"))?;
-            if matches!(input, RuleCommand::Edit { .. }) {
+            let change = if matches!(input, RuleCommand::Edit { .. }) {
                 Change::RuleEdit {
                     rule_id: id,
                     rule,
@@ -63,11 +80,12 @@ pub(super) fn mutate(
                 }
             } else {
                 Change::RuleAdd { rule, layer }
-            }
+            };
+            let (next, meta, _) = crate::review::changes::custom_rule(&before, &change, None)?;
+            (next, meta)
         }
         RuleCommand::List { .. } => return Err(Error::Invalid("invalid operator command")),
     };
-    let (next, meta, _) = crate::review::changes::custom_rule(&before, &change, None)?;
     state::write_reviewed(context, &before, next, meta, &mut tty, &base)
 }
 fn guided_rule(id: &str, existing: Option<&Value>, tty: &mut Terminal) -> Result<Value, Error> {
