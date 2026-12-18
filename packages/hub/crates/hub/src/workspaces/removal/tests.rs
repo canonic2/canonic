@@ -1417,12 +1417,38 @@ mod git {
     }
 
     #[test]
-    fn selected_cleanup_keeps_a_squash_merged_branch_the_target_changed_again() {
+    fn selected_cleanup_deletes_a_squash_merged_branch_the_target_changed_again() {
         let f = Fixture::new();
         let repository = Repository::new();
         let workspace = squash_merged(&f, &repository);
         fs::write(repository.source.join("feature"), "revised").unwrap();
         git(&repository.source, &["commit", "-am", "later change"]);
+        fs::write(repository.source.join("other"), "source").unwrap();
+        git(&repository.source, &["add", "other"]);
+        git(&repository.source, &["commit", "-m", "unrelated change"]);
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        assert!(
+            plan["targets"]["branches"][0]["retained_reason"].is_null(),
+            "the squash commit in HEAD's history has the work: {plan}"
+        );
+        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert_eq!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+    }
+
+    #[test]
+    fn selected_cleanup_keeps_a_branch_the_target_wrote_differently() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let checkout = repository.path("alpha");
+        fs::write(checkout.join("feature"), "first").unwrap();
+        git(&checkout, &["add", "feature"]);
+        git(&checkout, &["commit", "-m", "workspace work"]);
+        fs::write(repository.source.join("feature"), "different").unwrap();
+        git(&repository.source, &["add", "feature"]);
+        git(&repository.source, &["commit", "-m", "source work"]);
         let plan = clean(&f, &workspace, all(), None).unwrap();
         assert!(
             plan["targets"]["branches"][0]["retained_reason"]
@@ -1430,10 +1456,43 @@ mod git {
                 .is_some_and(|reason| reason.starts_with("branch_unmerged")),
             "{plan}"
         );
-        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
-        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
-        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
-        assert_ne!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+    }
+
+    #[test]
+    fn selected_cleanup_keeps_a_branch_only_a_merge_driver_would_integrate() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let source = &repository.source;
+        // The driver would resolve the conflict on `feature` as the source's
+        // version, so the source would look as if it had the branch's work.
+        let attributes = git(
+            source,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "info/attributes",
+            ],
+        );
+        let attributes = std::path::Path::new(&attributes);
+        fs::create_dir_all(attributes.parent().unwrap()).unwrap();
+        fs::write(attributes, "feature merge=keep\n").unwrap();
+        git(source, &["config", "merge.keep.driver", "true"]);
+        let workspace = create(&f, &repository, "alpha");
+        let checkout = repository.path("alpha");
+        fs::write(checkout.join("feature"), "branch").unwrap();
+        git(&checkout, &["add", "feature"]);
+        git(&checkout, &["commit", "-m", "workspace work"]);
+        fs::write(source.join("feature"), "source").unwrap();
+        git(source, &["add", "feature"]);
+        git(source, &["commit", "-m", "source work"]);
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        assert!(
+            plan["targets"]["branches"][0]["retained_reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("branch_unmerged")),
+            "{plan}"
+        );
     }
 
     #[test]

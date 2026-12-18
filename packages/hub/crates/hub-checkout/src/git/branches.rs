@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 /// required `executable` field and find `git` on `PATH` during recovery.
 const UNPINNED_EXECUTABLE: &str = "git";
 
+/// How many first-parent commits of a kept commit that touch a branch's
+/// files, newest first, are searched for the commit that brought its
+/// changes in.
+const HISTORY: usize = 64;
+
 /// A branch and the exact repository and commit approved for deletion.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -256,9 +261,11 @@ impl Target {
         Ok(!found.trim().is_empty())
     }
 
-    /// Whether the source's current HEAD already holds the branch's work,
-    /// independent of upstream settings: it contains the tip, or merging the
-    /// tip into it would leave its tree unchanged, as after a squash merge.
+    /// Whether the source's current HEAD or a fetched remote default already
+    /// holds the branch's work, independent of upstream settings: HEAD
+    /// contains the tip, or merging the tip into one of them, or into a
+    /// recent commit of its first-parent history, would leave that commit's
+    /// tree unchanged, as after a squash merge.
     fn integrated(&self, git: &Git) -> Result<bool> {
         let merged = git.text(
             &self.repository.path,
@@ -280,14 +287,40 @@ impl Target {
             ],
         )?;
         let path = &self.repository.path;
+        // Only Git's built-in merges decide: a configured merge driver could
+        // resolve a conflict as the kept version, making work the kept commit
+        // lacks look integrated, and would run a program. `false` reports a
+        // conflict instead.
+        let drivers: Vec<String> = git
+            .optional_text(
+                path,
+                &[
+                    "config",
+                    "--name-only",
+                    "--get-regexp",
+                    r"^merge\..+\.driver$",
+                ],
+            )?
+            .unwrap_or_default()
+            .lines()
+            .map(|key| format!("{key}=false"))
+            .collect();
         let unchanged = |commit: &str, tree: &str| -> Result<bool> {
             Ok(git
-                .merged_tree(path, Path::new(&objects), commit, &self.reference())?
+                .merged_tree(
+                    path,
+                    Path::new(&objects),
+                    &drivers,
+                    commit,
+                    &self.reference(),
+                )?
                 .is_some_and(|merged| merged == tree))
         };
-        if unchanged("HEAD", &git.text(path, &["rev-parse", "HEAD^{tree}"])?)? {
-            return Ok(true);
-        }
+        let head = git.text(path, &["rev-parse", "HEAD", "HEAD^{tree}"])?;
+        let Some((commit, tree)) = head.split_once('\n') else {
+            return Err(Error::new("git_output", "unexpected git rev-parse output"));
+        };
+        let mut kept = vec![(commit.to_owned(), tree.to_owned())];
         // Use the commit and tree from the same snapshot. A remote HEAD
         // must point into that remote, never back to the branch being removed.
         let defaults = git.text(
@@ -307,12 +340,80 @@ impl Target {
                     .strip_prefix(prefix)
                     .is_some_and(|s| s.starts_with('/'))
                 && !tree.is_empty()
-                && unchanged(commit, tree)?
+                && !kept.iter().any(|(seen, _)| seen == commit)
             {
+                kept.push((commit.to_owned(), tree.to_owned()));
+            }
+        }
+        for (commit, tree) in &kept {
+            if unchanged(commit, tree)? {
                 return Ok(true);
             }
         }
+        // Later commits that change the same lines again make the merge at
+        // the tip conflict, while the commit that brought the branch's
+        // changes in still has them all.
+        for (commit, _) in &kept {
+            // Git before 2.33 has no `--no-commit-header`, so skip the headers.
+            let history = self.history(git, commit)?;
+            for line in history.lines().filter(|line| !line.starts_with("commit ")) {
+                let Some((commit, tree)) = line.split_once(' ') else {
+                    return Err(Error::new("git_output", "unexpected git rev-list output"));
+                };
+                if unchanged(commit, tree)? {
+                    return Ok(true);
+                }
+            }
+        }
         Ok(false)
+    }
+
+    /// `commit tree` lines, after each commit's `commit <oid>` header, for at
+    /// most [`HISTORY`] first-parent commits of
+    /// `kept` that the branch lacks, newest first, that touch a file the
+    /// branch changed since its merge base with `kept`. Paths are read
+    /// literally from standard input; one with a line feed is left out, which
+    /// only narrows the search. Without a merge base, nothing is searched.
+    fn history(&self, git: &Git, kept: &str) -> Result<String> {
+        let path = &self.repository.path;
+        let tip = self.reference();
+        let Some(base) = git.optional_text(path, &["merge-base", kept, &tip])? else {
+            return Ok(String::new());
+        };
+        let changed = git.run(
+            path,
+            &[
+                "diff-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--no-renames",
+                &base,
+                &tip,
+            ],
+        )?;
+        let mut input = b"--\n".to_vec();
+        for file in changed
+            .split(|byte| *byte == 0)
+            .filter(|file| !file.is_empty() && !file.contains(&b'\n'))
+        {
+            input.extend_from_slice(file);
+            input.push(b'\n');
+        }
+        git.text_with_input(
+            path,
+            &[
+                "--literal-pathspecs",
+                "rev-list",
+                "--first-parent",
+                &format!("--max-count={HISTORY}"),
+                "--format=%H %T",
+                kept,
+                &format!("^{tip}"),
+                "--stdin",
+            ],
+            input,
+        )
     }
 
     /// Returns false for verified absence. Occupancy and merge status are rechecked
