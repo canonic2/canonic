@@ -948,8 +948,7 @@ fn a_checkout_without_records_sets_up_installed_agents_and_records_them() {
         codex_only,
         None,
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("saved empty selection must not publish detected agents");
     };
     assert_eq!(report["state"], "disabled");

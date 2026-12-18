@@ -783,12 +783,8 @@ fn an_unfinished_publication_with_an_edited_entry_is_discarded_after_terminal_co
     assert_eq!(fs::read(&journal).unwrap(), journal_before);
     // Confirming discards it; the ordinary review that follows keeps the
     // edited entry, which Hub does not own, and refuses to replace it.
-    let (status, output) = confirm_steps_in_terminal(
-        &root,
-        &home,
-        &["setup"],
-        &[(prompt, "\\x1b[B\\r")],
-    );
+    let (status, output) =
+        confirm_steps_in_terminal(&root, &home, &["setup"], &[(prompt, "\\x1b[B\\r")]);
     assert_eq!(status, 1, "{output}");
     assert!(output.contains("acme in .mcp.json"), "{output}");
     assert!(!output.contains("fixture-value"));
