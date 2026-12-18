@@ -1,8 +1,17 @@
 //! Complete literal Git restoration forms eligible for exact human review.
 use super::Invocation;
 
-pub(super) fn paths<'a>(invocation: &Invocation<'a>) -> Option<&'a [&'a str]> {
-    if !invocation.ordinary || invocation.execution_override || invocation.elsewhere {
+/// `verified_layout`: the invocation's `--git-dir` and `--work-tree` name a
+/// repository and worktree in the project or one of its verified Hub
+/// checkouts, so the restoration runs where Shield inspects it.
+pub(super) fn paths<'a>(
+    invocation: &Invocation<'a>,
+    verified_layout: bool,
+) -> Option<&'a [&'a str]> {
+    if !invocation.ordinary_with(verified_layout)
+        || invocation.execution_override
+        || (invocation.elsewhere && !verified_layout)
+    {
         return None;
     }
     let Some(separator) = invocation.rest.iter().position(|word| *word == "--") else {

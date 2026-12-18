@@ -54,6 +54,10 @@ fn asked(root: &Path, arguments: &[&str]) -> Result<Vec<Vec<String>>, Protection
                 assert!(paths.contains(&root.join(".shield")), "{arguments:?}");
                 vec!["rebase".to_owned(), format!("{step:?}")]
             }
+            Query::Sequence { step, paths } => {
+                assert!(paths.contains(&root.join(".shield")), "{arguments:?}");
+                vec!["sequence".to_owned(), format!("{step:?}")]
+            }
         })
         .collect())
 }
@@ -178,6 +182,35 @@ fn rebase_steps_ask_git_about_the_rebase_in_progress() {
 }
 
 #[test]
+fn pick_steps_ask_git_about_the_sequence_in_progress() {
+    let (_folder, root) = project();
+    let step = |name: &str| vec!["sequence".to_owned(), name.to_owned()];
+    for arguments in [
+        &["cherry-pick", "--continue"][..],
+        &["cherry-pick", "--continue", "--no-edit"],
+        &["-c", "core.editor=true", "cherry-pick", "--continue"],
+        &["revert", "--continue"],
+    ] {
+        assert_eq!(
+            asked(&root, arguments),
+            Ok(vec![step("Remaining")]),
+            "{arguments:?}"
+        );
+    }
+    assert_eq!(
+        asked(&root, &["cherry-pick", "--skip"]),
+        Ok(vec![vec!["HEAD".to_owned()], step("Remaining")])
+    );
+    for arguments in [&["cherry-pick", "--abort"][..], &["revert", "--abort"]] {
+        assert_eq!(
+            asked(&root, arguments),
+            Ok(vec![step("Abort")]),
+            "{arguments:?}"
+        );
+    }
+}
+
+#[test]
 fn commands_that_keep_the_tree_ask_nothing_and_unpredictable_ones_ask() {
     let (_folder, root) = project();
     // Writes that leave the working tree, or write only the paths the path
@@ -213,13 +246,13 @@ fn commands_that_keep_the_tree_ask_nothing_and_unpredictable_ones_ask() {
         &["pull", "--rebase", "origin", "main"],
         &["switch", "--orphan", "acme-empty"],
         &["rebase", "-i", "HEAD~3"],
+        &["rebase", "--interactive", "--autosquash"],
         &["rebase", "--onto", "main", "acme-a"],
         &["rebase", "--continue", "--no-verify"],
         &["rebase", "main", "acme-topic"],
         &["cherry-pick", "main~3..main"],
-        &["cherry-pick", "--continue"],
+        &["cherry-pick", "--continue", "--no-verify"],
         &["cherry-pick", "-m", "1", "1a2b3c4d"],
-        &["revert", "--abort"],
         &["bisect", "start"],
         &["sparse-checkout", "set", "src"],
         &["filter-branch", "--tree-filter", "true"],

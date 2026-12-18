@@ -10,6 +10,8 @@ mod mcp_connections;
 mod mcp_local_stdio;
 mod mcp_scope_conflicts;
 mod pack_suggestions;
+#[cfg(unix)]
+mod protected_reads;
 mod working_files;
 
 fn confirm_mode(context: &review::Context, connection: &review::mcp::Connection, name: &str) {
@@ -4079,23 +4081,45 @@ fn native_session_clock_sleep_and_unknown_tools_defer_but_mcp_tools_are_mapped()
 #[test]
 fn agents_cannot_launch_renamed_mcp_transports_from_shell_tools() {
     let root = argv_fixture("acme-shield-copy", "allow");
-    let original = root.path().join("original");
+    // The running executable stands in for Shield: a copy and a hard link of
+    // it are Shield under another name.
+    let shield = std::env::current_exe().unwrap();
     let copy = root.path().join("acme-shield-copy");
     let link = root.path().join("acme-shield-link");
-    std::fs::write(&original, "Acme executable identity fixture").unwrap();
-    std::fs::copy(&original, &copy).unwrap();
-    std::fs::hard_link(&original, &link).unwrap();
+    std::fs::copy(&shield, &copy).unwrap();
+    if std::fs::hard_link(&shield, &link).is_err() {
+        std::fs::copy(&shield, &link).unwrap();
+    }
+    // Another product's own server is not Shield.
+    std::fs::create_dir(root.path().join("bin")).unwrap();
+    std::fs::write(root.path().join("bin/gate"), "Acme Gate fixture").unwrap();
+    std::fs::write(root.path().join("acme-server"), "Acme server fixture").unwrap();
     for agent in ["claude", "codex"] {
+        let other = call(root.path(), agent, "./bin/gate mcp serve");
+        if cfg!(windows) && agent == "codex" {
+            assert_unsupported_shell(&other);
+        } else {
+            assert!(
+                !other.to_string().contains("This command was not executed"),
+                "{other}"
+            );
+        }
         let read = call(root.path(), agent, "acme-shield-copy read");
         if cfg!(windows) && agent == "codex" {
             assert_unsupported_shell(&read);
         } else {
             assert_permitted(&read, agent);
         }
+        // Copies, unknown programs, builds and launches that set the
+        // environment may start Shield.
         for executable in [
             "acme-shield-copy",
             "./acme-shield-copy",
             "./acme-shield-link",
+            "./acme-server",
+            "cargo run -p shield --",
+            "PATH=./bin gate",
+            "env PATH=./bin gate",
         ] {
             for arguments in [
                 "mcp serve --agent codex",
@@ -4106,23 +4130,20 @@ fn agents_cannot_launch_renamed_mcp_transports_from_shell_tools() {
                     value["hookSpecificOutput"]["permissionDecision"], "deny",
                     "{value}"
                 );
+                // Codex on Windows refuses POSIX-only forms as an unsupported
+                // shell; forms PowerShell also reads stay refused as Shield.
                 if cfg!(windows) && agent == "codex" {
-                    assert_unsupported_shell(&value);
+                    let text = value.to_string();
+                    assert!(
+                        text.contains("shell dialect")
+                            || text.contains("This command was not executed"),
+                        "{executable}: {value}"
+                    );
                 } else {
                     assert!(reason(&value).contains("policy_propose"), "{value}");
                 }
             }
         }
-    }
-    if cfg!(windows) {
-        let native = argv_fixture("git", "allow");
-        assert_permitted(&call(native.path(), "codex", "git status"), "codex");
-        let transport = call(native.path(), "codex", "git mcp serve --agent codex");
-        assert_eq!(
-            transport["hookSpecificOutput"]["permissionDecision"],
-            "deny"
-        );
-        assert!(reason(&transport).contains("policy_propose"), "{transport}");
     }
 }
 

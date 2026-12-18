@@ -289,7 +289,10 @@ that exact command binding.
 For conflict resolution, supported `git checkout`, `git restore` and
 `git checkout-index` forms can restore explicit files after `--`, including
 policy files. For example, `git checkout --ours -- :/.mcp.json :/.shield/shield.lock`
-can request review in a known worktree. To unstage an explicit policy path, you
+can request review in a known worktree. A known worktree can also be named with
+`--git-dir` and `--work-tree` inside the project or one of its Hub checkouts,
+as in `git --git-dir=.git --work-tree=. checkout --ours -- :/.shield/shield.lock`
+run in the checkout. To unstage an explicit policy path, you
 can also use `git restore --staged :/.shield/shield.lock` with the staged flag
 as the sole option. Source revisions, ours/theirs and supported index
 restoration use the same route. The form names the actual target

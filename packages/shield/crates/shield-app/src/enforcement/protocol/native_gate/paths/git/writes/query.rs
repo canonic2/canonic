@@ -236,10 +236,13 @@ pub(super) fn run(base: Repo<'_>, owner: &Path, root: &Path, query: &Query) -> O
         | Query::Staged { paths }
         | Query::Untracked { paths }
         | Query::Stash { paths, .. }
-        | Query::Rebase { paths, .. } => paths,
+        | Query::Rebase { paths, .. }
+        | Query::Sequence { paths, .. } => paths,
     };
     // Protected configuration belongs to the worktree Git actually writes. Keep the
-    // enrolled project's paths too when that repository contains them. An
+    // enrolled project's paths too when that repository contains them. A path
+    // in or at one of the project's bundles, such as its private state under
+    // explicit policy, maps to the same path in this worktree's bundle. An
     // explicit external policy selection stays unknown, never silently omitted.
     // Resolving reads the disk, so each name is resolved once for all paths.
     let bundles: Vec<_> = crate::review::integrations::POLICY_BUNDLES
@@ -251,10 +254,19 @@ pub(super) fn run(base: Repo<'_>, owner: &Path, root: &Path, query: &Query) -> O
         if path.starts_with(root) {
             selected.push(path.clone());
         }
-        if let Some((bundle, _)) = bundles.iter().find(|(_, resolved)| resolved == path) {
-            selected.push(root.join(bundle));
-        } else if !path.starts_with(root) {
-            return None;
+        let mapped = bundles.iter().find_map(|(bundle, resolved)| {
+            let inside = path.strip_prefix(resolved).ok()?;
+            let bundle = root.join(bundle);
+            Some(if inside.as_os_str().is_empty() {
+                bundle
+            } else {
+                bundle.join(inside)
+            })
+        });
+        match mapped {
+            Some(mapped) => selected.push(mapped),
+            None if !path.starts_with(root) => return None,
+            None => {}
         }
     }
     selected.sort();
@@ -275,7 +287,74 @@ pub(super) fn run(base: Repo<'_>, owner: &Path, root: &Path, query: &Query) -> O
         }
         Query::Stash { reference, .. } => stash(base, reference, &selected, deadline),
         Query::Rebase { step, .. } => rebase(base, *step, &selected, deadline),
+        Query::Sequence { step, .. } => sequence(base, *step, &selected, deadline),
     }
+}
+
+/// Whether the next step of the cherry-pick or revert in progress changes the
+/// policy files. Continuing commits the staged result, which leaves the
+/// working tree, then applies each commit the sequencer's todo list names;
+/// aborting returns the tree to the tip the sequence started from. A single
+/// pick keeps no sequencer: continuing only commits, and aborting returns to
+/// `HEAD`.
+fn sequence(
+    base: Repo<'_>,
+    step: RebaseStep,
+    paths: &[std::path::PathBuf],
+    deadline: Instant,
+) -> Option<bool> {
+    let mut locate = command(base)?;
+    locate.args([
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "sequencer",
+    ]);
+    let text = stdout(locate, deadline)?;
+    let state = Path::new(text.strip_suffix('\n')?);
+    match std::fs::symlink_metadata(state) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return match step {
+                RebaseStep::Remaining => Some(false),
+                RebaseStep::Abort => diff(base, &[], &["HEAD"], paths, deadline),
+            };
+        }
+        Ok(metadata) if metadata.is_dir() => {}
+        _ => return None,
+    }
+    match step {
+        RebaseStep::Remaining => applies_todo(base, &state.join("todo"), paths, deadline),
+        RebaseStep::Abort => restores_tip(base, &state.join("head"), paths, deadline),
+    }
+}
+
+/// Whether returning the working tree to the tip recorded in `file` changes
+/// the policy files.
+fn restores_tip(
+    base: Repo<'_>,
+    file: &Path,
+    paths: &[std::path::PathBuf],
+    deadline: Instant,
+) -> Option<bool> {
+    let tip = read_state(file)?;
+    let tip = tip.trim();
+    if !object_id(tip) {
+        return None;
+    }
+    diff(base, &[], &[tip], paths, deadline)
+}
+
+/// Whether a commit the todo list in `file` still applies changes the policy
+/// files.
+fn applies_todo(
+    base: Repo<'_>,
+    file: &Path,
+    paths: &[std::path::PathBuf],
+    deadline: Instant,
+) -> Option<bool> {
+    let todo = read_state(file)?;
+    let ids = todo_commits(&todo)?;
+    Some(!ids.is_empty() && touched(base, &ids, paths, deadline)?)
 }
 
 /// Whether applying a stash changes `paths`: its saved worktree and index
@@ -364,18 +443,9 @@ fn rebase(
         RebaseStep::Remaining => merge,
     };
     let changed = match step {
-        RebaseStep::Abort => {
-            let tip = read_state(&state.join("orig-head"))?;
-            let tip = tip.trim();
-            if !object_id(tip) {
-                return None;
-            }
-            diff(base, &[], &[tip], paths, deadline)?
-        }
+        RebaseStep::Abort => restores_tip(base, &state.join("orig-head"), paths, deadline)?,
         RebaseStep::Remaining => {
-            let todo = read_state(&state.join("git-rebase-todo"))?;
-            let ids = todo_commits(&todo)?;
-            !ids.is_empty() && touched(base, &ids, paths, deadline)?
+            applies_todo(base, &state.join("git-rebase-todo"), paths, deadline)?
         }
     };
     if changed {
@@ -424,8 +494,9 @@ fn read_state(path: &Path) -> Option<String> {
     (text.len() as u64 <= REBASE_STATE_BYTES).then_some(text)
 }
 
-/// The commits a rebase todo list still applies; None for a step that does
-/// something else or a line this reader does not know.
+/// The commits a rebase or sequencer todo list still applies; None for a step
+/// that does something else or a line this reader does not know. A revert
+/// changes the same paths as its commit.
 fn todo_commits(todo: &str) -> Option<Vec<&str>> {
     let mut ids = Vec::new();
     for line in todo.lines().map(str::trim) {
@@ -434,7 +505,7 @@ fn todo_commits(todo: &str) -> Option<Vec<&str>> {
         }
         let mut words = line.split_whitespace();
         match words.next()? {
-            "pick" | "p" | "reword" | "r" | "edit" | "e" | "squash" | "s" => {
+            "pick" | "p" | "reword" | "r" | "edit" | "e" | "squash" | "s" | "revert" => {
                 ids.push(words.next()?);
             }
             "fixup" | "f" => {

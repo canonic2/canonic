@@ -93,6 +93,7 @@ fn inspect_with(
     let guard = reach.guard;
     // Both default bundles and an explicit selection's policy files.
     let rest = invocation.rest;
+    let verified_layout = reach.explicit_layout().is_some();
     let target = Target {
         protected: protected_in(root, guard)
             .chain(
@@ -103,13 +104,13 @@ fn inspect_with(
             .collect(),
         base: reach.base.clone(),
         // A verified explicit layout names where Git runs as surely as discovery.
-        known: reach.known || reach.explicit_layout().is_some(),
+        known: reach.known || verified_layout,
         reach,
         mapped: std::cell::OnceCell::new(),
         file: crate::layout::config_file(root),
     };
-    if let Some(paths) = super::restoration::paths(invocation) {
-        return if let Some(worktree) = reach.worktree().and_then(Path::to_str) {
+    if let Some(paths) = super::restoration::paths(invocation, verified_layout) {
+        return if let Some(worktree) = reach.read_worktree().and_then(Path::to_str) {
             target.restore(paths, worktree, invocation.arguments)
         } else {
             super::super::Inspection::plain(target.check(paths.iter().copied()))
@@ -124,12 +125,10 @@ fn inspect_with(
     if paths.0 != Protection::None {
         return super::super::Inspection::plain(paths);
     }
-    let ordinary =
-        invocation.ordinary || (invocation.layout_ordinary && reach.explicit_layout().is_some());
     super::super::Inspection::plain(settle(
         tree::plan(&target, invocation.subcommand, rest),
         &target,
-        ordinary,
+        invocation.ordinary_with(verified_layout),
         ask,
     ))
 }
