@@ -99,6 +99,8 @@ fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
         "automatic_mcp_matching_preview_fixture",
         "claude_mcp_follows_the_session_project_after_cd_fixture",
         #[cfg(unix)]
+        "claude_mcp_session_project_hub_workspace_fixture",
+        #[cfg(unix)]
         "managed_workspace_locations_fixture",
     ] {
         let environment = assert_fs::TempDir::new().unwrap();
@@ -661,6 +663,37 @@ fn claude_mcp_follows_the_session_project_after_cd_fixture() {
     assert!(reply.to_string().contains("permitted context"), "{reply}");
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "run by parent with isolated HOME and CLAUDE_PROJECT_DIR"]
+fn claude_mcp_session_project_hub_workspace_fixture() {
+    use shield_policy::hub_workspace::fixtures;
+    let session = std::path::PathBuf::from(std::env::var_os("CLAUDE_PROJECT_DIR").unwrap());
+    fs::create_dir_all(session.join(".git")).unwrap();
+    let session = session.canonicalize().unwrap();
+    // No `access_paths`: Hub's own record is what makes its checkout part of the project.
+    let config = json!({"schema_version":1,
+        "packs":[{"id":"acme/connector","version":"1.0.0","path":"pack.yml"}]});
+    let context = configure_project(&session, &config, None);
+    let root = Path::new(&context.project_root);
+    configure(root, "claude", "acme", "acme-connector");
+    let workspace = session.with_file_name("project-feature");
+    let unrecorded = session.with_file_name("project-other");
+    let entry = fixtures::checkout(&session, &workspace);
+    let _ = fixtures::checkout(&session, &unrecorded);
+    let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+    fixtures::register(&home, &session, &[&entry]);
+    for cwd in [root, workspace.as_path()] {
+        let reply = call_at(root, cwd, "claude", "acme", "docs_search", "rename");
+        assert_decision(&reply, "claude", "allow");
+        let reply = call_at(root, cwd, "claude", "acme", "delete", "rename");
+        assert_decision(&reply, "claude", "deny");
+    }
+    // A checkout Hub doesn't list is outside the project, even with the same link.
+    let reply = call_at(root, &unrecorded, "claude", "acme", "docs_search", "rename");
+    assert_decision(&reply, "claude", "deny");
+}
+
 /// Without the host's session project, the working directory is the only
 /// evidence of it, and the refusal says how to recover.
 fn claude_cwd_without_session_project(root: &Path) {
@@ -675,12 +708,13 @@ fn claude_cwd_without_session_project(root: &Path) {
         "rename",
     );
     assert_decision(&reply, "claude", "deny");
+    let text = reply.to_string();
     assert!(
-        reply
-            .to_string()
-            .contains("change back to the project folder"),
+        text.contains("Change back to the project folder"),
         "{reply}"
     );
+    // Doctor can't see a working directory, so the refusal doesn't send the agent there.
+    assert!(!text.contains("doctor"), "{reply}");
     assert_decision(
         &call(root, "claude", "acme", "docs_search", "rename"),
         "claude",
