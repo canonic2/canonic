@@ -7,6 +7,7 @@ mod conversation;
 mod dialog_body;
 mod dialogs;
 mod editor;
+mod export;
 mod inline;
 mod inspection;
 mod job_control;
@@ -30,10 +31,13 @@ use clap::{Parser, ValueEnum};
 use crossterm::style::{Colored, force_color_output};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Rect},
     widgets::{ListState, Paragraph},
 };
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 /// Local component gallery options.
 #[derive(Parser)]
@@ -68,6 +72,34 @@ pub struct Cli {
     /// Use light RGB tokens; body colors remain terminal defaults.
     #[arg(long)]
     pub light: bool,
+    /// Write every runnable scenario's frame as JSON, one file per component,
+    /// into this folder without opening a terminal. `auto` colors export as truecolor.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["list", "inline", "component"])]
+    pub export: Option<PathBuf>,
+    /// Exported frame width in terminal columns.
+    #[arg(long, default_value_t = 100, requires = "export", value_parser = clap::value_parser!(u16).range(1..=1000))]
+    pub columns: u16,
+    /// Exported frame height in terminal rows.
+    #[arg(long, default_value_t = 32, requires = "export", value_parser = clap::value_parser!(u16).range(1..=1000))]
+    pub rows: u16,
+}
+
+impl Cli {
+    fn presentation(&self, colors: ColorMode) -> Presentation {
+        Presentation {
+            theme: if self.light {
+                Theme::Light
+            } else {
+                Theme::Dark
+            },
+            colors,
+            symbols: if self.ascii {
+                Symbols::Ascii
+            } else {
+                Symbols::Unicode
+            },
+        }
+    }
 }
 
 /// Explicit gallery color profiles.
@@ -918,13 +950,47 @@ impl Gallery {
             ratatui::widgets::Block::default().style(self.theme.base()),
             area,
         );
-        let [header, mut body, note, footer] = Layout::vertical([
+        let [header, body, note, footer] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(0),
             Constraint::Length(1),
             Constraint::Length(1),
         ])
         .areas(area);
+        frame.render_widget(
+            Paragraph::new("Canonic TUI · Component gallery").style(self.theme.heading()),
+            header,
+        );
+        self.render_body(frame, body);
+        frame.render_widget(
+            Paragraph::new(self.note.as_str()).style(self.theme.heading()),
+            note,
+        );
+        frame.render_widget(
+            Paragraph::new(
+                if matches!(self.screen, Screen::Composer) {
+                    "F10 scenarios · Esc local · Ctrl-C twice quits · F2 next · F4 colors · Ctrl-T theme"
+                } else {
+                    "Esc back · Ctrl-C quit · F10 scenarios · F2 next · F4 colors · Ctrl-T theme"
+                },
+            )
+            .style(self.theme.muted()),
+            footer,
+        );
+    }
+
+    /// Render the active component across the whole frame, without the
+    /// gallery's header, notes and key hints.
+    fn render_component(&mut self, frame: &mut Frame<'_>) {
+        let area = frame.area();
+        frame.render_widget(
+            ratatui::widgets::Block::default().style(self.theme.base()),
+            area,
+        );
+        self.render_body(frame, area);
+    }
+
+    fn render_body(&mut self, frame: &mut Frame<'_>, mut body: Rect) {
         if !matches!(
             self.screen,
             Screen::Catalog | Screen::Scenarios(_) | Screen::Design(_, _)
@@ -933,10 +999,6 @@ impl Gallery {
                 .preview_width
                 .map_or(body.width, |width| width.min(body.width));
         }
-        frame.render_widget(
-            Paragraph::new("Canonic TUI · Component gallery").style(self.theme.heading()),
-            header,
-        );
         match self.screen {
             Screen::Catalog => {
                 self.catalog
@@ -982,21 +1044,6 @@ impl Gallery {
                 );
             }
         }
-        frame.render_widget(
-            Paragraph::new(self.note.as_str()).style(self.theme.heading()),
-            note,
-        );
-        frame.render_widget(
-            Paragraph::new(
-                if matches!(self.screen, Screen::Composer) {
-                    "F10 scenarios · Esc local · Ctrl-C twice quits · F2 next · F4 colors · Ctrl-T theme"
-                } else {
-                    "Esc back · Ctrl-C quit · F10 scenarios · F2 next · F4 colors · Ctrl-T theme"
-                },
-            )
-            .style(self.theme.muted()),
-            footer,
-        );
     }
 }
 
@@ -1031,6 +1078,14 @@ pub fn run(cli: &Cli) -> Result<()> {
         }
         return Ok(());
     }
+    if let Some(dir) = &cli.export {
+        // A file must not depend on the terminal that happened to export it.
+        let colors = match cli.colors {
+            ColorChoice::Auto => ColorMode::TrueColor,
+            choice => choice.resolve(),
+        };
+        return export::run(dir, cli.presentation(colors), cli.columns, cli.rows);
+    }
     if cli.inline {
         if cli
             .component
@@ -1040,27 +1095,11 @@ pub fn run(cli: &Cli) -> Result<()> {
         }
         return inline::run(
             cli.scenario.as_deref(),
-            Presentation {
-                theme: if cli.light { Theme::Light } else { Theme::Dark },
-                colors: cli.colors.resolve(),
-                symbols: if cli.ascii {
-                    Symbols::Ascii
-                } else {
-                    Symbols::Unicode
-                },
-            },
+            cli.presentation(cli.colors.resolve()),
         );
     }
     let mut gallery = Gallery::new();
-    gallery.theme = Presentation {
-        theme: if cli.light { Theme::Light } else { Theme::Dark },
-        colors: cli.colors.resolve(),
-        symbols: if cli.ascii {
-            Symbols::Ascii
-        } else {
-            Symbols::Unicode
-        },
-    };
+    gallery.theme = cli.presentation(cli.colors.resolve());
     if let Some(component) = cli.component {
         if let Some(scenario) = &cli.scenario {
             gallery.open_scenario(component, scenario)?;

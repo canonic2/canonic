@@ -1055,6 +1055,56 @@ fn editor_edge_fixtures_preserve_drafts_and_expose_bounded_failures() {
 }
 
 #[test]
+fn export_writes_every_component_as_styled_frames_without_a_terminal() {
+    let export = |dir: &std::path::Path| {
+        let output = Command::new(assert_cmd::cargo::cargo_bin!("tui-gallery"))
+            .args(["--export"])
+            .arg(dir)
+            .args(["--columns", "60", "--rows", "12"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("dialog.json"))
+            .stdout(predicate::str::contains("\x1b").not())
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(output).unwrap()
+    };
+    let dir = assert_fs::TempDir::new().unwrap();
+    let written = export(dir.path());
+    // One file per component, each printed once.
+    let files = std::fs::read_dir(dir.path()).unwrap().count();
+    assert_eq!(files, written.lines().count());
+    // The same build writes the same frames, so exports can be compared.
+    let again = assert_fs::TempDir::new().unwrap();
+    export(again.path());
+    for line in written.lines() {
+        let name = std::path::Path::new(line).file_name().unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join(name)).unwrap(),
+            std::fs::read(again.path().join(name)).unwrap(),
+            "{} differs between exports",
+            name.to_string_lossy()
+        );
+    }
+    let dialog = std::fs::read_to_string(dir.path().join("dialog.json")).unwrap();
+    assert!(dialog.starts_with(r#"{"component":"dialog","columns":60,"rows":12,"#));
+    // Truecolor by default, whatever the exporting terminal supports.
+    assert!(dialog.contains(r##""fg":"#"##));
+    // The prompt's field shows the terminal cursor.
+    assert!(dialog.contains(r#"{"id":"main","light":false,"cursor":["#));
+    // Profiles render with their own presentation.
+    assert!(dialog.contains(r#"{"id":"light","light":true"#));
+    assert!(dialog.contains(r#""fg":"ansi-"#));
+    Command::new(assert_cmd::cargo::cargo_bin!("tui-gallery"))
+        .args(["--export"])
+        .arg(dir.path())
+        .arg("--list")
+        .assert()
+        .failure();
+}
+
+#[test]
 fn headless_listing_help_and_refusal_do_not_change_terminal_modes() {
     Command::new(assert_cmd::cargo::cargo_bin!("tui-gallery"))
         .arg("--list")
