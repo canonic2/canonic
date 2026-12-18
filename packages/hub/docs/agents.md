@@ -590,12 +590,14 @@ Hub types the prompt into the terminal as one pasted message and presses
 Enter, and returns `outcome: "delivered"`. Delivered means the text reached the
 terminal; read `agent_terminal_read` to see the agent pick it up.
 
-Hub sends only when Claude Code is waiting for a new prompt. Otherwise it sends
-nothing and refuses with `agent_busy`, whose `state` says why:
+Hub sends when Claude Code is waiting for input, including recognized question
+and approval prompts by default. Set `agent_input.block_on_prompt: true` in
+the project's `hub.yml` or `hub.local.yml` to refuse prompt input. Other
+unavailable terminal states refuse with `agent_busy`, whose `state` says why:
 
 | `state` | What to do |
 | --- | --- |
-| `waiting_prompt` | Claude Code is asking a permission or confirmation question. The user answers it through `hub agent attach`; a message can never answer it. |
+| `waiting_prompt` | Prompt input is blocked by `agent_input.block_on_prompt: true`. Attach to answer or change the project setting. |
 | `working` | A turn is running. Wait with `agent_wait` and `states: ["idle"]` (or follow `hub agent watch`) and retry once the terminal is idle, or add a task note with `task_note_add`: an agent that follows its task with `hub agent watch` sees the note during its turn. |
 | `output_active` | Another message is being delivered or the screen changed in the last second. Retry shortly. |
 | `operator_attached` | Someone is attached with `hub agent attach`. Retry after they detach. |
@@ -654,9 +656,10 @@ agent the session started. Whether your MCP client shows the notification to
 its model depends on the client; clients without subscriptions can read the
 resource or `task_show` instead.
 
-Reports and messages are information. A report never approves anything, and a
-message never answers a prompt: permission and confirmation prompts stay with
-the user in the agent's own terminal.
+Reports are information and never grant approval. Terminal messages can reach
+native prompts by default; the agent host interprets the submitted text under
+its own permissions. The project's `agent_input.block_on_prompt` setting can
+require prompt answers through terminal attachment.
 
 ## Follow an agent
 
@@ -836,6 +839,7 @@ one. A retry with a request ID older than that refuses with
 | `agent_bound` | The host thread already belongs to an agent of another workspace |
 | `agent_refused` | The host refused the request |
 | `agent_busy` | Another request on this agent is in progress, or a Claude Code terminal is not waiting for input (see its `state`) |
+| `agent_input_config` | The launched workspace's configuration is invalid; fix it before sending input at a question or approval prompt |
 | `agent_conflict` | `--if-operation-sequence` is stale |
 | `agent_capacity` | The project's active-request limit is reached |
 | `agent_cancelled` | The request was cancelled before its next send |

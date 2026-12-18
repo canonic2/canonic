@@ -1326,8 +1326,8 @@ fn agent_terminal_respects_one_argument_prompt_budget() {
 }
 
 #[test]
-fn claude_terminal_messages_wait_for_idle_input_and_reports_notify_the_owner() {
-    let runtime = Runtime::new(json!({"version":2}));
+fn claude_terminal_messages_respect_prompt_setting_and_reports_notify_the_owner() {
+    let runtime = Runtime::new(json!({"version":2,"agent_input":{"block_on_prompt":true}}));
     let tools = runtime.manager.temp().join("tools");
     fs::create_dir(&tools).unwrap();
     let claude = tools.join("claude");
@@ -1391,11 +1391,13 @@ fn claude_terminal_messages_wait_for_idle_input_and_reports_notify_the_owner() {
         refused["error"]["context"]["state"], "waiting_prompt",
         "{refused}"
     );
-    fs::write(runtime.manager.checkout.join("release-prompt"), "").unwrap();
-    settled(&mut client, "? for shortcuts");
+    // Removing the opt-in restriction takes effect on this same terminal:
+    // the message reaches the permission prompt before it is released.
+    fs::write(runtime.manager.checkout.join("hub.yml"), "version: 2\n").unwrap();
     let delivered = client.call("agent_message", message);
     assert_eq!(delivered["data"]["outcome"], "delivered", "{delivered}");
     assert!(delivered["data"]["message_id"].is_string(), "{delivered}");
+    fs::write(runtime.manager.checkout.join("release-prompt"), "").unwrap();
     // The owner hears about the change without polling the task.
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

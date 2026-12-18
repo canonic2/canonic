@@ -114,6 +114,25 @@ command previews eligible inactive reports based on their last recorded
 activity. Apply deletion with `hub report prune --yes`.
 [Report usage and fields](agents.md#save-and-compare-run-measurements)
 
+## Configure agent terminal input
+
+Hub permits `agent_message` to send input at recognized permission,
+confirmation and choice prompts by default. To refuse those messages, set
+this project setting in `hub.yml` (or its sibling `hub.local.yml`):
+
+```yaml
+version: 2
+agent_input:
+  block_on_prompt: true
+```
+
+Unset or `false` allows prompt input. Hub reads the launched workspace's current setting
+when a message encounters a prompt; local overrides can enable or disable it.
+An explicit configuration file selected at launch also applies to messages.
+Invalid configuration refuses prompt input. Running turns, unavailable capture,
+changing output, unrecognized screens and a local operator's exclusive
+attachment still prevent messages. See the [terminal state table](agents.md#message-a-claude-code-terminal).
+
 ## Configure agent tracing
 
 Hub records local metadata for agent terminals and foreground relays it

@@ -43,6 +43,17 @@ pub struct Recipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Tracing")]
     pub tracing: Option<Tracing>,
+    /// Terminal input admission for agents launched by Hub.
+    #[serde(default)]
+    pub agent_input: AgentInput,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInput {
+    /// Refuse terminal messages at permission, confirmation and choice prompts.
+    #[serde(default)]
+    pub block_on_prompt: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
