@@ -1,5 +1,15 @@
 # Shield changelog
 
+## 0.89.0
+
+### Permission packs
+
+- `shield pack add` first asks whether to use the pack's defaults or customize its settings. Defaults keep optional settings inherited and still ask for required ones; `--defaults` takes that route without asking. When you customize, Shield can offer compatible answers from a pack you already installed, and the settings review shows where each value comes from (`your choice`, `from pack`, `already set` or `pack default`) before the permission review. See [add a pack](docs/operator-experience.md#add-a-pack).
+
+### Agent hooks
+
+- Claude Code MCP calls keep working after the agent changes into another folder, such as a sibling worktree. Shield binds them to the folder the session started in instead of refusing them with `mcp-binding-changed`. MCP calls from a folder granted by `access_paths` are also accepted, like file and web tools. When the host doesn't report the session folder, the refusal tells the agent to change back to the project folder.
+
 ## 0.88.0
 
 ### Permission packs
