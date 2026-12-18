@@ -40,9 +40,15 @@ pub(super) enum Query {
         step: RebaseStep,
         paths: Vec<PathBuf>,
     },
+    /// The cherry-pick or revert in progress, read from its sequencer state.
+    Sequence {
+        step: RebaseStep,
+        paths: Vec<PathBuf>,
+    },
 }
 
-/// What a rebase in progress does next to the working tree.
+/// What a rebase, cherry-pick or revert in progress does next to the working
+/// tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RebaseStep {
     /// Applies the commits its todo list still names, each against its parent.
@@ -59,7 +65,8 @@ impl Query {
             | Self::Staged { paths }
             | Self::Untracked { paths }
             | Self::Stash { paths, .. }
-            | Self::Rebase { paths, .. } => paths.first(),
+            | Self::Rebase { paths, .. }
+            | Self::Sequence { paths, .. } => paths.first(),
         }
     }
 }
@@ -241,7 +248,7 @@ fn merge(target: &Target, rest: &[&str]) -> Plan {
 /// changed since the merge base. Continuing a rebase applies the commits its
 /// todo list still names, skipping first resets the tree to `HEAD`, and
 /// aborting returns it to the original tip. Interactive, scripted and `--onto`
-/// rebases produce trees no query names.
+/// rebases produce trees no query names: an editor writes the todo list.
 fn rebase(target: &Target, rest: &[&str]) -> Plan {
     const VALUED: &[&str] = &[
         "-s",
@@ -299,10 +306,33 @@ fn rebase(target: &Target, rest: &[&str]) -> Plan {
 }
 
 /// `git cherry-pick` and `git revert` apply what each named commit changed.
+/// Continuing commits the staged result and applies the commits the sequencer
+/// still names, skipping first resets the tree to `HEAD`, and aborting returns
+/// it to the tip the sequence started from.
 fn pick(target: &Target, rest: &[&str]) -> Plan {
     const VALUED: &[&str] = &["-m", "-X", "--mainline", "--strategy", "--strategy-option"];
     if has(rest, &["--quit"], VALUED) {
         return Plan::Leaves;
+    }
+    let state = |step| Query::Sequence {
+        step,
+        paths: target.tracked_paths(),
+    };
+    let step: Vec<_> = rest
+        .iter()
+        .copied()
+        .filter(|word| !matches!(*word, "--no-edit" | "--edit" | "-e"))
+        .collect();
+    match step.as_slice() {
+        ["--continue"] => return Plan::Queries(vec![state(RebaseStep::Remaining)]),
+        ["--skip"] => {
+            return Plan::Queries(vec![
+                target.diff(vec!["HEAD".to_owned()]),
+                state(RebaseStep::Remaining),
+            ]);
+        }
+        ["--abort"] => return Plan::Queries(vec![state(RebaseStep::Abort)]),
+        _ => {}
     }
     if widens(
         rest,

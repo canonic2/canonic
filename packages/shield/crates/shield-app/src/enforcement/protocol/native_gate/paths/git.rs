@@ -22,6 +22,8 @@ const READ_COMMANDS: &[&str] = &[
     "grep",
     "shortlog",
     "cat-file",
+    // Prints object IDs; reads its operands unless it writes them as objects.
+    "hash-object",
 ];
 /// Subcommands whose output can include file contents.
 const CONTENT: &[&str] = &[
@@ -389,11 +391,17 @@ const ATTACHED_SHORT: &str = "nSGOIMCBlX";
 const OBJECT_TYPES: &[&str] = &["blob", "tree", "commit", "tag"];
 
 /// Named-path access: listings and status name settings without printing them.
-pub(super) fn access(arguments: &[&str]) -> Access {
+/// `context` is the project and Git's known working directory.
+pub(super) fn access(arguments: &[&str], context: Option<(&Path, &Path)>) -> Access {
     let Some(invocation) = Invocation::parse(arguments) else {
         return Access::Write;
     };
-    if restoration::paths(&invocation).is_some() {
+    let verified = context.is_some_and(|(root, cwd)| {
+        invocation
+            .explicit_worktree(root, &invocation.base(cwd))
+            .is_some()
+    });
+    if restoration::paths(&invocation, verified).is_some() {
         return Access::Restore;
     }
     if invocation.identity_lookup() {
@@ -412,6 +420,8 @@ pub(super) fn access(arguments: &[&str]) -> Access {
     }
     let rest = invocation.rest;
     match invocation.subcommand {
+        "hash-object" if hash_only(rest) => Access::Read,
+        "hash-object" => Access::Write,
         "diff" if invocation.diff_inspection() => Access::Diff,
         "diff" if invocation.no_index() => Access::Read,
         "status" if !verbose(rest) => Access::Metadata,
@@ -419,6 +429,18 @@ pub(super) fn access(arguments: &[&str]) -> Access {
         "add" | "commit" => Access::Index,
         _ => Access::GitContent,
     }
+}
+
+/// `git hash-object` that only computes the IDs of the files it names: no
+/// `-w` storing them, and no path list read from input later.
+fn hash_only(rest: &[&str]) -> bool {
+    rest.iter().take_while(|word| **word != "--").all(|word| {
+        !word.starts_with('-')
+            || matches!(*word, "--no-filters" | "--literally")
+            || word.starts_with("--path=")
+            || word.starts_with("-t")
+            || word.starts_with("--type=")
+    })
 }
 
 /// Short option letters before `stop`, whose remaining letters are a value.
@@ -587,7 +609,8 @@ fn output_content(invocation: &Invocation<'_>, reach: &Reach<'_>) -> Finding {
         "grep" => reach.scoped(&reach.pathspecs(rest, true), Scope::Folder),
         "blame" => reach.scoped(&reach.pathspecs(rest, false), Scope::Repository),
         "cat-file" => cat_file(reach, rest),
-        "archive" | "format-patch" | "fast-export" => {
+        "archive" => archive_content(reach, rest),
+        "format-patch" | "fast-export" => {
             reach.scoped(&reach.pathspecs(rest, false), Scope::Repository)
         }
         name if CONTENT.contains(&name)
@@ -630,6 +653,59 @@ fn show_content(reach: &Reach<'_>, rest: &[&str], patch_or_filter: bool) -> Find
         return (Protection::None, None);
     }
     reach.scoped(&reach.pathspecs(rest, false), Scope::Repository)
+}
+
+/// `git archive <tree-ish> [<path>...]` packs the tree, limited to the paths
+/// that follow it; Git reads every word after the tree-ish as a path. A
+/// `<rev>:<path>` tree-ish packs only that folder of the repository.
+fn archive_content(reach: &Reach<'_>, rest: &[&str]) -> Finding {
+    // `--add-file` packs a working-tree file the scope below does not name.
+    if rest
+        .iter()
+        .take_while(|word| **word != "--")
+        .any(|word| word.starts_with("--add-file"))
+    {
+        return reach.repository();
+    }
+    let operands = known_operands(rest).unwrap_or_default();
+    let Some((&tree, paths)) = operands.split_first() else {
+        return reach.repository();
+    };
+    let Some(folder) = revision_path(tree) else {
+        return reach.scoped(paths, Scope::Repository);
+    };
+    if folder.starts_with("./") || folder.starts_with("../") {
+        return reach.repository();
+    }
+    if paths.is_empty() {
+        return reach.revision_tree(folder, tree);
+    }
+    strictest(
+        paths.iter().map(|path| {
+            reach.revision_tree(&format!("{}/{path}", folder.trim_end_matches('/')), tree)
+        }),
+    )
+}
+
+/// Every operand before or after `--`, skipping option values; None when an
+/// option's arity is unknown, so a value could be read as an operand.
+fn known_operands<'a>(rest: &[&'a str]) -> Option<Vec<&'a str>> {
+    let mut words = rest.iter().copied();
+    let mut operands = Vec::new();
+    while let Some(word) = words.next() {
+        if word == "--" {
+            operands.extend(words);
+            break;
+        }
+        if word.starts_with('-') && word.len() > 1 {
+            if consumes_next(word)? {
+                words.next();
+            }
+        } else {
+            operands.push(word);
+        }
+    }
+    Some(operands)
 }
 
 fn filesystem_diff_reads(invocation: &Invocation<'_>, reach: &Reach<'_>) -> Option<Finding> {
@@ -751,6 +827,12 @@ impl<'a> Invocation<'a> {
             .then_some((git_dir, work_tree))
     }
 
+    /// Whether inspection can repeat this invocation's globals, given whether
+    /// its explicit layout names a verified repository and worktree.
+    fn ordinary_with(&self, verified_layout: bool) -> bool {
+        self.ordinary || (self.layout_ordinary && verified_layout)
+    }
+
     fn identity_lookup(&self) -> bool {
         !self.execution_override
             && !self.layout.unverified
@@ -864,13 +946,7 @@ impl<'a> Invocation<'a> {
         cwd_known: bool,
         guard: Guard<'g>,
     ) -> Reach<'g> {
-        let base = self
-            .directories
-            .iter()
-            .filter(|path| !path.is_empty())
-            .fold(cwd.to_path_buf(), |base, directory| {
-                resolved(directory, &base)
-            });
+        let base = self.base(cwd);
         let (explicit_git_dir, explicit_worktree) = cwd_known
             .then(|| self.explicit_worktree(root, &base))
             .flatten()
@@ -880,7 +956,7 @@ impl<'a> Invocation<'a> {
             base,
             guard,
             known: cwd_known && !self.elsewhere,
-            root_query: self.ordinary,
+            root_query: self.ordinary_with(explicit_worktree.is_some()),
             worktree: OnceCell::new(),
             explicit_git_dir,
             explicit_worktree,
@@ -889,7 +965,8 @@ impl<'a> Invocation<'a> {
     }
 
     /// The repository and worktree named by one `--git-dir` and one
-    /// `--work-tree` inside the project that contains Git's working directory.
+    /// `--work-tree` inside the project, or inside one verified Hub checkout
+    /// of it, that contains Git's working directory.
     fn explicit_worktree(&self, root: &Path, base: &Path) -> Option<(PathBuf, PathBuf)> {
         if self.execution_override {
             return None;
@@ -897,8 +974,22 @@ impl<'a> Invocation<'a> {
         let (metadata, tree) = self.explicit_layout()?;
         let git_dir = resolved(metadata, base);
         let worktree = resolved(tree, base);
-        (git_dir.starts_with(root) && worktree.starts_with(root) && base.starts_with(&worktree))
-            .then_some((git_dir, worktree))
+        let inside = |folder: &Path| git_dir.starts_with(folder) && worktree.starts_with(folder);
+        let located = inside(root)
+            || crate::agents::hub_workspace::ManagedRoots::new(root)
+                .holding(root, &worktree)
+                .any(inside);
+        (located && base.starts_with(&worktree)).then_some((git_dir, worktree))
+    }
+
+    /// Git's working directory after `-C`.
+    fn base(&self, cwd: &Path) -> PathBuf {
+        self.directories
+            .iter()
+            .filter(|path| !path.is_empty())
+            .fold(cwd.to_path_buf(), |base, directory| {
+                resolved(directory, &base)
+            })
     }
 }
 
@@ -1007,7 +1098,7 @@ impl Reach<'_> {
 
     /// Keep the submitted spelling too: a settings symlink remains settings.
     fn literal_path(&self, spec: &str) -> Option<PathBuf> {
-        if !self.known || spec.contains(['*', '?', '[']) {
+        if !(self.known || self.explicit_worktree.is_some()) || spec.contains(['*', '?', '[']) {
             return None;
         }
         if let Some(short) = spec.strip_prefix(":/")
@@ -1025,7 +1116,7 @@ impl Reach<'_> {
             if !self.root_query || Path::new(top).is_absolute() {
                 return None;
             }
-            return Some(super::submitted_path(top, self.worktree()?));
+            return Some(super::submitted_path(top, self.read_worktree()?));
         }
         (!spec.starts_with(':')).then(|| super::submitted_path(spec, &self.base))
     }
@@ -1100,6 +1191,16 @@ impl Reach<'_> {
             &super::submitted_path(path, worktree.unwrap_or(self.root)),
             submitted,
         )
+    }
+
+    /// A revision's folder and everything below it, rooted like
+    /// [`Self::revision_named`].
+    fn revision_tree(&self, path: &str, submitted: &str) -> Finding {
+        let below = match self.read_worktree() {
+            Some(root) => self.below(&resolved(path, root)),
+            None => self.repository(),
+        };
+        strictest([self.revision_named(path, submitted), below].into_iter())
     }
 
     fn scoped(&self, pathspecs: &[&str], scope: Scope) -> Finding {
@@ -1562,13 +1663,16 @@ mod tests {
             &["-c", "color.ui=never", "show", "HEAD"],
             &["--config-env=color.ui=ACME_COLOR", "show", "HEAD"],
         ] {
-            assert!(access(arguments) == Access::GitContent, "{arguments:?}");
+            assert!(
+                access(arguments, None) == Access::GitContent,
+                "{arguments:?}"
+            );
         }
         for arguments in [
             &["-C", "src", "status", "--short", ".mcp.json"][..],
             &["--no-pager", "-C", "src", "ls-files", ".mcp.json"],
         ] {
-            assert!(access(arguments) == Access::Metadata, "{arguments:?}");
+            assert!(access(arguments, None) == Access::Metadata, "{arguments:?}");
         }
         for arguments in [
             &["-C", "src", "diff", "--output=.shield/config.yml"][..],
@@ -1584,7 +1688,7 @@ mod tests {
             &["-C"],
             &["-c"],
         ] {
-            assert!(access(arguments) == Access::Write, "{arguments:?}");
+            assert!(access(arguments, None) == Access::Write, "{arguments:?}");
         }
     }
 

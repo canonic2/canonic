@@ -381,7 +381,8 @@ fn access(request: &Value, gate_context: Option<(&Path, &Path)>) -> Access {
         "node" if crate::location::node_check_file(executable, &arguments).is_some() => {
             Access::Read
         }
-        "echo" | "printf" => Access::Output,
+        // These print their operands or a transformation of them, never files.
+        "echo" | "printf" | "dirname" | "basename" => Access::Output,
         "rg" if crate::location::rg_lists_names(&arguments) => Access::Listing,
         "grep" | "egrep" | "fgrep" | "rg" => Access::Search,
         "sed" | "awk" | "sort" | "uniq" | "cut" | "nl" | "comm" | "paste" | "column" | "base64"
@@ -390,9 +391,11 @@ fn access(request: &Value, gate_context: Option<(&Path, &Path)>) -> Access {
             Access::Read
         }
         _ if listed(READERS, leaf) => Access::Read,
-        "ls" | "stat" => Access::Metadata,
+        // Path resolution and file-system usage report names and sizes, and
+        // changing folder only selects where later commands resolve paths.
+        "ls" | "stat" | "realpath" | "readlink" | "df" | "du" | "cd" | "pushd" => Access::Metadata,
         "find" if !arguments.iter().any(|a| listed(FIND_ACTIONS, a)) => Access::Metadata,
-        "git" => git::access(&arguments),
+        "git" => git::access(&arguments, gate_context),
         _ if crate::location::gate::matches_executable(executable) => {
             gate::access(&arguments, gate_context)
         }
@@ -578,6 +581,43 @@ pub(super) fn operator_cli(value: &Value, cwd: &Path) -> bool {
 
 /// A recovery category derived from inspected argv, never an allowance.
 pub(super) fn operator_route(value: &Value, cwd: &Path) -> Option<&'static str> {
+    route(value, cwd, !resolution_changes(value))
+}
+
+/// Whether any command in the request can change which file a program name
+/// runs: an assignment such as `PATH=`, or a word that names `PATH`, defines
+/// an alias or a function. Only the analyzed commands' own words count, not
+/// evaluation details.
+fn resolution_changes(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            let words = value["arguments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(std::iter::once(&value["executable"]))
+                .filter_map(Value::as_str);
+            value["assignments"]
+                .as_array()
+                .is_some_and(|assignments| !assignments.is_empty())
+                || words.into_iter().any(|word| {
+                    word.to_ascii_uppercase().contains("PATH")
+                        || word.contains("()")
+                        || ["alias", "function", "set-alias", "new-alias", "hash"]
+                            .iter()
+                            .any(|name| word.eq_ignore_ascii_case(name))
+                })
+                || fields
+                    .iter()
+                    .filter(|(key, _)| key.as_str() != "evaluation")
+                    .any(|(_, nested)| resolution_changes(nested))
+        }
+        Value::Array(values) => values.iter().any(resolution_changes),
+        _ => false,
+    }
+}
+
+fn route(value: &Value, cwd: &Path, plain: bool) -> Option<&'static str> {
     match value {
         Value::Object(fields) => {
             let cwd = fields
@@ -595,16 +635,16 @@ pub(super) fn operator_route(value: &Value, cwd: &Path) -> Option<&'static str> 
                         .flatten()
                         .map(|word| word.as_str().unwrap_or(""))
                         .collect();
-                    launch_route(executable, &arguments, cwd, 0)
+                    launch_route(executable, &arguments, cwd, 0, plain)
                 })
                 .or_else(|| {
                     fields
                         .iter()
                         .filter(|(key, _)| !["evaluation", "source_units"].contains(&key.as_str()))
-                        .find_map(|(_, v)| operator_route(v, cwd))
+                        .find_map(|(_, v)| route(v, cwd, plain))
                 })
         }
-        Value::Array(values) => values.iter().find_map(|v| operator_route(v, cwd)),
+        Value::Array(values) => values.iter().find_map(|v| route(v, cwd, plain)),
         _ => None,
     }
 }
@@ -616,11 +656,14 @@ const LAUNCH_DEPTH: usize = 16;
 /// The recovery route of one literal launch: the operator CLI, a possible
 /// copy of its MCP server, or a Hub start that reaches Shield's terminal
 /// confirmation. Looks through `env`, Hub's forwarded command and PTY carriers.
+/// `plain`: the launch sets no environment, so `program` resolves as the hook
+/// sees it.
 fn launch_route(
     program: &str,
     arguments: &[&str],
     cwd: &Path,
     depth: usize,
+    plain: bool,
 ) -> Option<&'static str> {
     if depth > LAUNCH_DEPTH {
         return carried_route(&[&[program], arguments].concat(), cwd);
@@ -636,7 +679,9 @@ fn launch_route(
     if named(&operator_name) {
         return shield_route(arguments);
     }
-    if arguments.windows(2).any(|pair| pair == ["mcp", "serve"]) {
+    if arguments.windows(2).any(|pair| pair == ["mcp", "serve"])
+        && !(plain && other_server(program, cwd))
+    {
         return Some(recovery_category(arguments));
     }
     if named(&|name| native_name(name, "env".as_ref())) {
@@ -644,7 +689,9 @@ fn launch_route(
         return match crate::shell::literal_launcher_offset(&words) {
             Some(offset) => words[offset..]
                 .split_first()
-                .and_then(|(program, arguments)| launch_route(program, arguments, cwd, depth + 1)),
+                .and_then(|(program, arguments)| {
+                    launch_route(program, arguments, cwd, depth + 1, false)
+                }),
             None => carried_route(arguments, cwd),
         };
     }
@@ -662,7 +709,7 @@ fn hub_route(arguments: &[&str], cwd: &Path, depth: usize) -> Option<&'static st
     let (program, forwarded) = arguments[split + 1..].split_first()?;
     hub_subcommand(&mut arguments[..split].iter().copied())
         .is_none_or(|command| matches!(command, "shell" | "exec"))
-        .then(|| launch_route(program, forwarded, cwd, depth + 1))
+        .then(|| launch_route(program, forwarded, cwd, depth + 1, false))
         .flatten()
 }
 
@@ -734,6 +781,76 @@ fn program_names(program: &str, cwd: &Path) -> Vec<std::ffi::OsString> {
         .chain(resolved.as_deref().and_then(Path::file_name))
         .map(ToOwned::to_owned)
         .collect()
+}
+
+/// Products whose own `mcp serve` an agent may start like any program.
+const OTHER_SERVERS: &[&str] = &["gate", "hub", "testrun", "workbench"];
+
+/// Whether `program` is another product's server rather than a possible copy
+/// of Shield, which could start a separate Shield MCP server whose
+/// confirmations the agent would answer itself: a known product name that
+/// resolves, by path or `PATH`, to a file whose contents differ from the
+/// running Shield executable. Any other program, such as `cargo run`, an
+/// unresolved name or a renamed copy, may be Shield.
+fn other_server(program: &str, cwd: &Path) -> bool {
+    let known = Path::new(program)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| {
+            OTHER_SERVERS
+                .iter()
+                .any(|name| stem.eq_ignore_ascii_case(name))
+        });
+    known
+        && resolve_program(program, cwd).is_some_and(|path| {
+            std::env::current_exe()
+                .and_then(|shield| same_contents(&path, &shield))
+                .is_ok_and(|same| !same)
+        })
+}
+
+/// The file a program word runs: a path as given, else the first match on
+/// `PATH`, with Windows' executable extensions.
+fn resolve_program(program: &str, cwd: &Path) -> Option<PathBuf> {
+    if program.is_empty() {
+        return None;
+    }
+    if Path::new(program).components().count() > 1 {
+        let path = submitted_path(program, cwd);
+        return path.is_file().then_some(path);
+    }
+    let extensions: &[&str] = if cfg!(windows) {
+        &["", ".exe", ".com", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|folder| folder.is_absolute())
+        .flat_map(|folder| {
+            extensions
+                .iter()
+                .map(move |extension| folder.join(format!("{program}{extension}")))
+        })
+        .find(|path| path.is_file())
+}
+
+fn same_contents(left: &Path, right: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    if left.metadata()?.len() != right.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut left, mut right) = (std::fs::File::open(left)?, std::fs::File::open(right)?);
+    let (mut a, mut b) = (vec![0; 65_536], vec![0; 65_536]);
+    loop {
+        let read = left.read(&mut a)?;
+        if read == 0 {
+            return Ok(true);
+        }
+        right.read_exact(&mut b[..read])?;
+        if a[..read] != b[..read] {
+            return Ok(false);
+        }
+    }
 }
 
 fn hub_name(name: &std::ffi::OsStr) -> bool {

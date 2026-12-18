@@ -362,8 +362,10 @@ Codex permitted requests return brief model context without an explicit Allow
 response or argument rewrite; an Ask handled by a mode retains the original policy decision.
 Exact shell rules match the complete supplied vendor input and available context.
 Protected-path checks resolve existing symlink targets, including ancestors of new files.
-Agent shell tools cannot run Shield's operator actions or launch its literal
-`mcp serve` startup sequence under another executable name. Help-only requests
+Agent shell tools cannot run Shield's operator actions or launch its
+`mcp serve` startup sequence under another name, such as a copy, a build or an
+unknown program. Gate, Hub, Testrun and Workbench `mcp serve` commands follow
+ordinary policy. Help-only requests
 follow ordinary policy and protected-path checks. Use the registered
 Shield MCP tools to propose changes and request approval.
 Under explicit policy, Shield passes unmatched requests to the host. Deny
