@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.3
+
+- The highlighted row in a choice picker shows its detail text in the default foreground instead of the muted style, so it stays readable over the selection tint. Details on other rows and on disabled choices keep the muted style.
+
 ## 0.6.2
 
 - The gallery and tests build for macOS 15 or later, through `MACOSX_DEPLOYMENT_TARGET` in the package's Cargo configuration. The library's own API and requirements are unchanged.
