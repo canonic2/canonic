@@ -87,6 +87,7 @@ fn automatic_mcp_matching_large_admin_fixture() {
 fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
     for fixture in [
         "automatic_mcp_matching_callbacks_fixture",
+        "automatic_mcp_matching_antigravity_fixture",
         "automatic_mcp_explicit_policy_fixture",
         "automatic_mcp_explicit_policy_binding_drift_fixture",
         "claude_accept_edits_leaves_unverified_mcp_allow_to_host_fixture",
@@ -1148,6 +1149,159 @@ fn automatic_mcp_matching_callbacks_fixture() {
             }
         }
     }
+}
+
+/// The `PreToolUse` payload Antigravity CLI 1.6.0 sends for an MCP call, as
+/// captured on macOS, with neutral paths and values.
+fn antigravity_call(root: &Path, workspaces: &[&Path], tool: &str, query: &str) -> Value {
+    let brain = root.join(".agy-brain/acme-conversation");
+    let payload = json!({
+        "artifactDirectoryPath": brain,
+        "conversationId": "acme-conversation",
+        "cwd": root,
+        "hookEventName": "PreToolUse",
+        "lastUserInput": "Search the Acme docs once.",
+        "modelName": "acme-model",
+        "rootConversationId": "acme-conversation",
+        "stepIdx": 4,
+        "toolCall": {
+            "args": {"Arguments": {"query": query}, "ServerName": "acme", "ToolName": tool},
+            "id": "call_1290129823439798319",
+            "name": "call_mcp_tool",
+        },
+        "transcriptPath": brain.join(".system_generated/logs/transcript_full.jsonl"),
+        "workspacePaths": workspaces,
+    });
+    translate_for(
+        root,
+        "agy",
+        Event::Before,
+        &serde_json::to_vec(&payload).unwrap(),
+    )
+}
+
+#[test]
+#[ignore = "run by parent with isolated agent configuration homes"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one isolated home walks the configuration states in sequence"
+)]
+fn automatic_mcp_matching_antigravity_fixture() {
+    let (_folder, context) = fixture();
+    let root = Path::new(&context.project_root);
+    // Antigravity's own prompt stays in charge of a server Shield cannot match.
+    let keeps_host_prompt = || {
+        assert_eq!(
+            antigravity_call(root, &[root], "docs_search", "rename"),
+            json!({"decision":"allow"})
+        );
+    };
+    let decision =
+        |tool: &str, query: &str| antigravity_call(root, &[root], tool, query)["decision"].clone();
+    let write = |path: &Path, servers: Value| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, json!({"mcpServers": servers}).to_string()).unwrap();
+    };
+    let connector = json!({"acme":{"command":"acme-connector","args":["mcp","serve"]}});
+    let project = root.join(".agents/mcp_config.json");
+    let user = std::env::home_dir()
+        .unwrap()
+        .join(".gemini/config/mcp_config.json");
+
+    keeps_host_prompt();
+    write(&project, connector.clone());
+    assert_eq!(decision("docs_search", "rename"), "auto_approve");
+    let history = review::mcp::call(
+        &context,
+        &review::mcp::Connection::new("antigravity-history".into()),
+        "history_list",
+        &json!({}),
+        &|| Ok(()),
+    );
+    let entry = &history["data"]["entries"][0];
+    assert_eq!(entry["provenance"]["agent"], "agy", "{history}");
+    assert_eq!(entry["code"], "policy-allow", "{history}");
+    assert_eq!(decision("docs_search", "outside"), "deny");
+    assert_eq!(decision("delete", "rename"), "deny");
+    assert_eq!(decision("review", "rename"), "force_ask");
+    assert_eq!(decision("unknown_tool", "rename"), "force_ask");
+    // A second workspace's MCP file is not observed, so it could redefine the
+    // alias: the call stays with Antigravity's prompt.
+    let other = root.join("acme-other");
+    fs::create_dir_all(&other).unwrap();
+    assert_eq!(
+        antigravity_call(root, &[root, &other], "docs_search", "rename"),
+        json!({"decision":"allow"})
+    );
+
+    // The same name cannot authorize a different executable.
+    write(
+        &project,
+        json!({"acme":{"command":"another-connector","args":["mcp","serve"]}}),
+    );
+    keeps_host_prompt();
+    // Settings Shield cannot identify leave the server to Antigravity.
+    write(
+        &project,
+        json!({"acme":{"serverUrl":"https://cloud.example.com/mcp","headers":{"X-Acme":"fixture-header"}}}),
+    );
+    keeps_host_prompt();
+    write(
+        &project,
+        json!({"acme":{"serverUrl":"https://cloud.example.com/mcp"}}),
+    );
+    assert_eq!(decision("docs_search", "rename"), "auto_approve");
+    write(
+        &project,
+        json!({"acme":{"url":"https://cloud.example.com/mcp"}}),
+    );
+    assert_eq!(
+        decision("docs_search", "rename"),
+        "auto_approve",
+        "legacy url"
+    );
+    write(
+        &project,
+        json!({"acme":{"command":"acme-connector","args":["mcp","serve"],"disabled":"yes"}}),
+    );
+    assert_eq!(
+        decision("docs_search", "rename"),
+        "deny",
+        "malformed disabled"
+    );
+    // A disabled server or a malformed file borrows no allowance.
+    write(
+        &project,
+        json!({"acme":{"command":"acme-connector","args":["mcp","serve"],"disabled":true}}),
+    );
+    assert_eq!(decision("docs_search", "rename"), "deny");
+    fs::write(&project, "{").unwrap();
+    assert_eq!(decision("docs_search", "rename"), "deny");
+
+    // The user scope counts too; Antigravity's empty user file holds no servers.
+    write(&project, connector.clone());
+    fs::create_dir_all(user.parent().unwrap()).unwrap();
+    fs::write(&user, "").unwrap();
+    assert_eq!(decision("docs_search", "rename"), "auto_approve");
+    let agy = super::find("agy").unwrap();
+    assert!(
+        agy.check_mcp_scopes(root, root, "acme").is_ok(),
+        "empty user file"
+    );
+    write(&user, connector.clone());
+    assert_eq!(
+        decision("docs_search", "rename"),
+        "deny",
+        "duplicate scopes"
+    );
+    assert!(
+        agy.check_mcp_scopes(root, root, "acme").is_err(),
+        "shadowed alias"
+    );
+    fs::remove_file(&project).unwrap();
+    assert_eq!(decision("docs_search", "rename"), "auto_approve");
+    fs::remove_file(&user).unwrap();
+    keeps_host_prompt();
 }
 
 #[test]
