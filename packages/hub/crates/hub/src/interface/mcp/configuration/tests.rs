@@ -935,15 +935,26 @@ fn a_checkout_without_records_sets_up_installed_agents_and_records_them() {
     expected.extend(codex_trace_rows("unchanged"));
     assert_eq!(c.rows(no_agents), expected);
 
-    // `hub setup --remove` forgets the choice for good: setup does not take
+    // `hub setup --remove` records an empty choice: setup does not take
     // the installed agents again.
     publication::removal(&effective, &c.environment)
         .unwrap()
         .apply(&c.environment)
         .unwrap();
-    let error = c.setup(codex_only).err().unwrap();
-    assert_eq!(error.code(), "selection_empty");
-    assert!(error.to_string().contains("hub setup --agent"), "{error}");
+    let Prepared::Report(report) = commands::prepare(
+        &c.cli,
+        &SetupArgs::default(),
+        &c.environment,
+        codex_only,
+        None,
+    )
+    .unwrap()
+    else {
+        panic!("saved empty selection must not publish detected agents");
+    };
+    assert_eq!(report["state"], "disabled");
+    assert_eq!(report["agents"], json!([]));
+    assert_eq!(report["changed"], false);
 }
 
 #[test]

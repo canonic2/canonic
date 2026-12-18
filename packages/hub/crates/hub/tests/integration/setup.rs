@@ -578,14 +578,18 @@ fn terminal_confirmation_applies_and_cancel_changes_nothing() {
     let home = TempDir::new().unwrap();
     let home = home.path().canonicalize().unwrap();
     // Escape at the agent picker or at confirmation picks Cancel: nothing is written.
-    let (status, _) =
-        confirm_steps_in_terminal(&root, &home, &["setup"], &[("Choose your agents", "\\x1b")]);
+    let (status, _) = confirm_steps_in_terminal(
+        &root,
+        &home,
+        &["setup", "--select"],
+        &[("Choose your agents", "\\x1b")],
+    );
     assert_eq!(status, 130);
     assert!(!root.path().join(".mcp.json").exists());
     let (status, _) = confirm_steps_in_terminal(
         &root,
         &home,
-        &["setup"],
+        &["setup", "--select"],
         &[
             ("Choose your agents", "\\r"),
             ("Set up these agents?", "\\x1b"),
@@ -597,7 +601,7 @@ fn terminal_confirmation_applies_and_cancel_changes_nothing() {
     let (status, output) = confirm_steps_in_terminal(
         &root,
         &home,
-        &["setup"],
+        &["setup", "--select"],
         &[
             ("Choose your agents", "\\r"),
             ("Set up these agents?", "\\x1b[B\\r"),
@@ -662,7 +666,7 @@ fn own_server_tool_approval_requires_a_terminal_and_uses_the_bundled_catalog() {
     let (code, shown) = confirm_steps_in_terminal(
         &root,
         &home,
-        &["setup"],
+        &["setup", "--select"],
         &[
             ("Choose your agents", "\\r"),
             ("Apply reviewed changes", "\\x1b[B\\r"),
@@ -783,7 +787,7 @@ fn an_unfinished_publication_with_an_edited_entry_is_discarded_after_terminal_co
         &root,
         &home,
         &["setup"],
-        &[(prompt, "\\x1b[B\\r"), ("Choose your agents", "\\r")],
+        &[(prompt, "\\x1b[B\\r")],
     );
     assert_eq!(status, 1, "{output}");
     assert!(output.contains("acme in .mcp.json"), "{output}");

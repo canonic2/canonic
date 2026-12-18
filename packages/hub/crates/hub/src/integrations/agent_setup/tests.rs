@@ -352,7 +352,7 @@ fn hub_setup_writes_an_owned_definition_that_hub_accepts() {
     prepare(&context, &removal).unwrap().apply().unwrap();
     assert!(!path.exists());
 
-    // An unowned file is taken over only when it is exactly what setup writes.
+    // Matching shared definitions are usable without acquiring removal rights.
     fs::write(&path, "schema_version: 1\n").unwrap();
     assert_eq!(
         prepare(&context, &options).err().unwrap().code(),
@@ -360,8 +360,11 @@ fn hub_setup_writes_an_owned_definition_that_hub_accepts() {
     );
     fs::write(&path, &text).unwrap();
     prepare(&context, &options).unwrap().apply().unwrap();
-    prepare(&context, &removal).unwrap().apply().unwrap();
-    assert!(!path.exists());
+    assert_eq!(
+        prepare(&context, &removal).err().unwrap().code(),
+        "agent_setup_conflict"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
 }
 
 #[cfg(unix)]
