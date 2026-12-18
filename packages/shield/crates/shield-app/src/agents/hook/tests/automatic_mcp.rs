@@ -97,6 +97,7 @@ fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
         "automatic_mcp_matching_host_scope_fixture",
         "automatic_mcp_matching_large_admin_fixture",
         "automatic_mcp_matching_preview_fixture",
+        "claude_mcp_follows_the_session_project_after_cd_fixture",
         #[cfg(unix)]
         "managed_workspace_locations_fixture",
     ] {
@@ -125,6 +126,9 @@ fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
             .env("CODEX_HOME", &codex);
         if fixture.contains("default_home") {
             command.env_remove("CLAUDE_CONFIG_DIR");
+        }
+        if fixture.contains("session_project") {
+            command.env("CLAUDE_PROJECT_DIR", environment.path().join("project"));
         }
         let output = command.output().unwrap();
         assert!(
@@ -621,9 +625,72 @@ fn wrong_project_before_discovery(root: &Path, agent: &str) {
     assert_eq!(result["code"], "project-changed", "{result}");
 }
 
-fn claude_semantic_scope_checks(context: &review::Context) {
+#[test]
+#[ignore = "run by parent with isolated HOME and CLAUDE_PROJECT_DIR"]
+fn claude_mcp_follows_the_session_project_after_cd_fixture() {
+    let session = std::path::PathBuf::from(std::env::var_os("CLAUDE_PROJECT_DIR").unwrap());
+    let sibling = session.with_file_name("project-feature");
+    fs::create_dir_all(&session).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+    // A sibling worktree the project grants, as Hub and Gate checkouts are.
+    let config = json!({"schema_version":1,
+        "packs":[{"id":"acme/connector","version":"1.0.0","path":"pack.yml"}],
+        "access_paths":{"write":[sibling.canonicalize().unwrap()]}});
+    let context = configure_project(&session, &config, None);
     let root = Path::new(&context.project_root);
     configure(root, "claude", "acme", "acme-connector");
+    // Claude loaded its MCP servers from the session project; the agent's
+    // later `cd` into that worktree changes nothing.
+    for cwd in [root, sibling.as_path()] {
+        let reply = call_at(root, cwd, "claude", "acme", "docs_search", "rename");
+        assert_decision(&reply, "claude", "allow");
+        let reply = call_at(root, cwd, "claude", "acme", "delete", "rename");
+        assert_decision(&reply, "claude", "deny");
+    }
+    // A folder the project doesn't grant still leaves the permitted context.
+    let outside = assert_fs::TempDir::new().unwrap();
+    let reply = call_at(
+        root,
+        outside.path(),
+        "claude",
+        "acme",
+        "docs_search",
+        "rename",
+    );
+    assert_decision(&reply, "claude", "deny");
+    assert!(reply.to_string().contains("permitted context"), "{reply}");
+}
+
+/// Without the host's session project, the working directory is the only
+/// evidence of it, and the refusal says how to recover.
+fn claude_cwd_without_session_project(root: &Path) {
+    configure(root, "claude", "acme", "acme-connector");
+    let outside = assert_fs::TempDir::new().unwrap();
+    let reply = call_at(
+        root,
+        outside.path(),
+        "claude",
+        "acme",
+        "docs_search",
+        "rename",
+    );
+    assert_decision(&reply, "claude", "deny");
+    assert!(
+        reply
+            .to_string()
+            .contains("change back to the project folder"),
+        "{reply}"
+    );
+    assert_decision(
+        &call(root, "claude", "acme", "docs_search", "rename"),
+        "claude",
+        "allow",
+    );
+}
+
+fn claude_semantic_scope_checks(context: &review::Context) {
+    let root = Path::new(&context.project_root);
+    claude_cwd_without_session_project(root);
     let user = std::path::PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap())
         .join(".claude.json");
     fs::write(
@@ -772,7 +839,6 @@ fn configured_alias_fixture(
     schema_version: u8,
 ) -> (assert_fs::TempDir, review::Context) {
     let root = assert_fs::TempDir::new().unwrap();
-    fs::create_dir_all(root.path().join(".codex")).unwrap();
     let mut config = json!({"schema_version":schema_version,"packs":[{"id":"acme/connector","version":"1.0.0","path":"pack.yml"}]});
     if let Some(alias) = managed {
         config["mcp"] = json!({"stable":{"transport":{"type":"stdio","command":"acme-connector","args":["mcp","serve"]},"agents":{"codex":alias},"packs":{"acme/connector":"connector"}}});
@@ -780,8 +846,14 @@ fn configured_alias_fixture(
     if custom.is_some() {
         config["rules"] = json!("rules.yml");
     }
+    let context = configure_project(root.path(), &config, custom);
+    (root, context)
+}
+
+fn configure_project(root: &Path, config: &Value, custom: Option<&str>) -> review::Context {
+    fs::create_dir_all(root.join(".codex")).unwrap();
     let context = review::mcp::initialize_fixture(
-        root.path(),
+        root,
         &Bundle::capture(&config.to_string(), &[pack()], custom).unwrap(),
     );
     trust_codex(Path::new(&context.project_root), "trusted");
@@ -792,7 +864,7 @@ fn configured_alias_fixture(
         json!({"enableAllProjectMcpServers":true}).to_string(),
     )
     .unwrap();
-    (root, context)
+    context
 }
 
 fn claude_home() -> std::path::PathBuf {

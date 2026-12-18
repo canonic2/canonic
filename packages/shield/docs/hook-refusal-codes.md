@@ -105,6 +105,12 @@ Shield could not verify the configuration of a bound MCP server. Use the
 `doctor` MCP tool to inspect the connection, then follow its repair guidance
 before retrying.
 
+Claude Code loads MCP servers from the folder the session started in, so a
+`cd` elsewhere doesn't affect MCP calls. When the refusal says the agent's
+working directory is outside the bound project, the host didn't report that
+session folder: change back to the project folder and retry. Nothing else
+needs repair.
+
 ### `project-changed`
 
 Shield could not verify the original project context at handoff. Check

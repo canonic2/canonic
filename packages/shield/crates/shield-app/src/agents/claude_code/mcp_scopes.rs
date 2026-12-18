@@ -88,20 +88,35 @@ fn observed_document(
         .transpose()
 }
 
+/// The canonical `root`, once it is the project whose MCP scopes Claude
+/// loaded. Claude loads project and local scopes once, from
+/// `CLAUDE_PROJECT_DIR`, while the hook's `cwd` follows the agent's `cd`; when
+/// that variable names `root`, a `cwd` elsewhere, such as a sibling worktree,
+/// changes nothing. Otherwise `cwd` is the only evidence and must lie in `root`,
+/// unless `refuse_other` refuses a different session project first.
+fn session_project(root: &Path, cwd: &Path, refuse_other: bool) -> Result<PathBuf, Error> {
+    let root = root.canonicalize()?;
+    let host = std::env::var_os("CLAUDE_PROJECT_DIR")
+        .map(|host| Path::new(&host).canonicalize())
+        .transpose()?;
+    match host {
+        Some(host) if host == root => {}
+        Some(_) if refuse_other => {
+            return Err(Error::Invalid(
+                "Claude session project differs from the enrolled project",
+            ));
+        }
+        _ => {
+            mcp_scopes::project_layers(&root, cwd)?;
+        }
+    }
+    Ok(root)
+}
+
 pub(super) fn discover(root: &Path, cwd: &Path) -> Result<mcp_scopes::Observation, Error> {
     let mut observed = mcp_scopes::Observation::new("claude", root, cwd);
     let mut disabled = BTreeSet::new();
-    let root = root.canonicalize()?;
-    // MCP project/local scope stays at the session project, not the current
-    // tool cwd. Validate containment without treating descendants as layers.
-    mcp_scopes::project_layers(&root, cwd)?;
-    if let Some(host_root) = std::env::var_os("CLAUDE_PROJECT_DIR")
-        && Path::new(&host_root).canonicalize()? != root
-    {
-        return Err(Error::Invalid(
-            "Claude session project differs from the enrolled project",
-        ));
-    }
+    let root = session_project(root, cwd, true)?;
     let mut approvals = Approvals::default();
     let mut trusted = false;
     let home = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|value| !value.is_empty()) {
@@ -252,11 +267,10 @@ fn document(path: &Path) -> Result<Option<Value>, Error> {
 }
 
 /// Claude loads project and local MCP scopes once, from the session project.
-/// A tool cwd in a descendant, such as a nested worktree with its own
-/// `.mcp.json` or `.claude.json` project entry, adds no scope to check.
+/// A tool cwd elsewhere, such as a nested worktree with its own `.mcp.json` or
+/// `.claude.json` project entry, adds no scope to check.
 pub(super) fn check(root: &Path, cwd: &Path, alias: &str) -> Result<(), Error> {
-    mcp_scopes::project_layers(root, cwd)?;
-    let root = root.canonicalize()?;
+    let root = session_project(root, cwd, false)?;
     let path = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|value| !value.is_empty()) {
         Some(directory) => PathBuf::from(directory).join(".claude.json"),
         None => std::env::home_dir()
