@@ -1033,21 +1033,26 @@ impl Entry {
         }
         .await;
         if let Err(error) = result {
-            let _ = canonic_testrun_host::storage::write(
-                &directory.join(format!("browser-preparation-error-{connection}.json")),
-                &error,
-            );
-            let mut state = self.state.lock().expect("Browser startup");
-            state.stage = if error.code == "CANCELLED" {
-                "cancelled"
-            } else {
-                "failed"
-            }
-            .into();
-            state.failure = Some(error.code);
-            state.settled = true;
+            self.preparation_failed(&directory, error);
         }
         self.changed.notify_waiters();
+    }
+
+    fn preparation_failed(&self, directory: &Path, error: Error) {
+        let connection = self.connection;
+        let _ = canonic_testrun_host::storage::write(
+            &directory.join(format!("browser-preparation-error-{connection}.json")),
+            &error,
+        );
+        let mut state = self.state.lock().expect("Browser startup");
+        state.stage = if error.code == "CANCELLED" {
+            "cancelled"
+        } else {
+            "failed"
+        }
+        .into();
+        state.failure = Some(error.code);
+        state.settled = true;
     }
 
     async fn wait_preparation(&self, deadline: Instant) -> Value {
