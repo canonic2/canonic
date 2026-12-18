@@ -1,6 +1,8 @@
-//! Pinned artifacts for Ubuntu 26.04 x86_64.
+//! Pinned artifacts for Linux x86_64. Node and Chrome are generic Linux
+//! builds; Firefox and WebKit follow the Ubuntu release Playwright selects.
 
 use super::Artifact;
+use crate::browser::preparation::firefox_capture;
 
 pub(super) static NODE: Artifact = Artifact {
     id: "node-24.12.0-linux-x64",
@@ -14,8 +16,9 @@ pub(super) static NODE: Artifact = Artifact {
     license: "node-v24.12.0-linux-x64/LICENSE",
 };
 
+/// Ubuntu 24.04 and later.
 pub(super) static FIREFOX: Artifact = Artifact {
-    id: super::super::firefox_capture::ARTIFACT,
+    id: firefox_capture::ARTIFACT,
     url: "https://cdn.playwright.dev/dbazure/download/playwright/builds/firefox/1555/firefox-ubuntu-24.04.zip",
     sha256: "564f74fa3c46cb83c6252145cf1569c95236c8c404d6a5a80cc736cf32265f0c",
     bytes: 116_377_639,
@@ -26,6 +29,44 @@ pub(super) static FIREFOX: Artifact = Artifact {
     license: "about:license (inside Firefox); https://www.mozilla.org/MPL/2.0/; modified capture source: chrome/juggler/content/TargetRegistry.js inside firefox/omni.ja; recipe: https://github.com/canonic2/canonic/tree/main/packages/testrun/crates/testrun-browser/src/browser/preparation",
 };
 
+/// Ubuntu 22.04 and other hosts with an older C library.
+pub(super) static FIREFOX_UBUNTU22: Artifact = Artifact {
+    id: firefox_capture::ARTIFACT_UBUNTU22,
+    url: "https://cdn.playwright.dev/dbazure/download/playwright/builds/firefox/1555/firefox-ubuntu-22.04.zip",
+    sha256: "0a32f1f8d7e4170573435b4219eff8317e558750612b6355f18e9a4cb27e594b",
+    bytes: 116_378_564,
+    directory: "browsers-linux-capture-v1/firefox-1555",
+    entry: "firefox/firefox",
+    entry_sha256: None,
+    zip: true,
+    license: FIREFOX.license,
+};
+
+pub(super) static WEBKIT_UBUNTU22: Artifact = Artifact {
+    id: "webkit-2370-ubuntu22-x64",
+    url: "https://cdn.playwright.dev/dbazure/download/playwright/builds/webkit/2370/webkit-ubuntu-22.04.zip",
+    sha256: "47c5e6ddae034a0a2d15ef8e8521008938a35925d4bd205966d3af30e0bd499f",
+    bytes: 108_393_228,
+    directory: "browsers/webkit-2370",
+    entry: "pw_run.sh",
+    entry_sha256: None,
+    zip: true,
+    license: "https://webkit.org/licensing-webkit/",
+};
+
+pub(super) static WEBKIT_UBUNTU24: Artifact = Artifact {
+    id: "webkit-2370-ubuntu24-x64",
+    url: "https://cdn.playwright.dev/dbazure/download/playwright/builds/webkit/2370/webkit-ubuntu-24.04.zip",
+    sha256: "63b31a5d68d908d9aee2e445b88edc4c1e1d1eba488f5bd7e35668f91315b968",
+    bytes: 108_122_739,
+    directory: "browsers/webkit-2370",
+    entry: "pw_run.sh",
+    entry_sha256: None,
+    zip: true,
+    license: "https://webkit.org/licensing-webkit/",
+};
+
+/// Ubuntu 26.04 and later.
 pub(super) static WEBKIT: Artifact = Artifact {
     id: "webkit-2370-ubuntu26-x64",
     url: "https://cdn.playwright.dev/dbazure/download/playwright/builds/webkit/2370/webkit-ubuntu-26.04.zip",

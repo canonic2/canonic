@@ -1,5 +1,6 @@
 //! Real archive fixtures verify extraction containment and cache corruption.
 use super::*;
+use manifest::Linux;
 use std::io::Write;
 
 #[test]
@@ -33,6 +34,29 @@ fn macos_browser_availability_uses_the_pinned_host() {
         let capabilities = capabilities_for_host(host, Engine::Webkit);
         assert!(capabilities["host"].is_null());
         assert_eq!(capabilities["lifecycle"]["available"], false);
+    }
+}
+
+#[test]
+fn linux_distributions_map_to_playwright_builds_without_refusal() {
+    for (release, expected) in [
+        ("ID=ubuntu\nVERSION_ID=\"22.04\"\n", Linux::Ubuntu22),
+        ("ID=ubuntu\nVERSION_ID=\"20.04\"\n", Linux::Ubuntu22),
+        ("ID=ubuntu\nVERSION_ID=\"24.04\"\n", Linux::Ubuntu24),
+        ("ID=ubuntu\nVERSION_ID=\"25.10\"\n", Linux::Ubuntu24),
+        ("ID=ubuntu\nVERSION_ID=\"26.04\"\n", Linux::Ubuntu26),
+        ("ID=ubuntu\nVERSION_ID=\"28.04\"\n", Linux::Ubuntu26),
+        ("ID=pop\nVERSION_ID=\"22.04\"\n", Linux::Ubuntu22),
+        ("ID=linuxmint\nVERSION_ID=\"21.3\"\n", Linux::Ubuntu22),
+        ("ID=linuxmint\nVERSION_ID=\"22\"\n", Linux::Ubuntu24),
+        ("ID=debian\nVERSION_ID=\"12\"\n", Linux::Ubuntu22),
+        ("ID=debian\nVERSION_ID=\"13\"\n", Linux::Ubuntu24),
+        ("ID=debian\n", Linux::Ubuntu24),
+        ("ID=fedora\nVERSION_ID=42\n", Linux::Ubuntu24),
+        ("ID=arch\n", Linux::Ubuntu24),
+        ("", Linux::Ubuntu24),
+    ] {
+        assert_eq!(Linux::from_os_release(release), expected, "{release}");
     }
 }
 
@@ -128,7 +152,9 @@ fn chrome_preparation_has_no_node_or_playwright_dependency() {
     for host in [
         Host::Macos15Arm64,
         Host::Macos15X64,
-        Host::Ubuntu26X64,
+        Host::LinuxX64(Linux::Ubuntu22),
+        Host::LinuxX64(Linux::Ubuntu24),
+        Host::LinuxX64(Linux::Ubuntu26),
         Host::WindowsX64,
     ] {
         let artifacts = manifest::selected(host, Engine::Chrome).unwrap();
@@ -251,46 +277,95 @@ fn unrecognized_host_refuses_all_engines_without_preparing_a_bundle() {
 }
 
 #[test]
-fn ubuntu_doctor_admits_production_engines_without_preparing_them() {
+fn linux_doctor_admits_production_engines_without_preparing_them() {
     let root = tempfile::tempdir().unwrap();
-    for engine in [Engine::Chrome, Engine::Firefox, Engine::Webkit] {
-        let report = doctor_at(Some(Host::Ubuntu26X64), root.path(), engine, true).unwrap();
-        assert_eq!(report["hostSupported"], true);
-        assert_eq!(report["state"], "not_prepared");
-        assert_eq!(report["capabilities"]["lifecycle"]["available"], true);
-        assert_eq!(report["capabilities"]["host"], "linux-x64-ubuntu26.04");
-        assert!(report["downloadBytes"].as_u64().unwrap() > 0);
-        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+    for (linux, label, platform) in [
+        (Linux::Ubuntu22, "linux-x64-ubuntu22.04", "ubuntu22.04-x64"),
+        (Linux::Ubuntu24, "linux-x64-ubuntu24.04", "ubuntu24.04-x64"),
+        (Linux::Ubuntu26, "linux-x64-ubuntu26.04", "ubuntu26.04-x64"),
+    ] {
+        let host = Host::LinuxX64(linux);
+        assert_eq!(host.playwright_platform(), Some(platform));
+        for engine in [Engine::Chrome, Engine::Firefox, Engine::Webkit] {
+            let report = doctor_at(Some(host), root.path(), engine, true).unwrap();
+            assert_eq!(report["hostSupported"], true);
+            assert_eq!(report["state"], "not_prepared");
+            assert_eq!(report["capabilities"]["lifecycle"]["available"], true);
+            assert_eq!(report["capabilities"]["host"], label);
+            assert!(report["downloadBytes"].as_u64().unwrap() > 0);
+            assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+        }
+        assert!(supported_host(Some(host), Engine::Chromium).is_none());
     }
-    assert!(supported_host(Some(Host::Ubuntu26X64), Engine::Chromium).is_none());
 }
 
 #[test]
-fn ubuntu_prepares_pinned_linux_browser_and_shared_driver() {
-    for (engine, entry, archive) in [
+fn linux_prepares_the_release_matched_browser_and_shared_driver() {
+    for (linux, engine, entry, archive, capture) in [
         (
+            Linux::Ubuntu22,
+            Engine::Firefox,
+            "firefox/firefox",
+            "firefox-ubuntu-22.04.zip",
+            Some(super::firefox_capture::ARTIFACT_UBUNTU22),
+        ),
+        (
+            Linux::Ubuntu24,
             Engine::Firefox,
             "firefox/firefox",
             "firefox-ubuntu-24.04.zip",
+            Some(super::firefox_capture::ARTIFACT),
         ),
-        (Engine::Webkit, "pw_run.sh", "webkit-ubuntu-26.04.zip"),
+        (
+            Linux::Ubuntu26,
+            Engine::Firefox,
+            "firefox/firefox",
+            "firefox-ubuntu-24.04.zip",
+            Some(super::firefox_capture::ARTIFACT),
+        ),
+        (
+            Linux::Ubuntu22,
+            Engine::Webkit,
+            "pw_run.sh",
+            "webkit-ubuntu-22.04.zip",
+            None,
+        ),
+        (
+            Linux::Ubuntu24,
+            Engine::Webkit,
+            "pw_run.sh",
+            "webkit-ubuntu-24.04.zip",
+            None,
+        ),
+        (
+            Linux::Ubuntu26,
+            Engine::Webkit,
+            "pw_run.sh",
+            "webkit-ubuntu-26.04.zip",
+            None,
+        ),
     ] {
-        let artifacts = manifest::selected(Host::Ubuntu26X64, engine).unwrap();
+        let host = Host::LinuxX64(linux);
+        let artifacts = manifest::selected(host, engine).unwrap();
         assert_eq!(artifacts.len(), 3);
         assert_eq!(artifacts[0].entry, "node-v24.12.0-linux-x64/bin/node");
         assert_eq!(artifacts[1].id, manifest::CORE.id);
         assert_eq!(artifacts[2].entry, entry);
         assert!(artifacts[2].url.ends_with(archive));
         assert!(manifest::has_dependency_marker(artifacts[2]));
+        assert_eq!(
+            super::firefox_capture::patches(artifacts[2]),
+            capture.is_some()
+        );
         assert!(
             artifacts[2]
                 .directory
-                .starts_with(Host::Ubuntu26X64.browsers_directory(engine))
+                .starts_with(host.browsers_directory(engine))
         );
-        if engine == Engine::Firefox {
-            assert_eq!(artifacts[2].id, super::firefox_capture::ARTIFACT);
+        if let Some(capture) = capture {
+            assert_eq!(artifacts[2].id, capture);
             assert_ne!(
-                Host::Ubuntu26X64.browsers_directory(engine),
+                host.browsers_directory(engine),
                 Host::Macos15X64.browsers_directory(engine)
             );
         }
@@ -348,7 +423,7 @@ fn linux_chrome_reuses_the_cache_only_with_an_empty_external_extensions_director
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("contents");
     crate::artifacts::directory(&root).unwrap();
-    let artifact = Host::Ubuntu26X64.chrome();
+    let artifact = Host::LinuxX64(Linux::Ubuntu26).chrome();
     let file = temporary.path().join("fixture.zip");
     archive(&file, artifact.entry, b"Acme browser");
     super::archive::extract(&file, &root, true).unwrap();

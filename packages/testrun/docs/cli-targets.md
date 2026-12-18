@@ -338,7 +338,7 @@ Use `browser.chrome`, `browser.firefox` or `browser.webkit`. Each `open` starts
 a separate headless browser with an empty profile and closes it when the goal
 ends, so a goal never uses your own browser or its logins. Testrun downloads a
 browser the first time you use it. Browser steps run on the hosts in
-[Isolated browsers](browser.md). On Ubuntu 26.04 x86_64, check the
+[Isolated browsers](browser.md). On Linux, check the
 [Linux prerequisites](browser.md#linux-prerequisites) before opening a browser.
 
 ### Name an element
@@ -815,7 +815,7 @@ Durations use `ms`, `s` or `m`.
 | A terminal goal times out on `wait` | Open the kept run root and the `.cast` recording from `--report-dir` to see the screen |
 | A step says an element `matches 2 elements` | Say what holds the one you mean, such as `in row 'Sam Rivera'` or `in dialog Member`, or add `nth N` |
 | `The page shows no …`, or an element `is on the page but hidden` | Check the name and its capital letters in the failure's page text. If something hides the element, do what reveals it first, such as opening its menu |
-| `Cannot start chrome: Browser launch requires …` | Check the [supported hosts](browser.md) and CPU architecture. On Linux, use Ubuntu 26.04 x86_64 and check the [browser prerequisites](browser.md#linux-prerequisites) |
+| `Cannot start chrome: Browser launch requires …` | Check the [supported hosts](browser.md) and CPU architecture. On Linux, use x86_64 and check the [browser prerequisites](browser.md#linux-prerequisites) |
 | `The page showed no dialog …` or `The page opened no new page …` | Put `dialog` or `popup` right after the step that opens it, and add `within` if the page takes longer |
 | `The screen shows no …` in an app | The element may be off the screen: add `scroll to ELEMENT` first. Compare its name with the labels the failure lists |
 | `another goal used DEVICE until the goal's time ran out` | Another goal held the device the whole time. Give each goal its own device, or run them with `--jobs 1` |

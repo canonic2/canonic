@@ -78,6 +78,8 @@ pub struct DiagnosticBundle {
     package: PathBuf,
     browsers: PathBuf,
     identity: Identity,
+    /// The Playwright platform of the pinned browser builds, when prepared.
+    platform: Option<&'static str>,
     #[cfg(all(test, feature = "acceptance-browser-public", target_os = "macos"))]
     child_observations: Option<(PathBuf, PathBuf)>,
 }
@@ -148,6 +150,7 @@ impl DiagnosticBundle {
                 node,
                 package,
                 browsers,
+                platform: None,
                 #[cfg(all(test, feature = "acceptance-browser-public", target_os = "macos"))]
                 child_observations: None,
                 identity: Identity {
@@ -172,6 +175,12 @@ impl DiagnosticBundle {
     // Only verified private preparation marks a transformed and sealed bundle.
     pub(super) fn verify_linux_firefox_capture(&mut self) {
         self.identity.linux_firefox_capture = true;
+    }
+
+    /// Makes Playwright use the prepared builds even on an OS release it does
+    /// not recognize, instead of looking for builds that were never installed.
+    pub(super) fn select_platform(&mut self, platform: &'static str) {
+        self.platform = Some(platform);
     }
 }
 
@@ -226,6 +235,9 @@ fn command(bundle_node: &Path, directory: &Path, scope: &LaunchScope) -> Command
 
 fn launch_command(bundle: &DiagnosticBundle, scope: &LaunchScope, headed_firefox: bool) -> Command {
     let mut command = command(&bundle.node, &bundle.package, scope);
+    if let Some(platform) = bundle.platform {
+        command.env("PLAYWRIGHT_HOST_PLATFORM_OVERRIDE", platform);
+    }
     if cfg!(target_os = "linux") && headed_firefox {
         // Use X11 for screencast delivery and match the Firefox CSS scale.
         // The dimensions alone still cannot prove the captured viewport origin.

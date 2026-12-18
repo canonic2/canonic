@@ -1,4 +1,4 @@
-//! Ubuntu process scopes tied to a single owner pipe.
+//! Linux process scopes tied to a single owner pipe.
 
 use std::{
     io,
@@ -10,6 +10,16 @@ use tokio::{
     process::{Child, Command},
     time::{self, Instant},
 };
+
+/// Whether this user has a systemd user manager to create scopes in: its
+/// `systemd-run` and session bus are present and cgroup v2 is mounted.
+pub(super) fn available() -> bool {
+    // SAFETY: geteuid takes no parameters and the result names this user.
+    let uid = unsafe { libc::geteuid() };
+    Path::new("/usr/bin/systemd-run").is_file()
+        && Path::new(&format!("/run/user/{uid}/bus")).exists()
+        && Path::new("/sys/fs/cgroup/cgroup.controllers").is_file()
+}
 
 pub(super) struct Scope {
     anchor: Child,

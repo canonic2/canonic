@@ -7,14 +7,30 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
 pub(super) const ARTIFACT: &str = "firefox-1555-ubuntu24-x64-linux-capture-v1";
-// Change the artifact ID, cache namespace and reported recipe when changing
+pub(super) const ARTIFACT_UBUNTU22: &str = "firefox-1555-ubuntu22-x64-linux-capture-v1";
+// Change the artifact IDs, cache namespace and reported recipe when changing
 // these bytes. Receipts also bind the exact recipe so old caches cannot attest
 // newer geometry even if a future edit misses that version bump.
 pub(super) fn recipe_sha256() -> String {
     crate::hex::encode(&Sha256::digest(include_bytes!("firefox_capture.js")))
 }
-const OMNI_SHA: &str = "f975f204199e40fcb5a7545b44b90ca4e365c1344825c0a2248d1556b35951a3";
+/// Each patched archive's exact omni.ja. Both carry the same juggler source.
+const OMNI_SHA: [(&str, &str); 2] = [
+    (
+        ARTIFACT,
+        "f975f204199e40fcb5a7545b44b90ca4e365c1344825c0a2248d1556b35951a3",
+    ),
+    (
+        ARTIFACT_UBUNTU22,
+        "dc56f2ecbed1e05a8d927259359163ee1bc63b0ca5a576ff3a77b26b41308a72",
+    ),
+];
 const REGISTRY_SHA: &str = "78bad814f50ea862be2d37c68b37ed4327f48e00b2e289e27da97b804f1b4e4f";
+
+/// Whether preparation applies this recipe to the artifact.
+pub(super) fn patches(artifact: &Artifact) -> bool {
+    OMNI_SHA.iter().any(|(id, _)| *id == artifact.id)
+}
 const ENTRY: &str = "chrome/juggler/content/TargetRegistry.js";
 const CALL: &str = "    this._screencastId = screencastService.startScreencast(screencastClient, docShell, width, height, quality || 90, viewport.width, viewport.height, devicePixelRatio * rect.top);\n";
 
@@ -26,10 +42,10 @@ fn invalid() -> Error {
 }
 
 pub(super) fn apply(root: &Path, artifact: &Artifact) -> Result<()> {
-    if artifact.id == ARTIFACT {
-        rewrite(&root.join("firefox/omni.ja"), OMNI_SHA, REGISTRY_SHA)?;
+    match OMNI_SHA.iter().find(|(id, _)| *id == artifact.id) {
+        Some((_, omni_sha)) => rewrite(&root.join("firefox/omni.ja"), omni_sha, REGISTRY_SHA),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 fn rewrite(path: &Path, omni_sha: &str, registry_sha: &str) -> Result<()> {

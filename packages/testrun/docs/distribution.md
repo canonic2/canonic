@@ -64,7 +64,7 @@ to find your first workflow.
 | --- | --- | --- |
 | iOS simulators and physical iPhones | macOS with Xcode and the selected simulator runtime or device support | [iOS QA](ios.md#setup-and-readiness) |
 | Android devices and emulators | Android SDK platform tools (`adb`). Emulator launches also need an installed emulator and AVD. | [Android QA](android.md#setup-and-readiness) |
-| Isolated Chrome, Firefox and WebKit | Testrun on macOS 15 or later (Apple Silicon or Intel), Ubuntu 26.04 x86_64, Windows x64, or Windows 11 ARM64 with x64 user-mode emulation. Ubuntu requires a systemd user manager and browser libraries. Headed launches need a graphical session on Ubuntu and a manager in the active console session on Windows. | [Browsers](browser.md) |
+| Isolated Chrome, Firefox and WebKit | Testrun on macOS 15 or later (Apple Silicon or Intel), Linux x86_64 (Ubuntu 22.04 or later, Debian, Fedora and other distributions), Windows x64, or Windows 11 ARM64 with x64 user-mode emulation. Linux requires the browser libraries. Headed launches need a graphical session on Linux and a manager in the active console session on Windows. | [Browsers](browser.md) |
 
 `testrun browser doctor --engine chrome` checks the browser host and prepared
 dependencies without opening a browser or downloading anything. For mobile

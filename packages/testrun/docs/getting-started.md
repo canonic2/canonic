@@ -23,7 +23,7 @@ Run `testrun --help` to check that the command is available. See
 | --- | --- | --- | --- |
 | macOS | [iOS simulator](#prepare-an-ios-simulator) or [physical iPhone](ios.md#physical-iphone-readiness) | [Android emulator](#prepare-an-android-emulator) or [Android device](android.md#readiness-diagnosis) | [Try a browser](#try-a-browser) on macOS 15 or later with Apple Silicon or Intel |
 | Windows | Use a macOS host for iOS | [Android emulator](#prepare-an-android-emulator) or [Android device](android.md#readiness-diagnosis) | [Try a browser](#try-a-browser) on Windows x64 or Windows 11 ARM64 with x64 emulation |
-| GNU/Linux | Use a macOS host for iOS | [Android emulator](#prepare-an-android-emulator) or [Android device](android.md#readiness-diagnosis) | [Try a browser](#try-a-browser) on Ubuntu 26.04 x86_64 with the [Linux prerequisites](browser.md#linux-prerequisites) |
+| GNU/Linux | Use a macOS host for iOS | [Android emulator](#prepare-an-android-emulator) or [Android device](android.md#readiness-diagnosis) | [Try a browser](#try-a-browser) on x86_64 with the [Linux prerequisites](browser.md#linux-prerequisites) |
 
 ### Prepare an iOS simulator
 

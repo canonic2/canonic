@@ -21,9 +21,12 @@ pub struct LaunchScope {
 }
 
 impl LaunchScope {
+    /// On Linux with a systemd user manager, browsers run in a private scope.
+    /// Without one, such as in a container, they are tracked by process tree
+    /// as on macOS.
     pub async fn prepare(deadline: tokio::time::Instant) -> std::io::Result<Self> {
         #[cfg(target_os = "linux")]
-        if super::preparation::ubuntu_bundle_host() {
+        if super::preparation::linux_bundle_host() && linux_scope::available() {
             return Ok(Self {
                 scope: Some(linux_scope::Scope::start(deadline).await?),
             });
@@ -60,6 +63,15 @@ impl LaunchScope {
         let _ = deadline;
         Ok(false)
     }
+}
+
+/// How Linux launches contain their browser processes on this host.
+pub(super) fn linux_containment() -> &'static str {
+    #[cfg(target_os = "linux")]
+    if linux_scope::available() {
+        return "systemd-user-scope";
+    }
+    "process-tree"
 }
 
 pub(super) fn macos_kernel_major() -> Option<u32> {

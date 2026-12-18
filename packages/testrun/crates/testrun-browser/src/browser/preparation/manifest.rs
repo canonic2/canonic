@@ -5,11 +5,14 @@ mod linux;
 mod macos_arm64;
 mod windows;
 
+/// A detected host, named for the pinned bundle it selects. Detection admits
+/// every Linux x86_64 distribution and release, mapping it to the nearest
+/// Playwright build; it never refuses a release only because nobody verified it.
 #[derive(Clone, Copy)]
 pub(super) enum Host {
     Macos15Arm64,
     Macos15X64,
-    Ubuntu26X64,
+    LinuxX64(Linux),
     WindowsX64,
     #[cfg_attr(
         not(any(windows, test)),
@@ -20,9 +23,35 @@ pub(super) enum Host {
     },
 }
 
+/// The Ubuntu release whose Playwright Firefox and WebKit builds a Linux host
+/// uses, chosen the way the pinned Playwright maps distributions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Linux {
+    Ubuntu22,
+    Ubuntu24,
+    Ubuntu26,
+}
+
+impl Linux {
+    /// Ubuntu derivatives map by release, older Debian and Mint to the 22.04
+    /// builds, and every other distribution to 24.04, as Playwright does.
+    pub(super) fn from_os_release(release: &str) -> Self {
+        let id = os_release_field(release, "ID=").unwrap_or_default();
+        let major = os_release_field(release, "VERSION_ID=")
+            .and_then(|version| version.split('.').next()?.parse::<u32>().ok());
+        match (id, major) {
+            ("ubuntu" | "pop" | "neon" | "tuxedo", Some(..24)) => Self::Ubuntu22,
+            ("ubuntu" | "pop" | "neon" | "tuxedo", Some(24..26)) => Self::Ubuntu24,
+            ("ubuntu" | "pop" | "neon" | "tuxedo", Some(_)) => Self::Ubuntu26,
+            ("linuxmint", Some(..22)) | ("debian" | "raspbian", Some(..13)) => Self::Ubuntu22,
+            _ => Self::Ubuntu24,
+        }
+    }
+}
+
 impl Host {
     pub(super) fn browsers_directory(self, engine: Engine) -> &'static str {
-        if matches!(self, Self::Ubuntu26X64) && engine == Engine::Firefox {
+        if matches!(self, Self::LinuxX64(_)) && engine == Engine::Firefox {
             "browsers-linux-capture-v1"
         } else {
             "browsers"
@@ -45,19 +74,29 @@ impl Host {
         if let Some(host) = super::windows::detect_host() {
             return Some(host);
         }
-        if cfg!(all(target_os = "linux", target_arch = "x86_64"))
-            && std::fs::read_to_string("/etc/os-release").is_ok_and(|release| {
-                os_release_field(&release, "ID=") == Some("ubuntu")
-                    && os_release_field(&release, "VERSION_ID=") == Some("26.04")
-            })
-        {
-            return Some(Self::Ubuntu26X64);
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            let release = std::fs::read_to_string("/etc/os-release")
+                .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
+                .unwrap_or_default();
+            return Some(Self::LinuxX64(Linux::from_os_release(&release)));
         }
         None
     }
 
     pub(super) const fn is_macos(self) -> bool {
         matches!(self, Self::Macos15Arm64 | Self::Macos15X64)
+    }
+
+    /// The Linux platform Playwright must resolve its browser builds for, so
+    /// a distribution or release it does not recognize uses these pinned
+    /// builds. macOS and Windows hosts already resolve to them.
+    pub(super) const fn playwright_platform(self) -> Option<&'static str> {
+        match self {
+            Self::LinuxX64(Linux::Ubuntu22) => Some("ubuntu22.04-x64"),
+            Self::LinuxX64(Linux::Ubuntu24) => Some("ubuntu24.04-x64"),
+            Self::LinuxX64(Linux::Ubuntu26) => Some("ubuntu26.04-x64"),
+            _ => None,
+        }
     }
 
     pub(super) const fn is_windows(self) -> bool {
@@ -89,7 +128,9 @@ impl Host {
         match self {
             Self::Macos15Arm64 => "darwin-arm64-macos15",
             Self::Macos15X64 => "darwin-x64-macos15",
-            Self::Ubuntu26X64 => "linux-x64-ubuntu26.04",
+            Self::LinuxX64(Linux::Ubuntu22) => "linux-x64-ubuntu22.04",
+            Self::LinuxX64(Linux::Ubuntu24) => "linux-x64-ubuntu24.04",
+            Self::LinuxX64(Linux::Ubuntu26) => "linux-x64-ubuntu26.04",
             Self::WindowsX64 => "win32-x64",
             Self::WindowsArm64 { .. } => "win32-arm64",
         }
@@ -106,7 +147,7 @@ impl Host {
         match self {
             Self::Macos15Arm64 => &macos_arm64::NODE,
             Self::Macos15X64 => &NODE,
-            Self::Ubuntu26X64 => &linux::NODE,
+            Self::LinuxX64(_) => &linux::NODE,
             Self::WindowsX64 | Self::WindowsArm64 { .. } => &windows::NODE,
         }
     }
@@ -121,7 +162,7 @@ impl Host {
         match self {
             Self::Macos15Arm64 => &macos_arm64::CHROME,
             Self::Macos15X64 => &CHROME,
-            Self::Ubuntu26X64 => &linux::CHROME,
+            Self::LinuxX64(_) => &linux::CHROME,
             Self::WindowsX64 | Self::WindowsArm64 { .. } => &windows::CHROME,
         }
     }
@@ -130,7 +171,8 @@ impl Host {
         match self {
             Self::Macos15Arm64 => &macos_arm64::FIREFOX,
             Self::Macos15X64 => &FIREFOX,
-            Self::Ubuntu26X64 => &linux::FIREFOX,
+            Self::LinuxX64(Linux::Ubuntu22) => &linux::FIREFOX_UBUNTU22,
+            Self::LinuxX64(Linux::Ubuntu24 | Linux::Ubuntu26) => &linux::FIREFOX,
             Self::WindowsX64 | Self::WindowsArm64 { .. } => &windows::FIREFOX,
         }
     }
@@ -139,7 +181,9 @@ impl Host {
         match self {
             Self::Macos15Arm64 => &macos_arm64::WEBKIT,
             Self::Macos15X64 => &WEBKIT,
-            Self::Ubuntu26X64 => &linux::WEBKIT,
+            Self::LinuxX64(Linux::Ubuntu22) => &linux::WEBKIT_UBUNTU22,
+            Self::LinuxX64(Linux::Ubuntu24) => &linux::WEBKIT_UBUNTU24,
+            Self::LinuxX64(Linux::Ubuntu26) => &linux::WEBKIT,
             Self::WindowsX64 | Self::WindowsArm64 { .. } => &windows::WEBKIT,
         }
     }
@@ -244,7 +288,10 @@ pub(super) fn has_dependency_marker(artifact: &Artifact) -> bool {
         macos_arm64::FIREFOX.id,
         macos_arm64::WEBKIT.id,
         linux::FIREFOX.id,
+        linux::FIREFOX_UBUNTU22.id,
         linux::WEBKIT.id,
+        linux::WEBKIT_UBUNTU22.id,
+        linux::WEBKIT_UBUNTU24.id,
         windows::FIREFOX.id,
         windows::WEBKIT.id,
     ]
