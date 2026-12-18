@@ -187,6 +187,7 @@ collections:
 | `previews` | map or `false` | no | Where [TypeScript previews](#previews) are discovered. `false` turns them off. |
 | `implementations` | map of name to [implementation](#implementations) | no | Where pages also exist as running code, and what renders the examples in pages' docs. |
 | `spaces` | map of id to [space](#spaces) | no | Several spaces in this one file. Without it, the file is one space. |
+| `approvals` | map of tool name to `ask` or `allow` | no | Workbench MCP tools that ask you before they run, such as `image_edit: ask`. The agent's form shows the tool and its arguments, and the call runs only if you accept. No tool asks by default. Read when `workbench mcp serve` starts, so reconnect the server after a change; a tool name Workbench doesn't publish stops the server. The canvas ignores this key. |
 | `node` | string | no | Only in `workbench.local.yaml` ([local overrides](#local-overrides)): the Node 24 or later program your project's code runs on, absolute or relative to the project root. Defaults to the Node the extension ships. In `workbench.yaml` it is reported and not used. |
 
 With `previews: false` and no usable collection, the config fails
