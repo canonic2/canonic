@@ -2301,6 +2301,8 @@ fn claude_trust_is_recorded_for_relayed_turns_and_the_checkout_record_leaves_wit
                 "-w",
                 "trusted",
                 "--discard-changes",
+                "--keep",
+                "record",
                 "--json",
             ])
             .output()
@@ -2319,6 +2321,8 @@ fn claude_trust_is_recorded_for_relayed_turns_and_the_checkout_record_leaves_wit
                     "-w",
                     "trusted",
                     "--discard-changes",
+                    "--keep",
+                    "record",
                     "--confirm",
                     digest,
                     "--json",

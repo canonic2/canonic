@@ -91,7 +91,8 @@ impl Fixture {
             if !matches!(
                 value["operation"]["phase"].as_str(),
                 Some("accepted" | "effect_pending")
-            ) {
+            ) && value["forget_pending"] != true
+            {
                 return value;
             }
             assert!(Instant::now() < deadline, "cleanup did not settle: {value}");
@@ -704,14 +705,16 @@ mod git {
                 let started = clean(&f, &old, selection, preview["digest"].as_str()).unwrap();
                 let done = f.settle(started["operation"]["id"].as_str().unwrap());
                 assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+                assert_eq!(done["forgotten"]["forgotten"], true, "{done}");
+            } else {
+                assert_eq!(
+                    f.call(Action::Forget {
+                        workspace: old.clone()
+                    })
+                    .unwrap()["forgotten"],
+                    true
+                );
             }
-            assert_eq!(
-                f.call(Action::Forget {
-                    workspace: old.clone()
-                })
-                .unwrap()["forgotten"],
-                true
-            );
             let state = storage::Store::snapshot(&f.root).unwrap();
             assert!(!state.workspaces.contains_key(&old));
             assert!(state.workspaces.contains_key(&replacement.workspace_id));
@@ -1121,6 +1124,40 @@ mod git {
     }
 
     #[test]
+    fn a_confirmed_removal_admits_its_review_less_entries_that_are_gone() {
+        let f = Fixture::new();
+        let checkout = f.checkout("borrowed");
+        let workspace = f.attach("borrowed", &checkout);
+        populate(&f.data(&workspace), "owned");
+        let selection = CleanupSelection {
+            data: true,
+            ..CleanupSelection::default()
+        };
+        let plan = clean(&f, &workspace, selection.clone(), None).unwrap();
+        // Stopping the workspace's work deleted an entry the review listed.
+        fs::remove_file(f.data(&workspace).join("cache/value")).unwrap();
+        let admitted = clean(&f, &workspace, selection, plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert!(done["operation"]["detail"].is_null(), "{done}");
+        assert!(!f.data(&workspace).join("data/value").exists());
+        // An entry the review never listed still needs a new review.
+        populate(&f.data(&workspace), "again");
+        let selection = CleanupSelection {
+            data: true,
+            ..CleanupSelection::default()
+        };
+        let plan = clean(&f, &workspace, selection.clone(), None).unwrap();
+        fs::write(f.data(&workspace).join("data/new"), "new").unwrap();
+        assert_eq!(
+            clean(&f, &workspace, selection, plan["digest"].as_str())
+                .unwrap_err()
+                .code,
+            "inventory_changed"
+        );
+    }
+
+    #[test]
     fn selected_cleanup_all_keeps_borrowed_directories() {
         let f = Fixture::new();
         let checkout = f.checkout("borrowed");
@@ -1132,7 +1169,7 @@ mod git {
         let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
         let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
         assert!(done["operation"]["detail"].is_null(), "{done}");
-        f.call(Action::Forget { workspace }).unwrap();
+        assert_eq!(done["forgotten"]["forgotten"], true, "{done}");
         assert_eq!(
             fs::read_to_string(checkout.join("sentinel")).unwrap(),
             "user changes"
@@ -1163,7 +1200,7 @@ mod git {
         let admitted = clean(&f, &workspace, selection, plan["digest"].as_str()).unwrap();
         let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
         assert!(done["operation"]["detail"].is_null(), "{done}");
-        f.call(Action::Forget { workspace }).unwrap();
+        assert_eq!(done["forgotten"]["forgotten"], true, "{done}");
         assert_eq!(
             fs::read_to_string(checkout.join("sentinel")).unwrap(),
             "user changes"
@@ -1199,7 +1236,8 @@ mod git {
         assert!(!repository.path("alpha").exists());
         assert_eq!(git(&repository.source, &["branch", "--list", "alpha"]), "");
         assert!(!f.data(&workspace).join("data/value").exists());
-        f.call(Action::Forget { workspace }).unwrap();
+        assert_eq!(done["forgotten"]["forgotten"], true, "{done}");
+        assert!(f.call(Action::Forget { workspace }).is_err());
         assert_eq!(
             fs::read_to_string(repository.source.join("tracked")).unwrap(),
             "committed\n"
@@ -1793,7 +1831,9 @@ mod git {
         let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
         assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
         assert!(done["operation"]["detail"].is_null(), "{done}");
-        f.call(Action::Forget { workspace }).unwrap();
+        // The next manager finishes the removal and then forgets the record.
+        assert_eq!(done["forgotten"]["forgotten"], true, "{done}");
+        assert!(f.call(Action::Forget { workspace }).is_err());
     }
 
     fn remove(f: &Fixture, confirm: Option<&str>) -> Result<Value> {
@@ -2113,11 +2153,22 @@ mod git {
                 git(&repository.source, &["branch", "--list", "alpha"]),
                 "  alpha"
             );
+            // The manager forgets the record once the removal finished cleanly,
+            // and answers for the removal it no longer registers.
+            assert_eq!(done["forgotten"]["forgotten"] == true, forget, "{done}");
             if forget {
-                f.call(Action::Forget {
-                    workspace: op.workspace_id.clone(),
-                })
-                .unwrap();
+                let later = f
+                    .call(Action::Operation {
+                        operation: started["operation"]["id"].as_str().unwrap().into(),
+                    })
+                    .unwrap();
+                assert_eq!(later["forgotten"]["forgotten"], true, "{later}");
+                assert!(
+                    f.call(Action::Forget {
+                        workspace: op.workspace_id.clone(),
+                    })
+                    .is_err()
+                );
             }
             // The name and destination are free for a new workspace on that branch.
             let (again, _) = reserve(false).unwrap();
@@ -2615,7 +2666,23 @@ fn a_refused_removal_is_retried_with_the_resources_it_kept() {
     let retry = super::retry_action(project, "acme", "remove", Some(&everything));
     assert!(retry["arguments"].get("keep").is_none(), "{retry}");
     assert_eq!(retry["arguments"]["discard_changes"], true);
-    assert_eq!(retry["arguments"]["forget"], true);
+    assert!(
+        retry["arguments"].get("forget").is_none(),
+        "forgetting is the default"
+    );
+    let record = crate::workspaces::model::CleanupSelection {
+        history: false,
+        ..everything
+    };
+    let retry = super::retry_action(project, "acme", "remove", Some(&record));
+    assert_eq!(retry["arguments"]["keep"], serde_json::json!(["record"]));
+    assert!(
+        retry["command"]
+            .as_str()
+            .unwrap()
+            .ends_with("--keep record --discard-changes"),
+        "{retry}"
+    );
 }
 
 #[test]

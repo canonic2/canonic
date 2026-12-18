@@ -119,7 +119,8 @@ fn settle(engine: &Arc<Engine>, operation: &str) -> Value {
                 );
                 std::thread::sleep(Duration::from_millis(5));
             }
-            return result;
+            // The worker may have forgotten the record since.
+            return engine.operation(operation).unwrap();
         }
         assert!(Instant::now() < deadline, "cleanup did not settle");
         std::thread::sleep(Duration::from_millis(5));
@@ -742,13 +743,12 @@ fn removing_a_refused_preparation_abandons_it_and_frees_its_name_and_destination
         assert_eq!(removed["operation"]["phase"], "succeeded", "{removed}");
         assert!(removed["operation"]["detail"].is_null(), "{removed}");
         assert!(!f.target.exists());
-        if forget {
-            engine
-                .dispatch(Action::Forget {
-                    workspace: op.workspace_id.clone(),
-                })
-                .unwrap();
-        }
+        // The manager forgets the record itself after a clean removal.
+        assert_eq!(
+            removed["forgotten"]["forgotten"] == true,
+            forget,
+            "{removed}"
+        );
         // The name and destination are free for a new workspace.
         f.state(|state| state["require_selection"] = json!(false));
         let (again, _) = reserve().unwrap();
@@ -1777,6 +1777,35 @@ fn confirmed_cleanup(engine: &Arc<Engine>, workspace: &str, selection: CleanupSe
     settle(engine, started["operation"]["id"].as_str().unwrap())
 }
 
+/// The removal's result, and a repeated removal that reports it, name the
+/// kept unmerged `review` branch and hand its deletion to Gate's own review.
+fn assert_kept_branch_handoff(engine: &Arc<Engine>, workspace: &str, result: &Value) {
+    let repeated = engine
+        .dispatch(Action::Cleanup {
+            workspace: workspace.into(),
+            selection: CleanupSelection {
+                worktree: true,
+                branches: true,
+                ..Default::default()
+            },
+            confirm: None,
+            request_id: id().unwrap(),
+        })
+        .unwrap();
+    assert_eq!(
+        repeated["operation"]["id"], result["operation"]["id"],
+        "{repeated}"
+    );
+    for view in [result, &repeated] {
+        assert_eq!(view["kept_branches"][0]["branch"], "review", "{view}");
+        let action = &view["next_actions"][0];
+        assert_eq!(action["tool"], "branch_remove_preview", "{view}");
+        assert_eq!(action["arguments"]["branches"], json!(["review"]));
+        assert_eq!(action["arguments"]["force"], true);
+        assert!(action["arguments"]["repo"].is_string(), "{view}");
+    }
+}
+
 #[test]
 fn checkout_gate_removal_after_squash_merge_and_upstream_prune() {
     for has_unmerged_work in [false, true] {
@@ -1868,6 +1897,7 @@ fn checkout_gate_removal_after_squash_merge_and_upstream_prune() {
                     .unwrap()
                     .starts_with("branch_unmerged")
             );
+            assert_kept_branch_handoff(&engine, &operation.workspace_id, &result);
         } else {
             assert_eq!(branch["deleted"], 1, "{result}");
         }

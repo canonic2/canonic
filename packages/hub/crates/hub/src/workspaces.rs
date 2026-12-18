@@ -189,12 +189,6 @@ pub(crate) fn command_waiting(
             }
             return assessment::inspect(cli, &root, &select(&root, workspace.as_deref())?);
         }
-        if removal.forget && *no_wait {
-            return Err(Error::new(
-                "invocation",
-                "--forget waits for the removal it follows; drop --no-wait",
-            ));
-        }
     }
     #[cfg(unix)]
     match &cli.command {
@@ -801,6 +795,7 @@ pub(crate) fn command_waiting(
             report(&result);
         }
         while (result["recovery_pending"] == true
+            || result["forget_pending"] == true
             || matches!(
                 result["operation"]["phase"].as_str(),
                 Some("accepted" | "effect_pending")
@@ -836,30 +831,6 @@ pub(crate) fn command_waiting(
     refresh_preparation(&mut result, polled_preparation, |operation| {
         request(&root, Action::Operation { operation }, false)
     })?;
-    if let Command::Workspace {
-        command: WorkspaceCommand::Remove { removal, .. },
-    } = &cli.command
-        && removal.forget
-        && result["operation"]["phase"] == "succeeded"
-        && result["operation"]["detail"].is_null()
-    {
-        let workspace = result["workspace"]["id"]
-            .as_str()
-            .ok_or_else(|| Error::new("protocol_frame", "removal workspace ID missing"))?;
-        match request(
-            &root,
-            Action::Forget {
-                workspace: workspace.into(),
-            },
-            true,
-        ) {
-            Ok(forgotten) => result["forgotten"] = forgotten,
-            Err(error) => {
-                result["forget_error"] =
-                    serde_json::json!({"code":error.code,"message":error.message});
-            }
-        }
-    }
     // Claude Code keeps a record for each folder it ran in, and Hub records
     // its trust there for a checkout it created. Remove the deleted checkout's
     // record from this caller's profile, the one its agent starts used.
@@ -895,7 +866,11 @@ pub(crate) fn command_waiting(
     } = &cli.command
         && !removal.selection().is_empty()
     {
-        assessment::outcomes(&mut result, removal.selection().data);
+        assessment::outcomes(
+            &mut result,
+            removal.selection().data,
+            project::root_of(&root),
+        );
     }
     // A remove saved from inside the workspace waits for its session to exit.
     #[cfg(unix)]
@@ -996,7 +971,10 @@ fn close_from_inside(
     allow_self_stop: bool,
     request_id: Option<&str>,
 ) -> Result<Option<serde_json::Value>> {
-    let selection = removal.selection();
+    // The workspace closes after this session exits, so its record stays for
+    // the session's own result; a later removal by ID forgets it.
+    let mut selection = removal.selection();
+    selection.history = false;
     let observed = caller::context(root)?;
     if observed["hosting"]
         .as_array()
@@ -1012,6 +990,12 @@ fn close_from_inside(
             })
         }) {
             return Ok(None);
+        }
+        if removal.forget {
+            return Err(Error::new(
+                "invocation",
+                "a workspace closed from inside keeps its record; drop --forget, then forget it from outside with hub workspace remove -w WORKSPACE_ID",
+            ));
         }
         return transport::caller_request(
             root,

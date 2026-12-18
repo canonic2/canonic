@@ -263,18 +263,31 @@ fn discard_maps_to_removal_and_keeps_host_confirmation_and_terminal_remedies() {
         json!({"workspace":"acme","forget":true,"keep":["checkout"]}),
         json!({"workspace":"acme","discard_changes":true,"dry_run":true}),
         json!({"workspace":"acme","keep":["data"],"dry_run":true}),
-        json!({"workspace":"acme","forget":true,"no_wait":true}),
+        json!({"workspace":"acme","forget":true,"keep":["record"]}),
     ] {
         assert!(
             commands::conflict("workspace_remove", &args).is_some(),
             "{args}"
         );
     }
+    // The manager forgets, so a caller that does not wait still forgets.
+    assert!(
+        commands::conflict(
+            "workspace_remove",
+            &json!({"workspace":"acme","forget":true,"no_wait":true})
+        )
+        .is_none()
+    );
     assert!(schema::validate(schema, &json!({"workspace":"acme","keep":["volumes"]})).is_err());
     assert!(schema::validate(schema, &json!({"workspace":"acme","delete_checkout":true})).is_err());
     let defaults = removal_of(&json!({"workspace":"acme"})).selection();
     assert!(defaults.worktree && defaults.branches && defaults.data);
-    assert!(!defaults.discard_changes && !defaults.history);
+    assert!(!defaults.discard_changes && defaults.history);
+    assert!(
+        !removal_of(&json!({"workspace":"acme","keep":["record"]}))
+            .selection()
+            .history
+    );
 }
 
 #[test]
@@ -1287,11 +1300,6 @@ fn refused_removal_combinations() -> Vec<Combination> {
             "workspace_remove_preview",
             json!({"workspace":"acme","request_id":REQUEST}),
             "workspace remove -w acme --dry-run --request-id 0123456789abcdef0123456789abcdef",
-        ),
-        (
-            "workspace_remove",
-            json!({"workspace":"acme","forget":true,"no_wait":true}),
-            "workspace remove -w acme --forget --no-wait",
         ),
         (
             "workspace_remove",

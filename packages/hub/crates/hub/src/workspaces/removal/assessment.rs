@@ -88,10 +88,29 @@ fn outcome(result: Result<Value>) -> Value {
 }
 
 /// A preview and a completed coordinator must not share a completion label.
-pub(crate) fn outcomes(result: &mut Value, data_selected: bool) {
+/// A partial removal names the retry that deletes what it kept.
+pub(crate) fn outcomes(result: &mut Value, data_selected: bool, project: &Path) {
     if result["confirmation_required"] == true {
         result["outcomes"] = json!({"phase":"preview","changes_applied":false});
         return;
+    }
+    if result["operation"]["detail"] == "cleanup_partial"
+        && let Some(workspace) = result["workspace"]["id"].as_str()
+    {
+        let mut actions = vec![json!({
+            "tool":"workspace_remove","arguments":{"workspace":workspace,"project":project},
+            "command":crate::workspaces::project::command(project, &format!("workspace remove -w {workspace}")),
+            "confirmation_required":true,
+            "prerequisites":"Resolve the failures listed in resource_results, such as starting Docker for a retained volume, then repeat the removal by this workspace ID to delete what it kept."
+        })];
+        // Kept branches already carry their own next steps.
+        actions.extend(
+            result["next_actions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        result["next_actions"] = json!(actions);
     }
     let complete =
         result["operation"]["phase"] == "succeeded" && result["operation"]["detail"].is_null();
@@ -111,21 +130,35 @@ mod tests {
 
     #[test]
     fn previews_partial_cleanup_and_forgotten_history_have_distinct_outcomes() {
+        let project = Path::new("/acme");
         let mut preview = json!({"confirmation_required":true});
-        outcomes(&mut preview, true);
+        outcomes(&mut preview, true, project);
         assert_eq!(
             preview["outcomes"],
             json!({"phase":"preview","changes_applied":false})
         );
         let mut partial = json!({"operation":{"phase":"succeeded","detail":"cleanup_partial"},
-            "workspace":{"removal":{"checkout":"deleted"}}});
-        outcomes(&mut partial, true);
+            "workspace":{"id":"0123","removal":{"checkout":"deleted"}}});
+        outcomes(&mut partial, true, project);
         assert_eq!(partial["outcomes"]["checkout"], "deleted");
         assert_eq!(partial["outcomes"]["data"], "retained_or_unverified");
         assert_eq!(partial["outcomes"]["history"], "retained");
+        // The retry selects the removed workspace by its exact ID.
+        let retry = &partial["next_actions"][0];
+        assert_eq!(retry["tool"], "workspace_remove", "{partial}");
+        assert_eq!(retry["arguments"]["workspace"], "0123");
+        assert!(
+            retry["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("workspace remove -w 0123"),
+            "{retry}"
+        );
         partial["operation"]["detail"] = Value::Null;
         partial["forgotten"] = json!({"forgotten":true});
-        outcomes(&mut partial, true);
+        partial.as_object_mut().unwrap().remove("next_actions");
+        outcomes(&mut partial, true, project);
+        assert!(partial["next_actions"].is_null());
         assert_eq!(partial["outcomes"]["data"], "cleared");
         assert_eq!(partial["outcomes"]["history"], "forgotten");
     }

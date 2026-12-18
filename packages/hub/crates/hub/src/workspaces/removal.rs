@@ -30,6 +30,68 @@ mod tests;
 /// Top-level entries per reset; a larger inventory refuses instead of growing unbounded.
 const MAX_ENTRIES: usize = 65_536;
 
+/// Finished forgets whose last view the manager keeps for later polls.
+const FORGET_OUTCOMES: usize = 64;
+
+/// Recent removal previews whose digest a confirmation may still name.
+const REVIEWED_INVENTORIES: usize = 16;
+
+/// A removal that forgets its workspace record, as the manager remembers it.
+#[derive(Debug, Clone)]
+pub(crate) struct Forget {
+    pub(crate) operation: String,
+    /// The confirmed selection, which a retried request must repeat.
+    pub(crate) selection: super::model::CleanupSelection,
+    /// The view taken just before the forget, which outlives the operation's
+    /// registry record; with `forgotten` or `forget_error` once `done`.
+    pub(crate) view: Option<Value>,
+    pub(crate) done: bool,
+}
+
+/// Adds a forgetting removal's state to its operation view: `forget_pending`
+/// while it runs, so a waiting caller keeps polling, then its outcome. A
+/// removal whose record is already forgotten answers with its last view.
+pub(crate) fn with_forget_outcome(
+    engine: &Engine,
+    id: &str,
+    result: Result<Value>,
+) -> Result<Value> {
+    let Some(forget) = forgotten(engine, id)? else {
+        return result;
+    };
+    match result {
+        Ok(mut view) if !forget.done => {
+            view["forget_pending"] = json!(true);
+            Ok(view)
+        }
+        Ok(mut view) => {
+            for key in ["forgotten", "forget_error"] {
+                if let Some(value) = forget.view.as_ref().and_then(|done| done.get(key)) {
+                    view[key] = value.clone();
+                }
+            }
+            Ok(view)
+        }
+        Err(error) if error.code == "operation_missing" => match forget.view {
+            Some(mut view) => {
+                if !forget.done {
+                    view["forget_pending"] = json!(true);
+                }
+                Ok(view)
+            }
+            None => Err(error),
+        },
+        Err(error) => Err(error),
+    }
+}
+
+fn forgotten(engine: &Engine, id: &str) -> Result<Option<Forget>> {
+    Ok(lock(&engine.removal_forgets)?
+        .iter()
+        .find(|forget| forget.operation == id)
+        .cloned())
+}
+
 /// One exact target of a confirmed destructive operation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -49,13 +111,16 @@ enum Item {
         identity: Identity,
         directory: bool,
     },
-    /// A retained named volume, observed on its recorded engine.
+    /// A retained named volume, observed on its recorded engine, or
+    /// `unobserved` when a removal could not reach that engine.
     Volume {
         generation: String,
         service: String,
         engine: String,
         object: compose::Object,
         present: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unobserved: bool,
     },
     /// A managed Git worktree with clean, unlocked provider checks.
     Checkout {
@@ -117,7 +182,7 @@ fn is_zero(value: &u64) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Inventory {
+pub(crate) struct Inventory {
     version: u32,
     workspace_id: String,
     kind: String,
@@ -745,6 +810,9 @@ impl Engine {
         }
         let digest = process::digest(&inventory)?;
         let Some(confirm) = input.confirm else {
+            if input.kind == "cleanup" {
+                self.remember_review(&digest, &inventory);
+            }
             let mut result = summary(&inventory, &digest, workspace, &address, &root);
             if !running.is_empty() {
                 result["stops"] = json!(running);
@@ -757,7 +825,9 @@ impl Engine {
             }
             return Ok(result);
         };
-        if confirm != digest {
+        // Stopping a removal's running work can delete the temporary folders
+        // it listed. What is left of the reviewed inventory needs no new review.
+        if confirm != digest && !self.within_review(confirm, &inventory) {
             return Err(Error::new(
                 "inventory_changed",
                 "the inventory differs from the confirmed digest; inspect it again",
@@ -836,12 +906,192 @@ impl Engine {
         let operation = operation.to_owned();
         let generation = generation.to_owned();
         std::thread::spawn(move || {
-            if let Err(error) = engine.run_cleanup(&operation, &generation)
-                && let Err(record) = engine.cleanup_unresolved(&operation, &generation, &error)
-            {
-                eprintln!("hub manager: {error}; recording cleanup failure: {record}");
+            // Mark the forget before any effect, so no poll sees the removal
+            // finished before its record is forgotten.
+            let selection = engine.forgetting_selection(&operation).ok().flatten();
+            if let Some(selection) = &selection {
+                engine.set_forget(Forget {
+                    operation: operation.clone(),
+                    selection: selection.clone(),
+                    view: None,
+                    done: false,
+                });
+            }
+            match engine.run_cleanup(&operation, &generation) {
+                Ok(()) => {
+                    if let Some(selection) = selection {
+                        engine.forget_after_removal(&operation, selection);
+                    }
+                }
+                Err(error) => {
+                    engine.drop_forget(&operation);
+                    if let Err(record) = engine.cleanup_unresolved(&operation, &generation, &error)
+                    {
+                        eprintln!("hub manager: {error}; recording cleanup failure: {record}");
+                    }
+                }
             }
         });
+    }
+
+    /// Records or replaces a removal's forget, keeping only the most recent
+    /// [`FORGET_OUTCOMES`] finished ones.
+    fn set_forget(&self, forget: Forget) {
+        let Ok(mut forgets) = lock(&self.removal_forgets) else {
+            return;
+        };
+        forgets.retain(|kept| kept.operation != forget.operation);
+        forgets.push(forget);
+        while forgets.iter().filter(|forget| forget.done).count() > FORGET_OUTCOMES {
+            let Some(oldest) = forgets.iter().position(|forget| forget.done) else {
+                break;
+            };
+            forgets.remove(oldest);
+        }
+    }
+
+    /// Keeps a removal preview's inventory, by digest, for its confirmation.
+    fn remember_review(&self, digest: &str, inventory: &Inventory) {
+        let Ok(mut reviews) = lock(&self.reviewed_inventories) else {
+            return;
+        };
+        reviews.retain(|(kept, _)| kept != digest);
+        reviews.push((digest.into(), inventory.clone()));
+        if reviews.len() > REVIEWED_INVENTORIES {
+            reviews.remove(0);
+        }
+    }
+
+    /// Whether `fresh` is the inventory reviewed as `confirm` less entries
+    /// that no longer exist: the same selection, checkout, branches and hooks,
+    /// and nothing that review did not list.
+    fn within_review(&self, confirm: &str, fresh: &Inventory) -> bool {
+        let Ok(reviews) = lock(&self.reviewed_inventories) else {
+            return false;
+        };
+        let Some((_, reviewed)) = reviews.iter().find(|(digest, _)| digest == confirm) else {
+            return false;
+        };
+        let same = |fresh: &Inventory, reviewed: &Inventory| {
+            fresh.version == reviewed.version
+                && fresh.workspace_id == reviewed.workspace_id
+                && fresh.kind == reviewed.kind
+                && fresh.before_remove == reviewed.before_remove
+        };
+        let data_within = |fresh: &Inventory, reviewed: &Inventory| {
+            same(fresh, reviewed)
+                && fresh
+                    .roots
+                    .iter()
+                    .all(|(key, root)| reviewed.roots.get(key) == Some(root))
+                && fresh.items.iter().all(|item| reviewed.items.contains(item))
+        };
+        match (fresh.items.as_slice(), reviewed.items.as_slice()) {
+            (
+                [
+                    Item::Selected {
+                        borrowed,
+                        selection,
+                        checkout,
+                        data,
+                        branches,
+                    },
+                ],
+                [
+                    Item::Selected {
+                        borrowed: reviewed_borrowed,
+                        selection: reviewed_selection,
+                        checkout: reviewed_checkout,
+                        data: reviewed_data,
+                        branches: reviewed_branches,
+                    },
+                ],
+            ) => {
+                same(fresh, reviewed)
+                    && fresh.roots == reviewed.roots
+                    && borrowed == reviewed_borrowed
+                    && selection == reviewed_selection
+                    && checkout == reviewed_checkout
+                    && branches == reviewed_branches
+                    && match (data, reviewed_data) {
+                        (None, None) => true,
+                        (Some(data), Some(reviewed)) => data_within(data, reviewed),
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
+    }
+
+    /// Drops a removal's forget: the removal did not finish cleanly.
+    fn drop_forget(&self, operation: &str) {
+        if let Ok(mut forgets) = lock(&self.removal_forgets) {
+            forgets.retain(|forget| forget.operation != operation);
+        }
+    }
+
+    /// The confirmed selection of a cleanup that forgets the workspace record.
+    fn forgetting_selection(
+        &self,
+        operation: &str,
+    ) -> Result<Option<super::model::CleanupSelection>> {
+        let version = self.version();
+        let Some(op) = version.state.operations.get(operation) else {
+            return Ok(None);
+        };
+        let Some(cleanup) = op.cleanup.as_ref().filter(|c| c.kind == "cleanup") else {
+            return Ok(None);
+        };
+        let Some(workspace) = version.state.workspaces.get(&op.workspace_id) else {
+            return Ok(None);
+        };
+        Ok(match read_inventory(cleanup, workspace)?.items.first() {
+            Some(Item::Selected { selection, .. }) if selection.history => Some(selection.clone()),
+            _ => None,
+        })
+    }
+
+    /// Forgets the record of a workspace whose removal finished with nothing
+    /// kept. The manager does it, not the caller, so a removal the caller does
+    /// not wait for still forgets. Anything kept leaves the record.
+    fn forget_after_removal(
+        self: &Arc<Self>,
+        operation: &str,
+        selection: super::model::CleanupSelection,
+    ) {
+        let mut view = match self.registered_operation_view(operation, true) {
+            Ok(view)
+                if view["operation"]["phase"] == "succeeded"
+                    && view["operation"]["detail"].is_null() =>
+            {
+                view
+            }
+            // Something was kept, or the view is unreadable: the record stays.
+            _ => return self.drop_forget(operation),
+        };
+        // The branches the checks kept are named while the inventory exists.
+        self.report_kept_branches(&mut view);
+        // Polls while the record is forgotten, and after, see this view.
+        let mut forget = Forget {
+            operation: operation.into(),
+            selection,
+            view: Some(view.clone()),
+            done: false,
+        };
+        self.set_forget(forget.clone());
+        let workspace = view["operation"]["workspace_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        match self.forget_workspace(&workspace) {
+            Ok(forgotten) => view["forgotten"] = forgotten,
+            Err(error) => {
+                view["forget_error"] = json!({"code":error.code,"message":error.message});
+            }
+        }
+        forget.view = Some(view);
+        forget.done = true;
+        self.set_forget(forget);
     }
 
     /// Runs a journaled cleanup's effects under the workspace's mutation lock.
@@ -1019,8 +1269,11 @@ impl Engine {
                             object: object.clone(),
                         })
                     }
+                    // Docker's own message names the cause; a retry needs it.
                     Err(error) => {
-                        outcome.failed.push(error.code);
+                        outcome
+                            .failed
+                            .push(format!("{}: {}", error.code, error.message));
                         None
                     }
                 };
@@ -1356,7 +1609,7 @@ impl Engine {
                 run.ok_or_else(|| Error::new("runtime_missing", "volume generation is absent"))?;
             (run.plan_path.clone(), run.plan_digest.clone())
         };
-        let plan = process::plan::load(&path, &digest)?;
+        let plan = process::plan::load_retained(&path, &digest)?;
         let service = plan
             .services
             .get(service)
@@ -1497,13 +1750,15 @@ impl Engine {
                     "retained volume belongs to another Docker engine",
                 ));
             }
-            let present = compose::observe_volume(&plan, &command, &checkout, &object)?;
+            let (present, unobserved) =
+                observe_volume(&plan, &command, &checkout, &object, whole_temporary)?;
             items.push(Item::Volume {
                 generation,
                 service,
                 engine,
                 object,
                 present,
+                unobserved,
             });
         }
         Ok(data_set(workspace, roots, items))
@@ -1944,39 +2199,18 @@ pub(crate) fn retry_action(
         });
     }
     let mut arguments = json!({"workspace":workspace,"project":project});
-    let mut flags = String::new();
+    let flags = selection.map_or_default(selection_flags);
     let prerequisites = if let Some(selection) = selection {
-        let keep: Vec<_> = [
-            (!selection.worktree, "checkout"),
-            (!selection.branches, "branches"),
-            (!selection.data, "data"),
-        ]
-        .into_iter()
-        .filter_map(|(kept, resource)| kept.then_some(resource))
-        .collect();
-        for resource in &keep {
-            flags.push_str(" --keep ");
-            flags.push_str(resource);
-        }
+        let keep = kept_resources(selection);
         if !keep.is_empty() {
             arguments["keep"] = json!(keep);
         }
-        for (set, name, flag) in [
-            (
-                selection.discard_changes,
-                "discard_changes",
-                " --discard-changes",
-            ),
-            (selection.history, "forget", " --forget"),
-        ] {
-            if set {
-                arguments[name] = json!(true);
-                flags.push_str(flag);
-            }
+        if selection.discard_changes {
+            arguments["discard_changes"] = json!(true);
         }
         "Review the removal again once the stop succeeded."
     } else {
-        "Review the removal again once the stop succeeded, with the same keep, discard_changes and forget choices as the refused request."
+        "Review the removal again once the stop succeeded, with the same keep and discard_changes choices as the refused request."
     };
     json!({
         "tool":"workspace_remove","arguments":arguments,
@@ -2532,18 +2766,51 @@ fn retained_volumes<'a>(
         .collect())
 }
 
+/// Whether a retained volume is present, and whether its engine was
+/// unreachable. A removal (`removing`) goes ahead without Docker: the volume
+/// is listed as unobserved, its deletion checks the exact identity once the
+/// engine answers, and a failure keeps it for a repeated removal. A data reset
+/// deletes only volumes it observed.
+fn observe_volume(
+    plan: &compose::Plan,
+    command: &process::model::Command,
+    checkout: &Path,
+    object: &compose::Object,
+    removing: bool,
+) -> Result<(bool, bool)> {
+    match compose::observe_volume(plan, command, checkout, object) {
+        Ok(present) => Ok((present, false)),
+        Err(error) if removing && error.code == "compose_engine_unavailable" => Ok((true, true)),
+        Err(error) => Err(error),
+    }
+}
+
 /// The `hub workspace remove` options that request `selection`, each with a
 /// leading space; empty for the default removal.
 fn selection_flags(selection: &super::model::CleanupSelection) -> String {
+    let mut flags = String::new();
+    for resource in kept_resources(selection) {
+        flags.push_str(" --keep ");
+        flags.push_str(resource);
+    }
+    if selection.discard_changes {
+        flags.push_str(" --discard-changes");
+    }
+    flags
+}
+
+/// The `--keep` resources that request `selection`. Keeping the checkout or
+/// the data keeps the record already, so `record` is named only on its own.
+fn kept_resources(selection: &super::model::CleanupSelection) -> Vec<&'static str> {
+    let record_implied = !selection.worktree || !selection.data;
     [
-        (!selection.worktree, " --keep checkout"),
-        (!selection.branches, " --keep branches"),
-        (!selection.data, " --keep data"),
-        (selection.discard_changes, " --discard-changes"),
-        (selection.history, " --forget"),
+        (!selection.worktree, "checkout"),
+        (!selection.branches, "branches"),
+        (!selection.data, "data"),
+        (!selection.history && !record_implied, "record"),
     ]
     .into_iter()
-    .filter_map(|(chosen, flag)| chosen.then_some(flag))
+    .filter_map(|(kept, resource)| kept.then_some(resource))
     .collect()
 }
 
@@ -2676,9 +2943,11 @@ fn volume_targets(inventory: &Inventory) -> Vec<Value> {
                 engine,
                 object,
                 present,
+                unobserved,
                 ..
             } => Some(json!({
-                "name":object.name,"engine":engine,"state":if *present {"present"} else {"absent"}
+                "name":object.name,"engine":engine,
+                "state":if *unobserved {"unobserved"} else if *present {"present"} else {"absent"}
             })),
             _ => None,
         })

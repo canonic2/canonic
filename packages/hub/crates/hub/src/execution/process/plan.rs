@@ -154,10 +154,12 @@ fn stored_receipt(root: &Path, parent: &Path) -> Result<(GenerationReceipt, Opti
 }
 
 pub(crate) fn verify_storage(plan: &Path) -> Result<GenerationReceipt> {
-    verified_storage(plan).map(|(receipt, _)| receipt)
+    verified_storage(plan, false).map(|(receipt, _)| receipt)
 }
 
-fn verified_storage(plan: &Path) -> Result<(GenerationReceipt, Option<PathBuf>)> {
+/// `absent_tmp` accepts a generation whose temporary folder is already
+/// gone, as after a workspace removal deleted it; every other path is verified.
+fn verified_storage(plan: &Path, absent_tmp: bool) -> Result<(GenerationReceipt, Option<PathBuf>)> {
     let parent = plan
         .parent()
         .ok_or_else(|| Error::new("runtime_storage", "generation parent missing"))?;
@@ -216,23 +218,46 @@ fn verified_storage(plan: &Path) -> Result<(GenerationReceipt, Option<PathBuf>)>
                 "managed path differs from receipt",
             ));
         }
+        if absent_tmp
+            && name == "tmp"
+            && std::fs::symlink_metadata(&binding.path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
+        }
         storage::verify(binding)?;
     }
     Ok((receipt, recorded))
 }
 
 /// Loads the plan bound to the manager's recorded digest.
+#[cfg(unix)]
 pub(crate) fn load(path: &Path, expected_digest: &str) -> Result<super::model::Plan> {
-    load_verified(path, Some(expected_digest)).map(|(plan, _)| plan)
+    load_checked(path, Some(expected_digest), false).map(|(plan, _)| plan)
+}
+
+/// Loads a stopped generation's plan to delete the volumes it retained. A
+/// workspace removal deletes the generation's temporary folder before them.
+pub(crate) fn load_retained(path: &Path, expected_digest: &str) -> Result<super::model::Plan> {
+    load_checked(path, Some(expected_digest), true).map(|(plan, _)| plan)
 }
 
 /// Verifies the plan against its storage receipt and, when supplied, the
 /// manager's recorded digest. Resolves both using the same receipt read.
+#[cfg(unix)]
 pub(crate) fn load_verified(
     path: &Path,
     expected_digest: Option<&str>,
 ) -> Result<(Plan, GenerationReceipt)> {
-    let (receipt, recorded) = verified_storage(path)?;
+    load_checked(path, expected_digest, false)
+}
+
+fn load_checked(
+    path: &Path,
+    expected_digest: Option<&str>,
+    absent_tmp: bool,
+) -> Result<(Plan, GenerationReceipt)> {
+    let (receipt, recorded) = verified_storage(path, absent_tmp)?;
     let original: Plan = storage::decode(&storage::read(path)?)?;
     if expected_digest.is_some_and(|digest| receipt.plan_digest != digest)
         || receipt.plan_digest != super::digest(&original)?

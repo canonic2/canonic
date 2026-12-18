@@ -496,10 +496,12 @@ Type the workspace's address to confirm. By default it deletes:
 | Branches the workspace created | The source HEAD or a fetched remote default includes the changes, or a remote-tracking branch contains the tip. No worktree will have it checked out after removal. |
 | Data, temporary files, named volumes and finished command history | They belong to this workspace's receipts |
 
-It keeps the removed-workspace record: the goal, plan, notes, results and
-agents, so you can still read what the work was. `hub workspace list
---removed` lists removed workspaces with their IDs; `hub workspace show -w ID`
-shows one.
+Once the checkout and data are gone, Hub also forgets the removed-workspace
+record: the goal, plan, notes, results and agents. To keep the record so you
+can still read what the work was, add `--keep record`. Keeping the checkout or
+the data keeps the record too, and so does a removal that could not delete
+everything it planned to. `hub workspace list --removed` lists kept records
+with their IDs; `hub workspace show -w ID` shows one.
 
 Pass options such as `--keep data` before reviewing. Follow the review's
 `Details` command to inspect that selection's full inventory. For scripts,
@@ -523,15 +525,16 @@ hub workspace remove -w 'acme#feature' --keep data --confirm DIGEST --json
 | `--keep checkout` | Keep the checkout folder |
 | `--keep branches` | Keep the workspace's branches |
 | `--keep data` | Keep data, temporary files, volumes and finished command history |
+| `--keep record` | Keep the removed-workspace record with its task, plan and notes |
 | `--discard-changes` | Also delete uncommitted files with the checkout |
-| `--forget` | Also delete the removed-workspace record once nothing else is kept |
+| `--forget` | Require the record to be forgotten: refuse instead of keeping it |
 | `--dry-run` | Assess everything without deleting; see [Assess before removing](#assess-before-removing) |
 
-Repeat `--keep` to keep several resources. Keeping all three without
-`--forget` closes the registration without a confirmation prompt. For a
-read-only assessment, use `--dry-run` before choosing what to keep.
-`--discard-changes` and `--forget` conflict with `--keep checkout`, and
-`--forget` also with `--keep data` and `--no-wait`.
+Repeat `--keep` to keep several resources. Keeping the checkout, branches and
+data closes the registration without a confirmation prompt. For a read-only
+assessment, use `--dry-run` before choosing what to keep.
+`--discard-changes` conflicts with `--keep checkout`; `--forget` conflicts with
+`--keep checkout`, `--keep data` and `--keep record`.
 
 Deleting data follows the same entry checks as a
 [data reset](#command-history-and-data-reset): an entry recreated after confirmation is
@@ -542,10 +545,12 @@ workspace with `--keep data` instead.
 `workspace remove -w` accepts an unambiguous name, `project#workspace` address
 or ID; without `-w` it removes the workspace containing the current directory.
 A current workspace takes precedence over a removed one with the same name.
-A removed workspace is selected only by its exact ID: running `hub workspace
-remove -w ID` again deletes what its earlier removal kept, and reports the earlier
-removal when nothing is left. Attached directories and their branches always
-stay yours; Hub deletes only its own data for them.
+A removed workspace with a kept record is selected only by its exact ID: running
+`hub workspace remove -w ID` again deletes what its earlier removal kept and
+then forgets the record. With `--keep record` and nothing left to delete, it
+reports the earlier removal with the branches it kept under `kept_branches`.
+Attached directories and their branches always stay yours; Hub deletes only its
+own data for them.
 
 Removing a workspace whose checkout preparation failed or was refused abandons
 that preparation; it does not finish creation. The review lists only what the
@@ -554,8 +559,8 @@ listed: neither one you already had nor one Git created before the failure is
 proven to be Hub's, so both stay, and a new workspace can use such a branch
 with `--existing-branch`. When the provider refused before creating anything,
 the review deletes nothing; confirming retires the record and frees the
-workspace name and destination for a new `hub workspace create`. `--forget`
-works the same way. Keeping the checkout, branches and data at once cannot abandon an
+workspace name and destination for a new `hub workspace create`, and the record
+is forgotten as for any other removal. Keeping the checkout, branches and data at once cannot abandon an
 unfinished preparation, so that removal refuses with `recovery_required` and
 names `hub workspace remove -w ID`. For checkout details, see
 [checkout deletion](checkouts.md#delete-a-managed-checkout) and
@@ -564,10 +569,12 @@ names `hub workspace remove -w ID`. For checkout details, see
 ### Running work
 
 The review says when running services and commands will stop. Confirming stops
-them first, as `hub process stop -w WORKSPACE` does, then removes the workspace. If
-stopping changed what would be deleted, such as temporary files, nothing is
-deleted: the terminal shows the new review and asks again, and scripts preview
-again. If the files or the running work changed while you read the review, for
+them first, as `hub process stop -w WORKSPACE` does, then removes the workspace.
+When stopping only deleted entries the review listed, such as a stopped
+service's temporary files, the removal goes ahead with what is left. If stopping
+left anything the review did not list, nothing is deleted: the terminal shows
+the new review and asks again, and scripts preview again. If the files or the
+running work changed while you read the review, for
 example because a running database wrote its data, Hub stops nothing: the
 terminal shows the new review and asks again, and scripts and MCP callers get
 `inventory_changed`. When the service keeps writing, stop it first with
@@ -576,7 +583,7 @@ five seconds for the stop. Work still stopping after that, or a stop that needs
 recovery, refuses with `runtime_active`; follow the stop with
 `hub operation show`, then remove the workspace again. These refusals list the
 running executions under `executions`, and `next_actions` repeats the same
-removal with the same `--keep`, `--discard-changes` and `--forget` choices.
+removal with the same `--keep` and `--discard-changes` choices.
 A `hub shell` or `hub process exec` session still running in the workspace refuses
 the removal until it exits, and a record whose cleanup is
 [blocked](#blocked-cleanup) refuses with `recovery_required` until you remove
@@ -603,8 +610,9 @@ executions, then reports `closing`: the session keeps running, and when it
 exits, the project manager drains and verifies its owned children before
 removing the workspace and deleting the confirmed resources, after checking the
 inventory again; anything written to the checkout after you confirmed keeps it.
-`--forget` refuses here, because the record outlives the session that closes it;
-forget it later by exact ID. Hub reports the outcome
+A workspace closed from inside keeps its record, because the record outlives
+the session that closes it, and `--forget` refuses here. To forget the record
+later, run `hub workspace remove -w WORKSPACE_ID` from outside. Hub reports the outcome
 when the session ends. Until then `hub workspace show` shows `closure`, and every new
 run, shell or exec in the workspace refuses. The accepted request survives
 launcher or MCP-server loss. An independent attached session remains a blocker.
@@ -697,14 +705,13 @@ no choices or confirmation and cannot be combined with `--keep`,
 
 ### Choose what to keep
 
-Use `--keep checkout`, `--keep branches` or `--keep data` to retain resources.
-Use `--discard-changes` to include uncommitted files in the deletion, or
-`--forget` to delete the removed workspace's record. Hub includes those choices
-in the review. Esc cancels the review.
+Use `--keep checkout`, `--keep branches`, `--keep data` or `--keep record` to
+retain resources. Use `--discard-changes` to include uncommitted files in the
+deletion. Hub includes those choices in the review. Esc cancels the review.
 
 Code being merged does not mean the data or record are worthless: data,
 volumes, plans and agent records can still matter after integration. Keep them
-with `--keep data`, and leave out `--forget`, when in doubt.
+with `--keep data` or `--keep record` when in doubt.
 
 Only branches the workspace created are deletion candidates; for Gate checkouts
 that means one per repository. The review counts branches to delete and keep.
@@ -735,11 +742,12 @@ you merely switched to is never listed. Hub leaves the renamed branch for you to
 delete after the removal. Hub never force-deletes a branch or deletes remote
 branches.
 
-If you explicitly choose to discard unmerged branch commits in a Gate repository,
-finish provider checkout reconciliation first. Gate's retained-branch result
-supplies a `branch_remove_preview` call with the exact source project, repository
-and branch. Select `force: true`, review the inventory, then call `branch_remove`
-with the same selectors for ordinary host confirmation. This is a separate
+The removal's result lists the branches its checks kept under `kept_branches`,
+each with its reason, even when the record is forgotten. For an unmerged branch
+of a Gate checkout, `next_actions` holds a Gate `branch_remove_preview` call
+with the exact source project, repository and branch, and `force: true`. If you
+explicitly choose to discard those commits, review that inventory, then call
+`branch_remove` with the same arguments for ordinary host confirmation. This is a separate
 Gate operation: Hub's `discard_changes` permits checkout-file loss and does not
 force branch deletion. Checked-out branches and other holders must be released
 through their own lifecycle; raw Git or filesystem deletion must not bypass them.
@@ -771,31 +779,42 @@ Confirmation binds the exact selection, checkout commits, branch tips and data
 inventory. Changed inputs require a fresh review. After acceptance Hub deletes
 the checkout first, then branches, then data and finished command history,
 checking again before each effect and recording counted results. A resource
-whose deletion fails is kept while the others continue; the removal then ends
-`succeeded` with `detail: cleanup_partial` and exits 1. Repeat
-`hub workspace remove -w WORKSPACE_ID` to delete what was kept. Branches planned as
-kept appear in `results` with a `kept` reason and do not make the removal partial.
+whose deletion fails is kept, with the error that stopped it, while the others
+continue; the removal then ends `succeeded` with `detail: cleanup_partial` and
+exits 1, and `next_actions` repeats it. Fix the cause, such as starting Docker
+for a kept volume, then repeat `hub workspace remove -w WORKSPACE_ID` to delete
+what was kept. When the Docker engine of a retained volume cannot be reached,
+the review lists that volume as `unobserved` and the removal goes ahead; if
+Docker still cannot delete it, the volume is kept the same way. Branches
+planned as kept appear in `results` with a `kept` reason and do not make the
+removal partial.
 
 In JSON, check `data.outcomes`. A review has `phase: "preview"` and
 `changes_applied: false`. After applying, look at `registration`, `checkout`,
 `data`, and `history` to see what happened to each part of the workspace.
 For `retained_or_unverified`, look in `resource_results` for an intentional
-keep or a cleanup failure. Inspect `history_error` if forgetting was refused.
+keep or a cleanup failure. Inspect `forget_error` if forgetting was refused.
+
+The manager forgets the record itself once the removal finishes, so a removal
+started with `--no-wait` forgets it too. `hub operation show` on that removal
+afterwards reports it with `forgotten`, while the manager that ran it is still
+running.
 
 A repeated removal joins an unfinished one: its review shows the confirmed
 inventory, and confirming that digest follows or resumes it. An accepted
-removal interrupted by a crash resumes on its own from the saved inventory
-([After a crash or interruption](#after-a-crash-or-interruption)). A partial,
-cancelled or interrupted removal keeps the record; forget it afterwards with
-`hub workspace remove -w WORKSPACE_ID --forget`.
+removal interrupted by a crash resumes on its own from the saved inventory and
+then forgets the record
+([After a crash or interruption](#after-a-crash-or-interruption)). A partial or
+cancelled removal keeps the record; once its cause is fixed, forget it with
+`hub workspace remove -w WORKSPACE_ID`.
 
 ### Forget a removed workspace
 
-`--forget` deletes the removed-workspace record after a complete removal:
+A removal forgets the record once nothing of Hub's is left. To forget a record
+kept earlier, remove the workspace again by its ID:
 
 ```sh
-hub workspace remove -w 'acme#feature' --forget
-hub workspace remove -w WORKSPACE_ID --forget  # a workspace removed earlier
+hub workspace remove -w WORKSPACE_ID
 ```
 
 Forgetting accepts Hub's recorded checkout deletion or verifies that Git/Gate
@@ -810,11 +829,11 @@ Borrowed attachments keep their checkout. Forgetting also refuses while the reco
 still has data, temporary files or a named volume (`data_retained`), or a removal
 or reset is unfinished. A
 generation whose cleanup reported errors keeps its temporary files out of data
-reset; `--forget` names that folder, so you can check and delete it yourself. It deletes
+reset; forgetting names that folder, so you can check and delete it yourself. It deletes
 the record with its goal, plan, notes and agents, its stop and cleanup controls
 and Hub's private folder for the workspace, with its plans, receipts and logs.
-Kept branches remain after forgetting. Removed-workspace records stay in the
-project's state until you forget them, so forget old ones you no longer need.
+Kept branches remain after forgetting. Kept records stay in the project's state
+until you forget them, so forget old ones you no longer need.
 
 ### Command history and data reset
 

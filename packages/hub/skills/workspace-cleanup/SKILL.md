@@ -95,19 +95,22 @@ respect Hub's guards. Do not mark work complete to make it a cleanup candidate.
 
 For a workspace the user asked to remove, use Hub's normal removal defaults:
 delete its managed checkout, eligible local branches, data, volumes and finished
-command history, after exact host-user confirmation. Keep the removed-workspace
-record with its goal, plan, notes and agent records.
+command history, after exact host-user confirmation. Once those are gone, Hub
+also forgets the removed-workspace record with its goal, plan, notes and agent
+records.
 
-Pass `keep` with checkout, branches or data for resources the user wants preserved
-or excluded from the requested scope. If the assessment or task notes identify
-data that must be preserved or may contain work that exists nowhere else,
-resolve that choice before requesting deletion confirmation; keep the affected
-resource while it is unresolved. A merged branch alone does not settle that
-choice. Add `forget` only when the user explicitly asked to delete the record.
+Pass `keep` with checkout, branches, data or record for resources the user wants
+preserved or excluded from the requested scope. Pass `keep: ["record"]` when the user
+wants the task kept or its notes hold results recorded nowhere else. If the
+assessment or task notes identify data that must be preserved or may contain
+work that exists nowhere else, resolve that choice before requesting deletion
+confirmation; keep the affected resource while it is unresolved. A merged
+branch alone does not settle that choice. A branch Hub keeps is listed under
+`kept_branches`; follow its `next_actions` only when the user asked to delete it.
 
 When closing the workspace hosting this agent, save the final result as a
 closing note with `task_note_add` first. Call `workspace_remove` with the
-selected `keep` choices; `forget` is refused from inside. When the response
+selected `keep` choices; the record is kept, and `forget` is refused from inside. When the response
 returns `closing: true`, Hub has accepted closure for after this session exits.
 Finish the response and end the session; Hub completes removal after exit
 without another call. Automatic graceful agent exit is unavailable.

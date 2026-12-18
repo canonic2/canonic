@@ -2200,6 +2200,27 @@ fn volume_assessment_obeys_admission_deadline_and_cancellation() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn retained_volume_cleanup_runs_after_its_checkout_is_deleted() {
+    // Removal deletes the checkout, Docker's recorded working directory,
+    // before it deletes the workspace's volumes.
+    let mut tool = Tool::new();
+    let (live, _) = inspect(&tool.plan, &tool.command).unwrap();
+    let volume = &live.volumes["hub_fixture_data"];
+    let checkout = tool.root.join("checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    tool.command.cwd = crate::workspaces::storage::binding(&checkout).unwrap();
+    std::fs::remove_dir(&checkout).unwrap();
+    assert!(observe_volume(&tool.plan, &tool.command, &checkout, volume).unwrap());
+    std::fs::write(tool.root.join("succeed"), "").unwrap();
+    assert!(remove_volume(&tool.plan, &tool.command, &checkout, volume).unwrap());
+    assert_eq!(
+        std::fs::read_to_string(tool.root.join("effects")).unwrap(),
+        "volume rm\n"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn volume_inventory_revalidates_a_same_path_docker_cli_upgrade() {
     let mut tool = Tool::new();
     let (live, _) = inspect(&tool.plan, &tool.command).unwrap();

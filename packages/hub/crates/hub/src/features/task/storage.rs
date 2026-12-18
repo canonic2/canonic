@@ -7,7 +7,7 @@ use crate::workspaces::{
     storage,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -110,20 +110,35 @@ pub(crate) fn load_reference(
     // containment and content digests validate. Writes retain strict receipts.
     storage::private_directory(&root.join("workspace-content"))?;
     storage::private_directory(&directory)?;
-    let bytes = storage::read(&directory.join(format!("{}.json", reference.digest)))?;
+    let path = directory.join(format!("{}.json", reference.digest));
+    let bytes = storage::read(&path)?;
     if bytes.len() > 512 * 1024 {
         return Err(Error::new(
             "corrupt_state",
             "committed task exceeds its byte bound",
         ));
     }
+    // Each refusal names the check that failed, the file and both values, so
+    // the damage can be told apart from a writer or reader mismatch.
+    let mismatch = |check: &str, expected: Value, found: Value| {
+        let mut error = Error::new(
+            "corrupt_state",
+            format!(
+                "committed task {check} differs: the registry expects {expected}, {} holds {found}; preserve files for inspection",
+                path.display()
+            ),
+        );
+        error.context.insert("check".into(), check.into());
+        error.context.insert("path".into(), json!(path));
+        error.context.insert("expected".into(), expected);
+        error.context.insert("found".into(), found);
+        error
+    };
     // Hub publishes each body as its canonical encoding, so the digest of the
     // stored bytes is the digest of the document it holds.
-    if crate::interface::hash::digest(&bytes) != reference.digest {
-        return Err(Error::new(
-            "corrupt_state",
-            "committed task identity or digest differs; preserve files for inspection",
-        ));
+    let digest = crate::interface::hash::digest(&bytes);
+    if digest != reference.digest {
+        return Err(mismatch("digest", json!(reference.digest), json!(digest)));
     }
     let mut body: Value = storage::decode(&bytes)?;
     if let Some(fields) = body.as_object_mut() {
@@ -154,10 +169,18 @@ pub(crate) fn load_reference(
             "invalid or unsupported private record; preserve files for inspection",
         )
     })?;
-    if doc.workspace_id != workspace.id || doc.revision != reference.revision {
-        return Err(Error::new(
-            "corrupt_state",
-            "committed task identity or digest differs; preserve files for inspection",
+    if doc.workspace_id != workspace.id {
+        return Err(mismatch(
+            "workspace ID",
+            json!(workspace.id),
+            json!(doc.workspace_id),
+        ));
+    }
+    if doc.revision != reference.revision {
+        return Err(mismatch(
+            "revision",
+            json!(reference.revision),
+            json!(doc.revision),
         ));
     }
     super::validation::validate(&doc)

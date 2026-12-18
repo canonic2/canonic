@@ -328,8 +328,8 @@ not resolve an unchanged refusal.
    after exact host-user confirmation. If the assessment or task notes identify
    data that must be preserved or may hold unique work, resolve that choice
    first and keep the affected resource while it is unresolved. A merged branch
-   alone does not settle that choice. Leave out `forget` unless the user
-   explicitly requested deleting the task and agent records. Hub previews and
+   alone does not settle that choice. Removal also forgets the task and agent
+   records; keep `"record"` when the user wants them kept. Hub previews and
    asks the host to confirm the exact review; ordinary removal needs no separate
    blanket permission question or CLI preview.
 5. Report observed outcomes separately: registration removed, checkout deleted,
@@ -350,28 +350,34 @@ checkout under `.gate/worktrees/` or any folder holding
 `.hub/local/workspace.json`; never delete one through Gate, Git or the
 filesystem. By default it deletes the managed checkout, merged branches the
 workspace created, and its data, volumes and finished command history, after
-stopping its running work. Its arguments are `workspace`, `keep` (any of
-`"checkout"`, `"branches"`, `"data"`), `discard_changes`, `forget`,
-`allow_self_stop`, `request_id` and `no_wait`. For example,
-`{"workspace":"WORKSPACE_ID","keep":["data"]}` asks the host's user to confirm the
-exact review before deleting the checkout and merged branches. Keeping all three
-without `forget` removes only the registration and asks nothing. It shares the
+stopping its running work, and then forgets the removed-workspace record. Its
+arguments are `workspace`, `keep` (any of `"checkout"`, `"branches"`, `"data"`,
+`"record"`), `discard_changes`, `forget`, `allow_self_stop`, `request_id` and
+`no_wait`. For example, `{"workspace":"WORKSPACE_ID","keep":["data"]}` asks the
+host's user to confirm the exact review before deleting the checkout and merged
+branches; keeping the data keeps the record too. Keeping the checkout, branches
+and data removes only the registration and asks nothing. It shares the
 CLI's [removal rules](workspaces.md#choose-what-to-keep), including kept unmerged
 branches and partial results. Tools never accept a confirmation digest from
 the agent; if the host cannot ask, Hub gives a terminal handoff.
 
 For explicitly abandoned uncommitted work, add `discard_changes: true`. It
 permits permanent file loss only after the host confirms the previewed changes,
-and conflicts with keeping the checkout. `forget: true` also deletes the
-removed-workspace record (its task and agent records) after a complete
-removal; it conflicts with keeping the checkout or data. Use
+and conflicts with keeping the checkout. `keep: ["record"]` keeps the
+removed-workspace record (its task and agent records). `forget: true` refuses
+instead of keeping the record, so it conflicts with keeping the checkout, data
+or record. The manager forgets the record when the removal finishes, so
+`no_wait` forgets it too. Use
 `workspace_remove_preview` to assess a workspace and its default cleanup. Use
 `workspace_remove` to review and confirm a specific disposal selection. The
 unavailable-confirmation handoff carries the same options as CLI flags.
 
 `workspace_list` returns current workspaces by default. Use `{"removed":true}` to include
-removed workspaces' records and find what they kept; `workspace_remove` with a
-removed workspace's exact ID deletes what is left.
+kept records of removed workspaces and find what they kept; `workspace_remove`
+with a removed workspace's exact ID deletes what is left and forgets the record.
+A removal's result lists the branches it kept under `kept_branches`, and for an
+unmerged branch of a Gate checkout, `next_actions` holds Gate's
+`branch_remove_preview` call.
 
 `process_logs` takes exactly one of `service` and `operation`, plus `cursor`
 and `limit` in raw bytes (default 65,536, maximum 131,072). Read `data.text`

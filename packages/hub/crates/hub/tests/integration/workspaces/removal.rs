@@ -786,11 +786,21 @@ fn removal_cli_keeps_unmerged_branches_without_a_partial_outcome() {
         "{done}"
     );
     assert!(branch["failed"].is_null(), "{done}");
-    assert!(done["data"]["forgotten"].is_null());
     assert!(!checkout.exists());
     assert_ne!(git(&manager.project, &["branch", "--list", "alpha"]), "");
-    let status = call(&manager.root, &["workspace", "show", "-w", workspace]);
-    assert_eq!(status["data"]["state"], "removed");
+    // The result names the branch it kept, since the record it would be
+    // found through is forgotten with the checkout and data.
+    assert_eq!(
+        done["data"]["kept_branches"][0]["branch"], "alpha",
+        "{done}"
+    );
+    assert!(
+        done["data"]["kept_branches"][0]["retained_reason"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("branch_unmerged")),
+        "{done}"
+    );
+    assert_eq!(done["data"]["forgotten"]["forgotten"], true, "{done}");
 }
 
 #[test]
@@ -830,10 +840,9 @@ fn dry_run_digest_confirms_the_default_removal_of_live_and_removed_workspaces() 
         assert!(done["data"]["operation"]["detail"].is_null(), "{done}");
         assert!(!checkout.exists());
         assert_eq!(git(&manager.project, &["branch", "--list", branch]), "");
-        assert_eq!(
-            call(&manager.root, &["workspace", "show", "-w", workspace])["data"]["state"],
-            "removed"
-        );
+        // With nothing left, the default removal forgets the record too.
+        assert_eq!(done["data"]["forgotten"]["forgotten"], true, "{done}");
+        assert_eq!(done["data"]["outcomes"]["history"], "forgotten", "{done}");
     }
 }
 

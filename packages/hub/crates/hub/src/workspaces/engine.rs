@@ -60,6 +60,14 @@ pub(crate) struct Engine {
     /// Each creating operation's current copy, by operation ID. Kept in memory
     /// only, so live progress adds no registry commits.
     pub(crate) copying: Mutex<BTreeMap<String, crate::checkout::copy_coordination::Copying>>,
+    /// Removals that forget their workspace record, by operation ID: the last
+    /// view while forgetting runs, then its outcome. The registry no longer
+    /// holds a forgotten removal, so this answers its later polls. Memory
+    /// only and bounded, like the record it stands in for.
+    pub(crate) removal_forgets: Mutex<Vec<super::removal::Forget>>,
+    /// Recent removal previews by digest. A confirmation that names one is
+    /// admitted when stopping work only deleted entries it listed.
+    pub(crate) reviewed_inventories: Mutex<Vec<(String, super::removal::Inventory)>>,
     /// Accepted registrations waiting for one of [`PREPARATION_WORKERS`].
     preparations: Mutex<Preparations>,
     /// Workspaces whose agent recovery failed when this manager opened the
@@ -529,6 +537,8 @@ impl Engine {
             reconcile_again: AtomicBool::new(false),
             blocked_retry: Mutex::default(),
             copying: Mutex::new(BTreeMap::new()),
+            removal_forgets: Mutex::new(Vec::new()),
+            reviewed_inventories: Mutex::new(Vec::new()),
             preparations: Mutex::default(),
             agent_recoveries: BTreeMap::new(),
             #[cfg(unix)]
@@ -1732,6 +1742,18 @@ impl Engine {
     }
 
     fn operation_view(&self, id: &str, observe_repositories: bool) -> Result<Value> {
+        let mut result = self.registered_operation_view(id, observe_repositories);
+        if let Ok(view) = &mut result {
+            self.report_kept_branches(view);
+        }
+        super::removal::with_forget_outcome(self, id, result)
+    }
+
+    pub(crate) fn registered_operation_view(
+        &self,
+        id: &str,
+        observe_repositories: bool,
+    ) -> Result<Value> {
         if let Some(result) = self.owned_operation(id)? {
             return Ok(result);
         }
