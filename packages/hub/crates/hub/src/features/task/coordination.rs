@@ -205,9 +205,33 @@ impl Engine {
         input: &task::model::Input,
         origin: crate::workspaces::model::Origin,
     ) -> Result<Value> {
-        let workspace_id = task::storage::selected(&self.version().state, &input.workspace)?
-            .id
-            .clone();
+        self.planning_from_hosts(name, input, origin, |_, _| Vec::new())
+    }
+
+    /// Applies an edit recorded with the requesting process's `origin`,
+    /// stamping newly added notes with the verified workspace execution that
+    /// hosts the caller when one is established.
+    pub(crate) fn planning_from_hosts(
+        &self,
+        name: &str,
+        input: &task::model::Input,
+        origin: crate::workspaces::model::Origin,
+        hosts: impl FnOnce(&Registry, &str) -> Vec<String>,
+    ) -> Result<Value> {
+        let (workspace_id, author_execution) = {
+            let version = self.version();
+            let workspace_id = task::storage::selected(&version.state, &input.workspace)?
+                .id
+                .clone();
+            // Observe caller hosting before taking the workspace lock, matching
+            // `agent_message` (`.next()` selects the nearest hosting execution).
+            let author = (!task::api::read_only(name)
+                && !input.preview
+                && input.changes.iter().any(|change| change.op == "note_add"))
+            .then(|| hosts(&version.state, &workspace_id).into_iter().next())
+            .flatten();
+            (workspace_id, author)
+        };
         let workspace_lock = self.workspace_lock(&workspace_id)?;
         let _workspace = lock(&workspace_lock)?;
         let content = self.content_snapshot(&workspace_id)?;
@@ -273,7 +297,16 @@ impl Engine {
             error.context.insert("pending".into(), pending);
             return Err(error);
         }
-        let (next, mut result) = apply()?;
+        let (mut next, mut result) = apply()?;
+        if let Some(execution_id) = author_execution {
+            let existing: std::collections::BTreeSet<&str> =
+                document.notes.iter().map(|note| note.id.as_str()).collect();
+            for note in &mut next.notes {
+                if !existing.contains(note.id.as_str()) {
+                    note.execution_id = Some(execution_id.clone());
+                }
+            }
+        }
         if next != document
             && let Some(error) = content.publish(self, &next)?
         {
@@ -1466,5 +1499,68 @@ mod tests {
                 current
             );
         }
+    }
+
+    #[test]
+    fn task_note_add_stamps_verified_caller_execution_and_rejects_forged_field() {
+        let fixture = Fixture::new();
+        let (engine, workspace) = fixture.register();
+        let execution = "a".repeat(32);
+        let add_note = |revision: u64, text: &str| Input {
+            workspace: workspace.clone(),
+            if_revision: Some(revision),
+            changes: vec![Change {
+                op: "note_add".into(),
+                fields: serde_json::json!({"text": text}),
+                key: None,
+            }],
+            ..Input::default()
+        };
+        engine
+            .planning_from_hosts(
+                "task_note_add",
+                &add_note(1, "agent note"),
+                crate::workspaces::model::Origin::current(),
+                |_, _| vec![execution.clone()],
+            )
+            .unwrap();
+        engine
+            .planning_from(
+                "task_note_add",
+                &add_note(2, "coordinator note"),
+                crate::workspaces::model::Origin::current(),
+            )
+            .unwrap();
+        let (_, doc) = engine.content_read(&workspace).unwrap();
+        assert_eq!(doc.notes.len(), 2);
+        assert_eq!(doc.notes[0].text, "agent note");
+        assert_eq!(
+            doc.notes[0].execution_id.as_deref(),
+            Some(execution.as_str())
+        );
+        assert_eq!(doc.notes[1].text, "coordinator note");
+        assert_eq!(doc.notes[1].execution_id, None);
+        // Public callers cannot forge execution_id on note_add.
+        let forged = Input {
+            workspace,
+            if_revision: Some(3),
+            changes: vec![Change {
+                op: "note_add".into(),
+                fields: serde_json::json!({"text": "forged", "execution_id": execution}),
+                key: None,
+            }],
+            ..Input::default()
+        };
+        assert_eq!(
+            engine
+                .planning_from(
+                    "task_note_add",
+                    &forged,
+                    crate::workspaces::model::Origin::current(),
+                )
+                .unwrap_err()
+                .code,
+            "task_invalid"
+        );
     }
 }

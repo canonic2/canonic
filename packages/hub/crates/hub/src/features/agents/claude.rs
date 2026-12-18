@@ -182,6 +182,7 @@ impl TerminalScreen for ClaudeScreen {
 #[cfg(any(test, target_os = "macos"))]
 const PROMPT_MARKERS: &[&str] = &[
     "esc to cancel",
+    "esc to answer later",
     "enter to confirm",
     "enter to select",
     "(y/n)",
@@ -199,6 +200,50 @@ const WORKING_MARKERS: &[&str] = &["esc to interrupt"];
 #[cfg(any(test, target_os = "macos"))]
 const IDLE_MARKERS: &[&str] = &["? for shortcuts", "shift+tab to cycle"];
 
+#[cfg(any(test, target_os = "macos"))]
+fn is_elicitation(text: &str) -> bool {
+    text.contains("esc to answer later")
+        || (text.contains("mcp server") && text.contains("requests your input"))
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn is_working_frame(text: &str) -> bool {
+    WORKING_MARKERS.iter().any(|marker| text.contains(marker))
+        || text.lines().any(|line| {
+            line.contains("running ") && (line.contains(" hooks…") || line.contains(" hooks..."))
+        })
+}
+
+/// The trimmed text after a leading spinner glyph, if `text` starts with one.
+#[cfg(any(test, target_os = "macos"))]
+fn after_spinner(text: &str) -> Option<&str> {
+    const SPINNERS: [char; 6] = ['✶', '✻', '✽', '✢', '✳', '·'];
+    Some(text.trim().strip_prefix(SPINNERS)?.trim())
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn is_active_spinner_line(line: &str) -> bool {
+    after_spinner(line)
+        .is_some_and(|rest| !rest.is_empty() && (rest.contains('…') || rest.contains("...")))
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn is_spinner_tick(text: &str) -> bool {
+    // A bare glyph, a counter, or a partial timer/token redraw such as
+    // "✻ 1m 12s · ↓ 450 tokens".
+    after_spinner(text).is_some_and(|rest| {
+        rest.is_empty()
+            || (rest.starts_with(|c: char| c.is_ascii_digit())
+                && rest.split_whitespace().all(|part| {
+                    part == "tokens"
+                        || part.chars().all(|c| {
+                            c.is_ascii_digit()
+                                || matches!(c, 's' | 'm' | 'h' | '.' | ',' | '·' | '↓' | '↑' | 'k')
+                        })
+                }))
+    })
+}
+
 /// Judges the latest screen update in `output`, the terminal's recent bytes.
 /// A new turn is allowed only when that update positively shows the idle
 /// input prompt and nothing that asks for a decision or shows a running turn.
@@ -208,30 +253,24 @@ const IDLE_MARKERS: &[&str] = &["? for shortcuts", "shift+tab to cycle"];
 /// 2.1.339 redraws only the spinner cell on each tick of a running turn, so
 /// the latest update rarely shows the footer's "esc to interrupt"; an update
 /// without any recognized marker is [`Busy::Running`] while that report says
-/// one runs. It never makes a screen count as idle.
+/// one runs. It never makes a screen count as idle on its own.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn input_ready(output: &[u8], running: bool) -> Result<(), Busy> {
     let frame = &output[frame_start(output)..];
     let text = visible_text(frame).to_lowercase();
-    if PROMPT_MARKERS.iter().any(|marker| text.contains(marker)) {
+    let frame_cleared = progress(frame) == Some(false);
+    if PROMPT_MARKERS.iter().any(|marker| text.contains(marker)) || is_elicitation(&text) {
         return Err(Busy::Prompt);
     }
-    if WORKING_MARKERS.iter().any(|marker| text.contains(marker)) {
+    if is_working_frame(&text) {
         return Err(Busy::Working);
     }
-    if IDLE_MARKERS.iter().any(|marker| text.contains(marker)) {
+    if IDLE_MARKERS.iter().any(|marker| text.contains(marker))
+        || (!running && frame_cleared && text.lines().any(|line| line.trim() == "❯"))
+    {
         Ok(())
     } else if running
-        || (text
-            .trim_start()
-            .starts_with(['✶', '✻', '✽', '✢', '✳', '·'])
-            && text
-                .trim()
-                .chars()
-                .skip(1)
-                .all(|c| c.is_ascii_digit() || c.is_whitespace())
-            // A completed turn can leave its last spinner on screen.
-            && progress(frame) != Some(false))
+        || (!frame_cleared && (is_spinner_tick(&text) || text.lines().any(is_active_spinner_line)))
     {
         Err(Busy::Running)
     } else {
@@ -286,20 +325,32 @@ const PROGRESS_REPORT_MAX: usize = PROGRESS_REPORT.len() + 7;
 /// the input box, still decides.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn frame_start(output: &[u8]) -> usize {
-    const REDRAWS: [&[u8]; 3] = [b"\x1b[2K", b"\x1b[2J", b"\x1b[?2026h"];
+    const LINE_ERASE: &[u8] = b"\x1b[2K";
+    const SYNC_START: &[u8] = b"\x1b[?2026h";
+    const SYNC_END: &[u8] = b"\x1b[?2026l";
+    const REDRAWS: [&[u8]; 3] = [LINE_ERASE, b"\x1b[2J", SYNC_START];
     let offset = output.len().saturating_sub(16 * 1024);
     let mut end = output.len();
     let mut start = None;
     while let Some((index, length)) = REDRAWS
         .iter()
         .filter_map(|redraw| {
-            output[offset..end]
-                .windows(redraw.len())
-                .rposition(|window| window == *redraw)
+            memchr::memmem::rfind(&output[offset..end], redraw)
                 .map(|index| (offset + index, redraw.len()))
         })
         .max_by_key(|(index, _)| *index)
     {
+        // A line erase inside a synchronized update is part of that frame,
+        // not a separate screen redraw; keep the whole synchronized update.
+        let (index, length) = if &output[index..index + length] == LINE_ERASE
+            && let Some(sync) =
+                memchr::memmem::rfind(&output[offset..index], SYNC_START).map(|pos| offset + pos)
+            && memchr::memmem::rfind(&output[sync + SYNC_START.len()..index], SYNC_END).is_none()
+        {
+            (sync, SYNC_START.len())
+        } else {
+            (index, length)
+        };
         start = Some(index + length);
         if !visible_text(&output[index + length..]).trim().is_empty() {
             break;
@@ -340,9 +391,10 @@ pub(crate) fn prompt_kind(output: &[u8]) -> &'static str {
     if text.contains("do you want to proceed?")
         || text.contains("do you want to allow")
         || (text.contains("do you want to") && text.contains("1. yes"))
+        || (is_elicitation(&text) && (text.contains("approval") || text.contains("allow ")))
     {
         "approval"
-    } else if text.contains("enter to select") {
+    } else if text.contains("enter to select") || is_elicitation(&text) {
         "question"
     } else {
         "unknown"
@@ -477,14 +529,102 @@ mod tests {
         // The spinner itself is enough even if capture missed the report.
         assert_eq!(input_ready(running.as_bytes(), false), Err(Busy::Running));
         assert_eq!(input_ready(running.as_bytes(), true), Err(Busy::Running));
-        // The turn ends with a summary line and a cleared report. This screen
-        // shows no idle marker, so it stays unrecognized, never idle.
+        // The turn ends with a summary line, an empty prompt and a cleared
+        // progress report. With both the empty prompt and cleared report, the
+        // incremental turn-end screen is idle; without an empty prompt or with
+        // a draft it stays unrecognized.
         let end = "\x1b[?2026h\x1b[2K\x1b[G\x1b[1A\r\x1b[6A\u{273b}\x1b[3GBaked for 2s\x1b[K\r\x1b[3B\u{276f} \x1b[?2026l\x1b]0;\u{2733} Acme task\x07\x1b]9;4;0;\x07";
         let finished = format!("{running}{end}");
         assert_eq!(progress(finished.as_bytes()), Some(false));
-        assert_eq!(input_ready(finished.as_bytes(), false), Err(Busy::Unknown));
+        assert_eq!(input_ready(finished.as_bytes(), false), Ok(()));
+        let summary_only = format!(
+            "{running}\x1b[?2026h\x1b[2K\x1b[G\u{273b}\x1b[3GBaked for 2s\x1b[?2026l\x1b]9;4;0;\x07"
+        );
+        assert_eq!(
+            input_ready(summary_only.as_bytes(), false),
+            Err(Busy::Unknown)
+        );
+        let drafted_end =
+            format!("{running}\x1b[?2026h\x1b[2K\x1b[G\u{276f} draft\x1b[?2026l\x1b]9;4;0;\x07");
+        assert_eq!(
+            input_ready(drafted_end.as_bytes(), false),
+            Err(Busy::Unknown)
+        );
         // A running report never hides a prompt.
         assert_eq!(input_ready(PERMISSION, true), Err(Busy::Prompt));
+    }
+
+    #[test]
+    fn mcp_elicitation_prompts_and_active_working_frames_are_classified() {
+        let elicitation = concat!(
+            "\x1b[?2026h",
+            "MCP server \u{201c}hub\u{201d} requests your input\r\n",
+            "Claude Code approval \u{b7} execution 0123456789abcdef0123456789abcdef\r\n",
+            "Allow \"Bash\" once?\r\n",
+            "  Accept    \u{276f} Decline\r\n",
+            "\u{2191}/\u{2193} to navigate \u{b7} esc to answer later",
+            "\x1b[?2026l\x1b]9;Claude Code needs your input\x07",
+        );
+        assert_eq!(
+            input_ready(elicitation.as_bytes(), false),
+            Err(Busy::Prompt)
+        );
+        assert_eq!(input_ready(elicitation.as_bytes(), true), Err(Busy::Prompt));
+        #[cfg(target_os = "macos")]
+        assert_eq!(prompt_kind(elicitation.as_bytes()), "approval");
+
+        let form = concat!(
+            "\x1b[?2026h",
+            "MCP server \"acme\" requests your input\r\n",
+            "Choose a target environment\r\n",
+            "  Accept    \u{276f} Decline\r\n",
+            "\u{2191}/\u{2193} to navigate \u{b7} esc to answer later\x1b[?2026l",
+        );
+        assert_eq!(input_ready(form.as_bytes(), false), Err(Busy::Prompt));
+        #[cfg(target_os = "macos")]
+        assert_eq!(prompt_kind(form.as_bytes()), "question");
+
+        // A line erase inside a synchronized update must not drop "esc to interrupt".
+        let sync_with_erase = concat!(
+            "\x1b[?2026h",
+            "\u{2736} Creating\u{2026}\r\n",
+            "esc to interrupt \u{b7} \u{2190} 1 agent\r\n",
+            "\x1b[2K\x1b[GAllowed by auto mode",
+            "\x1b[?2026l",
+        );
+        assert_eq!(
+            input_ready(sync_with_erase.as_bytes(), false),
+            Err(Busy::Working)
+        );
+        // Active hook progress (standalone or parenthesized) classifies as Working
+        // even without OSC 9;4;3.
+        let hooks = "\x1b[?2026hrunning PreToolUse hooks\u{2026} 0/2\x1b[?2026l";
+        assert_eq!(input_ready(hooks.as_bytes(), false), Err(Busy::Working));
+        let inline_hooks = "\x1b[?2026h\u{273d} Elucidating\u{2026} (running SessionStart hooks\u{2026} 1/2 \u{b7} 0s)\x1b[?2026l";
+        assert_eq!(
+            input_ready(inline_hooks.as_bytes(), false),
+            Err(Busy::Working)
+        );
+        // Bare spinner-verb and timer/token redraws classify as Running (never
+        // Unknown and never resolving a pending prompt on their own).
+        let spinner_verb = "\x1b[?2026h\u{2736} Creating\u{2026} (12s)\x1b[?2026l";
+        assert_eq!(
+            input_ready(spinner_verb.as_bytes(), false),
+            Err(Busy::Running)
+        );
+        let spinner_timer = "\x1b[?2026h\u{2736} 1m 12s \u{b7} \u{2193} 450 tokens\x1b[?2026l";
+        assert_eq!(
+            input_ready(spinner_timer.as_bytes(), false),
+            Err(Busy::Running)
+        );
+        // Full idle redraw with a transcript line starting with a spinner glyph
+        // and ellipsis must remain idle when idle markers are present.
+        let idle_with_transcript_bullet =
+            "\x1b[2J\u{b7} Loading config\u{2026}\r\n\u{276f} \r\n? for shortcuts";
+        assert_eq!(
+            input_ready(idle_with_transcript_bullet.as_bytes(), false),
+            Ok(())
+        );
     }
 
     #[test]

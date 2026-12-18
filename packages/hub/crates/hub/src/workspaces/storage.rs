@@ -22,7 +22,7 @@ mod writer;
 pub(crate) use writer::Pending;
 pub(crate) mod history;
 mod upgrades;
-pub(crate) const STATE_VERSION: u32 = 22;
+pub(crate) const STATE_VERSION: u32 = 23;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::{

@@ -34,9 +34,13 @@ pub(super) fn read(path: &Path, timeout: Duration, report: &mut Value) {
 /// the returned stream. The socket never accepts terminal input or attachments.
 pub(super) fn serve(listener: Listener, mode: &Selection) -> Result<UnixStream> {
     let (owner, closed) = UnixStream::pair()?;
-    let mut report = json!({});
+    let mut report = json!({"relay": true});
     mode.extend(&mut report);
     let reply = serde_json::to_vec(&Ok::<_, super::Error>(report))?;
+    let relay_refusal = serde_json::to_vec(&Err::<Value, _>(super::Error::new(
+        "agent_capability",
+        crate::features::agents::RELAY_OBSERVATION_HINT,
+    )))?;
     thread::Builder::new().spawn(move || {
         let mut watched = [
             PollFd::new(closed.as_fd(), PollFlags::POLLIN),
@@ -58,7 +62,7 @@ pub(super) fn serve(listener: Listener, mode: &Selection) -> Result<UnixStream> 
             if let Ok((stream, _)) = listener.socket.accept()
                 && canonic_process_kit::endpoint::check_peer(&stream).is_ok()
             {
-                let _ = answer(&stream, &reply);
+                let _ = answer(&stream, &reply, &relay_refusal);
             }
         }
     })?;
@@ -70,14 +74,18 @@ pub(super) fn serve(listener: Listener, mode: &Selection) -> Result<UnixStream> 
 /// endpoint's removal after the session ends, until the frame limit. Only the
 /// account's own processes pass the peer check, and they can already stop the
 /// agent, so this protects nothing an absolute deadline would add.
-fn answer(stream: &UnixStream, reply: &[u8]) -> Result<()> {
+fn answer(stream: &UnixStream, reply: &[u8], relay_refusal: &[u8]) -> Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
-    if let Some((OBSERVE, payload)) = read_frame(stream)?
-        && serde_json::from_slice::<Value>(&payload)?["permission_mode"] == true
-    {
-        write_frame(stream, OBSERVE, reply)?;
+    if let Some((OBSERVE, payload)) = read_frame(stream)? {
+        let request = serde_json::from_slice::<Value>(&payload).unwrap_or(Value::Null);
+        let response = if request["permission_mode"] == true {
+            reply
+        } else {
+            relay_refusal
+        };
+        write_frame(stream, OBSERVE, response)?;
     }
     Ok(())
 }

@@ -615,10 +615,13 @@ Stopped agents, and the agents of removed workspaces, stay listed.
 
 `hub agent list` also shows the workspace's live agent terminals, after the
 agents above, including an MCP client's `agent_start` or `agent_run` and a
-`hub agent start` in another shell. Each terminal shows its kind, execution
-ID, state and a `hub agent attach` command. An `agent_start` or
-`hub agent start` terminal opens with it; an `agent_run` turn has no terminal
-to attach to, and attaching to it is refused. In `--json`
+`hub agent start` in another shell. Each interactive terminal (`agent_start`
+or `hub agent start`) shows its kind, execution ID, state and a
+`hub agent attach` command. A foreground `agent_run` turn has no interactive
+terminal to attach to or watch: `agent list` and `agent show` omit
+`attach_command` and set `turn_observable: false` with an `observation_hint`,
+`hub agent attach` refuses it with `terminal_attach`, and `hub agent watch`,
+`hub agent wait` and `agent_wait` refuse it with `agent_capability`. In `--json`
 output, terminal entries have `"source": "terminal"` and the agents above
 `"source": "host_thread"`. Pass the execution ID to `hub agent show` or
 `agent_show` in the same workspace to see that terminal on its own.
@@ -760,8 +763,8 @@ It works from any process of the same user.
 | `agent.needs_input` | The agent needs an approval or answer. Attach if the prompt is unknown. A replay with `resolved: true` no longer needs attention. |
 | `agent.input_resolved` | That prompt went away |
 | `agent.turn_settled` | A turn ended: `outcome` is `completed`, `failed`, `interrupted` or `unknown` |
-| `agent.report` | The agent sent `agent_report` (`kind`, `text`) |
-| `task.step_changed`, `task.check_changed`, `task.note_added` | The workspace task changed |
+| `agent.report` | The watched agent sent a verified `agent_report` (`kind`, `text`) |
+| `task.step_changed`, `task.check_changed`, `task.note_added` | The workspace task changed (notes added by another Hub agent execution in the same workspace are omitted) |
 | `agent.unknown` | Hub can't tell what the agent is doing (`reason`), for example while someone is attached |
 | `agent.exited` | The terminal ended (`exit_status`) |
 

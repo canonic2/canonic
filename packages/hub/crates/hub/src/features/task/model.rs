@@ -57,7 +57,20 @@ record!(Check {
     scope: Scope, text: String, state: CheckState, result: String,
     reason: String, evidence: Vec<Evidence>,
 });
-record!(Note { text: String, related: Vec<String> });
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Note {
+    pub(crate) id: String,
+    pub(crate) created_at: u64,
+    pub(crate) updated_at: u64,
+    pub(crate) updated_revision: u64,
+    pub(crate) text: String,
+    pub(crate) related: Vec<String>,
+    /// The workspace execution verified to have added this note, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution_id: Option<String>,
+}
 
 /// What proves a check: a summary and at most one reference, never verified by Hub.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

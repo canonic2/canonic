@@ -235,23 +235,77 @@ pub(crate) fn live_terminal<'a>(state: &'a Registry, id: &str) -> Option<&'a Exe
         .filter(|execution| is_live_terminal(execution))
 }
 
+/// Whether `execution` is a foreground `agent_run` turn admitted over protocol
+/// pipes rather than an interactive PTY terminal.
+pub(crate) fn is_relayed_execution(state: &Registry, execution: &Execution) -> bool {
+    let Some(node) = execution.roots.get("command") else {
+        return false;
+    };
+    let is_pipe = |plan: &crate::execution::process::model::Plan| {
+        plan.services
+            .get("command")
+            .and_then(|service| service.terminal.as_ref())
+            .is_some_and(|terminal| terminal.size.pipe)
+    };
+    if let Some(plan) = state.node_plans.get(node) {
+        return is_pipe(plan);
+    }
+    #[cfg(unix)]
+    {
+        state
+            .runs
+            .get(node)
+            .and_then(|run| {
+                crate::execution::process::plan::load(&run.plan_path, &run.plan_digest).ok()
+            })
+            .is_some_and(|plan| is_pipe(&plan))
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Whether the project state at `root` records execution `id` as a relayed
+/// `agent_run` turn; unreadable state or an unknown execution is not.
+#[cfg(target_os = "macos")]
+pub(crate) fn is_relayed_execution_at(root: &Path, id: &str) -> bool {
+    crate::workspaces::storage::Store::snapshot(root).is_ok_and(|registry| {
+        registry
+            .executions
+            .executions
+            .get(id)
+            .is_some_and(|execution| is_relayed_execution(&registry, execution))
+    })
+}
+
 /// A live agent terminal as `agent list` and `agent show` report it.
-pub(in crate::features::agents) fn terminal_view(root: &Path, execution: &Execution) -> Value {
-    let turn_observable = execution
-        .agent_kind
-        .as_deref()
-        .is_some_and(super::terminal_turn_observable);
+pub(in crate::features::agents) fn terminal_view(
+    root: &Path,
+    state: &Registry,
+    execution: &Execution,
+) -> Value {
+    let relayed = is_relayed_execution(state, execution);
+    let turn_observable = !relayed
+        && execution
+            .agent_kind
+            .as_deref()
+            .is_some_and(super::terminal_turn_observable);
     let mut view = json!({
         "source": "terminal",
         "kind": execution.agent_kind,
         "workspace_id": execution.workspace_id,
         "execution": execution.id,
         "state": execution.phase,
-        "attach_command": super::attach_command(root, &execution.id),
         "turn_observable": turn_observable,
     });
-    if !turn_observable {
-        view["observation_hint"] = json!(super::TERMINAL_OBSERVATION_HINT);
+    if relayed {
+        view["observation_hint"] = json!(super::RELAY_OBSERVATION_HINT);
+    } else {
+        view["attach_command"] = json!(super::attach_command(root, &execution.id));
+        if !turn_observable {
+            view["observation_hint"] = json!(super::TERMINAL_OBSERVATION_HINT);
+        }
     }
     #[cfg(target_os = "macos")]
     if turn_observable || execution.agent_kind.as_deref() == Some("claude") {
@@ -379,7 +433,7 @@ pub(in crate::features::agents) fn inspect_registry(
                 }
                 value
             }
-            Entry::Terminal(execution) => terminal_view(root, execution),
+            Entry::Terminal(execution) => terminal_view(root, state, execution),
         };
         if name == "agent_show" {
             views.push(value);

@@ -137,6 +137,10 @@ hub task note add -w 'acme#api' --if-revision 5 --text 'Health endpoint responds
 ```
 
 A note is plain text up to 16 KiB, with optional related step and check IDs.
+When a verified workspace agent execution adds a note, Hub stamps it with
+that `execution_id` (read-only on input and dropped on import) so `hub agent
+watch` and `agent_wait` can omit notes written by other agents in the same
+workspace.
 Notes are listed newest first, and `task show --section summary` includes the
 latest three, so an agent resuming the work sees where it stands. Record a
 task's outcome, such as the final commit before

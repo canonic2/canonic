@@ -156,16 +156,61 @@ fn asked(position: Option<&(String, u64)>, since: &Since) -> Result<Value> {
 
 /// The snapshot once the owner has gone: the terminal ended and no milestone
 /// is left to read. The last snapshot's own milestones were already handled.
+/// A foreground `agent_run` turn or a still-active execution never fabricates
+/// `agent.exited`, even when an earlier poll already captured a snapshot.
 fn owner_gone(
     root: &Path,
     request: &Request,
     snapshot: Option<Value>,
     error: Error,
 ) -> Result<Value> {
+    let had_snapshot = snapshot.is_some();
     let mut last = snapshot.unwrap_or_else(|| json!({}));
-    if last.get("workspace_id").is_none() {
-        let known = owned::execution(root, &request.execution).map_err(|_| error)?;
-        last["workspace_id"] = known["execution"]["workspace_id"].clone();
+    match owned::execution(root, &request.execution) {
+        Ok(known) => {
+            if crate::features::agents::read::is_relayed_execution_at(root, &request.execution) {
+                return Err(Error::new(
+                    "agent_capability",
+                    crate::features::agents::RELAY_OBSERVATION_HINT,
+                ));
+            }
+            // Active phases (or an offline projection whose saved phase is active)
+            // cannot be reported as exited just because the endpoint disappeared;
+            // `stopping` and terminal phases proceed to settle into `agent.exited`.
+            let active_phase = if known["live"] == false {
+                known["execution"]["saved_phase"].as_str()
+            } else {
+                known["execution"]["phase"].as_str()
+            };
+            if matches!(
+                active_phase,
+                Some("accepted" | "planning" | "waiting" | "running")
+            ) {
+                let phase = active_phase.unwrap_or("running");
+                let mut unavailable = Error::new(
+                    "terminal_missing",
+                    format!(
+                        "execution {} is still {phase}, but its terminal endpoint is unavailable; inspect with agent_show or process_list",
+                        request.execution
+                    ),
+                );
+                unavailable.context.insert(
+                    "workspace_id".into(),
+                    known["execution"]["workspace_id"].clone(),
+                );
+                unavailable.context.insert("state".into(), json!(phase));
+                return Err(unavailable);
+            }
+            if last.get("workspace_id").is_none() {
+                last["workspace_id"] = known["execution"]["workspace_id"].clone();
+            }
+        }
+        Err(lookup) if lookup.code == "execution_missing" => {
+            if !had_snapshot {
+                return Err(error);
+            }
+        }
+        Err(lookup) => return Err(lookup),
     }
     if let Value::Object(fields) = &mut last {
         for handled in ["milestones", "pending", "dropped", "epoch", "next", "end"] {
@@ -297,4 +342,294 @@ pub(crate) fn watch(
     };
     line(&wait::ended(reason, code, end.cursor.as_deref()));
     Ok(code)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::execution::graph::{Execution, ExecutionPhase, Instance, InstancePhase};
+    use crate::execution::process::{
+        model::{
+            Command, Executable, GenerationReceipt, Plan, Run, Service, Terminal, TerminalPlan,
+        },
+        plan,
+    };
+    use crate::features::configuration::graph::TargetKind;
+    use crate::workspaces::{
+        engine::{Engine, lock},
+        model::{RuntimeState, id},
+        storage,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// A registered Codex command execution whose one terminal plan uses
+    /// protocol pipes when `pipe` is set.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "test fixture constructs full validated execution registry state"
+    )]
+    pub(crate) fn execution_fixture(
+        pipe: bool,
+        phase: ExecutionPhase,
+    ) -> (tempfile::TempDir, std::path::PathBuf, String, String) {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let root = temp.path().join("profile");
+        let engine = Engine::open(&root).unwrap();
+        let operation = engine
+            .reserve("watch".into(), &checkout, &checkout, &id().unwrap())
+            .unwrap()
+            .0;
+        let generation = id().unwrap();
+        let execution_id = id().unwrap();
+        let mut store = lock(&engine.store).unwrap();
+        let data = store.root.join("workspaces").join(&operation.workspace_id);
+        storage::directory(&data).unwrap();
+        storage::directory(&data.join("generations")).unwrap();
+        let directory = data.join("generations").join(&generation);
+        storage::directory(&directory).unwrap();
+        storage::directory(&directory.join("command")).unwrap();
+        let binding = storage::binding(&checkout).unwrap();
+        let plan = Plan {
+            version: 1,
+            root_id: store.root_id.clone(),
+            workspace_id: operation.workspace_id.clone(),
+            generation_id: generation.clone(),
+            checkout: binding.clone(),
+            services: BTreeMap::from([(
+                "command".into(),
+                Service {
+                    borrowed: false,
+                    hooks: BTreeMap::new(),
+                    hook_sandbox: None,
+                    maintenance: None,
+                    compose: None,
+                    docker_listener: None,
+                    command: Command {
+                        executable: Executable {
+                            path: checkout.join("codex"),
+                            device: 0,
+                            inode: 0,
+                        },
+                        arguments: Vec::new(),
+                        cwd: binding,
+                        environment: BTreeMap::new(),
+                        program: Some("codex".into()),
+                        sandbox: None,
+                    },
+                    job: true,
+                    follow_process_groups: pipe,
+                    allow_unverified_listener: false,
+                    dependencies: BTreeMap::new(),
+                    probe: None,
+                    deadline_ms: 0,
+                    ports: Vec::new(),
+                    route: None,
+                    routes: BTreeMap::new(),
+                    terminal: Some(TerminalPlan {
+                        socket: directory.join("tty.sock"),
+                        token_digest: "token".into(),
+                        size: Terminal {
+                            rows: 24,
+                            cols: 80,
+                            pipe,
+                        },
+                    }),
+                },
+            )]),
+            secrets: None,
+            ports: BTreeMap::new(),
+            inputs: None,
+        };
+        let plan_path = directory.join("plan.json");
+        let plan_digest = plan::digest(&plan, &plan::project_of(&plan_path).unwrap()).unwrap();
+        plan::write(&plan_path, &plan, &plan_digest).unwrap();
+        let receipt = GenerationReceipt {
+            root_id: store.root_id.clone(),
+            workspace_id: operation.workspace_id.clone(),
+            generation_id: generation.clone(),
+            plan_digest: plan_digest.clone(),
+            root: storage::binding(&store.root).unwrap(),
+            data: storage::binding(&data).unwrap(),
+            directory: storage::binding(&directory).unwrap(),
+            services: BTreeMap::from([(
+                "command".into(),
+                storage::binding(&directory.join("command")).unwrap(),
+            )]),
+            paths: BTreeMap::new(),
+        };
+        plan::write_receipt(&plan_path, &receipt).unwrap();
+        let manager_id = id().unwrap();
+        let request_digest = "a".repeat(64);
+        let workspace_id = operation.workspace_id.clone();
+        let operation_id = id().unwrap();
+        let run_operation_id = id().unwrap();
+        let mut exec_op = operation.clone();
+        exec_op.id = operation_id.clone();
+        exec_op.generation_id = execution_id.clone();
+        exec_op.runtime_id = None;
+        exec_op.runtime_command = Some("run_targets".into());
+        exec_op.arguments = None;
+        let mut run_op = operation;
+        run_op.id = run_operation_id.clone();
+        run_op.generation_id = generation.clone();
+        run_op.runtime_id = Some(generation.clone());
+        run_op.runtime_command = Some("target".into());
+        run_op.arguments = None;
+        store
+            .update(|state| {
+                state
+                    .operations
+                    .insert(operation_id.clone(), exec_op.clone());
+                state
+                    .operations
+                    .insert(run_operation_id.clone(), run_op.clone());
+                state
+                    .requests
+                    .insert(operation_id.clone(), operation_id.clone());
+                state
+                    .requests
+                    .insert(run_operation_id.clone(), run_operation_id.clone());
+                state
+                    .requests
+                    .insert(execution_id.clone(), operation_id.clone());
+                state
+                    .node_plans
+                    .insert(generation.clone(), plan.clone().into());
+                state.runs.insert(
+                    generation.clone(),
+                    Run {
+                        id: generation.clone(),
+                        workspace_id: workspace_id.clone(),
+                        operation_id: run_operation_id.clone(),
+                        manager_id: manager_id.clone(),
+                        plan_path: plan_path.clone(),
+                        plan_digest: plan_digest.clone(),
+                        inputs_digest: "b".repeat(64),
+                        environment_digest: "c".repeat(64),
+                        environment_keys: Vec::new(),
+                        state: if phase == ExecutionPhase::Succeeded {
+                            RuntimeState::Stopped
+                        } else {
+                            RuntimeState::Running
+                        },
+                        stop_requested: false,
+                        restart: None,
+                        services: BTreeMap::new(),
+                        hooks: BTreeMap::new(),
+                        failure: None,
+                        failure_code: None,
+                        cleanup_errors: Vec::new(),
+                        storage: Some(receipt.clone()),
+                        ports: BTreeMap::new(),
+                        endpoints: BTreeMap::new(),
+                        ports_released: false,
+                        next_generation: None,
+                        previous_generation: None,
+                        attempt: None,
+                        routes: BTreeMap::new(),
+                        consumer: None,
+                    },
+                );
+                state.executions.instances.insert(
+                    generation.clone(),
+                    Instance {
+                        started: true,
+                        id: generation.clone(),
+                        creator_execution: execution_id.clone(),
+                        workspace_id: workspace_id.clone(),
+                        manager_id: manager_id.clone(),
+                        target: "command".into(),
+                        kind: TargetKind::Command,
+                        fingerprint: "d".repeat(64),
+                        dependencies: BTreeMap::new(),
+                        service_references: BTreeSet::new(),
+                        phase: if phase == ExecutionPhase::Succeeded {
+                            InstancePhase::Stopped
+                        } else {
+                            InstancePhase::Running
+                        },
+                        exit_code: (phase == ExecutionPhase::Succeeded).then_some(0),
+                        failure: None,
+                        cleanup_errors: Vec::new(),
+                    },
+                );
+                state.executions.executions.insert(
+                    execution_id.clone(),
+                    Execution {
+                        id: execution_id.clone(),
+                        operation_id: operation_id.clone(),
+                        workspace_id: workspace_id.clone(),
+                        manager_id: manager_id.clone(),
+                        request_digest: request_digest.clone(),
+                        detached: false,
+                        phase,
+                        roots: BTreeMap::from([("command".into(), generation.clone())]),
+                        nodes: BTreeSet::from([generation.clone()]),
+                        service_references: BTreeSet::new(),
+                        references_released: false,
+                        reason: None,
+                        failure: None,
+                        configuration_digest: None,
+                        command_kind: None,
+                        timeout_ms: None,
+                        binding: None,
+                        agent_kind: Some("codex".into()),
+                        finished: None,
+                    },
+                );
+                Ok(())
+            })
+            .unwrap();
+        let root_path = store.root.clone();
+        (temp, root_path, execution_id, workspace_id)
+    }
+
+    #[test]
+    fn owner_gone_refuses_relayed_and_running_executions_instead_of_emitting_exited() {
+        let (_temp, root, id, _) = execution_fixture(true, ExecutionPhase::Running);
+        let request = Request::new(Mode::Watch, &id, &[], &[], None, Some(1000)).unwrap();
+        let error = owner_gone(
+            &root,
+            &request,
+            None,
+            Error::new("terminal_missing", "the agent terminal is unavailable"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "agent_capability", "{error:?}");
+        assert!(error.message.contains("agent_run"), "{error:?}");
+
+        let (_temp, root, id, workspace_id) = execution_fixture(false, ExecutionPhase::Running);
+        let request = Request::new(Mode::Watch, &id, &[], &[], None, Some(1000)).unwrap();
+        for prior in [
+            None,
+            Some(json!({"workspace_id": workspace_id, "kind": "codex"})),
+        ] {
+            let error = owner_gone(
+                &root,
+                &request,
+                prior,
+                Error::new("terminal_missing", "the agent terminal is unavailable"),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "terminal_missing", "{error:?}");
+            assert!(error.message.contains("still running"), "{error:?}");
+        }
+
+        for settled in [ExecutionPhase::Stopping, ExecutionPhase::Succeeded] {
+            let (_temp, root, id, workspace_id) = execution_fixture(false, settled);
+            let request = Request::new(Mode::Watch, &id, &[], &[], None, Some(1000)).unwrap();
+            let ended = owner_gone(
+                &root,
+                &request,
+                None,
+                Error::new("terminal_missing", "the agent terminal is unavailable"),
+            )
+            .unwrap();
+            assert_eq!(ended["closed"], true);
+            assert_eq!(ended["sealed"], true);
+            assert_eq!(ended["workspace_id"], workspace_id);
+        }
+    }
 }

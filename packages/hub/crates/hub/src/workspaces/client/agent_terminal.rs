@@ -349,9 +349,11 @@ impl<'a> Launch<'a> {
                 json!({"reason": NOT_OBSERVABLE}),
             ));
         }
+        let initial_size = window();
         let terminal = Arc::new(Terminal {
             state: Mutex::new(State {
                 journal,
+                attached_size: Some(resize(initial_size.rows, initial_size.cols)),
                 // Give Codex a bounded startup window to emit its first OSC 7501
                 // report without resetting on non-OSC redraws.
                 codex_grace_until: (self.kind == "codex").then(|| Instant::now() + QUIET),
@@ -634,6 +636,10 @@ struct State {
     /// Whether the latest observed terminal progress report shows a running
     /// turn; it outlives the retained bytes during a long turn.
     running: bool,
+    /// Whether a Claude screen update since the last `track()` poll positively
+    /// showed a running turn (`Busy::Working`), so fast spinner ticks never
+    /// hide a transition that resolves a pending prompt or marks a turn.
+    claude_worked: bool,
     /// Latest Codex OSC 7501 status report; outlives the retained bytes during
     /// a long turn and clears on private attachment or `state=clear`.
     codex_status: Option<codex::terminal::Status>,
@@ -668,6 +674,16 @@ impl State {
                 .max(observed);
             if let Some(running) = observer.progress(&self.output[start..]) {
                 self.running = running;
+            }
+            // Once a poll interval has seen a working frame, later chunks
+            // cannot unset it, so skip reparsing the frame on every chunk.
+            if !self.claude_worked
+                && matches!(
+                    observer.input_ready(&self.output[observed..], self.running),
+                    Err(TerminalBusy::Working)
+                )
+            {
+                self.claude_worked = true;
             }
         } else if kind == "codex" {
             let start = before
@@ -727,6 +743,7 @@ impl State {
     fn reset_codex_observation(&mut self, grace: bool) {
         let end = self.start + self.output.len() as u64;
         self.observed_from = end;
+        self.claude_worked = false;
         self.codex_scanned_to = end;
         self.codex_status = None;
         self.codex_pending.clear();
@@ -1155,10 +1172,14 @@ impl Sessions {
                 error
                     .context
                     .insert("workspace_id".into(), json!(execution.workspace_id));
-                error.context.insert(
-                    "attach_command".into(),
-                    json!(crate::features::agents::attach_command(root, id)),
-                );
+                if crate::features::agents::read::is_relayed_execution(&registry, execution) {
+                    error.message = crate::features::agents::RELAY_OBSERVATION_HINT.into();
+                } else {
+                    error.context.insert(
+                        "attach_command".into(),
+                        json!(crate::features::agents::attach_command(root, id)),
+                    );
+                }
             }
             error
         })?;
@@ -1405,6 +1426,45 @@ fn capture(terminal: &Terminal) {
     }
 }
 
+/// Screens to feed into `ScreenWatch` on one `track()` poll, preserving fast
+/// transitions that arrived between polls.
+fn collect_screens(terminal: &Terminal, state: &mut State, now: Instant) -> Vec<Screen> {
+    let mut screens_to_apply = Vec::new();
+    if terminal.kind == "codex" && state.capture_unavailable().is_none() {
+        screens_to_apply.extend(state.codex_pending.drain(..));
+        if let Some(last @ Screen::Attention { .. }) = screens_to_apply.last_mut()
+            && let Some(live @ Screen::Attention { .. }) = terminal.read_screen(state, now)
+        {
+            *last = live;
+        }
+    } else if terminal.screen_observer().is_some()
+        && state.capture_unavailable().is_none()
+        && !state.closed
+    {
+        let saw_working = std::mem::take(&mut state.claude_worked);
+        let current = terminal.read_screen(state, now);
+        // Preserve any observed Working frame before Idle, Attention, or
+        // Unknown so prompt resolution and turn start are never lost if a
+        // later redraw arrives before the poll.
+        if saw_working {
+            screens_to_apply.push(Screen::Working);
+        }
+        if let Some(screen) = current
+            && !(saw_working && matches!(screen, Screen::Working | Screen::Running))
+        {
+            screens_to_apply.push(screen);
+        }
+        return screens_to_apply;
+    }
+    if screens_to_apply.is_empty()
+        && !state.closed
+        && let Some(screen) = terminal.read_screen(state, now)
+    {
+        screens_to_apply.push(screen);
+    }
+    screens_to_apply
+}
+
 /// Journals the terminal's screen and workspace task milestones every poll
 /// until it closes, then the task's last changes, and seals the journal.
 fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
@@ -1415,23 +1475,7 @@ fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
         let closed = {
             let mut state = terminal.state();
             if terminal_turn_observable(&terminal.kind) {
-                let mut screens_to_apply = Vec::new();
-                if terminal.kind == "codex" && state.capture_unavailable().is_none() {
-                    screens_to_apply.extend(state.codex_pending.drain(..));
-                    if let Some(last @ Screen::Attention { .. }) = screens_to_apply.last_mut()
-                        && let Some(live @ Screen::Attention { .. }) =
-                            terminal.read_screen(&state, Instant::now())
-                    {
-                        *last = live;
-                    }
-                }
-                if screens_to_apply.is_empty()
-                    && !state.closed
-                    && let Some(screen) = terminal.read_screen(&state, Instant::now())
-                {
-                    screens_to_apply.push(screen);
-                }
-                for screen in screens_to_apply {
+                for screen in collect_screens(terminal, &mut state, Instant::now()) {
                     for event in screens.update(screen) {
                         state.journal.push(event);
                     }
@@ -1526,15 +1570,57 @@ fn serve_operator(
                         }
                     }
                 }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) if accept_retryable(&error) => {}
                 Err(_) => break,
             }
         }
     });
 }
 
+/// Whether a failed nonblocking `accept` leaves the listener usable: nothing
+/// pending, a signal, or a peer that gave up before being accepted.
+fn accept_retryable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+    )
+}
+
 fn connect_operator(path: &Path, missing: &str) -> Result<UnixStream> {
-    let stream = UnixStream::connect(path).map_err(|_| Error::new("terminal_missing", missing))?;
+    let stream = loop {
+        let error = match UnixStream::connect(path) {
+            Ok(stream) => break stream,
+            Err(error) => error,
+        };
+        match error.kind() {
+            io::ErrorKind::Interrupted => {}
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+                return Err(Error::new("terminal_missing", missing));
+            }
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+                return Err(Error::new(
+                    "terminal_busy",
+                    "the terminal owner did not answer in time",
+                ));
+            }
+            io::ErrorKind::PermissionDenied => {
+                // Keep terminal-socket recovery specific here; do not set
+                // `manager_access_denied`, which appends manager/task advice.
+                return Err(Error::new(
+                    "io_error",
+                    format!(
+                        "OS denied access to the Hub agent terminal socket before connecting: {error}. Follow milestones with MCP agent_wait or retry from a terminal with access to Hub sockets."
+                    ),
+                ));
+            }
+            _ => {
+                return Err(Error::new(
+                    "io_error",
+                    format!("could not connect to the agent terminal socket: {error}"),
+                ));
+            }
+        }
+    };
     canonic_process_kit::endpoint::check_peer(&stream)
         .map_err(|_| Error::new("terminal_peer", "could not verify the terminal owner"))?;
     Ok(stream)
@@ -1654,7 +1740,7 @@ fn handshake(
         if state.capture_paused {
             state.capture_paused = false;
             state.reset_codex_observation(true);
-            let size = state.attached_size.take();
+            let size = state.attached_size;
             drop(state);
             refresh_screen(terminal, size)?;
         }
@@ -1694,8 +1780,9 @@ fn relay_input(terminal: &Terminal, stream: &UnixStream) {
     end_attachment(terminal, stream);
 }
 
-// Trigger a fresh Claude frame without typing into an unknown prompt. The
-// final size is the operator's, even if the application coalesces SIGWINCH.
+// Trigger a fresh Claude frame without typing into an unknown prompt. Wait
+// briefly for the child to observe the first SIGWINCH before restoring the
+// operator's size so the kernel or TUI does not coalesce both into a no-op.
 fn refresh_screen(terminal: &Terminal, size: Option<[u8; 4]>) -> Result<()> {
     if terminal.kind == "claude"
         && let Some([a, b, c, d]) = size
@@ -1703,7 +1790,15 @@ fn refresh_screen(terminal: &Terminal, size: Option<[u8; 4]>) -> Result<()> {
         let rows = u16::from_be_bytes([a, b]);
         let cols = u16::from_be_bytes([c, d]);
         let alternate = if rows > 1 { rows - 1 } else { 2 };
+        let before = terminal.state().changed;
         terminal.send(RESIZE, &resize(alternate, cols))?;
+        let deadline = Instant::now() + Duration::from_millis(150);
+        while Instant::now() < deadline {
+            if terminal.state().changed != before {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
         terminal.send(RESIZE, &resize(rows, cols))?;
     }
     Ok(())
@@ -1714,7 +1809,7 @@ fn end_attachment(terminal: &Terminal, stream: &UnixStream) {
     let mut state = terminal.state();
     state.operator = None;
     if !state.capture_paused && terminal.kind == "claude" {
-        let size = state.attached_size.take();
+        let size = state.attached_size;
         drop(state);
         let _ = refresh_screen(terminal, size);
     } else if !state.capture_paused && terminal.kind == "codex" {
@@ -1852,7 +1947,17 @@ fn attach_mode(root: &Path, id: &str, mode: u8) -> Result<u8> {
         ));
     }
     let path = socket_path(root, id)?;
-    let (stream, payload) = connect_attachment(&path, mode)?;
+    let (stream, payload) = connect_attachment(&path, mode).map_err(|error| {
+        if error.code == "terminal_missing"
+            && crate::features::agents::read::is_relayed_execution_at(root, id)
+        {
+            return Error::new(
+                "terminal_attach",
+                crate::features::agents::RELAY_OBSERVATION_HINT,
+            );
+        }
+        error
+    })?;
     if mode == RESUME_CAPTURE {
         return Ok(0);
     }
@@ -1918,18 +2023,26 @@ fn connect_attachment(path: &Path, mode: u8) -> Result<(UnixStream, Vec<u8>)> {
             // Retrying attachment changes no launch inputs and starts no execution.
             return connect_attachment(path, ATTACH);
         }
-        if observe_at(path, &json!({}), HANDSHAKE_TIMEOUT)
-            .is_ok_and(|observed| observed["closed"] == true)
-        {
-            return Err(Error::new(
-                "terminal_missing",
-                "the agent terminal is unavailable",
-            ));
-        }
-        return Err(Error::new(
-            "terminal_attach",
-            "the terminal closed or its input is busy; retry when idle",
-        ));
+        return Err(match observe_at(path, &json!({}), HANDSHAKE_TIMEOUT) {
+            Err(error) if error.code == "agent_capability" => {
+                Error::new("terminal_attach", error.message)
+            }
+            Ok(observed) if observed["closed"] == true => {
+                Error::new("terminal_missing", "the agent terminal is unavailable")
+            }
+            Ok(observed) if observed["reason"] == "operator_attached" => Error::new(
+                "terminal_attach",
+                "another operator is already attached to this terminal; detach there and retry",
+            ),
+            Ok(observed) if observed["reason"] == "output_active" => Error::new(
+                "terminal_attach",
+                "the terminal input is busy delivering a message; retry when idle",
+            ),
+            _ => Error::new(
+                "terminal_attach",
+                "the terminal closed or its input is busy; retry when idle",
+            ),
+        });
     };
     Ok((stream, payload))
 }
@@ -2105,6 +2218,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises end-to-end Claude prompt gating and readiness states in one test"
+    )]
     fn messages_respect_claude_prompt_setting_and_readiness() {
         let sessions = Sessions::default();
         let temp = tempfile::tempdir().unwrap();
@@ -2771,5 +2888,179 @@ mod tests {
         assert!(position.is_some_and(|offset| (8189..=8192).contains(&offset)));
         let (_, position) = state.page(position, 4).unwrap();
         assert!(position.is_some_and(|offset| offset >= 8190));
+    }
+
+    #[test]
+    fn claude_working_transition_overwritten_by_spinner_ticks_resolves_pending_prompt() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let terminal = Terminal {
+            state: Mutex::new(State {
+                journal: Journal::new(
+                    "fedcba9876543210fedcba9876543210".into(),
+                    "0123456789abcdef0123456789abcdef",
+                    "workspace",
+                    "claude",
+                ),
+                ..State::default()
+            }),
+            stream,
+            output_scope: crate::features::pagination::scope("agent_terminal_read", &"resolve")
+                .unwrap(),
+            workspace: "workspace".into(),
+            kind: "claude".into(),
+            checkout: "fixture".into(),
+            config: None,
+            permission_mode: None,
+        };
+        let mut watch = ScreenWatch::default();
+        let elicitation = concat!(
+            "\x1b[?2026h",
+            "MCP server \u{201c}hub\u{201d} requests your input\r\n",
+            "Claude Code approval \u{b7} execution 0123456789abcdef0123456789abcdef\r\n",
+            "Allow \"Bash\" once?\r\n",
+            "  Accept    \u{276f} Decline\r\n",
+            "\u{2191}/\u{2193} to navigate \u{b7} esc to answer later\x1b[?2026l",
+        );
+        {
+            let mut state = terminal.state();
+            state.append("claude", elicitation.as_bytes());
+            state.changed = Instant::now().checked_sub(QUIET);
+            for screen in collect_screens(&terminal, &mut state, Instant::now()) {
+                for event in watch.update(screen) {
+                    state.journal.push(event);
+                }
+            }
+            assert_eq!(
+                state.journal.pending().unwrap()["kind"],
+                "approval",
+                "MCP elicitation should enter pending needs_input"
+            );
+            // User answers the prompt: Claude draws "esc to interrupt" and
+            // immediately overwrites it with spinner ticks before the next poll.
+            state.append(
+                "claude",
+                b"\x1b]9;4;3;\x07\x1b[?2026hworking (esc to interrupt)\x1b[?2026l",
+            );
+            state.append("claude", b"\x1b[?2026h\xe2\x9c\xb6 7\x1b[?2026l");
+            for screen in collect_screens(&terminal, &mut state, Instant::now()) {
+                for event in watch.update(screen) {
+                    state.journal.push(event);
+                }
+            }
+            assert!(
+                state.journal.pending().is_none(),
+                "working transition must resolve pending needs_input even after spinner redraws"
+            );
+            // Repeat with an unrecognized final frame after Working: the
+            // observed Working must still resolve pending needs_input before
+            // recording the Unknown screen.
+            state.append("claude", elicitation.as_bytes());
+            state.changed = Instant::now().checked_sub(QUIET);
+            for screen in collect_screens(&terminal, &mut state, Instant::now()) {
+                for event in watch.update(screen) {
+                    state.journal.push(event);
+                }
+            }
+            assert!(state.journal.pending().is_some());
+            state.append(
+                "claude",
+                b"\x1b]9;4;3;\x07\x1b[?2026hworking (esc to interrupt)\x1b[?2026l",
+            );
+            state.append(
+                "claude",
+                b"\x1b]9;4;0;\x07\x1b[?2026h\xe2\x9c\xbb Baked for 1m 12s\x1b[?2026l",
+            );
+            state.changed = Instant::now().checked_sub(QUIET);
+            let mut saw_unknown = false;
+            for screen in collect_screens(&terminal, &mut state, Instant::now()) {
+                if matches!(screen, Screen::Unknown(_)) {
+                    saw_unknown = true;
+                }
+                for event in watch.update(screen) {
+                    state.journal.push(event);
+                }
+            }
+            assert!(saw_unknown, "unknown screen diagnostic must be preserved");
+            assert!(
+                state.journal.pending().is_none(),
+                "working transition must resolve pending needs_input even before an unrecognized frame"
+            );
+        }
+    }
+
+    #[test]
+    fn relay_observation_endpoint_reports_permission_mode_and_refuses_watch_and_attach() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let path = temp.path().join("relay.sock");
+        let listener = Listener::bind(path.clone()).unwrap();
+        let _owner = permission_observation::serve(
+            listener,
+            &Selection::Auto(&["--permission-mode", "auto"]),
+        )
+        .unwrap();
+        let mut report = json!({"source": "terminal"});
+        permission_observation::read(&path, HANDSHAKE_TIMEOUT, &mut report);
+        assert_eq!(report["permission_mode"], "auto", "{report}");
+        let watch_err = observe_at(&path, &json!({"since": null}), HANDSHAKE_TIMEOUT).unwrap_err();
+        assert_eq!(watch_err.code, "agent_capability", "{watch_err:?}");
+        assert!(watch_err.message.contains("agent_run"), "{watch_err:?}");
+        let attach_err = connect_attachment(&path, ATTACH).unwrap_err();
+        assert_eq!(attach_err.code, "terminal_attach", "{attach_err:?}");
+        assert!(attach_err.message.contains("agent_run"), "{attach_err:?}");
+    }
+
+    #[test]
+    fn connect_operator_distinguishes_permission_denied_from_missing_terminal() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let missing = connect_operator(&temp.path().join("absent.sock"), "missing").unwrap_err();
+        assert_eq!(missing.code, "terminal_missing", "{missing:?}");
+        let locked = temp.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let socket = locked.join("exec.sock");
+        let _listener = Listener::bind(socket.clone()).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = connect_operator(&socket, "missing");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.code, "io_error", "{error:?}");
+        assert!(!error.manager_access_denied, "{error:?}");
+        assert!(error.message.contains("agent_wait"), "{error:?}");
+    }
+
+    #[test]
+    fn refresh_screen_waits_for_resize_redraw_and_restores_size() {
+        let (stream, peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).unwrap();
+        let terminal = Arc::new(Terminal {
+            state: Mutex::new(State {
+                attached_size: Some(resize(40, 120)),
+                ..State::default()
+            }),
+            stream,
+            output_scope: crate::features::pagination::scope("agent_terminal_read", &"refresh")
+                .unwrap(),
+            workspace: "workspace".into(),
+            kind: "claude".into(),
+            checkout: "fixture".into(),
+            config: None,
+            permission_mode: None,
+        });
+        let peer_terminal = Arc::clone(&terminal);
+        thread::scope(|scope| {
+            let reader = scope.spawn(move || {
+                let first = read_frame(&peer).unwrap().unwrap();
+                // Simulate Claude redrawing in response to the first SIGWINCH.
+                peer_terminal
+                    .state()
+                    .append("claude", b"\x1b[2K ? for shortcuts");
+                let second = read_frame(&peer).unwrap().unwrap();
+                (first, second)
+            });
+            let size = terminal.state().attached_size;
+            refresh_screen(&terminal, size).unwrap();
+            let (first, second) = reader.join().unwrap();
+            assert_eq!(first, (RESIZE, resize(39, 120).to_vec()));
+            assert_eq!(second, (RESIZE, resize(40, 120).to_vec()));
+        });
     }
 }
