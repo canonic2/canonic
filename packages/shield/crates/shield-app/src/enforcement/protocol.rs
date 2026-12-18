@@ -1036,11 +1036,15 @@ fn evaluate_inner(
         _ => owns_context(root, &cwd),
     };
     // Shell programs can write relative to their cwd without naming a target.
-    // File and web tools retain their operation-specific policy checks.
+    // File, web and MCP tools retain their operation-specific policy checks;
+    // an MCP server runs in its own folder whatever the agent's cwd.
     let approved_cwd = native.is_some()
         && matches!(
             &input.operation,
-            Operation::Shell { .. } | Operation::File { .. } | Operation::Web { .. }
+            Operation::Shell { .. }
+                | Operation::File { .. }
+                | Operation::Web { .. }
+                | Operation::Mcp { .. }
         )
         && !valid_scope
         && snapshot.allows_external_cwd(&cwd, !matches!(&input.operation, Operation::Shell { .. }));

@@ -255,7 +255,11 @@ pub(super) fn project_layers(root: &Path, cwd: &Path) -> Result<Vec<PathBuf>, Er
     let cwd = cwd.canonicalize()?;
     let relative = cwd
         .strip_prefix(&root)
-        .map_err(|_| Error::Invalid("MCP working directory is outside the bound project"))?;
+        .map_err(|_| {
+            Error::Invalid(
+                "the agent's working directory is outside the bound project; change back to the project folder",
+            )
+        })?;
     let mut layers = vec![root.clone()];
     let mut directory = root;
     for part in relative.components() {
