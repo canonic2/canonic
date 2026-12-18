@@ -254,9 +254,7 @@ pub(crate) fn call(name: &str, args: &Value) -> Result<Value> {
 fn compact_preview(plan: &mut Value, discovery: &Discovery) {
     if let Some(fields) = plan.as_object_mut() {
         fields.remove("discovery");
-        fields.retain(|_, value| {
-            !value.is_null() && !value.as_array().is_some_and(Vec::is_empty)
-        });
+        fields.retain(|_, value| !value.is_null() && !value.as_array().is_some_and(Vec::is_empty));
     }
     if discovery.candidates.is_empty() || discovery.truncated {
         plan["nextAction"] = json!("project_discover");
