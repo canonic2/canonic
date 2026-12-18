@@ -1,5 +1,23 @@
 # Testrun changelog
 
+## 0.25.0
+
+### Browsers
+
+- Run isolated Chrome, Firefox and WebKit on Ubuntu 26.04 x86_64, with the documented systemd user-manager and browser-library prerequisites. Headed launches require a graphical session.
+- Record browser video on Linux. Owned Firefox launches prepare capture support privately; attached Firefox on Linux and headed Firefox on Windows omit preview coordinate authority when content placement cannot be verified.
+- Chrome actions that navigate settle when the new document commits and report `documentReplaced`. Later batch steps act on the new document, and page-level URL postconditions follow the main frame through navigation.
+- Chrome dialogs wait for an answer instead of being dismissed automatically. New page work reports `DIALOG_PENDING` without sending input, and a failed answer leaves the dialog available for retry. Navigation to Chrome's network error page reports `NAVIGATION_FAILED` with the unreachable URL.
+- Finish Windows browser disconnects when the driver's browser-kill helper stalls, terminating the owned browser process tree and reporting forced cleanup.
+
+### Setup and first interactions
+
+- Repeat `testrun setup` quietly when the selected registration is verified unchanged. Use `testrun mcp setup` or explicit agent names to change the selection. Matching shared definitions remain unowned, and interactive setup can offer reviewed publication through Hub.
+- Repeat plain `testrun init` to validate existing settings without rewriting them. Project discovery can suggest conventional Xcode, Android, React Native and Flutter debug build recipes without running project scripts.
+- Check local project settings with `testrun doctor` without selecting a device. Pass a mobile target ID for device readiness checks.
+- Request compact target lists, receive the first observation with a ready mobile connection, and use bounded waits and compact status when connecting programs or following builds.
+- Reuse verified browser runtimes. When a download is needed, terminal startup reviews its size and asks for confirmation; use `--download-runtime` for an approved unattended download.
+
 ## 0.24.0
 
 ### Downloads
