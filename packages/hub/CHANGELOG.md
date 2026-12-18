@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.90.0
+
+- Breaking change: `hub workspace remove` and `workspace_remove` also delete the removed-workspace record (goal, plan, notes, results and agents) once the checkout and data are gone, including with `--no-wait`. Add `--keep record`, or `keep: ["record"]` over MCP, to keep it. Keeping the checkout or data, a partial removal and a removal from inside the workspace still keep the record.
+- Breaking change: `agent_message` can answer recognized question and approval prompts in a Claude Code terminal by default. Set `agent_input.block_on_prompt: true` in `hub.yml` or `hub.local.yml` to refuse messages at those prompts.
+- See where agent tokens and time go with `hub report summary`, `hub report compare` and `hub report benchmark`, also available as `report_summary`, `report_compare` and `report_benchmark`. Group and filter by agent, model, skill, role, category or time, and use `benchmark --check` to exit 1 when a group regresses.
+- `hub report export` writes runs as CSV, JSONL or Markdown, without prompts, responses or native session IDs.
+- Run reports add token counts that are comparable across agents, beside the raw counters. A Claude turn that ends without a result keeps the usage streamed so far, with `partial` coverage.
+- Choose which Hub MCP tools ask before running with `approvals` in the project's shared agent configuration (`config.yml`): `ask` reviews each call, and `allow` turns off a tool's own review. `setup` and calls that may end the agent's own session always ask. Reconnect the Hub MCP server after changing it.
+- Workspace removal deletes squash- and rebase-merged branches even after the target branch changed the same lines again. Custom Git merge drivers can no longer make unmerged work look merged.
+- Workspace removal continues when a retained volume's Docker engine cannot be reached, reports the error and a retry if the volume could not be deleted, and lists branches it kept under `kept_branches`. It no longer asks for a second review when stopping services only deleted files the review already listed.
+- On macOS, trace hooks add less delay to agent sessions in projects with a long history, and stop waiting for a busy trace store after 2 seconds.
+- A task that fails its integrity check now names the check, the file and both values.
+
 ## 0.89.0
 
 - `hub workspace create` and `workspace_create` accept a branch, pull request or task instead of a name: a local or remote branch, a GitHub pull request or issue URL, `owner/repo#number`, or a full Trello card URL. Hub derives the workspace name and branch from the reference, checks out a pull request's head (including fork pull requests), and uses an issue's title and URL as the task goal and description. Explicit `--branch`, revision, goal and description options still take precedence. GitHub references need an authenticated `gh` and one matching project remote.
