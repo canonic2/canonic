@@ -295,6 +295,7 @@ fn shell(root: &Path, agent: &str, command: &str) -> Value {
 
 /// A Claude shell call in auto mode, where Shield review turns Asks into
 /// refusals with one-time approval.
+#[cfg(not(windows))]
 fn claude_auto(root: &Path, command: &str) -> Value {
     hook(
         root,
