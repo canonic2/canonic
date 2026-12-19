@@ -530,9 +530,9 @@ included, and follows no descendant links; without a path it checks the working
 directory. `--include`, `--exclude` and `--exclude-dir` are accepted but do not
 narrow the checked footprint. An unquoted `--include=*.prisma` reaches grep
 unchanged when no file in the working directory matches it, as in the shell;
-when a file does match, Shield asks you to quote the wildcard so grep receives
-it literally, for example `--include='*.prisma'`. Options can follow the operands, as in
-`grep -n PATTERN -A 45 FILE`, when the option and a separate value name no
+when a file does match, Shield asks for a rewrite that quotes every such filter
+so grep receives it literally, for example `--include='*.prisma'`. Options can
+follow the operands, as in `grep -n PATTERN -A 45 FILE`, when the option and a separate value name no
 existing path; under `POSIXLY_CORRECT` grep would read those words as files.
 `-R`, BSD `-S`/`-O`, a bare `-C` or `--context`
 (write `-C3` or `--context=3`), ambiguous abbreviations and options outside the
@@ -951,11 +951,12 @@ for the code the rule trusts. So don't set `trust_execution` on a rule for a
 command that reads code from its input, such as an interactive interpreter
 (`python3 manage.py shell`) or a script operand of `-`.
 
-Pipeline stages run at the same time, so Shield doesn't know whether another
-stage changes files while a stage starts. A rule that checks files, like the
-`project-tools` example above, therefore asks when its command is a pipeline
-stage; run that command on its own or in a list instead. A rule without file
-checks, like one that lists `tools/check.mjs` as an exact argument, works as a
+Pipeline stages run at the same time, so one stage can change files while another
+starts. When every stage is a command Shield knows only reads, such as
+`rg TODO src | head -50`, file checks work as they do for a single command. An
+interpreter can change files, so a rule that checks files, like the
+`project-tools` example above, asks when its command is a pipeline stage; run
+that command on its own or in a list instead. A rule without file checks, like one that lists `tools/check.mjs` as an exact argument, works as a
 stage: it can allow `node tools/check.mjs | head` when another rule allows
 `head`.
 

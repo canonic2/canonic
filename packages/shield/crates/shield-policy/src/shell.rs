@@ -52,7 +52,7 @@ type Evaluated = (CandidateEvaluation, Option<PolicyRequest>);
 const TRUSTED_LAUNCH: &str = "trusted-launched-program";
 use report::{Data, Facts as ReportFacts, Invocation, Parent as SourceParent, Transition};
 use serde_json::{Value, json};
-use state::{FunctionBinding, State, state_effect, taint};
+use state::{FunctionBinding, State, may_change_files, state_effect, taint};
 use std::{collections::BTreeMap, rc::Rc};
 use structure::Node;
 use words::literal_words;
@@ -475,7 +475,7 @@ impl Analysis<'_> {
         );
         // A grep filter the shell would replace with file names is almost
         // never meant; keep the rewrite that quotes it.
-        let grep_filter = expansion::quoted_grep_glob(words).is_some();
+        let grep_filter = expansion::quoted_grep_globs(words).is_some();
         let mut size = directory.physical.len() + self.context.project.len();
         let mut result = Vec::with_capacity(words.len());
         for word in words {
@@ -1113,7 +1113,7 @@ impl Analysis<'_> {
                 )?;
                 state_effect(name, None, state);
                 // Unknown operands can still name links or renames.
-                if filesystem_may_change(&[name.to_owned()], false) {
+                if unknown_operands_may_change(name) {
                     state.filesystem_mutation();
                 }
                 state.command_outcomes();
@@ -1218,11 +1218,12 @@ impl Analysis<'_> {
                         context: ReportFacts::cwd(!state.cwd_unknown)
                             .environment(!state.environment_unknown)
                             .arguments(false),
-                        rewrite: expansion::quoted_grep_glob(words)
+                        rewrite: expansion::quoted_grep_globs(words)
                             .map(ArgumentRewrite::QuoteGrepGlob)
                             .or_else(|| {
                                 words
                                     .iter()
+                                    .filter(|word| expansion::grep_filter(word).is_none())
                                     .find_map(glob::pattern)
                                     .map(|pattern| ArgumentRewrite::ListFiles(pattern.to_owned()))
                             })
@@ -1995,7 +1996,7 @@ impl Analysis<'_> {
                 if words[0]
                     .literal
                     .as_ref()
-                    .is_none_or(|name| filesystem_may_change(std::slice::from_ref(name), false))
+                    .is_none_or(|name| unknown_operands_may_change(name))
                 {
                     external.filesystem_mutation();
                 }
@@ -2809,7 +2810,14 @@ fn filesystem_may_change(words: &[String], syntax_check: bool) -> bool {
     !crate::location::text_read_only(
         &words[0],
         &words[1..].iter().map(String::as_str).collect::<Vec<_>>(),
-    )
+    ) && !crate::location::inspects_only(&words[0], Some(&words[1..]))
+}
+
+/// As [`filesystem_may_change`], for a known program whose operands are not.
+fn unknown_operands_may_change(name: &str) -> bool {
+    !crate::location::inspects_only(name, None)
+        && (matches!(name.rsplit('/').next(), Some("find" | "rg" | "git"))
+            || filesystem_may_change(&[name.to_owned()], false))
 }
 
 fn parent_directory_builtin(words: &[String]) -> bool {

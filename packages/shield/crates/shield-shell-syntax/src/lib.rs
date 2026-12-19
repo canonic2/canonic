@@ -17,7 +17,8 @@ pub use words::{assignment, identifier, literal_words};
 pub enum Dialect {
     /// POSIX quoting for the bounded literal subset.
     Posix,
-    /// Bash quoting for the bounded literal subset; history syntax is opaque.
+    /// Bash quoting for the bounded literal subset. `!` is literal: submitted
+    /// commands run in noninteractive shells, which expand no history.
     Bash,
     /// Common-version literal native PowerShell invocations and sequences.
     Powershell,

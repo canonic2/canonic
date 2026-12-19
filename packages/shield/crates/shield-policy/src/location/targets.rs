@@ -47,6 +47,19 @@ fn system_leaf(executable: &str) -> &str {
         .unwrap_or(executable)
 }
 
+/// See [`super::inspects_only`]. No option of the first group writes a file or
+/// starts a program. The others have options that do, so their arguments must
+/// be known and stay inside the modeled forms.
+pub(super) fn inspects_only(executable: &str, arguments: Option<&[String]>) -> bool {
+    match (system_leaf(executable), arguments) {
+        ("cat" | "head" | "tail" | "wc" | "ls" | "grep", _) => true,
+        ("find", Some(arguments)) => find_metadata_listing(arguments),
+        ("rg", Some(arguments)) => rg_parse(arguments).modeled,
+        ("git", Some(arguments)) => super::git::inspects_only(arguments),
+        _ => false,
+    }
+}
+
 /// `alone` reports that the request runs no other operation, which lets a
 /// missing in-place input count as absent; see [`super::text::collect`].
 /// `stable` means shell effects have not invalidated missing-path observations;

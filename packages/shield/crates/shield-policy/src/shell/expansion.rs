@@ -19,8 +19,8 @@ pub(super) fn unresolved_quoted_variable(words: &[Word]) -> Option<&str> {
     (name.len() <= 128 && super::words::identifier(name)).then_some(name)
 }
 
-/// Suggest literal quoting when a grep filter is the only unresolved argument.
-pub(super) fn quoted_grep_glob(words: &[Word]) -> Option<String> {
+/// Suggest literal quoting when grep filters are the only unresolved arguments.
+pub(super) fn quoted_grep_globs(words: &[Word]) -> Option<String> {
     let (command, arguments) = words.split_first()?;
     if !matches!(
         command.literal.as_deref()?,
@@ -28,29 +28,37 @@ pub(super) fn quoted_grep_glob(words: &[Word]) -> Option<String> {
     ) {
         return None;
     }
-    let index = arguments.iter().position(|word| word.literal.is_none())?;
-    let word = &arguments[index];
-    if !matches!(word.fragments.as_slice(), [fragment] if fragment.kind == "unquoted")
-        || arguments[..index]
-            .iter()
-            .any(|word| word.literal.as_deref() == Some("--"))
-        || arguments[index + 1..]
-            .iter()
-            .any(|word| word.literal.is_none())
+    let end = arguments
+        .iter()
+        .position(|word| word.literal.as_deref() == Some("--"))
+        .unwrap_or(arguments.len());
+    let (options, operands) = arguments.split_at(end);
+    if operands.iter().any(|word| word.literal.is_none()) {
+        return None;
+    }
+    let filters = options
+        .iter()
+        .filter(|word| word.literal.is_none())
+        .map(grep_filter)
+        .collect::<Option<Vec<_>>>()?;
+    (!filters.is_empty()).then(|| filters.join(" "))
+}
+
+/// The quoted form of one unquoted grep file filter that holds a wildcard.
+pub(super) fn grep_filter(word: &Word) -> Option<String> {
+    if word.literal.is_some()
+        || !matches!(word.fragments.as_slice(), [fragment] if fragment.kind == "unquoted")
     {
         return None;
     }
     let (option, pattern) = word.raw.split_once('=')?;
-    if !matches!(option, "--include" | "--exclude" | "--exclude-dir")
-        || pattern.len() > 100
-        || !pattern.contains(['*', '?', '['])
-        || !pattern
+    (matches!(option, "--include" | "--exclude" | "--exclude-dir")
+        && pattern.len() <= 100
+        && pattern.contains(['*', '?', '['])
+        && pattern
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-/*?[]".contains(&byte))
-    {
-        return None;
-    }
-    Some(format!("{option}='{pattern}'"))
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-/*?[]".contains(&byte)))
+    .then(|| format!("{option}='{pattern}'"))
 }
 
 /// Recognize status-only uncertainty without inventing a literal runtime value.

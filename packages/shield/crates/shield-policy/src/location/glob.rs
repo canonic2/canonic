@@ -1,9 +1,9 @@
 //! Request-scoped Bash pathname expansion of one unquoted word: the folder
-//! listing the shell itself reads, so policy decides the arguments it runs.
+//! listings the shell itself reads, so policy decides the arguments it runs.
 
 use super::{ReadAccess, WorkingFiles, protected_roots, resolve_existing};
 use crate::policy::Error;
-use std::{fs, path::Path};
+use std::{fs, io::ErrorKind, path::Path};
 
 const ENTRIES: usize = 4096;
 const MATCHES: usize = 256;
@@ -11,9 +11,9 @@ const STARS: usize = 8;
 
 /// Expand `pattern` as Bash does with its default options. Nothing matching
 /// keeps the word, since Bash then passes it unchanged. `None` means the
-/// result could not be established: a wildcard in a folder name, a folder
-/// outside the approved read roots, a denied or protected folder, matching
-/// that depends on the locale, or more entries than the bound.
+/// result could not be established: a folder to list outside the approved read
+/// roots, a denied or protected one, matching that depends on the locale, or
+/// more entries than the bound, counted over every folder listed.
 pub(crate) fn expand(
     pattern: &str,
     cwd: &Path,
@@ -22,55 +22,60 @@ pub(crate) fn expand(
     checkpoint: &dyn Fn() -> Result<(), Error>,
 ) -> Result<Option<Vec<String>>, Error> {
     checkpoint()?;
-    let (prefix, name) = pattern
-        .rfind('/')
-        .map_or(("", pattern), |slash| pattern.split_at(slash + 1));
-    if name.is_empty()
-        || prefix.contains(['*', '?', '['])
-        || name.matches('*').count() > STARS
+    if pattern.matches('*').count() > STARS || !cwd.is_dir() {
+        return Ok(None);
+    }
+    let mut paths = vec![String::new()];
+    let mut entries = 0;
+    let mut matched = false;
+    for part in pattern.split_inclusive('/') {
+        let name = part.trim_end_matches('/');
+        if !name.contains(['*', '?', '[']) {
+            for path in &mut paths {
+                path.push_str(part);
+            }
+            // Below a matched folder, only names that exist are matches.
+            if matched {
+                paths.retain(|path| fs::symlink_metadata(cwd.join(path)).is_ok());
+            }
+            continue;
+        }
         // `.` and `..` never come from a listing, but Bash may match them.
-        || name.starts_with('.')
+        if name.starts_with('.')
             && [".", ".."]
                 .iter()
                 .any(|dot| matches(name.as_bytes(), dot.as_bytes()) != Some(false))
-    {
-        return Ok(None);
-    }
-    let folder = resolve_existing(&cwd.join(prefix));
-    if !access.approved(&folder)
-        || access.denied(&folder, false).is_some()
-        || protected_roots(scope)
-            .iter()
-            .any(|root| folder.starts_with(root))
-    {
-        return Ok(None);
-    }
-    let Ok(entries) = fs::read_dir(&folder) else {
-        return Ok(None);
-    };
-    // Only `*` matches the same names in every locale.
-    let any_name = !name.contains(['?', '[']);
-    let mut paths = Vec::new();
-    for (count, entry) in entries.enumerate() {
-        checkpoint()?;
-        let Some(entry) = entry
-            .ok()
-            .and_then(|entry| entry.file_name().into_string().ok())
-            .filter(|entry| count < ENTRIES && (any_name || entry.is_ascii()))
-        else {
+        {
             return Ok(None);
-        };
-        // A leading dot matches only a pattern's literal leading dot.
-        if entry.starts_with('.') && !name.starts_with('.') {
-            continue;
         }
-        match matches(name.as_bytes(), entry.as_bytes()) {
-            Some(true) if paths.len() < MATCHES && prefix.len() + entry.len() <= 4096 => {
-                paths.push(format!("{prefix}{entry}"));
+        matched = true;
+        let mut found = Vec::new();
+        for prefix in paths {
+            let folder = resolve_existing(&cwd.join(&prefix));
+            if !access.approved(&folder)
+                || access.denied(&folder, false).is_some()
+                || protected_roots(scope)
+                    .iter()
+                    .any(|root| folder.starts_with(root))
+            {
+                return Ok(None);
             }
-            Some(false) => {}
-            _ => return Ok(None),
+            let Some(names) = list(&folder, name, &mut entries, checkpoint)? else {
+                return Ok(None);
+            };
+            for entry in names {
+                // Only a folder, or a link to one, matches before a slash.
+                if part.ends_with('/') && !folder.join(&entry).is_dir() {
+                    continue;
+                }
+                let path = format!("{prefix}{entry}{}", &part[name.len()..]);
+                if found.len() == MATCHES || path.len() > 4096 {
+                    return Ok(None);
+                }
+                found.push(path);
+            }
         }
+        paths = found;
     }
     paths.sort_unstable();
     Ok(Some(if paths.is_empty() {
@@ -78,6 +83,46 @@ pub(crate) fn expand(
     } else {
         paths
     }))
+}
+
+/// The names in `folder` that match `pattern`; a missing folder has none.
+fn list(
+    folder: &Path,
+    pattern: &str,
+    entries: &mut usize,
+    checkpoint: &dyn Fn() -> Result<(), Error>,
+) -> Result<Option<Vec<String>>, Error> {
+    let listing = match fs::read_dir(folder) {
+        Ok(listing) => listing,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(Some(Vec::new()));
+        }
+        Err(_) => return Ok(None),
+    };
+    // Only `*` matches the same names in every locale.
+    let any_name = !pattern.contains(['?', '[']);
+    let mut names = Vec::new();
+    for entry in listing {
+        checkpoint()?;
+        *entries += 1;
+        let Some(entry) = entry
+            .ok()
+            .and_then(|entry| entry.file_name().into_string().ok())
+            .filter(|entry| *entries <= ENTRIES && (any_name || entry.is_ascii()))
+        else {
+            return Ok(None);
+        };
+        // A leading dot matches only a pattern's literal leading dot.
+        if entry.starts_with('.') && !pattern.starts_with('.') {
+            continue;
+        }
+        match matches(pattern.as_bytes(), entry.as_bytes()) {
+            Some(true) => names.push(entry),
+            Some(false) => {}
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(names))
 }
 
 /// Bash's `*`, `?` and `[...]` over ASCII names. `None` for bracket forms

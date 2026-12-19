@@ -393,13 +393,12 @@ fn reason(
     let rewrite =
         |message: &str, alternative: &str| (1, message.to_owned(), vec![alternative.to_owned()]);
     if let Some(ArgumentRewrite::ListFiles(pattern)) = operation.argument_rewrite() {
-        return (!denied).then(|| {
-            (
-                3,
-                format!("uses the shell wildcard `{pattern}`, whose files Shield could not list"),
-                vec!["List the intended files, then retry with explicit filenames.".into()],
-            )
-        });
+        // After a Deny only another form can pass; an Ask can be approved as is.
+        return Some((
+            if denied { 1 } else { 3 },
+            format!("uses the shell wildcard `{pattern}`, whose files Shield could not list"),
+            vec!["List the intended files, then retry with explicit filenames. If the program should receive the pattern itself, quote it.".into()],
+        ));
     }
     if !denied && let Some((check, name)) = operation.command_environment_ask() {
         return Some(command_environment_reason(operation, check, name));

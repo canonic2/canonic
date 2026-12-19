@@ -397,7 +397,15 @@ fn subshells_background_functions_and_lastpipe_preserve_directory_scope() {
         );
         assert_eq!(commands(&value, "acme")[0]["context"]["cwd_known"], true);
     }
+    // Bash lastpipe decides whether the pipeline's `cd` moves the shell.
     let pipeline = analyze("echo x | cd -P -- ./sub; acme read", root.path());
+    let folders: std::collections::BTreeSet<_> = commands(&pipeline, "acme")
+        .iter()
+        .map(|operation| operation["cwd"].as_str().unwrap().to_owned())
+        .collect();
+    let expected = [base.clone(), base.join("sub")].map(|path| path.to_str().unwrap().to_owned());
+    assert_eq!(folders, expected.into(), "{pipeline}");
+    let pipeline = analyze("rm -rf x | cd -P -- ./sub; acme read", root.path());
     assert_eq!(
         commands(&pipeline, "acme")[0]["context"]["cwd_known"],
         false

@@ -154,9 +154,10 @@ fn project_reader_globs_preserve_reader_and_path_policy() {
         Evaluator::new(vec![(Scope::Project, candidate)]).unwrap()
     };
     let evaluator = engine(&rules);
-    let preview = |source| super::analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
+    let preview =
+        |source: &str| super::analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
 
-    let arguments = |source| {
+    let arguments = |source: &str| {
         let result = preview(source);
         assert_eq!(result["decision"], "allow", "{source}: {result}");
         result["operations"][0]["request"]["arguments"].clone()
@@ -199,14 +200,88 @@ fn project_reader_globs_preserve_reader_and_path_policy() {
         let result = preview(source);
         assert_eq!(result["decision"], "ask", "{source}: {result}");
     }
-    let changed = preview("rm -f src/one.rs && wc -l src/*");
-    let operations = changed["operations"].as_array().unwrap();
-    assert!(
-        !operations.iter().any(|op| op["request"]["arguments"]
-            .to_string()
-            .contains("src/one.rs\",\"src/three")),
-        "{changed}"
+    let resolves = |source: &str| {
+        let report = preview(source);
+        report["operations"].as_array().unwrap().iter().any(|op| {
+            op["request"]["arguments"]
+                .to_string()
+                .contains("src/one.rs\",\"src/three")
+        })
+    };
+    // Reading, listing, searching and inspecting leave the files in place.
+    for earlier in [
+        "ls -la src",
+        "/bin/ls src",
+        "cat README.md",
+        "head -n 1 README.md",
+        "grep -rn acme src",
+        "find src -type f",
+        "rg -n acme src",
+        "git status --short",
+        "git -C src log --oneline -3",
+        "git --no-pager diff --stat",
+    ] {
+        assert!(resolves(&format!("{earlier} && wc -l src/*")), "{earlier}");
+    }
+    assert_eq!(preview("ls src && wc -l src/*")["decision"], "allow");
+    // Forms of the same programs that write files or run others do not.
+    for earlier in [
+        "rm -f src/one.rs",
+        "ln -s /acme/secret src/z",
+        "ls src > src/z",
+        "acme",
+        "./ls src",
+        "find src -type f -delete",
+        "find $ACME",
+        "rg --pre acme x src",
+        "rg $ACME",
+        "git diff --output=src/z",
+        "git diff --outp src/z",
+        "git diff --ext-diff",
+        "git -c core.fsmonitor=acme status",
+        "git checkout main",
+        "git $ACME",
+    ] {
+        assert!(!resolves(&format!("{earlier}; wc -l src/*")), "{earlier}");
+    }
+    // A wildcard in a folder name resolves through the folders that hold the
+    // rest of the path, as Bash does.
+    for (folder, file) in [
+        ("a", Some("acme.json")),
+        ("b", None),
+        (".c", Some("acme.json")),
+    ] {
+        let folder = root.path().join("packages").join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        if let Some(file) = file {
+            fs::write(folder.join(file), "{}").unwrap();
+        }
+    }
+    fs::write(root.path().join("packages/file"), "").unwrap();
+    assert_eq!(
+        arguments("wc -l packages/*/acme.json"),
+        json!(["-l", "packages/a/acme.json"])
     );
+    assert_eq!(
+        arguments("wc -l */*/*.json"),
+        json!(["-l", "packages/a/acme.json"])
+    );
+    assert_eq!(
+        arguments("ls packages/*/"),
+        json!(["packages/a/", "packages/b/"])
+    );
+    // Nothing matching, also below a missing folder, keeps the word.
+    for word in ["packages/*/none.json", "missing/v*", "README.md/*"] {
+        assert_eq!(arguments(&format!("ls {word}")), json!([word]));
+    }
+    // A matched folder that links outside is neither listed nor readable.
+    let linked = outside.path().join("linked");
+    fs::create_dir(&linked).unwrap();
+    fs::write(linked.join("acme.json"), "{}").unwrap();
+    symlink(&linked, root.path().join("packages/z")).unwrap();
+    assert_eq!(preview("wc -l packages/*/acme.json")["decision"], "deny");
+    assert_eq!(preview("wc -l packages/*/*.json")["decision"], "ask");
+    fs::remove_file(root.path().join("packages/z")).unwrap();
     let settings = BTreeMap::from([("GLOBIGNORE".into(), "*.txt".into())]);
     let result = super::analyze_controlled(
         "wc -l src/*",
@@ -294,9 +369,9 @@ fn loop_reads_see_files_that_a_later_step_of_the_loop_changes() {
         assert_ne!(decide(source), "allow", "{source}");
     }
     // Loops whose steps are known to change no files still read the files
-    // that exist now. Like a sequence, a loop treats other commands, such as
-    // `cat`, as possible changes.
+    // that exist now.
     for source in [
+        "while true; do cat src/*; done",
         "while true; do sort src/*; done",
         "while true; do sort src/*; echo done; done",
         "until true; do sort src/*; done",
@@ -1745,12 +1820,53 @@ fn standalone_test_inequality_is_literal_inside_loops() {
             assert_eq!(test["request"]["arguments"], arguments, "{report}");
             assert_eq!(report["decision"], "deny", "{report}");
         }
-        for source in ["acme !!", "acme !other", "acme !=other", "acme x!="] {
+    }
+}
+
+#[test]
+fn exclamation_marks_are_literal_outside_negation() {
+    for dialect in [Dialect::Posix, Dialect::Bash] {
+        assert_eq!(
+            literal_words(
+                r#"acme !! !other -g !node_modules x!= "!event" ! -f"#,
+                dialect
+            )
+            .unwrap()
+            .unwrap(),
+            [
+                "acme",
+                "!!",
+                "!other",
+                "-g",
+                "!node_modules",
+                "x!=",
+                "!event",
+                "!",
+                "-f"
+            ]
+        );
+        // Wildcards, substitutions and groups beside one stay unresolved.
+        for source in ["acme !*.rs", "acme !$ACME", "acme !(a|b)", "acme [!a]"] {
             assert!(
                 literal_words(source, dialect).unwrap().is_none(),
                 "{source}"
             );
         }
+        // A leading `!` still negates the command it precedes.
+        let report = analyze("! acme write", dialect, "/acme", "/acme", &evaluator()).unwrap();
+        assert_eq!(report["decision"], "deny", "{report}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn actual_shells_keep_exclamation_marks_literal() {
+    for shell in ["/bin/sh", "/bin/bash"] {
+        let output = std::process::Command::new(shell)
+            .args(["-c", r#"printf '%s\n' !node_modules "!event" a!!"#])
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, b"!node_modules\n!event\na!!\n", "{shell}");
     }
 }
 
@@ -3466,6 +3582,19 @@ fn missing_ripgrep_inputs_do_not_prove_containment_after_filesystem_mutation() {
             ("ln -s /outside/secret missing && rg token missing", "deny"),
             ("ln -s /outside/secret missing & rg token missing", "deny"),
             ("ln -s /outside/secret missing | rg token missing", "deny"),
+            ("rg token missing | ln -s /outside/secret missing", "deny"),
+            ("rg token missing | rg token", "allow"),
+            ("rg token missing | rg token; rg token missing", "allow"),
+            ("rg token missing 2>/dev/null | rg token 2>&1", "allow"),
+            ("rg token missing | rg token > output", "deny"),
+            (
+                "X=$(ln -s /outside/secret missing) | rg token missing",
+                "deny",
+            ),
+            (
+                "cat() { ln -s /outside/secret missing; }; cat x | rg token missing",
+                "deny",
+            ),
             ("(ln -s /outside/secret missing); rg token missing", "deny"),
             ("ln -s /outside ancestor; rg token ancestor/missing", "deny"),
             (
@@ -5760,17 +5889,6 @@ fn unsupported_shapes_never_return_a_safe_prefix() {
             "{source}"
         );
     }
-    assert!(
-        literal_words("acme \"!event\"", Dialect::Bash)
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        literal_words("acme \"!event\"", Dialect::Posix)
-            .unwrap()
-            .unwrap(),
-        ["acme", "!event"]
-    );
     for executable in ["env", "/bin/sh", "cd", "X=y", "", "sudo", "node", "eval"] {
         assert!(opaque_executable(executable));
     }
