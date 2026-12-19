@@ -72,11 +72,13 @@ for normal setup.
 
 ## How agents find workspace context
 
-Hub’s connection instructions direct an agent to use `workspace_create`
-when asked to start a coding workspace, including one named after an issue
-or card. The agent can then use the returned [terminal handoff](#continue-the-conversation-in-a-workspace).
-Creating a workspace prepares its checkout. Starting another agent takes
-a separate request.
+`workspace_create` prepares a checkout using the configured provider.
+Its result identifies the checkout path, branch, starting revision and
+preparation state. Creation starts no application services or agent session.
+Omitted `project` and `workspace` arguments on later calls still select the
+server's own checkout; explicit selectors address the new workspace.
+The [terminal commands](#continue-the-conversation-in-a-workspace) open a
+shell or separate agent session in that checkout.
 
 To resume work, the instructions direct the agent to call `task_show` with
 `section: "summary"`. The summary includes the saved goal, description,
@@ -557,21 +559,22 @@ of the handoff to the user cannot be verified, leave the final stop to the user.
 Failure to prepare the destination must leave the source session available.
 
 Creating a checkout does not move the current agent conversation into it.
-After creation finishes, Hub's MCP instructions tell the agent to offer a
-terminal command for a new session or for resuming an identified session.
-Initialization selects connected-agent guidance from the MCP client's declared
-name. Codex receives its adapter's launch and resume syntax. Claude Code
-(`claude-code`) receives an explicit fresh-session command:
+`hub -w PROJECT#WORKSPACE` opens a shell in that checkout.
+Adding `-- AGENT` launches the named agent there.
+
+Initialization supplies launch syntax for the MCP client's declared name.
+Codex receives launch and identified-session resume syntax. Claude Code
+(`claude-code`) receives fresh-session syntax because Hub receives no Claude
+Code session ID:
 
 ```sh
 hub -w 'acme#review' -- claude
 ```
 
-The CLI's successful creation result also prints Claude and Codex launch commands,
-so this next step is available when an agent falls back from MCP to the CLI.
-Unrecognized clients receive a generic terminal handoff and must verify agent-specific
-syntax before suggesting it. Installed executables do not identify the client
-on this connection, and client detection grants no permissions.
+The CLI's successful creation result also prints Claude and Codex launch commands.
+Unrecognized MCP clients receive shell syntax without an assumed agent command.
+Installed executables do not identify the client on this connection, and
+client detection grants no permissions.
 For example, from the project or one of its checkouts, open Codex in `acme#review`:
 
 ```sh
@@ -585,28 +588,26 @@ hub --project /path/to/acme -w 'acme#review' -- codex
 ```
 
 Hub starts Codex in the selected workspace's checkout, with its workspace environment.
-To resume a Codex conversation there, use its exact session ID and explicitly
-select the returned checkout as Codex's working root:
+Codex's resume command selects an identified session with the checkout as its
+working root:
 
 ```sh
 hub -w 'acme#review' -- codex resume -C /path/to/acme-review SESSION_ID
 ```
 
-The agent should replace the workspace address, checkout path and session ID
-with verified values and quote them for the user's shell. When the Hub MCP
-server found its project from the agent's working directory, the guidance omits
-`--project`, and the agent adds it only for a terminal outside the project and
-its checkouts. When the server was started with `--project`, the guidance
-includes it and the agent omits it only when the terminal is known to select
-the intended project. Hub MCP does not receive
-the calling agent's session ID; use host-provided session metadata or a session
-explicitly identified by the user. If that ID is unavailable, offer a new
-session or ask for it. `--last` can select a different conversation.
+Workspace addresses, checkout paths and session IDs in these examples are
+placeholders. Arguments containing spaces or shell metacharacters require
+shell quoting.
+A terminal inside the project or one of its checkouts selects the project;
+`--project ROOT` selects it explicitly from another directory.
 
-Run the command in a terminal. Interactive agents need a PTY and are not an
-MCP `process_exec` handoff. The unqualified shortcut `hub -- codex` selects the workspace
-containing the caller's current directory, so add `-w WORKSPACE` when targeting
-another checkout.
+Hub MCP does not receive the caller's session ID. Codex resume uses an
+identified session ID from host-provided session metadata or a session
+explicitly identified by the user; `--last` can select another conversation.
+Interactive agent commands require a terminal with a PTY.
+`process_exec` does not transfer the current conversation.
+The unqualified shortcut `hub -- codex` selects the workspace containing the
+caller's current directory; `-w WORKSPACE` selects another workspace.
 
 ## The workspace task and its agents
 

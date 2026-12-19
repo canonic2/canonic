@@ -70,7 +70,7 @@ impl AgentAdapter for Codex {
     fn workspace_handoff_instructions(&self, selection: super::ProjectSelection) -> String {
         let command = selection.command();
         format!(
-            "After checkout readiness, offer `{command} -w PROJECT#WORKSPACE -- codex`, or `{command} -w PROJECT#WORKSPACE -- codex resume -C CHECKOUT SESSION_ID` only with verified session identity, quoting concrete values; {}; codex_tui.create_thread, codex_tui.fork_thread and codex_tui.create_worktree do not substitute for Hub workspace creation.",
+            "`{command} -w PROJECT#WORKSPACE -- codex` opens a new Codex session in the selected checkout. `{command} -w PROJECT#WORKSPACE -- codex resume -C CHECKOUT SESSION_ID` resumes the identified Codex session with CHECKOUT as its working root. MCP supplies no caller session ID. codex_tui.create_thread, codex_tui.fork_thread and codex_tui.create_worktree do not register Hub workspaces. {}.",
             selection.condition()
         )
     }

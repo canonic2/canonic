@@ -421,7 +421,12 @@ fn removal_assessment_is_read_only_and_never_enters_confirmation() {
 #[test]
 fn initialization_selects_the_connected_agents_handoff_without_changing_tools() {
     use clap::Parser;
-    let server = Server::new(&cli());
+    // No project here, so a hub.yml above the source checkout can't change the routes.
+    let empty = tempfile::tempdir().unwrap();
+    let server = Server::new(&Cli {
+        root: empty.path().to_owned(),
+        ..cli()
+    });
     let before = catalog::catalog().unwrap().listing();
     let initialize = |name: &str| {
         let instructions = server
