@@ -24,8 +24,9 @@ pub(super) enum Step {
     Ask { message: String, confirmed: Cli },
 }
 
-/// Decides how `cli` proceeds, running any preview.
-pub(super) fn step(cli: Cli) -> Step {
+/// Decides how `cli` proceeds, running any preview. `review` runs the preview of
+/// a removal or data reset, which can queue behind other removals.
+pub(super) fn step(cli: Cli, review: &dyn Fn(&Cli) -> Value) -> Step {
     match &cli.command {
         Command::Process {
             command: crate::interface::cli::ProcessCommand::Forget { .. },
@@ -45,10 +46,10 @@ pub(super) fn step(cli: Cli) -> Step {
                     dry_run: false,
                     ..
                 },
-        } if !removal.selection().is_empty() => digest(&cli),
+        } if !removal.selection().is_empty() => digest(&cli, review),
         Command::Workspace {
             command: WorkspaceCommand::DataReset { .. },
-        } => digest(&cli),
+        } => digest(&cli, review),
         Command::Workspace {
             command:
                 WorkspaceCommand::Remove {
@@ -176,12 +177,12 @@ pub(super) fn decide(name: &str, arguments: &Value, decision: Decision, confirme
 }
 
 /// Previews a digest-confirmed command and asks when the preview requires it.
-fn digest(cli: &Cli) -> Step {
+fn digest(cli: &Cli, review: &dyn Fn(&Cli) -> Value) -> Step {
     let mut confirmed = cli.clone();
     if let Err(envelope) = pin_project(&mut confirmed) {
         return Step::Done(envelope);
     }
-    let preview = crate::envelope(&confirmed);
+    let preview = review(&confirmed);
     let data = &preview["data"];
     let pending = data["confirmation_required"] == true;
     let Some(digest) = data["digest"]

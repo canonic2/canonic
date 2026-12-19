@@ -10,7 +10,6 @@ use super::{
 use crate::checkout::git;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-#[cfg(unix)]
 use std::collections::BTreeSet;
 use std::{
     collections::BTreeMap,
@@ -78,6 +77,9 @@ pub(crate) struct Engine {
     pub(crate) execution_workers: Mutex<BTreeSet<String>>,
     #[cfg(unix)]
     pub(crate) closure_workers: Mutex<BTreeSet<String>>,
+    /// Removal requests of closures cancelled here before they were recorded.
+    /// A closure's worker may still be sending one, so admission refuses them.
+    pub(crate) withdrawn_removals: Mutex<BTreeSet<String>>,
     #[cfg(unix)]
     pub(crate) execution_node_workers: Mutex<BTreeSet<String>>,
     #[cfg(unix)]
@@ -545,6 +547,7 @@ impl Engine {
             execution_workers: Mutex::new(BTreeSet::new()),
             #[cfg(unix)]
             closure_workers: Mutex::new(BTreeSet::new()),
+            withdrawn_removals: Mutex::new(BTreeSet::new()),
             #[cfg(unix)]
             execution_node_workers: Mutex::new(BTreeSet::new()),
             #[cfg(unix)]

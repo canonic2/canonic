@@ -2354,7 +2354,7 @@ fn hint(code: &str) -> Option<&'static str> {
         "nothing_to_recover" => "hub workspace show -w WORKSPACE shows its state",
         "runtime_configuration" => "hub config check validates hub.yml and hub.local.yml",
         "gate_source_busy" => {
-            "another Gate checkout operation owns this source; retry after it finishes"
+            "another Gate operation still holds this project; repeat the command after it finishes"
         }
         "git_repository" => {
             "this folder is not a Git working tree; use hub workspace attach NAME PATH to register a directory"

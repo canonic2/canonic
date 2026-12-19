@@ -956,6 +956,62 @@ fn mcp_removal_without_a_manager_runs_in_one_that_stays_reachable() {
     assert_eq!(settled(&manager, id)["operation"]["phase"], "succeeded");
 }
 
+/// A removal inside the `hub` command would hold the project's only writer
+/// lease while it queues or deletes, out of reach of `operation cancel`.
+#[test]
+fn terminal_removals_without_a_manager_run_in_one_that_stays_reachable() {
+    let mut manager = Manager::new();
+    let tool = HeldGit::install(&mut manager);
+    git(&manager.project, &["init", "-b", "main"]);
+    git(
+        &manager.project,
+        &["commit", "--allow-empty", "-m", "fixture"],
+    );
+    for names in [&["alpha"] as &[&str], &["beta", "gamma"]] {
+        let checkouts: Vec<_> = names.iter().map(|name| create(&manager, name)).collect();
+        manager.stop();
+        no_manager(&manager.root);
+        let remove = [
+            &[
+                "--project",
+                manager.project.to_str().unwrap(),
+                "workspace",
+                "remove",
+            ],
+            names,
+        ]
+        .concat();
+        let review = call(&manager.root, &remove);
+        let digest = review["data"]["digest"].as_str().unwrap();
+        tool.flag("block");
+        let confirmed = [&remove[..], &["--confirm", digest]].concat();
+        // The manager this command starts inherits the held Git.
+        let removal = command(&manager.root)
+            .env("PATH", manager.path.as_ref().unwrap())
+            .args(&confirmed)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait_until("Git removal to start", || {
+            tool.directory.join("entered").exists()
+        });
+        assert!(call(&manager.root, &["manager", "status"])["data"]["manager_id"].is_string());
+        tool.flag("release");
+        let output = removal.wait_with_output().unwrap();
+        let removed: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(removed["ok"], true, "{removed}");
+        if names.len() > 1 {
+            assert_eq!(removed["data"]["succeeded"], 2, "{removed}");
+            assert_eq!(removed["data"]["results"][0]["item"], "beta");
+            assert_eq!(removed["data"]["results"][1]["item"], "gamma");
+        }
+        for checkout in checkouts {
+            assert!(!checkout.exists(), "{removed}");
+        }
+        tool.clear();
+    }
+}
+
 #[test]
 fn manager_loss_around_checkout_deletion_is_finished_by_the_next_manager() {
     let mut manager = Manager::new();

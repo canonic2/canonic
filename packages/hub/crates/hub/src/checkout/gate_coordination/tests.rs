@@ -947,6 +947,168 @@ fn gate_discard_requires_public_support_and_replays_the_confirmed_selection() {
     );
 }
 
+/// Makes the fixture refuse `calls` removals (`preview`, `confirm` or `all`) as
+/// Gate does while another writer holds the source, until the file is deleted.
+fn hold_source(f: &Fixture, calls: &str) -> PathBuf {
+    let busy = f.executable.with_extension("busy");
+    fs::write(&busy, calls).unwrap();
+    busy
+}
+
+fn removals(f: &Fixture, confirmed: bool) -> usize {
+    f.calls()
+        .iter()
+        .filter(|call| {
+            let args = call["args"].as_array().unwrap();
+            args.contains(&json!("remove")) && args.contains(&json!("--confirm")) == confirmed
+        })
+        .count()
+}
+
+fn wait_for_removals(f: &Fixture, count: usize, confirmed: bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while removals(f, confirmed) < count {
+        assert!(Instant::now() < deadline, "the removal was not repeated");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_confirmed_removal_queues_behind_another_gate_writer_and_can_be_cancelled() {
+    let f = Fixture::new();
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    let (operation, _) = engine
+        .reserve_gate(
+            "review".into(),
+            &f.source,
+            &f.target,
+            "review",
+            &id().unwrap(),
+        )
+        .unwrap();
+    engine
+        .work(&operation.id, &operation.generation_id, false)
+        .unwrap();
+    let clean = |confirm: Option<String>| {
+        engine
+            .dispatch(Action::Cleanup {
+                workspace: operation.workspace_id.clone(),
+                selection: CleanupSelection {
+                    worktree: true,
+                    ..Default::default()
+                },
+                confirm,
+                request_id: id().unwrap(),
+            })
+            .unwrap()
+    };
+    let digest = clean(None)["digest"].as_str().unwrap().to_owned();
+
+    let busy = hold_source(&f, "confirm");
+    let started = clean(Some(digest.clone()));
+    let cancelled = started["operation"]["id"].as_str().unwrap().to_owned();
+    wait_for_removals(&f, 2, true);
+    assert_eq!(
+        engine.operation(&cancelled).unwrap()["operation"]["phase"],
+        "effect_pending"
+    );
+    // Cancellation also ends a wait behind this process's own removals.
+    let turn = gate::test_removal_turn(&f.source);
+    let running = turn.lock().unwrap();
+    fs::remove_file(busy).unwrap();
+    engine
+        .dispatch(Action::Cancel {
+            operation: cancelled.clone(),
+            generation: None,
+            reason: None,
+            origin: crate::workspaces::model::Origin::default(),
+        })
+        .unwrap();
+    let done = settle(&engine, &cancelled);
+    assert_eq!(done["operation"]["phase"], "cancelled", "{done}");
+    drop(running);
+    assert!(f.target.exists(), "a cancelled removal deletes nothing");
+
+    let busy = hold_source(&f, "confirm");
+    let earlier = removals(&f, true);
+    let started = clean(Some(digest));
+    wait_for_removals(&f, earlier + 2, true);
+    fs::remove_file(busy).unwrap();
+    let done = settle(&engine, started["operation"]["id"].as_str().unwrap());
+    assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+    assert!(!f.target.exists());
+}
+
+#[test]
+fn a_removal_preview_queues_behind_another_gate_writer_until_its_limit() {
+    let f = Fixture::new();
+    let profile = f.source.join(crate::workspaces::project::STATE);
+    let engine = Arc::new(Engine::open(&profile).unwrap());
+    let (operation, _) = engine
+        .reserve_gate(
+            "review".into(),
+            &f.source,
+            &f.target,
+            "review",
+            &id().unwrap(),
+        )
+        .unwrap();
+    engine
+        .work(&operation.id, &operation.generation_id, false)
+        .unwrap();
+    drop(engine);
+    let remove = [
+        "hub",
+        "--json",
+        "--project",
+        f.source.to_str().unwrap(),
+        "workspace",
+        "remove",
+        "-w",
+        "review",
+    ];
+    let review = Cli::try_parse_from(remove).unwrap();
+    let dry_run = Cli::try_parse_from(remove.iter().chain(&["--dry-run"])).unwrap();
+    let preview = |cli, limit| {
+        crate::workspaces::command_waiting(
+            cli,
+            None,
+            Some(&crate::workspaces::Wait::new(limit, &|| false)),
+        )
+    };
+    hold_source(&f, "all");
+    // A cancelled caller stops queuing long before its limit.
+    let before = removals(&f, false);
+    let cancelled = crate::workspaces::Wait::new(Duration::from_hours(1), &|| true);
+    assert_eq!(
+        crate::workspaces::command_waiting(&review, None, Some(&cancelled))
+            .unwrap_err()
+            .code,
+        "gate_source_busy"
+    );
+    assert_eq!(removals(&f, false), before + 1);
+    assert_eq!(
+        preview(&review, Duration::ZERO).unwrap_err().code,
+        "gate_source_busy"
+    );
+    let refused = preview(&dry_run, Duration::ZERO).unwrap();
+    assert!(refused.to_string().contains("gate_source_busy"));
+    for cli in [&review, &dry_run] {
+        let busy = hold_source(&f, "all");
+        let earlier = removals(&f, false);
+        let plan = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                wait_for_removals(&f, earlier + 2, false);
+                fs::remove_file(&busy).unwrap();
+            });
+            preview(cli, Duration::from_secs(30)).unwrap()
+        });
+        assert!(plan.to_string().contains("\"digest\""), "{plan}");
+        assert!(!plan.to_string().contains("gate_source_busy"), "{plan}");
+    }
+    assert!(f.target.exists());
+}
+
 #[test]
 fn gate_cli_recovery_copy_and_confirmed_cleanup_preserve_hub_and_source_ownership() {
     let f = Fixture::new();

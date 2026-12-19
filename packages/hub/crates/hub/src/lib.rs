@@ -1632,7 +1632,7 @@ fn batch_digest_confirmed(
         let previews = batch::parallel_map(None, preview_inputs, |(label, id, single)| {
             // An expired or cancelled batch skips the reviews it has left.
             wait.map_or(Ok(()), workspaces::Wait::admit_deletion)?;
-            workspaces::command_waiting(&single, None, None).map(|data| (label, id, data))
+            workspaces::command_waiting(&single, None, wait).map(|data| (label, id, data))
         });
         Ok(previews.into_iter().collect::<workspaces::Result<_>>()?)
     };
@@ -1707,7 +1707,11 @@ fn batch_digest_confirmed(
             .map(|item| (item.label, make_single(&item.id, item.digest, item.stops)))
             .collect();
         // An in-process owner would hold the writer lease the manager needs.
-        let shared = (!workspaces::outlives_command(&cli.command, wait)).then_some(state_root);
+        // The items carry the confirmation also when a prompt just gave it.
+        let shared = work
+            .iter()
+            .all(|(_, single): &(_, Cli)| !workspaces::outlives_command(&single.command, wait))
+            .then_some(state_root);
         batch::run_commands(shared, work, wait)
     };
 
