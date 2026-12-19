@@ -199,7 +199,7 @@ pub(super) fn print_result(value: Value, machine: bool, title: &str) -> Result<(
     }
 }
 
-const KEYBOARD_NOTICE: &str = "Notice: typing attached a hardware keyboard, so iOS hides the on-screen keyboard until disconnect. Screens with a focused field now show no keyboard. To test with it visible, disconnect and connect again with --control-path xctest.";
+const KEYBOARD_NOTICE: &str = "Notice: typing attached a hardware keyboard, so iOS hides the on-screen keyboard until disconnect. Screens with a focused field now show no keyboard. Disconnecting removes it; --control-path xctest attaches no hardware keyboard.";
 
 /// Tells a human or agent reading the terminal, once per attachment, that
 /// later screens are captured without the on-screen keyboard.

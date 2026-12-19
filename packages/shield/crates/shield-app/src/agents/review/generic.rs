@@ -12,9 +12,9 @@ impl ReviewAdapter for Generic {
 }
 
 static GUIDANCE: Guidance = Guidance {
-    instructions: "This host has no supported in-session approval adapter. Skip proposal and approval calls. Use inspection tools and continue with allowed work.",
-    unavailable: "This host cannot obtain in-session approval. Report the missing capability; do not ask the user to run terminal commands.",
-    required: "In-session approval is unavailable for this host. Continue with work allowed by active policy.",
-    proposed: "Inactive change prepared. This host cannot obtain in-session approval; withdraw the attempt and report the missing capability. Do not send the user to a terminal.",
-    ask: "Use suggestions for inspection. In-session approval is unavailable. Skip proposal and approval calls.",
+    instructions: "This host has no supported in-session approval adapter. Inspection tools remain available; active policy is unchanged.",
+    unavailable: "This host cannot obtain in-session approval.",
+    required: "In-session approval is unavailable for this host. Active policy is unchanged.",
+    proposed: "Inactive change prepared. This host cannot obtain in-session approval; the proposal grants no permission.",
+    ask: "Suggestions are available for inspection. In-session approval is unavailable.",
 };

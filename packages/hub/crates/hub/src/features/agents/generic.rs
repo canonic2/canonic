@@ -25,7 +25,7 @@ impl AgentAdapter for Generic {
 
     fn workspace_handoff_instructions(&self, selection: super::ProjectSelection) -> String {
         format!(
-            "After checkout readiness, offer `{} -w PROJECT#WORKSPACE` with concrete shell-quoted values; {}; add agent launch/resume syntax only when that syntax and session identity are verified.",
+            "`{} -w PROJECT#WORKSPACE` opens a shell in the selected checkout. This adapter supplies no agent-specific launch or resume syntax. {}.",
             selection.command(),
             selection.condition()
         )

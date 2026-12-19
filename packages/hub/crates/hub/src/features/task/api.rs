@@ -274,7 +274,7 @@ pub enum CheckCommand {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum NoteCommand {
-    /// Add a note for whoever continues the work.
+    /// Add a note to the task.
     Add {
         #[command(flatten)]
         mutation: MutationArgs,

@@ -130,7 +130,7 @@ pub(crate) fn decorate(
                         )
                         .expect("writing to a string");
                     }
-                    next.push(action(root, "workspace_prepare", input, &command, "user_choice", "Select one branch-source alternative; preparation rechecks provider authority and absence before accepting it.", false));
+                    next.push(action(root, "workspace_prepare", input, &command, "user_choice", "Each branch-source alternative is a separate choice; preparation rechecks provider authority and absence before accepting it.", false));
                 }
             }
         } else if super::retryable(workspace, operation) {
@@ -138,7 +138,7 @@ pub(crate) fn decorate(
                 "workspace prepare -w {} --operation {} --generation {}",
                 workspace.id, operation.id, operation.generation_id
             );
-            next.push(action(root, "workspace_prepare", json!({"workspace":workspace.id,"operation":operation.id,"generation":operation.generation_id}), &command, "agent", "Resolve the reported prerequisite first; this retries the same recorded selection.", false));
+            next.push(action(root, "workspace_prepare", json!({"workspace":workspace.id,"operation":operation.id,"generation":operation.generation_id}), &command, "agent", "This retries the same recorded selection and requires the reported prerequisite to be available.", false));
         }
         next.push(abandon_action(root, &workspace.id));
     }

@@ -570,8 +570,8 @@ check. A pin keeps the installed version fixed until an explicit reviewed update
 
 A successful `status` or `pack_list` can additionally carry
 `data.pack_update_notice`, with up to three rows, a remaining count, message and
-agent instruction. Mention it briefly after the current task; prepare an update
-only when the user requested updates. The notice creates no proposal or approval
+authority information. Updating is optional and requires the user's request;
+availability does not establish compatibility. The notice creates no proposal or approval
 prompt. Delivery is throttled per project and conversation, with connection scope
 when a conversation identity is unavailable; reconnecting does not reset the
 daily/version limits. Explicit inspection remains available after suppression.
@@ -915,10 +915,10 @@ to 16 rows. Copy `next_cursor` into `cursor` with the same `session_id` and
 `times_asked` counts recorded decisions, not user approvals. The separate
 `intentional_invocations` count excludes duplicate tool identities and explicit
 sandbox escalation retries. Missing identity makes recurrence unknown and keeps
-`eligible_for_offer` false. Offer one grouped custom-rule review when a group
-has two intentional invocations, or when the user explicitly asks for reusable
-permission. Finish already-authorized work first. Unique pack offers follow
-their own once-per-conversation instruction.
+`eligible_for_offer` false. A group with two intentional invocations is eligible
+for a grouped custom-rule review; an explicit request for reusable permission
+also supports review. Review timing belongs to optional skills and project rules.
+Unique pack advisories describe available packs without requiring installation.
 
 Each row includes a stable `review_id`, `next_action` and `review_status`.
 When distinct commands match the same closed operation grammar and observed

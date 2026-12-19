@@ -443,7 +443,6 @@ fn candidate_artifact_failure_does_not_blame_tool_arguments() {
     assert_eq!(response["error"]["code"], "candidate_error");
     let message = response["error"]["message"].as_str().unwrap();
     assert!(message.contains("The policy files were not changed"));
-    assert!(message.contains("Continue without this proposal"));
     assert!(!message.contains("Invalid input"));
     assert!(response["error"]["operator_route"].is_null());
 }
@@ -1989,7 +1988,7 @@ fn approval_required_messages_follow_the_enrolled_adapter() {
         (
             Some("claude"),
             Some("policy_apply"),
-            "copy its apply_arguments object unchanged into policy_apply",
+            "policy_apply requires apply_arguments unchanged",
         ),
         (None, None, "In-session approval is unavailable"),
         (

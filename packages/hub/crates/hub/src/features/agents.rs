@@ -254,14 +254,14 @@ impl ProjectSelection {
         }
     }
 
-    /// When the user's terminal needs a different project selection.
+    /// How the terminal's directory and explicit project selection interact.
     fn condition(self) -> &'static str {
         match self {
             Self::Discovered => {
-                "add --project ROOT only when the user will run it outside this project and its checkouts"
+                "A terminal in this project or one of its checkouts selects the project; --project ROOT selects it from elsewhere. Values containing spaces or shell metacharacters require shell quoting"
             }
             Self::Explicit => {
-                "omitting --project only when the user's terminal is known to select that project"
+                "--project ROOT selects the project; without it, the terminal's current directory selects the project. Values containing spaces or shell metacharacters require shell quoting"
             }
         }
     }

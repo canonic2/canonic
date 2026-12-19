@@ -111,9 +111,8 @@ pub struct Cli {
     name = "hub",
     version,
     about = "Coding workspaces with goals, plans, agents and execution",
-    after_help = "Coding workspaces: use `hub workspace create <name>` when asked to create or start a coding workspace, \
-                  including one named after an issue or card. Do not substitute agent-native thread \
-                  or worktree creation. A workspace keeps goals, plans, progress, agents, \
+    after_help = "`hub workspace create <name>` creates a coding workspace. Agent-native thread \
+                  or worktree creation does not register a Hub workspace. A workspace keeps goals, plans, progress, agents, \
                   execution resources and data together. Creation prepares its checkout; it does not start \
                   an agent or application services.\n\n\
                   Shortcut: `hub -- <command>` is `hub shell -- <command>`: it runs the \

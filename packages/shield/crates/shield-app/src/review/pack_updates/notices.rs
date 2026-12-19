@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 const RECEIPT_BYTES: usize = 32 * 1024;
 const WEEK_MS: u64 = 7 * DAY_MS;
 pub(crate) const CLI_NEXT_STEP: &str = "Run shield pack update to review compatible updates.";
-const INSTRUCTION: &str = "Mention available pack releases briefly once after the current task. Updating is optional. Do not prepare or apply an update unless the user requested it. Availability does not establish compatibility or permission changes.";
+const INSTRUCTION: &str = "Updating is optional. Do not prepare or apply an update unless the user requested it. Availability does not establish compatibility or permission changes.";
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

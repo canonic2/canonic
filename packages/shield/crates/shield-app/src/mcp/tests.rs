@@ -666,13 +666,13 @@ fn guidance_uses_the_enrolled_agent_never_client_metadata() {
         (
             Some("codex"),
             "claude-code",
-            "enable prompts with /permissions in this session",
+            "The user's /permissions setting",
             "MCP form elicitation",
         ),
         (
             Some("claude"),
             "codex",
-            "Wait for Shield's MCP confirmation form",
+            "Policy changes require Shield's MCP confirmation form",
             "for Codex tool approval",
         ),
         (
@@ -1074,10 +1074,10 @@ fn structured_errors_carry_the_same_recovery_as_the_text_summary() {
 #[test]
 fn proposals_put_the_adapter_activation_route_in_structured_data() {
     for (agent, route) in [
-        ("claude", "policy_apply for MCP confirmation"),
-        ("codex", "policy_apply for Codex approval"),
-        ("gemini", "policy_apply for MCP form confirmation"),
-        ("agy", "policy_apply for MCP form confirmation"),
+        ("claude", "for MCP confirmation"),
+        ("codex", "for Codex approval"),
+        ("gemini", "for MCP form confirmation"),
+        ("agy", "for MCP form confirmation"),
     ] {
         let (server, _project) = fixture(Some(agent));
         let transport = Transport::start(server);
@@ -1095,6 +1095,10 @@ fn proposals_put_the_adapter_activation_route_in_structured_data() {
             .as_str()
             .unwrap_or_else(|| panic!("missing activation route for {agent}: {proposal}"));
         assert!(next.contains(route), "{next}");
+        assert!(
+            next.contains("policy_apply accepts apply_arguments unchanged"),
+            "{next}"
+        );
         assert!(
             proposal["result"]["content"][0]["text"]
                 .as_str()

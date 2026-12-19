@@ -58,7 +58,7 @@ pub(crate) fn tools() -> Vec<Value> {
     for (name, description, read) in [
         (
             "build_status",
-            "Follow one operationId with waitMs and compact:true until settled. build_log reads diagnostics.",
+            "Returns one operationId's current state; waitMs bounds a wait and compact:true selects a summary. build_log reads diagnostics.",
             true,
         ),
         (

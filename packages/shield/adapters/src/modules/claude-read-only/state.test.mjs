@@ -21,7 +21,7 @@ test('read denials route each code to the actor who can resolve it', () => {
   assert.match(denialReason('invalid-read-input', null, null, '/srv/acme'), /Correct the tool input/);
   assert.match(denialReason('runtime-unavailable', null, null, '/srv/acme'), /shield doctor/);
   const cache = denialReason('compiled-cache-unavailable', null, 'Shield could not use its compiled policy folder.', '/srv/acme');
-  assert.match(cache, /Ask the user to run Shield doctor in this project/);
+  assert.match(cache, /Shield doctor exposes this project's cache diagnostics/);
   assert.doesNotMatch(cache, /\/srv\/acme/);
 });
 

@@ -347,7 +347,7 @@ fn pack_updates_schema() -> Value {
 fn policy_propose() -> Definition {
     (
         "policy_propose",
-        "Prepare an inactive proposal for human approval. For recurring command permission, extend the existing operation rule when possible and include command_checks with the original, a distinct valid variant, and an Ask or Deny boundary. Use exact arguments for deliberately fixed operations. Modern Tasks-capable calls may return a preparation task: poll tasks/get, then pass only preparation_task_id here. Use pack_add for guided settings. After uncertain delivery repeat identical arguments. Never retry cancellation automatically.",
+        "Prepare an inactive proposal for human approval. Supplied command_checks require 3-33 examples within 16 KiB: two different allowed argument vectors and one Ask or Deny boundary. Modern Tasks-capable calls may return a preparation task inspected through tasks/get; its continuation accepts only preparation_task_id. pack_add provides guided settings. Identical arguments recover uncertain delivery. Never retry cancellation automatically.",
         || {
             let mut schema = object(
                 json!({"preparation_task_id":id(),"change":change(),"changes":{"type":"array","minItems":1,"maxItems":16,"items":change()},"idempotency_key":id(),"agent_reason":string(),"source_entry_id":id(),"review_ids":{"type":"array","maxItems":MAX_REVIEW_IDS,"items":{"type":"string","minLength":64,"maxLength":64}},"command_checks":command_checks(),"supersedes_proposal_id":id()}),
@@ -378,7 +378,7 @@ fn command_checks() -> Value {
 fn request_approve() -> Definition {
     (
         "request_approve",
-        "Request user approval for native-hook, SDK-read or checked-execution requests from this session. Supply exactly one of request_id (one request) or request_ids (1-8 distinct requests). Forms are limited to 12,000 bytes; oversized groups return retry_arguments and remaining_request_ids. Follow each grant's next_action; checked commands need --approval-request when retried.",
+        "Request user approval for native-hook, SDK-read or checked-execution requests from this session. Supply exactly one of request_id (one request) or request_ids (1-8 distinct requests). Forms are limited to 12,000 bytes; oversized groups return retry_arguments and remaining_request_ids. Each grant's next_action identifies its original consumer; checked commands need --approval-request when retried.",
         || {
             let mut single = id();
             single["description"] = json!("ID of one refused request. Supply this or request_ids.");
@@ -589,7 +589,7 @@ fn policy_inventory() -> Vec<Definition> {
         ),
         (
             "doctor",
-            "Diagnose this project's setup. Use compact: true for a short clean result. Follow next on the named server for the same project.",
+            "Diagnose this project's setup; compact: true returns a short clean result, and next identifies an available repair route, its server and project.",
             || {
                 let mut schema = inspection_page_schema();
                 schema["properties"]["compact"] = json!({"type":"boolean"});

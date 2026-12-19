@@ -2500,7 +2500,10 @@ fn shell_file_redirections_and_nested_requirements_reach_agent_diagnostics() {
         if let Some(message) = message {
             let details = crate::agent_message::detail(&value["explanation"]).unwrap();
             assert!(details.contains(message));
-            assert!(details.contains("Re-evaluate"));
+            assert!(
+                details.contains("Revised requests receive a new policy evaluation."),
+                "{details}"
+            );
             assert!(
                 value["explanation"]["requirement_checks"][0]["operation_ref"]
                     .as_str()
@@ -2586,7 +2589,7 @@ fn shell_explanations_carry_the_rules_that_decided_their_commands() {
     assert_eq!(
         crate::agent_message::detail(&value["explanation"]).as_deref(),
         Some(
-            "Rule `acme-config` denies this request: Configuration changes need the user. Re-evaluate any revised request."
+            "Rule `acme-config` denies this request: Configuration changes need the user. Revised requests receive a new policy evaluation."
         )
     );
 }
@@ -3092,7 +3095,9 @@ fn alternatives_only_guidance_is_delivered_without_inventing_a_failure() {
     assert_eq!(value["requirement_checks"], json!([]));
     assert_eq!(
         crate::agent_message::detail(&value).as_deref(),
-        Some("Candidate: acme inspect --read-only. Re-evaluate any revised request.")
+        Some(
+            "Candidate: acme inspect --read-only. Revised requests receive a new policy evaluation."
+        )
     );
     assert!(crate::agent_message::detail(&json!({})).is_none());
 }

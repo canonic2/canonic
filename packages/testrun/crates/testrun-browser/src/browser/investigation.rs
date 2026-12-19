@@ -28,7 +28,7 @@ pub fn snapshot(state: &State, id: Uuid, request: &Request) -> Result<Value> {
     if !operation.settled {
         return Err(Error::new(
             "BROWSER_OPERATION_RUNNING",
-            "Poll browser_status for this operation until settled, then retry the diagnostic submission",
+            "Diagnostic collection requires a settled operation; browser_status exposes its current state",
         ));
     }
     let request: Value = serde_json::from_slice(&canonical).unwrap();

@@ -1019,7 +1019,7 @@ fn cli_foreground_agent_keeps_a_manual_first_prompt_visible() {
         &runtime.manager.checkout,
         &[("PATH", path.as_str())],
     );
-    terminal.expect_bytes("Enter this prompt in the agent:");
+    terminal.expect_bytes("Pending prompt (not delivered):");
     terminal.expect_bytes("manual prompt manual prompt");
     terminal.expect_bytes("program: claude");
     terminal.send("\u{1d}");

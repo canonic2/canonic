@@ -18,7 +18,7 @@ pub(super) fn instructions_for(context: &crate::review::Context) -> String {
 
 fn instructions_with(adapter: &dyn crate::agents::review::ReviewAdapter) -> String {
     format!(
-        "Shield manages project permissions. Use setup to connect agents, status for a summary, and doctor for repair. For a block or Ask, follow the returned action, such as request_approve for one call, session_grant_show for session grants, session_mode_show for this session's Ask handling, or suggestion_list for recurring requests. Only the supported approval flow grants permission; previews and chat cannot approve. Do not bypass refusals or retry a decline. {} {}",
+        "Shield manages project permissions. setup connects agents, status returns a summary and doctor diagnoses setup. request_approve reviews one call, session_grant_show inspects session grants, session_mode_show exposes this session's Ask handling and suggestion_list returns recurring-request evidence. Only the supported approval flow grants permission; previews and chat cannot approve. Do not bypass refusals or retry a decline. {} {}",
         crate::proposal_draft::RECURRING_COMMAND_GUIDANCE,
         adapter.guidance().instructions
     )
@@ -26,29 +26,28 @@ fn instructions_with(adapter: &dyn crate::agents::review::ReviewAdapter) -> Stri
 
 pub(super) fn approval_unavailable(agent: Option<&str>) -> &'static str {
     if matches!(agent, Some("gemini" | "agy")) {
-        return "This host did not provide Shield's confirmation form. Report the missing in-session capability; do not ask the user to run terminal commands for approval.";
+        return "This host did not provide Shield's confirmation form; in-session approval is unavailable. Terminal commands do not confirm this MCP call.";
     }
     crate::agents::review::resolve(agent).guidance().unavailable
 }
 
 /// The structured message of a declined host confirmation.
-pub(super) const APPROVAL_DECLINED: &str =
-    "The change was not approved. Continue without it; do not retry unless the user requests it.";
+pub(super) const APPROVAL_DECLINED: &str = "The change was not approved. Active policy is unchanged; do not retry unless the user requests it.";
 
 /// The user declined an in-session approval.
-pub(super) const REQUEST_DECLINED: &str = "The user declined this request. Do not retry it; continue without it or ask the user what they want instead.";
+pub(super) const REQUEST_DECLINED: &str = "The user declined this request. No permission was granted. Do not retry it unless the user requests it.";
 
 /// The host could not show Shield's form; the remedy stays in the session.
 pub(super) fn request_unavailable(agent: Option<&str>) -> &'static str {
     match agent {
         Some("gemini" | "agy") => {
-            "This host did not provide a confirmation form. Report the missing in-session capability; do not ask the user to run terminal commands for approval."
+            "This host did not provide a confirmation form; in-session approval is unavailable. Terminal commands do not confirm this MCP call."
         }
         Some("codex") => {
-            "Shield could not ask the user: this session's approval settings reject confirmation forms. Ask the user to choose an approval policy that allows prompts with /permissions, then call request_approve again with the same arguments. Do not change approval settings yourself."
+            "Shield could not ask the user: this session's approval settings reject confirmation forms. The user's /permissions setting controls prompts; request_approve accepts the same arguments when forms are available. Do not change approval settings yourself."
         }
         _ => {
-            "Shield could not ask the user: this session cannot show confirmation forms. Ask the user to allow Shield's confirmation prompts, then call request_approve again with the same arguments."
+            "Shield could not ask the user: this session cannot show confirmation forms. request_approve accepts the same arguments when the host permits Shield's confirmation prompts."
         }
     }
 }
@@ -158,14 +157,14 @@ fn primary_summary(name: &str, agent: Option<&str>, value: &Value) -> String {
             data["next_action"].as_str().unwrap_or("These requests are closed. Their recorded outcomes grant no permission.").into()
         },
         "request_approve" => match data["grants"].as_array() {
-            Some(grants) => format!("The user approved these {} requests once each. {}", grants.len(), data["next_action"].as_str().unwrap_or("Follow each grant's next_action.")),
-            None => format!("The user approved this request once. {}", data["next_action"].as_str().unwrap_or("Repeat the request once through its original consumer with the same inputs.")),
+            Some(grants) => format!("The user approved these {} requests once each. {}", grants.len(), data["next_action"].as_str().unwrap_or("Each grant's next_action identifies its one-time retry route.")),
+            None => format!("The user approved this request once. {}", data["next_action"].as_str().unwrap_or("The one-time grant requires the original consumer and identical inputs.")),
         },
         "request_deny" => "The user denied this request or revoked its unused grant. No action was authorized.".into(),
         "suggestion_list" => {
             let rows = data["requests"].as_array();
             let eligible = rows.into_iter().flatten().filter(|row| row["eligible_for_offer"] == true).count();
-            format!("{eligible} eligible review groups. Follow coverage and next_action; group reviews after the task and skip unchanged proposed/deferred items.")
+            format!("{eligible} eligible review groups. coverage describes included evidence; next_action describes the available review route. Proposed/deferred items retain their current state.")
         },
         "docs_list" => "Bundled guides listed.".into(),
         "docs_search" => "Matching guide lines returned; next_cursor continues the search.".into(),
@@ -466,7 +465,8 @@ pub(super) fn text_data<'a>(name: &str, value: &'a Value) -> TextData<'a> {
 mod tests {
     #[test]
     fn candidate_artifact_failure_preserves_recovery_without_argument_retry() {
-        let message = "Shield could not build a consistent pack candidate. Continue without this proposal and report the failure";
+        let message =
+            "Shield could not build a consistent pack candidate. Policy files are unchanged";
         let text = super::summary(
             "policy_propose",
             None,

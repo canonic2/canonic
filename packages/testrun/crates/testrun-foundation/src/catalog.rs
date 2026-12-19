@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 pub mod managed;
 pub const DELAY_MAX_MS: u64 = 60_000;
-pub const ACTION_PACING: &str = "Batch only decided actions. Pace animations with delay actions (durationMs); delay does not prove readiness. If the next action depends on the screen, inspect the returned image or observe before deciding.";
+pub const ACTION_PACING: &str = "A batch executes its supplied actions without an intermediate caller decision. Delay actions (durationMs) provide pacing, not readiness evidence. Returned images and observe expose screen state between calls.";
 pub fn string() -> Value {
     json!({"type":"string","minLength":1})
 }

@@ -386,7 +386,7 @@ pub(crate) trait AgentAdapter: Sync {
     /// Shared feedback selects the candidate and retains proposal authority.
     fn pack_offer_instruction(&self) -> Option<&'static str> {
         Some(
-            "Briefly offer this rule pack once per conversation, after the task and before your final reply, even if the command already ran. The apply prompt is the installation question; do not first ask in text or with a question tool. Wait before the next proposal. Declining or cancelling leaves the pack uninstalled; do not retry.",
+            "Pack installation requires the apply prompt's approval; chat and question-tool answers cannot approve it. Declining or cancelling leaves the pack uninstalled; do not retry.",
         )
     }
     fn reply(&self, event: Event, reply: &Reply) -> Value;

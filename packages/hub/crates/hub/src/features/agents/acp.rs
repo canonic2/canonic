@@ -90,11 +90,12 @@ impl AgentAdapter for AcpAdapter {
 
     fn workspace_handoff_instructions(&self, selection: super::ProjectSelection) -> String {
         format!(
-            "After checkout readiness, offer `{} -w PROJECT#WORKSPACE -- {}` with concrete shell-quoted values; {}; Hub receives no {} thread ID, so offer a fresh terminal session rather than inventing resume identity.",
+            "`{} -w PROJECT#WORKSPACE -- {}` opens a new {} session in the selected checkout. Hub receives no {} thread ID. {}.",
             selection.command(),
             self.program,
-            selection.condition(),
             self.display_name,
+            self.display_name,
+            selection.condition(),
         )
     }
 

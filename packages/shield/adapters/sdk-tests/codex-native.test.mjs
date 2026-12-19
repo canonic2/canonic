@@ -251,8 +251,8 @@ console.log('{}');\n`);
       const delivered = JSON.stringify(nextRequest.input);
       assert.match(delivered, /Add -c before touching a file and submit again/);
       assert.match(delivered, /Candidate: touch -c existing.txt/);
-      assert.match(delivered, /Re-evaluate any revised request/);
-      assert.doesNotMatch(toolOutputs, /Candidate:|Re-evaluate any revised request|Add -c before touching/);
+      assert.match(delivered, /Revised requests receive a new policy evaluation/);
+      assert.doesNotMatch(toolOutputs, /Candidate:|Revised requests receive a new policy evaluation|Add -c before touching/);
       await assert.rejects(access(join(f.root, 'existing.txt')));
     }
   } else {

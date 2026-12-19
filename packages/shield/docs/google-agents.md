@@ -91,9 +91,9 @@ request history after setup.
 [Antigravity CLI 1.5.25 release notes](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.25)
 
 These integrations support Shield's MCP confirmation forms when the client can
-present them. When confirmation is unavailable, the agent must close the
-unapplied attempt and report the missing capability; it must not direct the user
-to a terminal to accept a saved proposal. Closed reviews are retained for outcome
+present them. Unavailable confirmation closes the unapplied attempt. The
+result identifies the missing capability; closed reviews cannot be approved
+later from a terminal. They are retained for outcome
 inspection, not later approval.
 Gemini CLI 0.67.0 and 0.73.0 omit MCP form capability during initialization.
 Shield reports `approval_unavailable` when applying a proposal requires a form.

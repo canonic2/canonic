@@ -3,12 +3,11 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// Shared installation guidance for startup, pack offers and conversation prompts.
-pub const PACK_SETUP_GUIDANCE: &str = "Inspect pack_info setup/settings before installation. Request declared optional settings needed for the user's restrictions with pack_add.settings; the form collects values. Omit unrequested optional settings. If unsupported, explain the gap instead of proposing broader permissions. Local storage does not restrict targets.";
+pub const PACK_SETUP_GUIDANCE: &str = "pack_info exposes declared setup/settings. pack_add.settings selects optional settings whose values the review form collects; omitted optional settings are not requested. Available settings may not express every restriction. Local storage does not restrict targets.";
 
-pub(crate) const UNMATCHED_RULE: &str =
-    "If it should run without asking, propose a pack or rule that covers it with policy_propose.";
+pub(crate) const UNMATCHED_RULE: &str = "policy_propose can prepare a matching pack or rule for review; preparation does not activate permission.";
 pub(crate) const CHECK_EXECUTABLE_SETTING: &str =
-    "Check suggestion_list for a matching installed pack setting before proposing a custom rule.";
+    "suggestion_list exposes any matching installed pack settings and custom-rule evidence.";
 
 #[must_use]
 pub fn check_executable_setting(guidance: &Value) -> bool {
@@ -19,7 +18,13 @@ pub fn check_executable_setting(guidance: &Value) -> bool {
         && guidance["alternatives"].as_array().is_some_and(|items| {
             items
                 .iter()
-                .any(|item| item == CHECK_EXECUTABLE_SETTING || item == UNMATCHED_RULE)
+                .any(|item| {
+                    item == CHECK_EXECUTABLE_SETTING
+                        || item == UNMATCHED_RULE
+                        // Saved observations retain the wording from their build.
+                        || item == "Check suggestion_list for a matching installed pack setting before proposing a custom rule."
+                        || item == "If it should run without asking, propose a pack or rule that covers it with policy_propose."
+                })
         })
 }
 
@@ -205,22 +210,22 @@ pub fn offer(arguments: &Value) -> String {
             .as_str()
             .map_or_else(String::new, |entry| format!(" Observed request {entry}."));
         return format!(
-            "{PACK_SETUP_GUIDANCE} Call pack_add with arguments {input} to collect settings; add selected settings to these base arguments. Review the proposal, then copy apply_arguments unchanged to policy_apply for approval.{observed}"
+            "{PACK_SETUP_GUIDANCE} pack_add accepts base arguments {input} with selected settings and returns an inactive proposal; policy_apply requires apply_arguments unchanged for approval.{observed}"
         );
     }
     let entry = arguments["source_entry_id"]
         .as_str()
         .map_or_else(String::new, |entry| format!(" and source_entry_id {entry}"));
     format!(
-        "Call policy_propose with change {}{entry}; add agent_reason. Copy the returned apply_arguments object unchanged into policy_apply for user approval.",
+        "policy_propose accepts change {}{entry} with agent_reason; policy_apply requires the returned apply_arguments unchanged for user approval.",
         arguments["change"]
     )
 }
 
 /// No executable policy is guessed from one command. The agent reviews its
 /// effects and the documented grammar before authoring a reusable rule.
-pub const COMMAND_OFFER: &str = "Offer one grouped review at the task checkpoint, or immediately when the user asks for recurring permission. Inspect scripts, lifecycle hooks, argument effects and relevant existing rules. Link review_ids to policy_propose and copy apply_arguments unchanged into policy_apply. Decline or cancellation ends the offer.";
-pub const RECURRING_COMMAND_GUIDANCE: &str = "Use a matching pack or cover each recurring operation and its reviewed variants in one bounded rule. In policy_propose, include command_checks for the triggering argv, a distinct reviewed variant, and an Ask or Deny boundary. Use two observed Allow variants for each linked family with multiple variants. Keep checks within 16 KiB. Reserve exact arguments for fixed operations.";
+pub const COMMAND_OFFER: &str = "policy_propose links review_ids to a grouped review; policy_apply requires apply_arguments unchanged. Observed commands do not establish the safety of scripts, lifecycle hooks or other argument variants. Decline or cancellation ends the offer.";
+pub const RECURRING_COMMAND_GUIDANCE: &str = "policy_propose supports packs and bounded custom rules. Supplied command_checks require 3-33 examples within 16 KiB: two different allowed argument vectors and one Ask or Deny boundary. Linked families with multiple observed variants require two observed Allow variants. Optional rule-design workflow: skill://shield/custom-rules/SKILL.md.";
 
 fn excerpt(text: &str) -> String {
     let mut short: String = text.chars().take(120).collect();
@@ -256,6 +261,25 @@ fn identifier(prefix: &str, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn executable_setting_evidence_survives_guidance_wording_changes() {
+        let executable = std::env::current_dir().unwrap().join("acme-tool");
+        for alternative in [
+            CHECK_EXECUTABLE_SETTING,
+            UNMATCHED_RULE,
+            "Check suggestion_list for a matching installed pack setting before proposing a custom rule.",
+            "If it should run without asking, propose a pack or rule that covers it with policy_propose.",
+        ] {
+            let mut guidance = json!({"source":"decisive","request":{"executable":executable},"alternatives":[alternative]});
+            assert!(check_executable_setting(&guidance));
+            guidance["request"]["executable"] = json!("tool");
+            assert!(!check_executable_setting(&guidance));
+            guidance["request"]["executable"] = json!(executable);
+            guidance["source"] = json!("authored");
+            assert!(!check_executable_setting(&guidance));
+        }
+    }
 
     fn evaluator(change: &Value) -> crate::configuration::Evaluator {
         use crate::configuration::{Candidate, Evaluator};

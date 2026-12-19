@@ -179,7 +179,7 @@ fn setup_requires_host_confirmation_and_preserves_the_exact_review() {
     let content = serde_json::to_value(&result.content[0]).unwrap();
     let text = content["text"].as_str().unwrap();
     assert!(text.contains("Already configured"), "{text}");
-    assert!(!text.contains("Reload affected agents"), "{text}");
+    assert!(!text.contains("Changed entries take effect"), "{text}");
 }
 
 #[test]

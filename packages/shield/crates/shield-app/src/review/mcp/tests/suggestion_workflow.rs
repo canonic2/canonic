@@ -416,7 +416,7 @@ fn suggestions_structured_projection_contains_action_examples_and_pending_recove
         data["approval_guidance"]
             .as_str()
             .unwrap()
-            .contains("Skip proposal and approval calls")
+            .contains("In-session approval is unavailable")
     );
     let row = &data["requests"][0];
     let mut input = row["next_action"]["proposal_context"].clone();
@@ -514,7 +514,10 @@ fn a_full_deferral_store_refuses_with_capacity_guidance_instead_of_reconnecting(
     assert_eq!(error["code"], "capacity_reached", "{refused}");
     assert!(error["operator_route"].is_null(), "{refused}");
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains("do not retry review_defer"), "{message}");
+    assert!(
+        message.contains("no additional deferrals can be stored"),
+        "{message}"
+    );
     assert!(!message.contains("reconnect"), "{message}");
 }
 

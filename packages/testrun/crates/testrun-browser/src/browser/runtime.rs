@@ -1182,7 +1182,7 @@ pub fn diagnostic_capabilities() -> Value {
     json!({"registration":"implemented","availability":"unknown","hostSupported":host,
         "readiness":"Use browser_doctor for dependency readiness; no browser is started by this catalog",
         "engines":engines,
-        "workflow":{"capture":"Use existing browser_send/act requests and retain operationId; poll browser_status until settled",
+        "workflow":{"capture":"browser_send returns operation.id; act also exposes actionId; browser_status exposes retained state and settlement",
             "retain":"diagnostics_start source.kind:browser_operation with exact targetId, operationId and original request",
             "analyze":"diagnostics_analyze/query for retained operation/event witnesses; heap_query/performance_query remain native owners",
             "artifacts":"Native files/models remain browser-owned; explicit imports use their own format/size limits"},

@@ -242,11 +242,11 @@ describing installation benefits. Other active rules, conditions and requirement
 still determine effective permissions; Ask follows the host's approval or,
 under legacy policy, the session's mode. Omitted examples are marked in `missing`/`truncated`.
 
-For one candidate, the agent reviews it and offers installation once per
-conversation after the task, even if the command ran under a legacy Codex `allow-asks` default mode.
-It explains the scope, proposes the change, and submits `policy_apply`.
-The host approval prompt is the installation question. Multiple candidates
-need selection first. See the [MCP walkthrough](project-mcp.md#reviewing-an-available-pack).
+For one candidate, the advisory identifies the pack, its scope and available
+review tools; the advisory changes nothing. `policy_apply` presents the host
+approval prompt for an inactive proposal. Multiple candidates remain separate
+alternatives. Review timing belongs to optional skills and project rules. See
+the [MCP walkthrough](project-mcp.md#reviewing-an-available-pack).
 
 Suggestions use the latest locally retained catalog metadata. Run `shield pack search
 main/` in the project to authenticate and retain the main catalog, or replace

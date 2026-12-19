@@ -402,7 +402,7 @@ fn detail_from(
 
 /// The most bytes of one feedback message, as SDK receipt validation requires.
 pub const MAX_MESSAGE: usize = 1024;
-const RETRY: &str = " Re-evaluate any revised request.";
+const RETRY: &str = " Revised requests receive a new policy evaluation.";
 /// Redacting an already redacted message changes at most the word cut by
 /// [`bound`], which then grows by no more than this marker.
 const REDACTION: &str = "[REDACTED]";
@@ -566,7 +566,7 @@ mod tests {
                 "reason":"Configuration changes require explicit operator control."}]});
         assert_eq!(
             detail(&explanation).unwrap(),
-            "Rule `npm-config` denies this request: Configuration changes require explicit operator control. Re-evaluate any revised request."
+            "Rule `npm-config` denies this request: Configuration changes require explicit operator control. Revised requests receive a new policy evaluation."
         );
         assert_eq!(guidance_detail(&explanation), None);
         explanation["decision"] = json!("ask");
@@ -574,7 +574,7 @@ mod tests {
         explanation["matches"][0]["decision"] = json!("ask");
         assert_eq!(
             detail(&explanation).unwrap(),
-            "Rule `npm-config` requires approval for this request: Configuration changes require explicit operator control. Re-evaluate any revised request."
+            "Rule `npm-config` requires approval for this request: Configuration changes require explicit operator control. Revised requests receive a new policy evaluation."
         );
         assert_eq!(guidance_detail(&explanation), None);
     }

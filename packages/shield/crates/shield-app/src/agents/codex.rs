@@ -29,7 +29,7 @@ static SPEC: AgentSpec = AgentSpec {
     prefix_rules_path: Some(".codex/rules/shield.rules"),
     approval_notes: false,
     needs_default_mode: true,
-    approval_action: "Codex cannot prompt here. Submit a revised request; for a recurring need, propose a narrow rule with policy_propose.",
+    approval_action: "Codex cannot prompt here. Revised requests are evaluated again; policy_propose can prepare a narrow rule for review.",
 };
 impl AgentAdapter for Codex {
     fn accepts_unpinned_hook_events(&self) -> bool {

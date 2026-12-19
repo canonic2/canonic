@@ -879,7 +879,10 @@ fn curl_batches_offer_web_review_and_preserve_protected_output_guards() {
         advice.contains("localhost") && !advice.contains("acme.workspace.localhost"),
         "{value}"
     );
-    assert!(advice.contains("group related hosts"), "{value}");
+    assert!(
+        advice.contains("127.0.0.1") && advice.contains("[::1]"),
+        "{value}"
+    );
     let (protected, _) = fixture();
     for output in [".shield/state/state.json", ".shield/custom.json"] {
         let source =
@@ -4506,7 +4509,7 @@ fn canonical_mcp_recovery_defers_to_host_when_hook_project_state_cannot_open() {
                     assert!(
                         guidance.contains("could not open its project state:")
                             && guidance.contains("Run Shield doctor")
-                            && guidance.contains("Report this to the user")
+                            && guidance.contains("Authorization could not be verified")
                             && guidance
                                 .contains("do not change the .shield folder or delete files"),
                         "{reply}"
@@ -6945,10 +6948,10 @@ fn unmet_requirements_ask_for_a_revised_request_not_a_rule() {
 /// Submits the proposal a refusal offers through the real MCP tool.
 fn propose_offered(context: &review::Context, text: &str) -> Value {
     let start = text
-        .find("policy_propose with change ")
+        .find("policy_propose accepts change ")
         .unwrap_or_else(|| panic!("no proposal offered: {text}"))
-        + "policy_propose with change ".len();
-    let end = start + text[start..].find("; add agent_reason").unwrap();
+        + "policy_propose accepts change ".len();
+    let end = start + text[start..].find(" with agent_reason;").unwrap();
     let (change, entry) = text[start..end]
         .split_once(" and source_entry_id ")
         .unwrap_or((&text[start..end], ""));
@@ -6984,7 +6987,7 @@ fn refusals_offer_command_drafting_guidance_or_non_command_proposals() {
     let guidance = reason(&value);
     assert!(guidance.contains("suggestion_list"), "{guidance}");
     assert!(
-        guidance.contains("reviewed variants in one bounded rule")
+        guidance.contains("Linked families with multiple observed variants")
             && guidance.contains("skill://shield/custom-rules/SKILL.md"),
         "{guidance}"
     );
@@ -7552,8 +7555,8 @@ fn a_command_a_registry_pack_covers_proposes_that_pack() {
     review::observations::retain_release(&context, "main", "canonic/git@0.4.1");
     for source in ["git push", "git add acme.txt"] {
         let text = reason(&call(root, "codex", source)).to_owned();
-        let start = text.find("with arguments ").unwrap() + "with arguments ".len();
-        let end = start + text[start..].find(" to collect").unwrap();
+        let start = text.find("base arguments ").unwrap() + "base arguments ".len();
+        let end = start + text[start..].find(" with selected settings").unwrap();
         let arguments: Value = serde_json::from_str(&text[start..end]).unwrap();
         assert_eq!(arguments, json!({"reference":"main/canonic/git"}), "{text}");
         assert!(text.contains("pack_info"), "{text}");

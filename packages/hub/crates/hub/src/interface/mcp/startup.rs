@@ -12,11 +12,11 @@ pub(super) fn render(snapshot: &Value) -> String {
         text = json!({
             "workspace_id":snapshot["workspace_id"],
             "revision":snapshot["revision"],
-            "omissions":["read goal with task_show"]
+            "omissions":["goal available through task_show"]
         })
         .to_string();
     }
-    format!("Saved at startup. Refresh with task_show before resuming.\n{text}")
+    format!("Saved at startup; task_show returns current task context.\n{text}")
 }
 
 #[cfg(test)]

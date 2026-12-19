@@ -24,7 +24,7 @@ pub(super) fn offer(
                 .pack_offer_instruction()
                 .map_or_else(String::new, |text| format!("{text}\n"));
             Some(format!(
-                "{instruction}The `{name}` rule pack advertises this command; its rules may still ask or deny it. Inspect pack_info for {reference} before offering it: describe examples of Allow and retained Ask/Deny outcomes, including conditional outcomes. Do not promise that installing a pack removes prompts for every advertised command. Use this short name with the user and the full reference in tools. {}",
+                "{instruction}The `{name}` rule pack advertises this command; its rules may still ask or deny it. pack_info for {reference} exposes examples of Allow and retained Ask/Deny outcomes, including conditional outcomes. Installation does not remove prompts for every advertised command. Tools identify packs by full reference. {}",
                 proposal_draft::offer(&proposal_draft::arguments(
                     &proposal_draft::pack(reference),
                     entry
@@ -44,7 +44,7 @@ pub(super) fn offer(
                 String::new()
             };
             Some(format!(
-                "Several available packs advertise this command: {shown}{more}. Inspect with pack_info and choose with the user; relevance grants no permission. Use short names unless ambiguous; keep full references in tools. {}",
+                "Several available packs advertise this command: {shown}{more}. pack_info exposes each candidate's scope; relevance grants no permission. Tools identify packs by full reference. {}",
                 proposal_draft::offer(&proposal_draft::arguments(
                     &proposal_draft::pack("<selected full reference>"),
                     entry
