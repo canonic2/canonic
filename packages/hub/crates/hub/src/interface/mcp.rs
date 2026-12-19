@@ -682,7 +682,9 @@ impl Server {
                     };
                     return Outcome::Tool(envelopes::result(envelope));
                 };
-                match confirmation::step(Cli { command, ..base }) {
+                match confirmation::step(Cli { command, ..base }, &|cli| {
+                    creation::quiet(cli, context, WAIT_MARGIN)
+                }) {
                     Step::Run(cli) => {
                         if let Some(worker) = &self.worker {
                             match worker.execute(&cli, name, arguments, public, context) {
@@ -1118,12 +1120,10 @@ fn admission(name: &str, arguments: &Value) -> Admission {
         | "plugin_workflow_resume"
         | "plugin_workflow_reconcile" => (EXECUTIONS, false),
         // Waiting creations and removals hold a worker for minutes, so they
-        // leave the change lane free for short calls such as operation_cancel.
-        "workspace_create"
-        | "workspace_attach"
-        | "workspace_prepare"
-        | "workspace_remove"
-        | "workspace_data_reset"
+        // leave the other lanes free for short calls such as operation_cancel.
+        // A removal's review can queue, so it waits even with `no_wait`.
+        "workspace_remove" | "workspace_remove_preview" => (EXECUTIONS, true),
+        "workspace_create" | "workspace_attach" | "workspace_prepare" | "workspace_data_reset"
             if arguments["no_wait"] != true && arguments["deferred"] != true =>
         {
             (EXECUTIONS, true)
@@ -1260,6 +1260,9 @@ fn command_result(cli: &Cli, context: &Context) -> Value {
     }
     if let Some(wait) = creation::waits(cli) {
         return creation::call(cli, context, WAIT_MARGIN, wait);
+    }
+    if creation::removes(cli) {
+        return creation::quiet(cli, context, WAIT_MARGIN);
     }
     crate::envelope(cli)
 }

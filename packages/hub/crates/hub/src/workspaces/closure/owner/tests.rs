@@ -125,18 +125,50 @@ fn a_retry_keeps_the_stale_approval_its_settled_removal_recorded() {
 }
 
 #[test]
-fn removing_closure_cannot_be_cancelled_even_before_its_operation_is_visible() {
-    let fixture = Fixture::new();
-    let mut close = fixture.close.clone();
-    close.phase = Phase::Removing;
-    fixture.install(close.clone());
-    assert_eq!(
-        fixture
-            .engine
-            .cancel_closure(&close.id, &close.id)
-            .unwrap_err()
-            .code,
-        "operation_not_cancellable"
-    );
-    assert_eq!(fixture.state().closures[&close.workspace_id], close);
+fn a_closure_can_be_cancelled_until_its_removal_is_recorded() {
+    for recorded in [false, true] {
+        let fixture = Fixture::new();
+        let mut close = fixture.close.clone();
+        close.phase = Phase::Removing;
+        fixture.install(close.clone());
+        if recorded {
+            let mut state = fixture.state();
+            let registered = &state.workspaces[&close.workspace_id].operation_id;
+            let mut removal = state.operations[registered].clone();
+            removal.id.clone_from(&close.removal_request);
+            removal.phase = OperationPhase::EffectPending;
+            state
+                .requests
+                .insert(removal.id.clone(), removal.id.clone());
+            state.operations.insert(removal.id.clone(), removal);
+            lock(&fixture.engine.store).unwrap().commit(state).unwrap();
+        }
+        let cancelled = fixture.engine.cancel_closure(&close.id, &close.id);
+        if recorded {
+            assert_eq!(cancelled.unwrap_err().code, "operation_not_cancellable");
+            assert_eq!(fixture.state().closures[&close.workspace_id], close);
+            continue;
+        }
+        assert_eq!(cancelled.unwrap().unwrap()["state"], "cancelled");
+        // A removal its worker already sent is refused when it is admitted, also
+        // once a newer closure of the workspace was accepted and cancelled too.
+        let mut newer = close.clone();
+        newer.id = id().unwrap();
+        newer.removal_request = id().unwrap();
+        fixture.install(newer.clone());
+        fixture.engine.cancel_closure(&newer.id, &newer.id).unwrap();
+        let late = fixture.engine.remove_workspace(
+            &close.workspace_id,
+            false,
+            false,
+            None,
+            &close.removal_request,
+        );
+        assert_eq!(late.unwrap_err().code, "operation_cancelled");
+        assert!(
+            fixture.state().workspaces[&close.workspace_id]
+                .removal
+                .is_none()
+        );
+    }
 }

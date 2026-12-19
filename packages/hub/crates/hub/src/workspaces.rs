@@ -174,7 +174,7 @@ impl<'a> Wait<'a> {
         if (self.stopped)() {
             return Err(Error::new(
                 "cancelled",
-                "the request was cancelled before the deletion started, so nothing was deleted; the workspace's running work may have been stopped",
+                "the request was cancelled before a deletion started, so nothing was deleted; a confirmed removal may already have stopped the workspace's running work",
             ));
         }
         if self
@@ -183,7 +183,7 @@ impl<'a> Wait<'a> {
         {
             return Err(Error::new(
                 "wait_expired",
-                "the call reached its time limit before this deletion started, so nothing was deleted for this workspace, though its running work may have been stopped; review it again",
+                "the call reached its time limit before a deletion started, so nothing was deleted for this workspace, though a confirmed removal may already have stopped its running work; review it again",
             ));
         }
         Ok(())
@@ -191,8 +191,9 @@ impl<'a> Wait<'a> {
 }
 
 /// Whether the command's operation can outlive it and so needs a manager:
-/// explicit `--no-wait`, and a confirmed deletion whose caller stops observing
-/// at a deadline. Creation and preparation always use a manager.
+/// explicit `--no-wait`, a confirmed removal, which can queue behind others and
+/// must stay cancellable meanwhile, and a confirmed data reset whose caller stops
+/// observing at a deadline. Creation and preparation always use a manager.
 pub(crate) fn outlives_command(
     command: &crate::interface::cli::Command,
     wait: Option<&Wait<'_>>,
@@ -205,11 +206,59 @@ pub(crate) fn outlives_command(
         WorkspaceCommand::Attach { no_wait, .. } => *no_wait,
         WorkspaceCommand::Remove {
             no_wait, confirm, ..
-        }
-        | WorkspaceCommand::DataReset {
+        } => *no_wait || confirm.is_some(),
+        WorkspaceCommand::DataReset {
             no_wait, confirm, ..
         } => *no_wait || (wait.is_some() && confirm.is_some()),
         _ => false,
+    }
+}
+
+/// How long a `--json` command queues behind other Gate removals.
+const REMOVAL_QUEUE: std::time::Duration = std::time::Duration::from_mins(10);
+
+/// The time one more attempt can take: Gate waits this long for a busy source,
+/// so a queue with less left gives up instead of outliving its caller's limit.
+const QUEUE_ATTEMPT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// One command's wait for its Gate source. A busy source refuses a removal
+/// before recording it, so the command repeats the same request until its turn.
+/// A caller's [`Wait`] bounds it; a person otherwise waits until Ctrl+C and a
+/// script for [`REMOVAL_QUEUE`].
+struct RemovalQueue<'a> {
+    deadline: Option<std::time::Instant>,
+    wait: Option<&'a Wait<'a>>,
+}
+
+impl<'a> RemovalQueue<'a> {
+    fn new(json: bool, wait: Option<&'a Wait<'a>>) -> Self {
+        Self {
+            deadline: wait.map_or_else(
+                || json.then(|| std::time::Instant::now() + REMOVAL_QUEUE),
+                |wait| wait.deadline,
+            ),
+            wait,
+        }
+    }
+
+    fn run<T>(&self, call: impl FnMut() -> Result<T>) -> Result<T> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // One notice for the whole command, however many workspaces it removes.
+        static ANNOUNCED: AtomicBool = AtomicBool::new(false);
+        crate::checkout::gate::queued(
+            || {
+                if self.deadline.is_none() && !ANNOUNCED.swap(true, Ordering::Relaxed) {
+                    eprintln!(
+                        "hub: waiting for another Gate operation in this project to finish; Ctrl+C stops waiting"
+                    );
+                }
+                Ok(self
+                    .deadline
+                    .is_some_and(|deadline| std::time::Instant::now() + QUEUE_ATTEMPT >= deadline)
+                    || self.wait.is_some_and(|wait| (wait.stopped)()))
+            },
+            call,
+        )
     }
 }
 
@@ -311,6 +360,7 @@ pub(crate) fn command_waiting(
         project::locate(&cli.root, cli.root_explicit)?
     };
     let root = project.state.clone();
+    let queue = RemovalQueue::new(cli.json, wait);
     if matches!(cli.command, Command::Status) {
         return status::inspect(cli, &project);
     }
@@ -350,6 +400,7 @@ pub(crate) fn command_waiting(
                 cli,
                 &root,
                 &select(&root, workspace.first().map(String::as_str))?,
+                &queue,
             );
         }
     }
@@ -468,14 +519,17 @@ pub(crate) fn command_waiting(
                     ..
                 },
         } => {
-            if let Some(result) = close_from_inside(
-                &root,
-                &select(&root, workspace.first().map(String::as_str))?,
-                removal,
-                confirm.as_deref(),
-                *allow_self_stop,
-                request_id.as_deref(),
-            )? {
+            let workspace = select(&root, workspace.first().map(String::as_str))?;
+            if let Some(result) = queue.run(|| {
+                close_from_inside(
+                    &root,
+                    &workspace,
+                    removal,
+                    confirm.as_deref(),
+                    *allow_self_stop,
+                    request_id.as_deref(),
+                )
+            })? {
                 return Ok(result);
             }
         }
@@ -598,7 +652,7 @@ pub(crate) fn command_waiting(
                     confirm,
                     removal.reviewed_stops.as_deref(),
                     cli.json,
-                    deletion,
+                    &queue,
                 )?;
             }
             Action::Cleanup {
@@ -884,7 +938,8 @@ pub(crate) fn command_waiting(
         }
     ) || (root.join("format.json").exists()
         && !matches!(cli.command, Command::Manager { .. }));
-    let mut result = request_with(&root, action, launch, !outlives, deletion)?;
+    let mut result =
+        queue.run(|| request_with(&root, action.clone(), launch, !outlives, deletion))?;
     // An in-process operation ends with this command, so it is always followed
     // to its outcome and Ctrl+C ends it like any interrupted owner.
     #[cfg(unix)]
@@ -1212,20 +1267,22 @@ fn stop_before_removal(
     confirm: &str,
     reviewed_stops: Option<&[String]>,
     bounded: bool,
-    wait: Option<&Wait<'_>>,
+    queue: &RemovalQueue<'_>,
 ) -> Result<()> {
     // Stop only the exact workspace the removal resolves, and only while this
     // confirmation still matches its review.
-    let preview = request(
-        root,
-        Action::Cleanup {
-            workspace: selector.into(),
-            selection: selection.clone(),
-            confirm: None,
-            request_id: model::id()?,
-        },
-        false,
-    )?;
+    let preview = queue.run(|| {
+        request(
+            root,
+            Action::Cleanup {
+                workspace: selector.into(),
+                selection: selection.clone(),
+                confirm: None,
+                request_id: model::id()?,
+            },
+            false,
+        )
+    })?;
     let (Some(digest), Some(workspace)) =
         (preview["digest"].as_str(), preview["workspace_id"].as_str())
     else {
@@ -1268,7 +1325,7 @@ fn stop_before_removal(
     // older serving manager is never stopped only to refuse the confirmation.
     transport::require_removal_inventory(root)?;
     // The review above can outlast the call; then nobody waits for this stop.
-    wait.map_or(Ok(()), Wait::admit_deletion)?;
+    queue.wait.map_or(Ok(()), Wait::admit_deletion)?;
     let result = caller::stop(
         root,
         caller::Action::Workspace {
@@ -1334,7 +1391,7 @@ fn stop_before_removal(
     _: &str,
     _: Option<&[String]>,
     _: bool,
-    _: Option<&Wait<'_>>,
+    _: &RemovalQueue<'_>,
 ) -> Result<()> {
     Ok(())
 }

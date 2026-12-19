@@ -288,7 +288,10 @@ seconds for the outcome. Deleting a large checkout can take longer: the reply
 then shows the operation still running, with the `operation_show` call that
 follows it. Don't repeat the removal. `wait_expired` means the limit passed
 before the deletion started: nothing was deleted for that workspace, so review
-it again. After `manager_timeout`, check its `request_id` with `operation_show`
+it again. `gate_source_busy` means other Gate work held the project until the
+limit, before anything was recorded: repeat the call. The review before
+confirmation and `workspace_remove_preview` have their own 100 seconds.
+After `manager_timeout`, check its `request_id` with `operation_show`
 before you repeat the removal. With `_meta.progressToken`, the call
 reports each step it observes, such as `Removing the checkout`. Cancelling the
 request stops the wait, not a removal that was already accepted.

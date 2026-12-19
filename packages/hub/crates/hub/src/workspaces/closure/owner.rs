@@ -11,9 +11,6 @@ use std::{sync::Arc, time::Duration};
 #[cfg(test)]
 mod tests;
 
-/// How long cancellation waits for a retry that is only rechecking inventory.
-const CANCEL_WAIT: Duration = Duration::from_secs(30);
-
 /// The closure outcome for a removal that failed with `code` because the
 /// checkout no longer matches the confirmation.
 fn stale_removal(code: &str, removal: &str) -> Option<Error> {
@@ -95,8 +92,10 @@ impl Engine {
             })
     }
 
+    /// A closure can be cancelled until its removal is recorded, also while it
+    /// rechecks the inventory or queues behind another removal. Admission
+    /// refuses the removal request of a cancelled closure under the same lock.
     pub(crate) fn cancel_closure(&self, request: &str, generation: &str) -> Result<Option<Value>> {
-        self.await_inventory_retry(request)?;
         let mut store = lock(&self.store)?;
         let Some(close) = store
             .state
@@ -120,13 +119,14 @@ impl Engine {
                     OperationPhase::Failed | OperationPhase::Cancelled
                 )
             });
-        if close.phase == Phase::Removing || removal_blocks_cancel {
+        if removal_blocks_cancel {
             return Err(Error::new(
                 "operation_not_cancellable",
                 "removal is active, succeeded or unresolved; inspect its recorded cleanup operation",
             ));
         }
         if close.barrier() {
+            lock(&self.withdrawn_removals)?.insert(close.removal_request.clone());
             store.update(|next| {
                 let close = next.closures.get_mut(&workspace).expect("closure");
                 close.phase = Phase::Cancelled;
@@ -135,28 +135,6 @@ impl Engine {
             })?;
         }
         Ok(Some(store.state.closures[&workspace].view(&store.state)))
-    }
-
-    /// A retry that has not admitted its removal operation is only rechecking
-    /// the confirmed inventory. Cancellation lets it settle, for at most
-    /// [`CANCEL_WAIT`], instead of refusing a closure that is about to block
-    /// again. An admitted removal is never waited for; it refuses as before.
-    fn await_inventory_retry(&self, request: &str) -> Result<()> {
-        let deadline = std::time::Instant::now() + CANCEL_WAIT;
-        loop {
-            let rechecking = {
-                let store = lock(&self.store)?;
-                let Some(close) = store.state.closures.values().find(|c| c.id == request) else {
-                    return Ok(());
-                };
-                !store.state.operations.contains_key(&close.removal_request)
-                    && lock(&self.closure_workers)?.contains(&close.workspace_id)
-            };
-            if !rechecking || std::time::Instant::now() >= deadline {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
     }
 
     pub(crate) fn close_workspace(
@@ -371,29 +349,40 @@ impl Engine {
     fn finish_workspace_closure(self: &Arc<Self>, workspace: &str, close: &Record) -> Result<()> {
         self.closure_phase(workspace, Phase::VerifyingCleanup, None)?;
         self.closure_phase(workspace, Phase::Removing, None)?;
-        if lock(&self.store)?
-            .state
-            .closures
-            .get(workspace)
-            .is_none_or(|close| close.phase != Phase::Removing)
-        {
+        // Another closure of this workspace can follow a cancelled one while
+        // this worker still runs.
+        let abandoned = || {
+            Ok(lock(&self.store)?
+                .state
+                .closures
+                .get(workspace)
+                .is_none_or(|current| current.id != close.id || current.phase != Phase::Removing))
+        };
+        if abandoned()? {
             return Ok(());
         }
-        let removal = match close.selection.as_ref().filter(|s| !s.is_empty()) {
-            Some(selection) => self.cleanup_selected(
-                workspace,
-                selection,
-                close.confirm.as_deref(),
-                &close.removal_request,
-            ),
-            None => self.remove_workspace(
-                workspace,
-                close.delete_checkout,
-                close.discard_changes,
-                close.confirm.as_deref(),
-                &close.removal_request,
-            ),
-        };
+        // A busy source refuses before the removal is admitted, so closing
+        // repeats the same request until its turn or until it is cancelled.
+        let removal = crate::checkout::gate::queued(abandoned, || {
+            match close.selection.as_ref().filter(|s| !s.is_empty()) {
+                Some(selection) => self.cleanup_selected(
+                    workspace,
+                    selection,
+                    close.confirm.as_deref(),
+                    &close.removal_request,
+                ),
+                None => self.remove_workspace(
+                    workspace,
+                    close.delete_checkout,
+                    close.discard_changes,
+                    close.confirm.as_deref(),
+                    &close.removal_request,
+                ),
+            }
+        });
+        if removal.is_err() && abandoned()? {
+            return Ok(());
+        }
         let mut result = removal.map_err(|mut error| {
             // Keep an admitted removal's stale-approval outcome if the retry
             // finds the checkout is still dirty before admitting a new removal.
@@ -499,7 +488,14 @@ impl Engine {
             }
             self.start_execution_worker(workspace)?;
             if all_settled {
-                return self.finish_workspace_closure(workspace, &close);
+                let finished = self.finish_workspace_closure(workspace, &close);
+                // A newer closure never inherits this one's failure.
+                let superseded = lock(&self.store)?
+                    .state
+                    .closures
+                    .get(workspace)
+                    .is_none_or(|current| current.id != close.id);
+                return if superseded { Ok(()) } else { finished };
             }
             self.closure_phase(
                 workspace,

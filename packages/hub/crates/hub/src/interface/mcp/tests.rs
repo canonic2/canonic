@@ -42,7 +42,7 @@ fn every_dry_run_has_a_read_only_preview() {
         if let Some(command) = commands::command(&call.name, &call.arguments) {
             assert!(
                 matches!(
-                    confirmation::step(Cli { command, ..cli() }),
+                    confirmation::step(Cli { command, ..cli() }, &crate::envelope),
                     confirmation::Step::Run(_)
                 ),
                 "{} asks for confirmation",
@@ -413,7 +413,7 @@ fn removal_assessment_is_read_only_and_never_enters_confirmation() {
     assert!(!catalog::read_only("workspace_remove"));
     assert!(!crate::interface::output::needs_confirmation(&command));
     assert!(matches!(
-        confirmation::step(Cli { command, ..cli() }),
+        confirmation::step(Cli { command, ..cli() }, &crate::envelope),
         confirmation::Step::Run(_)
     ));
 }
@@ -1516,13 +1516,23 @@ fn admission_separates_reads_changes_and_owned_executions() {
     // Parked agent waits keep their own workers, away from executions.
     let wait = admission("agent_wait", &json!({"execution":"acme"}));
     assert_eq!((wait.lane, wait.key, wait.timeout), (WAITS, None, None));
-    // Waiting creations and removals leave the change lane free;
-    // no_wait and deferred calls return at once and stay with other changes.
+    // A removal and its preview can queue, so they never hold up short calls.
+    for name in ["workspace_remove", "workspace_remove_preview"] {
+        for arguments in [
+            json!({"workspace":"acme"}),
+            json!({"workspace":"acme","no_wait":true}),
+        ] {
+            let removal = admission(name, &arguments);
+            assert_eq!(removal.lane, EXECUTIONS, "{name} {arguments}");
+            assert_eq!(removal.key.as_deref(), Some("workspace:acme"), "{name}");
+        }
+    }
+    // Waiting creations leave the change lane free; no_wait and deferred
+    // calls return at once and stay with other changes.
     for name in [
         "workspace_create",
         "workspace_attach",
         "workspace_prepare",
-        "workspace_remove",
         "workspace_data_reset",
     ] {
         let waiting = admission(name, &json!({"name":"acme","workspace":"acme"}));

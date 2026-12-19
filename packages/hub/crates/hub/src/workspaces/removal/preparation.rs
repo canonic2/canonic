@@ -2,7 +2,7 @@
 
 use super::{
     BTreeMap, Engine, Error, Inventory, Item, Operation, Phase, Result, VERSION, Workspace, fs,
-    git, lock, storage,
+    gate, git, lock, storage,
 };
 
 impl Engine {
@@ -44,7 +44,7 @@ impl Engine {
     ) -> Result<Inventory> {
         let operation = lock(&self.store)?.state.operations[&workspace.operation_id].clone();
         let item = if let Some(intent) = &operation.attach().gate {
-            let plan = crate::checkout::gate::preparation_removal(intent, None, discard_changes)?;
+            let plan = gate::preparation_removal(intent, None, discard_changes)?;
             Item::GatePreparation {
                 discard_changes,
                 changes: plan.changes,
@@ -123,11 +123,16 @@ impl Engine {
                 if self.cleanup_cancelled(&op.id)? {
                     return self.finish_cleanup(op, Phase::Cancelled, None, None, |_| {});
                 }
-                let plan = crate::checkout::gate::preparation_removal(
-                    intent,
-                    Some(digest),
-                    *discard_changes,
-                )?;
+                let plan = match gate::queued(
+                    || self.cleanup_cancelled(&op.id),
+                    || gate::preparation_removal(intent, Some(digest), *discard_changes),
+                ) {
+                    // Queued calls end busy only when cancelled.
+                    Err(error) if error.code == gate::SOURCE_BUSY => {
+                        return self.finish_cleanup(op, Phase::Cancelled, None, None, |_| {});
+                    }
+                    plan => plan?,
+                };
                 if !plan.removed {
                     return Err(Error::new(
                         "checkout_ambiguous",

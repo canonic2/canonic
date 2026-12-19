@@ -204,6 +204,24 @@ struct Request<'a> {
 }
 
 impl Engine {
+    /// Whether a new cleanup may be recorded under `request`. The caller holds
+    /// the store lock, as cancelling a closure does when it withdraws one.
+    fn admit_request(&self, state: &Registry, request: &str) -> Result<()> {
+        if lock(&self.withdrawn_removals)?.contains(request) {
+            return Err(Error::new(
+                "operation_cancelled",
+                "the closure that requested this removal was cancelled; nothing was deleted",
+            ));
+        }
+        if state.request_known(request) {
+            return Err(Error::new(
+                "request_conflict",
+                "request ID already names another operation",
+            ));
+        }
+        Ok(())
+    }
+
     /// Retires a registration, or plans/confirms deletion of its managed Git or Gate checkout.
     pub(crate) fn remove_workspace(
         self: &Arc<Self>,
@@ -671,12 +689,7 @@ impl Engine {
         if self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Error::new("manager_stopping", "manager is shutting down"));
         }
-        if store.state.request_known(request) {
-            return Err(Error::new(
-                "request_conflict",
-                "request ID already names another operation",
-            ));
-        }
+        self.admit_request(&store.state, request)?;
         admissible(
             &store.state,
             &self.manager_id,
@@ -840,12 +853,7 @@ impl Engine {
         if self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Error::new("manager_stopping", "manager is shutting down"));
         }
-        if store.state.request_known(input.id) {
-            return Err(Error::new(
-                "request_conflict",
-                "request ID already names another operation",
-            ));
-        }
+        self.admit_request(&store.state, input.id)?;
         admissible(
             &store.state,
             &self.manager_id,
@@ -1449,7 +1457,10 @@ impl Engine {
         {
             receipt
         } else {
-            refreshed = self.refresh_gate_receipt(workspace, intent, *discard_changes)?;
+            refreshed = gate::queued(
+                || Ok(false),
+                || self.refresh_gate_receipt(workspace, intent, *discard_changes),
+            )?;
             &refreshed
         };
         if &receipt.location != directory {
@@ -1458,27 +1469,43 @@ impl Engine {
                 "Hub inventory differs from its provider receipt",
             ));
         }
+        // Only this scan shows whether an earlier attempt already removed the
+        // checkout, so it waits its turn even once cancellation is requested.
+        let scan = || {
+            gate::queued(
+                || Ok(false),
+                || gate::removed(intent, receipt, digest, copied, *discard_changes),
+            )
+        };
         if self.cleanup_cancelled(&op.id)?
-            && !(op.cleanup.as_ref().is_some_and(|c| c.kind == "cleanup")
-                && gate::removed(intent, receipt, digest, copied, *discard_changes)?)
+            && !(op.cleanup.as_ref().is_some_and(|c| c.kind == "cleanup") && scan()?)
         {
             return self.finish_cleanup(op, Phase::Cancelled, None, None, |_| {});
         }
         let outcome = (|| {
-            let removed = gate::removed(intent, receipt, digest, copied, *discard_changes)?;
+            let removed = scan()?;
             let mut remaining = None;
             if !removed {
                 if self.crash_point("remove_before_checkout") {
                     return Ok(None);
                 }
-                match gate::remove(intent, receipt, digest, copied, *discard_changes) {
+                // Another removal can hold the source for minutes; a removal
+                // cancelled while it queues deletes nothing.
+                let cancelled = || self.cleanup_cancelled(&op.id);
+                if cancelled()? {
+                    self.finish_cleanup(op, Phase::Cancelled, None, None, |_| {})?;
+                    return Ok(None);
+                }
+                match gate::queued(cancelled, || {
+                    gate::remove(intent, receipt, digest, copied, *discard_changes)
+                }) {
                     Ok(left) => remaining = left,
-                    Err(error)
-                        if !gate::removed(intent, receipt, digest, copied, *discard_changes)
-                            .unwrap_or(false) =>
-                    {
-                        return Err(error);
+                    // Queued calls end busy only when cancelled.
+                    Err(error) if error.code == gate::SOURCE_BUSY => {
+                        self.finish_cleanup(op, Phase::Cancelled, None, None, |_| {})?;
+                        return Ok(None);
                     }
+                    Err(error) if !scan().unwrap_or(false) => return Err(error),
                     Err(_) => {}
                 }
                 if self.crash_point("remove_after_checkout") {

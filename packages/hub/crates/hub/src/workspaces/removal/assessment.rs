@@ -1,14 +1,20 @@
 //! Advisory `workspace remove --dry-run` inspection composed from existing read and preview paths.
 
 use crate::interface::cli::Cli;
-use crate::workspaces::{Action, Result, model, recovery, request};
+use crate::workspaces::{Action, RemovalQueue, Result, model, recovery, request};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 
 /// Plans are observations only. The removal must build and confirm a
 /// fresh inventory; completion/PR state is never inferred from a clean checkout.
-pub(crate) fn inspect(cli: &Cli, root: &Path, selector: &str) -> Result<Value> {
+/// A busy Gate source queues this inspection like the removal's own review.
+pub(in crate::workspaces) fn inspect(
+    cli: &Cli,
+    root: &Path,
+    selector: &str,
+    queue: &RemovalQueue<'_>,
+) -> Result<Value> {
     #[cfg(unix)]
     let offline = !crate::workspaces::manager_available(root);
     #[cfg(not(unix))]
@@ -31,18 +37,20 @@ pub(crate) fn inspect(cli: &Cli, root: &Path, selector: &str) -> Result<Value> {
         .as_str()
         .ok_or_else(|| super::Error::new("protocol_frame", "workspace identity missing"))?;
     let pending = observe(Action::Recovery)?;
-    let preview = |selection| -> Result<Value> {
-        let action = Action::Cleanup {
-            workspace: id.into(),
-            selection,
-            confirm: None,
-            request_id: model::id()?,
-        };
-        if let Some(engine) = &frozen {
-            engine.dispatch(action)
-        } else {
-            request(root, action, false)
-        }
+    let preview = |selection: model::CleanupSelection| {
+        queue.run(|| {
+            let action = Action::Cleanup {
+                workspace: id.into(),
+                selection: selection.clone(),
+                confirm: None,
+                request_id: model::id()?,
+            };
+            if let Some(engine) = &frozen {
+                engine.dispatch(action)
+            } else {
+                request(root, action, false)
+            }
+        })
     };
     // The removal `workspace remove` makes without options, so `--confirm`
     // with this plan's digest confirms exactly this inventory.

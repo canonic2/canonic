@@ -151,7 +151,7 @@ fn refusal(envelope: &Value) -> Error {
             .collect();
     }
     if error.context.get("category").and_then(Value::as_str) == Some("source_busy") {
-        error.code = "gate_source_busy".into();
+        error.code = super::SOURCE_BUSY.into();
     }
     error
 }

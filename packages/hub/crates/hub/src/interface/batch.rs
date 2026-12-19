@@ -706,7 +706,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn batch_attach_show_and_combined_digest_remove_in_parallel() {
+    fn batch_attach_show_and_remove_review_under_one_combined_digest() {
         let temp = tempfile::tempdir().unwrap();
         let project = temp.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
@@ -786,26 +786,9 @@ mod tests {
         assert_eq!(stale["ok"], false, "{stale}");
         assert_eq!(stale["error"]["code"], "inventory_changed");
 
+        // The confirmed removal needs a manager process, so the integration
+        // test of terminal removals without a manager covers it.
         assert_unwaited_removals_delete_nothing(&root_str, digest);
-
-        // Matching combined digest removes both workspaces in parallel in one call.
-        let removed = crate::envelope(&parse(&[
-            "--project",
-            &root_str,
-            "workspace",
-            "remove",
-            "alpha",
-            "beta",
-            "--confirm",
-            digest,
-        ]));
-        assert_eq!(removed["ok"], true, "{removed}");
-        assert_eq!(removed["data"]["batch"], true);
-        assert_eq!(removed["data"]["total"], 2);
-        assert_eq!(removed["data"]["succeeded"], 2);
-        assert_eq!(removed["data"]["failed"], 0);
-        assert_eq!(removed["data"]["results"][0]["item"], "alpha");
-        assert_eq!(removed["data"]["results"][1]["item"], "beta");
     }
 
     #[test]
