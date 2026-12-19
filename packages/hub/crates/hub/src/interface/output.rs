@@ -1541,7 +1541,8 @@ pub(crate) fn cleanup_review(command: &Command, data: &Value, style: Style) -> S
     out.trim_end().to_owned()
 }
 
-/// Count inventory categories without putting individual paths into the review.
+/// Count inventory categories and name branches, without putting individual
+/// paths into the review.
 fn cleanup_resources(data: &Value, reset: bool) -> (Vec<String>, Vec<String>) {
     let targets = &data["targets"];
     let mut deletes = Vec::new();
@@ -1590,26 +1591,29 @@ fn cleanup_resources(data: &Value, reset: bool) -> (Vec<String>, Vec<String>) {
             if unobserved == 1 { "it" } else { "them" }
         ));
     }
-    let (kept_branches, deleted_branches): (usize, usize) = targets["branches"]
+    let (kept_branches, deleted_branches): (Vec<_>, Vec<_>) = targets["branches"]
         .as_array()
         .into_iter()
         .flatten()
-        .fold((0, 0), |(kept, deleted), branch| {
-            if branch["retained_reason"].is_string() {
-                (kept + 1, deleted)
-            } else {
-                (kept, deleted + 1)
-            }
-        });
-    if deleted_branches != 0 {
-        deletes.push(format!(
-            "{deleted_branches} owned {}",
-            if deleted_branches == 1 {
+        .partition(|branch| branch["retained_reason"].is_string());
+    // A Gate workspace has the same branch name in each repository.
+    let describe = |branches: &[&Value]| {
+        let names: std::collections::BTreeSet<_> = branches
+            .iter()
+            .filter_map(|branch| branch["branch"].as_str())
+            .collect();
+        (
+            if branches.len() == 1 {
                 "branch"
             } else {
                 "branches"
-            }
-        ));
+            },
+            crate::escape_controls(&names.into_iter().collect::<Vec<_>>().join(", ")),
+        )
+    };
+    if !deleted_branches.is_empty() {
+        let (noun, names) = describe(&deleted_branches);
+        deletes.push(format!("{} owned {noun} ({names})", deleted_branches.len()));
     }
     if targets["history"]["delete"] == true {
         deletes.push("workspace record and history".into());
@@ -1621,14 +1625,11 @@ fn cleanup_resources(data: &Value, reset: bool) -> (Vec<String>, Vec<String>) {
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
-    if kept_branches != 0 {
+    if !kept_branches.is_empty() {
+        let (noun, names) = describe(&kept_branches);
         keeps.push(format!(
-            "{kept_branches} {} protected by branch checks",
-            if kept_branches == 1 {
-                "branch"
-            } else {
-                "branches"
-            }
+            "{} {noun} protected by branch checks ({names})",
+            kept_branches.len()
         ));
     }
     (deletes, keeps)

@@ -111,6 +111,7 @@ fn skill_references_only_published_tools_fields_and_bundled_guides() {
                         | "next_cursor"
                         | "invalid_cursor"
                         | "running"
+                        | "branch_switched"
                         | "branch_unmerged"
                         | "kept_branches"
                 );

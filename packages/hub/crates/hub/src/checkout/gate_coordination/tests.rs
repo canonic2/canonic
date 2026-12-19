@@ -2393,6 +2393,45 @@ fn creation_copies_a_path_several_patterns_match_once() {
 }
 
 #[test]
+fn gate_branch_targets_include_a_branch_created_by_switching_in_the_checkout() {
+    let f = Fixture::new();
+    let intent = gate::create_intent(&f.source, &f.target, "review").unwrap();
+    let receipt = gate::prepare(&intent).unwrap();
+    let entry = gate::git_entries(&receipt).unwrap()[0].clone();
+    // A Gate entry holds only Git's link; its files live in the combined checkout.
+    git(&entry, &["config", "extensions.worktreeConfig", "true"]);
+    let files = f.target.to_str().unwrap();
+    git(&entry, &["config", "--worktree", "core.worktree", files]);
+    git(&entry, &["switch", "-c", "topic"]);
+    assert_eq!(
+        fs::canonicalize(git(&entry, &["rev-parse", "--show-toplevel"])).unwrap(),
+        fs::canonicalize(&f.target).unwrap()
+    );
+    let branches = gate::branch_targets(&receipt, true, false).unwrap();
+    git(
+        &entry,
+        &["config", "--worktree", "--unset", "core.worktree"],
+    );
+    let planned: Vec<_> = branches
+        .iter()
+        .map(|branch| (branch.branch(), branch.kept()))
+        .collect();
+    assert_eq!(planned, [("review", None), ("topic", None)]);
+    let removal = gate::removal_plan(&intent, &receipt, &[], false).unwrap();
+    gate::remove(&intent, &receipt, &removal.digest, &[], false).unwrap();
+    for branch in &branches {
+        assert!(branch.remove().unwrap());
+    }
+    assert_eq!(
+        git(
+            &f.git.source,
+            &["for-each-ref", "refs/heads/review", "refs/heads/topic"]
+        ),
+        ""
+    );
+}
+
+#[test]
 fn gate_branch_targets_use_unpinned_git_executable_and_keep_saved_format_compatible() {
     let f = Fixture::new();
     let intent = gate::create_intent(&f.source, &f.target, "review").unwrap();

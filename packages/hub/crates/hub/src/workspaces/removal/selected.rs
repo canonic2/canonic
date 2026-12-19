@@ -424,7 +424,7 @@ impl Engine {
         if let (Some(intent), Some(receipt)) = (&registration.attach().git, &workspace.git_receipt)
         {
             storage::verify(&intent.source)?;
-            return Ok(vec![git::branches::Target::plan(
+            return git::branches::Target::plan(
                 &intent.source.path,
                 &git::Git::for_intent(intent),
                 true,
@@ -432,7 +432,7 @@ impl Engine {
                 removing,
                 intent.new_branch,
                 (!deleted).then_some(workspace.checkout.path.as_path()),
-            )?]);
+            );
         }
         if let (Some(intent), Some(receipt)) =
             (&registration.attach().gate, &workspace.gate_receipt)
