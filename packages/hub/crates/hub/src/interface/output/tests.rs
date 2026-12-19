@@ -1030,6 +1030,25 @@ fn progress_reports_each_copy_once_as_it_starts() {
 }
 
 #[test]
+fn progress_reports_each_removal_step_once() {
+    let mut progress = Progress::new(Style::plain(true));
+    let removing = |results: Value| {
+        json!({"operation": {"phase": "effect_pending", "cleanup": {
+            "kind": "cleanup", "delete_checkout": true, "results": results}}})
+    };
+    let deleted = json!({"deleted": 1, "absent": 0});
+    assert_eq!(
+        progress.update(&removing(json!({}))),
+        ["  Removing the checkout"]
+    );
+    assert_eq!(progress.update(&removing(json!({}))), Vec::<String>::new());
+    assert_eq!(
+        progress.update(&removing(json!({"checkout": deleted}))),
+        ["  Finishing the removal"]
+    );
+}
+
+#[test]
 fn drain_progress_renders_optional_blocker_details() {
     let mut progress = Progress::new(Style::plain(false));
     let mut cleanup = json!({"manager_drain":"cleanup","elapsed_seconds":5});

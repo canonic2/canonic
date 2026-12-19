@@ -93,11 +93,52 @@ pub(crate) fn workflow_apply(
     )
 }
 
-/// Whether a polled operation moved: its phase, preparation or copy position.
+/// Whether a polled operation moved: its phase, preparation, copy position or
+/// removal results.
 fn waiting_changed(previous: &serde_json::Value, next: &serde_json::Value) -> bool {
     previous["operation"]["phase"] != next["operation"]["phase"]
         || previous["preparation"]["outcome"] != next["preparation"]["outcome"]
         || previous["copying"] != next["copying"]
+        || previous["operation"]["cleanup"]["results"] != next["operation"]["cleanup"]["results"]
+}
+
+/// What an unfinished removal or data reset is doing, from the results it has
+/// recorded so far. `None` for other operations and settled ones.
+pub(crate) fn removal_step(view: &serde_json::Value) -> Option<&'static str> {
+    let operation = &view["operation"];
+    let cleanup = &operation["cleanup"];
+    if !cleanup.is_object()
+        || !matches!(
+            operation["phase"].as_str(),
+            Some("accepted" | "effect_pending")
+        )
+    {
+        // A removal that also forgets says so from its admission, so this is
+        // the current step only once its deletions have settled.
+        return (view["forget_pending"] == true).then_some("Forgetting the workspace record");
+    }
+    Some(if cleanup["kind"] == "reset" {
+        "Deleting workspace data"
+    } else if cleanup["delete_checkout"] == true && cleanup["results"]["checkout"].is_null() {
+        "Removing the checkout"
+    } else {
+        "Finishing the removal"
+    })
+}
+
+/// Names the call that follows a deletion still running when its wait ended, so
+/// the caller does not repeat the removal.
+#[cfg(unix)]
+fn follow_pending(result: &mut serde_json::Value, project: &Path) {
+    if removal_step(result).is_some()
+        && let Some(operation) = result["operation"]["id"].as_str()
+    {
+        result["next_actions"] = serde_json::json!([removal::stop_operation_action(
+            project,
+            operation,
+            "The deletion continues; follow it instead of repeating the removal.",
+        )]);
+    }
 }
 
 /// The current copy of a live operation view: matches finished, their total
@@ -111,11 +152,65 @@ pub(crate) fn copy_position(view: &serde_json::Value) -> Option<(u64, u64, &str)
     ))
 }
 
-/// An observation limit for callers such as MCP tools. `stopped` ends the wait
-/// early while the admitted operation continues.
+/// When callers such as MCP tools stop observing. One deadline covers the whole
+/// call, so slow admission and earlier items of a batch shorten what follows.
+/// `stopped` ends the wait early while the admitted operation continues.
 pub(crate) struct Wait<'a> {
-    pub(crate) limit: std::time::Duration,
-    pub(crate) stopped: &'a (dyn Fn() -> bool + Sync),
+    /// `None` when the limit is beyond the clock's range.
+    deadline: Option<std::time::Instant>,
+    stopped: &'a (dyn Fn() -> bool + Sync),
+}
+
+impl<'a> Wait<'a> {
+    pub(crate) fn new(limit: std::time::Duration, stopped: &'a (dyn Fn() -> bool + Sync)) -> Self {
+        Self {
+            deadline: std::time::Instant::now().checked_add(limit),
+            stopped,
+        }
+    }
+
+    /// Refuses to start a deletion nobody waits for any more.
+    pub(crate) fn admit_deletion(&self) -> Result<()> {
+        if (self.stopped)() {
+            return Err(Error::new(
+                "cancelled",
+                "the request was cancelled before the deletion started, so nothing was deleted; the workspace's running work may have been stopped",
+            ));
+        }
+        if self
+            .deadline
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        {
+            return Err(Error::new(
+                "wait_expired",
+                "the call reached its time limit before this deletion started, so nothing was deleted for this workspace, though its running work may have been stopped; review it again",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Whether the command's operation can outlive it and so needs a manager:
+/// explicit `--no-wait`, and a confirmed deletion whose caller stops observing
+/// at a deadline. Creation and preparation always use a manager.
+pub(crate) fn outlives_command(
+    command: &crate::interface::cli::Command,
+    wait: Option<&Wait<'_>>,
+) -> bool {
+    use crate::interface::cli::{Command, WorkspaceCommand};
+    let Command::Workspace { command } = command else {
+        return false;
+    };
+    match command {
+        WorkspaceCommand::Attach { no_wait, .. } => *no_wait,
+        WorkspaceCommand::Remove {
+            no_wait, confirm, ..
+        }
+        | WorkspaceCommand::DataReset {
+            no_wait, confirm, ..
+        } => *no_wait || (wait.is_some() && confirm.is_some()),
+        _ => false,
+    }
 }
 
 pub(crate) fn command(
@@ -195,6 +290,11 @@ pub(crate) fn command_waiting(
         Command, GatewayCommand, ManagerCommand, OperationCommand, ProcessCommand,
     };
     ensure_single_selector(&cli.command)?;
+    let outlives = outlives_command(&cli.command, wait);
+    let deletion = wait.filter(|_| outlives);
+    if let Some(wait) = deletion {
+        wait.admit_deletion()?;
+    }
     if let Command::Trace { command } = &cli.command
         && command.all_projects()
     {
@@ -498,6 +598,7 @@ pub(crate) fn command_waiting(
                     confirm,
                     removal.reviewed_stops.as_deref(),
                     cli.json,
+                    deletion,
                 )?;
             }
             Action::Cleanup {
@@ -783,17 +884,7 @@ pub(crate) fn command_waiting(
         }
     ) || (root.join("format.json").exists()
         && !matches!(cli.command, Command::Manager { .. }));
-    // Explicit --no-wait needs an owner after client exit. Creation and
-    // preparation always use a manager.
-    let background = matches!(
-        cli.command,
-        Command::Workspace {
-            command: WorkspaceCommand::Attach { no_wait: true, .. }
-                | WorkspaceCommand::Remove { no_wait: true, .. }
-                | WorkspaceCommand::DataReset { no_wait: true, .. }
-        }
-    );
-    let mut result = request_with(&root, action, launch, !background)?;
+    let mut result = request_with(&root, action, launch, !outlives, deletion)?;
     // An in-process operation ends with this command, so it is always followed
     // to its outcome and Ctrl+C ends it like any interrupted owner.
     #[cfg(unix)]
@@ -838,13 +929,16 @@ pub(crate) fn command_waiting(
     {
         // Scripts get a bounded wait; a person waits for the outcome and may
         // stop waiting with Ctrl+C, which leaves the operation running.
-        let deadline = (cli.json && !local).then(|| {
-            std::time::Instant::now()
-                + wait.map_or(
-                    std::time::Duration::from_secs(if cleanup { 120 } else { 5 }),
-                    |wait| wait.limit,
-                )
-        });
+        let deadline = if !cli.json || local {
+            None
+        } else if let Some(wait) = wait {
+            wait.deadline
+        } else {
+            Some(
+                std::time::Instant::now()
+                    + std::time::Duration::from_secs(if cleanup { 120 } else { 5 }),
+            )
+        };
         // A reporting wait backs off while nothing changes; a short script
         // wait keeps its fine-grained polling.
         let mut delay = std::time::Duration::from_millis(if deadline.is_some() && wait.is_none() {
@@ -877,7 +971,9 @@ pub(crate) fn command_waiting(
                 result["detached"] = serde_json::json!(true);
                 break;
             }
-            std::thread::sleep(delay);
+            std::thread::sleep(deadline.map_or(delay, |deadline| {
+                delay.min(deadline.saturating_duration_since(std::time::Instant::now()))
+            }));
             let operation = result["operation"]["id"]
                 .as_str()
                 .ok_or_else(|| Error::new("protocol_frame", "operation handle missing"))?
@@ -896,6 +992,10 @@ pub(crate) fn command_waiting(
                 report(&result);
             }
         }
+    }
+    #[cfg(unix)]
+    if cleanup || outlives {
+        follow_pending(&mut result, project::root_of(&root));
     }
     refresh_preparation(&mut result, polled_preparation, |operation| {
         request(&root, Action::Operation { operation }, false)
@@ -1112,6 +1212,7 @@ fn stop_before_removal(
     confirm: &str,
     reviewed_stops: Option<&[String]>,
     bounded: bool,
+    wait: Option<&Wait<'_>>,
 ) -> Result<()> {
     // Stop only the exact workspace the removal resolves, and only while this
     // confirmation still matches its review.
@@ -1166,6 +1267,8 @@ fn stop_before_removal(
     // Check cleanup-inventory compatibility before stopping running work so an
     // older serving manager is never stopped only to refuse the confirmation.
     transport::require_removal_inventory(root)?;
+    // The review above can outlast the call; then nobody waits for this stop.
+    wait.map_or(Ok(()), Wait::admit_deletion)?;
     let result = caller::stop(
         root,
         caller::Action::Workspace {
@@ -1231,6 +1334,7 @@ fn stop_before_removal(
     _: &str,
     _: Option<&[String]>,
     _: bool,
+    _: Option<&Wait<'_>>,
 ) -> Result<()> {
     Ok(())
 }
@@ -1979,7 +2083,7 @@ pub(crate) fn state_root(cli: &crate::interface::cli::Cli) -> Result<PathBuf> {
 }
 
 pub(crate) fn request(root: &Path, action: Action, launch: bool) -> Result<serde_json::Value> {
-    request_with(root, action, launch, true)
+    request_with(root, action, launch, true, None)
 }
 
 #[cfg(unix)]
@@ -2013,21 +2117,23 @@ pub(crate) fn manager_available(root: &Path) -> bool {
 }
 
 /// [`request`], where `local` false keeps the work in a manager so it can
-/// continue after this command returns.
+/// continue after this command returns. `wait` bounds a deletion's admission; a
+/// request it cuts off is looked up by its ID.
 fn request_with(
     root: &Path,
     action: Action,
     launch: bool,
     local: bool,
+    wait: Option<&Wait<'_>>,
 ) -> Result<serde_json::Value> {
     #[cfg(unix)]
-    return transport::request_with(root, action, launch, local).map(|mut value| {
+    return transport::request_waiting(root, action, launch, local, wait).map(|mut value| {
         crate::checkout::gate::public_view(&mut value);
         value
     });
     #[cfg(not(unix))]
     {
-        let _ = (root, action, launch, local);
+        let _ = (root, action, launch, local, wait);
         Err(Error::new(
             "unsupported_platform",
             "workspace management requires a Unix host",

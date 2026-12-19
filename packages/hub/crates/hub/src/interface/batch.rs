@@ -671,6 +671,39 @@ mod tests {
         }
     }
 
+    /// Confirmed removals of `alpha`, and of `alpha` with `beta` under the
+    /// combined `digest`, whose call expired or was cancelled before admission.
+    #[cfg(unix)]
+    fn assert_unwaited_removals_delete_nothing(root: &str, digest: &str) {
+        for names in [&["alpha"] as &[&str], &["alpha", "beta"]] {
+            let confirmed = parse(
+                &[
+                    &["--project", root, "workspace", "remove"],
+                    names,
+                    &["--confirm", digest],
+                ]
+                .concat(),
+            );
+            for (limit, stopped, code) in [(0, false, "wait_expired"), (60, true, "cancelled")] {
+                let stopped = || stopped;
+                let wait = workspaces::Wait::new(std::time::Duration::from_secs(limit), &stopped);
+                let refused = crate::envelope_waiting(&confirmed, &wait, None);
+                assert_eq!(refused["error"]["code"], code, "{refused}");
+            }
+        }
+        // Cancelling during the repeated review is seen before admission.
+        let single = ["--project", root, "workspace", "remove", "alpha"];
+        let review = crate::envelope(&parse(&single));
+        let confirm = ["--confirm", review["data"]["digest"].as_str().unwrap()];
+        let checks = AtomicUsize::new(0);
+        let stopped = || checks.fetch_add(1, Ordering::Relaxed) > 0;
+        let wait = workspaces::Wait::new(std::time::Duration::from_mins(1), &stopped);
+        let confirmed = parse(&[&single[..], &confirm].concat());
+        let refused = crate::envelope_waiting(&confirmed, &wait, None);
+        assert_eq!(refused["error"]["code"], "cancelled", "{refused}");
+        assert_eq!(checks.load(Ordering::Relaxed), 2);
+    }
+
     #[cfg(unix)]
     #[test]
     fn batch_attach_show_and_combined_digest_remove_in_parallel() {
@@ -752,6 +785,8 @@ mod tests {
         ]));
         assert_eq!(stale["ok"], false, "{stale}");
         assert_eq!(stale["error"]["code"], "inventory_changed");
+
+        assert_unwaited_removals_delete_nothing(&root_str, digest);
 
         // Matching combined digest removes both workspaces in parallel in one call.
         let removed = crate::envelope(&parse(&[

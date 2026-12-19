@@ -782,19 +782,15 @@ fn drain_cancellation_ends_a_stalled_blocker_probe_within_the_wait_budget() {
         // Hold the reply open until drain drops the connection.
         assert_eq!(stream.read(&mut [0]).unwrap(), 0);
     });
-    let wait = crate::workspaces::Wait {
-        limit: Duration::from_secs(2),
-        stopped: &|| cancelled.load(Ordering::Acquire),
-    };
+    let limit = Duration::from_secs(2);
+    let stopped = || cancelled.load(Ordering::Acquire);
+    let wait = crate::workspaces::Wait::new(limit, &stopped);
     let started = Instant::now();
     let result = crate::workspaces::client::controls::drain(&root, None, Some(&wait));
     let elapsed = started.elapsed();
     manager.join().unwrap();
     assert_eq!(result.unwrap_err().code, "cancelled");
-    assert!(
-        elapsed < wait.limit + Duration::from_millis(750),
-        "{elapsed:?}"
-    );
+    assert!(elapsed < limit + Duration::from_millis(750), "{elapsed:?}");
 }
 
 #[test]
@@ -808,10 +804,7 @@ fn drain_progress_ignores_the_successor_that_answers_the_blocker_probe() {
         reply.data = json!({"items_total":1,"items":[{"cleanup_errors":["successor_error"]}]});
         write_json(&mut stream, &reply, DEFAULT_LIMIT).unwrap();
     });
-    let wait = crate::workspaces::Wait {
-        limit: Duration::from_secs(12),
-        stopped: &|| false,
-    };
+    let wait = crate::workspaces::Wait::new(Duration::from_secs(12), &|| false);
     let mut observations = Vec::new();
     let result = crate::workspaces::client::controls::drain(
         &root,
@@ -836,10 +829,7 @@ fn drain_progress_reports_the_observed_blocker_count_and_cleanup_error() {
         write_json(&mut stream, &reply, DEFAULT_LIMIT).unwrap();
         fs::remove_file(socket).unwrap();
     });
-    let wait = crate::workspaces::Wait {
-        limit: Duration::from_secs(12),
-        stopped: &|| false,
-    };
+    let wait = crate::workspaces::Wait::new(Duration::from_secs(12), &|| false);
     let mut observations = Vec::new();
     let result = crate::workspaces::client::controls::drain(
         &root,
@@ -993,10 +983,7 @@ fn a_busy_older_manager_keeps_its_work_until_the_user_drains_it() {
     // Keep the manager alive until the drain reports an in-progress cleanup.
     let mut work = Some(work);
     let mut observations = Vec::new();
-    let wait = crate::workspaces::Wait {
-        limit: Duration::from_secs(12),
-        stopped: &|| false,
-    };
+    let wait = crate::workspaces::Wait::new(Duration::from_secs(12), &|| false);
     let drained = controls::drain(
         &root,
         Some(&mut |value| {

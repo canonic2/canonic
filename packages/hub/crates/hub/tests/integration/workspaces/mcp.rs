@@ -1965,10 +1965,21 @@ fn gate_workspace_remove_succeeds_when_mcp_and_manager_resolve_different_git_pat
     let mut client = Client::launch_command(&manager.root, &manager.project, mcp_command);
     client.initialize("2025-11-25", json!({"elicitation":{"form":{}}}));
 
-    let id = client.request("workspace_remove", json!({"workspace":"review"}));
+    let id = 90;
+    client.send(
+        &json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
+            "name":"workspace_remove",
+            "arguments":{"workspace":"review"},
+            "_meta":{"progressToken":"removal-token"}
+        }}),
+    );
     let form = client.recv();
     assert_eq!(form["method"], "elicitation/create", "{form}");
     client.answer(&form, "accept");
+    let progress = client.recv();
+    assert_eq!(progress["method"], "notifications/progress", "{progress}");
+    assert_eq!(progress["params"]["progressToken"], "removal-token");
+    assert_eq!(progress["params"]["message"], "Checking the workspace");
     let removed = client.result(id);
     assert_eq!(
         removed["data"]["operation"]["phase"], "succeeded",

@@ -1488,7 +1488,7 @@ fn terminal_fallback_resolves_relative_paths_and_keeps_the_server_root_by_defaul
 fn admission_separates_reads_changes_and_owned_executions() {
     let read = admission("workspace_show", &json!({"workspace":"acme"}));
     assert_eq!((read.lane, read.key, read.timeout), (READS, None, None));
-    let change = admission("workspace_remove", &json!({"workspace":"acme"}));
+    let change = admission("task_note_add", &json!({"workspace":"acme"}));
     assert_eq!(change.lane, CHANGES);
     assert_eq!(change.key.as_deref(), Some("workspace:acme"));
     let run = admission("process_run", &json!({"targets":["web"],"wait_ms":5000}));
@@ -1516,11 +1516,18 @@ fn admission_separates_reads_changes_and_owned_executions() {
     // Parked agent waits keep their own workers, away from executions.
     let wait = admission("agent_wait", &json!({"execution":"acme"}));
     assert_eq!((wait.lane, wait.key, wait.timeout), (WAITS, None, None));
-    // Waiting creations leave the change lane free;
+    // Waiting creations and removals leave the change lane free;
     // no_wait and deferred calls return at once and stay with other changes.
-    for name in ["workspace_create", "workspace_attach", "workspace_prepare"] {
+    for name in [
+        "workspace_create",
+        "workspace_attach",
+        "workspace_prepare",
+        "workspace_remove",
+        "workspace_data_reset",
+    ] {
         let waiting = admission(name, &json!({"name":"acme","workspace":"acme"}));
         assert_eq!(waiting.lane, EXECUTIONS, "{name}");
+        assert_eq!(waiting.key.as_deref(), Some("workspace:acme"), "{name}");
         assert_eq!(waiting.timeout, None, "{name}");
         for quick in [
             json!({"name":"acme","no_wait":true}),

@@ -283,6 +283,16 @@ The user's statement that the workspace is done establishes completion. Hub chec
 checkout ownership, local branch preservation and removal blockers. Use
 `workspace_remove_preview` when the user requests read-only inspection.
 
+After confirmation, `workspace_remove` and `workspace_data_reset` wait up to 100
+seconds for the outcome. Deleting a large checkout can take longer: the reply
+then shows the operation still running, with the `operation_show` call that
+follows it. Don't repeat the removal. `wait_expired` means the limit passed
+before the deletion started: nothing was deleted for that workspace, so review
+it again. After `manager_timeout`, check its `request_id` with `operation_show`
+before you repeat the removal. With `_meta.progressToken`, the call
+reports each step it observes, such as `Removing the checkout`. Cancelling the
+request stops the wait, not a removal that was already accepted.
+
 When the user asks you to find workspaces ready for cleanup, read the bundled
 `skill://hub/workspace-cleanup/SKILL.md` workflow through MCP `resources/read`.
 Use Hub for resources it manages, including Gate checkouts. Standalone branches

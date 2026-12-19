@@ -1,6 +1,6 @@
-//! `workspace_create`, `workspace_attach` and `workspace_prepare` without
-//! `no_wait`: the call waits for the checkout and its copies, sending progress
-//! when the caller supplied a progress token.
+//! Workspace tools that wait for their operation without `no_wait`: creation,
+//! attachment and preparation, and a confirmed removal or data reset. The call
+//! sends progress when the caller supplied a progress token.
 
 use super::executions::{Phases, report};
 use crate::interface::cli::{Cli, Command, WorkspaceCommand};
@@ -9,37 +9,56 @@ use canonic_mcp_kit::{Control, stdio::Context};
 use serde_json::Value;
 use std::time::Duration;
 
-/// How long a call observes the manager operation before returning its handle.
+/// How long a creation observes the manager operation before returning its handle.
 const WAIT: Duration = Duration::from_mins(10);
 
-/// Whether this command waits here instead of returning after the short
-/// script wait.
-pub(super) fn waits(cli: &Cli) -> bool {
-    matches!(
-        cli.command,
-        Command::Workspace {
-            command: WorkspaceCommand::Create { no_wait: false, .. }
-                | WorkspaceCommand::Attach { no_wait: false, .. }
-                | WorkspaceCommand::Prepare { no_wait: false, .. }
+/// How long a confirmed removal or data reset runs before returning its handle.
+/// It replies before a host that allows two minutes per call gives up.
+const REMOVAL_WAIT: Duration = Duration::from_secs(100);
+
+/// How long this command may wait here and what it first reports, or `None`
+/// when it returns after the short script wait.
+pub(super) fn waits(cli: &Cli) -> Option<(Duration, &'static str)> {
+    let Command::Workspace { command } = &cli.command else {
+        return None;
+    };
+    match command {
+        WorkspaceCommand::Create { no_wait: false, .. }
+        | WorkspaceCommand::Attach { no_wait: false, .. }
+        | WorkspaceCommand::Prepare { no_wait: false, .. } => {
+            Some((WAIT, "Preparing the checkout"))
         }
-    )
+        WorkspaceCommand::Remove {
+            no_wait: false,
+            confirm: Some(_),
+            ..
+        }
+        | WorkspaceCommand::DataReset {
+            no_wait: false,
+            confirm: Some(_),
+            ..
+        } => Some((REMOVAL_WAIT, "Checking the workspace")),
+        _ => None,
+    }
 }
 
 /// Runs the command and observes its outcome. If the wait reaches its limit,
 /// the pending view includes the `operation_show` action. Cancellation ends
 /// the wait without a reply.
-pub(super) fn call(cli: &Cli, context: &Context, margin: Duration) -> Value {
+pub(super) fn call(
+    cli: &Cli,
+    context: &Context,
+    margin: Duration,
+    (limit, first): (Duration, &str),
+) -> Value {
     let mut phases = Phases::default();
-    phases.emit("Preparing the checkout", report(context));
+    phases.emit(first, report(context));
     let stopped = || context.check().is_err();
     crate::envelope_waiting(
         cli,
-        &workspaces::Wait {
-            limit: reply_window(context.control(), margin),
-            stopped: &stopped,
-        },
+        &workspaces::Wait::new(reply_window(context.control(), margin, limit), &stopped),
         Some(&mut |result| {
-            if let Some(message) = copy_message(result) {
+            if let Some(message) = progress_message(result) {
                 phases.emit(&message, report(context));
             }
         }),
@@ -47,8 +66,13 @@ pub(super) fn call(cli: &Cli, context: &Context, margin: Duration) -> Value {
 }
 
 /// Bound operation observation and reserve reply time if the control is timed.
-fn reply_window(control: &Control, margin: Duration) -> Duration {
-    control.remaining().saturating_sub(margin).min(WAIT)
+fn reply_window(control: &Control, margin: Duration, limit: Duration) -> Duration {
+    control.remaining().saturating_sub(margin).min(limit)
+}
+
+/// What a live operation view reports: the copy position or the removal step.
+fn progress_message(result: &Value) -> Option<String> {
+    copy_message(result).or_else(|| workspaces::removal_step(result).map(str::to_owned))
 }
 
 /// The copy position of a live operation view; saved views carry none.
@@ -91,14 +115,52 @@ mod tests {
         let margin = Duration::from_millis(200);
         let short = Control::new(Duration::from_secs(1));
         let before = std::time::Instant::now();
-        let window = reply_window(&short, margin);
+        let window = reply_window(&short, margin, WAIT);
         assert!(window > Duration::ZERO);
         // Waiting the whole window still leaves the margin for the reply.
         assert!(before + window + margin <= short.deadline().unwrap());
         // A deadline already inside the margin leaves no wait at all.
         let nearly_over = Control::new(Duration::from_millis(50));
-        assert_eq!(reply_window(&nearly_over, margin), Duration::ZERO);
-        assert_eq!(reply_window(&Control::without_deadline(), margin), WAIT);
+        assert_eq!(reply_window(&nearly_over, margin, WAIT), Duration::ZERO);
+        assert_eq!(
+            reply_window(&Control::without_deadline(), margin, REMOVAL_WAIT),
+            REMOVAL_WAIT
+        );
+    }
+
+    #[test]
+    fn removal_steps_become_one_message_each() {
+        let mut phases = Phases::default();
+        let mut messages = Vec::new();
+        // A default removal also forgets, and says so from its admission.
+        let removing = |phase: &str, results: Value| {
+            json!({"forget_pending":true,"operation":{"phase":phase,"cleanup":{
+                "kind":"cleanup","delete_checkout":true,"results":results}}})
+        };
+        let deleted = json!({"deleted":1,"absent":0});
+        for view in [
+            removing("effect_pending", json!({})),
+            removing("effect_pending", json!({"hook/0":deleted})),
+            removing("effect_pending", json!({"checkout":deleted})),
+            removing(
+                "effect_pending",
+                json!({"checkout":deleted,"branch/0":deleted}),
+            ),
+            removing("succeeded", json!({"checkout":deleted,"branch/0":deleted})),
+            json!({"forget_pending":true}),
+        ] {
+            if let Some(message) = progress_message(&view) {
+                phases.emit(&message, |_, message| messages.push(message.to_owned()));
+            }
+        }
+        assert_eq!(
+            messages,
+            [
+                "Removing the checkout",
+                "Finishing the removal",
+                "Forgetting the workspace record"
+            ]
+        );
     }
 
     #[test]
@@ -109,13 +171,17 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(waits(&parse(&["workspace", "create", "acme"])));
-        assert!(!waits(&parse(&[
-            "workspace",
-            "create",
-            "acme",
-            "--no-wait"
-        ])));
-        assert!(!waits(&parse(&["workspace", "list"])));
+        let limit = |arguments: &[&str]| waits(&parse(arguments)).map(|(limit, _)| limit);
+        assert_eq!(limit(&["workspace", "create", "acme"]), Some(WAIT));
+        assert_eq!(limit(&["workspace", "create", "acme", "--no-wait"]), None);
+        assert_eq!(limit(&["workspace", "list"]), None);
+        for verb in ["remove", "data-reset"] {
+            let confirmed = ["workspace", verb, "-w", "acme", "--confirm", "digest"];
+            assert_eq!(limit(&confirmed), Some(REMOVAL_WAIT), "{verb}");
+            // A preview records nothing to wait for.
+            assert_eq!(limit(&confirmed[..4]), None, "{verb}");
+            let detached = [&confirmed[..], &["--no-wait"]].concat();
+            assert_eq!(limit(&detached), None, "{verb}");
+        }
     }
 }
