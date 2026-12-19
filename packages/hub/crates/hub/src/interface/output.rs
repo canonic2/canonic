@@ -2398,6 +2398,8 @@ pub(crate) struct Progress {
     seen: BTreeMap<String, String>,
     /// The path of the last reported copy.
     copying: Option<String>,
+    /// The last reported removal step.
+    removal: Option<&'static str>,
 }
 
 impl Progress {
@@ -2406,16 +2408,23 @@ impl Progress {
             style,
             seen: BTreeMap::new(),
             copying: None,
+            removal: None,
         }
     }
 
-    /// Lines for a newly started copy and for services whose phase changed
-    /// since the last observation.
+    /// Lines for a newly started copy or removal step and for services whose
+    /// phase changed since the last observation.
     pub(crate) fn update(&mut self, data: &Value) -> Vec<String> {
         if let Some(message) = drain_progress(data) {
             return vec![message];
         }
         let mut lines = Vec::new();
+        if let Some(step) = crate::workspaces::removal_step(data)
+            && self.removal != Some(step)
+        {
+            self.removal = Some(step);
+            lines.push(format!("  {step}"));
+        }
         if let Some((done, total, path)) = crate::workspaces::copy_position(data)
             && self.copying.as_deref() != Some(path)
         {

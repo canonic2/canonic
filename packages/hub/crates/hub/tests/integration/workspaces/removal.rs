@@ -902,6 +902,60 @@ fn interrupted_deletion(manager: &mut Manager, tool: &HeldGit, fail: bool) -> Va
     started["data"].clone()
 }
 
+/// A removal run inside the MCP call could not reply before its outcome, and
+/// held the project's only writer lease while it deleted files.
+#[test]
+fn mcp_removal_without_a_manager_runs_in_one_that_stays_reachable() {
+    let mut manager = Manager::new();
+    let tool = HeldGit::install(&mut manager);
+    git(&manager.project, &["init", "-b", "main"]);
+    git(
+        &manager.project,
+        &["commit", "--allow-empty", "-m", "fixture"],
+    );
+    for names in [&["alpha"] as &[&str], &["beta", "gamma"]] {
+        let checkouts: Vec<_> = names.iter().map(|name| create(&manager, name)).collect();
+        manager.stop();
+        no_manager(&manager.root);
+        tool.flag("block");
+        let mut server = Command::new(env!("CARGO_BIN_EXE_hub"));
+        server.env("PATH", manager.path.as_ref().unwrap());
+        let mut client = mcp::Client::launch_command(&manager.root, &manager.project, server);
+        client.initialize("2025-11-25", json!({"elicitation":{"form":{}}}));
+        let id = client.request("workspace_remove", json!({"workspaces":names}));
+        let form = client.recv();
+        assert_eq!(form["method"], "elicitation/create", "{form}");
+        client.answer(&form, "accept");
+        wait_until("Git removal to start", || {
+            tool.directory.join("entered").exists()
+        });
+        // Other commands reach the owner while the deletion is held.
+        assert!(call(&manager.root, &["manager", "status"])["data"]["manager_id"].is_string());
+        tool.flag("release");
+        let removed = client.result(id);
+        assert_eq!(removed["ok"], true, "{removed}");
+        for checkout in checkouts {
+            assert!(!checkout.exists(), "{removed}");
+        }
+        assert!(client.close().success());
+        tool.clear();
+    }
+    // A reply that leaves a deletion running names the call that follows it.
+    create(&manager, "delta");
+    tool.flag("block");
+    let remove = ["workspace", "remove", "-w", "delta"];
+    let review = call(&manager.root, &remove);
+    let digest = review["data"]["digest"].as_str().unwrap();
+    let detached = [&remove[..], &["--confirm", digest, "--no-wait"]].concat();
+    let pending = call(&manager.root, &detached);
+    let id = pending["data"]["operation"]["id"].as_str().unwrap();
+    let next = &pending["data"]["next_actions"][0];
+    assert_eq!(next["tool"], "operation_show", "{pending}");
+    assert_eq!(next["arguments"]["id"], id, "{pending}");
+    tool.flag("release");
+    assert_eq!(settled(&manager, id)["operation"]["phase"], "succeeded");
+}
+
 #[test]
 fn manager_loss_around_checkout_deletion_is_finished_by_the_next_manager() {
     let mut manager = Manager::new();

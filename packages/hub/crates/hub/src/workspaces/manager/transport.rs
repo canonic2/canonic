@@ -777,7 +777,19 @@ pub(crate) fn request_with(
     launch: bool,
     local: bool,
 ) -> Result<Value> {
-    send_request(root, action, launch, local, true, None)
+    request_waiting(root, action, launch, local, None)
+}
+
+/// [`request_with`] for a deletion: `wait` is checked again before each send,
+/// because starting a manager can outlast it, and shortens the reply deadline.
+pub(crate) fn request_waiting(
+    root: &Path,
+    action: Action,
+    launch: bool,
+    local: bool,
+    wait: Option<&crate::workspaces::Wait<'_>>,
+) -> Result<Value> {
+    send_request(root, action, launch, local, wait, true, None)
 }
 
 pub(crate) fn request_for_run(
@@ -785,7 +797,7 @@ pub(crate) fn request_for_run(
     action: Action,
     image: Option<crate::workspaces::ManagerImage<'_>>,
 ) -> Result<Value> {
-    send_request(root, action, true, true, true, image)
+    send_request(root, action, true, true, None, true, image)
 }
 
 /// [`request_with`]; `replace_older` allows one resend after an idle manager
@@ -799,6 +811,7 @@ fn send_request(
     mut action: Action,
     launch: bool,
     local: bool,
+    wait: Option<&crate::workspaces::Wait<'_>>,
     replace_older: bool,
     image: Option<crate::workspaces::ManagerImage<'_>>,
 ) -> Result<Value> {
@@ -906,12 +919,18 @@ fn send_request(
     envelope.requires.extend(capability.map(str::to_owned));
     let deliver = |envelope: &Request| {
         let _traced = crate::interface::trace::span("ipc.request");
+        let deadline = wait.and_then(|wait| wait.deadline).map_or(deadline, |end| {
+            let left = end.saturating_duration_since(Instant::now());
+            deadline.min(left.max(Duration::from_secs(1)))
+        });
         client::call(&runtime, envelope, &options(deadline))
     };
+    let still_waited = || wait.map_or(Ok(()), crate::workspaces::Wait::admit_deletion);
     // Send to a serving manager directly. Absent, starting and draining are
     // definite refusals before admission, so falling back cannot repeat work.
     // Without an endpoint no manager serves; a directory Hub never prepared
     // (not owner-private) is then simply absent, not a refused endpoint.
+    still_waited()?;
     let mut first = if runtime.socket(true).exists() {
         deliver(&envelope)
     } else {
@@ -922,6 +941,7 @@ fn send_request(
         // be joined without replaying an uncertain user mutation.
         manager = upgrade::ensure(&root, &runtime, upgrade_deadline, admission)?;
         envelope.requires[0] = state_requirement(&root)?;
+        still_waited()?;
         first = deliver(&envelope);
     }
     let reply = match first {
@@ -971,6 +991,7 @@ fn send_request(
             }
             // A fresh manager creates format.json before it announces readiness.
             envelope.requires[0] = state_requirement(&root)?;
+            still_waited()?;
             deliver(&envelope)
         }
         other => other,
@@ -1044,7 +1065,7 @@ fn send_request(
     }
     if replace_older
         && capability != Some(PROCESS_LIST_RUNNING)
-        && let Some(result) = after_older(&reply, &root, &runtime, &action, launch, local)
+        && let Some(result) = after_older(&reply, &root, &runtime, &action, launch, local, wait)
     {
         return result;
     }
@@ -1080,6 +1101,7 @@ fn after_older<T>(
     action: &Action,
     launch: bool,
     local: bool,
+    wait: Option<&crate::workspaces::Wait<'_>>,
 ) -> Option<Result<Value>> {
     match replaced_older(reply, root, runtime) {
         Ok(true) => Some(send_request(
@@ -1087,6 +1109,7 @@ fn after_older<T>(
             action.clone(),
             launch,
             local,
+            wait,
             false,
             None,
         )),

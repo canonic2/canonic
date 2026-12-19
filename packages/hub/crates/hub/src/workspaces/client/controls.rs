@@ -171,7 +171,6 @@ pub(in crate::workspaces) fn drain(
     wait: Option<&crate::workspaces::Wait<'_>>,
 ) -> Result<Value> {
     let interrupted = || wait.is_some_and(|wait| (wait.stopped)());
-    let request_started = Instant::now();
     check_drain_wait(interrupted)?;
     let identity = match status(root) {
         Ok(identity) => {
@@ -207,7 +206,7 @@ pub(in crate::workspaces) fn drain(
     let started = Instant::now();
     let deadline = started + DRAIN_WAIT;
     let deadline = wait
-        .and_then(|wait| request_started.checked_add(wait.limit))
+        .and_then(|wait| wait.deadline)
         .map_or(deadline, |caller| caller.min(deadline));
     wait_for_drain(root, &identity, started, deadline, interrupted, progress)
 }

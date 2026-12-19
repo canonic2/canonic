@@ -1117,9 +1117,13 @@ fn admission(name: &str, arguments: &Value) -> Admission {
         | "plugin_workflow_run"
         | "plugin_workflow_resume"
         | "plugin_workflow_reconcile" => (EXECUTIONS, false),
-        // Waiting creations hold a worker for minutes, so they leave the
-        // change lane free for short calls such as operation_cancel.
-        "workspace_create" | "workspace_attach" | "workspace_prepare"
+        // Waiting creations and removals hold a worker for minutes, so they
+        // leave the change lane free for short calls such as operation_cancel.
+        "workspace_create"
+        | "workspace_attach"
+        | "workspace_prepare"
+        | "workspace_remove"
+        | "workspace_data_reset"
             if arguments["no_wait"] != true && arguments["deferred"] != true =>
         {
             (EXECUTIONS, true)
@@ -1231,10 +1235,8 @@ fn command_result(cli: &Cli, context: &Context) -> Value {
         }
     ) {
         let mut phases = executions::Phases::default();
-        let wait = crate::workspaces::Wait {
-            limit: context.remaining(),
-            stopped: &|| context.check().is_err(),
-        };
+        let stopped = || context.check().is_err();
+        let wait = crate::workspaces::Wait::new(context.remaining(), &stopped);
         let mut report = |value: &Value| {
             if let Some(message) = crate::interface::output::drain_progress(value) {
                 phases.emit(&message, executions::report(context));
@@ -1256,8 +1258,8 @@ fn command_result(cli: &Cli, context: &Context) -> Value {
             Err(error) => envelopes::workspace_error(&error),
         };
     }
-    if creation::waits(cli) {
-        return creation::call(cli, context, WAIT_MARGIN);
+    if let Some(wait) = creation::waits(cli) {
+        return creation::call(cli, context, WAIT_MARGIN, wait);
     }
     crate::envelope(cli)
 }
