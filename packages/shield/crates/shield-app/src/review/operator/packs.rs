@@ -541,7 +541,17 @@ pub(super) fn update(
         candidate,
         meta,
     )?;
-    finish(context, &before, candidate, meta, &mut tty, &base)
+    let mut value = finish(context, &before, candidate, meta, &mut tty, &base)?;
+    if value["unchanged"] == true {
+        crate::review::packs::explain_unchanged_update(
+            context,
+            &before,
+            &references,
+            "run shield pack update with its reference and @version",
+            &mut value,
+        );
+    }
+    Ok(value)
 }
 fn finish(
     context: &Context,

@@ -110,8 +110,10 @@ pub(in crate::review) fn texts(
     candidate: &Value,
     meta: &Value,
 ) -> Result<BTreeMap<String, Texts>, Error> {
+    let root = Path::new(&context.project_root);
+    let shield = crate::layout::bundle(root);
     for bundle in [&before.candidates["project"], candidate] {
-        project_sources::keep_bundle_artifacts(bundle).map_err(super::error)?;
+        project_sources::keep_bundle_artifacts(&shield, bundle).map_err(super::error)?;
     }
     let after = projections::projections(candidate, meta)?;
     // Files the configurations name that Shield does not write, such as a
@@ -121,7 +123,6 @@ pub(in crate::review) fn texts(
     names.extend(after.keys().cloned());
     names.extend(project_sources::referenced(&before.candidates["project"]).map_err(super::error)?);
     names.extend(kept.iter().cloned());
-    let root = Path::new(&context.project_root);
     let mut texts = BTreeMap::new();
     for name in names {
         if project_sources::digest_named(&name).is_some() {

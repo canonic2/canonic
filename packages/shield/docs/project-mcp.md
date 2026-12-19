@@ -559,10 +559,12 @@ Retrieving it performs no acquisition, proposal creation or approval; the
 ## Update or remove installed packs
 
 `status`, `pack_list` and `pack_show` return cached `data.pack_updates` with
-`availability` (`available`, `none`, `partial` or `unknown`), up to eight release
+`availability` (`available`, `none`, `partial` or `unknown`), release
 rows, source freshness, direct-selection and excluded-dependency counts,
 total/fresh counts and truncation. Rows name the installed `selector`, source identity, installed and
 advertised versions, observation/expiry times and `compatibility: unchecked`.
+When a result shortens the list, `items_total` counts every row and `items_list`
+names the `status` section that pages through them.
 The reference form of `pack_list` restricts this inspection to that selection.
 Pinned direct selections participate in inspection and notices. `direct_total`
 counts direct selections in scope; zero means there are no direct selections to
@@ -589,7 +591,15 @@ update all direct packs, including pins, or with `{"reference":"gate"}` to updat
 one selection and its dependencies. Use `{"reference":"main/canonic/gate@0.2.7"}`
 to request an exact release. Call `pack_update` directly for a known selection.
 It fetches the catalog metadata it needs. Settings, overrides and pin modes are retained,
-and applying changes requires review and approval. Call `pack_remove` with
+and applying changes requires review and approval.
+
+An update that changes nothing returns `unchanged: true` without a proposal.
+Its `summary` says whether the selected packs are current, newer releases exist
+that the update did not select, or availability could not be confirmed.
+It also names any installed pack whose requirement holds a release back.
+`pack_updates` lists those releases and the registries checked.
+
+Call `pack_remove` with
 `{"reference":"gate"}` to remove one project selection using the same dependency
 checks as `shield pack remove`. Pass `layer: local` with an explicit reference
 to remove the selection from your local configuration.
@@ -790,7 +800,9 @@ form is unavailable, Shield closes the attempt and leaves policy unchanged.
 Preparation returns `proposal_review_too_large` and saves nothing when the form
 itself or its full changes report would exceed their limits. Codex approves the
 arguments themselves, so any change that doesn't fit inline returns the same
-error. Split the change into smaller proposals.
+error. Split the change into smaller proposals, and update several packs one at
+a time. One pack's change can't be split: review it in a terminal with
+`shield pack add PACK` or `shield pack update PACK`.
 
 Claude's form works in `default`, `auto`, and `bypassPermissions` modes and
 requires its own Accept response, independently of ordinary tool approval.

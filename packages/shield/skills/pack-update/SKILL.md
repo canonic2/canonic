@@ -20,8 +20,9 @@ pack update notice after the current task.
 Shield fetches the catalog metadata it needs, resolves compatible dependencies,
 and preserves settings, overrides and pin mode at the resulting versions. If a release
 needs settings, let the user fill in Shield's form. If it returns `unchanged`,
-report that and stop. When a known newer release is held back, use `pack_info`
-to check compatibility and report the blocker.
+report its `summary`, including any requirement that holds a release back, and
+stop. If it names a newer release without a requirement, use `pack_info` to check
+compatibility and report the blocker.
 
 ## Review and apply
 

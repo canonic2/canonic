@@ -549,9 +549,18 @@ pub(super) fn propose(
     }
     checkpoint()?;
     if files.values().all(|texts| texts.before == texts.after) && meta == before.operator {
-        return Ok(
-            json!({"unchanged":true,"committed":false,"policy_revision":before.policy_revision}),
-        );
+        let mut result =
+            json!({"unchanged":true,"committed":false,"policy_revision":before.policy_revision});
+        if let Some(references) = updated_packs(&changes) {
+            super::packs::explain_unchanged_update(
+                context,
+                &before,
+                &references,
+                "call pack_update with its reference and @version",
+                &mut result,
+            );
+        }
+        return Ok(result);
     }
     // The complete base was validated above. Under the writer lock, bind to
     // those exact source bytes and metadata instead of hydrating every retained
@@ -629,6 +638,24 @@ pub(super) fn propose(
         state.record(event);
         Ok(result)
     })
+}
+
+/// The references of a request that only updates packs, empty when it selects
+/// every direct pack.
+fn updated_packs<'a>(changes: &[&'a Change]) -> Option<Vec<&'a str>> {
+    let references = changes
+        .iter()
+        .map(|change| match change {
+            Change::PackUpdate { reference } => Some(reference.as_deref()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(
+        references
+            .into_iter()
+            .collect::<Option<_>>()
+            .unwrap_or_default(),
+    )
 }
 
 pub(super) fn compare_prefixes(

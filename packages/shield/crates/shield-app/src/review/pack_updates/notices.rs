@@ -193,9 +193,9 @@ fn tuple(row: &Value) -> String {
     )
 }
 
-pub(super) fn message(rows: &[Value], remaining: usize) -> String {
+pub(super) fn message<'a>(rows: impl IntoIterator<Item = &'a Value>, remaining: usize) -> String {
     let mut text = rows
-        .iter()
+        .into_iter()
         .map(|row| {
             format!(
                 "{} {} → {}",
@@ -220,37 +220,38 @@ fn safe(value: &str) -> String {
         .collect()
 }
 
-pub(crate) fn summary(updates: &Value) -> String {
+/// The first fresh releases of an inspection and how many more there are.
+fn fresh_message(updates: &Value) -> Option<String> {
     let rows: Vec<_> = updates["items"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|row| row["freshness"] == "fresh")
         .take(3)
-        .cloned()
         .collect();
-    let text = if rows.is_empty() {
+    if rows.is_empty() {
+        return None;
+    }
+    let shown = rows.len() as u64;
+    let remaining = updates["fresh_total"]
+        .as_u64()
+        .unwrap_or(shown)
+        .saturating_sub(shown);
+    Some(message(
+        rows,
+        usize::try_from(remaining).unwrap_or(64).min(64),
+    ))
+}
+
+pub(crate) fn summary(updates: &Value) -> String {
+    let text = fresh_message(updates).unwrap_or_else(|| {
         match updates["availability"].as_str() {
-            Some("none") if updates["direct_total"] == 0 => {
-                "No direct pack selections to check.".to_owned()
-            }
-            Some("none") => "No newer pack releases observed in the checked scope.".to_owned(),
-            _ => "Pack update availability is unknown; refresh registry metadata to check."
-                .to_owned(),
+            Some("none") if updates["direct_total"] == 0 => "No direct pack selections to check.",
+            Some("none") => "No newer pack releases observed in the checked scope.",
+            _ => "Pack update availability is unknown; refresh registry metadata to check.",
         }
-    } else {
-        message(
-            &rows,
-            usize::try_from(
-                updates["fresh_total"]
-                    .as_u64()
-                    .unwrap_or(rows.len() as u64)
-                    .saturating_sub(rows.len() as u64),
-            )
-            .unwrap_or(64)
-            .min(64),
-        )
-    };
+        .to_owned()
+    });
     if updates["availability"] == "partial" {
         format!("{text} Some sources have no fresh metadata.")
     } else {
@@ -258,9 +259,158 @@ pub(crate) fn summary(updates: &Value) -> String {
     }
 }
 
+/// For each fresh release an installed pack excludes, the requirements that
+/// exclude it.
+fn held_back(updates: &Value, installed: &[Value]) -> Vec<String> {
+    updates["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["freshness"] == "fresh")
+        .filter_map(|item| {
+            let available: semver::Version = item["available_version"].as_str()?.parse().ok()?;
+            let row = installed
+                .iter()
+                .find(|row| row["selector"] == item["selector"])?;
+            let parents: Vec<_> = row["incoming"]
+                .as_array()?
+                .iter()
+                .filter_map(|edge| {
+                    let requirement = edge["requirement"].as_str()?;
+                    let accepted = requirement
+                        .parse::<semver::VersionReq>()
+                        .ok()?
+                        .matches(&available);
+                    (!accepted).then(|| {
+                        format!(
+                            "{} requires {} {}",
+                            safe(edge["parent"].as_str().unwrap_or("another pack")),
+                            safe(item["id"].as_str().unwrap_or("it")),
+                            safe(requirement)
+                        )
+                    })
+                })
+                .collect();
+            let shown = parents.get(..parents.len().min(3))?.join(", ");
+            match parents.len() {
+                0 => None,
+                1..=3 => Some(shown),
+                total => Some(format!("{shown}, and {} more", total - 3)),
+            }
+        })
+        .collect()
+}
+
+/// Why an update that changed nothing had nothing to change, given the
+/// `installed` rows. `retry` names the request that tries one release.
+pub(crate) fn unchanged_summary(updates: &Value, installed: &[Value], retry: &str) -> String {
+    let mut text = if let Some(fresh) = fresh_message(updates) {
+        let held = held_back(updates, installed);
+        let mut text = format!("Nothing changed, although newer releases exist. {fresh}");
+        if !held.is_empty() {
+            let _ = write!(text, " Held back: {}", held[..held.len().min(3)].join("; "));
+            if held.len() > 3 {
+                let _ = write!(text, "; and {} more", held.len() - 3);
+            }
+            text.push('.');
+        }
+        if updates["fresh_total"].as_u64() > Some(held.len() as u64) {
+            let _ = write!(
+                text,
+                " {} may need a newer Shield or a version of another pack that cannot be selected, or the request named an exact version. To try one release, {retry}.",
+                if held.is_empty() {
+                    "A release"
+                } else {
+                    "The others"
+                }
+            );
+        }
+        text
+    } else if updates["direct_total"] == 0 {
+        return if updates["excluded_dependencies"] == 0 {
+            "Nothing changed: no packs are installed.".to_owned()
+        } else {
+            "Nothing changed. The selected packs are dependencies, so Shield did not compare them with newer releases.".to_owned()
+        };
+    } else if updates["availability"] == "unknown" {
+        return "Nothing changed. Shield could not confirm whether newer releases exist for the selected packs.".to_owned();
+    } else if updates["availability"] == "partial" {
+        "Nothing changed. Shield found no newer release in the registries it could check."
+            .to_owned()
+    } else {
+        "Already up to date: no newer release of the selected packs is available.".to_owned()
+    };
+    if updates["availability"] == "partial" {
+        text.push_str(" Some registries could not be checked.");
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unchanged_summaries_claim_only_what_was_checked() {
+        let summary = |availability: &str, direct: u64, dependencies: u64| {
+            unchanged_summary(
+                &json!({"availability":availability,"items":[],"fresh_total":0,
+                    "direct_total":direct,"excluded_dependencies":dependencies}),
+                &[],
+                "retry",
+            )
+        };
+        assert!(summary("none", 1, 0).starts_with("Already up to date"));
+        for (text, expected) in [
+            (summary("partial", 2, 0), "could not be checked"),
+            (summary("unknown", 1, 0), "could not confirm"),
+            (summary("none", 0, 1), "are dependencies"),
+            (summary("none", 0, 0), "no packs are installed"),
+        ] {
+            assert!(text.contains(expected), "{text}");
+            assert!(!text.contains("up to date"), "{text}");
+        }
+    }
+
+    #[test]
+    fn unchanged_summaries_name_the_requirement_that_holds_a_release_back() {
+        let item = |name: &str| {
+            json!({"selector":name,"id":format!("acme/{name}"),"reference":format!("main/acme/{name}"),
+                "installed_version":"1.0.0","available_version":"2.0.0","freshness":"fresh"})
+        };
+        let installed = [
+            json!({"selector":"child","incoming":[{"parent":"acme/parent","requirement":"^1"},
+                {"parent":"acme/open","requirement":">=1"}]}),
+            json!({"selector":"node","incoming":[]}),
+        ];
+        let held = json!({"availability":"available","items":[item("child")],"fresh_total":1,"direct_total":1});
+        let text = unchanged_summary(&held, &installed, "ask again");
+        assert!(
+            text.contains("Held back: acme/parent requires acme/child ^1."),
+            "{text}"
+        );
+        assert!(
+            !text.contains("acme/open") && !text.contains("ask again"),
+            "{text}"
+        );
+        let crowded = [json!({"selector":"child","incoming":(0..20)
+            .map(|n| json!({"parent":format!("acme/p{n}"),"requirement":"^1"}))
+            .collect::<Vec<_>>()})];
+        let text = unchanged_summary(&held, &crowded, "ask again");
+        assert!(
+            text.contains("acme/p2 requires acme/child ^1, and 17 more."),
+            "{text}"
+        );
+        assert!(!text.contains("acme/p3"), "{text}");
+        let mixed = json!({"availability":"available","items":[item("child"),item("node")],"fresh_total":2,"direct_total":2});
+        let text = unchanged_summary(&mixed, &installed, "ask again");
+        assert!(
+            text.contains("The others may need a newer Shield"),
+            "{text}"
+        );
+        assert!(text.contains("ask again"), "{text}");
+    }
+
     #[test]
     fn pack_updates_receipts_are_throttled_separate_and_transactional() {
         let root = assert_fs::TempDir::new().unwrap();

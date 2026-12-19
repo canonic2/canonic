@@ -36,7 +36,53 @@ fn catalog(source: &Source, sequence: u64, releases: &[(&str, &str)]) -> Catalog
 }
 
 #[test]
-fn pack_updates_truncation_preserves_fresh_notices_after_eight_stale_candidates() {
+fn pack_updates_accept_lock_rows_without_the_local_location_only() {
+    let (_root, context, mut state, source) = fixture();
+    let now = DAY_MS * 10;
+    let releases = catalog(&source, 1, &[("acme/node", "2.0.0")]);
+    retain_at(&context, &source, &releases, now).unwrap();
+    let portable = review::publication::projections::portable(&state.operator["installed"][0]);
+    assert!(portable["source"].get("location").is_none());
+    state.operator["installed"][0] = portable;
+    assert_eq!(
+        inspect_at(&context, &state, None, now)["availability"],
+        "available"
+    );
+    for (field, value) in [
+        ("location", json!("/acme/elsewhere")),
+        ("key", json!("0".repeat(64))),
+        ("registry_id", json!("acme-registry")),
+        ("identity", json!("0".repeat(64))),
+    ] {
+        let retained = state.operator.clone();
+        state.operator["installed"][0]["source"][field] = value;
+        assert_eq!(
+            inspect_at(&context, &state, None, now)["sources"][0]["reason"],
+            "source_ineligible",
+            "{field}"
+        );
+        state.operator = retained;
+    }
+}
+
+#[test]
+fn pack_updates_skip_releases_whose_version_no_pack_can_declare() {
+    let (_root, context, state, source) = fixture();
+    let now = DAY_MS * 10;
+    let long = format!("3.0.0+{}", "x".repeat(MAX_VERSION));
+    let releases = catalog(
+        &source,
+        1,
+        &[("acme/node", "2.0.0"), ("acme/node", long.as_str())],
+    );
+    retain_at(&context, &source, &releases, now).unwrap();
+    let view = inspect_at(&context, &state, None, now);
+    assert_eq!(view["total"], 1);
+    assert_eq!(view["items"][0]["available_version"], "2.0.0");
+}
+
+#[test]
+fn pack_updates_truncation_preserves_fresh_notices_among_many_stale_candidates() {
     let (_root, context, mut state, first) = fixture();
     let other_root = assert_fs::TempDir::new().unwrap();
     let second = Source::local(other_root.path()).unwrap();
@@ -46,7 +92,7 @@ fn pack_updates_truncation_preserves_fresh_notices_after_eight_stale_candidates(
         (second, first)
     };
     let now = DAY_MS * 10;
-    let ids: Vec<_> = (0..8).map(|index| format!("acme/stale-{index}")).collect();
+    let ids: Vec<_> = (0..40).map(|index| format!("acme/stale-{index}")).collect();
     let releases: Vec<_> = ids.iter().map(|id| (id.as_str(), "2.0.0")).collect();
     retain_at(
         &context,
@@ -85,12 +131,18 @@ fn pack_updates_truncation_preserves_fresh_notices_after_eight_stale_candidates(
     state.operator["installed"] = json!(installed);
 
     let view = inspect_at(&context, &state, None, now);
-    assert_eq!(view["total"], 9);
+    assert_eq!(view["total"], 41);
     assert_eq!(view["fresh_total"], 1);
     assert_eq!(view["availability"], "partial");
     assert_eq!(view["truncated"], true);
+    assert!(crate::json::fits(&view, OUTPUT_BYTES));
     let items = view["items"].as_array().unwrap();
-    assert_eq!(items.len(), 8);
+    assert!(items.len() <= OUTPUT_ITEMS);
+    assert_eq!(view["items_total"], 41);
+    assert_eq!(view["items_list"]["section"], "/pack_updates/items");
+    let all = inspect_all(&context, &state);
+    assert_eq!(all["items"].as_array().unwrap().len(), 41);
+    assert_eq!(all["truncated"], false);
     assert!(items.iter().any(|row| row["id"] == "acme/fresh"));
     assert!(items.windows(2).all(|rows| {
         (rows[0]["source_identity"].as_str(), rows[0]["id"].as_str())

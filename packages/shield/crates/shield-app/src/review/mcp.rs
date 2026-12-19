@@ -171,9 +171,7 @@ fn confirmation_form(
         if form {
             let report = super::reports::changes_report(context, proposal, &canonical["changes"]);
             if !crate::mcp::review_report_fits(&uri, &report) {
-                return Err(Error::Invalid(
-                    "proposal_review_too_large: The full changes exceed the review report limit. Prepare a proposal with fewer changes for in-session approval.",
-                ));
+                return Err(apply::review_too_large(proposal));
             }
         }
         message.push_str("\n\nFull changes: ");
@@ -194,9 +192,7 @@ fn confirmation_form(
         message.push_str("\nThis approves the connection configuration and publication of its owned connection entries for registered agents. Unrelated settings and native hooks are preserved. Interrupted publication resumes automatically; a conflicting owned edit requires a fresh in-session review.");
     }
     if message.len() > 48 * 1024 {
-        return Err(Error::Invalid(
-            "proposal_review_too_large: The confirmation form exceeds its size limit. Split the changes into smaller proposals and review each separately.",
-        ));
+        return Err(apply::review_too_large(proposal));
     }
     Ok(message)
 }
@@ -1399,7 +1395,7 @@ fn error_fields(error: &Error) -> (&'static str, String) {
         Error::UnsupportedReleases(pack) => (
             "unsupported_version",
             format!(
-                "No release of {pack} supports this Shield version. Ask the user to update Shield before retrying; do not retry with another reference to the same pack"
+                "No release of {pack} that this request allows supports this Shield version. Do not repeat this request until the user updates Shield; if it named an exact version, pack_info lists other releases"
             ),
         ),
         Error::Dependency(canonic_registry_kit::resolution::Error::Unenrolled(source)) => (
@@ -1542,6 +1538,9 @@ fn static_fields(error: &Error) -> Option<(&'static str, &'static str)> {
             "budget_exceeded",
             "This request exceeded Shield's limits. Narrow the query or input before retrying",
         ),
+        Error::Policy(crate::policy::Error::Contract(
+            reason @ super::integrations::project_sources::UNSAVED_PACK,
+        )) => ("io_failure", reason),
         Error::Io(_) => (
             "io_failure",
             "Project or registry I/O failed. Inspect doctor and ask the user to resolve the reported problem before retrying",
@@ -1561,7 +1560,7 @@ fn status(context: &Context, views: &mut views::Views, doctor: bool) -> Result<V
         project::describe(&mut data, true);
         return Ok(data);
     }
-    let mut data = project::status(context)?;
+    let mut data = project::paged_status(context)?;
     integration_recovery(context, &mut data);
     if let Some(session) = &context.session_project {
         data["session_project"] = json!({
@@ -2173,7 +2172,7 @@ fn compact_status(
         status(context, views, true)?
     } else {
         // No diagnostic handle or retained evaluator for a readiness check.
-        project::status(context)?
+        project::paged_status(context)?
     };
     if data["state"] == "configured"
         && data["pending_approvals"] == 0

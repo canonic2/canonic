@@ -318,7 +318,7 @@ fn pack_updates_schema() -> Value {
     object(
         json!({
             "availability":{"enum":["available","none","partial","unknown"]},
-            "items":{"type":"array","maxItems":8,"items":object(json!({
+            "items":{"type":"array","maxItems":64,"items":object(json!({
                 "selector":string(),"id":string(),"source_identity":string(),"reference":string(),
                 "installed_version":string(),"available_version":string(),"observed_at":string(),
                 "expires_at":nullable(string()),"freshness":{"enum":["fresh","stale","expired","unavailable"]},

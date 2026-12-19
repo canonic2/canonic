@@ -329,7 +329,8 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 values["section"] = json!(section);
             }
             super::page::validate(&context, "status", &values)?;
-            super::page::sections(&context, "status", &values, project::status(&context)?)
+            let status = project::paged_status(&context)?;
+            super::page::sections(&context, "status", &values, status)
         }
         PublicCommand::Suggestion(crate::cli::public::SuggestionCommand::List {
             session_id,
@@ -587,7 +588,11 @@ fn finish_pack_updates(context: &Context, input: &Cli, value: &mut Value) {
     let mutation = matches!(&input.command, PublicCommand::Pack(pack)
         if matches!(pack.command, PackCommand::Add { .. } | PackCommand::Update { .. }
             | PackCommand::Remove { .. } | PackCommand::Configure { .. }));
-    if mutation && let Ok(state) = project::checkpoint(context) {
+    // An update that changed nothing already reports its own selection.
+    if mutation
+        && value.get("pack_updates").is_none()
+        && let Ok(state) = project::checkpoint(context)
+    {
         value["pack_updates"] = super::pack_updates::inspect(context, &state, None);
     }
 }
@@ -603,6 +608,8 @@ fn pack_update_notice(input: &Cli, value: &Value, context: &Context) {
         || !std::io::stdout().is_terminal()
         || !std::io::stderr().is_terminal()
         || value.get("pack_updates").is_none()
+        // The update's own summary already names the releases it skipped.
+        || (value["unchanged"] == true && value["summary"].is_string())
     {
         return;
     }

@@ -76,6 +76,14 @@ pub(super) fn summary(name: &str, agent: Option<&str>, value: &Value) -> String 
     }
 }
 
+/// A change that had nothing to do, with its own reason when it gives one.
+fn unchanged_summary(data: &Value) -> String {
+    format!(
+        "{} No proposal or approval is needed.",
+        data["summary"].as_str().unwrap_or("Already up to date.")
+    )
+}
+
 fn primary_summary(name: &str, agent: Option<&str>, value: &Value) -> String {
     let error = &value["error"];
     if !error.is_null() {
@@ -83,7 +91,7 @@ fn primary_summary(name: &str, agent: Option<&str>, value: &Value) -> String {
     }
     let data = &value["data"];
     if data["unchanged"] == true && name != "setup" {
-        return "Already up to date; no proposal or approval is needed.".into();
+        return unchanged_summary(data);
     }
     match name {
         #[cfg(unix)]

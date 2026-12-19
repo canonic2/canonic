@@ -222,6 +222,16 @@ then reconnect the Shield MCP session. If the session's `doctor` tool reports
 `mcp_worker_startup`, check the agent's MCP server log for the specific startup
 error. The log also records worker replacement errors.
 
+## Shield could not save a pack in its user cache folder
+
+Shield keeps the packs a change needs in your user cache folder:
+`~/Library/Caches/Shield` on macOS, `~/.cache/shield` or
+`$XDG_CACHE_HOME/shield` on Linux, and `%LOCALAPPDATA%\Shield\Cache` on
+Windows. Check that your home folder, or the cache folder you configured,
+exists. Make Shield's folder and its `packs` folder writable, check free disk
+space, then retry. `shield pack restore` can't help here, because the new pack
+isn't in a lock file yet.
+
 ## A tool completed, but its history could not be recorded
 
 “Shield could not record the tool completion in history” means the completion

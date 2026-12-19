@@ -288,8 +288,125 @@ fn exact_dependency_updates_preserve_dependency_role_and_every_parent_constraint
 }
 
 #[test]
+fn unchanged_updates_tell_current_packs_from_releases_they_cannot_select() {
+    let (_root, context, connection) = fixture();
+    let (mut a, _b) = sources(&context);
+    a.publish("parent", "1.0.0", edge(&a.identity, "child", "^1"));
+    add(&context, &connection, "a/acme/parent", "parent");
+    add(&context, &connection, "a/acme/child", "child");
+    let update = |arguments: Value| {
+        let result = invoke(&context, &connection, "pack_update", arguments);
+        assert!(result["error"].is_null(), "{result}");
+        assert_eq!(result["data"]["unchanged"], true, "{result}");
+        result["data"].clone()
+    };
+    let current = update(json!({}));
+    assert_eq!(current["pack_updates"]["availability"], "none");
+    assert_eq!(current["pack_updates"]["direct_total"], 2);
+    assert!(
+        current["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Already up to date"),
+        "{current}"
+    );
+
+    a.publish("child", "2.0.0", json!([]));
+    let held = update(json!({}));
+    assert_eq!(held["pack_updates"]["availability"], "available");
+    let summary = held["summary"].as_str().unwrap();
+    assert!(summary.contains("a/acme/child 1.0.0 → 2.0.0"), "{summary}");
+    assert!(
+        summary.contains("acme/parent requires acme/child ^1"),
+        "{summary}"
+    );
+    // Only the selected pack is explained, and status has the refreshed data.
+    let parent = update(json!({"reference":"acme/parent"}));
+    assert_eq!(parent["pack_updates"]["direct_total"], 1);
+    assert_eq!(parent["pack_updates"]["total"], 0);
+    let status = invoke(&context, &connection, "status", json!({}));
+    assert_eq!(
+        status["data"]["pack_updates"]["items"],
+        held["pack_updates"]["items"]
+    );
+}
+
+#[test]
+fn status_pages_every_available_update() {
+    let (_root, context, connection) = fixture();
+    let (mut a, _b) = sources(&context);
+    let names: Vec<_> = (0..10).map(|index| format!("pack-{index}")).collect();
+    for name in &names {
+        a.publish(name, "1.0.0", json!([]));
+    }
+    let changes: Vec<_> = names
+        .iter()
+        .map(|name| json!({"kind":"pack_add","reference":format!("a/acme/{name}")}))
+        .collect();
+    let proposed = invoke(
+        &context,
+        &connection,
+        "policy_propose",
+        json!({"changes":changes,"idempotency_key":"packs"}),
+    );
+    assert!(proposed["error"].is_null(), "{proposed}");
+    review::operator::commit_proposal_fixture(
+        &context,
+        proposed["data"]["proposal_id"].as_str().unwrap(),
+    )
+    .unwrap();
+    for name in &names {
+        a.publish(name, "1.1.0", json!([]));
+    }
+    invoke(&context, &connection, "pack_search", json!({"query":"a/"}));
+    let status = invoke(&context, &connection, "status", json!({}));
+    let updates = &status["data"]["pack_updates"];
+    assert_eq!(updates["total"], 10, "{status}");
+    assert_eq!(updates["items_total"], 10);
+    assert_eq!(updates["truncated"], false);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut arguments = json!({"section":updates["items_list"]["section"],"limit":4});
+    loop {
+        let page = invoke(&context, &connection, "status", arguments.clone());
+        for row in page["data"]["items"].as_array().unwrap() {
+            assert!(seen.insert(row["id"].as_str().unwrap().to_owned()));
+        }
+        if page["data"]["next_cursor"].is_null() {
+            break;
+        }
+        arguments["cursor"] = page["data"]["next_cursor"].clone();
+    }
+    assert_eq!(seen.len(), 10);
+}
+
+#[test]
+fn a_new_pack_the_store_cannot_hold_is_not_reported_as_a_missing_locked_pack() {
+    let (_root, context, connection) = fixture();
+    let (mut a, _b) = sources(&context);
+    a.publish("unsaved", "1.0.0", json!([]));
+    let digest = a.entries.last().unwrap()["sha256"].as_str().unwrap();
+    // A folder in the artifact's place blocks only this pack's write.
+    let blocked = review::files::artifact_store()
+        .unwrap()
+        .join(format!("{digest}.yml"));
+    std::fs::create_dir_all(blocked.join("occupied")).unwrap();
+    let refused = pack_change(
+        &context,
+        &connection,
+        json!({"kind":"pack_add","reference":"a/acme/unsaved"}),
+        "unsaved",
+    );
+    std::fs::remove_dir_all(&blocked).unwrap();
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("user cache folder"), "{message}");
+    assert!(!message.contains("pack_restore"), "{message}");
+    assert_eq!(refused["error"]["code"], "io_failure", "{refused}");
+}
+
+#[test]
 fn pinned_pack_updates_are_on_demand_reviewed_and_honor_exact_versions() {
     for target in [
+        "lock-derived",
         "all",
         "name",
         "selector-version",
@@ -316,9 +433,14 @@ fn pinned_pack_updates_are_on_demand_reviewed_and_honor_exact_versions() {
         a.publish("other", "2.0.0", json!([]));
         // Registry publication and ordinary inspection never move a selection.
         unchanged_policy(&before, &read(&context));
-        if target == "recovered" {
+        if ["recovered", "lock-derived"].contains(&target) {
             let mut recovered = read(&context);
             for row in recovered.operator["installed"].as_array_mut().unwrap() {
+                if target == "lock-derived" {
+                    *row = review::publication::projections::portable(row);
+                    assert!(row["source"].get("location").is_none());
+                    continue;
+                }
                 row["source_alias"] = json!("project-files");
                 row["source"] = json!({"identity":a.identity,"location":".shield","key":null});
             }

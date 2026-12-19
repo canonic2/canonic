@@ -417,7 +417,7 @@ fn enrolled_source(
     };
     if rows.iter().any(|row| {
         row["source_identity"] == instance.registry
-            && row["source"] != json!(source)
+            && !registries::is_retained_source(&row["source"], source)
             // Source-only recovery records no signing authority. An explicit
             // update may acquire a verified replacement from the enrolled
             // identity; it does not confer trust on the old local bytes.

@@ -5,5 +5,5 @@ expression: text
 $ shield pack update
 --- terminal
 Checking for newer releases…
-Nothing to change; the policy is already up to date.
+Nothing changed, although newer releases exist. Pack updates available: acme/acme/parent 0.1.0 → 0.2.0. A release may need a newer Shield or a version of another pack that cannot be selected, or the request named an exact version. To try one release, run shield pack update with its reference and @version.
 --- exit 0
