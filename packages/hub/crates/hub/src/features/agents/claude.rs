@@ -61,7 +61,7 @@ impl AgentAdapter for Claude {
 
     fn workspace_handoff_instructions(&self, selection: super::ProjectSelection) -> String {
         format!(
-            "After checkout readiness, offer `{} -w PROJECT#WORKSPACE -- claude` with concrete shell-quoted values; {}; Hub receives no Claude Code thread ID, so offer a fresh terminal session rather than inventing resume identity.",
+            "`{} -w PROJECT#WORKSPACE -- claude` opens a new Claude Code session in the selected checkout. Hub receives no Claude Code session ID. {}.",
             selection.command(),
             selection.condition()
         )
