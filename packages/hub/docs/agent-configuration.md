@@ -1008,9 +1008,16 @@ hub lint --path .agents/skills --agent codex
 hub lint --strict --json
 ```
 
-Without `--path`, Hub finds the project's agent files itself. `--agent` selects
-whose size limits apply: `agy`, `claude`, `codex` or `gemini`. Without it, Hub
-infers the agents from the files it finds. `--severity error` hides warnings.
+Without `--path`, Hub finds the project's agent files itself, skipping
+`.gitignore`d non-agent directories while still checking recognized agent
+directories (`.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`) and
+instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) when those paths
+themselves are ignored. Files inside an ignored ordinary directory are skipped
+unless targeted explicitly with `--path DIR`. `--agent` selects whose size
+limits apply: `agy`, `claude`, `codex` or `gemini`. Without it, Hub infers the
+agents from the files it finds. For AGY, rule token budgets include always-on
+rules, universal catch-all glob rules (`**/*`, `**`, `*`) and ancestor
+instructions per directory. `--severity error` hides warnings.
 
 The command exits with a nonzero status when it reports an error. With
 `--strict`, warnings fail it too, which suits a CI check. Agents can run the

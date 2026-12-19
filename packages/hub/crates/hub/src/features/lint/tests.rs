@@ -786,3 +786,360 @@ fn linked_workspace_lints_workspace_checkout_not_main() {
         "{findings:?}"
     );
 }
+
+#[test]
+fn native_scan_prunes_gitignored_non_agent_dirs_while_keeping_gitignored_agent_assets() {
+    let temp = TempDir::new().unwrap();
+    // Both generated cache trees and generated agent files are gitignored.
+    write(
+        temp.path(),
+        ".gitignore",
+        "# Comments and blank lines are ignored\n\n\
+         /packages/*/cache/\n\
+         *.app/\n\
+         /AGENTS.md\n\
+         /packages/*/AGENTS.md\n\
+         .agents/\n\
+         .claude/\n\
+         .codex/\n",
+    );
+    // Deep >12-level tree inside gitignored cache/ would trigger `scan_depth_limit` if not pruned.
+    write(
+        temp.path(),
+        "packages/demo/cache/run-1/a/b/c/d/e/f/g/h/i/j/k/l/AGENTS.md",
+        "# Ignored cache\n",
+    );
+    // Unanchored directory glob (`*.app/`) should also be pruned anywhere.
+    write(
+        temp.path(),
+        "packages/app/Runtime.app/a/b/c/d/e/f/g/h/i/j/k/l/m/AGENTS.md",
+        "# Ignored bundle\n",
+    );
+    // Nested `.gitignore` with negation keeps `keep/` while pruning `scratch/`.
+    write(
+        temp.path(),
+        "packages/app/.gitignore",
+        "/work/*\n!/work/keep/\n",
+    );
+    write(
+        temp.path(),
+        "packages/app/work/scratch/a/b/c/d/e/f/g/h/i/j/k/l/AGENTS.md",
+        "# Ignored scratch\n",
+    );
+    write(temp.path(), "packages/app/work/keep/AGENTS.md", "# Kept\n");
+    // Gitignored agent assets MUST still be discovered and linted.
+    write(temp.path(), "AGENTS.md", "# Root\n");
+    write(temp.path(), "packages/app/AGENTS.md", "# App\n");
+    write(
+        temp.path(),
+        ".agents/rules/root.md",
+        "---\ntrigger: always_on\n---\n\nRoot rule.\n",
+    );
+    write(
+        temp.path(),
+        ".claude/skills/helper/SKILL.md",
+        "---\nname: helper\ndescription: Helper skill.\n---\n\nRun helper.\n",
+    );
+
+    let report = analyze(temp.path(), &Options::default()).unwrap();
+    assert!(report.passed, "unexpected findings: {:?}", report.findings);
+    assert!(!report.summary.truncated);
+    assert!(
+        !report.findings.iter().any(|f| f.code == "scan_depth_limit"),
+        "{:?}",
+        report.findings
+    );
+    // Root AGENTS.md + app AGENTS.md + kept AGENTS.md + .agents/rules/root.md + .claude skill = 5.
+    assert_eq!(report.summary.files_scanned, 5);
+
+    // Explicit `--path` must still lint inside a gitignored directory when requested directly.
+    let explicit = analyze(
+        temp.path(),
+        &Options {
+            paths: vec![PathBuf::from(
+                "packages/demo/cache/run-1/a/b/c/d/e/f/g/h/i/j/k/l/AGENTS.md",
+            )],
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(explicit.passed, "{:?}", explicit.findings);
+    assert_eq!(explicit.summary.files_scanned, 1);
+}
+
+#[test]
+fn native_scan_follows_gitignore_pattern_syntax() {
+    let temp = TempDir::new().unwrap();
+    write(
+        temp.path(),
+        ".gitignore",
+        "a/**/deep\n**/gen\n/logs/**\nmid/*/leaf\ncache-?\nrun[0-9]\nv[!1]\n\\#odd\nx.y\nspaced  \n",
+    );
+    let ignored = [
+        "a/deep",
+        "a/b/c/deep",
+        "lib/gen",
+        "logs/day",
+        "mid/b/leaf",
+        "cache-1",
+        "nested/cache-2",
+        "run3",
+        "v2",
+        "#odd",
+        "x.y",
+        "spaced",
+    ];
+    let kept = [
+        "a/b/c",
+        "cache-10",
+        "logs",
+        "mid/b/c/leaf",
+        "nested/a/deep",
+        "runx",
+        "v1",
+        "xzy",
+    ];
+    // Each file's broken link produces one finding, which shows that its directory was scanned.
+    for dir in ignored.iter().chain(&kept) {
+        write(
+            temp.path(),
+            &format!("{dir}/AGENTS.md"),
+            "[gone](gone.md)\n",
+        );
+    }
+
+    let report = analyze(temp.path(), &Options::default()).unwrap();
+    let scanned: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.code == "broken_link")
+        .map(|f| f.path.trim_end_matches("/AGENTS.md"))
+        .collect();
+    assert_eq!(scanned, kept);
+}
+
+#[test]
+fn agy_rules_budget_counts_universal_globs_and_ancestor_chains_but_excludes_scoped_globs() {
+    let temp = TempDir::new().unwrap();
+    // Root: 16,000 bytes (~4,000 tokens), well within 20,000-token defaultRulesBudget.
+    write(temp.path(), "AGENTS.md", &"r".repeat(16_000));
+
+    // Package A: 4 universal-glob rules x 20,000 bytes = 80,000 bytes (~20,000 tokens) + root 4,000 = ~24,000 tokens.
+    for i in 0..4 {
+        write(
+            temp.path(),
+            &format!("packages/alpha/.agents/rules/u{i}.md"),
+            &format!(
+                "---\ntrigger: glob\nglobs: \"**/*\"\n---\n\n{}\n",
+                "u".repeat(19_960)
+            ),
+        );
+    }
+
+    // Package B: 5 scoped-glob rules (`**/*.rs`) x 20,000 bytes — must NOT count toward always-on budget.
+    for i in 0..5 {
+        write(
+            temp.path(),
+            &format!("packages/beta/.agents/rules/scoped-{i}.md"),
+            &format!(
+                "---\ntrigger: glob\nglobs: \"**/*.rs\"\n---\n\n{}\n",
+                "s".repeat(19_960)
+            ),
+        );
+    }
+
+    // Package C: oversized package AGENTS.md (40,000 bytes, capped to 24,000 bytes by AGY) + 3 universal
+    // rules (3 x 20,000 = 60,000) + root (16,000) = 100,000 bytes (~25,000 tokens).
+    write(temp.path(), "packages/gamma/AGENTS.md", &"g".repeat(40_000));
+    for i in 0..3 {
+        write(
+            temp.path(),
+            &format!("packages/gamma/.agents/rules/arr-{i}.md"),
+            &format!(
+                "---\ntrigger: glob\nglobs:\n  - \"src/**/*.ts\"\n  - \"./**/*\"\n---\n\n{}\n",
+                "a".repeat(19_940)
+            ),
+        );
+    }
+    // Nested child under gamma with one tiny rule should not emit a redundant duplicate budget warning.
+    write(
+        temp.path(),
+        "packages/gamma/sub/AGENTS.md",
+        "# Small child\n",
+    );
+
+    let report = analyze(
+        temp.path(),
+        &Options {
+            agents: vec!["agy".into()],
+            ..Options::default()
+        },
+    )
+    .unwrap();
+
+    let budget_paths: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.code == "agy_rules_token_budget")
+        .map(|f| f.path.as_str())
+        .collect();
+    assert!(budget_paths.contains(&"packages/alpha"), "{budget_paths:?}");
+    assert!(budget_paths.contains(&"packages/gamma"), "{budget_paths:?}");
+    assert!(!budget_paths.contains(&"."), "{budget_paths:?}");
+    assert!(!budget_paths.contains(&"packages/beta"), "{budget_paths:?}");
+    assert!(
+        !budget_paths.contains(&"packages/gamma/sub"),
+        "expected redundant child budget warning to be suppressed: {budget_paths:?}"
+    );
+
+    let alpha_finding = report
+        .findings
+        .iter()
+        .find(|f| f.code == "agy_rules_token_budget" && f.path == "packages/alpha")
+        .unwrap();
+    assert!(
+        alpha_finding.message.contains("universal-glob"),
+        "{}",
+        alpha_finding.message
+    );
+
+    // Explicit `--path packages/alpha/.agents/rules` also catches over-budget universal globs.
+    write(
+        temp.path(),
+        "packages/alpha/.agents/rules/u4.md",
+        &format!(
+            "---\ntrigger: glob\nglobs: \"**\"\n---\n\n{}\n",
+            "u".repeat(19_960)
+        ),
+    );
+    let explicit = analyze(
+        temp.path(),
+        &Options {
+            paths: vec![PathBuf::from("packages/alpha/.agents/rules")],
+            agents: vec!["agy".into()],
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        explicit
+            .findings
+            .iter()
+            .any(|f| f.code == "agy_rules_token_budget" && f.path == "packages/alpha"),
+        "{:?}",
+        explicit.findings
+    );
+}
+
+#[test]
+fn agy_budget_reports_substantial_descendant_and_excludes_explicit_guides_and_foreign_host_dirs() {
+    let temp = TempDir::new().unwrap();
+    // Root alone exceeds 20,000 tokens (84,000 bytes = 21,000 tokens across 4 always-on rules).
+    for i in 0..4 {
+        write(
+            temp.path(),
+            &format!(".agents/rules/root-{i}.md"),
+            &format!("---\ntrigger: always_on\n---\n\n{}\n", "r".repeat(20_960)),
+        );
+    }
+    // Substantial package child adds 19,000 tokens (below 20,000 standalone, but +19,000 >= 1,000 delta):
+    // must STILL be reported rather than hidden behind the over-budget root.
+    for i in 0..4 {
+        write(
+            temp.path(),
+            &format!("packages/app/.agents/rules/app-{i}.md"),
+            &format!(
+                "---\nalwaysApply: false\nglobs: \"**/*.rs, **/*\"\n---\n\n{}\n",
+                "a".repeat(18_950)
+            ),
+        );
+    }
+    // Tiny child adds < 1,000 tokens below the reported `packages/app` ancestor: suppressed.
+    write(temp.path(), "packages/app/tiny/AGENTS.md", "# Tiny\n");
+    // Foreign host directory `.codex/AGENTS.md` must not inflate AGY's budget.
+    write(temp.path(), ".codex/AGENTS.md", &"c".repeat(20_000));
+
+    let report = analyze(
+        temp.path(),
+        &Options {
+            agents: vec!["agy".into()],
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let budget_paths: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.code == "agy_rules_token_budget")
+        .map(|f| f.path.as_str())
+        .collect();
+    assert!(budget_paths.contains(&"."), "{budget_paths:?}");
+    assert!(budget_paths.contains(&"packages/app"), "{budget_paths:?}");
+    assert!(
+        !budget_paths.contains(&"packages/app/tiny"),
+        "{budget_paths:?}"
+    );
+    assert!(!budget_paths.contains(&".codex"), "{budget_paths:?}");
+
+    // Explicit `guides/` folder with multiple unrelated guides must not trigger AGY always-on budget.
+    for i in 0..5 {
+        write(
+            temp.path(),
+            &format!("sources/guides/topic-{i}.md"),
+            &"g".repeat(20_000),
+        );
+    }
+    let explicit_guides = analyze(
+        temp.path(),
+        &Options {
+            paths: vec![PathBuf::from("sources")],
+            agents: vec!["agy".into()],
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !explicit_guides
+            .findings
+            .iter()
+            .any(|f| f.code == "agy_rules_token_budget"),
+        "{:?}",
+        explicit_guides.findings
+    );
+}
+
+#[test]
+fn gitignore_handles_bom_lossy_bytes_and_skips_symlinked_gitignore() {
+    let temp = TempDir::new().unwrap();
+    // UTF-8 BOM + Latin-1 byte (0xE9) in comment + valid rule must still prune `ignored_dir/`.
+    let mut raw = Vec::from("\u{feff}# caf".as_bytes());
+    raw.push(0xe9);
+    raw.extend_from_slice(b"\n/ignored_dir/\n");
+    fs::write(temp.path().join(".gitignore"), raw).unwrap();
+    write(
+        temp.path(),
+        "ignored_dir/a/b/c/d/e/f/g/h/i/j/k/l/m/AGENTS.md",
+        "# Ignored\n",
+    );
+    write(temp.path(), "AGENTS.md", "# Root\n");
+
+    #[cfg(unix)]
+    {
+        write(temp.path(), "real_ignore.txt", "/symlink_target/\n");
+        fs::create_dir_all(temp.path().join("sub")).unwrap();
+        std::os::unix::fs::symlink(
+            temp.path().join("real_ignore.txt"),
+            temp.path().join("sub/.gitignore"),
+        )
+        .unwrap();
+        // Because Git does not follow symlinked `.gitignore`, `sub/symlink_target` is still scanned.
+        write(temp.path(), "sub/symlink_target/AGENTS.md", "# Kept\n");
+    }
+
+    let report = analyze(temp.path(), &Options::default()).unwrap();
+    assert!(report.passed, "unexpected findings: {:?}", report.findings);
+    #[cfg(unix)]
+    assert_eq!(report.summary.files_scanned, 2);
+    #[cfg(not(unix))]
+    assert_eq!(report.summary.files_scanned, 1);
+}
