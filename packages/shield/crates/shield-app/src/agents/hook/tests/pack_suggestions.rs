@@ -33,7 +33,11 @@ fn pack_advice_reaches_agents_without_cluttering_user_permission_prompts() {
             let value = call(root, agent, source);
             if cfg!(windows) && agent == "codex" && source != "node --version" {
                 assert_unsupported_shell(&value);
-                assert!(!value.to_string().contains("Briefly offer this rule pack"));
+                assert!(
+                    !value
+                        .to_string()
+                        .contains("Pack installation requires the apply prompt")
+                );
                 continue;
             }
             assert_eq!(
@@ -63,7 +67,7 @@ fn pack_advice_reaches_agents_without_cluttering_user_permission_prompts() {
             );
             assert!(text.contains("may still ask or deny"), "{text}");
             assert!(
-                text.contains(&format!("Inspect pack_info for {reference}")),
+                text.contains(&format!("pack_info for {reference}")),
                 "{text}"
             );
             assert!(text.contains("retained Ask/Deny outcomes"), "{text}");
@@ -203,8 +207,8 @@ fn unique_pack_offers_deliver_shared_instructions_only_in_agent_context() {
     let instruction = claude.pack_offer_instruction().unwrap();
     let assert_offer = |text: &str| {
         assert_eq!(text.matches(instruction).count(), 1);
-        assert!(text.contains("Call pack_add with arguments"), "{text}");
-        assert!(!text.contains("Call policy_propose with change"), "{text}");
+        assert!(text.contains("pack_add accepts base arguments"), "{text}");
+        assert!(!text.contains("policy_propose accepts change"), "{text}");
         assert!(text.contains("policy_apply"), "{text}");
         assert!(text.contains("Observed request request-acme"), "{text}");
         assert!(
@@ -278,16 +282,24 @@ fn installed_missing_and_ambiguous_metadata_do_not_produce_a_unique_install_offe
     // No name-based guess when the catalog has no command associations.
     let missing = call(root, "codex", "node --version");
     assert!(!reason(&missing).contains("pack_add"));
-    assert!(!missing.to_string().contains("Briefly offer this rule pack"));
+    assert!(
+        !missing
+            .to_string()
+            .contains("Pack installation requires the apply prompt")
+    );
     retain(&context, &json!({"node":["zeta/runtime","acme/node"]}));
     let value = call(root, "codex", "node --version");
     let text = reason(&value);
     assert!(text.contains("Several available packs"), "{text}");
-    assert!(text.contains("Call pack_add with arguments"), "{text}");
-    assert!(!text.contains("Call policy_propose with change"), "{text}");
+    assert!(text.contains("pack_add accepts base arguments"), "{text}");
+    assert!(!text.contains("policy_propose accepts change"), "{text}");
     assert!(text.find("main/acme/node").unwrap() < text.find("main/zeta/runtime").unwrap());
     assert!(!text.contains(r#""reference":"main/acme/node""#), "{text}");
-    assert!(!value.to_string().contains("Briefly offer this rule pack"));
+    assert!(
+        !value
+            .to_string()
+            .contains("Pack installation requires the apply prompt")
+    );
     update_advisory_fixture(&context, |operator, _| {
         operator["installed"] = json!([{"id":"acme/node","source_identity":"main"},{"id":"zeta/runtime","source_identity":"main"}]);
     });
@@ -296,7 +308,7 @@ fn installed_missing_and_ambiguous_metadata_do_not_produce_a_unique_install_offe
     assert!(
         !installed
             .to_string()
-            .contains("Briefly offer this rule pack")
+            .contains("Pack installation requires the apply prompt")
     );
 }
 
@@ -321,7 +333,9 @@ fn refusals_and_unrelated_commands_receive_no_pack_installation_advice() {
             let value = call(root, agent, source);
             assert!(!reason(&value).contains("pack_add"), "{source}: {value}");
             assert!(
-                !value.to_string().contains("Briefly offer this rule pack"),
+                !value
+                    .to_string()
+                    .contains("Pack installation requires the apply prompt"),
                 "{source}: {value}"
             );
         }
@@ -378,8 +392,8 @@ fn proposed_pack_keeps_the_enrolled_registry_and_publisher_identity() {
     let value = call(root, "claude", "npm install express@5");
     let text = advice(&value, "claude");
     assert!(text.contains("tools/acme/runtime"), "{text}");
-    let start = text.find("with arguments ").unwrap() + "with arguments ".len();
-    let end = start + text[start..].find(" to collect").unwrap();
+    let start = text.find("base arguments ").unwrap() + "base arguments ".len();
+    let end = start + text[start..].find(" with selected settings").unwrap();
     let arguments: Value = serde_json::from_str(&text[start..end]).unwrap();
     assert_eq!(arguments, json!({"reference":"tools/acme/runtime"}));
     let mut mcp = context.clone();
@@ -461,7 +475,7 @@ fn initial_script_asks_keep_proposal_instructions_in_agent_feedback() {
         assert!(!text.contains(instruction));
         assert!(text.contains("suggestion_list"), "{text}");
         assert!(
-            text.contains("reviewed variants in one bounded rule")
+            text.contains("Linked families with multiple observed variants")
                 && text.contains("skill://shield/custom-rules/SKILL.md"),
             "{text}"
         );

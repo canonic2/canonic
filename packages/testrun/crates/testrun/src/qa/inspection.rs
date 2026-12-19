@@ -172,7 +172,7 @@ impl ReadContext {
                 && scrollable(&snapshot["root"])
             {
                 found["hint"] = json!(
-                    "No on-screen match. Lists may expose only nearby rows; swipe the list, then search again."
+                    "No on-screen match. Lists may expose only nearby rows; scrolling can expose additional searchable rows."
                 );
             }
             found

@@ -15,15 +15,11 @@ fn value(result: &ToolResult) -> Value {
 
 fn assert_codex_in_session_recovery(summary: &str) {
     assert!(
-        summary.contains("Copy apply_arguments unchanged")
-            || summary.contains("copy apply_arguments unchanged"),
+        summary.contains("policy_apply accepts apply_arguments unchanged"),
         "{summary}"
     );
     assert!(summary.contains("for Codex approval"), "{summary}");
-    assert!(
-        summary.contains("withdraw an abandoned attempt"),
-        "{summary}"
-    );
+    assert!(summary.contains("policy_withdraw abandons it"), "{summary}");
     assert!(!summary.contains("shield policy review"), "{summary}");
 }
 
@@ -60,7 +56,7 @@ fn host_approval_guidance_matches_agent_without_changing_error_evidence() {
         assert!(!summary.contains(absent), "{summary}");
         if agent == Some("codex") {
             assert!(
-                summary.contains("/permissions in this session"),
+                summary.contains("/permissions") && summary.contains("in this session"),
                 "{summary}"
             );
             assert!(
@@ -72,7 +68,7 @@ fn host_approval_guidance_matches_agent_without_changing_error_evidence() {
             assert!(!summary.contains("shield policy review in their terminal"));
             assert!(summary.contains("session"));
         } else {
-            assert!(summary.contains("do not ask the user to run terminal commands"));
+            assert!(summary.contains("cannot obtain in-session approval"));
         }
         assert_eq!(reply["structuredContent"], evidence);
         assert_eq!(reply["isError"], true);
@@ -91,11 +87,11 @@ fn host_approval_guidance_matches_agent_without_changing_error_evidence() {
     );
     assert!(proposed.contains("Inactive change prepared"), "{proposed}");
     assert!(
-        proposed.contains("copy apply_arguments unchanged to policy_apply for Codex approval"),
+        proposed.contains("policy_apply accepts apply_arguments unchanged for Codex approval"),
         "{proposed}"
     );
     assert!(
-        proposed.contains("Wait for its outcome before preparing another change"),
+        proposed.contains("An undecided proposal grants no permission"),
         "{proposed}"
     );
     assert_codex_in_session_recovery(&proposed);
@@ -136,15 +132,15 @@ fn proposal_text_preserves_present_null_selectors_and_full_structured_evidence()
     for (name, summary) in [
         (
             "policy_propose",
-            "Inactive change prepared. This host cannot obtain in-session approval; withdraw the attempt and report the missing capability. Do not send the user to a terminal.",
+            "Inactive change prepared. This host cannot obtain in-session approval; the proposal grants no permission.",
         ),
         (
             "pack_add",
-            "Inactive change prepared. This host cannot obtain in-session approval; withdraw the attempt and report the missing capability. Do not send the user to a terminal.",
+            "Inactive change prepared. This host cannot obtain in-session approval; the proposal grants no permission.",
         ),
         (
             "pack_configure",
-            "Inactive change prepared. This host cannot obtain in-session approval; withdraw the attempt and report the missing capability. Do not send the user to a terminal.",
+            "Inactive change prepared. This host cannot obtain in-session approval; the proposal grants no permission.",
         ),
         (
             "policy_withdraw",

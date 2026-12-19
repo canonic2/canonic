@@ -85,8 +85,8 @@ subject to review. See [Hub setup](claude-project.md#set-up-through-hub).
 ## A pack proposal reports `candidate_error`
 
 Shield could not align a candidate's selected packs with its artifact bytes.
-The proposal changed no policy file. Continue the task without that proposal and report
-the error. Changing valid tool arguments or deleting project state is not a
+The proposal changed no policy file. Its error identifies an internal candidate
+consistency failure. Changing valid tool arguments or deleting project state is not a
 recovery for this failure.
 
 ## The project was moved or copied
@@ -464,7 +464,6 @@ if it is still needed. If the host cannot present confirmation for a prepared
 review, close that attempt. Use `policy_show` to inspect its outcome.
 
 For a host without a supported approval adapter, Shield returns
-`operator_review_required` before creating a proposal. The agent can use
-inspection tools, report the missing capability, and continue with work the
-active policy allows.
+`operator_review_required` before creating a proposal. Inspection tools remain
+available; active policy is unchanged.
 See [terminal controls](operator-experience.md#controls-and-output).

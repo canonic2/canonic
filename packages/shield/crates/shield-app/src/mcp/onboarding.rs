@@ -18,7 +18,7 @@ use std::{
     },
 };
 
-const INSTRUCTIONS: &str = "Use setup to connect Shield. The user reviews changes in this session. Follow the returned action.";
+const INSTRUCTIONS: &str = "setup connects Shield. The user reviews changes in this session; returned actions describe available review and publication routes.";
 
 type PrepareOnboarding = fn(&std::path::Path, bool, &[String]) -> Result<Onboarding, review::Error>;
 

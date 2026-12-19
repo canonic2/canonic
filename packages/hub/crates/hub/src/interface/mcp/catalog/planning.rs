@@ -33,7 +33,7 @@ const CHANGES: &[(&str, &str)] = &[
     ("task_check_remove", "Remove a check."),
     (
         "task_note_add",
-        "Add a note so whoever continues the work knows where it stands and what to do next.",
+        "Add a note to the task; task_show returns saved notes.",
     ),
     ("task_note_update", "Edit a note's text or related IDs."),
     ("task_note_remove", "Remove a note."),
@@ -94,7 +94,7 @@ pub(super) fn tools() -> Vec<Tool> {
     let mut tools = vec![
         tool(
             "task_show",
-            "Resolve the current workspace's task before other tools, skills or questions (including which PR to fix); section: summary gives its goal, description, progress, next steps, pending checks and latest notes, without starting work.",
+            "Read the current workspace's saved task; section: summary returns its goal, description, progress, next steps, pending checks and latest notes without starting work.",
             &[
                 workspace(),
                 (

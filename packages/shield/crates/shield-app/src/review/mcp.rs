@@ -396,13 +396,13 @@ const FOREIGN_WITHDRAWAL: Refusal = Refusal {
 /// `request_approve` reached without the person's answer: the host showed no form.
 const REQUEST_CONFIRMATION: Refusal = Refusal {
     code: "operator_review_required",
-    message: "The user must accept Shield's confirmation form for this request, and this host did not show it. Ask the user to enable confirmation prompts for this session, then call request_approve again with the same arguments",
+    message: "The user must accept Shield's confirmation form for this request, and this host did not show it. This session's host settings control prompts; request_approve accepts the same arguments when confirmation is available",
     route: None,
 };
 
 const SESSION_CONFIRMATION: Refusal = Refusal {
     code: "operator_review_required",
-    message: "The user must accept Shield's session-grant confirmation form. Enable confirmation prompts in this session and retry while the candidate remains current. If the host cannot show the form, report the missing capability; do not send the user to a terminal",
+    message: "The user must accept Shield's session-grant confirmation form. This host cannot show the form under its current settings; retry requires confirmation support and a current candidate",
     route: None,
 };
 
@@ -417,7 +417,7 @@ const SESSION_REVOCATION_CONFIRMATION: Refusal = Refusal {
 /// A loosening `session_mode_set` reached without the person's answer.
 const MODE_CONFIRMATION: Refusal = Refusal {
     code: "operator_review_required",
-    message: "The user must accept Shield's confirmation form to loosen this session's mode, and this host did not show it. The mode is unchanged. Ask the user to enable confirmation prompts for this session, or to run `shield session mode set` with this session_ref in a terminal",
+    message: "The user must accept Shield's confirmation form to loosen this session's mode, and this host did not show it. The mode is unchanged. Host settings control prompts; `shield session mode set` with this session_ref provides a separate operator confirmation route",
     route: None,
 };
 
@@ -875,12 +875,12 @@ pub(crate) fn policy_outcome(context: &Context, args: &Value, code: &str) -> Val
     if value["error"].is_null() && value["data"]["status"] != "applied" {
         let message = if code == "approval_unavailable" {
             if matches!(context.agent.as_deref(), Some("gemini" | "agy")) {
-                "This approval attempt is closed. This host did not provide Shield's confirmation form. Report the missing in-session capability; do not ask the user to run terminal commands for approval."
+                "This approval attempt is closed. This host did not provide Shield's confirmation form; in-session approval is unavailable."
             } else {
-                "This approval attempt is closed. Enable host confirmation prompts in this session (Codex: /permissions), then prepare fresh with a new idempotency_key if still authorized. Do not change host settings yourself."
+                "This approval attempt is closed. Host settings control confirmation prompts in this session (Codex: /permissions); a later authorized attempt requires fresh preparation and a new idempotency_key. Do not change host settings yourself."
             }
         } else {
-            "This approval attempt is closed without applying. Continue without it; do not repeat a declined offer unless the user requests it."
+            "This approval attempt is closed without applying. Active policy is unchanged; do not repeat a declined offer unless the user requests it."
         };
         value["error"] = json!({"code":code,"message":message,"operator_route":null});
     }
@@ -985,7 +985,7 @@ fn result_envelope_data(context: &Context, name: &str, result: Result<ToolData, 
             context,
             "capacity_reached",
             &format!(
-                "Capacity reached for review deferrals: {max} retained, limit {max}. Deferral is advisory; continue without deferring these reviews and do not retry review_defer",
+                "Capacity reached for review deferrals: {max} retained, limit {max}. Deferral is advisory; no additional deferrals can be stored at this capacity",
                 max = suggestions::MAX_DEFERRALS
             ),
             None,
@@ -1190,7 +1190,7 @@ pub(crate) fn admin_error(context: &Context, name: &str, error: &Error) -> Value
             }
             value["error"]["operator_route"] = Value::Null;
             value["error"]["message"] = json!(
-                "This administrative change requires supported in-session confirmation. Report the missing capability; do not send the user to a terminal or perform an unreviewed change."
+                "This administrative change requires supported in-session confirmation, which is unavailable. No change was applied."
             );
         } else if matches!(error, Error::StaleSnapshot) {
             value["error"]["operator_route"] = json!(name);
@@ -1436,7 +1436,7 @@ fn capacity_message(kind: CapacityKind, pending: usize, retained: usize, limit: 
             "withdraw your own pending proposals you no longer need with policy_withdraw, or wait for other interactions to finish or expire"
         }
         CapacityKind::RetainedProposals => {
-            "the retained outcome recovery window is full. Continue without proposing and retry after older closed outcomes leave their 24-hour recovery window; do not ask the user to clear a queue"
+            "the retained outcome recovery window is full. Capacity returns as older closed outcomes leave their 24-hour recovery window"
         }
         CapacityKind::ReadRequests | CapacityKind::RunRequests => {
             "ask the user to review them with shield request list (or deny with shield request deny), then retry"
@@ -1497,7 +1497,7 @@ fn static_fields(error: &Error) -> Option<(&'static str, &'static str)> {
     Some(match error {
         Error::Policy(crate::policy::Error::ArtifactMismatch) => (
             "candidate_error",
-            "Shield could not build a consistent pack candidate. The policy files were not changed. Continue without this proposal and report the failure; changing tool arguments is not a recovery for this error",
+            "Shield could not build a consistent pack candidate. The policy files were not changed; changing tool arguments is not a recovery for this error",
         ),
         Error::CandidateUnavailable => (
             "candidate_unavailable",

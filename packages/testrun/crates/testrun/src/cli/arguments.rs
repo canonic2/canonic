@@ -376,9 +376,8 @@ pub enum Action {
     /// On a physical iPhone over HID, the first type_text or key action attaches a
     /// hardware keyboard, and iOS hides the on-screen keyboard until disconnect.
     /// Screens with a focused field then show no keyboard, so keyboard layout,
-    /// keyboard types, suggestions and dismissal go untested. To test with the
-    /// on-screen keyboard visible, disconnect and connect again with
-    /// --control-path xctest; when keyboard behavior matters, cover both.
+    /// keyboard types, suggestions and dismissal are not observable in this mode.
+    /// Disconnecting removes it; --control-path xctest attaches no hardware keyboard.
     Act {
         actions: String,
         /// Browser batch identity for deduplication and status.

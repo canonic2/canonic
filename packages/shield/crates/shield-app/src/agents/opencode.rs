@@ -27,7 +27,7 @@ static SPEC: AgentSpec = AgentSpec {
     prefix_rules_path: None,
     needs_default_mode: true,
     approval_notes: false,
-    approval_action: "OpenCode V1 cannot prompt from its tool hook. Propose a narrow policy rule for recurring requests.",
+    approval_action: "OpenCode V1 cannot prompt from its tool hook. policy_propose can prepare a narrow rule for review.",
 };
 
 impl AgentAdapter for OpenCode {

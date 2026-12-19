@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     (
         "agent_start",
-        "Start an agent only on explicit user request, and follow supervised terminal launches with hub agent watch EXECUTION --json in Claude Code's Monitor or equivalent live streaming, falling back to agent_wait.",
+        "Start an agent only on explicit user request; supervised terminal launches expose observations through hub agent watch EXECUTION --json and agent_wait.",
         &[
             "workspace",
             "kind",

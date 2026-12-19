@@ -68,20 +68,21 @@ fn setup_summary(data: &Value) -> Option<String> {
     };
     if data["setup_action"] != "remove" {
         match data["project_configuration"]["state"].as_str() {
-            Some("missing") => summary.push_str(" Project setup is incomplete: call init with project_configuration.next.arguments, then workspace_list and workspace_attach for this directory when needed."),
+            Some("missing") => summary.push_str(" Project setup is incomplete: init accepts project_configuration.next.arguments; workspace_list lists registered workspaces and workspace_attach registers this directory."),
             Some("unavailable") => {
                 summary.push_str(" Project configuration is unavailable.");
                 if let Some(message) = data["project_configuration"]["message"].as_str() {
                     summary.push(' ');
                     summary.push_str(message);
                 }
-                summary.push_str(" Check the selected configuration path before continuing project setup.");
             }
             _ => {}
         }
     }
     if data["applied"] == true && data["changed"] != false {
-        summary.push_str(" Reload affected agents to load changed entries.");
+        summary.push_str(
+            " Changed entries take effect when affected agents reload their configuration.",
+        );
     }
     summary.push_str(" Publication does not verify live connections or Shield enforcement.");
     Some(summary)
@@ -228,7 +229,7 @@ mod setup_tests {
                 "{text}"
             );
             assert!(
-                text.contains("Project setup is incomplete: call init"),
+                text.contains("Project setup is incomplete: init accepts"),
                 "{text}"
             );
             assert!(
@@ -236,7 +237,11 @@ mod setup_tests {
                 "{text}"
             );
             assert!(!result.is_error);
-            assert_eq!(text.contains("Reload affected agents"), applied, "{text}");
+            assert_eq!(
+                text.contains("Changed entries take effect"),
+                applied,
+                "{text}"
+            );
         }
         assert!(setup_summary(&json!({"applied":true})).is_none());
         let removed = setup_summary(
@@ -259,7 +264,10 @@ mod setup_tests {
                 }))
                 .unwrap();
                 assert!(summary.starts_with("Hub agent configuration is unchanged."));
-                assert!(!summary.contains("Reload affected agents"), "{summary}");
+                assert!(
+                    !summary.contains("Changed entries take effect"),
+                    "{summary}"
+                );
             }
         }
     }

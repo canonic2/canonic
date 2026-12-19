@@ -2,12 +2,12 @@
 use serde_json::{Value, json};
 pub(super) fn routes() -> Value {
     json!({
-     "entry":{"mcp":"diagnostics_capabilities","cli":"testrun diagnostics capabilities","readiness":"static registration only; inspect the selected source prerequisite before collection"},
+     "entry":{"mcp":"diagnostics_capabilities","cli":"testrun diagnostics capabilities","readiness":"static registration only; selected source prerequisites determine collection availability"},
      "outcomes":[
-     {"outcome":"choose a collector","tools":["diagnostics_capabilities","diagnostics_plan"],"guide":"diagnostic-workflows.md","rule":"smallest source that can answer the question; no fallback after uncertain dispatch"},
-     {"outcome":"capture and settle","tools":["diagnostics_open","diagnostics_start","diagnostics_status","diagnostics_stop","diagnostics_close"],"rule":"same submissionId and exact inputs recover lost replies; status before retry; stop only owned collectors"},
+     {"outcome":"choose a collector","tools":["diagnostics_capabilities","diagnostics_plan"],"guide":"diagnostic-workflows.md","rule":"sources differ in scope and prerequisites; uncertain dispatch may already have effects, so no automatic fallback"},
+     {"outcome":"capture and settle","tools":["diagnostics_open","diagnostics_start","diagnostics_status","diagnostics_stop","diagnostics_close"],"rule":"same submissionId and exact inputs recover lost replies; status exposes retained state; stop only owned collectors"},
      {"outcome":"analyze and cancel","tools":["diagnostics_analyze","diagnostics_analysis_status","diagnostics_analysis_cancel"],"rule":"finalized raw evidence; same submissionId recovers lost replies; cancellation preserves raw bytes"},
-     {"outcome":"inspect native evidence","tools":["diagnostics_query","diagnostics_read"],"views":["rows","timeline","call_tree","flamegraph","memory","performance","network_data","scenario","assertions","observability"],"rule":"bounded explicit reads; preserve producer clocks, units, sampling and identity gaps"},
+     {"outcome":"inspect native evidence","tools":["diagnostics_query","diagnostics_read"],"views":["rows","timeline","call_tree","flamegraph","memory","performance","network_data","scenario","assertions","observability"],"rule":"bounded explicit reads retain producer clocks, units, sampling and identity gaps"},
      {"outcome":"compose sources","tools":["diagnostics_query"],"view":"investigation","operations":["summary","timeline","failures","stacks","resources","frames","retention","requests"],"rule":"primary plus up to three additional analyses in the same investigation; timeline order within native clocks only"},
      {"outcome":"compare correction","tools":["diagnostics_compare","diagnostics_query"],"rule":"comparison compatibility and fixed assertions remain distinct from causal proof"},
      {"outcome":"retain or share a report","tools":["diagnostics_query","diagnostics_export"],"view":"report","formats":["investigation-json","investigation-markdown"],"guide":"diagnostic-reports.md","rule":"minimal privacy omits text/identities; explicit private includes them; caller statements remain attributed"},
@@ -20,18 +20,18 @@ pub(super) fn routes() -> Value {
 }
 pub(super) fn collector_next(inv: &str, id: &str, settled: bool) -> Value {
     if settled {
-        json!({"tool":"diagnostics_analyze","arguments":{"investigationId":inv,"collectorId":id},"required":"choose a stable submissionId; a failed/empty collector may be unavailable for analysis"})
+        json!({"tool":"diagnostics_analyze","arguments":{"investigationId":inv,"collectorId":id},"required":"a stable caller-chosen submissionId identifies this analysis submission; a failed/empty collector may be unavailable for analysis"})
     } else {
-        json!({"tool":"diagnostics_status","arguments":{"investigationId":inv},"condition":"inspect until collector.settled; diagnostics_stop requests bounded early settlement"})
+        json!({"tool":"diagnostics_status","arguments":{"investigationId":inv},"condition":"collector is not settled; diagnostics_stop requests bounded early settlement"})
     }
 }
 pub(super) fn analysis_next(id: &str, settled: bool, complete: bool) -> Value {
     if !settled {
-        json!({"tool":"diagnostics_analysis_status","arguments":{"analysisId":id},"required":"use the same investigationId; inspect until settled or request diagnostics_analysis_cancel"})
+        json!({"tool":"diagnostics_analysis_status","arguments":{"analysisId":id},"required":"same investigationId; analysis is not settled and diagnostics_analysis_cancel requests cancellation"})
     } else if complete {
-        json!({"tool":"diagnostics_query","arguments":{"analysisId":id,"view":"rows","limit":20},"required":"use the same investigationId; inspect availableKinds, source gaps and evidence witnesses"})
+        json!({"tool":"diagnostics_query","arguments":{"analysisId":id,"view":"rows","limit":20},"required":"same investigationId; availableKinds, source gaps and evidence witnesses describe queryable evidence"})
     } else {
-        json!({"tool":"diagnostics_analysis_status","arguments":{"analysisId":id},"required":"use the same investigationId; inspect reason and choose a supported export/format or new corrected submission; do not recollect on replay"})
+        json!({"tool":"diagnostics_analysis_status","arguments":{"analysisId":id},"required":"same investigationId; reason describes the failed analysis; supported exports/formats and corrected submissions are alternatives; replay does not recollect"})
     }
 }
 pub(super) fn query_next(inv: &str, id: &str, next: Option<Value>) -> Value {

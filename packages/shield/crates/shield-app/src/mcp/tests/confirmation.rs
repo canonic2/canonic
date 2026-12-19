@@ -638,7 +638,7 @@ fn hosts_without_form_confirmation_cannot_activate_a_proposal() {
             response["result"]["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .contains("Enable host confirmation prompts in this session")
+                .contains("Host settings control confirmation prompts in this session")
         );
         assert_eq!(project.revision(), before);
     }
@@ -685,7 +685,7 @@ fn generic_adapter_refuses_new_proposals_even_with_form_support() {
             initialized["result"]["instructions"]
                 .as_str()
                 .unwrap()
-                .contains("Skip proposal and approval calls")
+                .contains("no supported in-session approval adapter")
         );
         let before = project.revision();
         for (id, name, args) in [

@@ -254,7 +254,7 @@ fn admin_parity_known_native_hosts_without_form_ui_report_the_in_session_gap() {
             error["message"]
                 .as_str()
                 .unwrap()
-                .contains("missing in-session capability")
+                .contains("in-session approval is unavailable")
         );
         assert!(
             !error["message"]
@@ -347,13 +347,10 @@ fn antigravity_v1_policy_apply_reports_missing_in_session_capability() {
         assert_eq!(error["code"], "approval_unavailable", "{response}");
         let message = error["message"].as_str().unwrap();
         assert!(
-            message.contains("missing in-session capability"),
+            message.contains("in-session approval is unavailable"),
             "{message}"
         );
-        assert!(
-            !message.contains("Enable host confirmation prompts"),
-            "{message}"
-        );
+        assert!(!message.contains("shield policy review"), "{message}");
         assert_eq!(project.revision(), before);
     }
 }

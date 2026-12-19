@@ -12,7 +12,7 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         }
         "unsupported-shell" => "The selected shell uses a dialect Shield cannot inspect (unsupported-shell).".into(),
         _ if code == "request-rewrite" || crate::agent_message::rewrite_detail(diagnostics).is_some() =>
-            "The command could not be checked in this form. The agent has instructions to revise it.".into(),
+            "The command could not be checked in this form.".into(),
         "policy-deny" => {
             if let Some(detail) = crate::agent_message::location_failure(diagnostics) {
                 detail
@@ -21,23 +21,23 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
             } else if let Some(detail) = crate::agent_message::resource_failure(diagnostics) {
                 detail
             } else if crate::agent_message::applied_checks(diagnostics).any(|check| check["code"] == "evidence_unavailable") {
-                "A required check could not be completed. The agent must diagnose the failure before requesting more permission.".into()
+                "A required check could not be completed. This is a verification failure, not evidence that additional permission would resolve it.".into()
             } else if crate::agent_message::applied_checks(diagnostics).next().is_some_and(|check| check["status"] != "met") {
-                format!("{} The agent has instructions to revise the request.", crate::agent_message::failure(diagnostics).unwrap_or_default())
+                format!("{} The request did not meet the required checks.", crate::agent_message::failure(diagnostics).unwrap_or_default())
             } else {
-                crate::agent_message::denial_detail(diagnostics).unwrap_or_else(|| "The active policy does not allow this request. Inspect the matching rule before proposing a policy change.".into())
+                crate::agent_message::denial_detail(diagnostics).unwrap_or_else(|| "The active policy does not allow this request. The matching rule is available through rule_list.".into())
             }
         }
         "approval-required" if receipt["_session_mode"] == "deny-asks" => {
             let location = crate::agent_message::location_failure(diagnostics);
             let detail = location.as_deref().or_else(|| diagnostics["guidance"][0]["message"].as_str().and_then(plain_text));
             let cause = detail.map_or_else(String::new, |text| format!(" {}.", text.trim_end_matches('.')));
-            format!("Policy asks about this request, and this session's deny-asks mode refuses Asks instead of prompting.{cause} The agent has the guidance to continue within policy. Change the mode with `shield session mode set`.")
+            format!("Policy asks about this request, and this session's deny-asks mode refuses Asks instead of prompting.{cause} `shield session mode set` controls the mode.")
         }
-        "approval-required" => "A reusable site allowance needs your review before this request runs. The agent has instructions to open the review.".into(),
+        "approval-required" => "This request requires approval. A reusable site allowance is available for separate review.".into(),
         "git-stash-paths-unverified" => "Git reads the stash path list when it runs. Shield could not verify a narrower scope than the whole worktree.".into(),
         "git-stash-index-unverified" => "Git records the full index in a stash. Shield could not verify that protected index entries are unchanged.".into(),
-        "cwd-unresolved" => "A redirect uses a relative path after a `cd` or other command left the working folder unknown. The agent has instructions to revise it.".into(),
+        "cwd-unresolved" => "A redirect uses a relative path after a `cd` or other command left the working folder unknown.".into(),
         "codex-prefix-project-policy-required" => "A Codex prefix rule covers this request. It requires an Allow in the saved project policy.".into(),
         "protected-access" if receipt["protected_path"].as_str().is_none() => "This request reaches protected files or directories.".into(),
         "protected-access" => {
@@ -61,7 +61,7 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         "hub-shield-confirmation" | "operator-cli" if code == "hub-shield-confirmation" || receipt["operator_route"] == "hub-shield-confirmation" => "Run this Hub launch in your own terminal to confirm the Shield mode.".into(),
         "operator-cli" if receipt["operator_route"] == "registration" => "Registration changes use Shield's reviewed MCP setup, or Hub's publication review for Hub-managed hooks. The command was not executed.".into(),
         "operator-cli" => "Changes to Shield's settings use its reviewed MCP tools. This command was not executed; the agent has the corresponding recovery routes.".into(),
-        "invalid-host-input" | "invalid-host-event" | "invalid-input" => "The tool input is invalid. The agent must correct the request.".into(),
+        "invalid-host-input" | "invalid-host-event" | "invalid-input" => "The tool input is invalid; no request was authorized.".into(),
         "invalid-context" => "The working directory is unavailable or outside this project's permitted context. External folder access requires your approval.".into(),
         "runtime-busy" => "Shield state was briefly locked by another update (runtime-busy). Retrying the request can succeed.".into(),
         "runtime-unavailable" => "Shield could not load the project's runtime state (runtime-unavailable). The agent can diagnose it with Shield doctor.".into(),
@@ -303,9 +303,12 @@ mod tests {
                     assert!(!text.contains("/srv/acme"), "{text}");
                     assert!(!text.contains("status"), "{text}");
                 }
-                // The agent reports the cause; the user resolves it.
+                // The diagnostic grants no authority to alter protected state.
                 let context = output["additionalContext"].as_str().unwrap();
-                assert!(context.contains("Report this to the user"), "{context}");
+                assert!(
+                    context.contains("Authorization could not be verified"),
+                    "{context}"
+                );
                 assert!(
                     context.contains("do not change the .shield folder"),
                     "{context}"

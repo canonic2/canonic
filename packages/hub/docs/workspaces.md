@@ -636,7 +636,7 @@ launch and cleanup admission without undoing stops already requested. Once its
 removal is recorded, or when that removal's cleanup is blocked, the closure cannot be
 cancelled this way; it settles automatically or reports what blocks it.
 
-Finish your response and end the session; no second removal command is needed.
+Closure waits for the session to exit; no second removal command is needed.
 Hub does not have a verified mechanism to make Codex or Claude Code finish its
 response and exit automatically. Finishing an agent turn leaves its session
 running, and the accepted close waits for that session to exit. A repeated

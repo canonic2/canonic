@@ -1164,7 +1164,7 @@ fn closing(data: &Value, style: Style) -> String {
     } else {
         let _ = write!(
             out,
-            "{} Automatic graceful agent exit is unavailable. Finish the response and end this session; Hub then {effect}. No removal retry is needed.",
+            "{} Automatic graceful agent exit is unavailable. Hub waits for this session to exit, then {effect}. No removal retry is needed.",
             style.arrow()
         );
     }

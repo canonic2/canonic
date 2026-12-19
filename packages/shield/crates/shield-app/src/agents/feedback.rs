@@ -6,14 +6,14 @@ use std::path::Path;
 mod packs;
 mod presentation;
 // Agents change policy only by proposal; the user reviews and applies it.
-const PROPOSE: &str = "If the work is needed and this denial is broader than the project intends, or the user asks for an allowance, propose a narrow rule or outside-folder access with policy_propose (see skill://shield/custom-rules/SKILL.md); copy the returned apply_arguments object unchanged into policy_apply, whose form is the user's approval.";
+const PROPOSE: &str = "policy_propose prepares a narrow rule or outside-folder access for review; policy_apply requires the returned apply_arguments unchanged and the user's approval. Optional rule-design workflow: skill://shield/custom-rules/SKILL.md.";
 // The same route when the folder a request names is already approved.
-const PROPOSE_RULE: &str = "If it still needs an allowance, propose a narrow rule with policy_propose (see skill://shield/custom-rules/SKILL.md); copy the returned apply_arguments object unchanged into policy_apply, whose form is the user's approval.";
+const PROPOSE_RULE: &str = "policy_propose prepares a narrow rule for review; policy_apply requires the returned apply_arguments unchanged and the user's approval. Optional rule-design workflow: skill://shield/custom-rules/SKILL.md.";
 // An outside path whose folder is too broad to offer as access.
 const BROAD_FOLDER: &str = "Its folder would open far more than this request needs, so do not propose it. Use a narrower path or ask the user.";
 // Stable marker for protected-access feedback across groups.
 const PROTECTED_ACCESS: &str = "Shield: protected path.";
-const SHIELD_MCP_RECOVERY: &str = "Use Shield MCP to inspect rules with rule_list, proposals with policy_show, or past decisions with history_list. To change policy, call policy_propose and pass its apply_arguments unchanged to policy_apply for user confirmation.";
+const SHIELD_MCP_RECOVERY: &str = "Shield MCP exposes rules through rule_list, proposals through policy_show and past decisions through history_list. policy_propose prepares a change; policy_apply requires its apply_arguments unchanged for user confirmation.";
 
 pub(super) fn deny(code: &str) -> Reply {
     presentation::denial(raw_deny(code), &serde_json::json!({"code":code}))
@@ -31,9 +31,9 @@ pub(super) fn failure(code: &str, detail: Option<&str>) -> Reply {
     Reply {
         decision: Decision::Deny,
         reason: format!("Shield: refused. {detail} ({display_code})."),
-        // The cause is the user's to resolve; the agent reports it.
+        // The diagnostic does not authorize changes to protected state.
         agent_context: Some(format!(
-            "Shield: {detail} ({code}). Report this to the user, who must resolve it before you retry; do not change the .shield folder or delete files yourself."
+            "Shield: {detail} ({code}). Authorization could not be verified. The user must resolve this problem before a retry; do not change the .shield folder or delete files yourself."
         )),
     }
 }
@@ -88,30 +88,30 @@ fn raw_deny(code: &str) -> Reply {
     let reason = match code {
         "policy-deny" => format!("Shield: denied by active policy. Do not work around this; inspect the matching rule with rule_list if useful. {PROPOSE}"),
         // A rule cannot cover a tool Shield does not model, so no proposal helps.
-        "unsupported-operation" => "Shield: unsupported tool; refused. Continue without it, or explain to the user why it is needed.".to_owned(),
+        "unsupported-operation" => "Shield: unsupported tool; refused. Policy changes cannot add support for this tool.".to_owned(),
         "unsupported-shell" => "Shield: refused this shell dialect because its file effects cannot be verified. Use supported file tools or ask the user to run the command.".to_owned(),
         "operator-cli" => "Shield's operator CLI is unavailable to agents. For diagnostics use doctor or status; for command help use docs_search or docs_read. For registrations use mcp_setup with explicit agents and repair: true to review conflicts; project may name an explicit enrolled repair target without changing this connection's project. For policy changes use policy_propose and copy apply_arguments unchanged into policy_apply. Registration and policy changes each require the user's confirmation; policy rules and session grants cannot open the operator CLI.".to_owned(),
         "hub-shield-confirmation" => "Shield refused this Hub launch. Ask the user to run the command in their own terminal and answer Shield's confirmation there.".to_owned(),
         "protected-access" => format!("{PROTECTED_ACCESS} Changes to Shield's private state and cache are blocked. {SHIELD_MCP_RECOVERY}"),
         "cwd-unresolved" => "Shield: a redirect names a relative or unresolved path, and Shield could not resolve the shell's working folder at that point, for example after a `cd` into a missing folder (cwd-unresolved). Use an absolute literal path, or create the folder in an earlier command.".to_owned(),
-        "project-read-denied" => "Shield: the project's read exclusions block this content. Continue without it or narrow the request.".to_owned(),
-        "project-write-denied" => "Shield: the project's write exclusions block this change. Continue without it or narrow the request.".to_owned(),
+        "project-read-denied" => "Shield: the project's read exclusions block this content. A narrower request is evaluated against the same exclusions.".to_owned(),
+        "project-write-denied" => "Shield: the project's write exclusions block this change. A narrower request is evaluated against the same exclusions.".to_owned(),
         "codex-prefix-drift" => "Shield could not verify the generated Codex prefix rules file against active policy. Use doctor to review integration repair, then restart Codex to reload its rules.".to_owned(),
-        "codex-prefix-project-policy-required" => "Codex prefix rules require an Allow in the saved project policy. Continue with a request already allowed there, or use policy_propose to ask the user to review a saved Allow rule.".to_owned(),
+        "codex-prefix-project-policy-required" => "Codex prefix rules require an Allow in the saved project policy. policy_propose prepares a saved Allow rule for user review; preparation grants no permission.".to_owned(),
         "git-stash-paths-unverified" => "Shield cannot bind the path list Git will read from a file or stdin. Use `git stash push --all -- <literal paths>` with the same selected paths. For worktree-root paths from a Git entry folder, use `:(top,literal)` pathspecs with shell quoting. Keep each command within the host's input limits and preserve the requested snapshot scope.".to_owned(),
-        "git-stash-index-unverified" => "Git records the full index even with literal stash paths. Shield could not verify that protected entries are unchanged. Preserve the user's staging and report that the stash needs operator attention.".to_owned(),
-        "sensitive-read" => "Shield: settings may contain credentials; this callback cannot request read approval. Continue without them unless essential.".to_owned(),
+        "git-stash-index-unverified" => "Git records the full index even with literal stash paths. Shield could not verify that protected entries are unchanged. Preserve the user's staging; this request was not authorized.".to_owned(),
+        "sensitive-read" => "Shield: settings may contain credentials; this callback cannot request read approval.".to_owned(),
         "policy-file-unknown" => "Shield: this Git command can replace Shield's policy files or its policy writes cannot be determined. Use the exact in-session approval route when offered, or name paths that leave policy files out. Direct policy-file edits require policy_propose.".to_owned(),
         "invalid-host-input" | "invalid-host-event" | "invalid-input" => "Shield: invalid request. Correct the tool input before retrying.".to_owned(),
         "invalid-context" => "Shield: the working directory is unavailable or outside this project's permitted context. Use an existing project directory or an external directory approved for this tool. An external shell working directory requires write access. Additional folder access requires policy_propose and the user's policy_apply confirmation.".to_owned(),
         "runtime-busy" => "Shield: project state is briefly locked (runtime-busy), so retry the request.".to_owned(),
-        "runtime-unavailable" => "Shield: could not load this project's runtime state (runtime-unavailable). Call the doctor MCP tool and follow its recovery guidance before retrying.".to_owned(),
+        "runtime-unavailable" => "Shield: could not load this project's runtime state (runtime-unavailable). The doctor MCP tool exposes diagnostics and available repair routes.".to_owned(),
         "policy-changed" => "Shield: policy changed or a rule expired while checking this request (policy-changed). Retry the identical request to evaluate current policy.".to_owned(),
-        "handoff-failed" => "Shield: current authorization could not be verified (handoff-failed). Call the doctor MCP tool and follow its recovery guidance before retrying.".to_owned(),
+        "handoff-failed" => "Shield: current authorization could not be verified (handoff-failed). The doctor MCP tool exposes diagnostics and available repair routes.".to_owned(),
         "project-changed" => "Shield: current authorization could not be verified (project-changed). Inspect the status tool and retry only after the user resolves any protection problem.".to_owned(),
-        "compiled-cache-unavailable" => "Shield: its compiled policy folder is unusable (compiled-cache-unavailable). Call the doctor tool and ask the user to fix the folder or choose another with shield mcp setup --cache-dir, then retry the original request.".to_owned(),
+        "compiled-cache-unavailable" => "Shield: its compiled policy folder is unusable (compiled-cache-unavailable). The doctor tool exposes diagnostics; shield mcp setup --cache-dir supports a user-reviewed replacement folder.".to_owned(),
         "protection-failure" => "Shield could not verify this hook's project state (protection-failure). Use the doctor or status MCP tool to diagnose it, then request any necessary integration repair with mcp_setup and in-session user confirmation. Do not edit protected runtime state.".to_owned(),
-        _ => format!("Shield refused this tool ({code}). Call the doctor or status MCP tool and follow its in-session recovery route before retrying."),
+        _ => format!("Shield refused this tool ({code}). The doctor or status MCP tool exposes diagnostics and available in-session recovery routes."),
     };
     Reply {
         decision: Decision::Deny,
@@ -136,7 +136,8 @@ pub(super) fn invalid_policy_files(_adapter: &dyn AgentAdapter, message: &str) -
 
 /// Shield's own MCP tools stay available while the policy files are invalid;
 /// they name the failing file and rule.
-const INVALID_POLICY_DIAGNOSIS: &str = "Inspect the problem with Shield's status or doctor tool, which name the failing policy file and rule, and report it to the user.";
+const INVALID_POLICY_DIAGNOSIS: &str =
+    "Shield's status or doctor tool identifies the failing policy file and rule.";
 
 /// Another server's MCP tool while the policy files are invalid. Only native
 /// shell, file and web requests have an exact review, so this one waits.
@@ -199,7 +200,7 @@ fn protected_access(path: &str, group: Option<&str>) -> String {
             "{PROTECTED_ACCESS} This request reaches {path}, which holds protected runtime state. {SHIELD_MCP_RECOVERY}"
         ),
         Some("ignore") => format!(
-            "{PROTECTED_ACCESS} This request is treated as a change to {path}, which keeps runtime state out of Git. Continue without changing it."
+            "{PROTECTED_ACCESS} This request is treated as a change to {path}, which keeps runtime state out of Git; the change is blocked."
         ),
         Some("policy") => format!(
             "{PROTECTED_ACCESS} This command counts as a change to {path}, a policy file Shield protects. Propose policy changes with policy_propose."
@@ -231,7 +232,7 @@ fn unsupported(adapter: &dyn AgentAdapter, approval: NativeApproval, operation: 
             ),
         };
     }
-    let help = "Policy changes cannot add tool support. Continue without it, or tell the user what you needed it for.";
+    let help = "Policy changes cannot add tool support.";
     Reply {
         decision: Decision::Deny,
         agent_context: None,
@@ -253,7 +254,7 @@ pub(super) fn approval_note(
     if let Some(change) = web_change(&explanation["guidance"][0], &Value::Null)
         && crate::review::web_reviews::suppressed(root, adapter.spec().id, session, &change)
     {
-        return Some("Shield: this Ask call completed through the host; that alone does not prove individual approval. The saved-domain review was already offered in this session; do not offer it again. Policy is unchanged unless a review was applied.".into());
+        return Some("Shield: this Ask call completed through the host; that alone does not prove individual approval. The saved-domain review was already offered in this session and is suppressed for this site/session. Policy is unchanged unless a review was applied.".into());
     }
     Some(completed_ask_note(&explanation))
 }
@@ -272,13 +273,12 @@ fn completed_ask_note(explanation: &Value) -> String {
     } else {
         note.push(' ');
         note.push_str(crate::proposal_draft::RECURRING_COMMAND_GUIDANCE);
-        note.push_str(" See skill://shield/custom-rules/SKILL.md.");
     }
     note
 }
 
 /// Web recovery stays a web rule, shared across query strings and command
-/// spellings. The agent must inspect project routing before expanding hosts.
+/// spellings. The proposed scope is distinct from one-time approval.
 fn web_offer(guidance: &Value, operation: &Value, entry: Option<&str>) -> Option<String> {
     use crate::proposal_draft;
     if operation["kind"] == "web" && operation["action"] == "search" {
@@ -289,7 +289,7 @@ fn web_offer(guidance: &Value, operation: &Value, entry: Option<&str>) -> Option
     }
     let change = web_change(guidance, operation)?;
     Some(format!(
-        "Before retrying, prepare a reusable domain allowance and call policy_apply to prompt the user now. Do not wait for recurrence or ask for preliminary chat approval. Inspect rule_list/rule_edit and skill://shield/custom-rules/SKILL.md; edit an existing allowance when appropriate and group related hosts. Cover the domain, all paths and queries, and any port; never create a rule per endpoint or temporary hostname. If the user already declined this unchanged allowance, do not offer it again; use the exact one-time approval route only for a request still needed. {}",
+        "A reusable domain allowance covers the domain, all paths and queries, and any port; its scope is broader than this endpoint. rule_list and rule_edit expose existing allowances. Exact one-time approval is a separate route. If the user already declined this unchanged allowance, do not offer it again. Optional rule-design workflow: skill://shield/custom-rules/SKILL.md. {}",
         proposal_draft::offer(&proposal_draft::arguments(&change, entry))
     ))
 }
@@ -392,7 +392,7 @@ fn web_review(
 const REFUSED_PREFIX: &str = "Shield: refused; this session's Shield mode is deny-asks, which refuses Asks instead of prompting. Only the person can change the mode (session_mode_show explains it).";
 /// What a deny-asks agent does next. Nobody is attached to answer a
 /// confirmation form, so this names no apply, approve or pack-setup route.
-const REFUSED_ASK: &str = "No prompt was shown, and nobody can confirm a change now. Continue within policy: submit a revised request, or report what you needed. For a recurring need, draft a narrow rule with policy_propose and report the proposal for the user to review later instead of applying it.";
+const REFUSED_ASK: &str = "No prompt was shown, and nobody can confirm a change now. Revised requests receive a new policy evaluation. policy_propose can prepare an inactive narrow rule for later review; preparation does not authorize execution.";
 
 /// Whether the session's deny-asks mode refused this request instead of
 /// letting the host prompt or offering an approval route. A host's default
@@ -435,10 +435,10 @@ fn refused(receipt: &Value) -> Reply {
 fn refused_approval(receipt: &Value, operation: &Value, path: &str) -> String {
     let next = if receipt["code"] == "sensitive-read" {
         printed_settings(receipt, operation).unwrap_or_else(|| {
-            format!("This reads .mcp.json or agent hook settings{path}, which may hold credentials. Continue without them, or report that you need them.")
+            format!("This reads .mcp.json or agent hook settings{path}, which may hold credentials; this request has no read approval.")
         })
     } else {
-        "This Git command can replace Shield's policy files, or its policy writes cannot be determined. Name paths that leave policy files out, or report what you needed.".to_owned()
+        "This Git command can replace Shield's policy files, or its policy writes cannot be determined. Explicit paths excluding policy files avoid that replacement.".to_owned()
     };
     format!("{REFUSED_PREFIX} {next}")
 }
@@ -616,7 +616,7 @@ pub(super) fn respond(
         && let Some(reference) = receipt["session_context"]["session_ref"].as_str()
     {
         let hint = format!(
-            "Session reference: {reference}. For repeated eligible Ask decisions, inspect session_grant_show, then use session_grant_propose for a bounded batch and session_grant_approve for the user's form. An ordinary grant covers Ask only. Do not repeat a declined offer or broaden it to avoid a refusal. Reconsider only at the person's explicit request with fresh confirmation."
+            "Session reference: {reference}. session_grant_show exposes grants; session_grant_propose prepares a bounded batch and session_grant_approve presents the user's form. An ordinary grant covers Ask only. Do not repeat a declined offer or broaden it to avoid a refusal. Reconsider only at the person's explicit request with fresh confirmation."
         );
         reply.agent_context = Some(
             reply
@@ -660,7 +660,7 @@ fn response(
         if held(receipt) && reply.decision == Decision::Ask {
             reply.decision = Decision::Deny;
             reply.reason = format!(
-                "{REFUSED_PREFIX} Shield cannot check what this tool does. Continue without it, or report what you needed it for."
+                "{REFUSED_PREFIX} Shield cannot check what this tool does; policy changes cannot add support for it."
             );
         }
         return Some(reply);
@@ -889,7 +889,7 @@ fn printed_settings(receipt: &Value, operation: &Value) -> Option<String> {
     let name = Path::new(path).file_name()?.to_str()?;
     (!operation["source"].as_str()?.contains(name)).then(|| {
         format!(
-            "This command can print `{path}`, which may hold credentials. Limit it to paths that leave the agent's configuration folder out; otherwise continue without them."
+            "This command can print `{path}`, which may hold credentials. Explicit paths excluding the agent's configuration folder avoid this sensitive read."
         )
     })
 }
@@ -988,7 +988,7 @@ mod tests {
         assert!(reply.decision == Decision::Deny);
         assert!(reply.reason.contains("review"));
         let context = reply.agent_context.unwrap();
-        assert!(context.contains("call policy_apply to prompt the user now"));
+        assert!(context.contains("Exact one-time approval is a separate route"));
         assert!(context.contains("policy_propose") && context.contains("policy_apply"));
         assert!(context.contains("localhost") && !context.contains("acme.workspace.localhost"));
     }

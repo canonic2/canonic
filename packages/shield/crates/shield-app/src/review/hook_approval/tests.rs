@@ -358,7 +358,7 @@ fn a_group_with_one_unapprovable_request_refuses_whole() {
     );
     assert!(matches!(
         confirmation(&mcp, &one),
-        Err(Error::Invalid(reason)) if reason.contains("repeat the identical call once if it was approved")
+        Err(Error::Invalid(reason)) if reason.contains("an approved grant permits one identical call")
     ));
 
     for args in [

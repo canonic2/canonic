@@ -1149,7 +1149,7 @@ fn reply(
     );
     if declined && value["data"]["proposal_status"] != "issued" {
         value["data"] = serde_json::Value::Null;
-        value["error"] = serde_json::json!({"code":"approval_declined","message":"The session-grant form was declined or cancelled. No permission was issued. Continue under ordinary policy and do not repeat the offer.","operator_route":null});
+        value["error"] = serde_json::json!({"code":"approval_declined","message":"The session-grant form was declined or cancelled. No permission was issued; ordinary policy still applies. Do not repeat the offer.","operator_route":null});
     }
     if let Answer::Failed(code) = answer
         && (value["error"]["code"] == "operator_review_required"
@@ -1161,9 +1161,9 @@ fn reply(
             .contains(&call.name.as_str());
         let message = if crate::review::mcp::admin_route(&call.name).is_some() {
             if code == "approval_declined" {
-                "The administrative change was declined. Continue without it; do not repeat the offer unless the user requests it.".to_owned()
+                "The administrative change was declined. Nothing was applied; do not repeat the offer unless the user requests it.".to_owned()
             } else if matches!(review.agent.as_deref(), Some("gemini" | "agy")) {
-                "This host did not provide administrative confirmation. Report the missing in-session capability; no change was approved.".to_owned()
+                "This host did not provide administrative confirmation; in-session approval is unavailable. No change was approved.".to_owned()
             } else {
                 messages::request_unavailable(review.agent.as_deref())
                     .replace("request_approve", &call.name)
@@ -1177,8 +1177,8 @@ fn reply(
             }
         } else {
             match (code, request) {
-            (_, _) if call.name == "session_grant_approve" && matches!(review.agent.as_deref(), Some("gemini" | "agy")) => "This host did not provide session-grant confirmation. Report the missing in-session capability; no permission was issued.",
-            (_, _) if matches!(call.name.as_str(), "session_grant_approve") => "Session-grant confirmation is unavailable. Enable host confirmation forms in this session or report the missing capability; no permission was issued.",
+            (_, _) if call.name == "session_grant_approve" && matches!(review.agent.as_deref(), Some("gemini" | "agy")) => "This host did not provide session-grant confirmation; in-session approval is unavailable. No permission was issued.",
+            (_, _) if matches!(call.name.as_str(), "session_grant_approve") => "Session-grant confirmation is unavailable under this host's current settings; no permission was issued.",
             ("approval_declined", true) => messages::REQUEST_DECLINED,
             ("approval_declined", false) => messages::APPROVAL_DECLINED,
             (_, true) => messages::request_unavailable(review.agent.as_deref()),

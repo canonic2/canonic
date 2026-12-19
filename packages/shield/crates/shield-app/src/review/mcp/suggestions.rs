@@ -103,7 +103,7 @@ fn collected(
         "coverage":{"complete":collected.complete && !capped && state.is_ok(),"available":collected.available && state.is_ok(),
             "scope":"retained history; earlier modeled variants require rechecking","collection_limit":MAX_REQUESTS,
             "reason":if !collected.available || state.is_err(){"history or review state unavailable"} else if capped {"review item limit reached"} else if !collected.complete {"history scan or retained request limit reached"} else {"complete retained window"}},
-        "next_action":"Review eligible groups after the task. Listing or deferral grants no permission. Incomplete evidence is not an empty successful review.",
+        "next_action":"Eligible groups are available for review. Listing or deferral grants no permission. Incomplete evidence is not an empty successful review.",
         "authoring_examples":super::schemas::proposal_examples(),
         "approval_guidance":crate::agents::review::for_context(context).guidance().ask});
     (data, state)
@@ -226,7 +226,7 @@ fn annotate(
             json!({"tool":"policy_show","arguments":{"proposal_id":proposal.id},
                 "instruction":"Inspect the existing outcome if needed. Do not repeat an unchanged offer or retry declined/cancelled approval."})
         } else if dismissed {
-            json!({"instruction":if web_offered {"This domain's save review was already offered in this session. Do not repeat it; requests still follow active policy."} else {"Continue the task. This review is deferred for this session."}})
+            json!({"instruction":if web_offered {"This domain's save review was already offered in this session and is suppressed; requests still follow active policy."} else {"This review is deferred for this session; active policy is unchanged."}})
         } else if row["decided_as"] == "unresolved" {
             json!({"tool":"history_list","arguments":{"entry_id":row["source_entry_id"]},
                 "instruction":"Inspect the recorded source and effects. Partial analysis is evidence, not an executable rule draft."})

@@ -125,24 +125,24 @@ pub(crate) fn render(data: &Value) -> String {
         Some("terminal_started") => {
             let _ = writeln!(
                 out,
-                "Started {} in terminal {}\nAttach with\n  {}",
+                "Started {} in terminal {}\nAttach command\n  {}",
                 text(&data["kind"]),
                 text(&data["execution"]),
                 text(&data["attach_command"])
             );
             if let Some(prompt) = data["pending_prompt"].as_str() {
-                let _ = write!(out, "Enter this prompt after attaching\n{prompt}");
+                let _ = write!(out, "Pending prompt (not delivered)\n{prompt}");
             }
         }
         Some("requires_terminal") => {
             let _ = writeln!(out, "{}", text(&data["reason"]));
             let _ = writeln!(
                 out,
-                "Run in a terminal:\n  {}",
+                "Terminal command:\n  {}",
                 text(&data["terminal_command"])
             );
             if let Some(prompt) = data["prompt"].as_str() {
-                let _ = write!(out, "Then give the agent this prompt:\n{prompt}");
+                let _ = write!(out, "Prompt for that agent:\n{prompt}");
             }
         }
         Some("replayed") => {

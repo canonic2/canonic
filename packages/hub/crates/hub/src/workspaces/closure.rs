@@ -151,7 +151,7 @@ impl Record {
                 "Closure accepted; Hub stops the owned session and verifies cleanup before removal. The final response may be lost."
             }
             _ => {
-                "Closure accepted. Finish the response and end the session; Hub drains its owned children and removes the workspace without another removal call."
+                "Closure accepted. Hub waits for the session to exit, then drains its owned children and removes the workspace without another removal call."
             }
         };
         let mut result = json!({

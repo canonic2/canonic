@@ -49,11 +49,11 @@ impl ReviewAdapter for super::Codex {
 }
 
 static GUIDANCE: Guidance = Guidance {
-    instructions: "For native Codex approval, use policy_apply. If prompts are disabled, ask the user to enable prompts with /permissions in this session.",
-    unavailable: "Codex approval is unavailable and this attempt is closed. Ask the user to enable confirmation prompts with /permissions in this session, then prepare fresh. Do not change approval settings yourself or send the user to a terminal.",
-    required: "Approval required. Inspect the live proposal with policy_show, then copy apply_arguments unchanged into policy_apply. Closed attempts require fresh preparation. Do not change approval settings yourself.",
-    proposed: "Inactive change prepared. Immediately copy apply_arguments unchanged to policy_apply for Codex approval. Wait for its outcome before preparing another change. Never finish with an undecided proposal; withdraw an abandoned attempt. Save intent with policy_defer only when the user explicitly requests deferral.",
-    ask: "For eligible reviewed groups, prepare one bounded batch with policy_propose. Copy apply_arguments unchanged to policy_apply for host approval. Do not repeat unchanged proposed/deferred offers. Decline or cancellation ends the offer; do not retry.",
+    instructions: "policy_apply uses native Codex approval. The user's /permissions setting controls whether this session permits prompts.",
+    unavailable: "Codex approval is unavailable and this attempt is closed. Confirmation prompts depend on the user's /permissions setting in this session. Closed attempts require fresh preparation. Do not change approval settings yourself.",
+    required: "Approval required. policy_show returns the live proposal and its apply_arguments; policy_apply requires those arguments unchanged. Closed attempts require fresh preparation. Do not change approval settings yourself.",
+    proposed: "Inactive change prepared. policy_apply accepts apply_arguments unchanged for Codex approval. An undecided proposal grants no permission; policy_withdraw abandons it. Save intent with policy_defer only when the user explicitly requests deferral.",
+    ask: "policy_propose supports a bounded batch of eligible reviewed groups. policy_apply accepts apply_arguments unchanged for host approval. Do not repeat unchanged proposed/deferred offers. Decline or cancellation ends the offer; do not retry.",
 };
 
 #[cfg(test)]

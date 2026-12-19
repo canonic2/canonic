@@ -636,7 +636,7 @@ fn web_domain_review_precedes_execution_and_keeps_one_time_permission_separate()
         let advice = agent_context(&refused);
         let reviews = web_review_ids(&refused);
         assert!(
-            advice.contains("call policy_apply to prompt the user now"),
+            advice.contains("Exact one-time approval is a separate route"),
             "{advice}"
         );
         assert!(!advice.contains("grafana.workspace.localhost"), "{advice}");

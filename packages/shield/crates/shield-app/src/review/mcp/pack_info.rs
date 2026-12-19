@@ -318,9 +318,9 @@ fn setup(data: &Value, reference: &str) -> Value {
     let mut result = json!({"settings_available":!names.is_empty(),
     "install_arguments":{"reference":reference},
     "message":if names.is_empty() {
-        "No settings are declared. Installation cannot add a requested target restriction; report the gap instead of proposing unrestricted permissions."
+        "No settings are declared. Installation cannot add a requested target restriction; unrestricted permissions do not express that restriction."
     } else {
-        "settings_arguments_template is a template, not ready-to-call arguments. Replace its placeholder with only declared names needed for the user's request; required missing values are collected automatically. Omit unrequested optional settings. Unsupported form types need terminal installation. Local storage does not restrict targets."
+        "settings_arguments_template is a template, not ready-to-call arguments. It accepts declared setting names; required missing values are collected automatically and omitted optional settings are not requested. Unsupported form types need terminal installation. Local storage does not restrict targets."
     }});
     if !names.is_empty() {
         result["settings_arguments_template"] =

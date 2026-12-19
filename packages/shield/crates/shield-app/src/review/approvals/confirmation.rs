@@ -119,7 +119,7 @@ fn question(
             return Err(Error::Grouped {
                 request: format!("request_ids[{index}]"),
                 reason: "its complete review exceeds the human form limit",
-                recovery: "Continue without this unsupported request; review the remaining requests separately",
+                recovery: "This request is unsupported; the remaining requests are independently reviewable",
             });
         }
         rows.push(row);
@@ -188,7 +188,7 @@ pub(crate) fn approve(
             };
             grants.push(value);
         }
-        let next = "Follow each grant's next_action and retry once through its original consumer. Checked commands require --approval-request with that grant's request_id. Approval does not execute requests.";
+        let next = "Each grant's next_action identifies its original consumer and one-time retry. Checked commands require --approval-request with that grant's request_id. Approval does not execute requests.";
         if list {
             Ok(json!({"status":"approved","grants":grants,"next_action":next}))
         } else {

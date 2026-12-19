@@ -207,7 +207,7 @@ fn foreground_agent_start(cli: &Cli, data: &Value) -> Option<ExitCode> {
     let execution = data["execution"].as_str()?;
     if let Some(prompt) = data["pending_prompt"].as_str() {
         eprintln!(
-            "Enter this prompt in the agent:\n{}",
+            "Pending prompt (not delivered):\n{}",
             escape_controls(prompt)
         );
     }
@@ -479,10 +479,10 @@ fn wait_text(data: &Value) -> String {
         lines.push(hint.to_owned());
     }
     if let Some(command) = data["attach_command"].as_str() {
-        lines.push(format!("Attach with {}", escape_controls(command)));
+        lines.push(format!("Attach command: {}", escape_controls(command)));
     }
     if let Some(cursor) = data["cursor"].as_str() {
-        lines.push(format!("Resume with --since {cursor}"));
+        lines.push(format!("Stream continuation: --since {cursor}"));
     }
     lines.join("\n")
 }

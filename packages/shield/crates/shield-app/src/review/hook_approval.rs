@@ -761,7 +761,7 @@ const RENEW_IT: &str =
 fn unapprovable(row: &HookRequest, state: &State) -> Option<Unapprovable> {
     if row.status != "pending" {
         Some(Unapprovable {
-            single: "this request was already answered; repeat the identical call once if it was approved, otherwise continue without it",
+            single: "this request was already answered; an approved grant permits one identical call, while any other outcome grants no permission",
             reason: "it was already answered",
             recovery: "If it was approved, repeat its call once; either way, call request_approve again without it",
         })
