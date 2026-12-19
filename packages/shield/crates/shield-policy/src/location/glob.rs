@@ -12,8 +12,9 @@ const STARS: usize = 8;
 /// Expand `pattern` as Bash does with its default options. Nothing matching
 /// keeps the word, since Bash then passes it unchanged. `None` means the
 /// result could not be established: a folder to list outside the approved read
-/// roots, a denied or protected one, matching that depends on the locale, or
-/// more entries than the bound, counted over every folder listed.
+/// roots and the agent's working files, a denied or protected one, matching
+/// that depends on the locale, or more entries than the bound, counted over
+/// every folder listed.
 pub(crate) fn expand(
     pattern: &str,
     cwd: &Path,
@@ -52,7 +53,10 @@ pub(crate) fn expand(
         let mut found = Vec::new();
         for prefix in paths {
             let folder = resolve_existing(&cwd.join(&prefix));
-            if !access.approved(&folder)
+            // Working files, such as temporary folders, read like approved roots.
+            let working =
+                scope.is_some_and(|scope| scope.roots(true).any(|root| folder.starts_with(root)));
+            if !(working || access.approved(&folder))
                 || access.denied(&folder, false).is_some()
                 || protected_roots(scope)
                     .iter()

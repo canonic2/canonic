@@ -7687,6 +7687,28 @@ fn grep_glob_rewrite_quotes_only_the_filter_value() {
         ),
         "claude",
     );
+    // A filter that matches no file reaches grep as written, also beside other
+    // commands that only read.
+    for source in [
+        "grep -rn acme src --include=*.rs",
+        "grep -rn acme src --include=*.rs | grep -v example",
+        "grep -rnE 'acme|example' src --include=*.rs --include=*.mjs | grep -v dist | grep acme",
+        "grep -rn acme src --include=*.rs 2>/dev/null | grep acme",
+        "grep -rn acme src --include=*.rs && grep -rn acme src --include=*.mjs",
+        "cd src && grep -rn acme . --include=*.rs | grep acme",
+        "for word in acme example; do grep -rn \"$word\" src --include=*.rs; done",
+    ] {
+        let value = call(root, "claude", source);
+        assert!(!value.to_string().contains("wildcard"), "{source}: {value}");
+        assert_permitted(&value, "claude");
+    }
+    // A stage that may change files can create the name the filter matches.
+    let value = call(
+        root,
+        "claude",
+        "grep -rn acme src --include=*.rs | tee src/new.rs",
+    );
+    assert!(reason(&value).contains("unquoted grep wildcard"), "{value}");
     // Every filter is quoted, also after a command that may change files.
     let value = call(
         root,
@@ -7739,15 +7761,19 @@ fn grep_glob_rewrite_quotes_only_the_filter_value() {
     // An unquoted Windows path holds backslashes, which Bash reads as escapes.
     if cfg!(unix) {
         let folder = outside.path().display();
-        let value = call(root, "claude", &format!("grep -n acme {folder}/*"));
+        // The fixture is itself temporary, so only an unscoped call cannot list it.
+        let source = format!("grep -n acme {folder}/*");
+        let value = unscoped_shell(root, "claude", &source);
         let text = reason(&value);
         assert!(
             text.contains(&format!("shell wildcard `{folder}/*`")),
             "{text}"
         );
-        let value = call(root, "claude", &format!("grep -n acme {folder}/acme.txt"));
-        let text = reason(&value);
-        assert!(text.contains("is outside"), "{text}");
+        for source in [source, format!("grep -n acme {folder}/acme.txt")] {
+            let value = call(root, "claude", &source);
+            let text = reason(&value);
+            assert!(text.contains("is outside"), "{text}");
+        }
     }
 }
 
