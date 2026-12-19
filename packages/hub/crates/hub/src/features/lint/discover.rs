@@ -1,7 +1,7 @@
 //! Filesystem I/O adapter for `hub lint`: bounded discovery, bounded file reading,
 //! symlink/collision/incomplete-scan recording, and local link target resolution.
 
-use super::{Asset, AssetKind, Content, Host};
+use super::{Asset, AssetKind, Content, Host, gitignore};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -168,6 +168,7 @@ pub(crate) fn scan(project_root: &Path, explicit_paths: &[PathBuf]) -> Result<Sc
     let mut walker = Walker {
         canonical_root: canonical_root.clone(),
         seen_files: BTreeSet::new(),
+        ignores: gitignore::IgnoreStack::default(),
         bytes_read: 0,
         assets: Vec::new(),
         symlinks: Vec::new(),
@@ -225,6 +226,7 @@ enum Mode {
 struct Walker {
     canonical_root: PathBuf,
     seen_files: BTreeSet<PathBuf>,
+    ignores: gitignore::IgnoreStack,
     bytes_read: u64,
     assets: Vec<Asset>,
     symlinks: Vec<Symlink>,
@@ -355,6 +357,12 @@ impl Walker {
             self.record_sibling_collisions(dir, &entries);
         }
 
+        // Load cascading `.gitignore` rules for native directory pruning while never
+        // hiding recognized agent roots (`.agents`, `.claude`, `.codex`, etc.) or instruction files.
+        let pushed_ignore = matches!(mode, Mode::Native)
+            && gitignore::read_dir_gitignore(dir)
+                .is_some_and(|text| self.ignores.push(&self.display(dir), &text));
+
         for (name, path, ft) in entries {
             if name == ".DS_Store" {
                 continue;
@@ -373,8 +381,20 @@ impl Walker {
                 continue;
             }
             if let Some(next_mode) = next_dir_mode(&name, dir, mode, depth) {
+                // Only prune ordinary non-agent directories via `.gitignore`; recognized native
+                // agent roots transition to `Mode::AssetSubtree` and are always inspected.
+                if matches!(mode, Mode::Native)
+                    && matches!(next_mode, Mode::Native)
+                    && self.ignores.is_dir_ignored(&self.display(&path))
+                {
+                    continue;
+                }
                 self.walk(&path, next_mode, depth + 1);
             }
+        }
+
+        if pushed_ignore {
+            self.ignores.pop();
         }
     }
 
@@ -813,7 +833,7 @@ fn is_native_entry(name: &str) -> bool {
     is_instruction_file(name) || is_agent_dir(name)
 }
 
-fn display_rel(canonical_root: &Path, path: &Path) -> String {
+pub(crate) fn display_rel(canonical_root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(canonical_root).unwrap_or(path);
     let rendered = normalize_path(rel);
     if rendered.is_empty() {

@@ -6,6 +6,7 @@
 pub(crate) mod api;
 mod discover;
 mod frontmatter;
+mod gitignore;
 mod hygiene;
 mod limits;
 mod links;
