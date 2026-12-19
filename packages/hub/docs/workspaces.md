@@ -628,12 +628,13 @@ committed or fetched after asking to close, it completes only once the checkout
 matches what you confirmed again. Otherwise cancel it with the command in its
 message. Then, from outside the workspace, review and confirm the removal again.
 While a closure is still waiting for its session or removing the checkout, a
-second removal reports that the workspace is already closing; let it finish.
-Cancelling the blocked
-closure instead, with `hub operation cancel` and its exact operation, reopens
-launch and cleanup admission without undoing stops already requested. A removal
-still in progress, or one whose cleanup is blocked, cannot be cancelled this
-way; it settles automatically or reports what blocks it.
+second removal reports that the workspace is already closing; let it finish, or
+cancel it with `hub operation cancel` and its exact operation. You can cancel a
+closure while it waits for its session, while its removal queues behind other
+workspaces, and when it is blocked. That reopens
+launch and cleanup admission without undoing stops already requested. Once its
+removal is recorded, or when that removal's cleanup is blocked, the closure cannot be
+cancelled this way; it settles automatically or reports what blocks it.
 
 Finish your response and end the session; no second removal command is needed.
 Hub does not have a verified mechanism to make Codex or Claude Code finish its
@@ -910,7 +911,8 @@ or more than 65,536 top-level entries refuse before anything is deleted.
 
 The confirmed inventory is written to a private file before the operation is
 journaled, and the work runs in the manager; removals work the same way. The CLI waits for the outcome;
-Ctrl+C stops waiting, not the reset or removal. `--json` waits at most 120 seconds, and
+Ctrl+C stops waiting, not the reset or removal. `--json` waits at most 120 seconds
+once the operation is recorded, and
 `--no-wait` returns the handle. `hub operation cancel` stops between targets. If
 the manager is lost, the next owner continues the operation from the confirmed
 inventory, deleting only entries whose identity still matches
@@ -1186,8 +1188,9 @@ doctor guidance.
 
 Execution and checkout preparation start a manager: every `process run`, `process exec` and `shell`,
 `workspace create` and `workspace prepare`,
+a confirmed `workspace remove`,
 plus `process gateway enable` and `--no-wait`. Portless sessions start no configured services. Without a running
-manager, inspection reads saved records, and `workspace attach`, `workspace remove`, `workspace data-reset`, `operation cancel`,
+manager, inspection reads saved records, and `workspace attach`, the review of a `workspace remove`, `workspace data-reset`, `operation cancel`,
 `process stop -w WORKSPACE` and `process gateway disable` run inside the `hub` command
 itself and finish before it exits. Such a command first settles interrupted
 work, as described in [After a crash or interruption](#after-a-crash-or-interruption).

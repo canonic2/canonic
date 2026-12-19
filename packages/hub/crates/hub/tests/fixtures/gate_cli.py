@@ -134,6 +134,10 @@ elif args[:2] == ["worktree", "remove"]:
     if not report or report["location"] != args[2]:
         refuse("unknown worktree")
     heads = {name: detail["head_oid"] for name, detail in report["repository_details"].items()}
+    # A separate file, so a test can release the source while calls repeat.
+    busy = state_path.with_suffix(".busy")
+    if busy.exists() and busy.read_text() in ("all", "confirm" if "--confirm" in args else "preview"):
+        refuse("worktree lease wait ended before admission", "source_busy", {"retryable": True, "lease_acquired": False})
     discard = "--discard-changes" in args
     if state.get("removed") and state.get("removed_discard", False) != discard:
         refuse(state.get("discard_mismatch_message", "discard selection differs from retained removal"))
