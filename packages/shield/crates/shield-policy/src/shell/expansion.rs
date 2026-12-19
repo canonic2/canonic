@@ -1,8 +1,10 @@
 //! Pure scalar double-quote expansion with known bindings; no splitting or execution.
 
 use super::{Dialect, Error, State, structure::Word};
+use shield_shell_syntax::Fragment;
 
 pub(super) const DEFAULT_IFS: &str = " \t\n";
+const GLOB: [char; 3] = ['*', '?', '['];
 
 /// Name a simple quoted variable when it is the only unresolved word.
 pub(super) fn unresolved_quoted_variable(words: &[Word]) -> Option<&str> {
@@ -120,15 +122,8 @@ pub(super) fn may_mutate(word: &Word, state: &State) -> bool {
         })
 }
 
-pub(super) fn scalar_word(
-    word: &Word,
-    state: &State,
-    dialect: Dialect,
-) -> Result<Option<String>, Error> {
-    scalar(word, state, dialect, false)
-}
-
 /// Quoted positional vectors concatenate at their first/last field, never split.
+/// Unquoted expansions join other text only when their value stays one field.
 pub(super) fn argument_words(
     word: &Word,
     state: &State,
@@ -161,15 +156,32 @@ pub(super) fn argument_words(
     {
         return Ok(None);
     }
+    let expands = |fragment: &Fragment| {
+        matches!(fragment.kind, "unquoted" | "parameter-expansion")
+            && expansion_end(&fragment.raw).is_some()
+    };
+    let joined = word.fragments.iter().any(expands);
     let mut result = Vec::new();
     for fragment in &word.fragments {
         checkpoint()?;
         let values = if fragment.kind == "double-quoted" {
             quoted_arguments(&fragment.raw, state)
+        } else if expands(fragment) {
+            joined_field(&fragment.raw, state)
+        } else if joined
+            && fragment.kind == "unquoted"
+            && (rewritten_by_shell(&fragment.raw)
+                || rewritten_after(
+                    result.last().and_then(Option::as_deref).unwrap_or_default(),
+                    &fragment.raw,
+                ))
+            // The shell removes a continuation first, so it can extend a name.
+            || fragment.raw == "\\\n"
+        {
+            None
         } else {
-            let mut scalar = word.clone();
-            scalar.fragments = vec![fragment.clone()];
-            scalar_word(&scalar, state, dialect)?.map(|value| vec![Some(value)])
+            scalar(std::slice::from_ref(fragment), state, dialect, false)?
+                .map(|value| vec![Some(value)])
         };
         let Some(values) = values else {
             return Ok(None);
@@ -226,26 +238,13 @@ fn unquoted_word(
         };
         args
     } else {
-        let Some(value) = quoted_scalar(&format!("\"{raw}\""), state) else {
+        // Splitting applies to expansion results, not appended source literals.
+        if expansion_end(raw) != Some(raw.len()) {
+            return Ok(joined_field(raw, state));
+        }
+        let Some(value) = unquoted_value(raw, state) else {
             return Ok(None);
         };
-        // Splitting applies to expansion results, not appended source literals.
-        let whole = raw.starts_with("${") && raw.ends_with('}')
-            || raw.starts_with("$((") && raw.ends_with("))")
-            || raw.strip_prefix('$').is_some_and(|name| {
-                let first = name.as_bytes().first().copied();
-                if first.is_some_and(|ch| ch.is_ascii_digit() || ch == b'#') {
-                    name.len() == 1
-                } else {
-                    first.is_some_and(|ch| ch == b'_' || ch.is_ascii_alphabetic())
-                        && name
-                            .chars()
-                            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
-                }
-            });
-        if !whole {
-            return Ok(None);
-        }
         vec![value]
     };
     let mut result = Vec::new();
@@ -254,11 +253,7 @@ fn unquoted_word(
         if value.len() > 4096 {
             return Err(Error::Limit);
         }
-        // Bash splits on the default IFS but zsh does not, so only values that
-        // both shells leave as one field resolve.
-        if value.contains(['*', '?', '['])
-            || ifs == DEFAULT_IFS && value.contains([' ', '\t', '\n'])
-        {
+        if value.contains(GLOB) || ifs == DEFAULT_IFS && splits_by_default(&value) {
             return Ok(None);
         }
         result.extend(split_fields(&value, ifs, checkpoint)?.into_iter().map(Some));
@@ -267,6 +262,127 @@ fn unquoted_word(
         }
     }
     Ok(Some(result))
+}
+
+/// End of the unquoted expansion that starts `raw`; the rest is source text.
+fn expansion_end(raw: &str) -> Option<usize> {
+    if raw.starts_with("${") && raw.ends_with('}') || raw.starts_with("$((") && raw.ends_with("))")
+    {
+        return Some(raw.len());
+    }
+    let name = raw.strip_prefix('$')?;
+    let length = match name.as_bytes() {
+        [b'#'] => 1,
+        // Bash reads `$10` as `${1}0`, zsh as the tenth positional.
+        [b'0'..=b'9', rest @ ..] if !rest.first().is_some_and(u8::is_ascii_digit) => 1,
+        [b'_' | b'a'..=b'z' | b'A'..=b'Z', ..] => name
+            .bytes()
+            .take_while(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
+            .count(),
+        _ => return None,
+    };
+    Some(1 + length)
+}
+
+/// Value of one unquoted expansion before splitting and pathname expansion.
+fn unquoted_value(expansion: &str, state: &State) -> Option<String> {
+    // Unlike the quoted form, `${name:-~}` expands the tilde in its fallback,
+    // and zsh matches files against a fallback's `(a|b)` or `<1-9>`.
+    if expansion.contains('~')
+        || expansion.starts_with("${") && expansion.contains(['(', ')', '|', '<'])
+    {
+        return None;
+    }
+    quoted_scalar(&format!("\"{expansion}\""), state)
+}
+
+/// Resolve an unquoted expansion, with any source text after it, inside a
+/// longer word. Only a value every shell leaves as one field resolves; an
+/// empty value adds no field of its own.
+fn joined_field(raw: &str, state: &State) -> Option<Vec<Option<String>>> {
+    if state.variables.get("IFS")?.literal()? != DEFAULT_IFS {
+        return None;
+    }
+    let (expansion, text) = raw.split_at(expansion_end(raw)?);
+    let mut value = unquoted_value(expansion, state)?;
+    if value.contains(GLOB)
+        || splits_by_default(&value)
+        || rewritten_by_shell(text)
+        || rewritten_after(&value, text)
+        || continues_expansion(text)
+    {
+        return None;
+    }
+    value.push_str(text);
+    if value.len() > 4096 {
+        return None;
+    }
+    Some(if value.is_empty() {
+        Vec::new()
+    } else {
+        vec![Some(value)]
+    })
+}
+
+/// Bash splits such a value on the default IFS but zsh does not.
+fn splits_by_default(value: &str) -> bool {
+    value.contains([' ', '\t', '\n'])
+}
+
+/// Unquoted source text that globbing, brace or tilde expansion may act on.
+fn rewritten_by_shell(text: &str) -> bool {
+    text.contains(GLOB) || text.contains(['{', '}']) || text.contains("=~") || text.contains(":~")
+}
+
+/// Shells expand a word's leading tilde, and zsh a leading `=command`, even
+/// after an expansion that left nothing. A tilde after `=` or `:` can expand too.
+fn rewritten_after(value: &str, text: &str) -> bool {
+    value.is_empty() && text.starts_with(['~', '='])
+        || value.ends_with(['=', ':']) && text.starts_with('~')
+}
+
+/// Whether a shell reads the text after an unbraced expansion as part of it,
+/// quoted or not. zsh applies `$name:h` modifiers and `$name[1]` subscripts and
+/// reads `$10` as the tenth positional. Names can continue through line
+/// continuations and, in zsh, non-ASCII letters.
+fn continues_expansion(text: &str) -> bool {
+    let mut chars = text.chars();
+    match chars.next() {
+        None => false,
+        Some('[' | '0'..='9') => true,
+        // Other letters, as in `$image:v1`, are not zsh modifiers.
+        Some(':') => match chars.next() {
+            Some('\\') => chars.next() == Some('\n'),
+            next => next.is_some_and(|ch| "acefghlqrstuwAFPQW&".contains(ch)),
+        },
+        Some('\\') => chars.next() == Some('\n'),
+        Some(ch) => continues_name(ch),
+    }
+}
+
+/// Whether zsh may read a non-ASCII character as part of a name. Punctuation,
+/// arrows, symbols and emoji end one.
+fn continues_name(ch: char) -> bool {
+    !ch.is_ascii()
+        && (ch.is_alphanumeric()
+            || !matches!(
+                ch,
+                '\u{a0}'..='\u{bf}'
+                    | '\u{d7}'
+                    | '\u{f7}'
+                    | '\u{2000}'..='\u{2bff}'
+                    | '\u{3001}'..='\u{3003}'
+                    | '\u{3008}'..='\u{3011}'
+                    | '\u{ff01}'..='\u{ff0f}'
+                    | '\u{1f300}'..='\u{1faff}'
+            ))
+}
+
+/// Whether a shell expands `$` before this text, which starts no portable
+/// expansion. zsh has `$=name`, `$~name`, `$^name`, `$+name` and `$[1+1]`.
+fn continues_dollar(text: &str) -> bool {
+    text.starts_with("\\\n")
+        || text.starts_with(|ch| matches!(ch, '=' | '~' | '^' | '+' | '[') || continues_name(ch))
 }
 
 fn split_fields(
@@ -338,6 +454,10 @@ fn quoted_arguments(raw: &str, state: &State) -> Option<Vec<Option<String>>> {
             offset += inner[offset..].chars().next()?.len_utf8();
             continue;
         }
+        // `$$@` is the process ID before a literal `@`.
+        if rest.starts_with("$$") {
+            return None;
+        }
         let token = ["$@", "${@}", "$*", "${*}"]
             .into_iter()
             .find(|token| rest.starts_with(token));
@@ -345,6 +465,9 @@ fn quoted_arguments(raw: &str, state: &State) -> Option<Vec<Option<String>>> {
             offset += rest.chars().next()?.len_utf8();
             continue;
         };
+        if !token.ends_with('}') && continues_expansion(&rest[token.len()..]) {
+            return None;
+        }
         let prefix = quoted_scalar(&format!("\"{}\"", &inner[start..offset]), state)?;
         if !prefix.is_empty() {
             concatenate(&mut result, vec![Some(prefix)]);
@@ -388,20 +511,20 @@ pub(super) fn assignment_word(
     if let Some(value) = &word.literal {
         return Ok(Some(value.clone()));
     }
-    scalar(word, state, dialect, true)
+    scalar(&word.fragments, state, dialect, true)
 }
 
 fn scalar(
-    word: &Word,
+    fragments: &[Fragment],
     state: &State,
     dialect: Dialect,
     assignment: bool,
 ) -> Result<Option<String>, Error> {
-    if word.fragments.is_empty() {
+    if fragments.is_empty() {
         return Ok(None);
     }
     let mut result = String::new();
-    for fragment in &word.fragments {
+    for fragment in fragments {
         let value = if fragment.kind == "double-quoted" {
             quoted_scalar(&fragment.raw, state)
         } else if assignment
@@ -453,8 +576,13 @@ pub(super) fn quoted_scalar(raw: &str, state: &State) -> Option<String> {
                     result.push('$');
                     continue;
                 };
+                // Enough text to see a line continuation after a colon.
+                let following = |chars: &std::iter::Peekable<std::str::Chars<'_>>| {
+                    chars.clone().take(3).collect::<String>()
+                };
                 let mut name = String::new();
-                if next == '{' {
+                let braced = next == '{';
+                if braced {
                     chars.next();
                     loop {
                         let next = chars.next()?;
@@ -475,11 +603,16 @@ pub(super) fn quoted_scalar(raw: &str, state: &State) -> Option<String> {
                 } else if next == '(' {
                     result.push_str(&arithmetic_inline(&mut chars)?);
                     continue;
-                } else if matches!(next, '@' | '*' | '?' | '$' | '!' | '-') {
+                } else if matches!(next, '@' | '*' | '?' | '$' | '!' | '-')
+                    || continues_dollar(&following(&chars))
+                {
                     return None;
                 } else {
                     result.push('$');
                     continue;
+                }
+                if !braced && continues_expansion(&following(&chars)) {
+                    return None;
                 }
                 result.push_str(&parameter(&name, state)?);
             }
@@ -528,7 +661,10 @@ fn parameter(name: &str, state: &State) -> Option<String> {
     }
     for operator in ["%%", "%", "##", "#"] {
         if let Some((name, pattern)) = name.split_once(operator) {
-            if pattern.contains(['$', '`', '\\', '"', '\'', '*', '?', '[', ']']) {
+            // zsh also matches `(a|b)` groups and `<1-9>` ranges.
+            if pattern.contains([
+                '$', '`', '\\', '"', '\'', '*', '?', '[', ']', '(', ')', '|', '<',
+            ]) {
                 return None;
             }
             let value = parameter(name, state)?;

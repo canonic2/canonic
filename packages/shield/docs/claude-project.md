@@ -439,6 +439,12 @@ Finite literal `for` loops check their commands through normal policy lookup.
 A supported loop and its resolved `break` or `continue` do not require approval
 on their own; an explicit policy restriction still applies. For example, if
 `node src/server.js` needs approval inside a loop, Shield names that invocation.
+A variable joined to other text, such as `logs/$name`, resolves without quotes
+when its value has no spaces or wildcards and the script leaves `IFS` unchanged.
+Quote the word, as in `"logs/$name"`, when the value can contain them. Put
+braces around a name that a colon and a letter follow, quoted or not, as in
+`"${image}:latest"`. zsh reads the `:l` in `$image:latest` as an instruction to
+lowercase the value, so Shield treats the argument as unknown without them.
 Unresolved command arguments or unsupported control flow can separately require
 a rewrite or approval.
 Using `PATH` as the loop variable separately asks because it changes which
