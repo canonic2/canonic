@@ -259,13 +259,21 @@ pub(in crate::review) fn digest_named(path: &str) -> Option<&str> {
         .filter(|stem| stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Keep a digest-named pack artifact in the per-user store.
-pub(in crate::review) fn keep_artifact(path: &str, text: &str) {
-    if let Some(digest) = digest_named(path)
-        && crate::policy::fingerprint(text.as_bytes()) == digest
-    {
+/// Keep a digest-named pack artifact where [`from_texts`] finds it.
+fn keep_artifact(shield: &Path, path: &str, text: &str) -> Result<(), Error> {
+    let Some(digest) =
+        digest_named(path).filter(|digest| crate::policy::fingerprint(text.as_bytes()) == *digest)
+    else {
+        return Ok(());
+    };
+    if stored_artifact(shield, path).is_some() {
         store_artifact(digest, text);
+        return Ok(());
     }
+    // A pack being added is in no lock file, so restoring can't supply it.
+    crate::review::files::write_artifact(digest, text)
+        .map_err(|_| crate::policy::Error::Contract(UNSAVED_PACK))?;
+    Ok(())
 }
 
 /// Every pack, disabled and rules file a captured bundle's configuration names.
@@ -289,7 +297,7 @@ pub(in crate::review) fn referenced(bundle: &Value) -> Result<Vec<String>, Error
 /// Keep every digest-named pack and disabled artifact a captured bundle holds
 /// in the per-user store, so the bundle can be rebuilt from its policy file
 /// texts on any checkout.
-pub(in crate::review) fn keep_bundle_artifacts(bundle: &Value) -> Result<(), Error> {
+pub(in crate::review) fn keep_bundle_artifacts(shield: &Path, bundle: &Value) -> Result<(), Error> {
     let Some(shared) = bundle["config"].as_str() else {
         return Ok(());
     };
@@ -304,7 +312,7 @@ pub(in crate::review) fn keep_bundle_artifacts(bundle: &Value) -> Result<(), Err
         let texts = texts.as_array().map_or_default(Vec::as_slice);
         for (path, text) in paths.into_iter().zip(texts) {
             if let Some(text) = text.as_str() {
-                keep_artifact(path, text);
+                keep_artifact(shield, path, text)?;
             }
         }
     }
@@ -471,6 +479,7 @@ fn git_conflict_line(text: &str) -> Option<usize> {
 /// the store for other checkouts.
 pub(in crate::review) const MISSING_PACK: &str =
     "a locked pack is missing from this machine; use shield pack restore or pack_restore";
+pub(in crate::review) const UNSAVED_PACK: &str = "Shield could not save a pack in its user cache folder; check that your home or configured cache folder exists, is writable and has free space, then retry";
 
 fn read_artifact(root: &Path, path: &str, retain: bool) -> Result<String, Error> {
     let digest = Path::new(path)

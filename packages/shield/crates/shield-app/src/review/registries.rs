@@ -48,6 +48,20 @@ pub(super) fn main_source() -> Result<Source, Error> {
         .map_err(|_| Error::Invalid("main registry source invalid"))
 }
 
+/// Whether a retained pack row's source is the enrolled `source`. Lock rows
+/// omit a local directory's location (`projections::portable`); its identity
+/// is the digest of that location, so it still names exactly one directory. A
+/// recorded location, key or registry ID must match.
+pub(super) fn is_retained_source(retained: &Value, source: &Source) -> bool {
+    *retained == json!(source)
+        || (!source.is_signed()
+            && source.has_derived_identity()
+            && retained["identity"] == source.identity()
+            && ["location", "key", "registry_id"]
+                .iter()
+                .all(|field| retained[*field].is_null()))
+}
+
 /// Authenticates a source's catalog and admits it to the project's retained checkpoints.
 pub(super) fn checked_catalog(context: &Context, source: &Source) -> Result<Catalog, Error> {
     context.progress.stage(super::progress::Stage::Catalog);

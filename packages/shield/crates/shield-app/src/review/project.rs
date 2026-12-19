@@ -58,12 +58,29 @@ pub(super) fn captured_inspection(context: &Context) -> Result<State, Error> {
     Ok(state)
 }
 
+/// Project status for a receipt, with compact pack availability.
 pub(super) fn status(context: &Context) -> Result<Value, Error> {
+    status_with(context, |state| {
+        super::pack_updates::inspect(context, state, None)
+    })
+}
+
+/// Project status for the status command, whose sections page every list.
+pub(super) fn paged_status(context: &Context) -> Result<Value, Error> {
+    status_with(context, |state| {
+        super::pack_updates::inspect_all(context, state)
+    })
+}
+
+fn status_with(
+    context: &Context,
+    pack_updates: impl FnOnce(&State) -> Value,
+) -> Result<Value, Error> {
     let (state, pending) =
         Store::inspect(Path::new(&context.project_root))?.read_diagnostic_checkpoint()?;
     state.check_inspection(context)?;
     let mut value = status_from(context, &state);
-    value["pack_updates"] = super::pack_updates::inspect(context, &state, None);
+    value["pack_updates"] = pack_updates(&state);
     value["policy_files"] = policy_files(root(context).as_path(), &state.operator);
     value["checkpoint_upgrade_pending"] = json!(pending);
     describe(&mut value, false);

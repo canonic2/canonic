@@ -70,7 +70,10 @@ an exact release. Add `review: true` to request human approval of the update.
 
 Review version and permission changes before confirming. Updated packs keep
 their settings, overrides and pin mode at the new versions. Updates run only on demand;
-resolution or verification failure leaves policy unchanged.
+resolution or verification failure leaves policy unchanged. If nothing changes,
+Shield says whether the packs are current or newer releases exist that the
+update did not select, and names any installed pack whose requirement holds one
+back.
 
 To remove a selection, use:
 

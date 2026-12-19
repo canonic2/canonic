@@ -372,14 +372,44 @@ fn bound_proposal_result(
     if offer_form_review(context, proposal, data) {
         return super::bound_policy_result_at(data, limit);
     }
-    if proposal.operation == "pack_add" {
-        return Err(Error::Invalid(
-            "proposal_review_too_large: The pack's complete approval review exceeds this host's response limit. A single pack cannot be split. The user can review it in the operator terminal with shield pack add.",
-        ));
-    }
-    Err(Error::Invalid(
-        "proposal_review_too_large: The approval review exceeds the response limit. Split the changes into smaller proposals and review each separately.",
-    ))
+    Err(review_too_large(proposal))
+}
+
+/// Refuse a review that exceeds a size limit, with a route that can work: one
+/// pack's change can't be split, so only the terminal can show it.
+pub(super) fn review_too_large(proposal: &Proposal) -> Error {
+    Error::Invalid(match proposal.operation.as_str() {
+        "pack_add" => {
+            "proposal_review_too_large: The pack's complete approval review exceeds this host's limit. A single pack cannot be split. The user can review it in the operator terminal with shield pack add."
+        }
+        "pack_update" if updated_direct_packs(proposal) > 1 => {
+            "proposal_review_too_large: The approval review of these pack updates exceeds this host's limit. Call pack_update with one reference at a time and review each update separately."
+        }
+        "pack_update" => {
+            "proposal_review_too_large: The pack update's complete approval review exceeds this host's limit. A single pack cannot be split. The user can review it in the operator terminal with shield pack update followed by this pack's reference, which status lists under pack_updates; without a reference that command updates every direct pack."
+        }
+        _ => {
+            "proposal_review_too_large: The approval review exceeds this host's limit. Split the changes into smaller proposals and review each separately."
+        }
+    })
+}
+
+/// Direct packs whose version the proposal changes; dependencies follow them.
+fn updated_direct_packs(proposal: &Proposal) -> usize {
+    let before = proposal.base_metadata["installed"]
+        .as_array()
+        .map_or_default(Vec::as_slice);
+    proposal.candidate_metadata["installed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row["direct"] != false
+                && before.iter().any(|old| {
+                    old["selector"] == row["selector"] && old["version"] != row["version"]
+                })
+        })
+        .count()
 }
 
 /// Project canonical operator results onto the requesting adapter's wire view.

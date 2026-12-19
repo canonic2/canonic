@@ -2119,7 +2119,7 @@ fn release_and_registry_refusals_name_the_user_step() {
     assert!(error["operator_route"].is_null());
     let message = error["message"].as_str().unwrap();
     assert!(
-        message.contains("acme-registry/acme/git") && message.contains("update Shield"),
+        message.contains("acme-registry/acme/git") && message.contains("updates Shield"),
         "{message}"
     );
     let unenrolled = failure(

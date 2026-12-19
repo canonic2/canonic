@@ -777,7 +777,10 @@ pub(super) fn rules(value: &Value) -> String {
 /// The receipt of a confirmed policy change.
 pub(super) fn receipt(value: &Value) -> String {
     if value["committed"] == false {
-        return "Nothing to change; the policy is already up to date.\n".into();
+        let summary = value["summary"]
+            .as_str()
+            .unwrap_or("Nothing to change; the policy is already up to date.");
+        return format!("{summary}\n");
     }
     if value["committed"] != true {
         return super::fallback(value);

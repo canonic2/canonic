@@ -1364,6 +1364,36 @@ pub(super) fn prepare_update_many(
     refresh_after_mutation(before, &candidate, &mut meta)?;
     Ok((candidate, meta))
 }
+/// Add to an update's unchanged `result` the availability of the packs it
+/// selected, all of them without `references`, and why none changed.
+pub(super) fn explain_unchanged_update(
+    context: &Context,
+    state: &crate::review::model::State,
+    references: &[impl AsRef<str>],
+    retry: &str,
+    result: &mut Value,
+) {
+    let rows = state.operator["installed"]
+        .as_array()
+        .map_or_default(Vec::as_slice);
+    let updates = if references.is_empty() {
+        super::pack_updates::inspect(context, state, None)
+    } else {
+        let aliases = current_aliases(&state.settings);
+        let selected: Vec<_> = references
+            .iter()
+            .filter_map(|reference| selection(rows, &aliases, reference.as_ref()).ok())
+            .map(|index| &rows[index]["selector"])
+            .collect();
+        super::pack_updates::inspect_selected(context, state, |row| {
+            selected.contains(&&row["selector"])
+        })
+    };
+    result["summary"] = json!(super::pack_updates::unchanged_summary(
+        &updates, rows, retry
+    ));
+    result["pack_updates"] = updates;
+}
 pub(super) fn prepare_change(
     context: &Context,
     before: &super::model::State,

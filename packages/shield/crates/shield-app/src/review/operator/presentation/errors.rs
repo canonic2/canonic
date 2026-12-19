@@ -370,6 +370,16 @@ fn policy(error: &crate::policy::Error) -> Report {
             ));
             report
         }
+        // A full or unwritable cache folder, not a policy mistake.
+        crate::policy::Error::Contract(
+            crate::review::integrations::project_sources::UNSAVED_PACK,
+        ) => Report::new(
+            "Shield could not save a pack",
+            "The pack could not be written to your user cache folder, so nothing changed.",
+            &[
+                "Check that your home or configured cache folder exists, is writable and has free space, then retry.",
+            ],
+        ),
         _ => Report::detailed(
             "Policy needs correction",
             "The supplied policy does not satisfy Shield's structured v1 contract.",
@@ -421,8 +431,8 @@ fn unsupported_releases(pack: &str) -> Report {
             super::pack_name(&serde_json::Value::String(pack.into())),
             env!("CARGO_PKG_VERSION")
         ),
-        "Every published release needs a different Shield version or policy format.",
-        &["Update Shield, then retry."],
+        "Every release this request allows needs a different Shield version or policy format.",
+        &["Update Shield, or request another release, then retry."],
     );
     r.field("Pack", pack);
     r
@@ -995,6 +1005,9 @@ mod tests {
             Error::Dependency(canonic_registry_kit::resolution::Error::Limit),
             Error::Policy(crate::policy::Error::Interrupted),
             Error::Policy(crate::policy::Error::Contract("invalid requirement")),
+            Error::Policy(crate::policy::Error::Contract(
+                crate::review::integrations::project_sources::UNSAVED_PACK,
+            )),
             Error::Policy(crate::policy::Error::binding(
                 "acme_paths",
                 "value is not a list",

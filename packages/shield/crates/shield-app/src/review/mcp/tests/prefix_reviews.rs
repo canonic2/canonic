@@ -45,6 +45,67 @@ fn prefix_proposal(agent: &str, length: usize) -> (assert_fs::TempDir, Context, 
 }
 
 #[test]
+fn prefix_reviews_oversized_pack_updates_name_a_route_that_works() {
+    for (packs, advice) in [
+        (1, "shield pack update followed by this pack's reference"),
+        (2, "Call pack_update with one reference at a time"),
+    ] {
+        let (root, context, connection, result) = prefix_proposal("codex", 16);
+        review::operator::commit_proposal_fixture(
+            &context,
+            result["data"]["proposal_id"].as_str().unwrap(),
+        )
+        .unwrap();
+        let source = root.path().join("registry").canonicalize().unwrap();
+        let first: Value =
+            serde_json::from_slice(&std::fs::read(source.join("pack.yml")).unwrap()).unwrap();
+        let publish = |name: &str, version: &str, length: usize| {
+            let mut pack = first.clone();
+            pack["id"] = json!(format!("acme/{name}"));
+            pack["version"] = json!(version);
+            pack["codex_executable_prefixes"] = (0..256)
+                .map(|n| json!([format!("{name}-{n:03}{}", "x".repeat(length))]))
+                .collect();
+            let path = format!("{name}-{version}.yml");
+            let bytes = pack.to_string();
+            std::fs::write(source.join(&path), &bytes).unwrap();
+            let mut catalog: Value =
+                serde_json::from_slice(&std::fs::read(source.join("catalog.json")).unwrap())
+                    .unwrap();
+            catalog["packs"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":pack["id"],"version":version,"path":path,"sha256":crate::policy::fingerprint(bytes.as_bytes())}));
+            std::fs::write(source.join("catalog.json"), catalog.to_string()).unwrap();
+        };
+        if packs == 2 {
+            publish("other", "1.0.0", 1);
+            commit_pack_change(
+                &context,
+                &connection,
+                json!({"kind":"pack_add","reference":"acme-tools/acme/other"}),
+                "other",
+            );
+            publish("other", "2.0.0", 110);
+        }
+        publish("tools", "2.0.0", 110);
+        let refused = invoke(
+            &context,
+            &connection,
+            "pack_update",
+            json!({"idempotency_key":"update"}),
+        );
+        assert_eq!(
+            refused["error"]["code"], "proposal_review_too_large",
+            "{refused}"
+        );
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(message.contains(advice), "{message}");
+        assert!(!message.contains("smaller proposals"), "{message}");
+    }
+}
+
+#[test]
 fn prefix_reviews_pack_add_fits_claude_arguments_and_confirmation() {
     let (_root, context, connection, result) = prefix_proposal("claude", 16);
     assert!(result["error"].is_null(), "{result}");

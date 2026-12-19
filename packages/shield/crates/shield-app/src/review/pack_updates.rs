@@ -11,12 +11,17 @@ use canonic_registry_kit::{
 pub(crate) use notices::CLI_NEXT_STEP;
 pub(crate) use notices::pending;
 pub(crate) use notices::summary as inspection_summary;
+pub(super) use notices::unchanged_summary;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::UNIX_EPOCH};
 
 const DAY_MS: u64 = 86_400_000;
+/// The bounds of an inspection embedded in another result.
 const OUTPUT_BYTES: usize = 8192;
+const OUTPUT_ITEMS: usize = 16;
+/// A pack document's version limit, so a longer release can't be installed.
+const MAX_VERSION: usize = 128;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,7 +77,34 @@ pub(super) fn inspect(context: &Context, state: &State, selector: Option<&str>) 
     inspect_at(context, state, selector, super::clock::best_effort_ms())
 }
 
+/// [`inspect`] for the installed rows an update selected.
+pub(super) fn inspect_selected(
+    context: &Context,
+    state: &State,
+    selected: impl Fn(&Value) -> bool,
+) -> Value {
+    let now = super::clock::best_effort_ms();
+    collect(context, state, selected, now, true)
+}
+
+/// Every candidate, for status to preview and page.
+pub(super) fn inspect_all(context: &Context, state: &State) -> Value {
+    let now = super::clock::best_effort_ms();
+    collect(context, state, |_| true, now, false)
+}
+
 fn inspect_at(context: &Context, state: &State, selector: Option<&str>, now: u64) -> Value {
+    let selected = |row: &Value| selector.is_none_or(|s| row["selector"] == s);
+    collect(context, state, selected, now, true)
+}
+
+fn collect(
+    context: &Context,
+    state: &State,
+    selected: impl Fn(&Value) -> bool,
+    now: u64,
+    embedded: bool,
+) -> Value {
     let mut items = Vec::new();
     let mut sources = Vec::new();
     let mut eligible: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
@@ -82,7 +114,7 @@ fn inspect_at(context: &Context, state: &State, selector: Option<&str>, now: u64
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|row| selector.is_none_or(|s| row["selector"] == s))
+        .filter(|row| selected(row))
     {
         if row["direct"] == false {
             dependencies += 1;
@@ -98,13 +130,12 @@ fn inspect_at(context: &Context, state: &State, selector: Option<&str>, now: u64
     for (identity, rows) in &eligible {
         let source = effective.as_ref().and_then(|e| e.by_identity(identity));
         let usable = source.filter(|(_, source, _)| {
-            let source = json!(source);
             state.operator["installed"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter(|row| row["source_identity"] == *identity)
-                .all(|row| row["source"] == source)
+                .all(|row| registries::is_retained_source(&row["source"], source))
         });
         let snapshot = usable.and_then(|(_, source, _)| cache::load(context, source).ok());
         let snapshot = snapshot
@@ -134,14 +165,16 @@ fn inspect_at(context: &Context, state: &State, selector: Option<&str>, now: u64
         .iter()
         .filter(|row| row["freshness"] == "fresh")
         .count();
-    items.truncate(8);
     let mut value = json!({"availability":if eligible.is_empty() { "none" } else if covered == 0 { "unknown" }
         else if covered < eligible.len() { "partial" } else if fresh_total > 0 { "available" } else { "none" },
         "items":items,"sources":sources,"direct_total":direct,"excluded_dependencies":dependencies,
-        "total":total,"fresh_total":fresh_total,"truncated":total > 8,
+        "total":total,"fresh_total":fresh_total,"truncated":false,
         "next_action":"Availability is cached and compatibility is unchecked. Refresh with pack search for the relevant enrolled source. Only prepare pack_update when the user requested updates; review before applying."});
-    bound_output(&mut value);
-    // Retain fresh notice candidates through both limits before restoring the
+    // Status pages every row itself; each one is small (`MAX_VERSION`).
+    if embedded {
+        bound_output(&mut value);
+    }
+    // Retain fresh notice candidates through the bound before restoring the
     // inspection's source/pack presentation order.
     if let Some(items) = value["items"].as_array_mut() {
         items.sort_by(inspection_order);
@@ -155,13 +188,21 @@ fn inspection_order(a: &Value, b: &Value) -> std::cmp::Ordering {
 }
 
 /// Drop optional rows before metadata. Coverage stays explicit even when
-/// source identities alone exhaust the advisory output budget.
+/// source identities alone exhaust the advisory output budget. Dropped rows
+/// leave a pointer to the status section that pages all of them.
 fn bound_output(value: &mut Value) {
-    while !crate::json::fits(&value, OUTPUT_BYTES) {
+    loop {
+        let excess = value["items"]
+            .as_array()
+            .is_some_and(|rows| rows.len() > OUTPUT_ITEMS);
+        if !excess && crate::json::fits(&value, OUTPUT_BYTES) {
+            break;
+        }
         value["truncated"] = json!(true);
-        if value["sources"]
-            .as_array_mut()
-            .is_some_and(|rows| rows.pop().is_some())
+        if !excess
+            && value["sources"]
+                .as_array_mut()
+                .is_some_and(|rows| rows.pop().is_some())
         {
             continue;
         }
@@ -171,6 +212,9 @@ fn bound_output(value: &mut Value) {
         {
             break;
         }
+        // Inside the loop, so these fields count toward the bound.
+        value["items_total"] = value["total"].clone();
+        value["items_list"] = json!({"tool":"status","section":"/pack_updates/items"});
     }
 }
 
@@ -179,7 +223,7 @@ fn candidates(snapshot: &Snapshot, rows: &[&Value], alias: &str, freshness: &str
     for head in snapshot
         .heads
         .iter()
-        .filter(|head| head.version.pre.is_empty())
+        .filter(|head| head.version.pre.is_empty() && head.version.to_string().len() <= MAX_VERSION)
     {
         let selected = heads.entry(&head.id).or_insert(head);
         if head.version.cmp_precedence(&selected.version).is_gt() {
