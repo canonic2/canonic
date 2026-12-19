@@ -306,15 +306,21 @@ fn changes_files(node: &Node) -> bool {
                         .map(str::to_owned)
                 })
             };
+            // No operand makes these write, so `--include=*.rs` needs no match.
+            let only_reads = launched
+                .first()
+                .and_then(|word| word.literal.as_deref())
+                .is_some_and(|name| crate::location::inspects_only(name, None));
             redirections_change(redirections)
                 || runs_commands(words)
-                || launched
-                    .iter()
-                    .map(operand)
-                    .collect::<Option<Vec<_>>>()
-                    .is_none_or(|words| {
-                        !words.is_empty() && super::filesystem_may_change(&words, false)
-                    })
+                || !only_reads
+                    && launched
+                        .iter()
+                        .map(operand)
+                        .collect::<Option<Vec<_>>>()
+                        .is_none_or(|words| {
+                            !words.is_empty() && super::filesystem_may_change(&words, false)
+                        })
         }
         Node::Redirected { body, redirections } => {
             redirections_change(redirections) || changes_files(body)
