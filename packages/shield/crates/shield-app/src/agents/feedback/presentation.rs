@@ -82,14 +82,19 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
 }
 
 /// A policy Deny reads "denied" in both channels: a rule decided it, and the
-/// hook may offer the person a one-time override. Every other refusal, which
-/// no policy rule decided, reads "refused", including a request Shield could
-/// not check in its submitted form.
+/// hook may offer the person a one-time override. A request Shield could not
+/// check in its submitted form reads "rewrite needed", since a revised one can
+/// pass. Every other refusal, which no policy rule decided, reads "refused".
 fn outcome(receipt: &Value) -> &'static str {
-    if receipt["code"] == "policy-deny"
-        && !(receipt["policy_unavailable"] == true && receipt["fixed_protection"] == false)
-        && crate::agent_message::rewrite_detail(&receipt["diagnostics"]).is_none()
+    let code = &receipt["code"];
+    if receipt["policy_unavailable"] == true && receipt["fixed_protection"] == false {
+        "Shield: refused."
+    } else if code == "request-rewrite"
+        || code == "policy-deny"
+            && crate::agent_message::rewrite_detail(&receipt["diagnostics"]).is_some()
     {
+        "Shield: rewrite needed."
+    } else if code == "policy-deny" {
         "Shield: denied."
     } else {
         "Shield: refused."
@@ -195,20 +200,23 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_deny_shield_could_not_check_reads_as_refused() {
-        let receipt = json!({"code":"policy-deny","diagnostics":{
-            "message":"Quote the glob.","guidance":[{"source":"shield","message":"Quote the glob."}]}});
-        let reply = denial(super::super::raw_deny("policy-deny"), &receipt);
-        assert!(
-            reply.reason.starts_with("Shield: refused."),
-            "{}",
-            reply.reason
-        );
-        assert!(
-            reply.reason.contains("could not be checked"),
-            "{}",
-            reply.reason
-        );
+    fn a_request_shield_could_not_check_reads_as_a_rewrite() {
+        for code in ["policy-deny", "request-rewrite"] {
+            let receipt = json!({"code":code,"diagnostics":{
+                "message":"Quote the glob.","guidance":[{"source":"shield","message":"Quote the glob."}]}});
+            let reply = denial(super::super::raw_deny(code), &receipt);
+            assert!(matches!(reply.decision, Decision::Deny));
+            assert!(
+                reply.reason.starts_with("Shield: rewrite needed."),
+                "{}",
+                reply.reason
+            );
+            assert!(
+                reply.reason.contains("could not be checked"),
+                "{}",
+                reply.reason
+            );
+        }
     }
 
     #[test]

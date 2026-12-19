@@ -22,6 +22,38 @@ pub fn noop_editor(config: &str) -> bool {
         && ["true", ":"].contains(&value)
 }
 
+/// Whether Git only reports on the repository. `status` may refresh the index,
+/// which neither adds nor renames a file that a later command reads. Output
+/// files and external diff programs are excluded, also as abbreviated options.
+pub(super) fn inspects_only(arguments: &[String]) -> bool {
+    let mut rest = arguments.iter().map(String::as_str);
+    let command = loop {
+        match rest.next() {
+            Some("-C") => {
+                rest.next();
+            }
+            Some("-P" | "--no-pager" | "--no-optional-locks") => {}
+            command => break command,
+        }
+    };
+    matches!(
+        command,
+        Some(
+            "status"
+                | "log"
+                | "show"
+                | "diff"
+                | "blame"
+                | "describe"
+                | "rev-parse"
+                | "rev-list"
+                | "merge-base"
+                | "ls-files"
+                | "ls-tree"
+        )
+    ) && !rest.any(|word| word.starts_with("--ou") || word.starts_with("--ext"))
+}
+
 /// Git opens each named file during option parsing. Resolve relative output
 /// against the invocation directory after any policy-normalized -C.
 pub(super) fn output(arguments: &[String], cwd: &Path, stable: bool) -> Targets {

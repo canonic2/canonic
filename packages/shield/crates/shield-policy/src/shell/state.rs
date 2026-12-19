@@ -261,19 +261,26 @@ fn apply_state_effect(executable: &str, arguments: Option<&[String]>, state: &mu
 /// Prepare the state of a loop body that is visited once: a later pass runs
 /// after every step of the earlier one, so their effects apply up front.
 pub(super) fn taint(node: &Node, state: &mut State) {
-    if changes_files(node) {
+    if may_change_files(node, state) {
         state.filesystem_mutation();
     }
     bindings_effect(node, state);
 }
 
+/// [`changes_files`] judges commands by name, which a function can shadow.
+pub(super) fn may_change_files(node: &Node, state: &State) -> bool {
+    !state.functions.is_empty() || changes_files(node)
+}
+
 /// Whether running `node` may create, link, rename or remove a file. Unknown
 /// commands and unresolved words count as changes.
 fn changes_files(node: &Node) -> bool {
+    let runs_commands =
+        |words: &[super::structure::Word]| words.iter().any(|word| !word.substitutions.is_empty());
     // An output, or a substitution in a target or heredoc, which runs a command.
     let redirections_change = |redirections: &[super::structure::Redirection]| {
         redirections.iter().any(|redirect| {
-            super::redirection_actions(&redirect.operator).contains(&"write")
+            (redirect.operator != "<" && super::inert_redirection(redirect).is_none())
                 || !redirect.target.substitutions.is_empty()
                 || redirect
                     .heredoc
@@ -300,6 +307,7 @@ fn changes_files(node: &Node) -> bool {
                 })
             };
             redirections_change(redirections)
+                || runs_commands(words)
                 || launched
                     .iter()
                     .map(operand)
@@ -316,20 +324,28 @@ fn changes_files(node: &Node) -> bool {
         Node::Loop {
             condition, body, ..
         } => changes_files(condition) || changes_files(body),
-        Node::Group { body, .. }
-        | Node::Background { body }
-        | Node::Decorated { body, .. }
-        | Node::For { body, .. }
-        | Node::ArithmeticLoop { body, .. } => changes_files(body),
+        Node::Group { body, .. } | Node::Background { body } | Node::Decorated { body, .. } => {
+            changes_files(body)
+        }
+        Node::For { values, body, .. }
+        | Node::ArithmeticLoop {
+            header: values,
+            body,
+        } => runs_commands(values) || changes_files(body),
         Node::Conditional { condition, yes, no } => {
             changes_files(condition)
                 || changes_files(yes)
                 || no.as_deref().is_some_and(changes_files)
         }
-        Node::Case { arms, .. } => arms.iter().any(|arm| changes_files(&arm.body)),
-        Node::Opaque { .. } => true,
-        // A definition runs nothing; a call to it is an unknown command.
-        Node::Function { .. } | Node::Expression { .. } => false,
+        Node::Case { subject, arms } => {
+            runs_commands(std::slice::from_ref(subject))
+                || arms
+                    .iter()
+                    .any(|arm| runs_commands(&arm.patterns) || changes_files(&arm.body))
+        }
+        // A function definition runs nothing, but a later name may call it.
+        Node::Opaque { .. } | Node::Function { .. } => true,
+        Node::Expression { words, .. } => runs_commands(words),
     }
 }
 

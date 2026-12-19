@@ -2,7 +2,7 @@
 use super::structure::Node;
 use super::{
     Analysis, Coverage, Data, Decision, Dialect, Error, LiteralLaunch, Operation, State, bindings,
-    control, positional_words, structure, taint,
+    control, may_change_files, positional_words, structure, taint,
 };
 
 impl Analysis<'_> {
@@ -216,10 +216,13 @@ impl Analysis<'_> {
         depth: usize,
     ) -> Result<Decision, Error> {
         if matches!(operator, "|" | "|&") {
-            // Either side may change paths concurrently, so neither can
-            // derive a fresh directory.
+            // The sides run at the same time, so a change by either one makes
+            // what both observe uncertain.
             let mut lhs = state.clone();
-            lhs.filesystem_mutation();
+            let changes = may_change_files(left, state) || may_change_files(right, state);
+            if changes {
+                lhs.filesystem_mutation();
+            }
             let mut rhs = lhs.clone();
             // Only a simple command directly after the pipe is known
             // to read it; groups and subshells are not modeled.
@@ -232,8 +235,11 @@ impl Analysis<'_> {
             }
             // Bash lastpipe may propagate the last command's state. The
             // filesystem uncertainty carries over even if that command stopped.
+            let changes = changes || lhs.filesystem_unknown && !state.filesystem_unknown;
             state.join(&rhs);
-            state.filesystem_mutation();
+            if changes {
+                state.filesystem_mutation();
+            }
             state.command_outcomes();
             Ok(a.max(b))
         } else {

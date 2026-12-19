@@ -509,6 +509,13 @@ pub fn text_read_only(executable: &str, arguments: &[&str]) -> bool {
     )
 }
 
+/// Whether a file read, listing, search or Git inspection leaves every file in
+/// place, so later commands see the files that exist now. `None` arguments are
+/// unknown.
+pub(crate) fn inspects_only(executable: &str, arguments: Option<&[String]>) -> bool {
+    targets::inspects_only(executable, arguments)
+}
+
 /// Source paths of modeled operations that can both read and write files.
 #[must_use]
 pub fn mixed_read_paths(executable: &str, arguments: &[&str], cwd: &Path) -> Vec<(PathBuf, bool)> {

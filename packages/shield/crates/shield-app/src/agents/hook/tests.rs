@@ -7675,6 +7675,10 @@ fn grep_glob_rewrite_quotes_only_the_filter_value() {
     let text = reason(&value);
     assert!(text.contains("unquoted grep wildcard"), "{text}");
     assert!(text.contains("--include='*.ts'"), "{text}");
+    let user = value["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(user.starts_with("Shield: rewrite needed."), "{user}");
     assert_permitted(
         &call(
             root,
@@ -7683,6 +7687,26 @@ fn grep_glob_rewrite_quotes_only_the_filter_value() {
         ),
         "claude",
     );
+    // Every filter is quoted, also after a command that may change files.
+    let value = call(
+        root,
+        "claude",
+        "touch src/new.ts; grep -rn acme src --include=*.ts --exclude-dir=dist* -l",
+    );
+    let text = reason(&value);
+    assert!(
+        text.contains("`--include='*.ts' --exclude-dir='dist*'`"),
+        "{text}"
+    );
+    // With an unlisted path beside the filter, the path is what to fix.
+    let value = call(
+        root,
+        "claude",
+        "touch src/new.ts; grep -n acme --include=*.ts src/*",
+    );
+    let text = reason(&value);
+    assert!(text.contains("shell wildcard `src/*`"), "{text}");
+    assert!(text.contains("explicit filenames"), "{text}");
 
     let value = call(
         root,
@@ -7711,6 +7735,20 @@ fn grep_glob_rewrite_quotes_only_the_filter_value() {
         ),
     );
     assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+    // A denied wildcard names itself, and its explicit path names the folder.
+    // An unquoted Windows path holds backslashes, which Bash reads as escapes.
+    if cfg!(unix) {
+        let folder = outside.path().display();
+        let value = call(root, "claude", &format!("grep -n acme {folder}/*"));
+        let text = reason(&value);
+        assert!(
+            text.contains(&format!("shell wildcard `{folder}/*`")),
+            "{text}"
+        );
+        let value = call(root, "claude", &format!("grep -n acme {folder}/acme.txt"));
+        let text = reason(&value);
+        assert!(text.contains("is outside"), "{text}");
+    }
 }
 
 #[test]
