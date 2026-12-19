@@ -3186,6 +3186,266 @@ fn explicit_ifs_splitting_and_home_tilde_values_preserve_exact_fields() {
     ));
 }
 
+fn acme_arguments(source: &str, dialect: Dialect) -> (Value, Vec<Value>) {
+    let result = analyze(source, dialect, "/acme", "/acme", &evaluator()).unwrap();
+    let arguments = result["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|operation| operation["request"]["executable"] == "acme")
+        .map(|operation| {
+            if operation["context"]["arguments_known"] == false {
+                Value::Null
+            } else {
+                operation["request"]["arguments"].clone()
+            }
+        })
+        .collect();
+    (result["decision"].clone(), arguments)
+}
+
+#[test]
+fn unquoted_variables_joined_to_text_resolve_like_their_quoted_forms() {
+    for (unquoted, quoted, expected) in [
+        (
+            "for r in public private; do acme repos/$r; done",
+            "for r in public private; do acme \"repos/$r\"; done",
+            vec![json!(["repos/public"]), json!(["repos/private"])],
+        ),
+        (
+            "for r in public private; do acme repos/${r}; done",
+            "for r in public private; do acme \"repos/${r}\"; done",
+            vec![json!(["repos/public"]), json!(["repos/private"])],
+        ),
+        (
+            "for r in ../outside; do acme repos/$r/log; done",
+            "for r in ../outside; do acme \"repos/$r/log\"; done",
+            vec![json!(["repos/../outside/log"])],
+        ),
+        (
+            "for p in re wr; do acme ${p}ad; done",
+            "for p in re wr; do acme \"${p}ad\"; done",
+            vec![json!(["read"]), json!(["wrad"])],
+        ),
+        (
+            "part=wr; acme ${part}ite",
+            "part=wr; acme \"${part}ite\"",
+            vec![json!(["write"])],
+        ),
+        (
+            "a=wr b=it; acme $a${b}e",
+            "a=wr b=it; acme \"$a${b}e\"",
+            vec![json!(["write"])],
+        ),
+        (
+            "a=wr b=it; acme $a\"$b\"'e'",
+            "a=wr b=it; acme \"$a$b\"'e'",
+            vec![json!(["write"])],
+        ),
+        (
+            "n=2; acme HEAD~$n",
+            "n=2; acme \"HEAD~$n\"",
+            vec![json!(["HEAD~2"])],
+        ),
+        (
+            "set -- a; acme $1/file",
+            "set -- a; acme \"$1/file\"",
+            vec![json!(["a/file"])],
+        ),
+        (
+            "empty=; acme read$empty",
+            "empty=; acme \"read$empty\"",
+            vec![json!(["read"])],
+        ),
+        (
+            "a=host b=80; acme $a:$b $a:80 $a:/x ${a}:h --at=$a",
+            "a=host b=80; acme \"$a:$b\" \"$a:80\" \"$a:/x\" \"${a}:h\" \"--at=$a\"",
+            vec![json!([
+                "host:80",
+                "host:80",
+                "host:/x",
+                "host:h",
+                "--at=host"
+            ])],
+        ),
+    ] {
+        for dialect in [Dialect::Posix, Dialect::Bash] {
+            let resolved = acme_arguments(unquoted, dialect);
+            assert_eq!(resolved.1, expected, "{unquoted}");
+            assert_eq!(resolved, acme_arguments(quoted, dialect), "{unquoted}");
+        }
+    }
+    // Unlike the quoted form, only-empty expansions leave no argument.
+    for (source, expected) in [
+        ("a= b=; acme $a$b", json!([])),
+        ("a= b=; acme $a${b} read", json!(["read"])),
+        ("a=; acme $a\"\"", json!([""])),
+    ] {
+        assert_eq!(
+            acme_arguments(source, Dialect::Posix).1,
+            [expected],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn unquoted_variables_joined_to_text_stay_opaque_when_the_shell_may_change_them() {
+    for source in [
+        "for r in 'a b'; do acme repos/$r; done",
+        "for r in 'a*'; do acme repos/$r; done",
+        "for r in 'a?'; do acme ${r}/log; done",
+        "for r in '[a]'; do acme $r/log; done",
+        "IFS=i; part=it; acme wr${part}e",
+        "part=it; read IFS; acme wr${part}e",
+        "part=it; read part; acme wr${part}e",
+        "acme wr${unset_part}ite",
+        "set -- a; acme $10",
+        "set -- a b; acme pre$@",
+        "set -- a b; acme pre$*",
+        "part=a; acme dir/*$part",
+        "part=a; acme $part/*",
+        "part=a; acme {b,$part}",
+        "part=a; acme $part{b,c}",
+        "HOME=/acme; part=a; acme ~/$part",
+        "HOME=/acme; part=a; acme dir=~/$part",
+        "HOME=/acme; part=a; acme $part:~/b",
+        "HOME=/acme; acme ${part:-~/a}",
+        "HOME=/acme; part=; acme dir/${part:-~/a}",
+        "part=a; acme $part$(acme read)",
+        // zsh applies modifiers to an unbraced parameter.
+        "for d in src; do acme $d:s,src,/etc/hosts,; done",
+        "part=a/b; acme $part:h",
+        "part=a/b; acme pre$part:refs/x",
+        "set -- a/b; acme $1:h",
+        "for d in src; do acme $d\u{e9}/etc/hosts; done",
+        "set -- a b; part=c; acme $#$part",
+        "set -- a b; acme $#part",
+        // An empty expansion leaves the tilde or `=command` leading the word.
+        "HOME=/acme; part=; acme $part~/a",
+        "HOME=/acme; part=; acme ${part}~/a",
+        "HOME=/acme; part=; acme \"\"$part~/a",
+        "part=; acme $part=ls",
+        "part=; acme ${part}=ls",
+        "part=ls; acme =$part",
+        "set -- a ''; part=x; acme \"$@\"=ls$part",
+        "HOME=/acme; part=a:; acme $part~/x",
+        // zsh matches groups and ranges that Bash reads as text.
+        "for d in src/etc/hosts; do acme ${d#(src|lib)}; done",
+        "for d in src/etc/host; do acme ${d#(src|lib)}s; done",
+        "for d in src/etc/hosts; do acme \"${d#(src|lib)}\"; done",
+        "part=1/b; acme ${part#<1-9>}x",
+        "part=; acme x${part:-(a|b)}",
+        "part=a; acme $part\\\n/x",
+        "part=a; acme \"$part\"\\\n/x",
+    ] {
+        for dialect in [Dialect::Posix, Dialect::Bash] {
+            let (decision, arguments) = acme_arguments(source, dialect);
+            assert_eq!(decision, "ask", "{source}");
+            assert!(arguments.contains(&Value::Null), "{source}: {arguments:?}");
+        }
+    }
+}
+
+#[test]
+fn quoted_expansions_stay_opaque_when_zsh_reads_more_of_the_word() {
+    for source in [
+        "for d in src; do acme \"$d:s,src,/etc/hosts,\"; done",
+        "part=a/b; acme \"$part:h\"",
+        "part=a/b; acme \"$part:&\"",
+        "part=a/b; acme \"pre-$part:refs/x\"",
+        "part=a/b; acme \"$part:latest\"",
+        "part=a/b; acme \"$part:\\\nh\"",
+        "acme \"$=z/etc/hosts\"",
+        "acme \"$~z/etc/hosts\"",
+        "acme \"$^z/etc/hosts\"",
+        "acme \"$+z/etc/hosts\"",
+        "acme \"$\u{e9}/etc/hosts\"",
+        "acme \"$[1+1]/x\"",
+        "part=a; acme \"$\\\npart\"",
+        "acme pre$=z/etc/hosts",
+        "part=a; acme $part$=z/etc/hosts",
+        "part=a; acme \"$part\"$\u{e9}/etc/hosts",
+        "part=a; copy=$=part; acme \"$copy\"",
+        "copy=$[1+1]; acme \"$copy\"",
+        "set -- a/b c/d; acme \"$$@\"",
+        "set -- a/b c/d; acme \"$$*\"",
+        "part=a/b; copy=$part:h; acme \"$copy\"",
+        "part=a/b; copy=\"$part:h\"; acme \"$copy\"",
+        "part=a/b; acme \"$part[1]\"",
+        "for d in src; do acme \"$d\u{e9}/etc/hosts\"; done",
+        "part=a; acme \"$part\\\n/x\"",
+        "set -- a/b; acme \"$1:h\"",
+        "set -- a; acme \"$10\"",
+        "set -- a/b c/d; acme \"$@:h\"",
+        "set -- a/b c/d; acme \"$*:h\"",
+        "set -- a/b c/d; acme \"$@[1]\"",
+        "set -- a b; part=c; acme \"$#$part\"",
+        "set -- a b; acme \"$#part\"",
+        "set -- a b; acme \"$#$@\"",
+    ] {
+        for dialect in [Dialect::Posix, Dialect::Bash] {
+            let (decision, arguments) = acme_arguments(source, dialect);
+            assert_eq!(decision, "ask", "{source}");
+            assert!(arguments.contains(&Value::Null), "{source}: {arguments:?}");
+        }
+    }
+    for (source, expected) in [
+        (
+            "part=a/b; acme \"${part}:h\" \"$part:80\" \"$part:/x\" \"$part: x\"",
+            json!(["a/b:h", "a/b:80", "a/b:/x", "a/b: x"]),
+        ),
+        (
+            "part=a; acme \"$part:\\n\" \"$part:v1\" \"$part:main\" $part:dev",
+            json!(["a:\\n", "a:v1", "a:main", "a:dev"]),
+        ),
+        (
+            "part=a; acme \"$part\u{b0}\" \"$part\u{bb}\" \"$part\u{3002}\" \"$part\u{1f680}\"",
+            json!(["a\u{b0}", "a\u{bb}", "a\u{3002}", "a\u{1f680}"]),
+        ),
+        (
+            "part=a; acme \"$part costs $ 5\" \"^$part$|b\" \"$part$\"",
+            json!(["a costs $ 5", "^a$|b", "a$"]),
+        ),
+        (
+            "part=a; acme \"$part\u{2026}\" \"$part\u{2014}x\" \"$part\u{2192}x\"",
+            json!(["a\u{2026}", "a\u{2014}x", "a\u{2192}x"]),
+        ),
+        (
+            "set -- a b; acme \"${@}:h\" \"$@/x\"",
+            json!(["a", "b:h", "a", "b/x"]),
+        ),
+    ] {
+        assert_eq!(
+            acme_arguments(source, Dialect::Bash).1,
+            [expected],
+            "{source}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fixed_native_joined_unquoted_expansions_confirm_field_boundaries() {
+    // Agents may run the same source in zsh, so resolved forms must agree there.
+    for shell in ["/bin/sh", "/bin/zsh"] {
+        if !std::path::Path::new(shell).exists() {
+            continue;
+        }
+        let output = std::process::Command::new(shell)
+            .env_clear()
+            .args(["-c", "p() { printf '%s:' \"$#\"; for x in \"$@\"; do printf '<%s>' \"$x\"; done; printf '\\n'; }; r=public e= n=80; p repos/$r; p ${r}/log; p $r/log; p $r:$n; p $r:80; p $r:/x; p ${r}:h; p --at=$r; p HEAD~$n; p $e$e; p $e\"\"; p pre$e; p \"${r}:h\" \"$r:$n\" \"$r:/x\" \"$r: x\"; set -- a b; p \"${@}:h\" \"$@/x\""])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{shell}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "1:<repos/public>\n1:<public/log>\n1:<public/log>\n1:<public:80>\n1:<public:80>\n1:<public:/x>\n1:<public:h>\n1:<--at=public>\n1:<HEAD~80>\n0:\n1:<>\n1:<pre>\n4:<public:h><public:80><public:/x><public: x>\n4:<a><b:h><a><b/x>\n",
+            "{shell}"
+        );
+    }
+}
+
 #[test]
 fn tilde_executable_uses_the_reported_shell_home_and_exact_argv_policy() {
     use crate::{configuration::Candidate, policy::Scope};
