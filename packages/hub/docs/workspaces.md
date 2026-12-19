@@ -549,6 +549,8 @@ A removed workspace with a kept record is selected only by its exact ID: running
 `hub workspace remove -w ID` again deletes what its earlier removal kept and
 then forgets the record. With `--keep record` and nothing left to delete, it
 reports the earlier removal with the branches it kept under `kept_branches`.
+Once the checkout is deleted, a repeated removal covers only the branch the
+workspace was created with. Delete any other kept branch with Git.
 Attached directories and their branches always stay yours; Hub deletes only its
 own data for them.
 
@@ -713,10 +715,13 @@ Code being merged does not mean the data or record are worthless: data,
 volumes, plans and agent records can still matter after integration. Keep them
 with `--keep data` or `--keep record` when in doubt.
 
-Only branches the workspace created are deletion candidates; for Gate checkouts
-that means one per repository. The review counts branches to delete and keep.
-The JSON inventory names each branch and the reason for keeping it. A branch is
-kept, and the removal still succeeds, when it existed before the workspace (`branch_preexisting`), holds
+Only branches made for or in the workspace are deletion candidates: the branch
+the workspace was created with and, if you switched to another one, the branch
+checked out when you remove it. For Gate checkouts this applies to each
+repository. The review names the branches to delete and keep.
+The JSON inventory adds each one's repository and the reason for keeping it. A branch is
+kept, and the removal still succeeds, when it existed before the workspace (`branch_preexisting`), was
+switched to but not created there (`branch_switched`), holds
 commits that exist nowhere else (`branch_unmerged`) or is checked out in another
 worktree (`branch_in_use`).
 
@@ -735,12 +740,14 @@ the target changed the same lines again after the merge, the branch is kept as
 such as one holding only empty commits, also changes nothing when merged, so
 removal deletes it. The check writes nothing into your repository.
 
-If you renamed the workspace's branch with `git branch -m`, for example to
-follow a ticket's naming, the review lists the renamed branch as `keep branch`
-with `branch_renamed`. Hub recognizes the rename from Git's reflog, so a branch
-you merely switched to is never listed. Hub leaves the renamed branch for you to
-delete after the removal. Hub never force-deletes a branch or deletes remote
-branches.
+If you created a branch in the workspace with `git switch -c`, or renamed the
+workspace's branch with `git branch -m`, Hub recognizes that from Git's reflog
+and deletes the branch under the same conditions. A branch that existed before,
+such as your local `develop`, is kept as `branch_switched`. So is one whose
+reflog doesn't show it was created there, for example after `git branch topic`
+followed later by `git switch topic`. Hub covers only the branch checked out when
+you remove the workspace; delete others you created there and switched away from
+yourself. Hub never force-deletes a branch or deletes remote branches.
 
 The removal's result lists the branches its checks kept under `kept_branches`,
 each with its reason, even when the record is forgotten. For an unmerged branch

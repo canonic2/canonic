@@ -308,9 +308,9 @@ not resolve an unchanged refusal.
    need hosting or content evidence. Check every repository in a Gate checkout.
    Removal itself deletes a created branch that the source checkout's current
    HEAD contains or whose changes the source HEAD or a fetched remote default
-   already holds through a squash or rebase merge, and keeps
-   a branch Git's reflog shows was renamed from it as `branch_renamed` for the
-   user to delete.
+   already holds through a squash or rebase merge. The branch checked out at
+   removal is deleted on the same terms when Git's reflog shows it was created
+   or renamed in the workspace, and is otherwise kept as `branch_switched`.
    Preserve candidates whose completion is unknown.
    Ordinary Git checkout
    assessments include their configured remotes. Do not infer hosting identity

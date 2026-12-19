@@ -49,7 +49,8 @@ fn removal_output_shows_kept_branches_without_partial_retention() {
         None,
     );
     let plan = json!({"confirmation_required":true,"address":"acme#feature","workspace_id":"workspace-id","digest":"digest",
-        "targets":{"branches":[{"branch":"feature","repository":"/acme","retained_reason":"branch_unmerged"}],
+        "targets":{"branches":[{"branch":"feature","repository":"/acme","retained_reason":"branch_unmerged"},
+            {"branch":"topic","repository":"/acme"},{"branch":"topic","repository":"/other"}],
             "history":{"delete":true}}, "retained":[], "stops_running_work":true, "stops":["e1","e2"]});
     let (preview, code) = render(&command, &plan, Style::plain(false));
     assert_eq!(code, 0);
@@ -58,9 +59,10 @@ fn removal_output_shows_kept_branches_without_partial_retention() {
         "{preview}"
     );
     assert!(
-        preview.contains("1 branch protected by branch checks"),
+        preview.contains("1 branch protected by branch checks (feature)"),
         "{preview}"
     );
+    assert!(preview.contains("2 owned branches (topic)"), "{preview}");
     assert!(preview.contains("workspace record and history"));
     assert!(preview.contains("confirming stops the workspace's services and commands first"));
     let kept = json!({"workspace":{"address":"acme#feature"},"operation":{"phase":"succeeded",

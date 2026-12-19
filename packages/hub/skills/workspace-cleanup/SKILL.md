@@ -129,7 +129,8 @@ the resources proposed for deletion. Preserve active work even when an earlier
 PR was merged. If the requested scope depends on an unresolved decision, ask
 about that candidate while continuing independent assessment.
 
-Unpreserved (`branch_unmerged`), in-use and preexisting branches are kept automatically and
+Unpreserved (`branch_unmerged`), in-use and preexisting branches, and ones the workspace only
+switched to (`branch_switched`), are kept automatically and
 reported with a reason; that is not a partial removal. When the user asked for
 branches to be removed and Hub keeps one as `branch_unmerged`, name the commits
 that exist nowhere else and ask once whether to discard them. Do not keep everything as a workaround for a blocked
@@ -151,10 +152,9 @@ Hub's local branch checks, which use the source's current HEAD and local
 remote-tracking branches: a branch the HEAD contains, or already holds through a
 squash or rebase merge, is deleted, and so is one a remote-tracking branch
 contains. Update the source to the merged target, or fetch, first. Report kept branches with their
-reasons. A branch kept as branch_renamed is one Git's reflog shows was renamed
-from the workspace's branch; once removal finishes and the user's cleanup request covers
-it, delete it with the repository's own tools after the same integration
-evidence. Branches Hub does not report are not evidence of workspace ownership.
+reasons. A branch kept as branch_switched was checked out in the workspace, but
+Git's reflog does not show it was created there; leave it unless the user asks
+for it to be deleted. Branches Hub does not report are not evidence of workspace ownership.
 
 When the user explicitly authorizes discarding unmerged branch commits, complete
 provider checkout reconciliation first, then read `workspaces.md` for the Gate

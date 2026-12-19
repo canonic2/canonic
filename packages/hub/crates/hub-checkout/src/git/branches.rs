@@ -39,8 +39,8 @@ impl Target {
     }
 
     /// Why planning kept this branch: it existed before the workspace, is
-    /// unintegrated, is checked out elsewhere or replaced the created branch in
-    /// the checkout. A kept branch is the plan, not a failure.
+    /// unintegrated, is checked out elsewhere or was only switched to in the
+    /// checkout. A kept branch is the plan, not a failure.
     #[must_use]
     pub fn kept(&self) -> Option<&str> {
         self.blocked.as_deref()
@@ -63,12 +63,11 @@ impl Target {
         serde_json::json!({"repository":self.repository.path,"branch":self.branch,"head":self.head,"retained_reason":self.blocked})
     }
 
-    /// Planning permits only the workspace worktree that this same plan will remove.
-    /// A branch the workspace did not create is planned as kept. `checkout` is
-    /// the live checkout's Git entry for this repository: when the created
-    /// branch is absent and the checkout has checked out a branch Git's reflog
-    /// shows was renamed from it, that branch is planned as kept with
-    /// `branch_renamed`.
+    /// Plans the workspace's recorded branch and, when the live `checkout`, its
+    /// Git entry for this repository, has another branch checked out, that
+    /// branch too. An absent recorded branch is left out beside another one.
+    /// Planning permits only the workspace worktree that this same plan will
+    /// remove. A branch the workspace did not create is planned as kept.
     /// Pin the executable when it comes from a persisted checkout intent.
     pub fn plan(
         repository: &Path,
@@ -78,7 +77,7 @@ impl Target {
         removing: Option<&Path>,
         created: bool,
         checkout: Option<&Path>,
-    ) -> Result<Self> {
+    ) -> Result<Vec<Self>> {
         let common = git.text(
             repository,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -98,11 +97,11 @@ impl Target {
         };
         git.run(repository, &["check-ref-format", &target.reference()])?;
         target.head = target.current(git)?;
-        if created
-            && target.head.is_none()
-            && let Some(renamed) = target.renamed(git, checkout)?
+        let other = checkout.and_then(|checkout| target.checked_out(git, checkout, removing));
+        if target.head.is_none()
+            && let Some(other) = other
         {
-            return Ok(renamed);
+            return Ok(vec![other]);
         }
         if target.preexisting {
             target.blocked = Some(
@@ -118,70 +117,121 @@ impl Target {
                 return Err(error);
             }
         }
-        Ok(target)
+        Ok(std::iter::once(target).chain(other).collect())
     }
 
-    /// The branch a live checkout has checked out in place of the absent created
-    /// branch, when Git's reflog records that it was renamed from it. A branch
-    /// the user merely switched to, or a folder that is no longer this
-    /// repository's worktree, reports nothing: this report is advisory and
-    /// never blocks planning.
-    fn renamed(&self, git: &Git, checkout: Option<&Path>) -> Result<Option<Self>> {
-        let Some(checkout) = checkout.and_then(|path| path.canonicalize().ok()) else {
-            return Ok(None);
-        };
-        // Git searches parent folders, so require this repository's worktree at exactly this folder.
-        let Ok(found) = git.text(
-            &checkout,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--show-toplevel",
-                "--git-common-dir",
-                "--symbolic-full-name",
-                "HEAD",
-            ],
-        ) else {
-            return Ok(None);
-        };
-        let mut lines = found.lines();
-        let (Some(top), Some(common), Some(head)) = (lines.next(), lines.next(), lines.next())
-        else {
-            return Ok(None);
-        };
-        let ours = Path::new(top)
-            .canonicalize()
-            .is_ok_and(|top| top == checkout)
-            && storage::binding(Path::new(common)).is_ok_and(|common| common.same(&self.common));
-        let Some(name) = head
+    /// The branch a live checkout has checked out instead of the recorded one,
+    /// planned as kept unless Git's reflog shows this workspace created it. A
+    /// detached HEAD or a folder that is no longer this repository's worktree
+    /// reports nothing, and a failed check keeps the branch: this branch never
+    /// blocks planning.
+    fn checked_out(&self, git: &Git, checkout: &Path, removing: Option<&Path>) -> Option<Self> {
+        let checkout = checkout.canonicalize().ok()?;
+        // Git searches parent folders, but never past a linked worktree's own `.git`
+        // file. A Gate entry has one too, although its files live elsewhere.
+        if !checkout.join(".git").is_file() {
+            return None;
+        }
+        let found = git
+            .text(
+                &checkout,
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-common-dir",
+                    "--symbolic-full-name",
+                    "HEAD",
+                ],
+            )
+            .ok()?;
+        let (common, head) = found.split_once('\n')?;
+        let ours = storage::binding(Path::new(common)).ok()?.same(&self.common);
+        let name = head
             .strip_prefix("refs/heads/")
-            .filter(|name| ours && *name != self.branch)
-        else {
-            return Ok(None);
-        };
-        let mut renamed = Self {
+            .filter(|name| ours && *name != self.branch)?;
+        let mut other = Self {
             branch: name.into(),
+            preexisting: false,
             ..self.clone()
         };
-        let evidence = format!("Branch: renamed {} to ", self.reference());
-        let log = git
-            .text(
-                &self.repository.path,
-                &["reflog", "show", "--format=%gs", &renamed.reference()],
+        other.head = Some(other.current(git).ok()??);
+        let created = (!self.preexisting).then(|| self.reference());
+        other.blocked = if other.created_in(git, &checkout, created.as_deref()) {
+            other
+                .check(git, removing)
+                .err()
+                .map(|error| format!("{}: {}", error.code, error.message))
+        } else {
+            Some(
+                "branch_switched: the workspace switched to this branch, and Git's reflog does not show that it was created there, so it stays"
+                    .into(),
             )
-            .unwrap_or_default();
-        if !log.lines().any(|entry| entry.starts_with(&evidence)) {
-            return Ok(None);
+        };
+        Some(other)
+    }
+
+    /// Whether the branch was created in this worktree, or renamed there from a
+    /// branch that was or from `recorded`, the branch creation made. All
+    /// worktrees share a branch's reflog, so it alone cannot say where the
+    /// branch was made. `git switch -c` and `git branch -m` write the same time
+    /// to it and to the worktree's own HEAD reflog, so each step has to be in
+    /// both. `recorded` counts only for a branch as old as the worktree: the
+    /// name can be reused later. A missing or expired entry is no evidence.
+    fn created_in(&self, git: &Git, checkout: &Path, recorded: Option<&str>) -> bool {
+        let reflog = |root: &Path, reference: &str| -> Vec<(u64, String)> {
+            git.text(
+                root,
+                &[
+                    "reflog",
+                    "show",
+                    "--no-show-signature",
+                    "--date=unix",
+                    "--format=%gd %gs",
+                    reference,
+                ],
+            )
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let (_, entry) = line.split_once("@{")?;
+                let (time, subject) = entry.split_once("} ")?;
+                Some((time.parse().ok()?, subject.to_owned()))
+            })
+            .collect()
+        };
+        let mut name = self.reference();
+        let branch = reflog(&self.repository.path, &name);
+        let head = reflog(checkout, "HEAD");
+        // Newest first, following the branch back to the name it was created with.
+        for entry in &branch {
+            // A copy carries its original's history, which is not its own.
+            if entry.1.starts_with("Branch: copied ") {
+                return false;
+            }
+            if let Some(previous) = entry
+                .1
+                .strip_prefix("Branch: renamed ")
+                .and_then(|names| names.strip_suffix(&format!(" to {name}")))
+            {
+                if !head.contains(entry) {
+                    return false;
+                }
+                name = previous.to_owned();
+            }
         }
-        renamed.head = renamed.current(git)?;
-        if renamed.head.is_none() {
-            return Ok(None);
+        let (Some((created, subject)), Some((oldest, _))) = (branch.last(), head.last()) else {
+            return false;
+        };
+        if !subject.starts_with("branch: Created from ") {
+            return false;
         }
-        renamed.blocked = Some(format!(
-            "branch_renamed: renamed from the workspace's branch {}; removal deletes only the branch name it confirmed, so this one stays",
-            self.branch
-        ));
-        Ok(Some(renamed))
+        let switched = format!(" to {}", name.trim_start_matches("refs/heads/"));
+        (recorded == Some(name.as_str()) && created <= oldest)
+            || head.iter().any(|(time, subject)| {
+                time == created
+                    && subject.starts_with("checkout: moving from ")
+                    && subject.ends_with(&switched)
+            })
     }
 
     fn reference(&self) -> String {

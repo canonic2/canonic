@@ -1561,59 +1561,207 @@ mod git {
         );
     }
 
+    /// Creates a branch as it would have been some time ago, so its reflog
+    /// entry cannot share a second with one the test makes now.
+    fn earlier_branch(root: &Path, name: &str) {
+        let status = std::process::Command::new("git")
+            .current_dir(root)
+            .env("GIT_COMMITTER_NAME", "Acme")
+            .env("GIT_COMMITTER_EMAIL", "dev@example.com")
+            .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+            .args(["branch", name])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    /// Reviews and applies a full removal, returning the reviewed branches by
+    /// name with their kept reasons, and the finished removal.
+    fn remove_all(f: &Fixture, workspace: &str) -> (Vec<(String, Option<String>)>, Value) {
+        let plan = clean(f, workspace, all(), None).unwrap();
+        let branches = plan["targets"]["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|branch| {
+                (
+                    branch["branch"].as_str().unwrap().to_owned(),
+                    branch["retained_reason"].as_str().map(|reason| {
+                        reason
+                            .split_once(':')
+                            .map_or(reason, |(code, _)| code)
+                            .to_owned()
+                    }),
+                )
+            })
+            .collect();
+        let admitted = clean(f, workspace, all(), plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert!(done["operation"]["detail"].is_null(), "{done}");
+        (branches, done)
+    }
+
     #[test]
-    fn selected_cleanup_reports_and_keeps_a_renamed_branch() {
+    fn selected_cleanup_deletes_branches_created_or_renamed_in_the_workspace() {
+        for steps in [
+            &[["switch", "-c", "topic"].as_slice()] as &[&[&str]],
+            &[&["branch", "-m", "alpha", "topic"]],
+            &[
+                &["switch", "-c", "draft"],
+                &["branch", "-m", "draft", "next"],
+                &["branch", "-m", "next", "topic"],
+            ],
+        ] {
+            let f = Fixture::new();
+            let repository = Repository::new();
+            let workspace = create(&f, &repository, "alpha");
+            let checkout = repository.path("alpha");
+            for step in steps {
+                git(&checkout, step);
+            }
+            let (branches, done) = remove_all(&f, &workspace);
+            assert!(branches.contains(&("topic".into(), None)), "{branches:?}");
+            assert!(done.get("kept_branches").is_none(), "{done}");
+            assert!(!checkout.exists());
+            for branch in ["alpha", "topic"] {
+                assert_eq!(
+                    git(&repository.source, &["branch", "--list", branch]),
+                    "",
+                    "{steps:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn selected_cleanup_keeps_and_names_a_created_branch_with_local_only_commits() {
         let f = Fixture::new();
         let repository = Repository::new();
         let workspace = create(&f, &repository, "alpha");
         let checkout = repository.path("alpha");
-        git(&checkout, &["branch", "-m", "alpha", "ticket-7"]);
-        let plan = clean(&f, &workspace, all(), None).unwrap();
-        let branch = &plan["targets"]["branches"][0];
-        assert_eq!(branch["branch"], "ticket-7", "{plan}");
-        assert!(
-            branch["retained_reason"]
-                .as_str()
-                .is_some_and(|reason| reason.starts_with("branch_renamed")),
-            "{plan}"
+        git(&checkout, &["switch", "-c", "topic"]);
+        fs::write(checkout.join("draft"), "valuable").unwrap();
+        git(&checkout, &["add", "draft"]);
+        git(&checkout, &["commit", "-m", "topic work"]);
+        let (branches, done) = remove_all(&f, &workspace);
+        assert_eq!(
+            branches,
+            [
+                ("alpha".into(), None),
+                ("topic".into(), Some("branch_unmerged".into()))
+            ]
         );
-        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
-        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
-        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
-        assert!(done["operation"]["detail"].is_null(), "{done}");
-        assert!(
-            done["operation"]["cleanup"]["results"]["branch/0"]["kept"]
-                .as_str()
-                .is_some_and(|reason| reason.starts_with("branch_renamed")),
-            "{done}"
-        );
-        assert!(!checkout.exists());
-        assert_ne!(
-            git(&repository.source, &["branch", "--list", "ticket-7"]),
-            ""
+        assert_eq!(done["kept_branches"][0]["branch"], "topic", "{done}");
+        assert_eq!(
+            git(&repository.source, &["show", "topic:draft"]),
+            "valuable"
         );
     }
 
     #[test]
-    fn selected_cleanup_never_reports_a_branch_the_user_switched_to_as_renamed() {
+    fn selected_cleanup_deletes_a_pushed_created_branch_unless_it_moves_after_review() {
+        for moved in [false, true] {
+            let f = Fixture::new();
+            let repository = Repository::new();
+            let workspace = create(&f, &repository, "alpha");
+            let checkout = repository.path("alpha");
+            git(&checkout, &["switch", "-c", "topic"]);
+            git(&checkout, &["commit", "--allow-empty", "-m", "topic work"]);
+            git(
+                &checkout,
+                &["update-ref", "refs/remotes/origin/topic", "HEAD"],
+            );
+            let plan = clean(&f, &workspace, all(), None).unwrap();
+            assert!(plan["targets"]["branches"][1]["retained_reason"].is_null());
+            if moved {
+                git(&checkout, &["commit", "--allow-empty", "-m", "later work"]);
+            }
+            let applied = clean(&f, &workspace, all(), plan["digest"].as_str());
+            let kept = git(&repository.source, &["branch", "--list", "topic"]);
+            if moved {
+                assert_eq!(applied.unwrap_err().code, "inventory_changed");
+                assert_ne!(kept, "");
+            } else {
+                f.settle(applied.unwrap()["operation"]["id"].as_str().unwrap());
+                assert_eq!(git(&repository.source, &["branch", "--list", "topic"]), "");
+            }
+        }
+    }
+
+    #[test]
+    fn selected_cleanup_keeps_and_names_a_branch_the_workspace_only_switched_to() {
+        for steps in [
+            &[["switch", "develop"].as_slice()] as &[&[&str]],
+            &[&["switch", "develop"], &["branch", "-D", "alpha"]],
+            // Renaming a branch that existed before doesn't make it the workspace's.
+            &[
+                &["switch", "develop"],
+                &["branch", "-m", "develop", "mainline"],
+            ],
+            // Nor does passing through the name the workspace was created with.
+            &[
+                &["switch", "develop"],
+                &["branch", "-D", "alpha"],
+                &["branch", "-m", "develop", "alpha"],
+                &["branch", "-m", "alpha", "mainline"],
+            ],
+            &[
+                &["switch", "develop"],
+                &["branch", "-D", "alpha"],
+                &["branch", "-c", "develop", "alpha"],
+                &["switch", "alpha"],
+                &["branch", "-m", "alpha", "mainline"],
+            ],
+            // The workspace once created this name; another worktree made today's branch.
+            &[
+                &["switch", "-c", "develop-next"],
+                &["switch", "alpha"],
+                &["branch", "-D", "develop-next"],
+            ],
+        ] {
+            let f = Fixture::new();
+            let repository = Repository::new();
+            earlier_branch(&repository.source, "develop");
+            let workspace = create(&f, &repository, "alpha");
+            let checkout = repository.path("alpha");
+            for step in steps {
+                git(&checkout, step);
+            }
+            if steps[0][1] == "-c" {
+                earlier_branch(&repository.source, "develop-next");
+                git(&checkout, &["switch", "develop-next"]);
+            }
+            let current = git(&checkout, &["branch", "--show-current"]);
+            let (branches, done) = remove_all(&f, &workspace);
+            assert!(
+                branches.contains(&(current.clone(), Some("branch_switched".into()))),
+                "{branches:?}"
+            );
+            assert_eq!(done["kept_branches"][0]["branch"], current, "{done}");
+            assert!(!checkout.exists());
+            assert_ne!(
+                git(&repository.source, &["branch", "--list", &current]),
+                "",
+                "{steps:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn selected_cleanup_keeps_a_switched_branch_without_reflog_evidence() {
         let f = Fixture::new();
         let repository = Repository::new();
-        git(&repository.source, &["branch", "develop"]);
         let workspace = create(&f, &repository, "alpha");
         let checkout = repository.path("alpha");
-        git(&checkout, &["switch", "develop"]);
-        git(&checkout, &["branch", "-D", "alpha"]);
-        let plan = clean(&f, &workspace, all(), None).unwrap();
-        let branch = &plan["targets"]["branches"][0];
-        assert_eq!(branch["branch"], "alpha", "{plan}");
-        assert!(branch["retained_reason"].is_null(), "{plan}");
-        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
-        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
-        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
-        assert_ne!(
-            git(&repository.source, &["branch", "--list", "develop"]),
-            ""
+        git(&checkout, &["switch", "-c", "topic"]);
+        fs::remove_file(repository.source.join(".git/logs/refs/heads/topic")).unwrap();
+        let (branches, _) = remove_all(&f, &workspace);
+        assert!(
+            branches.contains(&("topic".into(), Some("branch_switched".into()))),
+            "{branches:?}"
         );
+        assert_ne!(git(&repository.source, &["branch", "--list", "topic"]), "");
     }
 
     #[test]

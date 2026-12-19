@@ -888,7 +888,7 @@ pub fn branch_targets(
     let receipt = refreshed.as_ref().unwrap_or(receipt);
     let observed = report(&receipt.report)?;
     let git = super::git::Git::installed()?;
-    observed
+    let targets: Vec<_> = observed
         .repositories
         .iter()
         .map(|id| {
@@ -904,8 +904,8 @@ pub fn branch_targets(
                     }
                 })
                 .transpose()?;
-            // Only a live checkout can show which branch replaced the created
-            // one; a missing repository folder there just reports no rename.
+            // Only a live checkout can show which branch it has checked out; a
+            // missing repository folder there just reports none.
             let checkout = (!absent)
                 .then(|| entry_path(&observed.repository_details, id, "worktree_entry"))
                 .transpose()?;
@@ -920,7 +920,8 @@ pub fn branch_targets(
                 checkout.as_deref(),
             )
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok(targets.into_iter().flatten().collect())
 }
 
 fn branch_created(
