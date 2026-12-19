@@ -160,6 +160,15 @@ Restart preserves container identity and does not rebuild its image or recreate 
 `--wait-ready` requires an enabled container health check and waits for a new
 container start followed by a passing check. Without it, restart waits for the
 new start to be running. It does not use the group's startup readiness budget.
+A successful restart's result shows the new start, and with `--wait-ready` its
+passing check. If the group's monitor does not answer within thirty seconds, the
+result keeps the earlier container state.
+
+Restart, stop and cleanup give each container its own Compose
+`stop_grace_period` to shut down, or Docker's ten-second default. Hub stops a
+group's containers one at a time, so long grace periods add up. Give a restart's
+`--timeout-ms` room for the grace period.
+
 MCP `process_exec` accepts `execution`, `target`, `service` and `command`;
 `process_restart` accepts `execution`, `target`, `service` and `wait_ready`.
 These operations have no deadline unless you set one with `--timeout-ms` or
@@ -253,9 +262,10 @@ accepts `execution`, `target`, `service`, `since`, `tail`, `stream`, `cursor` an
 
 Supervised container exec requires Linux `/proc`, `/bin/sh`, `setsid`, GNU `timeout` and
 ordinary core utilities (`cat`, `head`, `mkfifo`, `mkdir`, `mv`, `date`, `touch`,
-`rm` and `sleep`). Hub checks prerequisites before submitting the application command.
+`rm` and `sleep`), and a writable `/tmp`. A service with `read_only: true` needs
+`tmpfs: [/tmp]`. Hub checks prerequisites before submitting the application command.
 If a prerequisite is missing, `hub process exec` uses direct Docker exec
-and names the missing tool in stderr. JSON and MCP results include
+and names the missing prerequisite in stderr. JSON and MCP results include
 `command.direct_exec_fallback: true` when Hub takes this path. A named `exec` step requires
 the supervised form and reports `exec_prerequisite_missing`.
 Commands must keep their descendants in the supervised process group; daemonizing

@@ -1244,6 +1244,8 @@ case "$3 $4" in
     [ -e "$FIXTURE/succeed" ] || exit 7 ;;
   'container stop'|'container rm'|'network rm'|'volume rm')
     printf '%s\n' "$3 $4" >> "$FIXTURE/effects"
+    printf '%s\n' "$*" > "$FIXTURE/last-$4"
+    [ "$4" != stop ] || [ ! -e "$FIXTURE/slow-stop" ] || sleep 4
     [ -e "$FIXTURE/succeed" ] || exit 7
     [ -e "$FIXTURE/sticky" ] || : > "$FIXTURE/$3s" ;;
   *) exit 9 ;;
@@ -1940,7 +1942,7 @@ fn final_reinspection_refuses_changed_objects_without_effects() {
             &fixture.plan,
             &fixture.command,
             &container,
-            Budget::cleanup()
+            &mut Budget::cleanup()
         )
         .unwrap_err()
         .code,
@@ -1966,6 +1968,43 @@ fn final_reinspection_refuses_changed_objects_without_effects() {
         "compose_output"
     );
     assert!(!fixture.root.join("effects").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn removal_waits_out_the_containers_own_stop_grace_period() {
+    let fixture = Tool::new();
+    let (receipt, _) = inspect(&fixture.plan, &fixture.command).unwrap();
+    let object = receipt.containers.values().next().unwrap();
+    let mut container = fixture.value("container");
+    container[0]["Config"]["StopTimeout"] = json!(60);
+    fixture.write("container", &container);
+    for file in ["succeed", "slow-stop"] {
+        std::fs::write(fixture.root.join(file), "").unwrap();
+    }
+    // The stop outlasts the limit on one Docker call.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut budget = Budget {
+        deadline: Some(deadline),
+        call: Duration::from_secs(3),
+        ..Budget::OBSERVATION
+    };
+    remove_container(&fixture.plan, &fixture.command, object, &mut budget).unwrap();
+    assert_eq!(budget.deadline, Some(deadline + Duration::from_secs(60)));
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("last-stop")).unwrap(),
+        "--host unix:///fixture.sock container stop container-id\n"
+    );
+    for (configured, grace) in [
+        (Value::Null, DEFAULT_GRACE),
+        (json!(0), Duration::ZERO),
+        (json!(90), Duration::from_secs(90)),
+        (json!(-1), MAX_GRACE),
+        (json!(86_400), MAX_GRACE),
+    ] {
+        let container = json!({"Config":{"StopTimeout":configured}});
+        assert_eq!(stop_grace(&container), grace, "{container}");
+    }
 }
 
 #[cfg(target_os = "macos")]
