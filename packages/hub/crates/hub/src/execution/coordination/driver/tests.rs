@@ -58,6 +58,15 @@ fn compose_target_failure_keeps_the_selected_issue_and_its_detail() {
         guard_failure("infra", fatal_guard_issue(&issues, false), None, true),
         format!("infra: {inventory}")
     );
+    // A member command's failure keeps its Docker operation and diagnosis, and
+    // the cleanup failure that follows does not replace them.
+    let exec = "compose_failed: Docker container exec failed; exit_code=Some(1)";
+    let cleanup = "compose_exec_cleanup: remote command completion is unknown";
+    let issues = ["compose_failed".into(), exec.into(), cleanup.into()];
+    assert_eq!(
+        guard_failure("command", fatal_guard_issue(&issues, false), None, true),
+        format!("command: {exec}")
+    );
 }
 
 #[test]

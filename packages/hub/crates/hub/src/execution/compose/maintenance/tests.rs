@@ -29,11 +29,12 @@ case "$3 $4" in
    if test -e "$FIXTURE/crash-on-pause"; then touch "$FIXTURE/stopped"; exit 1; fi
    touch "$FIXTURE/paused"; test ! -e "$FIXTURE/lost-reply" ;;
  'container unpause') rm "$FIXTURE/paused"; test ! -e "$FIXTURE/lost-reply" ;;
- 'container restart') touch "$FIXTURE/restarted" ;;
+ 'container restart') printf '%s' "$*" >"$FIXTURE/restart-argv"; touch "$FIXTURE/restarted" ;;
  'container exec')
    shift 4
    if test "$1" = --detach; then
      shift
+     if test -e "$FIXTURE/launch-fails"; then printf 'private detail: Input/output error\n' >&2; exit 1; fi
      printf '%s\000' "$@" >"$FIXTURE/argv"
      touch "$FIXTURE/launched"
    else
@@ -49,7 +50,7 @@ case "$3 $4" in
              printf 'OCI runtime exec failed: exec: "/bin/sh": stat /bin/sh: no such file or directory\n' >&2
              exit 127
            fi
-           if test -e "$FIXTURE/no-tools"; then printf setsid; fi ;;
+           if test -e "$FIXTURE/no-tools"; then printf setsid; elif test -e "$FIXTURE/no-tmp"; then printf 'a writable /tmp'; fi ;;
        esac
      fi
    fi ;;
@@ -265,7 +266,11 @@ fn compose_pause_resume_are_idempotent_and_lost_replies_retain_exact_intents() {
 
 /// Saves the group monitor's report with one observed `api` member.
 fn save_observation(root: &Path, paused: bool) {
-    let report: Report = serde_json::from_value(json!({"generation_id":"generation","service":"stack","guard":{"pid":0,"birth_seconds":0,"birth_micros":0},"phase":"running","application":null,"members":[],"exit_code":null,"signal":null,"healthy":true,"cleaned":false,"issues":[],"compose":{"engine":"engine","sealed":true,"creation_settled":true,"containers":{},"networks":{},"volumes":{},"statuses":{"api":{"id":"container-id","state":if paused {"paused"} else {"running"},"paused":paused,"health":"healthy","restart_count":0,"started_at":null,"finished_at":null}}}})).unwrap();
+    save_status(root, paused, "healthy", None);
+}
+
+fn save_status(root: &Path, paused: bool, health: &str, started_at: Option<&str>) {
+    let report: Report = serde_json::from_value(json!({"generation_id":"generation","service":"stack","guard":{"pid":0,"birth_seconds":0,"birth_micros":0},"phase":"running","application":null,"members":[],"exit_code":null,"signal":null,"healthy":true,"cleaned":false,"issues":[],"compose":{"engine":"engine","sealed":true,"creation_settled":true,"containers":{},"networks":{},"volumes":{},"statuses":{"api":{"id":"container-id","state":if paused {"paused"} else {"running"},"paused":paused,"health":health,"restart_count":0,"started_at":started_at,"finished_at":null}}}})).unwrap();
     storage::atomic(
         &root.join("report.json"),
         &storage::encode(&report).unwrap(),
@@ -289,6 +294,7 @@ fn compose_pause_result_waits_for_the_monitor_to_save_the_confirmed_state() {
     await_observation(
         &group,
         &operation,
+        None,
         Instant::now() + Duration::from_millis(200),
         &|| false,
     );
@@ -298,6 +304,7 @@ fn compose_pause_result_waits_for_the_monitor_to_save_the_confirmed_state() {
     await_observation(
         &group,
         &operation,
+        None,
         Instant::now() + Duration::from_millis(200),
         &|| false,
     );
@@ -320,6 +327,7 @@ fn compose_pause_result_waits_for_the_monitor_to_save_the_confirmed_state() {
     await_observation(
         &group,
         &operation,
+        None,
         Instant::now() + Duration::from_secs(10),
         &|| false,
     );
@@ -328,6 +336,51 @@ fn compose_pause_result_waits_for_the_monitor_to_save_the_confirmed_state() {
     assert!(saved.compose.unwrap().statuses["api"].paused);
     monitor.join().unwrap();
     assert!(!request.exists());
+}
+
+#[test]
+fn compose_restart_result_waits_for_the_monitor_to_save_the_passing_check() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let (group, _, _) = fixture(root.path());
+    let request = root.join(super::super::OBSERVE_REQUEST);
+    // The monitor last saved an earlier restart of the same sequence.
+    save_status(root.path(), false, "healthy", Some("first"));
+    let operation = |steps| Maintenance {
+        generation: "g".into(),
+        target: "stack".into(),
+        service: Some("api".into()),
+        steps,
+    };
+    // A sequence that changed no container state has nothing to wait for.
+    let soon = Instant::now() + Duration::from_secs(10);
+    let exec = operation(vec![Step::Exec(vec!["true".into()])]);
+    await_observation(&group, &exec, None, soon, &|| false);
+    assert!(!request.exists());
+
+    let monitor = {
+        let root = root.path().to_path_buf();
+        let request = request.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !request.exists() {
+                assert!(Instant::now() < deadline, "no observation request");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            save_status(&root, false, "starting", Some("after"));
+            std::thread::sleep(Duration::from_millis(200));
+            save_status(&root, false, "healthy", Some("after"));
+        })
+    };
+    let restart = || Step::Restart { wait_ready: true };
+    let restart = operation(vec![restart(), restart()]);
+    let soon = Instant::now() + Duration::from_secs(10);
+    await_observation(&group, &restart, Some("after"), soon, &|| false);
+    let saved: Report =
+        storage::decode(&storage::read(&root.join("report.json")).unwrap()).unwrap();
+    let status = &saved.compose.unwrap().statuses["api"];
+    assert_eq!(status.started_at.as_deref(), Some("after"));
+    assert_eq!(status.health.as_deref(), Some("healthy"));
+    monitor.join().unwrap();
 }
 
 #[test]
@@ -452,7 +505,7 @@ fn compose_sequence_preserves_arguments_logs_exit_and_restart_order() {
             || panic!("supervised exec must not fall back"),
         )
         .unwrap(),
-        0
+        (0, Some("after".into()))
     );
     let bytes = std::fs::read(root.join("argv")).unwrap();
     let received: Vec<_> = bytes
@@ -464,6 +517,11 @@ fn compose_sequence_preserves_arguments_logs_exit_and_restart_order() {
         argv
     );
     assert!(root.join("restarted").exists());
+    // No `--time`: Docker applies the container's own stop grace period.
+    assert_eq!(
+        std::fs::read_to_string(root.join("restart-argv")).unwrap(),
+        "--host unix:///fixture container restart container-id"
+    );
     assert_eq!(
         std::fs::read_to_string(directory.join("stdout.log")).unwrap(),
         "container output\n"
@@ -497,7 +555,7 @@ fn compose_sequence_preserves_arguments_logs_exit_and_restart_order() {
             || panic!("supervised exec must not fall back"),
         )
         .unwrap(),
-        7
+        (7, None)
     );
     assert!(!root.join("restarted").exists());
 }
@@ -538,6 +596,32 @@ fn compose_refuses_missing_health_and_tools_before_effects_and_retains_unknown_e
     assert!(!root.join("launched").exists());
     assert!(!directory.join("container-operation.json").exists());
     std::fs::remove_file(root.join("no-tools")).unwrap();
+    let run = || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        execute(&group, &container, &directory, 0, &argv, deadline, &|| {
+            false
+        })
+        .unwrap_err()
+    };
+    std::fs::write(root.join("no-tmp"), "").unwrap();
+    let missing = run();
+    assert_eq!(missing.code, "exec_prerequisite_missing");
+    assert!(missing.message.contains("a writable /tmp"), "{missing}");
+    assert!(!directory.join("container-operation.json").exists());
+    pending(root.path()).unwrap();
+    std::fs::remove_file(root.join("no-tmp")).unwrap();
+    // Docker's own words stay in the private log the public error points to.
+    std::fs::write(root.join("launch-fails"), "").unwrap();
+    let failed = run();
+    assert_eq!(failed.code, "compose_failed");
+    assert!(failed.message.contains("container exec"), "{failed}");
+    assert!(!failed.message.contains("private detail"), "{failed}");
+    assert!(
+        std::fs::read_to_string(directory.join("stderr.log"))
+            .unwrap()
+            .contains("private detail")
+    );
+    std::fs::remove_file(root.join("launch-fails")).unwrap();
     std::fs::write(root.join("pending"), "").unwrap();
     assert_eq!(
         execute(
@@ -595,7 +679,7 @@ fn compose_exec_direct_runs_exact_argv_in_a_shellless_container() {
                 }
             )
             .unwrap(),
-            1
+            (1, None)
         );
         assert_eq!(fallback, automatic);
         assert_eq!(
@@ -818,6 +902,7 @@ fn compose_shell_helpers_parse_and_group_lock_honors_cancellation() {
     for script in [
         include_str!("../maintenance-launch.sh"),
         include_str!("../maintenance-status.sh"),
+        PREREQUISITES,
     ] {
         let status = std::process::Command::new("/bin/sh")
             .args(["-n", "-c", script])

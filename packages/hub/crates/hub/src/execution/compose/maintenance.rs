@@ -450,49 +450,52 @@ pub(crate) fn run_maintenance(
         }
         report.phase = "running".into();
         save(directory, report)?;
-        if operation
+        let (code, restarted) = if operation
             .steps
             .iter()
             .any(|step| matches!(step, Step::Pause | Step::Resume { .. }))
         {
             let code = control(group, operation, directory, deadline, &cancelled)?;
-            await_observation(group, operation, deadline, &cancelled);
-            return Ok(code);
+            (code, None)
+        } else {
+            let container = group.container(
+                operation
+                    .service
+                    .as_deref()
+                    .ok_or_else(|| Error::new("compose_service", "member required"))?,
+            )?;
+            perform_steps(
+                group,
+                &container,
+                directory,
+                &operation.steps,
+                deadline,
+                &cancelled,
+                || {
+                    if !report
+                        .issues
+                        .iter()
+                        .any(|issue| issue == DIRECT_EXEC_FALLBACK)
+                    {
+                        report.issues.push(DIRECT_EXEC_FALLBACK.into());
+                        save(directory, report)?;
+                    }
+                    Ok(())
+                },
+            )?
+        };
+        if code == 0 {
+            await_observation(group, operation, restarted.as_deref(), deadline, &cancelled);
         }
-        let container = group.container(
-            operation
-                .service
-                .as_deref()
-                .ok_or_else(|| Error::new("compose_service", "member required"))?,
-        )?;
-        perform_steps(
-            group,
-            &container,
-            directory,
-            &operation.steps,
-            deadline,
-            &cancelled,
-            || {
-                if !report
-                    .issues
-                    .iter()
-                    .any(|issue| issue == DIRECT_EXEC_FALLBACK)
-                {
-                    report.issues.push(DIRECT_EXEC_FALLBACK.into());
-                    save(directory, report)?;
-                }
-                Ok(())
-            },
-        )
+        Ok(code)
     })();
     // A lost launch/stop reply leaves a remote receipt. Never release the
     // borrowing execution until a fresh container-side observation settles it.
     let cleanup = recover_maintenance(operation, directory);
     drop(held);
     report.cleaned = cleanup.is_ok();
-    if let Err(error) = cleanup {
-        report.issues.push(error.to_string());
-    }
+    // The operation's own failure comes first: a cleanup failure often follows
+    // from it and must not hide it.
     match result {
         Ok(code) => report.exit_code = Some(code),
         Err(error) => {
@@ -500,6 +503,9 @@ pub(crate) fn run_maintenance(
             report.issues.push(error.code.clone());
             report.issues.push(error.to_string());
         }
+    }
+    if let Err(error) = cleanup {
+        report.issues.push(error.to_string());
     }
     if Instant::now() >= deadline {
         report.issues.push("job_timeout".into());
@@ -513,6 +519,7 @@ pub(crate) fn run_maintenance(
     save(directory, report)
 }
 
+/// Returns the last exit code and the start Docker confirmed for the last restart.
 #[cfg(unix)]
 fn perform_steps(
     group: &Group,
@@ -522,9 +529,10 @@ fn perform_steps(
     deadline: Instant,
     cancelled: &impl Fn() -> bool,
     mut record_fallback: impl FnMut() -> Result<()>,
-) -> Result<i32> {
+) -> Result<(i32, Option<String>)> {
     #[cfg(not(unix))]
     let _ = &mut record_fallback;
+    let mut restarted = None;
     for (index, step) in steps.iter().enumerate() {
         interrupted(deadline, cancelled, "container sequence")?;
         let code = match step {
@@ -563,14 +571,14 @@ fn perform_steps(
                 ));
             }
             Step::Restart { wait_ready } => {
-                restart(
+                restarted = Some(restart(
                     group,
                     container,
                     directory,
                     *wait_ready,
                     deadline,
                     cancelled,
-                )?;
+                )?);
                 continue;
             }
             Step::Pause | Step::Resume { .. } => {
@@ -581,10 +589,10 @@ fn perform_steps(
             }
         };
         if code != 0 {
-            return Ok(code);
+            return Ok((code, restarted));
         }
     }
-    Ok(0)
+    Ok((0, restarted))
 }
 
 #[cfg(unix)]
@@ -839,26 +847,44 @@ fn control(
     Ok(0)
 }
 
-/// How long a settled pause/resume waits for the group's monitor to save it.
-/// The monitor answers a request within one Docker observation; this bound only
-/// covers a monitor that stopped answering, whose own failure path reports it.
+/// How long a settled pause, resume or restart waits for the group's monitor to
+/// save it. The monitor answers with its next full Docker observation, after any
+/// it is already making, and each takes several seconds on a loaded machine. A
+/// monitor that stopped answering is reported by its own failure path.
 #[cfg(unix)]
-const OBSERVATION_WAIT: Duration = Duration::from_secs(10);
+const OBSERVATION_WAIT: Duration = Duration::from_secs(30);
 
 /// Asks the group's monitor for a fresh observation and waits until its saved
-/// receipt shows every selected member in the requested paused state, so the
-/// operation's result reports the state Docker confirmed. The containers have
-/// already changed: a monitor that stops, cannot be asked, or does not answer in
-/// time, and a saved report that cannot be read, leave the result to the
-/// monitor's next observation instead of failing the operation.
+/// receipt shows every selected member in the state the operation's last pause,
+/// resume or restart left it in, so the result reports the state Docker
+/// confirmed. `restarted` is the start confirmed for the last restart. An
+/// operation that only ran commands returns at once. The containers
+/// have already changed: a monitor that stops, cannot be asked, or does not
+/// answer in time, and a saved report that cannot be read, leave the result to
+/// the monitor's next observation instead of failing the operation.
 #[cfg(unix)]
 fn await_observation(
     group: &Group,
     operation: &Maintenance,
+    restarted: Option<&str>,
     deadline: Instant,
     cancelled: &impl Fn() -> bool,
 ) {
-    let paused = matches!(operation.steps.as_slice(), [Step::Pause]);
+    let Some(change) = operation.steps.iter().rev().find(|step| {
+        matches!(
+            step,
+            Step::Pause | Step::Resume { .. } | Step::Restart { .. }
+        )
+    }) else {
+        return;
+    };
+    let shows = |status: &super::ContainerStatus| match change {
+        Step::Restart { wait_ready } => {
+            status.started_at.as_deref() == restarted
+                && (!wait_ready || status.health.as_deref() == Some("healthy"))
+        }
+        step => status.paused == matches!(step, Step::Pause),
+    };
     let completed = super::resolve::completed_services(&group.plan.model);
     let deadline = deadline.min(Instant::now() + OBSERVATION_WAIT);
     if storage::atomic(&group.directory.join(super::OBSERVE_REQUEST), b"").is_err() {
@@ -876,7 +902,7 @@ fn await_observation(
                     .iter()
                     .filter(|(service, _)| operation.selects(service, &completed))
                     .peekable();
-                selected.peek().is_some() && selected.all(|(_, status)| status.paused == paused)
+                selected.peek().is_some() && selected.all(|(_, status)| shows(status))
             });
         if observed || cancelled() || Instant::now() >= deadline {
             return;
@@ -916,6 +942,7 @@ fn source_ready(group: &Group, deadline: Instant) -> Result<bool> {
     })
 }
 
+/// Returns the new `StartedAt` that Docker confirmed.
 #[cfg(unix)]
 fn restart(
     group: &Group,
@@ -924,7 +951,7 @@ fn restart(
     wait: bool,
     deadline: Instant,
     cancelled: &impl Fn() -> bool,
-) -> Result<()> {
+) -> Result<String> {
     let before = group.state(container, deadline)?;
     if wait && before["Health"]["Status"].as_str().is_none() {
         return Err(Error::new(
@@ -949,10 +976,11 @@ fn restart(
     storage::atomic(&blocker(group, directory), b"restart completion pending")?;
     // A refusal before Docker was spawned proves no restart was requested, so
     // recovery must not wait for a `StartedAt` change that cannot happen.
+    // Without `--time`, Docker applies the container's own stop grace period.
     match process::launched(
         &group.command,
         &group.plan.endpoint,
-        &["container", "restart", "--time", "5", &container.id],
+        &["container", "restart", &container.id],
         deadline.saturating_duration_since(Instant::now()),
         cancelled,
     ) {
@@ -970,11 +998,12 @@ fn restart(
         interrupted(deadline, cancelled, "container restart")?;
         let state = group.state(container, deadline)?;
         if state["Running"] == true
-            && state["StartedAt"] != before["StartedAt"]
+            && let Some(started) = state["StartedAt"].as_str()
+            && before["StartedAt"] != started
             && (!wait || state["Health"]["Status"] == "healthy")
         {
             retire_local(group, directory, &intent)?;
-            return Ok(());
+            return Ok(started.to_owned());
         }
         let observed = (
             state["Running"].clone(),
@@ -990,23 +1019,29 @@ fn restart(
 #[cfg(unix)]
 const PREREQUISITES: &str = r#"for tool in setsid timeout cat head mkfifo mkdir mv date touch rm sleep; do command -v "$tool" >/dev/null || { printf '%s' "$tool"; exit 0; }; done
 case "$(timeout --version 2>/dev/null)" in *'GNU coreutils'*) ;; *) printf '%s' 'GNU timeout'; exit 0;; esac
-test -r /proc/self/stat || printf '%s' '/proc/self/stat'"#;
+test -r /proc/self/stat || { printf '%s' '/proc/self/stat'; exit 0; }
+umask 077
+mkdir -- "$1" 2>/dev/null || printf '%s' 'a writable /tmp'"#;
 
+/// Checks the member's tools, then creates the operation's remote folder.
 #[cfg(unix)]
-fn check_prerequisites(
+fn prepare(
     group: &Group,
-    container: &Object,
+    remote: &Remote,
+    directory: &Path,
     deadline: Instant,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
-    group.state(container, deadline)?;
+    group.state(&remote.container, deadline)?;
     let args = [
         "container",
         "exec",
-        container.id.as_str(),
+        &remote.container.id,
         "/bin/sh",
         "-c",
         PREREQUISITES,
+        "hub",
+        &remote.directory,
     ];
     let started = Instant::now();
     let timeout = call(deadline)?;
@@ -1021,6 +1056,7 @@ fn check_prerequisites(
         if missing_shell(&stderr) {
             return Err(missing_prerequisite("/bin/sh"));
         }
+        save_output(directory, "stderr", &stderr)?;
         return Err(process::failed(
             &args,
             started.elapsed(),
@@ -1047,6 +1083,7 @@ fn check_prerequisites(
                     "sleep",
                     "GNU timeout",
                     "/proc/self/stat",
+                    "a writable /tmp",
                 ]
                 .contains(name)
             })
@@ -1072,6 +1109,38 @@ fn missing_shell(stderr: &[u8]) -> bool {
             || stderr.contains("executable file not found"))
 }
 
+/// Runs the Docker call that submits a member command. A failure's own stderr
+/// goes to the operation's private log, which the public error points to.
+#[cfg(unix)]
+fn submit(
+    group: &Group,
+    directory: &Path,
+    args: &[&str],
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+) -> Result<()> {
+    let started = Instant::now();
+    let timeout = call(deadline)?;
+    let (_, stderr, status) = process::exited(
+        &group.command,
+        &group.plan.endpoint,
+        args,
+        timeout,
+        cancelled,
+    )?;
+    if status.success() {
+        return Ok(());
+    }
+    save_output(directory, "stderr", &stderr)?;
+    Err(process::failed(
+        args,
+        started.elapsed(),
+        timeout,
+        status,
+        &stderr,
+    ))
+}
+
 #[cfg(unix)]
 fn execute(
     group: &Group,
@@ -1091,9 +1160,10 @@ fn execute(
         container: container.clone(),
         directory: format!("/tmp/.hub-exec-{generation}-{index}"),
     };
-    // Prerequisites fail before remote authority is journaled or a user command
-    // is submitted. GNU timeout owns a finite process group on the daemon host.
-    check_prerequisites(group, container, deadline, cancelled)?;
+    // Prerequisites, including the remote folder, fail before remote authority is
+    // journaled or a user command is submitted, so they never retain the group.
+    // GNU timeout owns a finite process group on the daemon host.
+    prepare(group, &remote, directory, deadline, cancelled)?;
     storage::atomic(
         &directory.join(CONTAINER_OPERATION),
         &storage::encode(&remote)?,
@@ -1101,18 +1171,6 @@ fn execute(
     storage::atomic(
         &blocker(group, directory),
         b"remote command completion pending",
-    )?;
-    group.exec(
-        container,
-        &[
-            "/bin/sh",
-            "-c",
-            "umask 077; mkdir -- \"$1\"",
-            "hub",
-            &remote.directory,
-        ],
-        deadline,
-        cancelled,
     )?;
     let seconds = remote_budget(deadline);
     let mut invocation = vec![
@@ -1129,13 +1187,7 @@ fn execute(
         &seconds,
     ];
     invocation.extend(argv.iter().map(String::as_str));
-    process::run(
-        &group.command,
-        &group.plan.endpoint,
-        &invocation,
-        call(deadline)?,
-        cancelled,
-    )?;
+    submit(group, directory, &invocation, deadline, cancelled)?;
     let mut interval = Duration::ZERO;
     let mut last = String::new();
     let code = loop {
@@ -1294,7 +1346,10 @@ pub(crate) fn recover_maintenance(operation: &Maintenance, directory: &Path) -> 
                 "restart container changed",
             ));
         }
-        let deadline = Instant::now() + Duration::from_secs(8);
+        // Docker finishes an accepted restart after its client is gone, and can
+        // spend the container's whole stop grace period before the new start.
+        let grace = resources::container_grace(&group.plan, &group.command, container)?;
+        let deadline = Instant::now() + grace + Duration::from_secs(8);
         loop {
             let state = group.state(container, recovery())?;
             if state["StartedAt"] != intent.started_at && state["Restarting"] != true {

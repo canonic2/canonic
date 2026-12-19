@@ -2,6 +2,7 @@
 
 use super::{Command, Error, Result};
 use std::{
+    borrow::Cow,
     io::Read,
     process::{Command as Process, ExitStatus, Stdio},
     time::{Duration, Instant},
@@ -166,8 +167,8 @@ pub(super) fn failed(
     status: ExitStatus,
     stderr: &[u8],
 ) -> Error {
-    let diagnostic =
-        diagnostic(stderr).unwrap_or("see the execution's private stderr log when available");
+    let diagnostic = diagnostic(stderr)
+        .unwrap_or_else(|| "see the execution's private stderr log when available".into());
     Error::new(
         "compose_failed",
         format!(
@@ -181,7 +182,22 @@ pub(super) fn failed(
     )
 }
 
-fn diagnostic(stderr: &[u8]) -> Option<&'static str> {
+/// The name in Compose's `required variable NAME is missing a value: MESSAGE`.
+/// The message after it is the project's own text and stays private. Compose
+/// accepts more names than Hub's own variables, such as lowercase ones.
+fn missing_variable(text: &str) -> Option<&str> {
+    text.split("required variable ").skip(1).find_map(|rest| {
+        let (name, _) = rest.split_once(" is missing a value")?;
+        (name.len() <= 128
+            && name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
+        .then_some(name)
+    })
+}
+
+fn diagnostic(stderr: &[u8]) -> Option<Cow<'static, str>> {
     const LIMIT: usize = 8192;
     let tail = stderr.len().saturating_sub(LIMIT);
     let head = (tail > 0).then(|| &stderr[..LIMIT]);
@@ -199,6 +215,10 @@ fn diagnostic(stderr: &[u8]) -> Option<&'static str> {
             "Docker reports a container-name conflict",
         ),
         ("permission denied", "Docker reports permission denied"),
+        (
+            "read-only file system",
+            "Docker reports a read-only file system",
+        ),
         (
             "cannot connect to the docker daemon",
             "Docker could not connect to the selected daemon",
@@ -232,10 +252,16 @@ fn diagnostic(stderr: &[u8]) -> Option<&'static str> {
     std::iter::once(&stderr[tail..])
         .chain(head)
         .find_map(|part| {
-            let text = String::from_utf8_lossy(part).to_ascii_lowercase();
+            let text = String::from_utf8_lossy(part);
+            if let Some(name) = missing_variable(&text) {
+                return Some(
+                    format!("Compose reports that the required variable {name} is unset").into(),
+                );
+            }
+            let text = text.to_ascii_lowercase();
             patterns
                 .iter()
-                .find_map(|&(pattern, message)| text.contains(pattern).then_some(message))
+                .find_map(|&(pattern, message)| text.contains(pattern).then_some(message.into()))
         })
 }
 
@@ -454,7 +480,13 @@ pub(super) fn environment(process: &mut Process, command: &Command) {
 }
 
 fn operation(args: &[&str]) -> String {
-    args.iter()
+    // What follows `exec` is the container's own command line.
+    let end = args
+        .iter()
+        .position(|value| *value == "exec")
+        .map_or(args.len(), |at| at + 1);
+    args[..end]
+        .iter()
         .filter(|value| {
             [
                 "compose",
@@ -474,6 +506,10 @@ fn operation(args: &[&str]) -> String {
                 "up",
                 "stop",
                 "rm",
+                "exec",
+                "restart",
+                "pause",
+                "unpause",
             ]
             .contains(value)
         })

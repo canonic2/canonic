@@ -639,6 +639,48 @@ fn missing_bind_reports_the_source_and_service() {
 }
 
 #[test]
+fn a_refused_bind_names_its_source_target_and_reason() {
+    use std::os::unix::fs::symlink;
+    let root = TempDir::new_in("/private/tmp").unwrap();
+    let outside = TempDir::new_in("/private/tmp").unwrap();
+    let unlisted = TempDir::new_in("/private/tmp").unwrap();
+    let missing = root.join("missing");
+    let (base, mut command, mut service) = fixture(root.path());
+    let state = root.join("state");
+    command.environment.insert(
+        "HUB_CACHE_DIR".into(),
+        state.join("workspaces/id/cache").to_string_lossy().into(),
+    );
+    service.allow_external_binds = vec![outside.path().to_string_lossy().into()];
+    let link = root.join("link");
+    symlink(outside.path(), &link).unwrap();
+    let unsupported = "compose_unsupported";
+    for (source, read_only, code, reason) in [
+        (root.path(), false, unsupported, "Hub's private state"),
+        (state.as_path(), false, unsupported, "Hub's private state"),
+        (outside.path(), false, unsupported, "must be read-only"),
+        (unlisted.path(), false, unsupported, "mount it read-only"),
+        (unlisted.path(), true, unsupported, "outside the checkout"),
+        (missing.as_path(), false, "compose_input_missing", "missing"),
+        (link.as_path(), false, "compose_path", "redirects"),
+    ] {
+        let mut plan = base.clone();
+        plan.model["services"]["db"]["volumes"] = json!([
+            {"type":"tmpfs","target":"/scratch"},
+            {"type":"bind","source":source,"target":"/app/data","read_only":read_only}
+        ]);
+        let error = validate(&mut plan, &command, &service, &BTreeMap::new()).unwrap_err();
+        assert_eq!(error.code, code, "{error}");
+        for part in [source.to_str().unwrap(), "/app/data", reason] {
+            assert!(error.message.contains(part), "{error}");
+        }
+        assert_eq!(error.context["field"], "services/db/volumes/bind/source");
+        assert_eq!(error.context["path"], json!(source));
+        assert_eq!(error.context["mount_target"], "/app/data");
+    }
+}
+
+#[test]
 fn local_builds_and_owned_bind_inputs_are_pinned() {
     let root = TempDir::new_in("/private/tmp").unwrap();
     let (mut plan, command, service) = fixture(root.path());

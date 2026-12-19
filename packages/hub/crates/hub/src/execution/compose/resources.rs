@@ -20,6 +20,14 @@ const CLEANUP_BUDGET: Duration = Duration::from_mins(3);
 /// Longest single Docker call within a cleanup pass.
 #[cfg(unix)]
 const CLEANUP_CALL: Duration = Duration::from_mins(1);
+/// Docker's stop grace period for a container that does not set its own.
+#[cfg(unix)]
+const DEFAULT_GRACE: Duration = Duration::from_secs(10);
+/// Longest stop grace period Hub waits out in one attempt. Docker keeps stopping
+/// a container after its client leaves, so a later attempt settles a longer or
+/// unlimited one.
+#[cfg(unix)]
+const MAX_GRACE: Duration = Duration::from_mins(10);
 
 /// How long Docker calls may take: an optional shared deadline and a limit per call.
 #[derive(Clone, Copy)]
@@ -1137,7 +1145,7 @@ pub(super) fn cleanup(
     // The pass verifies the engine once, here. Each removal then matches the
     // exact receipted identity (ID, creation time, owner and generation
     // labels), which another daemon at the same endpoint cannot present.
-    let budget = Budget::cleanup();
+    let mut budget = Budget::cleanup();
     // A mismatched shared-memory size blocks readiness but does not change
     // which exact owned objects this pass can remove.
     let (live, _) = inspect_inner(plan, command, budget, Inspection::Ownership)?;
@@ -1152,7 +1160,7 @@ pub(super) fn cleanup(
     journal(saved)?;
     let mut errors = Vec::new();
     for object in live.containers.values() {
-        if let Err(error) = remove_container(plan, command, object, budget) {
+        if let Err(error) = remove_container(plan, command, object, &mut budget) {
             errors.push(error);
         }
     }
@@ -1343,14 +1351,42 @@ fn rows(bytes: &[u8]) -> Result<Vec<Value>> {
         .collect()
 }
 
+/// The stop grace period Docker applies to an inspected container, at most
+/// [`MAX_GRACE`]. A negative `StopTimeout` means no limit.
+#[cfg(unix)]
+fn stop_grace(container: &Value) -> Duration {
+    container["Config"]["StopTimeout"]
+        .as_i64()
+        .map_or(DEFAULT_GRACE, |seconds| {
+            u64::try_from(seconds).map_or(MAX_GRACE, Duration::from_secs)
+        })
+        .min(MAX_GRACE)
+}
+
+/// The stop grace period of one exact owned container.
+#[cfg(unix)]
+pub(super) fn container_grace(plan: &Plan, command: &Command, object: &Object) -> Result<Duration> {
+    let actual = inspect_batch(
+        plan,
+        command,
+        "container",
+        &[&object.id],
+        OBSERVATION_CALL,
+        &|| false,
+    )?;
+    Ok(stop_grace(&actual[0]))
+}
+
 /// Stops and removes one receipted container within the cleanup pass's
-/// `budget`; [`cleanup`] verified the engine before the pass.
+/// `budget`; [`cleanup`] verified the engine before the pass. The container's
+/// own stop grace period extends the pass, so waiting for an application to
+/// shut down takes nothing from the engine's time.
 #[cfg(unix)]
 fn remove_container(
     plan: &Plan,
     command: &Command,
     object: &Object,
-    budget: Budget<'_>,
+    budget: &mut Budget<'_>,
 ) -> Result<()> {
     let actual = plan.json_with_timeout(
         command,
@@ -1372,14 +1408,23 @@ fn remove_container(
             &|| false,
         )?;
     }
-    for args in [
-        &["container", "stop", "--time", "5", &object.id][..],
+    let grace = stop_grace(&actual[0]);
+    let stop = budget.remaining()? + grace;
+    budget.deadline = budget.deadline.map(|at| at + grace);
+    super::process::run(
+        command,
+        &plan.endpoint,
+        &["container", "stop", &object.id],
+        stop,
+        &|| false,
+    )?;
+    super::process::run(
+        command,
+        &plan.endpoint,
         &["container", "rm", &object.id],
-    ] {
-        super::process::run(command, &plan.endpoint, args, budget.remaining()?, &|| {
-            false
-        })?;
-    }
+        budget.remaining()?,
+        &|| false,
+    )?;
     Ok(())
 }
 

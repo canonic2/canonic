@@ -1670,6 +1670,7 @@ fn fatal_guard_issue(issues: &[String], exec_probe: bool) -> Option<(&str, &str)
                     code,
                     "compose_engine_unavailable"
                         | "compose_engine_changed"
+                        | "compose_failed"
                         | "exec_prerequisite_missing"
                         | "compose_direct_exec_unverified"
                 ) || message.starts_with("Compose startup: ")

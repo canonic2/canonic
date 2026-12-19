@@ -141,8 +141,39 @@ fn public_diagnostics_classify_errors_after_long_compose_progress() {
     let mut stderr = "pulling image\n".repeat(1024);
     stderr.push_str("error getting credentials: docker-credential-desktop not found\n");
     assert_eq!(
-        diagnostic(stderr.as_bytes()),
+        diagnostic(stderr.as_bytes()).as_deref(),
         Some("Docker could not retrieve registry credentials")
+    );
+}
+
+#[test]
+fn a_missing_compose_variable_is_named_without_its_private_message() {
+    let named = diagnostic(
+        b"error while interpolating services.db.environment.TOKEN: required variable API_TOKEN is missing a value: ask ops@example.com\n",
+    )
+    .unwrap();
+    assert!(named.contains("API_TOKEN"), "{named}");
+    assert!(!named.contains("ops@example.com"), "{named}");
+    let lowercase = diagnostic(b"required variable _db_password is missing a value\n").unwrap();
+    assert!(lowercase.contains("_db_password"), "{lowercase}");
+    // Text that is not a plain variable name is never repeated.
+    let unnamed =
+        diagnostic(b"required variable private text here is missing a value: x\n").unwrap();
+    assert_eq!(
+        unnamed,
+        "Compose reports a required interpolation variable is unset"
+    );
+}
+
+#[test]
+fn failures_name_the_docker_operation_without_the_container_command() {
+    assert_eq!(
+        operation(&["container", "exec", "id", "yarn", "build"]),
+        "container exec"
+    );
+    assert_eq!(
+        operation(&["container", "restart", "id"]),
+        "container restart"
     );
 }
 

@@ -818,16 +818,28 @@ fn validate_model(
                         .into_iter()
                         .filter_map(|key| command.environment.get(key).map(PathBuf::from))
                         .find(|root| Path::new(source).starts_with(root));
-                    if command
+                    let target = mount["target"].as_str().unwrap_or_default();
+                    if let Some(private) = command
                         .environment
                         .get("HUB_CACHE_DIR")
                         .and_then(|cache| private_state(Path::new(cache)))
-                        .is_some_and(|private| {
+                        .filter(|private| {
                             private.starts_with(source)
                                 || (Path::new(source).starts_with(private) && owned.is_none())
                         })
                     {
-                        return refusal(&format!("{field}/volumes/bind/source"));
+                        return Err(bind_context(
+                            Error::new(
+                                "compose_unsupported",
+                                format!(
+                                    "{field}/volumes/bind/source: mounting {source} at {target} would expose Hub's private state in {} to the container. Mount a folder that neither contains nor is inside it; to share Hub's own data, use HUB_DATA_DIR, HUB_CONFIG_DIR or HUB_CACHE_DIR.",
+                                    private.display()
+                                ),
+                            ),
+                            &field,
+                            source,
+                            target,
+                        ));
                     }
                     // Existing checkout inputs only. Owned state mounts are added explicitly below.
                     let root = if Path::new(source).starts_with(&command.cwd.path) {
@@ -840,11 +852,16 @@ fn validate_model(
                         external_bind_root(service, command, Path::new(source))
                     {
                         if mount["read_only"] != true {
-                            return Err(Error::new(
-                                "compose_unsupported",
-                                format!(
-                                    "{field}/volumes/bind/source: an external bind listed in allow_external_binds must be read-only. No override: mount it read-only or use a borrowed service."
+                            return Err(bind_context(
+                                Error::new(
+                                    "compose_unsupported",
+                                    format!(
+                                        "{field}/volumes/bind/source: {source}, mounted at {target}, is listed in allow_external_binds and must be read-only. No override: mount it read-only or use a borrowed service."
+                                    ),
                                 ),
+                                &field,
+                                source,
+                                target,
                             ));
                         }
                         adaptations.insert(format!(
@@ -852,33 +869,42 @@ fn validate_model(
                         ));
                         root
                     } else {
-                        let field = format!("{field}/volumes/bind/source");
+                        let at = format!("{field}/volumes/bind/source");
+                        let reason = format!(
+                            "{source}, mounted at {target}, is outside the checkout and Hub data"
+                        );
                         let key = format!("allow_external_binds: [{source}]");
-                        if mount["read_only"] != true {
-                            return Err(unsupported(
-                                &field,
-                                "outside the checkout and Hub data; mount it read-only before allowlisting",
+                        if mount["read_only"] == true {
+                            permit(
+                                service,
+                                &at,
+                                &reason,
+                                &key,
+                                &mut adaptations,
+                                &mut check_warnings,
+                            )
+                        } else {
+                            Err(unsupported(
+                                &at,
+                                &format!("{reason}; mount it read-only before allowlisting"),
                                 Some(&key),
-                            ));
+                            ))
                         }
-                        permit(
-                            service,
-                            &field,
-                            "outside the checkout and Hub data",
-                            &key,
-                            &mut adaptations,
-                            &mut check_warnings,
-                        )?;
+                        .map_err(|error| bind_context(error, &field, source, target))?;
                         PathBuf::from(source)
                     };
                     pin(plan, Path::new(source), &root).map_err(|mut error| {
-                        if error.code == "compose_input_missing" {
-                            error.message = format!(
-                                "{field} bind source {source} is missing. Prepare this path in the workspace before running the Compose target."
-                            );
-                            error.context.insert("field".into(), json!(format!("{field}/volumes/bind/source")));
-                        }
-                        error
+                        error.message = if error.code == "compose_input_missing" {
+                            format!(
+                                "{field} bind source {source}, mounted at {target}, is missing. Prepare this path in the workspace before running the Compose target."
+                            )
+                        } else {
+                            format!(
+                                "{field} bind source {source}, mounted at {target}: {}",
+                                error.message
+                            )
+                        };
+                        bind_context(error, &field, source, target)
                     })?;
                     if let Some(options) = mount.get("bind") {
                         fields(
@@ -1390,6 +1416,19 @@ pub(super) fn unsupported(field: &str, reason: &str, override_key: Option<&str>)
         |key| format!("To allow this: {key}"),
     );
     Error::new("compose_unsupported", format!("{field}: {reason}. {next}"))
+}
+
+/// Identifies the refused mount of the service at `field` for callers that read
+/// the error's context instead of its message.
+fn bind_context(mut error: Error, field: &str, source: &str, target: &str) -> Error {
+    for (key, value) in [
+        ("field", format!("{field}/volumes/bind/source").as_str()),
+        ("path", source),
+        ("mount_target", target),
+    ] {
+        error.context.insert(key.into(), json!(value));
+    }
+    error
 }
 
 fn external_bind_root(service: &Service, command: &Command, source: &Path) -> Option<PathBuf> {
