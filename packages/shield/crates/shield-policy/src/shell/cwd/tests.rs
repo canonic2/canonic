@@ -96,6 +96,7 @@ fn ordinary_relative_cd_uses_cwd_unless_directory_search_is_reported_or_changed(
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn unreported_shell_local_cdpath_is_outside_the_preview_contract() {
     let root = fixture();
@@ -238,6 +239,7 @@ fn previous_directory_failure_scope_and_mutation_do_not_reuse_unproved_bookkeepi
     assert_eq!(commands(&result, "acme")[0]["cwd"], base.to_str().unwrap());
 }
 
+#[cfg(unix)]
 #[test]
 fn previous_logical_directory_is_resolved_fresh_when_its_symlink_changes() {
     let root = fixture();
@@ -267,6 +269,87 @@ fn previous_logical_directory_is_resolved_fresh_when_its_symlink_changes() {
             "{result}"
         );
         assert_eq!(commands(&result, "acme")[0]["context"]["cwd_known"], true);
+    }
+}
+
+#[test]
+fn windows_targets_name_the_folder_git_bash_changes_to() {
+    for (target, expected) in [
+        ("sub", Some("sub")),
+        ("./sub/deep", Some("./sub/deep")),
+        (r"sub\deep", Some(r"sub\deep")),
+        ("..", Some("..")),
+        ("/c", Some("c:/")),
+        ("/c/", Some("c:/")),
+        ("/c/Users/acme", Some("c:/Users/acme")),
+        ("/D/acme", Some("D:/acme")),
+        ("C:/acme", Some("C:/acme")),
+        (r"C:\acme", Some(r"C:\acme")),
+        // Other mounts, network paths and drive-relative names.
+        ("/", None),
+        ("/tmp/acme", None),
+        ("/cc/acme", None),
+        (r"/c\acme", None),
+        ("//server/share", None),
+        (r"\acme", None),
+        (r"\\?\C:\acme", None),
+        ("C:", None),
+        ("C:acme", None),
+        // Names Windows aliases to another entry.
+        ("sub.", None),
+        ("sub /deep", None),
+        ("/c/acme./sub", None),
+        ("sub:stream", None),
+        ("...", None),
+    ] {
+        assert_eq!(
+            super::windows_target(target).as_deref(),
+            expected,
+            "{target}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_drive_paths_resolve_in_every_git_bash_spelling() {
+    let root = fixture();
+    let base = root.path().canonicalize().unwrap();
+    let native = base.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+    let forward = native.replace('\\', "/");
+    let (drive, rest) = forward.split_once(':').unwrap();
+    let mount = format!("/{}{rest}", drive.to_lowercase());
+    for folder in [native, &forward, &mount] {
+        for mode in ["", "-L ", "-P "] {
+            let source = format!("cd {mode}'{folder}/sub' && acme read | tail -1");
+            let value = analyze(&source, root.path());
+            let acme = commands(&value, "acme");
+            assert_eq!(
+                acme[0]["cwd"],
+                base.join("sub").to_str().unwrap(),
+                "{source}: {value}"
+            );
+            assert_eq!(acme[0]["decision"], "allow", "{source}: {value}");
+        }
+    }
+    // A folder outside the project is known, and refused as such.
+    let outside = assert_fs::TempDir::new().unwrap();
+    let source = format!("cd '{}' && acme read", outside.path().display());
+    let value = analyze(&source, root.path());
+    let acme = commands(&value, "acme");
+    assert_eq!(acme[0]["context"]["cwd_known"], true, "{value}");
+    assert_eq!(acme[0]["decision"], "deny", "{value}");
+    for source in [
+        "cd /tmp && acme read",
+        "cd -P ./sub/../sub && acme read",
+        "cd 'sub.' && acme read",
+    ] {
+        let value = analyze(source, root.path());
+        assert_eq!(
+            commands(&value, "acme")[0]["context"]["cwd_known"],
+            false,
+            "{source}: {value}"
+        );
     }
 }
 
@@ -412,6 +495,7 @@ fn subshells_background_functions_and_lastpipe_preserve_directory_scope() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn logical_and_physical_cd_preserve_symlink_parent_semantics() {
     let root = fixture();
@@ -461,6 +545,7 @@ fn logical_and_physical_cd_preserve_symlink_parent_semantics() {
     assert_eq!(commands(&unknown, "acme")[0]["context"]["cwd_known"], false);
 }
 
+#[cfg(unix)]
 #[test]
 fn implicit_cd_does_not_infer_the_hosts_logical_shell_mode() {
     let root = fixture();
@@ -784,6 +869,7 @@ fn directory_alternative_widening_and_observation_limits_are_bounded() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn cd_into_a_folder_created_earlier_in_the_command_resolves_through_its_parent() {
     fn redirect(value: &Value) -> &Value {

@@ -7708,19 +7708,11 @@ fn grep_glob_rewrite_quotes_only_the_filter_value() {
         "grep -rnE 'acme|example' src --include=*.rs --include=*.mjs | grep -v dist | grep acme",
         "grep -rn acme src --include=*.rs 2>/dev/null | grep acme",
         "grep -rn acme src --include=*.rs && grep -rn acme src --include=*.mjs",
+        "cd src && grep -rn acme . --include=*.rs | grep acme",
         "for word in acme example; do grep -rn \"$word\" src --include=*.rs; done",
     ] {
         let value = call(root, "claude", source);
         assert!(!value.to_string().contains("wildcard"), "{source}: {value}");
-        assert_permitted(&value, "claude");
-    }
-    // Windows does not resolve `cd`, so the folder the shell lists is unknown.
-    let source = "cd src && grep -rn acme . --include=*.rs | grep acme";
-    let value = call(root, "claude", source);
-    if cfg!(windows) {
-        assert!(reason(&value).contains("--include='*.rs'"), "{value}");
-    } else {
-        assert!(!value.to_string().contains("wildcard"), "{value}");
         assert_permitted(&value, "claude");
     }
     // A stage that may change files can create the name the filter matches.

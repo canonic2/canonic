@@ -1,11 +1,14 @@
 //! Finite success/failure directory alternatives, separate from policy decisions.
 use super::State;
 use crate::policy::Error;
-use std::path::{Component, Path, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Component, Path, PathBuf},
+};
 
 const MAX_ALTERNATIVES: usize = 8;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -176,6 +179,56 @@ fn logical(path: &Path) -> Option<PathBuf> {
     result.is_absolute().then_some(result)
 }
 
+/// The Windows folder that Git Bash changes to for `target`, with a `/c/` drive
+/// mount spelled `C:/`. `None` when Windows could name another folder: other
+/// POSIX mounts, network and drive-relative paths, and names it aliases.
+fn windows_target(target: &str) -> Option<Cow<'_, str>> {
+    let (native, names) = match target.as_bytes() {
+        [b'/', letter] if letter.is_ascii_alphabetic() => {
+            (Cow::Owned(format!("{}:/", char::from(*letter))), "")
+        }
+        [b'/', letter, b'/', ..] if letter.is_ascii_alphabetic() => {
+            let names = &target[2..];
+            (
+                Cow::Owned(format!("{}:{names}", char::from(*letter))),
+                names,
+            )
+        }
+        [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic() => {
+            (Cow::Borrowed(target), &target[2..])
+        }
+        [b'/' | b'\\', ..] => return None,
+        _ => (Cow::Borrowed(target), target),
+    };
+    // Windows drops trailing dots and spaces, and reads `:` as a stream.
+    names
+        .split(['/', '\\'])
+        .all(|name| {
+            matches!(name, "." | "..")
+                || !name.ends_with(['.', ' '])
+                    && !name.contains(|character: char| {
+                        character.is_control() || ":*?\"<>|".contains(character)
+                    })
+        })
+        .then_some(native)
+}
+
+/// The folder that the submitted `cd` operand names, with `-` as the previous one.
+fn target_folder<'a>(
+    submitted: &'a str,
+    current: &'a Directory,
+    environment_unknown: bool,
+) -> Option<Cow<'a, str>> {
+    if submitted == "-" {
+        let previous = current.previous.as_deref()?;
+        (!environment_unknown).then_some(Cow::Borrowed(previous))
+    } else if cfg!(windows) {
+        windows_target(submitted)
+    } else {
+        Some(Cow::Borrowed(submitted))
+    }
+}
+
 pub(super) fn resolve(
     words: &[String],
     state: &State,
@@ -185,7 +238,6 @@ pub(super) fn resolve(
 ) -> Result<Option<Directory>, Error> {
     if state.cwd_unknown
         || state.filesystem_unknown && !state.directories_only
-        || cfg!(windows)
         || words.first().is_none_or(|name| name != "cd")
     {
         return Ok(None);
@@ -210,17 +262,10 @@ pub(super) fn resolve(
     let [submitted] = arguments else {
         return Ok(None);
     };
-    let target = if submitted == "-" {
-        if state.environment_unknown {
-            return Ok(None);
-        }
-        let Some(previous) = current.previous.as_ref() else {
-            return Ok(None);
-        };
-        previous
-    } else {
-        submitted
+    let Some(target) = target_folder(submitted, current, state.environment_unknown) else {
+        return Ok(None);
     };
+    let target = target.as_ref();
     if target.is_empty() || target.starts_with('-') || (!explicit && state.environment_unknown) {
         return Ok(None);
     }
@@ -239,6 +284,16 @@ pub(super) fn resolve(
     // The host may have inherited `set -P`; reported variables do not prove
     // its shell option state. Parent traversal needs an explicit mode.
     if parent && !explicit {
+        return Ok(None);
+    }
+    // Windows applies `..` by name, before following a link it comes after.
+    if cfg!(windows)
+        && physical
+        && path
+            .components()
+            .skip_while(|part| matches!(part, Component::ParentDir | Component::CurDir))
+            .any(|part| part == Component::ParentDir)
+    {
         return Ok(None);
     }
     let current_logical = (!state.environment_unknown)
