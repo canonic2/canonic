@@ -1618,7 +1618,7 @@ single event, then add `query.cursor` for the next page.
 Use `nextCursor` for the next read, or submit `nextRequest`. Omit `cursor` to start at the oldest available
 record. Optional filters are `page`, `worker`, `kind`, `levels`, `resourceTypes`,
 `requestId` and `webSocketId`; `limit` defaults to
-50 and accepts 1–100. Pages stop at 7,000 bytes of serialized events. `nextCursor`
+50, or 1 with `latest`, and accepts 1–100. Pages stop at 7,000 bytes of serialized events. `nextCursor`
 is null at the current end. Filters must remain unchanged between pages.
 
 For example, `query:{kind:"console",levels:["error","warning"]}` selects console
@@ -1638,9 +1638,20 @@ Reads also accept an exact reported `method`, an HTTP `status` (100–599) and a
 exact redacted network/location `url`. Method matching preserves case. To select
 the last observed POST/409 response, use
 `query:{page:PAGE,kind:"response",method:"POST",status:409,latest:true}`.
-This returns at most one record and advances `nextCursor` to the checked window
-end, including when nothing matches. HTTP observations require separate
+Add a `limit` to read the last several matches instead, oldest first:
+`query:{kind:"request",method:"POST",latest:true,limit:3}`. `nextCursor` is null.
+When the matches don't fit the page's byte budget, the newest ones are returned
+with `latestTruncated:true`. HTTP observations require separate
 application-outcome verification.
+
+Request URLs omit their query string, and `queryOmitted:true` marks the requests
+that have one. To tell apart requests that differ only there, add
+`includeQuery:true`: URLs then include the query, and `url` can match one exactly,
+as in `query:{includeQuery:true,url:"https://example.com/api?page=2"}`. Without a
+query, `url` still matches every variant. Query strings can contain tokens and
+other private data, so keep them out of shared reports. Credentials and fragments
+stay omitted, and a query cut at 2048 bytes reports `queryTruncated:true`. This
+covers HTTP requests; WebSocket and console URLs never include a query.
 
 Use inclusive `through:END_SEQUENCE` to close a step's observed range and follow
 opaque cursors with unchanged filters. Omitted `through` uses the latest
@@ -1694,7 +1705,8 @@ raw stack text can reveal private application data even with `includeText:false`
 Stacks are limited to 2048 encoded bytes; Chrome retains at most 16 frames and
 four async-parent levels without fetching source text or remote parent stacks.
 Headers, cookies and request/response bodies are omitted;
-Metadata URLs omit credentials, query strings and fragments. URL paths can still contain
+Metadata URLs omit credentials, fragments and, unless `includeQuery` is set, query
+strings. URL paths can still contain
 private application data. Console argument objects are released by default.
 
 Diagnostic history covers the pinned SDK's `Page.consoleMessages()`,
@@ -2548,10 +2560,23 @@ stays the default view.
 For private body evidence, set `options:{body:"request"}` or `body:"response"`.
 `maxBytes` defaults to 65536 and accepts up to 1048576. Bytes are saved as an
 unredacted private `decoded-http-payload` artifact; the result contains its path,
-size and digest. Response inspection requires completion and never repeats the
-request. Chrome uses its bounded CDP response cache (262144 bytes per resource);
-evicted or unavailable payloads return `BODY_UNAVAILABLE`. The unchanged
-Firefox/WebKit driver materializes whole responses, so Testrun requires a known,
+size, digest and the declared `contentType`. JSON is saved as `.json` and other
+declared text as `.txt`, so you can open the file directly; everything else is
+`.bin`. The bytes are never changed. Response inspection requires completion and
+never repeats the request. Chrome uses its bounded CDP response cache
+(262144 bytes per resource). A body that is no longer available returns
+`BODY_UNAVAILABLE` with a `reason` and a `nextAction`.
+
+Chrome drops response bodies when the page navigates. To read them afterwards,
+for example for a request that triggers a redirect to another page, start with
+`{operation:"diagnostics_start", context:REFERENCE, retainResponseBodies:true}`
+before the journey. Chrome then keeps up to 16 MiB of bodies per target, up to
+1 MiB each, until `diagnostics_stop` or a start without the option.
+`responseBodiesRetained` in diagnostics results reports the current setting.
+Firefox, WebKit and a Chrome that lacks this storage refuse the option with
+`BODY_RETENTION_UNSUPPORTED`. Redirect responses have no readable body.
+
+The unchanged Firefox/WebKit driver materializes whole responses, so Testrun requires a known,
 uncompressed Content-Length before asking for a response body. Unknown size and
 compressed responses return `BODY_SIZE_UNAVAILABLE` or
 `BODY_DECOMPRESSION_BOUND_UNAVAILABLE`.
@@ -2823,8 +2848,12 @@ that choice survives stop/start in the same context. Set `enabled:true` to
 resume retention for subsequent requests. A new context starts with the default.
 Copies survive source page/context closure and disabling capture. Release one
 with `http_request_input_remove` and its `sourceRequestId`; already dispatched
-requests keep their own copy. Connection cleanup releases all copies. Capture
-refuses without eviction at 512 inputs or 32 MiB total; each body is limited to
+requests keep their own copy. Connection cleanup releases all copies. Testrun
+keeps the newest 512 inputs, up to 32 MiB in total, and releases the oldest ones
+to make room. A released request reports `requestInputAvailable:false` with
+`HTTP_REQUEST_INPUT_EVICTED`, and `evictedRequestInputs` in diagnostics results
+counts them. Read a body you need before many more requests follow it. Each body
+is limited to
 1 MiB, headers to 64/16 KiB and URLs to 4096 bytes. Routine diagnostic records
 contain availability and refusal codes rather than retained headers/body bytes.
 Valid route continuation/fallback overrides update the retained request's URL,
@@ -2834,8 +2863,9 @@ duplicate names are joined as in the pinned SDK. An empty header list or body
 replaces the previous value. Already dispatched HTTP copies keep their earlier
 snapshot. A source that has not yet reached diagnostics reports
 `HTTP_REQUEST_INPUT_NOT_READY` before consuming its callback; wait for its request
-event before retrying. An update exceeding retention bounds makes future copies
-unavailable rather than returning stale values, without evicting other inputs.
+event before retrying. An update keeps its input as the newest one and can release
+the oldest others. One that exceeds a single input's bounds makes future copies
+unavailable rather than returning stale values.
 
 Request-body reads use retained bytes when present and report
 `requestBodyFidelity:"binary-request-initializer"` or

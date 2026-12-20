@@ -135,6 +135,9 @@ fn lifecycle(error: super::session::Error) -> Error {
             "Declare every storage type the snapshot's origins carry in its included section"
         }
         "CACHE_STORAGE_UNSUPPORTED" => "Cache Storage is available on Chrome only",
+        "BODY_RETENTION_UNSUPPORTED" => {
+            "This browser can't retain response bodies across navigation; start without retainResponseBodies and read each body before navigating"
+        }
         "CACHE_STORAGE_PAGE_REQUIRED" => {
             "Open a page in the context with page_create, then read its Cache Storage"
         }

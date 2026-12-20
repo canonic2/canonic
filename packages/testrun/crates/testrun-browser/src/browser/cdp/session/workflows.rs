@@ -1040,8 +1040,11 @@ impl Worker {
                 )
                 .await
             }
-            Request::DiagnosticsStart { context } => {
-                self.diagnostics_subscribe(id, context, true, deadline)
+            Request::DiagnosticsStart {
+                context,
+                retain_response_bodies,
+            } => {
+                self.diagnostics_start(id, context, retain_response_bodies, deadline)
                     .await
             }
             Request::DiagnosticsStop { context } => {

@@ -352,6 +352,7 @@ impl Worker {
         self.closed.insert(reference, kind);
         if kind == Kind::Context {
             self.request_inputs.close_context(reference);
+            self.diagnostics.close_context(reference);
         }
         self.http_state.close(reference, kind);
         Ok(())

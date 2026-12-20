@@ -65,6 +65,11 @@ pub(super) fn validate_engine(
         }
         // CPU and network throttling are native Chrome emulation only.
         Request::PageEmulateThrottling { .. } => Err("THROTTLING_UNSUPPORTED".into()),
+        // The pinned driver reads bodies from the engine's own page cache.
+        Request::DiagnosticsStart {
+            retain_response_bodies: true,
+            ..
+        } => Err("BODY_RETENTION_UNSUPPORTED".into()),
         // The pinned driver has no Cache Storage API.
         Request::ContextCacheStorageRead { .. } | Request::ContextCacheStorageDelete { .. } => {
             Err("CACHE_STORAGE_UNSUPPORTED".into())
@@ -996,7 +1001,11 @@ impl Host {
             Request::RecordingStop { recording } => {
                 self.recording_result(recording, true, deadline).await
             }
-            Request::DiagnosticsStart { context } => {
+            Request::DiagnosticsStart {
+                retain_response_bodies: true,
+                ..
+            } => Err("BODY_RETENTION_UNSUPPORTED".into()),
+            Request::DiagnosticsStart { context, .. } => {
                 self.diagnostics_subscribe(context, true, deadline).await
             }
             Request::DiagnosticsStop { context } => {
@@ -1665,8 +1674,8 @@ impl Host {
         let copy = crate::browser::network::write_body(
             self.journal.directory(),
             context,
-            Uuid::new_v4(),
-            crate::browser::network::BodySide::Response,
+            (Uuid::new_v4(), crate::browser::network::BodySide::Response),
+            None,
             &bytes,
             crate::browser::network::MAX_BODY,
         )?;

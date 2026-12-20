@@ -36,7 +36,12 @@ impl Host {
         } else {
             None
         };
-        let mut result = json!({"context":context,"requestId":request_id,"url":crate::browser::diagnostics::url(request["url"].as_str().unwrap_or("")),"method":request["method"],"resourceType":request["resourceType"],"complete":complete,"status":response.as_ref().map(|(_,value)|value["status"].clone()),"headersIncluded":options.headers,"bodyIncluded":options.body.is_some(),"source":"playwright-owned-request"});
+        let mut result = json!({"context":context,"requestId":request_id,"method":request["method"],"resourceType":request["resourceType"],"complete":complete,"status":response.as_ref().map(|(_,value)|value["status"].clone()),"headersIncluded":options.headers,"bodyIncluded":options.body.is_some(),"source":"playwright-owned-request"});
+        crate::browser::diagnostics::record_url(&mut result, request["url"].as_str().unwrap_or(""));
+        crate::browser::diagnostics::project_url(
+            result.as_object_mut().expect("Network read"),
+            false,
+        );
         self.network_request_relations(&connection, &request, request_id, &mut result)
             .await?;
         result["statusText"] = response
@@ -73,34 +78,25 @@ impl Host {
                     &request,
                     &mut result,
                 )?,
+                BodySide::Response if !complete => return Err("BODY_NOT_FINISHED".into()),
                 BodySide::Response => {
-                    if !complete {
-                        return Err("BODY_NOT_FINISHED".into());
-                    }
-                    let (response, initializer) = response.as_ref().ok_or("BODY_UNAVAILABLE")?;
-                    // This pinned driver materializes the whole response. Refuse
-                    // unknown or compressed sizes before asking it to allocate.
-                    network::bounded_identity_length(&initializer["headers"], options.max_bytes)?;
-                    connection
-                        .retained(response, "body", json!({}), deadline, false)
+                    let response = response.as_ref().ok_or("BODY_UNAVAILABLE")?;
+                    Self::network_response_body(&connection, response, options.max_bytes, deadline)
                         .await?
-                        .ok_or("MISSING_RESULT")?["binary"]
-                        .as_str()
-                        .ok_or("BODY_UNAVAILABLE")?
-                        .to_owned()
                 }
             };
-            if encoded.len() > options.max_bytes.div_ceil(3) * 4 {
-                return Err("BODY_BOUNDS".into());
-            }
-            let bytes = STANDARD
-                .decode(encoded)
-                .map_err(|_| Error::from("BACKEND_PROTOCOL"))?;
+            let bytes = decode_driver_body(&encoded, options.max_bytes)?;
+            let headers = match side {
+                BodySide::Request => &request["headers"],
+                BodySide::Response => response
+                    .as_ref()
+                    .map_or(&Value::Null, |(_, value)| &value["headers"]),
+            };
             let artifact = network::write_body(
                 self.journal.directory(),
                 context,
-                request_id,
-                side,
+                (request_id, side),
+                network::header(headers, "content-type"),
                 &bytes,
                 options.max_bytes,
             )?;
@@ -111,6 +107,24 @@ impl Host {
                 .insert(artifact)?;
         }
         Ok(result)
+    }
+    /// A finished response's base64 body from the pinned driver.
+    async fn network_response_body(
+        connection: &Connection,
+        (response, initializer): &(crate::browser::objects::ObjectRef, Value),
+        max_bytes: usize,
+        deadline: Instant,
+    ) -> Result<String, Error> {
+        // This pinned driver materializes the whole response. Refuse unknown
+        // or compressed sizes before asking it to allocate.
+        network::bounded_identity_length(&initializer["headers"], max_bytes)?;
+        Ok(connection
+            .retained(response, "body", json!({}), deadline, false)
+            .await?
+            .ok_or("MISSING_RESULT")?["binary"]
+            .as_str()
+            .ok_or("BODY_UNAVAILABLE")?
+            .to_owned())
     }
     async fn network_response(
         connection: &Connection,
@@ -154,7 +168,9 @@ impl Host {
                     result["requestBodyFidelity"] = json!(snapshot.body_fidelity());
                     STANDARD.encode(body)
                 }
-                Err(_) if inputs.enabled(context) => return Err("BODY_UNAVAILABLE".into()),
+                Err(error) if inputs.enabled(context) => {
+                    return Err(network::input_unavailable(&error));
+                }
                 Err(_) => {
                     result["requestBodyFidelity"] = json!("sdk-wire-initializer");
                     request["postData"].as_str().unwrap_or("").to_owned()
@@ -305,4 +321,14 @@ impl Host {
             .forget(id);
         Ok(json!({"evidenceId":id,"removed":true}))
     }
+}
+
+/// Decodes the driver's base64 body, refusing more than `max_bytes`.
+fn decode_driver_body(encoded: &str, max_bytes: usize) -> Result<Vec<u8>, Error> {
+    if encoded.len() > max_bytes.div_ceil(3) * 4 {
+        return Err("BODY_BOUNDS".into());
+    }
+    STANDARD
+        .decode(encoded)
+        .map_err(|_| Error::from("BACKEND_PROTOCOL"))
 }

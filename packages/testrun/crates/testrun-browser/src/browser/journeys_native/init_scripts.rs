@@ -116,7 +116,7 @@ async fn run(engine: Engine, mode: Mode) {
     let exercise=std::panic::AssertUnwindSafe(async {
         let ready=settled(&session,session.startup()).await;assert_eq!(ready.outcome,Outcome::Succeeded,"{ready:?}");let ready=ready.result.unwrap();
         let context=serde_json::from_value(ready["context"].clone()).unwrap();let page=serde_json::from_value(ready["page"].clone()).unwrap();
-        successful(&session,Request::DiagnosticsStart{context}).await;
+        successful(&session,Request::DiagnosticsStart{context,retain_response_bodies:false}).await;
         let registered=successful(&session,Request::ContextInitScriptAdd{context,source:"globalThis.AcmeContextInit='Acme context';globalThis.AcmeContextRuns=(globalThis.AcmeContextRuns??0)+1;console.log('Acme context initialization:'+location.hostname+':'+(parent!==self))".into()}).await;
         let context_script=serde_json::from_value(registered["scriptId"].clone()).unwrap();
         let prepared=successful(&session,Request::ContextFrameworkPrepare{context}).await;

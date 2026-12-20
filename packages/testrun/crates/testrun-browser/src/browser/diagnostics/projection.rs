@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) fn read(mut event: Value, query: &Query) -> Value {
     let data = event["data"].as_object_mut().expect("Diagnostic data");
+    project_url(data, query.include_query);
     if !query.include_text {
         data.remove("text");
         data.remove("name");
@@ -39,6 +40,8 @@ pub(super) fn read(mut event: Value, query: &Query) -> Value {
         "ignored",
         "ignoreRules",
         "url",
+        "queryOmitted",
+        "queryTruncated",
         "requestCorrelation",
         "location",
         "sourceTimestamp",

@@ -137,7 +137,7 @@ async fn run(engine: Engine, mode: Mode) {
         let context=serde_json::from_value(ready["context"].clone()).unwrap();let page=serde_json::from_value(ready["page"].clone()).unwrap();
         let navigate=||Request::PageNavigate {page,navigation:Navigation::Goto {url:format!("{}/audit",site.url),wait_until:Load::Load}};
         successful(&session,navigate()).await;
-        let before=successful(&session,Request::DiagnosticsStart {context}).await;
+        let before=successful(&session,Request::DiagnosticsStart {context,retain_response_bodies:false}).await;
         successful(&session,Request::DiagnosticsArgumentsSet {context,enabled:true}).await;
         evaluate(&session,page,"globalThis.acmeArgumentCalls=0;globalThis.acmeLogged={name:'Acme-private-value',big:123n,nested:{answer:42}};Object.defineProperty(acmeLogged,'getter',{enumerable:true,get(){acmeArgumentCalls++;return 17}});console.log('Acme object',acmeLogged);true").await;
         let (group,after)=captured(&session,context,page,before["latestSequence"].as_u64().unwrap()).await;

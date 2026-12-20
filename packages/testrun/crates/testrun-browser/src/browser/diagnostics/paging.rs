@@ -1,19 +1,24 @@
 //! Public diagnostic pages; internal waits retain typed sequence markers.
-use super::{Diagnostics, Query, Reference};
+use super::{Diagnostics, Inputs, Query, Reference};
 use canonic_mcp_kit::page::{Builder, Limits, Position, Request};
 use serde_json::{Value, json};
 
 const PAGE_LIMITS: Limits = Limits {
-    max_bytes: 7000,
+    max_bytes: super::READ_BYTES,
     ..Limits::STANDARD
 };
 
 impl Diagnostics {
-    pub fn page(&self, context: Reference, query: &Query) -> Result<Value, &'static str> {
+    pub fn page(
+        &self,
+        context: Reference,
+        query: &Query,
+        inputs: &Inputs,
+    ) -> Result<Value, &'static str> {
         query.validate()?;
         let request = Request::from_cli(
             query.cursor.as_deref(),
-            Some(query.limit as u64),
+            Some(query.limit() as u64),
             PAGE_LIMITS,
         )
         .map_err(|error| error.code())?;
@@ -45,13 +50,16 @@ impl Diagnostics {
         if through > self.sequence || through < self.evicted_through {
             return Err("invalid_cursor");
         }
-        let latest = self.latest_matching(context, query, after, through);
+        let (start, latest_truncated) = if query.latest {
+            self.latest_start(context, query, (after, through), Some(inputs))
+        } else {
+            (after, false)
+        };
         let mut rows = self.events.iter().filter(|event| {
-            event["sequence"].as_u64().is_some_and(|sequence| {
-                sequence > after
-                    && sequence <= through
-                    && (!query.latest || Some(sequence) == latest)
-            }) && query.matches(context, event)
+            event["sequence"]
+                .as_u64()
+                .is_some_and(|sequence| sequence > start && sequence <= through)
+                && query.matches(context, event)
         });
         let mut builder = Builder::new(
             &scope,
@@ -65,7 +73,7 @@ impl Diagnostics {
             let Some(event) = rows.next() else {
                 break;
             };
-            let projected = self.project_event(context, event, query);
+            let projected = self.project_event(context, event, query, Some(inputs));
             let sequence = event["sequence"].as_u64().expect("sequence");
             if !builder
                 .push(
@@ -91,7 +99,7 @@ impl Diagnostics {
             json!({"operation":"diagnostics_read","context":context,"query":options})
         });
         Ok(
-            json!({"context":context,"events":page.items,"nextCursor":page.next_cursor,"nextRequest":next,"oldestSequence":self.evicted_through,"latestSequence":self.sequence,"observedRange":{"afterSequence":after,"throughSequence":through},"latestOnly":query.latest,"active":self.active(context),"subscriptionPending":self.pending.contains(&context),"forgottenRequestIdentities":self.forgotten_requests,"forgottenWebSocketIdentities":self.forgotten_sockets,"correlation":if query.correlation.is_some(){"source-identity-or-unproven-candidates"}else{"exact-network-identity-only"},"textIncluded":query.include_text,"bodiesIncluded":false,"headersIncluded":false,"dropped":self.dropped,"contentIncluded":false}),
+            json!({"context":context,"events":page.items,"nextCursor":page.next_cursor,"nextRequest":next,"oldestSequence":self.evicted_through,"latestSequence":self.sequence,"observedRange":{"afterSequence":after,"throughSequence":through},"latestOnly":query.latest,"latestTruncated":latest_truncated,"evictedRequestInputs":inputs.evictions(),"active":self.active(context),"subscriptionPending":self.pending.contains(&context),"forgottenRequestIdentities":self.forgotten_requests,"forgottenWebSocketIdentities":self.forgotten_sockets,"correlation":if query.correlation.is_some(){"source-identity-or-unproven-candidates"}else{"exact-network-identity-only"},"textIncluded":query.include_text,"bodiesIncluded":false,"headersIncluded":false,"dropped":self.dropped,"contentIncluded":false}),
         )
     }
 }
@@ -123,18 +131,66 @@ mod tests {
             include_text: true,
             ..Default::default()
         };
-        let page = history.page(context, &query).unwrap();
+        let page = history.page(context, &query, &Inputs::default()).unwrap();
         assert!(page["events"].as_array().unwrap().len() > 1);
         assert!(page["events"].to_string().len() <= PAGE_LIMITS.max_bytes);
 
-        let mut query = Query { limit: 1, ..query };
+        let mut query = Query {
+            limit: Some(1),
+            ..query
+        };
         for sequence in 1..=50 {
-            let page = history.page(context, &query).unwrap();
+            let page = history.page(context, &query, &Inputs::default()).unwrap();
             assert_eq!(page["events"].as_array().unwrap().len(), 1);
             assert_eq!(page["events"][0]["sequence"], sequence);
             assert!(page.to_string().len() < 3500);
             query.cursor = page["nextCursor"].as_str().map(str::to_owned);
             assert_eq!(query.cursor.is_none(), sequence == 50);
         }
+    }
+
+    #[test]
+    fn latest_returns_the_last_matches_in_order_and_keeps_the_newest_when_bytes_run_out() {
+        let mut history = Diagnostics::default();
+        let context = Reference {
+            connection_id: Uuid::new_v4(),
+            id: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+        };
+        for index in 0..20 {
+            let (kind, data) = if index % 2 == 0 {
+                (DiagnosticKind::Request, json!({"method":"POST"}))
+            } else {
+                (DiagnosticKind::Console, json!({"text":"a".repeat(2000)}))
+            };
+            history.push(context, None, kind, data, 0);
+        }
+        let read = |query: Value| {
+            let query = serde_json::from_value(query).unwrap();
+            let page = history.page(context, &query, &Inputs::default()).unwrap();
+            let sequences = page["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|event| event["sequence"].as_u64().unwrap())
+                .collect::<Vec<_>>();
+            (sequences, page)
+        };
+        let (sequences, page) = read(json!({"latest":true,"kind":"request"}));
+        assert_eq!(sequences, [19]);
+        assert_eq!(page["latestTruncated"], false);
+        let (sequences, page) = read(json!({"latest":true,"limit":3,"kind":"request"}));
+        assert_eq!(sequences, [15, 17, 19]);
+        assert!(page["nextCursor"].is_null());
+        let (sequences, _) = read(json!({"latest":true,"limit":3,"kind":"request","through":14}));
+        assert_eq!(sequences, [9, 11, 13]);
+        let (sequences, page) = read(json!({"latest":true,"limit":100,"kind":"request"}));
+        assert_eq!(sequences.len(), 10);
+        assert_eq!(page["latestTruncated"], false);
+        let (sequences, page) =
+            read(json!({"latest":true,"limit":10,"kind":"console","includeText":true}));
+        assert_eq!(sequences, [16, 18, 20]);
+        assert_eq!(page["latestTruncated"], true);
+        assert!(page["events"].to_string().len() <= PAGE_LIMITS.max_bytes);
     }
 }

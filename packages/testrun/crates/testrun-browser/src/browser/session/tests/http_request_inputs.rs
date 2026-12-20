@@ -71,7 +71,14 @@ async fn request_bodies_sent_during_trusted_entry_are_never_captured_or_read() {
 async fn http_request_input_default_sdk_captures_during_subscription_reply_and_keeps_opt_out() {
     let (session, mut peer, _root, context, _page) = harness().await;
     let id = session
-        .submit(Uuid::new_v4(), Request::DiagnosticsStart { context }, 5000)
+        .submit(
+            Uuid::new_v4(),
+            Request::DiagnosticsStart {
+                context,
+                retain_response_bodies: false,
+            },
+            5000,
+        )
         .unwrap();
     for subscription in crate::browser::diagnostics::SUBSCRIPTIONS {
         let call = peer.request().await;
@@ -113,28 +120,10 @@ async fn http_request_input_default_sdk_captures_during_subscription_reply_and_k
     )
     .await;
     diagnostic_subscription(&session, &mut peer, context, true).await;
-    assert!(
-        !session
-            .0
-            .host
-            .request_inputs
-            .lock()
-            .unwrap()
-            .enabled(context)
-    );
-    assert!(
-        session
-            .0
-            .host
-            .request_inputs
-            .lock()
-            .unwrap()
-            .get(
-                context.connection_id,
-                serde_json::from_value(source).unwrap()
-            )
-            .is_ok()
-    );
+    let inputs = || session.0.host.request_inputs.lock().unwrap();
+    assert!(!inputs().enabled(context));
+    let source = serde_json::from_value(source).unwrap();
+    assert!(inputs().get(context.connection_id, source).is_ok());
     peer.send(&created("Acme-opted-out-request", "Request", json!({"url":"https://example.com/Acme-opted-out","method":"POST","headers":[],"postData":"AP+A","frame":{"guid":"frame"},"isNavigationRequest":false,"resourceType":"fetch"}))).await;
     peer.send(&json!({"guid":"context","method":"request","params":{"request":{"guid":"Acme-opted-out-request"},"page":{"guid":"page"}}})).await;
     let read = run(
@@ -150,18 +139,10 @@ async fn http_request_input_default_sdk_captures_during_subscription_reply_and_k
         .unwrap();
     assert!(event["data"].get("requestInputAvailable").is_none());
     let unavailable: Uuid = serde_json::from_value(event["data"]["requestId"].clone()).unwrap();
-    assert_eq!(
-        session
-            .0
-            .host
-            .request_inputs
-            .lock()
-            .unwrap()
-            .get(context.connection_id, unavailable)
-            .unwrap_err()
-            .code,
-        "HTTP_REQUEST_INPUT_UNKNOWN"
-    );
+    let missing = inputs()
+        .get(context.connection_id, unavailable)
+        .unwrap_err();
+    assert_eq!(missing.code, "HTTP_REQUEST_INPUT_UNKNOWN");
     close(&session).await;
 }
 #[tokio::test]

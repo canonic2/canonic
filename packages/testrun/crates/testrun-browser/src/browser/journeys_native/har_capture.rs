@@ -75,7 +75,14 @@ async fn run(engine: Engine, mode: Mode) {
             },
         )
         .await;
-        successful(&session, Request::DiagnosticsStart { context }).await;
+        successful(
+            &session,
+            Request::DiagnosticsStart {
+                context,
+                retain_response_bodies: false,
+            },
+        )
+        .await;
         let started = successful(
             &session,
             Request::HarCaptureStart {
@@ -127,7 +134,14 @@ async fn run(engine: Engine, mode: Mode) {
             json!({"status":409,"text":"Acme response secret","bytes":[0,255,128]})
         );
         wait_complete(&session, context).await;
-        successful(&session, Request::DiagnosticsStart { context }).await;
+        successful(
+            &session,
+            Request::DiagnosticsStart {
+                context,
+                retain_response_bodies: false,
+            },
+        )
+        .await;
         let stopped = successful(&session, Request::HarCaptureStop { context }).await;
         assert!(!stopped.to_string().contains("Acme response secret"));
         let archive_id = serde_json::from_value(stopped["archiveId"].clone()).unwrap();

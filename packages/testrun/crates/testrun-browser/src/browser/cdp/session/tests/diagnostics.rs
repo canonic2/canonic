@@ -198,14 +198,130 @@ async fn http_request_input_native_event_body_read_uses_exact_retained_bytes_wit
         .remove(context.connection_id, id)
         .unwrap();
     let options = serde_json::from_value(json!({"body":"request"})).unwrap();
+    let error = worker
+        .network_read(Uuid::new_v4(), context, id, options, deadline())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "BODY_UNAVAILABLE");
     assert_eq!(
-        worker
-            .network_read(Uuid::new_v4(), context, id, options, deadline())
-            .await
-            .unwrap_err()
-            .code,
-        "BODY_UNAVAILABLE"
+        error.partial.unwrap()["reason"],
+        "HTTP_REQUEST_INPUT_UNKNOWN"
     );
+    // Later reads stop advertising an input that is gone.
+    let read = worker.diagnostics_read(context, &Query::default()).unwrap();
+    assert_eq!(read["events"][0]["data"]["requestInputAvailable"], false);
+    let metadata = worker
+        .network_read(Uuid::new_v4(), context, id, Default::default(), deadline())
+        .await
+        .unwrap();
+    assert_eq!(metadata["request"]["requestInputAvailable"], false);
+    assert_eq!(metadata["request"]["url"], "https://example.com/api");
+    assert_eq!(metadata["request"]["queryOmitted"], true);
+    assert!(!metadata.to_string().contains("Acme-secret"));
+}
+
+#[tokio::test]
+async fn response_body_retention_is_configured_explained_and_released_with_its_subscription() {
+    let (mut worker, mut peer, _root, context, _page) = page_fixture().await;
+    let task = tokio::spawn(async move {
+        let started = worker
+            .diagnostics_start(Uuid::new_v4(), context, true, deadline())
+            .await;
+        (worker, started)
+    });
+    for method in ["Network.enable", "Log.enable"] {
+        let call = command(&mut peer, method).await;
+        reply(&mut peer, &call, json!({})).await;
+    }
+    let retain = command(&mut peer, "Network.configureDurableMessages").await;
+    assert_eq!(retain["sessionId"], "session-acme");
+    assert_eq!(retain["params"]["maxTotalBufferSize"], 16 * 1048576);
+    assert_eq!(retain["params"]["maxResourceBufferSize"], 1048576);
+    reply(&mut peer, &retain, json!({})).await;
+    let (mut worker, started) = task.await.unwrap();
+    assert_eq!(started.unwrap()["responseBodiesRetained"], true);
+
+    event(
+        &mut worker,
+        "Network.requestWillBeSent",
+        request("Acme-lost"),
+    );
+    event(
+        &mut worker,
+        "Network.loadingFinished",
+        json!({"requestId":"Acme-lost","timestamp":2.0,"encodedDataLength":3}),
+    );
+    let read = worker.diagnostics_read(context, &Query::default()).unwrap();
+    let id = serde_json::from_value(read["events"][0]["data"]["requestId"].clone()).unwrap();
+    let task = tokio::spawn(async move {
+        let options = serde_json::from_value(json!({"body":"response"})).unwrap();
+        let body = worker
+            .network_read(Uuid::new_v4(), context, id, options, deadline())
+            .await;
+        (worker, body)
+    });
+    let call = command(&mut peer, "Network.getResponseBody").await;
+    send(&mut peer, json!({"id":call["id"],"sessionId":call["sessionId"],"error":{"code":-32000,"message":"No resource with given identifier found"}})).await;
+    let (mut worker, body) = task.await.unwrap();
+    let error = body.unwrap_err();
+    assert_eq!(error.code, "BODY_UNAVAILABLE");
+    assert_eq!(
+        error.partial.unwrap()["reason"],
+        "not-in-bounded-browser-storage"
+    );
+
+    let task = tokio::spawn(async move {
+        let stopped = worker
+            .diagnostics_subscribe(Uuid::new_v4(), context, false, deadline())
+            .await;
+        (worker, stopped)
+    });
+    let release = command(&mut peer, "Network.configureDurableMessages").await;
+    assert_eq!(release["params"], json!({}));
+    reply(&mut peer, &release, json!({})).await;
+    let (_worker, stopped) = task.await.unwrap();
+    assert_eq!(stopped.unwrap()["responseBodiesRetained"], false);
+}
+
+#[tokio::test]
+async fn refused_response_body_retention_is_reported_and_leaves_diagnostics_usable() {
+    let (mut worker, mut peer, _root, context, _page) = page_fixture().await;
+    let task = tokio::spawn(async move {
+        let started = worker
+            .diagnostics_start(Uuid::new_v4(), context, true, deadline())
+            .await;
+        (worker, started)
+    });
+    for method in ["Network.enable", "Log.enable"] {
+        let call = command(&mut peer, method).await;
+        reply(&mut peer, &call, json!({})).await;
+    }
+    for _ in ["retain", "release"] {
+        let call = command(&mut peer, "Network.configureDurableMessages").await;
+        send(&mut peer, json!({"id":call["id"],"sessionId":call["sessionId"],"error":{"code":-32601,"message":"method wasn't found"}})).await;
+    }
+    let (mut worker, started) = task.await.unwrap();
+    assert_eq!(started.unwrap_err().code, "BODY_RETENTION_UNSUPPORTED");
+    let read = worker.diagnostics_read(context, &Query::default()).unwrap();
+    assert_eq!(read["responseBodiesRetained"], false);
+    assert_eq!(read["active"], false);
+    assert_eq!(read["subscriptionPending"], false);
+
+    // Nothing tries retention again: only these commands reach Chrome.
+    let task = tokio::spawn(async move {
+        let started = worker
+            .diagnostics_start(Uuid::new_v4(), context, false, deadline())
+            .await;
+        let stopped = worker
+            .diagnostics_subscribe(Uuid::new_v4(), context, false, deadline())
+            .await;
+        (worker, started, stopped)
+    });
+    let call = command(&mut peer, "Network.enable").await;
+    reply(&mut peer, &call, json!({})).await;
+    let (_worker, started, stopped) = task.await.unwrap();
+    assert_eq!(started.unwrap()["active"], true);
+    assert_eq!(stopped.unwrap()["active"], false);
 }
 
 #[tokio::test]
@@ -280,6 +396,16 @@ async fn native_network_read_reports_sdk_relations_raw_headers_and_sizes_across_
         .await
         .unwrap();
     assert_eq!(predecessor["redirectedTo"], json!(last));
+    let body = serde_json::from_value(json!({"body":"response"})).unwrap();
+    let error = worker
+        .network_read(Uuid::new_v4(), context, first, body, deadline())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "BODY_UNAVAILABLE");
+    assert_eq!(
+        error.partial.unwrap()["reason"],
+        "redirect-response-body-not-kept"
+    );
     assert_eq!(predecessor["statusText"], "Found");
     assert_eq!(predecessor["status"], 302);
     assert_eq!(predecessor["method"], "GET");
@@ -1161,7 +1287,7 @@ async fn native_diagnostics_dev_page_burst_retains_document_modules_and_console_
     assert_eq!(summary["dropped"], 0);
     assert_eq!(summary["forgottenRequestIdentities"], 0);
     let mut query = Query {
-        limit: 100,
+        limit: Some(100),
         include_text: true,
         ..Default::default()
     };
