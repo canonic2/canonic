@@ -61,6 +61,26 @@ impl CoverageReport {
 }
 
 impl Evaluation {
+    /// An applied environment requirement had no environment to check, as
+    /// when a preview omits the environment that agent hooks report.
+    #[must_use]
+    pub fn environment_unchecked(&self) -> bool {
+        let unchecked = |evaluation: &policy::Evaluation| {
+            evaluation.requirement_checks.iter().any(|check| {
+                check.applied
+                    && check.code == "evidence_unavailable"
+                    && check.predicate_path == "/requirements/environment"
+            })
+        };
+        unchecked(&self.explanation)
+            || matches!(&self.analysis_coverage, CoverageReport::Shell(report)
+            if report.operations.iter().any(|operation| {
+                operation
+                    .evaluation()
+                    .is_some_and(|evaluated| unchecked(evaluated.evaluation()))
+            }))
+    }
+
     #[must_use]
     pub fn standalone_interpreter_next_action(&self) -> Option<String> {
         if !self.separate_interpreter {

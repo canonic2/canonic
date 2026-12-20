@@ -1539,6 +1539,133 @@ fn diagnostics_decide_commands_in_a_verified_hub_worktree_like_project_commands(
 }
 
 #[test]
+fn diagnostics_decide_commands_in_the_agents_temporary_folder_like_the_cd_form() {
+    let (_root, mut context, connection) = fixture();
+    let scratch = assert_fs::TempDir::new().unwrap();
+    let scratch = scratch.path().canonicalize().unwrap();
+    let argv = |context: &Context| {
+        let mut args = request(context);
+        args["context"]["cwd"] = json!(scratch);
+        invoke(context, &connection, "policy_evaluate", args)
+    };
+    // Without an agent there are no temporary folders to work in.
+    assert!(
+        argv(&context)["error"]
+            .to_string()
+            .contains("temporary folder"),
+        "{}",
+        argv(&context)
+    );
+    context.agent = Some("claude".into());
+    let direct = argv(&context);
+    assert_eq!(direct["error"], Value::Null, "{direct}");
+    let mut shell = request(&context);
+    shell["input"] = json!({"kind":"shell","dialect":"bash","original_input":{},
+        "source":format!("cd {} && acme read", scratch.display())});
+    let changed = invoke(&context, &connection, "policy_evaluate", shell);
+    assert_eq!(
+        direct["data"]["decision"], changed["data"]["decision"],
+        "{changed}"
+    );
+    // File requests keep the project.
+    let mut file = request(&context);
+    file["input"] = json!({"kind":"file","action":"read","sources":["note.txt"],
+        "recursive":false,"destination":null,"original_input":{}});
+    file["context"]["cwd"] = json!(scratch);
+    let refused = invoke(&context, &connection, "policy_evaluate", file);
+    assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+}
+
+#[test]
+fn diagnostics_name_an_omitted_environment_the_decision_depends_on() {
+    let mut guarded = rule("guarded", "allow");
+    guarded["requirements"] = json!({"environment":{"unset_or_empty":["NODE_OPTIONS"]}});
+    guarded["on_unmet"] =
+        json!({"decision":"ask","message":"Unset NODE_OPTIONS to run acme without review."});
+    let source = crate::policy::rules::document(&[guarded])
+        .unwrap()
+        .to_string();
+    let bundle = Bundle::capture(
+        r#"{"schema_version":1,"packs":[],"rules":"rules.yml"}"#,
+        &[],
+        Some(&source),
+    )
+    .unwrap();
+    let (_root, context, connection) = fixture_with(&bundle);
+    let evaluate = |environment: Value| {
+        let mut args = request(&context);
+        args["context"]["environment"] = environment;
+        invoke(&context, &connection, "policy_evaluate", args)["data"].clone()
+    };
+    let omitted = evaluate(Value::Null);
+    assert_eq!(omitted["decision"], "ask", "{omitted}");
+    assert!(
+        omitted["next_action"]
+            .as_str()
+            .is_some_and(|action| action.contains("context.environment")),
+        "{omitted}"
+    );
+    let reported = evaluate(json!({"PATH":"/usr/bin:/bin"}));
+    assert_eq!(reported["decision"], "allow", "{reported}");
+    assert!(
+        !reported["next_action"]
+            .as_str()
+            .is_some_and(|action| action.contains("context.environment")),
+        "{reported}"
+    );
+}
+
+#[test]
+fn diagnostics_name_another_project_whose_policy_applies_to_agents_started_there() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let parent = fixture.path().canonicalize().unwrap();
+    let (project, feature) = (parent.join("acme"), parent.join("acme-feature"));
+    for folder in [&project, &feature] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let mut status = rule("status", "allow");
+    status["conditions"]["cwd"] = json!({"within":{"root":"project"}});
+    let source = crate::policy::rules::document(&[status])
+        .unwrap()
+        .to_string();
+    let config = json!({"schema_version":1,"packs":[],"rules":"rules.yml",
+        "access_paths":{"write":[feature]}})
+    .to_string();
+    let context = initialize_fixture(
+        &project,
+        &Bundle::capture(&config, &[], Some(&source)).unwrap(),
+    );
+    let connection = Connection::new("other-project".into());
+    let evaluate = |cwd: &Path| {
+        let mut args = request(&context);
+        args["context"]["cwd"] = json!(cwd);
+        invoke(&context, &connection, "policy_evaluate", args)["data"].clone()
+    };
+    let unenrolled = evaluate(&feature);
+    assert_eq!(unenrolled["decision"], "allow", "{unenrolled}");
+    assert!(
+        !unenrolled["next_action"]
+            .to_string()
+            .contains("another Shield project"),
+        "{unenrolled}"
+    );
+    let _other = initialize_fixture(
+        &feature,
+        &Bundle::capture(r#"{"schema_version":1,"packs":[]}"#, &[], None).unwrap(),
+    );
+    let enrolled = evaluate(&feature);
+    let action = enrolled["next_action"].as_str().unwrap_or_default();
+    assert!(
+        action.contains("another Shield project") && action.contains(&*feature.to_string_lossy()),
+        "{enrolled}"
+    );
+    assert!(
+        !action.contains("policy change is unnecessary"),
+        "{enrolled}"
+    );
+}
+
+#[test]
 fn a_cached_diagnostic_cannot_hide_changed_policy_files() {
     let (root, context, connection) = fixture();
     let evaluated = invoke(&context, &connection, "policy_evaluate", request(&context));

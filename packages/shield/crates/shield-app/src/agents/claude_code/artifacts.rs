@@ -81,6 +81,61 @@ pub(super) fn root(host: &Value, project: &Path, config: &Path) -> Option<PathBu
     (actual == expected && actual.is_dir()).then_some(actual)
 }
 
+/// The most session output folders one preview admits.
+const MAX_NAMED_SESSIONS: usize = 4;
+
+/// Windows path text with each run of separators, such as a JSON-escaped `\\`,
+/// as one `/`, so every spelling of a path compares equal.
+fn slashed(text: &str) -> String {
+    let mut slashed = String::with_capacity(text.len());
+    for c in text.chars() {
+        let c = if c == '\\' { '/' } else { c };
+        if c != '/' || !slashed.ends_with('/') {
+            slashed.push(c);
+        }
+    }
+    slashed
+}
+
+/// Session output folders of this project that a JSON-encoded request names by
+/// path, each verified like [`root`]. A preview has no host envelope, so the
+/// request it evaluates names the session whose output it reads.
+pub(super) fn named_roots(project: &Path, config: &Path, text: &str) -> Vec<PathBuf> {
+    let (Ok(config), Some(key)) = (config.canonicalize(), project_key(project)) else {
+        return Vec::new();
+    };
+    let directory = config.join("projects").join(key);
+    let Some(mut prefix) = directory.to_str().map(|path| format!("{path}/")) else {
+        return Vec::new();
+    };
+    let mut text = std::borrow::Cow::Borrowed(text);
+    if cfg!(windows) {
+        // Requests rarely spell the canonical path's `\\?\` prefix.
+        prefix = slashed(prefix.trim_start_matches(r"\\?\"));
+        text = slashed(&text).into();
+    }
+    let mut roots = Vec::new();
+    for (start, _) in text.match_indices(&prefix) {
+        let session: String = text[start + prefix.len()..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        let host = serde_json::json!({
+            "session_id": session,
+            "transcript_path": directory.join(format!("{session}.jsonl")),
+        });
+        if let Some(found) = root(&host, project, &config)
+            && !roots.contains(&found)
+        {
+            roots.push(found);
+            if roots.len() == MAX_NAMED_SESSIONS {
+                break;
+            }
+        }
+    }
+    roots
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +214,50 @@ mod tests {
         host["session_id"] = json!("acme-session");
         host["transcript_path"] = json!(project.join("forged.jsonl"));
         assert_eq!(root(&host, &project, &config), None);
+    }
+
+    #[test]
+    fn previews_read_the_existing_sessions_their_request_names() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        let project = temp.path().canonicalize().unwrap();
+        let config = project.join("claude-config");
+        let key = project_key(&project).unwrap();
+        let directory = config.join("projects").join(&key);
+        let session = directory.join("acme-session");
+        std::fs::create_dir_all(session.join("tool-results")).unwrap();
+        std::fs::create_dir_all(config.join("projects/other-project/acme-session")).unwrap();
+        let read = |text: String| named_roots(&project, &config, &json!(text).to_string());
+        let file = |folder: &Path| folder.join("tool-results/result.txt").display().to_string();
+        assert_eq!(
+            read(format!(
+                "jq -r '.data' {} {}",
+                file(&session),
+                file(&session)
+            )),
+            vec![session.clone()]
+        );
+        // Missing sessions, other projects' folders and escapes name nothing.
+        for text in [
+            file(&directory.join("missing-session")),
+            file(&config.join("projects/other-project/acme-session")),
+            format!("{}/../acme-session/tool-results", directory.display()),
+            "jq . result.txt".into(),
+        ] {
+            assert_eq!(read(text.clone()), Vec::<PathBuf>::new(), "{text}");
+        }
+    }
+
+    #[test]
+    fn windows_path_spellings_compare_equal() {
+        let path = r"C:\acme\projects\key";
+        for spelling in [
+            path.to_owned(),
+            json!(path).to_string().trim_matches('"').to_owned(),
+            "C:/acme/projects/key".into(),
+        ] {
+            assert_eq!(slashed(&spelling), "C:/acme/projects/key");
+        }
+        assert_eq!(slashed(&format!(r"\\?\{path}")), "/?/C:/acme/projects/key");
     }
 
     #[test]

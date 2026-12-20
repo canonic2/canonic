@@ -131,6 +131,12 @@ impl AgentAdapter for ClaudeCode {
         }
         scope
     }
+    fn preview_read_roots(&self, project: &Path, request: &str) -> Vec<std::path::PathBuf> {
+        super::working_files::configuration("CLAUDE_CONFIG_DIR", ".claude")
+            .map_or_else(Vec::new, |config| {
+                artifacts::named_roots(project, &config, request)
+            })
+    }
     fn spec(&self) -> &'static AgentSpec {
         &SPEC
     }
