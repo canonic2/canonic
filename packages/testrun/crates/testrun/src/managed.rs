@@ -294,6 +294,22 @@ fn now() -> u64 {
         .as_secs()
 }
 
+/// One audio probe at a time per controller.
+fn audio_probe_lease(directory: &std::path::Path) -> Result<ControlLease> {
+    ControlLease::acquire(&format!("audio-probe-request:{}", directory.display())).map_err(
+        |error| {
+            if error.code == "TARGET_BUSY" {
+                Error::new(
+                    "CAPTURE_CONFLICT",
+                    "An audio probe is already running for this controller",
+                )
+            } else {
+                error
+            }
+        },
+    )
+}
+
 /// The user's data root: `TESTRUN_DATA_ROOT`, used by tests and development
 /// to run a separate manager, or the platform's default per-user location.
 pub(crate) use canonic_testrun_host::environment::data_root;
@@ -352,6 +368,13 @@ impl Caller {
         let directory = directory.to_path_buf();
         let status = name == "status";
         let include_pool = status && args["actionId"].is_null() && args["history"] != true;
+        // Taken before the records are read: work that finishes in between is
+        // reported unsettled, never settled with its earlier outcome.
+        let running = (status && args["history"] != true).then(|| {
+            self.service.as_ref().is_some_and(|service| {
+                service.running(self.target.as_deref(), args["actionId"].as_str())
+            })
+        });
         let independent = independent_read(name, &args);
         let _admitted = if status {
             None
@@ -364,19 +387,7 @@ impl Caller {
             None
         };
         let _probe = if name == "audio_probe" {
-            Some(
-                ControlLease::acquire(&format!("audio-probe-request:{}", directory.display()))
-                    .map_err(|error| {
-                        if error.code == "TARGET_BUSY" {
-                            Error::new(
-                                "CAPTURE_CONFLICT",
-                                "An audio probe is already running for this controller",
-                            )
-                        } else {
-                            error
-                        }
-                    })?,
-            )
+            Some(audio_probe_lease(&directory)?)
         } else {
             None
         };
@@ -434,6 +445,9 @@ impl Caller {
             .map(|mut value| {
                 if include_pool {
                     self.pool_status(&mut value);
+                }
+                if let Some(running) = running {
+                    value["settled"] = json!(!running && !history::changing(&value));
                 }
                 value
             })

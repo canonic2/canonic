@@ -25,7 +25,7 @@ pub fn tools() -> Vec<Value> {
         vec!["action"],
     );
     action["properties"]["durationMs"]["description"] = json!(
-        "Delay: fixed wait in ms, without input or screenshot. Swipe/long_press: gesture ms (0..10000), defaulting to 150/500 respectively."
+        "Delay: fixed wait in ms (0..60000), without input or screenshot. Swipe/long_press: gesture ms (0..10000), defaulting to 150/500 respectively. All durations in one call total at most 90000; split longer waits across delays, then calls."
     );
     action["properties"]["point"]["description"] = json!(
         "Use observed display fractions, including ui_find centers; never assume screen dimensions."
@@ -71,7 +71,7 @@ pub fn tools() -> Vec<Value> {
             "status",
             "Get compact device status. Use actionId for one full result or history with targetId to page retained action summaries.",
             schema(
-                json!({"actionId":{"type":"string","minLength":1},"history":{"type":"boolean","default":false}}),
+                json!({"actionId":{"type":"string","minLength":1},"history":{"type":"boolean","default":false},"waitMs":{"type":"integer","minimum":0,"maximum":30000,"default":0,"description":"Wait up to this long until settled: the device's accepted actions and connection changes have finished. waitExpired reports a wait that ended first."}}),
                 vec![],
             ),
             true,

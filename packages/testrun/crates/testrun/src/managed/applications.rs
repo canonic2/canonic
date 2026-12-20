@@ -34,11 +34,9 @@ impl Caller {
             .map_err(|_| Error::invalid("Invalid app management arguments"))?;
         crate::applications::validate(&request.target_id)?;
         // The service already queued this call on the pooled target.
-        let reference = format!(
-            "app-{}",
-            self.request_id
-                .as_ref()
-                .map_or_else(|| uuid::Uuid::new_v4().simple().to_string(), hash)
+        let reference = self.request_id.as_ref().map_or_else(
+            || format!("app-{}", uuid::Uuid::new_v4().simple()),
+            |id| reference(id),
         );
         let connected = selected
             .filter(|c| {
@@ -71,6 +69,10 @@ impl Caller {
         let _target = ControlLease::acquire(&request.target_id).map_err(app_busy)?;
         crate::applications::execute(&root, &reference, operation, request).await
     }
+}
+/// The action ID of the app operation that `request_id` started.
+pub(super) fn reference(request_id: &str) -> String {
+    format!("app-{}", hash(request_id))
 }
 fn app_busy(error: Error) -> Error {
     if error.code == "TARGET_BUSY" {

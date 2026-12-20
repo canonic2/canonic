@@ -275,12 +275,18 @@ testrun disconnect
 | `connect` | `{"targetId":"device:SELECTED-UDID"}`; optional `boot`, `controlPath`, `appId`, `setup`, `prepareSupport`, `runnerTeamId` |
 | `act` | `{"actions":[{"action":"tap","point":{"x":0.3,"y":0.4}}]}`; optional `observeAfterEach`, `profile`, `settle` |
 | `observe` | `{}`; optional `profile: "fast"` or `"evidence"` |
-| `status` | `{}`; optional `actionId` from history |
+| `status` | `{}`; optional `actionId` from history, `waitMs` |
 | `disconnect` | `{}` |
 
 Launch `testrun mcp serve` over stdio, initialize MCP and choose a target from
 `target_list`. Responses include fresh images directly. Testrun manages
 authority, geometry, action identities and recovery itself.
+
+`status` reports `settled: false` while an accepted action runs on the device or
+its connection is opening, recovering or closing. Pass `waitMs` (CLI
+`--wait-ms`, up to 30000) to wait until it settles; `waitExpired: true` means the
+wait ended first. With `actionId`, only that action counts. Settled work can
+still have failed, so check its outcome.
 
 `act` accepts one action or an array of 1..8 actions: `tap`, `swipe`,
 `long_press`, `key`, `type_text`, `app_launch`, `app_terminate`, `app_restart`,
@@ -323,8 +329,10 @@ such as starting playback, waiting 9.5 seconds and pausing:
 testrun act '[{"action":"tap","point":{"x":0.5,"y":0.8}},{"action":"delay","durationMs":9500},{"action":"tap","point":{"x":0.5,"y":0.8}}]'
 ```
 
-The delays and gesture durations in one call can total at most 90000 ms. Each
-step's `startMs` gives its start time from the beginning of the call. A delay
+For a longer wait, send several `delay` actions. The delays and gesture
+durations in one call can total at most 90000 ms, so continue past that in
+another call. Each step's `startMs` gives its start time from the beginning of
+the call. A delay
 ends early, failing the call without sending later actions, if control is handed
 to a viewer or the connection closes. A delay controls when input is sent, not
 when the app reacts, so check the app's own state, such as its elapsed playback

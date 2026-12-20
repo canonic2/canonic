@@ -41,7 +41,7 @@ pub(crate) fn duration_budget<'a>(
         total = total.saturating_add(arguments["durationMs"].as_u64().unwrap_or(0));
         if total > limit {
             return Err(Error::invalid(format!(
-                "Delays and gesture durations total {total} ms, over the {limit} ms limit for one call"
+                "Delays and gesture durations total {total} ms, over the {limit} ms limit for one call; continue in another call"
             ))
             .at_action(index, Some(name)));
         }

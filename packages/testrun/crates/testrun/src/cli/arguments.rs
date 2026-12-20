@@ -331,7 +331,7 @@ pub enum Action {
         page: PageArgs,
         #[arg(long)]
         action_id: Option<String>,
-        /// Wait up to 30000 ms for browser preparation or a pending action.
+        /// Wait up to 30000 ms for a device or browser to finish preparation and pending work.
         #[arg(long, value_parser = clap::value_parser!(u64).range(0..=30000))]
         wait_ms: Option<u64>,
         /// Include browser resources and the full operation-summary list.

@@ -29,6 +29,11 @@ fn step(index: usize, action: &Value, definitions: &[Value]) -> Result<Value> {
         .as_str()
         .ok_or_else(|| Error::invalid("Choose an action"))?;
     let allowed = crate::catalog::action_fields(operation).ok_or_else(|| {
+        if crate::browser::api::browser_action(operation) {
+            return Error::invalid(format!(
+                "{operation} is a browser action; pass the browser: targetId from connect, or use browser_send"
+            ));
+        }
         Error::invalid(
             "Unsupported action; choose tap, swipe, long_press, key, type_text, app_launch, app_terminate, app_restart, open_url or delay",
         )
@@ -91,7 +96,17 @@ fn step(index: usize, action: &Value, definitions: &[Value]) -> Result<Value> {
         &schema,
         &json!(input),
         &format!("actions[{index}] ({operation})"),
-    )?;
+    )
+    .map_err(|mut error| {
+        if operation == "delay"
+            && action["durationMs"].as_u64() > Some(crate::catalog::DELAY_MAX_MS)
+        {
+            error
+                .message
+                .push_str("; split a longer wait across several delays");
+        }
+        error
+    })?;
     Ok(json!({"tool":operation,"arguments":input}))
 }
 

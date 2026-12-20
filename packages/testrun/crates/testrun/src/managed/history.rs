@@ -312,6 +312,23 @@ impl Caller {
     }
 }
 
+/// Whether a status, or any target it lists, reports a connection that is
+/// still opening, recovering or being released. A failed connection whose live
+/// owner has unfinished cleanup is being released: the manager retries it.
+pub(super) fn changing(status: &Value) -> bool {
+    let releasing = status["state"] == "failed"
+        && status["health"]["closed"] == false
+        && status["cleanup"]["complete"] == false;
+    releasing
+        || matches!(
+            status["state"].as_str(),
+            Some("recovering" | "closing" | "releasing")
+        )
+        || status["targets"]
+            .as_array()
+            .is_some_and(|targets| targets.iter().any(changing))
+}
+
 pub(super) fn action_summary(value: &mut Value) {
     if let Some(fields) = value.as_object_mut() {
         let code = fields
@@ -431,6 +448,28 @@ fn without_images(value: &mut Value) {
         }
         Value::Array(items) => items.iter_mut().for_each(without_images),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod changing_tests {
+    use super::changing;
+    use serde_json::json;
+
+    #[test]
+    fn a_failed_connection_settles_once_its_cleanup_finishes_or_its_owner_stops() {
+        let retrying =
+            json!({"state":"failed","health":{"closed":false},"cleanup":{"complete":false}});
+        assert!(changing(&retrying));
+        assert!(changing(
+            &json!({"state":"connected","targets":[{"state":"ready"}, retrying]})
+        ));
+        assert!(!changing(
+            &json!({"state":"failed","health":{"closed":false},"cleanup":{"complete":true}})
+        ));
+        assert!(!changing(
+            &json!({"state":"failed","health":{"state":"failed"},"cleanup":{"complete":false}})
+        ));
     }
 }
 

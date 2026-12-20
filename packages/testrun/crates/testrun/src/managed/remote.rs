@@ -363,6 +363,9 @@ impl Client {
             return Box::pin(self.call(&name, args)).await;
         }
         crate::browser::api::validate_mobile(name, &args)?;
+        if name == "status" && args.get("waitMs").is_some() {
+            return self.follow_status(args).await;
+        }
         #[cfg(not(unix))]
         if name == "connect" {
             return Err(crate::interactive::unsupported_mobile_host());
@@ -446,8 +449,30 @@ impl Client {
     }
     // Keep waiting client-side. Older managers only understand immediate reads,
     // and their control lane must remain available for cancellation and shutdown.
-    async fn follow_build(&mut self, mut args: Value) -> Result<Value> {
+    async fn follow(&mut self, name: &str, args: Value, wait_ms: u64) -> Result<Value> {
         use tokio::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_millis(wait_ms);
+        let mut interval = Duration::from_millis(100);
+        let mut record = Box::pin(self.call(name, args.clone())).await?;
+        while record["settled"] == false && Instant::now() < deadline {
+            tokio::time::sleep_until((Instant::now() + interval).min(deadline)).await;
+            interval = (interval * 2).min(Duration::from_secs(1));
+            record = Box::pin(self.call(name, args.clone())).await?;
+        }
+        Ok(record)
+    }
+    /// Device status once its accepted work and connection changes settle, or
+    /// when `waitMs` ends.
+    async fn follow_status(&mut self, mut args: Value) -> Result<Value> {
+        let wait = args["waitMs"].as_u64().unwrap_or_default();
+        args.as_object_mut().unwrap().remove("waitMs");
+        let mut status = self.follow("status", args, wait).await?;
+        if wait > 0 && status["settled"] == false {
+            status["waitExpired"] = json!(true);
+        }
+        Ok(status)
+    }
+    async fn follow_build(&mut self, mut args: Value) -> Result<Value> {
         if !args["operationId"].is_string() && !args["submissionId"].is_string() {
             return Err(Error::invalid(
                 "Select one operationId or submissionId to wait or request compact status",
@@ -455,17 +480,10 @@ impl Client {
         }
         let compact = args["compact"] == true;
         let wait = args["waitMs"].as_u64().unwrap_or_default().min(10_000);
-        let deadline = Instant::now() + Duration::from_millis(wait);
         let fields = args.as_object_mut().unwrap();
         fields.remove("compact");
         fields.remove("waitMs");
-        let mut interval = Duration::from_millis(100);
-        let mut record = Box::pin(self.call("build_status", args.clone())).await?;
-        while record["settled"] == false && Instant::now() < deadline {
-            tokio::time::sleep_until((Instant::now() + interval).min(deadline)).await;
-            interval = (interval * 2).min(Duration::from_secs(1));
-            record = Box::pin(self.call("build_status", args.clone())).await?;
-        }
+        let record = self.follow("build_status", args, wait).await?;
         Ok(if compact {
             crate::builds::summary(record)
         } else {
@@ -1458,6 +1476,53 @@ mod tests {
         assert_eq!(result["checks"]["installedApp"]["state"], "not_checked");
         assert!(!state.join("owner.log").exists());
         assert!(!host::socket(&state).exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn device_status_waits_for_accepted_work_and_reports_an_expired_wait() {
+        let root = tests::root();
+        let state = root.path().join("state");
+        let service = Service::fixture(state.clone(), PROTOCOL, Duration::from_secs(45));
+        let (_running, _stop, _held) = host::fixture_held(service.clone()).await;
+        let mut client = Client::in_root(&state, tests::identity("acme", root.path()));
+        let target = format!("android:Acme-{}", uuid::Uuid::new_v4().simple());
+        client
+            .call("connect", json!({"targetId":target}))
+            .await
+            .unwrap();
+        let (_, pool) = service.browser_identity().unwrap();
+        let hold = pool.join("hold-batch");
+        std::fs::write(&hold, b"").unwrap();
+        let mut actor = client.clone();
+        actor.request_id = Some("acme-held-action".into());
+        let act = json!({"targetId":target,"actions":[{"action":"tap","point":{"x":0.5,"y":0.5}}]});
+        let watching = async {
+            while !pool.join("dispatches.log").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            for query in [
+                json!({"targetId":target,"waitMs":150}),
+                json!({"targetId":target,"actionId":"acme-held-action","waitMs":150}),
+            ] {
+                let expired = client.call("status", query).await.unwrap();
+                assert_eq!(expired["settled"], false, "{expired}");
+                assert_eq!(expired["waitExpired"], true, "{expired}");
+            }
+            let exact = json!({"targetId":target,"actionId":"acme-held-action","waitMs":30000});
+            let release = async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                std::fs::remove_file(&hold).unwrap();
+            };
+            let (settled, ()) = tokio::join!(client.call("status", exact), release);
+            let settled = settled.unwrap();
+            assert_eq!(settled["settled"], true, "{settled}");
+            assert_eq!(settled["action"]["status"], "completed", "{settled}");
+            assert!(settled.get("waitExpired").is_none());
+        };
+        let (acted, ()) = tokio::join!(actor.call("act", act), watching);
+        acted.unwrap();
+        client.call("disconnect", json!({})).await.unwrap();
     }
 
     #[cfg(unix)]

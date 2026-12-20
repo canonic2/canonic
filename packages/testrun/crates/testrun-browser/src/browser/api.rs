@@ -627,16 +627,69 @@ pub fn browser_arguments(name: &str) -> Result<Value> {
     Ok(schema)
 }
 
-/// Validate before translating; unknown or conflicting fields cannot disappear.
-pub fn translate(name: &str, mut args: Value) -> Result<(String, Value)> {
-    super::transfer::fixture_path_guidance(name, &args)?;
+/// Whether `name` is an action a browser target's `act` accepts.
+pub fn browser_action(name: &str) -> bool {
+    static NAMES: std::sync::LazyLock<std::collections::BTreeSet<String>> =
+        std::sync::LazyLock::new(|| {
+            browser_arguments("act")
+                .ok()
+                .and_then(|schema| {
+                    schema["properties"]["actions"]["items"]["oneOf"]
+                        .as_array()
+                        .cloned()
+                })
+                .into_iter()
+                .flatten()
+                .filter_map(|action| {
+                    action["properties"]["action"]["const"]
+                        .as_str()
+                        .map(str::to_owned)
+                })
+                .collect()
+        });
+    NAMES.contains(name)
+}
+
+/// Names an action no browser target accepts, which the schema could only
+/// report as matching none of its variants.
+fn known_actions(args: &Value) -> Result<()> {
+    for (index, action) in args["actions"].as_array().into_iter().flatten().enumerate() {
+        let Some(name) = action["action"].as_str() else {
+            continue;
+        };
+        if !browser_action(name) {
+            let kind =
+                if canonic_testrun_foundation::catalog::managed::action_fields(name).is_some() {
+                    "a mobile action"
+                } else {
+                    "not a browser action"
+                };
+            return Err(Error::invalid(format!(
+                "arguments.actions[{index}].action {name} is {kind}; a browser: target takes browser_send operation names, such as page_action, page_input or page_wait"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validates a shared tool's arguments against its browser branch.
+pub fn validate(name: &str, args: &Value) -> Result<()> {
     static SCHEMAS: std::sync::LazyLock<crate::schema::PreparedTools> =
         std::sync::LazyLock::new(Default::default);
+    if name == "act" {
+        known_actions(args)?;
+    }
     SCHEMAS
         .get(name, super::transfer::argument_byte_limit(name), || {
             browser_arguments(name)
         })?
-        .validate(&args)?;
+        .validate(args)
+}
+
+/// Validate before translating; unknown or conflicting fields cannot disappear.
+pub fn translate(name: &str, mut args: Value) -> Result<(String, Value)> {
+    super::transfer::fixture_path_guidance(name, &args)?;
+    validate(name, &args)?;
     if name != "connect" {
         super::runtime::connection(args["targetId"].as_str().unwrap())?;
     }
