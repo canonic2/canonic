@@ -51,7 +51,7 @@ operator identity, or cache root. A saved edit applies to the next request.
 | `reason` | Optional nonempty explanation, at most 4,096 UTF-8 bytes. |
 | `guidance` | Optional successful-branch `message` and/or `alternatives`. |
 | `expires_at` | Optional quoted UTC timestamp for custom rules; an expired rule contributes nothing. |
-| `fallback` | Pack-only `true`; lets this rule yield to regular decisions from other packs. |
+| `fallback` | Pack-only `true`; lets this rule yield to regular decisions from other packs. Its `requirements` don't make it more specific, so the pack's own regular rules still decide the forms they name. |
 | `invocation`, `command_set` | Pack-only references to shared definitions; `command_set` requires `invocation`. |
 | `when` | Pack-only activation tests on declared settings. |
 | `trust_execution` | Optional `true` on a bounded Allow argv rule. See [trusted execution](policy-rules.md#trust-a-bounded-command-that-executes-code) and [launched programs](policy-rules.md#trust-programs-a-command-launches). |
