@@ -34,12 +34,13 @@ impl Host {
                         }
                     }
                 }
-                let read = self.diagnostics.lock().expect("Diagnostics").read(context, &Query {
-                    after: Some(cursor), limit:100, ..Default::default()
+                let mut read = self.diagnostics.lock().expect("Diagnostics").read(context, &Query {
+                    after: Some(cursor), limit:Some(100), ..Default::default()
                 })?;
                 if read["active"] != true { return Err("DIAGNOSTICS_INACTIVE".into()); }
-                for event in read["events"].as_array().expect("Diagnostic events") {
+                for event in read["events"].as_array_mut().expect("Diagnostic events") {
                     if let Some(index) = conditions.iter().position(|condition|condition.matches(event)) {
+                        self.request_inputs.lock().expect("Request input owner").refresh(context.connection_id, &mut event["data"]);
                         return Ok(json!({"context":context,"matched":true,"conditionIndex":index,"event":event,"after":after,"nextCursor":event["sequence"],"textIncluded":false}));
                     }
                 }
@@ -129,10 +130,10 @@ impl Host {
                 }
             }
         }
-        self.diagnostics
-            .lock()
-            .expect("Diagnostics")
-            .page(context, &query)
+        let diagnostics = self.diagnostics.lock().expect("Diagnostics");
+        let inputs = self.request_inputs.lock().expect("Request input owner");
+        diagnostics
+            .page(context, &query, &inputs)
             .map_err(Error::from)
     }
 
@@ -340,7 +341,8 @@ impl Host {
             response.as_ref(),
             params,
         );
-        let mut data = json!({"requestId":id,"url":diagnostics::url(init["url"].as_str().unwrap_or("")),"method":diagnostics::text(init["method"].as_str().unwrap_or("")).0,"resourceType":diagnostics::text(init["resourceType"].as_str().unwrap_or("")).0,"navigation":init["isNavigationRequest"],"redirectedFrom":redirect,"redirectPredecessorUnavailable":init.get("redirectedFrom").is_some() && redirect.is_none(),"initialEventMissing":missing_initial,"serviceWorker":init.get("serviceWorker").is_some()});
+        let mut data = json!({"requestId":id,"method":diagnostics::text(init["method"].as_str().unwrap_or("")).0,"resourceType":diagnostics::text(init["resourceType"].as_str().unwrap_or("")).0,"navigation":init["isNavigationRequest"],"redirectedFrom":redirect,"redirectPredecessorUnavailable":init.get("redirectedFrom").is_some() && redirect.is_none(),"initialEventMissing":missing_initial,"serviceWorker":init.get("serviceWorker").is_some()});
+        diagnostics::record_url(&mut data, init["url"].as_str().unwrap_or(""));
         let kind = match method {
             "request" => {
                 self.capture_request_input(context, id, &wire, &init, &mut data);

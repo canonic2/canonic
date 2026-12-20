@@ -3836,8 +3836,8 @@ async fn native_evidence_fulfillment_verifies_changed_files_and_sends_large_bodi
     let artifact = crate::browser::network::write_body(
         worker.journal.directory(),
         context,
-        Uuid::new_v4(),
-        crate::browser::network::BodySide::Response,
+        (Uuid::new_v4(), crate::browser::network::BodySide::Response),
+        None,
         &bytes,
         bytes.len(),
     )

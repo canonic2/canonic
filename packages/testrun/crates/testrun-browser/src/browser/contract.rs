@@ -76,7 +76,7 @@ pub fn capabilities(engine: Engine, host_supported: bool) -> Value {
         result["heap"]["imports"] = json!({"available":host_supported,"operation":"heap_import","privateRegularFileRequired":true,"maxBytes":super::heap::MAX_BYTES,"comparison":"explicit-caller-declared-unverified-import-group","capturedImportedComparison":false});
         result["heap"]["comparison"] =
             json!("captured-profiler-epoch-or-explicit-unverified-import-group");
-        result["networkEvidence"] = json!({"available":host_supported,"operations":["network_read","network_evidence_list","network_evidence_remove"],"maxBodyBytes":1048576,"maxEvidence":32,"bodyFormat":"decoded-http-payload","private":true,"source":"native-CDP-bounded-resource-cache","nativeCacheBytesPerResource":262144,"headerCompleteness":"Network-request-response-events"});
+        result["networkEvidence"] = json!({"available":host_supported,"operations":["network_read","network_evidence_list","network_evidence_remove"],"maxBodyBytes":1048576,"maxEvidence":32,"bodyFormat":"decoded-http-payload","private":true,"source":"native-CDP-bounded-resource-cache","nativeCacheBytesPerResource":262144,"responseBodyRetention":{"available":host_supported,"option":"diagnostics_start retainResponseBodies","default":false,"maxBytesPerTarget":16777216,"maxBytesPerResource":1048576},"headerCompleteness":"Network-request-response-events"});
         result["networkEvidence"]["responseDetails"] = json!({"available":host_supported,"option":"responseDetails","private":true,"fields":["serverAddr","securityDetails","timing"],"unknownTiming":"pinned-sdk-sentinels"});
         result["evaluation"] = json!({"available":host_supported,"scopes":["page","frame","worker","handle"],"structuredValues":true,"handleArguments":true,"propertyHandles":host_supported,"propertyEnumeration":host_supported,"workers":host_supported,"maxBytes":1048576,"maxHandles":256,"nativeCallbacks":false});
         result["evaluation"]["workerScope"] = json!({"dedicated":host_supported,"service":host_supported,"shared":host_supported,"contextInventory":"context_worker_list","consoleHistory":host_supported,"startupHistoryBoundary":"new-worker-observed-during-subscription"});
@@ -206,6 +206,7 @@ pub fn capabilities(engine: Engine, host_supported: bool) -> Value {
         result["diagnosticScope"]["exactSequenceLookup"] = json!(host_supported);
         result["diagnosticScope"]["cursorWindows"] = json!(host_supported);
         result["diagnosticScope"]["latestMatch"] = json!(host_supported);
+        result["diagnosticScope"]["queryPrivacy"] = json!("explicit-includeQuery");
         result["diagnosticScope"]["ignoreRules"] = json!({"available":host_supported,"scope":"explicit-read","maxRules":4,"effect":"annotate-preserve-evidence"});
         result["diagnosticScope"]["requestCorrelation"] = json!({"available":host_supported,"nativeNetworkIdentity":host_supported,"candidates":"explicit-unproven","maxCandidates":4,"causalProof":false});
         result["diagnosticScope"]["readFilters"] = json!([
@@ -340,7 +341,7 @@ pub fn capabilities(engine: Engine, host_supported: bool) -> Value {
         .as_array_mut()
         .unwrap()
         .push(json!("proxy"));
-    result["networkEvidence"] = json!({"available":available,"operations":["network_read","network_evidence_list","network_evidence_remove"],"maxBodyBytes":1048576,"maxEvidence":32,"bodyFormat":"decoded-http-payload","private":true,"responseBodyPrerequisite":"known-uncompressed-content-length"});
+    result["networkEvidence"] = json!({"available":available,"operations":["network_read","network_evidence_list","network_evidence_remove"],"maxBodyBytes":1048576,"maxEvidence":32,"bodyFormat":"decoded-http-payload","private":true,"responseBodyPrerequisite":"known-uncompressed-content-length","responseBodyRetention":{"available":false}});
     result["networkEvidence"]["responseDetails"] = json!({"available":available,"option":"responseDetails","private":true,"fields":["serverAddr","securityDetails","timing"],"unknownTiming":"pinned-sdk-sentinels"});
     result["initScripts"] = json!({"available":available,"scopes":["page","context"],"scope":"context-or-page-and-child-frames","maxSourceBytes":65536,"maxRegistrations":64,"removable":true,"currentDocumentExecuted":false,"executionOrder":"unspecified"});
     result["bindings"] = json!({"available":available,"scopes":["page","context"],"maxRegistrations":64,"maxArgumentBytes":super::bindings::MAX_ARGUMENT_BYTES,"argumentRead":"explicit-private-binding_read","expiryMs":30000,"nativeHostFunctions":false});
@@ -351,6 +352,7 @@ pub fn capabilities(engine: Engine, host_supported: bool) -> Value {
     result["diagnosticScope"]["exactSequenceLookup"] = json!(available);
     result["diagnosticScope"]["cursorWindows"] = json!(available);
     result["diagnosticScope"]["latestMatch"] = json!(available);
+    result["diagnosticScope"]["queryPrivacy"] = json!("explicit-includeQuery");
     result["diagnosticScope"]["ignoreRules"] = json!({"available":available,"scope":"explicit-read","maxRules":4,"effect":"annotate-preserve-evidence"});
     result["diagnosticScope"]["requestCorrelation"] = json!({"available":available,"nativeNetworkIdentity":false,"candidates":"explicit-unproven","maxCandidates":4,"causalProof":false});
     result["diagnosticScope"]["readFilters"] = json!([
@@ -1316,6 +1318,8 @@ pub enum Request {
     },
     DiagnosticsStart {
         context: Reference,
+        #[serde(default, rename = "retainResponseBodies")]
+        retain_response_bodies: bool,
     },
     PageRouteSet {
         page: Reference,

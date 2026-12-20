@@ -181,7 +181,14 @@ async fn run_scripts(engine: Engine, mode: Mode) {
 }
 
 async fn exercise_worker_console(session: &Session, page: Reference, context: Reference) {
-    successful(session, Request::DiagnosticsStart { context }).await;
+    successful(
+        session,
+        Request::DiagnosticsStart {
+            context,
+            retain_response_bodies: false,
+        },
+    )
+    .await;
     successful(session,Request::Evaluate {scope:page,expression:"void(globalThis.acmeConsoleWorker=new Worker(URL.createObjectURL(new Blob(['self.onmessage=()=>{}'],{type:'application/javascript'}))))".into(),is_function:Some(false),argument:Default::default(),return_handle:false}).await;
     let until = Instant::now() + Duration::from_secs(10);
     let worker = loop {
@@ -1581,7 +1588,7 @@ async fn run_context_workers(mode: Mode) {
         let ready=settled(&session,session.startup()).await;assert_eq!(ready.outcome,Outcome::Succeeded,"{ready:?}");let ready=ready.result.unwrap();
         let page:Reference=serde_json::from_value(ready["page"].clone()).unwrap();let context:Reference=serde_json::from_value(ready["context"].clone()).unwrap();
         let second=successful(&session,Request::PageCreate{context,select:false}).await;let second:Reference=serde_json::from_value(second["page"].clone()).unwrap();
-        successful(&session,Request::DiagnosticsStart{context}).await;
+        successful(&session,Request::DiagnosticsStart{context,retain_response_bodies:false}).await;
         for page in [page,second]{successful(&session,Request::PageNavigate{page,navigation:Navigation::Goto{url:format!("{}/workers",site.url),wait_until:Load::Load}}).await;}
         let deadline=Instant::now()+Duration::from_secs(10);
         let inventory=loop{
@@ -1808,7 +1815,14 @@ async fn run(engine: Engine, mode: Mode) {
         let ready = ready.result.unwrap();
         let page: Reference = serde_json::from_value(ready["page"].clone()).unwrap();
         let context: Reference = serde_json::from_value(ready["context"].clone()).unwrap();
-        let start = successful(&session, Request::DiagnosticsStart { context }).await;
+        let start = successful(
+            &session,
+            Request::DiagnosticsStart {
+                context,
+                retain_response_bodies: false,
+            },
+        )
+        .await;
         let after = start["latestSequence"].as_u64().unwrap();
         successful(
             &session,
@@ -1932,7 +1946,7 @@ async fn run(engine: Engine, mode: Mode) {
                         after: Some(after),
                         kind: Some(DiagnosticKind::WebSocket),
                         include_text: true,
-                        limit: 100,
+                        limit: Some(100),
                         ..Default::default()
                     },
                 },
@@ -1956,7 +1970,7 @@ async fn run(engine: Engine, mode: Mode) {
                         query: Query {
                             after: Some(after),
                             kind: Some(DiagnosticKind::WebSocket),
-                            limit: 100,
+                            limit: Some(100),
                             ..Default::default()
                         },
                     },

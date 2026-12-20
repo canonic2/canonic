@@ -1,7 +1,11 @@
 //! Connection-owned snapshots outlive source scopes; leases outlive removal.
+//! The newest inputs stay: a full store releases its oldest ones.
 use super::*;
+use std::collections::VecDeque;
 const MAX_INPUTS: usize = 512;
 const MAX_BYTES: usize = 32 * 1048576;
+/// Evicted identities remembered to explain a later read.
+const MAX_EVICTED: usize = 4096;
 
 struct Entry {
     context: Reference,
@@ -12,6 +16,10 @@ struct Entry {
 pub struct Store {
     connection: Option<Uuid>,
     items: BTreeMap<Uuid, Entry>,
+    /// Retained identities, oldest first.
+    order: VecDeque<Uuid>,
+    evicted: VecDeque<Uuid>,
+    evictions: u64,
     bytes: usize,
     refusals: u64,
     enabled: BTreeMap<Reference, bool>,
@@ -67,12 +75,16 @@ impl Store {
             return Ok(false);
         }
         let bytes = snapshot.bytes();
-        if self.items.len() >= MAX_INPUTS || self.bytes.saturating_add(bytes) > MAX_BYTES {
+        if bytes > MAX_BYTES {
             self.refusals = self.refusals.saturating_add(1);
-            return Err("HTTP_REQUEST_INPUT_CAPACITY".into());
+            return Err("HTTP_REQUEST_INPUT_BOUNDS".into());
+        }
+        while self.items.len() >= MAX_INPUTS || self.bytes + bytes > MAX_BYTES {
+            self.evict_oldest();
         }
         self.connection = Some(connection);
         self.bytes += bytes;
+        self.order.push_back(id);
         self.items.insert(
             id,
             Entry {
@@ -83,17 +95,43 @@ impl Store {
         );
         Ok(true)
     }
+    fn evict_oldest(&mut self) {
+        let id = self.order.pop_front().expect("Full input store");
+        let entry = self.items.remove(&id).expect("Ordered input");
+        self.bytes -= entry.snapshot.bytes();
+        self.evictions = self.evictions.saturating_add(1);
+        if self.evicted.len() == MAX_EVICTED {
+            self.evicted.pop_front();
+        }
+        self.evicted.push_back(id);
+    }
     pub fn get(&self, connection: Uuid, id: Uuid) -> Result<Arc<Snapshot>, Error> {
         if self.connection != Some(connection) {
             return Err("HTTP_REQUEST_INPUT_UNKNOWN".into());
         }
-        self.items
-            .get(&id)
-            .ok_or_else(|| Error::from("HTTP_REQUEST_INPUT_UNKNOWN"))
-            .and_then(|entry| match entry.unavailable {
-                Some(code) => Err(code.into()),
-                None => Ok(entry.snapshot.clone()),
-            })
+        match self.items.get(&id) {
+            Some(Entry {
+                unavailable: Some(code),
+                ..
+            }) => Err((*code).into()),
+            Some(entry) => Ok(entry.snapshot.clone()),
+            None if self.evicted.contains(&id) => Err("HTTP_REQUEST_INPUT_EVICTED".into()),
+            None => Err("HTTP_REQUEST_INPUT_UNKNOWN".into()),
+        }
+    }
+    /// Corrects a recorded request whose input was available when it was sent
+    /// but has been released since.
+    pub fn refresh(&self, connection: Uuid, request: &mut Value) {
+        if request["requestInputAvailable"] != true {
+            return;
+        }
+        let Some(id) = request["requestId"].as_str().and_then(|id| id.parse().ok()) else {
+            return;
+        };
+        if let Err(error) = self.get(connection, id) {
+            request["requestInputAvailable"] = json!(false);
+            request["requestInputUnavailable"] = json!(error.code);
+        }
     }
     pub fn update(
         &mut self,
@@ -119,16 +157,14 @@ impl Store {
             }
             Err(error) => return Err(error),
         };
-        let bytes = self.bytes - entry.snapshot.bytes() + snapshot.bytes();
-        if bytes > MAX_BYTES {
-            // Keep accounting and existing leases, but never serve stale intent
-            // after a source update we cannot retain. Unrelated inputs stay put.
-            entry.unavailable = Some("HTTP_REQUEST_INPUT_CAPACITY");
-            self.refusals = self.refusals.saturating_add(1);
-            return Err("HTTP_REQUEST_INPUT_CAPACITY".into());
-        }
-        self.bytes = bytes;
+        self.bytes = self.bytes - entry.snapshot.bytes() + snapshot.bytes();
         entry.snapshot = Arc::new(snapshot);
+        // An updated input is in use, so it counts as the newest one.
+        self.order.retain(|known| *known != id);
+        self.order.push_back(id);
+        while self.bytes > MAX_BYTES {
+            self.evict_oldest();
+        }
         Ok(true)
     }
     pub fn remove(&mut self, connection: Uuid, id: Uuid) -> Result<bool, Error> {
@@ -138,16 +174,23 @@ impl Store {
         let Some(entry) = self.items.remove(&id) else {
             return Ok(false);
         };
+        self.order.retain(|known| *known != id);
         self.bytes -= entry.snapshot.bytes();
         Ok(true)
     }
     pub fn clear(&mut self) {
         self.items.clear();
+        self.order.clear();
+        self.evicted.clear();
         self.bytes = 0;
         self.enabled.clear();
     }
+    /// Inputs released to make room for newer ones.
+    pub fn evictions(&self) -> u64 {
+        self.evictions
+    }
     pub fn summary(&self) -> Value {
-        json!({"retainedInputs":self.items.len(),"retainedBytes":self.bytes,"capacityRefusals":self.refusals,"maxInputs":MAX_INPUTS,"maxBytes":MAX_BYTES,"privacy":"private-request-initializer-data"})
+        json!({"retainedInputs":self.items.len(),"retainedBytes":self.bytes,"evictedInputs":self.evictions,"capacityRefusals":self.refusals,"maxInputs":MAX_INPUTS,"maxBytes":MAX_BYTES,"privacy":"private-request-initializer-data"})
     }
 }
 
@@ -281,7 +324,7 @@ mod tests {
         assert!(!store.update(connection, id, &first).unwrap());
     }
     #[test]
-    fn http_request_input_route_capacity_refuses_stale_reads_without_evicting_other_inputs() {
+    fn http_request_input_route_update_keeps_the_updated_input_and_evicts_the_oldest_other() {
         let connection = Uuid::new_v4();
         let context = context(connection);
         let id = Uuid::new_v4();
@@ -289,9 +332,9 @@ mod tests {
         store.insert(connection, context, id, source(&[])).unwrap();
         let old = store.get(connection, id).unwrap();
         let large = source(&vec![0; MAX_BODY]);
-        let unrelated = Uuid::new_v4();
+        let oldest_other = Uuid::new_v4();
         store
-            .insert(connection, context, unrelated, large.clone())
+            .insert(connection, context, oldest_other, large.clone())
             .unwrap();
         while store.bytes + large.bytes() <= MAX_BYTES {
             store
@@ -306,23 +349,18 @@ mod tests {
         assert_eq!(store.bytes, MAX_BYTES);
         let changes =
             serde_json::from_value(json!({"bodyBase64":STANDARD.encode(vec![1;65536])})).unwrap();
-        assert_eq!(
-            store.update(connection, id, &changes).unwrap_err().code,
-            "HTTP_REQUEST_INPUT_CAPACITY"
-        );
-        assert_eq!(
-            store.get(connection, id).unwrap_err().code,
-            "HTTP_REQUEST_INPUT_CAPACITY"
-        );
+        assert!(store.update(connection, id, &changes).unwrap());
+        assert_eq!(body(&store.get(connection, id).unwrap()).len(), 65536);
         assert!(body(&old).is_empty());
         assert_eq!(
-            body(&store.get(connection, unrelated).unwrap()).len(),
-            MAX_BODY
+            store.get(connection, oldest_other).unwrap_err().code,
+            "HTTP_REQUEST_INPUT_EVICTED"
         );
-        assert_eq!(store.bytes, MAX_BYTES);
-        assert_eq!(store.summary()["capacityRefusals"], 1);
+        assert_eq!(store.summary()["evictedInputs"], 1);
+        assert!(store.bytes <= MAX_BYTES);
+        let before = store.bytes;
         store.remove(connection, id).unwrap();
-        assert!(store.bytes < MAX_BYTES);
+        assert!(store.bytes < before);
     }
     #[test]
     fn http_request_input_route_bounds_invalidate_future_reads_without_serving_stale_data() {
@@ -419,7 +457,7 @@ mod tests {
         assert_eq!(body(&store.get(connection, id).unwrap()), [1]);
     }
     #[test]
-    fn http_request_input_store_capacity_refuses_without_eviction_or_overwriting() {
+    fn http_request_input_store_keeps_the_newest_inputs_and_explains_evicted_ones() {
         let connection = Uuid::new_v4();
         let context = context(connection);
         let mut store = Store::default();
@@ -428,33 +466,49 @@ mod tests {
         store
             .insert(connection, context, first, snapshot.clone())
             .unwrap();
+        let mut recorded = json!({"requestId":first,"requestInputAvailable":true});
+        store.refresh(connection, &mut recorded);
+        assert_eq!(recorded["requestInputAvailable"], true);
         for _ in 1..MAX_INPUTS {
             store
                 .insert(connection, context, Uuid::new_v4(), snapshot.clone())
                 .unwrap();
         }
+        let newest = Uuid::new_v4();
+        store
+            .insert(connection, context, newest, source(&[7]))
+            .unwrap();
+        assert_eq!(body(&store.get(connection, newest).unwrap()), [7]);
         assert_eq!(
-            store
-                .insert(connection, context, Uuid::new_v4(), snapshot)
-                .unwrap_err()
-                .code,
-            "HTTP_REQUEST_INPUT_CAPACITY"
+            store.get(connection, first).unwrap_err().code,
+            "HTTP_REQUEST_INPUT_EVICTED"
         );
         assert_eq!(store.summary()["retainedInputs"], MAX_INPUTS);
-        assert!(store.get(connection, first).is_ok());
-        assert_eq!(store.summary()["capacityRefusals"], 1);
-        store.clear();
-        let large = source(&vec![0; 1048576]);
-        let mut accepted = 0;
-        while store
-            .insert(connection, context, Uuid::new_v4(), large.clone())
-            .is_ok()
-        {
-            accepted += 1;
-            assert!(accepted <= 32);
+        assert_eq!(store.summary()["evictedInputs"], 1);
+        store.refresh(connection, &mut recorded);
+        assert_eq!(recorded["requestInputAvailable"], false);
+        assert_eq!(
+            recorded["requestInputUnavailable"],
+            "HTTP_REQUEST_INPUT_EVICTED"
+        );
+    }
+    #[test]
+    fn http_request_input_store_evicts_by_bytes_and_stays_bounded() {
+        let connection = Uuid::new_v4();
+        let context = context(connection);
+        let mut store = Store::default();
+        let large = source(&vec![0; MAX_BODY]);
+        let mut newest = Uuid::new_v4();
+        for _ in 0..40 {
+            newest = Uuid::new_v4();
+            store
+                .insert(connection, context, newest, large.clone())
+                .unwrap();
+            assert!(store.bytes <= MAX_BYTES);
         }
-        assert!(accepted > 0);
-        assert!(store.bytes <= MAX_BYTES);
-        assert_eq!(store.items.len(), accepted);
+        assert!(store.get(connection, newest).is_ok());
+        assert_eq!(store.items.len(), store.order.len());
+        assert_eq!(store.items.len(), MAX_BYTES / large.bytes());
+        assert_eq!(store.evictions as usize + store.items.len(), 40);
     }
 }

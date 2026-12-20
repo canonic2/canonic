@@ -867,8 +867,8 @@ impl Worker {
         let copy = crate::browser::network::write_body(
             self.journal.directory(),
             context,
-            Uuid::new_v4(),
-            crate::browser::network::BodySide::Response,
+            (Uuid::new_v4(), crate::browser::network::BodySide::Response),
+            None,
             &bytes,
             crate::browser::network::MAX_BODY,
         )?;

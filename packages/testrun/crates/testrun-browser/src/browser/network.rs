@@ -15,6 +15,23 @@ pub fn body_withheld() -> super::session::Error {
     );
     error
 }
+/// The refusal for a body nobody holds any more, with why and what to do.
+pub fn body_unavailable(reason: &str, next_action: &str) -> super::session::Error {
+    let mut error = super::session::Error::from("BODY_UNAVAILABLE");
+    error.partial = Some(json!({"reason":reason,"nextAction":next_action}));
+    error
+}
+/// The refusal for a request whose input isn't captured, or no longer.
+pub fn input_unavailable(error: &super::session::Error) -> super::session::Error {
+    body_unavailable(
+        error.code,
+        if error.code == "HTTP_REQUEST_INPUT_EVICTED" {
+            "repeat the request and read its body before newer inputs replace it"
+        } else {
+            "the input was removed or never captured, for example because it was too large; read the request without body"
+        },
+    )
+}
 pub fn decode_payload(
     body: &str,
     base64: bool,
@@ -255,18 +272,60 @@ impl Evidence {
         )
     }
 }
+/// The media type a `Content-Type` header declares, without its parameters.
+fn media_type(content_type: &str) -> String {
+    let media = content_type.split(';').next().unwrap_or_default().trim();
+    super::diagnostics::text(media).0.to_ascii_lowercase()
+}
+/// The file extension and media type that let a reader open the body directly.
+/// The bytes decide: a declared type never makes undecodable bytes text.
+fn body_file(bytes: &[u8], declared: Option<&str>) -> (&'static str, &'static str) {
+    const BINARY: (&str, &str) = ("bin", "application/octet-stream");
+    let declared = declared.unwrap_or_default();
+    let Ok(body) = std::str::from_utf8(bytes) else {
+        return BINARY;
+    };
+    let json = declared.ends_with("/json") || declared.ends_with("+json");
+    if (json || body.trim_start().starts_with(['{', '[']))
+        && serde_json::from_str::<serde::de::IgnoredAny>(body).is_ok()
+    {
+        return ("json", "application/json");
+    }
+    let text = json
+        || declared.starts_with("text/")
+        || declared.ends_with("/xml")
+        || declared.ends_with("+xml")
+        || matches!(
+            declared,
+            "application/javascript"
+                | "application/x-javascript"
+                | "application/ecmascript"
+                | "application/graphql"
+                | "application/x-ndjson"
+                | "application/x-www-form-urlencoded"
+        );
+    if text {
+        ("txt", "text/plain; charset=utf-8")
+    } else {
+        BINARY
+    }
+}
+/// Writes one body as private evidence. `content_type` is the header its
+/// sender declared, when known.
 pub fn write_body(
     directory: &Path,
     context: Reference,
-    request: Uuid,
-    side: BodySide,
+    (request, side): (Uuid, BodySide),
+    content_type: Option<&str>,
     bytes: &[u8],
     max: usize,
 ) -> Result<Artifact, super::session::Error> {
     if bytes.len() > max || bytes.len() > MAX_BODY {
         return Err("BODY_BOUNDS".into());
     }
-    Format{prefix:"network",extension:"bin",mime:"application/octet-stream",name:"decoded-http-payload",max_bytes:MAX_BODY}.write(directory,bytes,json!({"context":context,"requestId":request,"side":side,"redacted":false,"privacy":"private-explicit-body-read","truncated":false}))
+    let declared = content_type.map(media_type);
+    let (extension, mime) = body_file(bytes, declared.as_deref());
+    Format{prefix:"network",extension,mime,name:"decoded-http-payload",max_bytes:MAX_BODY}.write(directory,bytes,json!({"context":context,"requestId":request,"side":side,"contentType":declared,"redacted":false,"privacy":"private-explicit-body-read","truncated":false}))
 }
 pub fn remove_body(item: &Artifact) -> Result<(), super::session::Error> {
     item.remove()
@@ -365,8 +424,8 @@ mod tests {
         let artifact = write_body(
             root.path(),
             context,
-            Uuid::new_v4(),
-            BodySide::Response,
+            (Uuid::new_v4(), BodySide::Response),
+            None,
             b"Acme",
             8,
         )
@@ -384,12 +443,95 @@ mod tests {
             write_body(
                 root.path(),
                 context,
-                Uuid::new_v4(),
-                BodySide::Request,
+                (Uuid::new_v4(), BodySide::Request),
+                None,
                 b"oversized",
                 4
             )
             .is_err()
         );
+    }
+    #[test]
+    fn body_evidence_is_readable_by_its_content_and_keeps_the_exact_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let context = Reference {
+            connection_id: Uuid::new_v4(),
+            id: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+        };
+        let cases: [(Option<&str>, &[u8], &str, &str); 9] = [
+            (
+                Some("Application/JSON; charset=utf-8"),
+                b"{\"Acme\": 1}\n",
+                "json",
+                "application/json",
+            ),
+            (
+                Some("application/problem+json"),
+                b"\"Acme\"",
+                "json",
+                "application/json",
+            ),
+            (None, b" [1, 2]", "json", "application/json"),
+            (
+                Some("text/plain"),
+                b"{\"Acme\":1}",
+                "json",
+                "application/json",
+            ),
+            (
+                Some("application/json"),
+                b"{\"Acme\":",
+                "txt",
+                "text/plain; charset=utf-8",
+            ),
+            (
+                Some("text/html"),
+                b"<p>Acme</p>",
+                "txt",
+                "text/plain; charset=utf-8",
+            ),
+            (
+                Some("application/json"),
+                b"{\"Acme\":\"\xff\"}",
+                "bin",
+                "application/octet-stream",
+            ),
+            (
+                Some("image/png"),
+                b"Acme",
+                "bin",
+                "application/octet-stream",
+            ),
+            (None, b"Acme", "bin", "application/octet-stream"),
+        ];
+        for (declared, bytes, extension, mime) in cases {
+            let artifact = write_body(
+                root.path(),
+                context,
+                (Uuid::new_v4(), BodySide::Response),
+                declared,
+                bytes,
+                64,
+            )
+            .unwrap();
+            let summary = &artifact.summary;
+            let path = Path::new(summary["attachment"]["path"].as_str().unwrap());
+            assert_eq!(path.extension().unwrap(), extension, "{declared:?}");
+            assert_eq!(summary["attachment"]["mimeType"], mime);
+            assert_eq!(summary["format"], "decoded-http-payload");
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+            assert_eq!(evidence_body(&artifact).unwrap(), bytes);
+        }
+        let artifact = write_body(
+            root.path(),
+            context,
+            (Uuid::new_v4(), BodySide::Response),
+            Some("Application/JSON; charset=utf-8"),
+            b"{}",
+            64,
+        )
+        .unwrap();
+        assert_eq!(artifact.summary["contentType"], "application/json");
     }
 }

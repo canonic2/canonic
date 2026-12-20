@@ -2259,6 +2259,30 @@ async fn poisoned_state_lock_still_disconnects_and_releases_the_driver() {
     assert!(host.connection().unwrap().bootstrap().is_err());
 }
 
+#[tokio::test]
+async fn response_body_retention_is_refused_where_the_engine_has_no_store() {
+    let (session, mut peer, _directory, context, _page) = harness().await;
+    let refused = session
+        .submit(
+            Uuid::new_v4(),
+            Request::DiagnosticsStart {
+                context,
+                retain_response_bodies: true,
+            },
+            5000,
+        )
+        .unwrap();
+    assert_eq!(
+        complete(&session, refused).await.code.as_deref(),
+        Some("BODY_RETENTION_UNSUPPORTED")
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), peer.request())
+            .await
+            .is_err()
+    );
+}
+
 /// A single Chrome-only throttling request settles as an engine refusal
 /// instead of reaching the resource dispatch, before any driver call.
 #[tokio::test]
@@ -3284,7 +3308,10 @@ async fn diagnostic_subscription(
     enabled: bool,
 ) {
     let request = if enabled {
-        Request::DiagnosticsStart { context }
+        Request::DiagnosticsStart {
+            context,
+            retain_response_bodies: false,
+        }
     } else {
         Request::DiagnosticsStop { context }
     };

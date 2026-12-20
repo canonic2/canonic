@@ -978,7 +978,14 @@ async fn diagnostic_messages(session: &Session, page: Reference) {
     };
     let context: Reference =
         serde_json::from_value(session.status()["selectedContext"].clone()).unwrap();
-    successful(session, Request::DiagnosticsStart { context }).await;
+    successful(
+        session,
+        Request::DiagnosticsStart {
+            context,
+            retain_response_bodies: false,
+        },
+    )
+    .await;
     successful(
         session,
         Request::Evaluate {

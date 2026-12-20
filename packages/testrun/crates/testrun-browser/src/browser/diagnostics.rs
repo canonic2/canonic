@@ -1,6 +1,8 @@
 //! Bounded diagnostic history, private request identities and explicit cursor loss.
 
-use super::{contract::Reference, objects::ObjectRef};
+use super::{
+    contract::Reference, http::request_inputs::store::Store as Inputs, objects::ObjectRef,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 mod paging;
@@ -17,6 +19,8 @@ pub mod stacks;
 pub const MAX_RECORDS: usize = 8192;
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_REQUESTS: usize = 4096;
+/// Serialized events one read returns.
+const READ_BYTES: usize = 7000;
 pub const SUBSCRIPTIONS: &[&str] = &[
     "console",
     "request",
@@ -118,7 +122,7 @@ impl EventCondition {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Query {
     #[serde(default)]
@@ -155,43 +159,21 @@ pub struct Query {
     pub include_text: bool,
     #[serde(default)]
     pub include_stack: bool,
+    /// Report and match private query strings of network requests.
+    #[serde(default)]
+    pub include_query: bool,
     #[serde(default)]
     pub correlation: Option<Correlation>,
     #[serde(default)]
     pub ignore_rules: Vec<IgnoreRule>,
-    #[serde(default = "default_limit")]
-    pub limit: usize,
-}
-fn default_limit() -> usize {
-    50
-}
-impl Default for Query {
-    fn default() -> Self {
-        Self {
-            through: None,
-            latest: false,
-            method: None,
-            status: None,
-            url: None,
-            sequence: None,
-            after: None,
-            cursor: None,
-            page: None,
-            worker: None,
-            levels: Vec::new(),
-            resource_types: Vec::new(),
-            kind: None,
-            request_id: None,
-            web_socket_id: None,
-            include_text: false,
-            include_stack: false,
-            correlation: None,
-            ignore_rules: Vec::new(),
-            limit: default_limit(),
-        }
-    }
+    /// Omitted: one event with `latest`, 50 otherwise.
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 impl Query {
+    fn limit(&self) -> usize {
+        self.limit.unwrap_or(if self.latest { 1 } else { 50 })
+    }
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.ignore_rules.len() > 4 {
             return Err("DIAGNOSTIC_IGNORE_BOUNDS");
@@ -199,7 +181,7 @@ impl Query {
         for rule in &self.ignore_rules {
             rule.validate()?;
         }
-        if !(1..=100).contains(&self.limit)
+        if !(1..=100).contains(&self.limit())
             || self
                 .through
                 .is_some_and(|cursor| cursor > super::activity::MAX_CURSOR)
@@ -223,7 +205,11 @@ impl Query {
                     || !["http://", "https://", "ws://", "wss://"]
                         .iter()
                         .any(|prefix| value.starts_with(*prefix))
-                    || url(value) != *value
+                    || (url(value) != *value
+                        // Only HTTP request records keep their query.
+                        && !(self.include_query
+                            && value.starts_with("http")
+                            && query_url(value).as_deref() == Some(value.as_str())))
             })
             || self
                 .after
@@ -267,6 +253,10 @@ impl Query {
                 .status
                 .is_none_or(|status| event["data"]["status"].as_f64() == Some(f64::from(status)))
             && self.url.as_ref().is_none_or(|url| {
+                if url.contains('?') {
+                    return event["data"]["queryUrl"] == *url
+                        && event["data"]["queryTruncated"] != true;
+                }
                 event["data"]["url"]
                     .as_str()
                     .or_else(|| event["data"]["location"]["url"].as_str())
@@ -506,25 +496,44 @@ impl Diagnostics {
         self.bytes += bytes;
         self.events.push_back(event);
     }
-    fn latest_matching(
+    /// Where a `latest` read starts so that it ends with the newest matches:
+    /// the cursor before them, and whether the byte budget left out some the
+    /// limit allows.
+    fn latest_start(
         &self,
         context: Reference,
         query: &Query,
-        after: u64,
-        through: u64,
-    ) -> Option<u64> {
-        if !query.latest {
-            return None;
+        (after, through): (u64, u64),
+        inputs: Option<&Inputs>,
+    ) -> (u64, bool) {
+        let mut start = through;
+        let mut bytes = 2;
+        let matches = self.events.iter().rev().filter(|event| {
+            let sequence = event["sequence"].as_u64().expect("Sequence");
+            sequence > after && sequence <= through && query.matches(context, event)
+        });
+        for event in matches.take(query.limit()) {
+            let projected = self.project_event(context, event, query, inputs);
+            bytes += projected.to_string().len() + 1;
+            if start < through && bytes > READ_BYTES {
+                return (start, true);
+            }
+            start = event["sequence"].as_u64().expect("Sequence") - 1;
         }
-        self.events.iter().rev().find_map(|event| {
-            let sequence = event["sequence"].as_u64()?;
-            (sequence > after && sequence <= through && query.matches(context, event))
-                .then_some(sequence)
-        })
+        (start, false)
     }
 
-    fn project_event(&self, context: Reference, event: &Value, query: &Query) -> Value {
+    fn project_event(
+        &self,
+        context: Reference,
+        event: &Value,
+        query: &Query,
+        inputs: Option<&Inputs>,
+    ) -> Value {
         let mut event = event.clone();
+        if let Some(inputs) = inputs {
+            inputs.refresh(context.connection_id, &mut event["data"]);
+        }
         ignores::annotate(&mut event, context, &query.ignore_rules);
         if let Some(options) = &query.correlation
             && matches!(event["kind"].as_str(), Some("console" | "page_error"))
@@ -561,22 +570,22 @@ impl Diagnostics {
         if through < self.evicted_through {
             return Err("DIAGNOSTIC_CURSOR_EXPIRED");
         }
-        let latest = self.latest_matching(context, query, after, through);
+        let start = if query.latest {
+            self.latest_start(context, query, (after, through), None).0
+        } else {
+            after
+        };
         let mut events = Vec::new();
         let mut bytes = 0;
         let mut cursor = after;
         let mut more = false;
         for event in &self.events {
             let sequence = event["sequence"].as_u64().expect("Sequence");
-            if sequence <= after {
+            if sequence <= start {
                 continue;
             }
             if sequence > through {
                 break;
-            }
-            if query.latest && Some(sequence) != latest {
-                cursor = sequence;
-                continue;
             }
             if query.sequence.is_some_and(|selected| sequence > selected) {
                 break;
@@ -585,13 +594,13 @@ impl Diagnostics {
                 cursor = sequence;
                 continue;
             }
-            if events.len() == query.limit {
+            if events.len() == query.limit() {
                 more = true;
                 break;
             }
-            let event = self.project_event(context, event, query);
+            let event = self.project_event(context, event, query, None);
             let size = serde_json::to_vec(&event).expect("Diagnostic JSON").len();
-            if bytes + size > 7000 {
+            if bytes + size > READ_BYTES {
                 more = true;
                 break;
             }
@@ -614,18 +623,46 @@ impl Diagnostics {
     }
 }
 
-pub use canonic_testrun_http::browser::diagnostics::{text, url};
+pub use canonic_testrun_http::browser::diagnostics::{query_url, text, url};
+
+/// Records a request URL: redacted as `url`, and with its query as the private
+/// `queryUrl` that only an `includeQuery` read reports.
+pub fn record_url(data: &mut Value, value: &str) {
+    data["url"] = json!(url(value));
+    if let Some(value) = query_url(value) {
+        let (value, truncated) = text(&value);
+        data["queryUrl"] = json!(value);
+        if truncated {
+            data["queryTruncated"] = json!(true);
+        }
+    }
+}
+/// Replaces the private `queryUrl` of one request record by what a reader may
+/// see: the full URL when `included`, otherwise only that a query exists.
+pub fn project_url(data: &mut serde_json::Map<String, Value>, included: bool) {
+    let Some(value) = data.remove("queryUrl") else {
+        return;
+    };
+    if included {
+        data.insert("url".into(), value);
+    } else {
+        data.remove("queryTruncated");
+        data.insert("queryOmitted".into(), json!(true));
+    }
+}
 
 pub fn schemas(reference: &Value) -> Vec<Value> {
     let object = |properties, required: &[&str]| json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
     let mut result = Vec::new();
-    for operation in ["diagnostics_start", "diagnostics_stop"] {
-        result.push(object(
-            json!({"operation":{"const":operation},"context":reference}),
-            &["operation", "context"],
-        ));
-    }
-    result.push(object(json!({"operation":{"const":"diagnostics_read"},"context":reference,"query":object(json!({"after":{"type":["integer","null"],"minimum":0,"maximum":9007199254740991u64},"page":{"anyOf":[reference,{"type":"null"}]},"kind":{"enum":["console","page_error","request","response","request_finished","request_failed","web_socket",null]},"requestId":{"type":["string","null"],"format":"uuid"},"webSocketId":{"type":["string","null"],"format":"uuid"},"includeText":{"type":"boolean","default":false},"includeStack":{"type":"boolean","default":false,"description":"Include bounded private engine stacks; stack text and function names can contain application secrets"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50}}), &[])}), &["operation","context"]));
+    result.push(object(
+        json!({"operation":{"const":"diagnostics_start"},"context":reference,"retainResponseBodies":{"type":"boolean","default":false,"description":"Chrome only: keep response bodies readable after navigation"}}),
+        &["operation", "context"],
+    ));
+    result.push(object(
+        json!({"operation":{"const":"diagnostics_stop"},"context":reference}),
+        &["operation", "context"],
+    ));
+    result.push(object(json!({"operation":{"const":"diagnostics_read"},"context":reference,"query":object(json!({"after":{"type":["integer","null"],"minimum":0,"maximum":9007199254740991u64},"page":{"anyOf":[reference,{"type":"null"}]},"kind":{"enum":["console","page_error","request","response","request_finished","request_failed","web_socket",null]},"requestId":{"type":["string","null"],"format":"uuid"},"webSocketId":{"type":["string","null"],"format":"uuid"},"includeText":{"type":"boolean","default":false},"includeStack":{"type":"boolean","default":false,"description":"Include bounded private engine stacks; stack text and function names can contain application secrets"},"limit":{"type":"integer","minimum":1,"maximum":100}}), &[])}), &["operation","context"]));
     let condition = object(
         json!({"event":{"enum":["console","page_error","request","response","request_finished","request_failed","web_socket"]},"page":reference,"requestId":{"type":"string","format":"uuid"},"webSocketId":{"type":"string","format":"uuid"},"method":{"type":"string","minLength":1,"maxLength":32},"status":{"type":"integer","minimum":100,"maximum":599},"url":{"type":"string","maxLength":2048,"description":"Exact redacted HTTP(S) URL as diagnostics_read reports it; no query, fragment or credentials"}}),
         &["event"],
@@ -646,10 +683,13 @@ pub fn schemas(reference: &Value) -> Vec<Value> {
             .expect("page properties")
             .clone(),
     );
-    read["latest"] = json!({"type":"boolean","default":false,"description":"Return at most the last matching event in the observed window; nextCursor advances to its end"});
+    read["latest"] = json!({"type":"boolean","default":false,"description":"Last match, or the last limit matches, oldest first"});
+    // The shared paging default of 50 doesn't hold with latest.
+    read["limit"] = json!({"type":"integer","minimum":1,"maximum":100,"description":"Maximum events: default 50, or 1 with latest; bytes may end it earlier"});
+    read["includeQuery"] = json!({"type":"boolean","default":false,"description":"Include private query strings in HTTP request URLs; url can match one"});
     read["method"] = json!({"type":["string","null"],"minLength":1,"maxLength":32});
     read["status"] = json!({"type":["integer","null"],"minimum":100,"maximum":599});
-    read["url"] = json!({"type":["string","null"],"maxLength":2048,"description":"Exact redacted network/location URL as reported; no credentials, query or fragment"});
+    read["url"] = json!({"type":["string","null"],"maxLength":2048,"description":"Exact reported URL; a query needs includeQuery"});
     read["worker"] = json!({"anyOf":[reference,{"type":"null"}]});
     let selectors = json!({"type":"array","maxItems":32,"default":[],"items":{"type":"string","minLength":1,"maxLength":64,"description":"ASCII letters, digits, underscores and hyphens"},"description":"Case-insensitive selection of reported metadata values; empty selects all"});
     read["levels"] = selectors.clone();
@@ -679,18 +719,22 @@ mod tests {
                 0,
             );
         }
+        let inputs = Inputs::default();
         let mut query = Query {
-            limit: 1,
+            limit: Some(1),
             ..Default::default()
         };
-        let first = history.page(context, &query).unwrap();
+        let first = history.page(context, &query, &inputs).unwrap();
         assert_eq!(first["events"].as_array().unwrap().len(), 1);
         query.cursor = first["nextCursor"].as_str().map(str::to_owned);
         query.method = Some("GET".into());
-        assert_eq!(history.page(context, &query), Err("invalid_cursor"));
+        assert_eq!(
+            history.page(context, &query, &inputs),
+            Err("invalid_cursor")
+        );
         query.method = None;
-        query.limit = 100;
-        let last = history.page(context, &query).unwrap();
+        query.limit = Some(100);
+        let last = history.page(context, &query, &inputs).unwrap();
         assert_eq!(last["events"].as_array().unwrap().len(), 2);
         assert!(last["nextCursor"].is_null());
     }
@@ -767,6 +811,56 @@ mod tests {
             history.read(context, &query).unwrap_err(),
             "DIAGNOSTIC_QUERY_BOUNDS"
         );
+    }
+    #[test]
+    fn query_variants_stay_private_until_a_read_includes_them() {
+        let context = reference();
+        let mut history = Diagnostics::default();
+        for address in [
+            "https://user:Acme-password@example.com/api?page=1#Acme-fragment",
+            "https://example.com/api?page=2",
+            "https://example.com/api",
+        ] {
+            let mut data = json!({"method":"GET"});
+            record_url(&mut data, address);
+            history.push(context, None, DiagnosticKind::Request, data, 0);
+        }
+        let read = |query: Value| history.read(context, &serde_json::from_value(query).unwrap());
+        let default = read(json!({})).unwrap();
+        assert!(!default.to_string().contains("page="));
+        assert!(!default.to_string().contains("queryUrl"));
+        let events = &default["events"];
+        assert_eq!(events[0]["data"]["url"], "https://example.com/api");
+        assert_eq!(events[0]["data"]["queryOmitted"], true);
+        assert!(events[2]["data"].get("queryOmitted").is_none());
+
+        let included = read(json!({"includeQuery":true})).unwrap();
+        assert!(!included.to_string().contains("Acme-"));
+        assert!(!included.to_string().contains("queryUrl"));
+        let events = &included["events"];
+        assert_eq!(events[0]["data"]["url"], "https://example.com/api?page=1");
+        assert_eq!(events[2]["data"]["url"], "https://example.com/api");
+
+        let one = read(json!({"includeQuery":true,"url":"https://example.com/api?page=2"}));
+        let one = one.unwrap();
+        assert_eq!(one["events"].as_array().unwrap().len(), 1);
+        assert_eq!(one["events"][0]["sequence"], 2);
+        let all = read(json!({"includeQuery":true,"url":"https://example.com/api"})).unwrap();
+        assert_eq!(all["events"].as_array().unwrap().len(), 3);
+        for refused in [
+            json!({"url":"https://example.com/api?page=2"}),
+            json!({"includeQuery":true,"url":"https://user:Acme@example.com/api?page=2"}),
+            json!({"includeQuery":true,"url":"https://example.com/api?page=2#Acme"}),
+            json!({"includeQuery":true,"url":"wss://example.com/socket?room=1"}),
+        ] {
+            assert_eq!(read(refused).unwrap_err(), "DIAGNOSTIC_QUERY_BOUNDS");
+        }
+        let schemas = schemas(&json!({}));
+        let schema = schemas
+            .iter()
+            .find(|schema| schema["properties"]["operation"]["const"] == "diagnostics_read");
+        let limit = &schema.unwrap()["properties"]["query"]["properties"]["limit"];
+        assert!(limit.get("default").is_none(), "{limit}");
     }
     #[test]
     fn typed_conditions_refuse_private_url_matching_and_keep_exact_event_identity() {
@@ -1053,7 +1147,7 @@ mod tests {
             .read(
                 context,
                 &Query {
-                    limit: 2,
+                    limit: Some(2),
                     ..Default::default()
                 },
             )
@@ -1066,7 +1160,7 @@ mod tests {
             .read(
                 context,
                 &Query {
-                    limit: 1,
+                    limit: Some(1),
                     include_text: true,
                     ..Default::default()
                 },

@@ -96,8 +96,12 @@ pub(super) struct NativeDiagnostics {
     early_request_headers: BTreeMap<(String, String), Value>,
     /// Raw response headers and header text length that preceded the response.
     early_response_headers: BTreeMap<(String, String), (Value, Option<usize>)>,
+    /// Contexts whose response bodies Chrome keeps across navigation.
+    retained_bodies: BTreeSet<Reference>,
 }
 const MAX_EARLY_COOKIES: usize = 256;
+/// Response bytes Chrome keeps for one target while its context retains them.
+const MAX_RETAINED_BODIES: usize = 16 * crate::browser::network::MAX_BODY;
 
 impl NativeDiagnostics {
     pub(super) fn source_gap(&mut self, dropped: u64, sessions: Vec<String>) {
@@ -139,6 +143,10 @@ impl NativeDiagnostics {
         self.log_sessions.clear();
         self.early_request_headers.clear();
         self.early_response_headers.clear();
+        self.retained_bodies.clear();
+    }
+    pub(super) fn close_context(&mut self, context: Reference) {
+        self.retained_bodies.remove(&context);
     }
     fn insert(&mut self, key: (String, String), mut request: NetworkRequest) {
         // ExtraInfo can precede its Network event; apply what arrived first.
@@ -262,7 +270,115 @@ impl Worker {
                 .await?;
             self.diagnostics.log_sessions.insert(session.to_owned());
         }
+        if let Some((context, _, worker)) = self.index.diagnostic_scope(session)
+            && self.diagnostics.retained_bodies.contains(&context)
+            && !self
+                .configure_body_retention(id, session, true, deadline)
+                .await?
+            && worker.is_none()
+        {
+            // Worker targets don't navigate and may not offer the store. For
+            // any other target the context no longer retains every body; say
+            // so instead of failing the target's setup.
+            self.diagnostics.retained_bodies.remove(&context);
+        }
         Ok(())
+    }
+
+    /// Chrome normally drops response bodies with the document that loaded
+    /// them. Its durable store keeps them, oldest dropped first, in bounds.
+    /// Returns whether Chrome accepted the change.
+    async fn configure_body_retention(
+        &mut self,
+        id: Uuid,
+        session: &str,
+        retained: bool,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
+        let params = if retained {
+            json!({"maxTotalBufferSize":MAX_RETAINED_BODIES,"maxResourceBufferSize":crate::browser::network::MAX_BODY})
+        } else {
+            json!({})
+        };
+        match self
+            .call(
+                id,
+                Some(session),
+                "Network.configureDurableMessages",
+                params,
+                deadline,
+            )
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(error) if error.code == "BROWSER_METHOD_FAILED" => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Turns response body retention off in a context's live sessions. A
+    /// session that refuses has no store to release.
+    async fn release_retained_bodies(
+        &mut self,
+        id: Uuid,
+        context: Reference,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.diagnostics.retained_bodies.remove(&context);
+        for session in self.diagnostic_sessions(context) {
+            self.configure_body_retention(id, &session, false, deadline)
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn diagnostic_sessions(&self, context: Reference) -> Vec<String> {
+        self.index
+            .targets()
+            .into_iter()
+            .filter_map(|(_, _, _, session)| session)
+            .filter(|session| {
+                self.index
+                    .diagnostic_scope(session)
+                    .is_some_and(|scope| scope.0 == context)
+            })
+            .collect()
+    }
+
+    pub(super) async fn diagnostics_start(
+        &mut self,
+        id: Uuid,
+        context: Reference,
+        retain_response_bodies: bool,
+        deadline: Instant,
+    ) -> Result<Value, Error> {
+        self.index
+            .native(context, Kind::Context)
+            .map_err(resource_error)?;
+        if !retain_response_bodies {
+            if self.diagnostics.retained_bodies.contains(&context) {
+                self.release_retained_bodies(id, context, deadline).await?;
+            }
+            return self
+                .diagnostics_subscribe(id, context, true, deadline)
+                .await;
+        }
+        let capturing = self.diagnostics.history.active(context);
+        self.diagnostics.retained_bodies.insert(context);
+        let started = self
+            .diagnostics_subscribe(id, context, true, deadline)
+            .await;
+        if started.is_ok() && self.diagnostics.retained_bodies.contains(&context) {
+            return started;
+        }
+        // Some sessions may already retain bodies. The first failure is the
+        // one to report, so a failed release doesn't replace it.
+        let _ = self.release_retained_bodies(id, context, deadline).await;
+        if !capturing {
+            self.diagnostics.stop(context);
+            self.websockets.close_context(context);
+        }
+        started.and(Err("BODY_RETENTION_UNSUPPORTED".into()))
     }
 
     pub(super) async fn diagnostics_subscribe(
@@ -282,18 +398,7 @@ impl Worker {
             .history
             .begin_subscription(context, enabled);
         if enabled {
-            let sessions = self
-                .index
-                .targets()
-                .into_iter()
-                .filter_map(|(_, _, _, session)| session)
-                .filter(|session| {
-                    self.index
-                        .diagnostic_scope(session)
-                        .is_some_and(|scope| scope.0 == context)
-                })
-                .collect::<Vec<_>>();
-            for session in sessions {
+            for session in self.diagnostic_sessions(context) {
                 self.configure_diagnostics(id, &session, deadline).await?;
             }
             self.diagnostics.history.enable(context, true);
@@ -301,6 +406,9 @@ impl Worker {
             self.drain()?;
             self.diagnostics.stop(context);
             self.websockets.close_context(context);
+            if self.diagnostics.retained_bodies.contains(&context) {
+                self.release_retained_bodies(id, context, deadline).await?;
+            }
         }
         self.diagnostics_read(context, &Query::default())
     }
@@ -337,10 +445,12 @@ impl Worker {
                 return Err("FOREIGN_WORKER".into());
             }
         }
-        self.diagnostics
+        let mut page = self
+            .diagnostics
             .history
-            .page(context, query)
-            .map_err(Error::from)
+            .page(context, query, &self.request_inputs)?;
+        page["responseBodiesRetained"] = json!(self.diagnostics.retained_bodies.contains(&context));
+        Ok(page)
     }
 
     pub(super) fn probe_diagnostics(
@@ -359,19 +469,21 @@ impl Worker {
         }
         let mut cursor = after;
         loop {
-            let read = self.diagnostics.history.read(
+            let mut read = self.diagnostics.history.read(
                 context,
                 &Query {
                     after: Some(cursor),
-                    limit: 100,
+                    limit: Some(100),
                     ..Default::default()
                 },
             )?;
-            for event in read["events"].as_array().expect("Diagnostic events") {
+            for event in read["events"].as_array_mut().expect("Diagnostic events") {
                 if let Some(index) = conditions
                     .iter()
                     .position(|condition| condition.matches(event))
                 {
+                    self.request_inputs
+                        .refresh(context.connection_id, &mut event["data"]);
                     return Ok(Some(
                         json!({"context":context,"matched":true,"conditionIndex":index,"event":event,"after":after,"nextCursor":event["sequence"],"textIncluded":false}),
                     ));
@@ -582,7 +694,8 @@ impl Worker {
             } else {
                 &p["response"]
             };
-            let mut data = json!({"requestId":Uuid::new_v4(),"url":diagnostics::url(request["url"].as_str().unwrap_or("")),"method":diagnostics::text(request["method"].as_str().unwrap_or("")).0,"resourceType":p["type"],"navigation":p["type"]=="Document","worker":worker,"redirectedFrom":predecessor,"redirectPredecessorUnavailable":p.get("redirectResponse").is_some() && predecessor.is_none(),"initialEventMissing":!initial});
+            let mut data = json!({"requestId":Uuid::new_v4(),"method":diagnostics::text(request["method"].as_str().unwrap_or("")).0,"resourceType":p["type"],"navigation":p["type"]=="Document","worker":worker,"redirectedFrom":predecessor,"redirectPredecessorUnavailable":p.get("redirectResponse").is_some() && predecessor.is_none(),"initialEventMissing":!initial});
+            diagnostics::record_url(&mut data, request["url"].as_str().unwrap_or(""));
             if initial {
                 self.diagnostics.unpaired_inputs.insert(
                     key.clone(),
@@ -903,7 +1016,11 @@ impl Worker {
         request: &NetworkRequest,
         options: &crate::browser::network::Read,
     ) -> Value {
-        let mut result = json!({"context":context,"requestId":request_id,"request":request.data.clone(),"complete":request.complete,"failed":request.failed,"headersIncluded":options.headers,"bodyIncluded":options.body.is_some(),"source":"chrome-cdp-network","headerCompleteness":"Network-request-response-events"});
+        let mut data = request.data.clone();
+        diagnostics::project_url(data.as_object_mut().expect("Request data"), false);
+        self.request_inputs
+            .refresh(context.connection_id, &mut data);
+        let mut result = json!({"context":context,"requestId":request_id,"request":data,"complete":request.complete,"failed":request.failed,"headersIncluded":options.headers,"bodyIncluded":options.body.is_some(),"source":"chrome-cdp-network","headerCompleteness":"Network-request-response-events"});
         // The SDK Request/Response facts every engine's read reports; the
         // pinned Chromium adapter lowercases the CDP resource type.
         result["method"] = request.data["method"].clone();
@@ -1015,13 +1132,19 @@ impl Worker {
                 if request.failed {
                     return Err("BODY_REQUEST_FAILED".into());
                 }
+                if matches!(side, BodySide::Response) && request.data["redirect"] == true {
+                    return Err(network::body_unavailable(
+                        "redirect-response-body-not-kept",
+                        "read the body of the request that redirectedTo names",
+                    ));
+                }
                 let captured = if matches!(side, BodySide::Request)
                     && request.data["requestInputAvailable"] == true
                 {
                     Some(
                         self.request_inputs
                             .get(context.connection_id, request_id)
-                            .map_err(|_| Error::from("BODY_UNAVAILABLE"))?,
+                            .map_err(|error| network::input_unavailable(&error))?,
                     )
                 } else {
                     None
@@ -1030,50 +1153,21 @@ impl Worker {
                     result["requestBodyFidelity"] = json!(snapshot.body_fidelity());
                     snapshot.body().ok_or("BODY_UNAVAILABLE")?.to_vec()
                 } else {
-                    let method = match side {
-                        BodySide::Request => "Network.getRequestPostData",
-                        BodySide::Response => "Network.getResponseBody",
-                    };
-                    let reply = self
-                        .call_read(
-                            id,
-                            Some(&key.0),
-                            method,
-                            json!({"requestId":key.1}),
-                            deadline,
-                        )
-                        .await
-                        .map_err(|error| {
-                            if error.code == "BROWSER_METHOD_FAILED" {
-                                Error::from("BODY_UNAVAILABLE")
-                            } else {
-                                error
-                            }
-                        })?;
-                    match side {
-                        BodySide::Request => {
-                            result["requestBodyFidelity"] = json!("cdp-text-utf8-not-lossless");
-                            reply["postData"]
-                                .as_str()
-                                .ok_or("BODY_UNAVAILABLE")?
-                                .as_bytes()
-                                .to_vec()
-                        }
-                        BodySide::Response => {
-                            let body = reply["body"].as_str().ok_or("BODY_UNAVAILABLE")?;
-                            network::decode_payload(
-                                body,
-                                reply["base64Encoded"] == true,
-                                options.max_bytes,
-                            )?
-                        }
+                    if matches!(side, BodySide::Request) {
+                        result["requestBodyFidelity"] = json!("cdp-text-utf8-not-lossless");
                     }
+                    self.native_body(id, context, &key, side, options.max_bytes, deadline)
+                        .await?
+                };
+                let headers = match side {
+                    BodySide::Request => &request.raw_request,
+                    BodySide::Response => &request.raw_response,
                 };
                 let artifact = network::write_body(
                     self.journal.directory(),
                     context,
-                    request_id,
-                    side,
+                    (request_id, side),
+                    network::header(&headers["entries"], "content-type"),
                     &bytes,
                     options.max_bytes,
                 )?;
@@ -1081,6 +1175,70 @@ impl Worker {
             }
             Ok(result)
         })
+    }
+
+    /// Asks Chrome for a finished request's body by its native request key.
+    async fn native_body(
+        &mut self,
+        id: Uuid,
+        context: Reference,
+        key: &(String, String),
+        side: crate::browser::network::BodySide,
+        max_bytes: usize,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, Error> {
+        use crate::browser::network::{BodySide, decode_payload};
+        let method = match side {
+            BodySide::Request => "Network.getRequestPostData",
+            BodySide::Response => "Network.getResponseBody",
+        };
+        let reply = self
+            .call_read(
+                id,
+                Some(&key.0),
+                method,
+                json!({"requestId":key.1}),
+                deadline,
+            )
+            .await
+            .map_err(|error| {
+                if error.code == "BROWSER_METHOD_FAILED" {
+                    self.released_body(context, side)
+                } else {
+                    error
+                }
+            })?;
+        match side {
+            BodySide::Request => {
+                let body = reply["postData"].as_str().ok_or("BODY_UNAVAILABLE")?;
+                Ok(body.as_bytes().to_vec())
+            }
+            BodySide::Response => {
+                let body = reply["body"].as_str().ok_or("BODY_UNAVAILABLE")?;
+                decode_payload(body, reply["base64Encoded"] == true, max_bytes)
+            }
+        }
+    }
+
+    /// Why Chrome no longer returns a finished request's body.
+    fn released_body(&self, context: Reference, side: crate::browser::network::BodySide) -> Error {
+        use crate::browser::network::{BodySide, body_unavailable};
+        match side {
+            BodySide::Request => body_unavailable(
+                "request-body-absent-or-not-kept",
+                "read the request without body, or repeat it while request inputs are captured",
+            ),
+            BodySide::Response if self.diagnostics.retained_bodies.contains(&context) => {
+                body_unavailable(
+                    "not-in-bounded-browser-storage",
+                    "repeat the request and read its body sooner",
+                )
+            }
+            BodySide::Response => body_unavailable(
+                "released-by-navigation-or-bounded-browser-storage",
+                "read the body before navigating, or repeat the request after diagnostics_start with retainResponseBodies",
+            ),
+        }
     }
 
     pub(super) async fn har_capture_payload(

@@ -54,7 +54,7 @@ async fn run(mode: Mode) {
         assert_eq!(ready.outcome,Outcome::Succeeded,"{ready:?}");let ready=ready.result.unwrap();
         let page=serde_json::from_value(ready["page"].clone()).unwrap();let context=serde_json::from_value(ready["context"].clone()).unwrap();
         successful(&session,Request::PageNavigate{page,navigation:Navigation::Goto{url:format!("{}/audit",site.url),wait_until:Load::Load}}).await;
-        successful(&session,Request::DiagnosticsStart{context}).await;
+        successful(&session,Request::DiagnosticsStart{context,retain_response_bodies:false}).await;
         let result=successful(&session,Request::Evaluate{
             scope:page,is_function:Some(true),return_handle:false,
             argument:EvaluationValue::Json{value:json!(format!("{}/startup-frame",site.url.replace("127.0.0.1","localhost")))},
