@@ -26,6 +26,7 @@ pub(super) struct Scope {
     anchor_unit: String,
     work_unit: String,
     bus: String,
+    verbatim: bool,
     events: PathBuf,
 }
 
@@ -34,10 +35,11 @@ impl Scope {
         // SAFETY: geteuid takes no parameters and the result names this user.
         let uid = unsafe { libc::geteuid() };
         let bus = format!("unix:path=/run/user/{uid}/bus");
+        let verbatim = expansion_switch().await;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let anchor_unit = format!("testrun-browser-{id}-owner.scope");
         let work_unit = format!("testrun-browser-{id}.scope");
-        let mut anchor = scope_command(&anchor_unit, &bus)
+        let mut anchor = scope_command(&anchor_unit, &bus, verbatim)
             .arg("--")
             .arg("/bin/cat")
             .stdin(Stdio::piped())
@@ -63,12 +65,13 @@ impl Scope {
             anchor_unit,
             work_unit,
             bus,
+            verbatim,
             events,
         })
     }
 
     pub(super) fn command(&self, executable: &Path) -> Command {
-        let mut command = scope_command(&self.work_unit, &self.bus);
+        let mut command = scope_command(&self.work_unit, &self.bus, self.verbatim);
         command
             .arg(format!("--property=BindsTo={}", self.anchor_unit))
             .arg(format!("--property=After={}", self.anchor_unit))
@@ -118,20 +121,51 @@ impl Scope {
     }
 }
 
-fn scope_command(unit: &str, bus: &str) -> Command {
+fn scope_command(unit: &str, bus: &str, verbatim: bool) -> Command {
     let mut command = Command::new("/usr/bin/systemd-run");
     command
         .env_clear()
         .env("DBUS_SESSION_BUS_ADDRESS", bus)
-        .args([
-            "--user",
-            "--scope",
-            "--quiet",
-            "--slice=app.slice",
-            "--expand-environment=no",
-        ])
-        .arg(format!("--unit={unit}"));
+        .args(["--user", "--scope", "--quiet", "--slice=app.slice"]);
+    if verbatim {
+        command.arg("--expand-environment=no");
+    }
+    command.arg(format!("--unit={unit}"));
     command
+}
+
+/// Whether `systemd-run` needs `--expand-environment=no` to pass the command
+/// line verbatim. systemd 254 added the switch, and 258 expands scope command
+/// lines by default; older versions reject it and never expand.
+async fn expansion_switch() -> bool {
+    static SWITCH: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
+    *SWITCH
+        .get_or_init(|| async {
+            Command::new("/usr/bin/systemd-run")
+                .arg("--version")
+                .env_clear()
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .await
+                .ok()
+                .and_then(|output| systemd_version(&String::from_utf8_lossy(&output.stdout)))
+                .is_some_and(|version| version >= 254)
+        })
+        .await
+}
+
+/// The major version from `systemd-run --version`, such as 249 from
+/// `systemd 249 (249.11-0ubuntu3.12)`.
+fn systemd_version(output: &str) -> Option<u32> {
+    output
+        .lines()
+        .next()?
+        .strip_prefix("systemd ")?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 fn work_events(membership: &str, anchor: &str, work: &str) -> Option<PathBuf> {
@@ -160,13 +194,41 @@ fn unavailable() -> io::Error {
     io::Error::other("The systemd user manager could not establish a browser scope")
 }
 
-#[cfg(all(test, feature = "acceptance-browser-driver"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncBufReadExt, BufReader};
 
+    #[test]
+    fn systemd_versions_are_read_from_the_first_line() {
+        for (output, version) in [
+            ("systemd 249 (249.11-0ubuntu3.12)\n+PAM +AUDIT\n", Some(249)),
+            ("systemd 252 (252.33-1~deb12u1)\n", Some(252)),
+            ("systemd 259 (259.9-0ubuntu0.1)\n", Some(259)),
+            ("", None),
+            ("systemd-run: unrecognized option\n", None),
+        ] {
+            assert_eq!(systemd_version(output), version, "{output:?}");
+        }
+    }
+
+    #[test]
+    fn expansion_switch_is_passed_only_where_systemd_supports_it() {
+        for verbatim in [false, true] {
+            let command = scope_command("acme.scope", "unix:path=/acme/bus", verbatim);
+            let args = command
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(args.contains(&"--expand-environment=no"), verbatim);
+            assert!(args.contains(&"--unit=acme.scope"));
+        }
+    }
+
+    #[cfg(feature = "acceptance-browser-driver")]
     #[tokio::test]
     async fn browser_scope_releases_a_separate_session_after_the_launcher_exits() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut scope = Scope::start(deadline).await.unwrap();
         let mut child = scope
