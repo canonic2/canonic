@@ -36,7 +36,8 @@ impl Runtime {
             Ok(reservation) => reservation,
             Err(
                 error @ (Error::Policy(crate::policy::Error::Interrupted)
-                | Error::Invalid("preparation idempotency key reused with changed input")),
+                | Error::Invalid("preparation idempotency key reused with changed input")
+                | Error::RuleLayer { .. }),
             ) => return Err(error),
             Err(_) => return Ok(None),
         };
@@ -133,6 +134,16 @@ impl Store {
             "mcp",
         ))?;
         base.check_operations()?;
+        // Decode outside the namespace lease, retaining any failure until
+        // after an existing idempotency key has had its normal replay.
+        let targets = serde_json::from_value::<super::super::changes::Input>(arguments.clone())
+            .map_err(|_| Error::Invalid("invalid preparation arguments"))
+            .and_then(|input| {
+                super::super::changes::validate_rule_targets(
+                    &base.candidates["project"],
+                    &input.changes()?,
+                )
+            });
         let base_binding = super::super::changes::prepared_binding(&base);
         let request_digest = files::digest(arguments)?;
         let key = match arguments.get("idempotency_key") {
@@ -198,6 +209,7 @@ impl Store {
         if retained >= MAX_RECORDS || running >= 2 {
             return Ok(None);
         }
+        targets?;
         let (record, owner) = self.create_record(
             arguments,
             key,

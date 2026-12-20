@@ -424,23 +424,24 @@ fn diagnose(root: &Path, error: Error) -> Error {
     Error::PolicyFileConflict(names)
 }
 
-/// Name the rules file and rule a policy refusal comes from, when the load
-/// failed on one custom rule; other refusals, such as a missing pack, stay as
-/// they are so their own recovery route is kept.
+/// Locate a policy refusal without replacing specialized version, format or
+/// missing-artifact recovery. Ordinary request paths never run diagnosis.
 fn locate(root: &Path, config: &Path, error: Error) -> Error {
-    let Error::Policy(failure) = &error else {
+    let Error::Policy(failure) = error else {
         return error;
     };
-    let Some((name, rule, source)) = project_sources::invalid_rule(config, failure) else {
-        return error;
+    let Some(problem) = project_sources::invalid_rule(config, &failure) else {
+        return Error::Policy(failure);
     };
     // A path inside the project, never a local absolute one.
-    let path = config.parent().unwrap_or(root).join(&name);
-    let file = crate::layout::inside(root, &path).unwrap_or(name);
+    let path = config.parent().unwrap_or(root).join(&problem.name);
+    let file = crate::layout::inside(root, &path).unwrap_or(problem.name);
     Error::PolicyRule {
         file,
-        rule,
-        source: Box::new(source),
+        layer: problem.layer,
+        rule: problem.rule,
+        pack: problem.pack,
+        source: Box::new(failure),
     }
 }
 

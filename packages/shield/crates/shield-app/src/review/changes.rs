@@ -719,6 +719,8 @@ pub(super) fn prepare_all(
     checkpoint: Checkpoint<'_>,
     patterns: Option<&configuration::Snapshot>,
 ) -> Result<CandidateChange, Error> {
+    validate_changes(changes)?;
+    validate_rule_targets(&state.candidates["project"], changes)?;
     // Each step reads the state the previous one produced; the loaded
     // candidate and pack state are restored afterwards, whatever the outcome.
     let candidate = state.candidates.get("project").cloned();
@@ -744,6 +746,59 @@ pub(super) fn prepare_all(
     }
     state.operator = operator;
     result
+}
+
+/// Check rule targets in batch order before background work is admitted.
+/// Adding then editing/removing a rule in one batch remains valid.
+pub(super) fn validate_rule_targets(candidate: &Value, changes: &[&Change]) -> Result<(), Error> {
+    if !changes
+        .iter()
+        .any(|change| matches!(change, Change::RuleEdit { .. } | Change::RuleRemove { .. }))
+    {
+        return Ok(());
+    }
+    let mut ids = [
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    ];
+    for (index, field) in ["rules", "local_rules"].into_iter().enumerate() {
+        if let Some(source) = candidate[field].as_str() {
+            let document = policy::inspect_retained_custom(source)?;
+            for row in document["rules"].as_array().into_iter().flatten() {
+                if let Some(id) = row["id"].as_str() {
+                    ids[index].insert(id.to_owned());
+                }
+            }
+        }
+    }
+    for change in changes {
+        let (id, layer, remove, add) = match change {
+            Change::RuleAdd { rule, layer } => (&rule.id, layer, false, true),
+            Change::RuleEdit { rule_id, layer, .. } => (rule_id, layer, false, false),
+            Change::RuleRemove { rule_id, layer } => (rule_id, layer, true, false),
+            _ => continue,
+        };
+        let index = usize::from(*layer == Some(Layer::Local));
+        if add {
+            ids[index].insert(id.clone());
+        } else if !ids[index].contains(id) {
+            return Err(Error::RuleLayer {
+                rule: id.chars().filter(|c| !c.is_control()).take(128).collect(),
+                layer: if index == 1 { "local" } else { "project" },
+                location: if ids[1 - index].contains(id) {
+                    format!(
+                        "; it exists in the {} layer",
+                        if index == 1 { "project" } else { "local" }
+                    )
+                } else {
+                    String::new()
+                },
+            });
+        } else if remove {
+            ids[index].remove(id);
+        }
+    }
+    Ok(())
 }
 
 fn prepare(

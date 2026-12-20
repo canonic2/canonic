@@ -32,7 +32,12 @@ fn index(source: &Value, metadata: &Value, scope: RuleScope) -> Result<Index, Er
         let Some(bytes) = source[field].as_str() else {
             continue;
         };
-        let doc = crate::policy::inspect_retained_custom(bytes)?;
+        let mut doc = crate::policy::inspect_retained_custom(bytes)?;
+        doc["layer"] = json!(if field == "local_rules" {
+            "local"
+        } else {
+            "project"
+        });
         for row in doc["rules"].as_array().into_iter().flatten() {
             let id = row["id"]
                 .as_str()
@@ -279,6 +284,7 @@ fn rule_page(
                 let mut row = raw.clone();
                 row["rule_ref"] = rule.reference.clone();
                 row["source"] = json!("custom");
+                row["layer"] = index.custom[rule.custom.expect("custom source")]["layer"].clone();
                 row["policy_schema_version"] = json!(1);
                 row
             };

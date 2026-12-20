@@ -6,6 +6,50 @@ use resolution::partition;
 use serde_json::{Value, json};
 
 #[test]
+fn capability_diagnostics_name_missing_features_and_their_rules() {
+    let row = json!({"id":"acme-private","decision":"allow","conditions":{"domain":"argv","executable":"acme",
+        "arguments":{"kind":"sequence","prefix":[],"rest":{"kind":"each","match":{"not":{"regex":"secret"}}}}}});
+    let mut doc = rules::document(&[row]).unwrap();
+    let expected = doc["capabilities"].as_array().unwrap().clone();
+    assert!(expected.contains(&json!("negated-selectors-v1")));
+    doc["capabilities"] = json!(["structured-rules-v1", "acme-unused", "structured-rules-v1"]);
+    let error = CustomRules::from_yaml(&doc.to_string())
+        .err()
+        .unwrap()
+        .to_string();
+    for text in [
+        "add negated-selectors-v1",
+        "add argument-rules-v1",
+        "acme-private",
+        "remove unused acme-unused",
+        "remove duplicate",
+    ] {
+        assert!(error.contains(text), "{text}: {error}");
+    }
+    doc["capabilities"] = json!(expected);
+    CustomRules::from_yaml(&doc.to_string()).unwrap();
+    let rows: Vec<_> = (0..9)
+        .map(|index| {
+            let mut row = doc["rules"][0].clone();
+            row["id"] = json!(format!("acme-{index}"));
+            row
+        })
+        .collect();
+    let mut many = rules::document(&rows).unwrap();
+    many["capabilities"] = json!(["structured-rules-v1", "bad\ncap\u{1b}"]);
+    let message = CustomRules::from_yaml(&many.to_string())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        message.contains("acme-0") && message.contains("acme-7"),
+        "{message}"
+    );
+    assert!(!message.contains("acme-8"), "{message}");
+    assert!(!message.contains(['\n', '\u{1b}']), "{message}");
+}
+
+#[test]
 fn normalized_nul_validation_distinguishes_escaped_text_in_payloads_and_context() {
     let request = request(&["inspect"]);
     for text in [r"\u0000", "\0"] {

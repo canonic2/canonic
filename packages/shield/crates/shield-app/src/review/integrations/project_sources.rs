@@ -30,9 +30,13 @@ fn selection_rows(
     candidate: &Value,
     field: &str,
 ) -> Result<Vec<Value>, crate::review::Error> {
-    let rows = config[field]
-        .as_array()
-        .ok_or(crate::review::Error::Invalid("packs missing"))?;
+    let rows = match config.get(field) {
+        None => &[][..],
+        Some(value) => value
+            .as_array()
+            .ok_or(crate::review::Error::Invalid("packs must be an array"))?
+            .as_slice(),
+    };
     Ok(rows
         .iter()
         .enumerate()
@@ -394,54 +398,124 @@ pub(in crate::review) fn conflicted_files(config: &Path) -> Vec<(PathBuf, usize)
     files
 }
 
-/// The custom rule the policy load failed on: the rules file's path inside the
-/// configuration directory, the rule's ID when valid, and why it is refused.
-/// Only diagnosis of a failed load calls this.
-///
-/// A rule is named only when its rules file fails to load with the same error
-/// as the policy load (`failure`) and the rule fails alone with that error too.
-/// Without that match a missing pack, a lock or limit failure, or an edit made
-/// after the load would be reported as a rule the user must repair while the
-/// real failure remains. Historical-format files are skipped: their rows are
-/// not current rules, so checking them alone would name valid rules.
+pub(in crate::review) struct InvalidSource {
+    pub name: String,
+    pub layer: &'static str,
+    pub rule: Option<String>,
+    pub pack: Option<String>,
+}
+
+impl InvalidSource {
+    fn new(name: &str, layer: &'static str) -> Self {
+        Self {
+            name: name.into(),
+            layer,
+            rule: None,
+            pack: None,
+        }
+    }
+}
+
+/// Locate a failed load in a file and layer. A rule is named only when both
+/// its file and that rule fail with the load's error. Validate the shared
+/// configuration first to attribute merge failures; keep the original cause.
 pub(in crate::review) fn invalid_rule(
     config: &Path,
     failure: &crate::policy::Error,
-) -> Option<(String, Option<String>, crate::policy::Error)> {
+) -> Option<InvalidSource> {
+    if matches!(
+        failure,
+        crate::policy::Error::Engine { .. }
+            | crate::policy::Error::Format { .. }
+            | crate::policy::Error::Contract(configuration::PROFILE_SELECTIONS)
+    ) {
+        return None;
+    }
     let failure = failure.to_string();
     let resolved = regular_file(config).ok()?;
     let root = resolved.parent()?;
     let shared = application::read(&resolved).ok()?;
     let local = read_project_artifact(root, "config.local.yml").ok();
-    let candidate =
-        Candidate::from_yaml(&configuration::layers::merge(&shared, local.as_deref()).ok()?)
-            .ok()?;
-    for name in candidate
-        .rules_path()
-        .into_iter()
-        .chain(candidate.local_rules_path())
-    {
+    if Candidate::from_yaml(&shared).is_err() {
+        return Some(InvalidSource::new(
+            &config.file_name()?.to_string_lossy(),
+            "project",
+        ));
+    }
+    let merged = match configuration::layers::merge(&shared, local.as_deref()) {
+        Ok(merged) => merged,
+        Err(error) if local.is_some() && error.to_string() == failure => {
+            return Some(InvalidSource::new("config.local.yml", "local"));
+        }
+        Err(_) => return None,
+    };
+    let candidate = match Candidate::from_yaml(&merged) {
+        Ok(candidate) => candidate,
+        Err(error) if local.is_some() && error.to_string() == failure => {
+            return Some(InvalidSource::new("config.local.yml", "local"));
+        }
+        Err(_) => return None,
+    };
+    for (name, layer) in [
+        (candidate.rules_path(), "project"),
+        (candidate.local_rules_path(), "local"),
+    ] {
+        let Some(name) = name else { continue };
         let Ok(text) = read_project_artifact(root, name) else {
             continue;
         };
-        let Ok(document) = crate::policy::parse::<Value>(&text) else {
-            continue;
-        };
-        if document["schema_version"] != 1 || document["kind"] != "custom" {
-            continue;
-        }
         let Err(error) = crate::policy::CustomRules::from_retained_yaml(&text) else {
             continue;
         };
         if error.to_string() != failure {
             continue;
         }
-        for row in document["rules"].as_array().into_iter().flatten() {
+        let document = crate::policy::parse::<Value>(&text).unwrap_or(Value::Null);
+        for row in document["rules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|_| document["schema_version"] == 1 && document["kind"] == "custom")
+        {
             if let Some((id, error)) = crate::policy::rules::invalid_row(row)
                 && error.to_string() == failure
             {
-                return Some((name.to_owned(), id, error));
+                let mut problem = InvalidSource::new(name, layer);
+                problem.rule = id;
+                return Some(problem);
             }
+        }
+        return Some(InvalidSource::new(name, layer));
+    }
+    let document: Value = crate::policy::parse(&merged).ok()?;
+    for name in candidate.pack_paths().chain(candidate.disabled_paths()) {
+        let text = read_artifact(root, name, false).ok()?;
+        if let Err(error) = crate::policy::Pack::from_retained_yaml(&text)
+            && error.to_string() == failure
+        {
+            let selection = document["packs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(document["disabled"].as_array().into_iter().flatten())
+                .find(|row| row["path"] == name)?;
+            let layer = if selection["layer"] == "local" {
+                "local"
+            } else {
+                "project"
+            };
+            let pack: Value = crate::policy::parse(&text).unwrap_or(Value::Null);
+            let mut problem = InvalidSource::new(name, layer);
+            problem.pack = selection["id"].as_str().map(str::to_owned);
+            for row in pack["rules"].as_array().into_iter().flatten() {
+                if let Some((id, rule_error)) = crate::policy::rules::invalid_row(row)
+                    && rule_error.to_string() == failure
+                {
+                    problem.rule = id;
+                    return Some(problem);
+                }
+            }
+            return Some(problem);
         }
     }
     None

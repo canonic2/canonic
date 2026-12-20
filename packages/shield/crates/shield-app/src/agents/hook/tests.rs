@@ -2847,7 +2847,7 @@ fn pack_for_another_shield_version_refusal_names_versions_and_recovery() {
 
 /// How an invalid `acme-scripts` rule in `.shield/custom.json` is named.
 const INVALID_RULE: &str =
-    ".shield/custom.json, rule acme-scripts: invalid policy: trust_execution";
+    ".shield/custom.json (project layer), rule acme-scripts: invalid policy: trust_execution";
 
 /// The shared fixture with both agents connected while its policy was valid,
 /// then a custom rule that is valid JSON and schema but fails rule validation:
@@ -2982,6 +2982,16 @@ fn an_invalid_rule_is_named_by_status_doctor_and_failed_exact_reviews() {
                 && text.contains("\"rule\":\"acme-scripts\""),
             "{name}: {response}"
         );
+        if name == "doctor" {
+            assert_eq!(response["data"]["repair_needed"], true, "{response}");
+            assert!(
+                response["data"]["repair_route"]
+                    .as_str()
+                    .unwrap()
+                    .contains(".shield/custom.json"),
+                "{response}"
+            );
+        }
     }
 }
 

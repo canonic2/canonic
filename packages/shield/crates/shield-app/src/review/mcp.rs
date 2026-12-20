@@ -1453,7 +1453,7 @@ fn invalid_input_message(error: &Error) -> String {
         ),
         // A Shield-issued proposal ID and a fixed next step.
         Error::Superseded { .. } => format!("Invalid input: {error}"),
-        Error::CommandCoverage { .. } | Error::StateFormat { .. } | Error::StateCorrupt { .. } => {
+        Error::CommandCoverage { .. } | Error::StateFormat { .. } | Error::StateCorrupt { .. } | Error::RuleLayer { .. } => {
             error.to_string()
         }
         Error::Policy(error @ (crate::policy::Error::McpDefaults { .. } | crate::policy::Error::Resolution { .. })) => {
@@ -1465,6 +1465,9 @@ fn invalid_input_message(error: &Error) -> String {
         }
         Error::Invalid(reason) | Error::Policy(crate::policy::Error::Contract(reason)) => {
             format!("Invalid input: {reason}")
+        }
+        Error::Policy(crate::policy::Error::Capabilities(message)) => {
+            format!("Invalid capability declarations: {message}")
         }
         Error::Policy(crate::policy::Error::DirectoryOptionConflict(message)) => {
             format!("Invalid input: {message}")

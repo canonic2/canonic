@@ -184,6 +184,7 @@ fn candidate_artifact(
         Err(
             policy::Error::Syntax
             | policy::Error::Contract(_)
+            | policy::Error::Capabilities(_)
             | policy::Error::Engine { .. }
             | policy::Error::Format { .. },
         ) if unsupported_release(&bytes) => Ok(None),
@@ -539,6 +540,7 @@ pub(super) fn info(context: &Context, query: &str) -> Result<Value, Error> {
         Err(
             policy::Error::Syntax
             | policy::Error::Contract(_)
+            | policy::Error::Capabilities(_)
             | policy::Error::Engine { .. }
             | policy::Error::Format { .. },
         ) if unsupported_release(&bytes) => {
@@ -764,9 +766,14 @@ fn rebuild_order(candidate: &Value, config: &Value, rows: &[Value]) -> Result<Ve
         &shared,
         local.as_deref(),
     )?)?;
-    merged["packs"]
-        .as_array()
-        .ok_or(Error::Invalid("configuration packs missing"))?
+    let selections = match merged.get("packs") {
+        None => &[][..],
+        Some(value) => value
+            .as_array()
+            .ok_or(Error::Invalid("configuration packs must be an array"))?
+            .as_slice(),
+    };
+    selections
         .iter()
         .map(|selection| {
             rows.iter()

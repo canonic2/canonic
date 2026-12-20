@@ -40,6 +40,7 @@ impl Error {
             Self::Policy(
                 policy::Error::ArtifactMismatch
                 | policy::Error::Contract(_)
+                | policy::Error::Capabilities(_)
                 | policy::Error::Engine { .. }
                 | policy::Error::DirectoryOptionConflict(_)
                 | policy::Error::McpDefaults { .. }

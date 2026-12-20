@@ -76,6 +76,14 @@ pub(crate) enum Error {
     UnsupportedReleases(String),
     #[error("invalid review input or state: {0}")]
     Invalid(&'static str),
+    #[error(
+        "rule {rule} is not present in the {layer} layer{location}; list current rules and select their layer"
+    )]
+    RuleLayer {
+        rule: String,
+        layer: &'static str,
+        location: String,
+    },
     /// A newer proposal from the same interaction replaced this one; earlier
     /// releases did not record which.
     #[error("{}", superseded_text(.by.as_deref()))]
@@ -180,12 +188,14 @@ pub(crate) enum Error {
     /// An invalid policy load with unresolved markers in named policy files.
     #[error("{0}: Unresolved Git conflict markers. Resolve the conflict and retry.")]
     PolicyFileConflict(String),
-    /// An invalid policy load located in one rule of a named rules file. The
-    /// file is a path inside the project and the rule a validated identity.
-    #[error("{file}, rule {}: {source}", rule.as_deref().unwrap_or("<invalid id>"))]
+    /// An invalid policy load located in a named file and layer, with the
+    /// rule or pack identity when known. Paths stay inside the project.
+    #[error("{file} ({layer} layer){}{}: {source}", pack.as_ref().map_or_default(|id| format!(", pack {id}")), rule.as_ref().map_or_default(|id| format!(", rule {id}")))]
     PolicyRule {
         file: String,
+        layer: &'static str,
         rule: Option<String>,
+        pack: Option<String>,
         source: Box<policy::Error>,
     },
     /// Live review capacity is full. The counts say how many objects wait for
@@ -260,6 +270,7 @@ impl Error {
             Self::Dependency(_)
             | Self::Policy(_)
             | Self::Invalid(_)
+            | Self::RuleLayer { .. }
             | Self::Superseded { .. }
             | Self::CommandCoverage { .. }
             | Self::HookOwnership(_)

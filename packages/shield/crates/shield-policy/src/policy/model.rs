@@ -379,7 +379,7 @@ impl PackDocument {
                 expected.insert("dependencies-v1".into());
             }
             expected.extend(extra);
-            declared(&self.capabilities, &expected)?;
+            declared(&self.capabilities, &expected, &self.rules)?;
         }
         super::invocations::validate(self)
     }
@@ -470,7 +470,7 @@ impl CustomDocument {
         if !self.directory_options.is_empty() {
             expected.insert(DIRECTORY_OPTIONS.into());
         }
-        declared(&self.capabilities, &expected)
+        declared(&self.capabilities, &expected, &self.rules)
     }
 }
 
@@ -556,14 +556,43 @@ fn validate_rules(rules: &mut [Rule], pack: bool) -> Result<BTreeSet<String>, Er
     }
     Ok(expected)
 }
-fn declared(declared: &[String], expected: &BTreeSet<String>) -> Result<(), Error> {
-    if declared.len() != expected.len()
-        || declared.iter().collect::<BTreeSet<_>>().len() != declared.len()
-        || declared.iter().any(|v| !expected.contains(v))
-    {
-        return Err(Error::Contract(
-            "capabilities must declare exactly the features used",
-        ));
+fn declared(declared: &[String], expected: &BTreeSet<String>, rules: &[Rule]) -> Result<(), Error> {
+    let names: BTreeSet<_> = declared.iter().cloned().collect();
+    if declared.len() != expected.len() || names.len() != declared.len() || names != *expected {
+        let mut missing: BTreeMap<_, Vec<String>> = expected
+            .difference(&names)
+            .map(|name| (name.clone(), Vec::new()))
+            .collect();
+        for rule in rules {
+            let mut used = BTreeSet::new();
+            rule.capabilities(&mut used);
+            for capability in used {
+                if let Some(users) = missing.get_mut(&capability)
+                    && users.len() < 8
+                {
+                    users.push(directories::bounded(&rule.id));
+                }
+            }
+        }
+        let mut details = Vec::new();
+        for (capability, users) in missing {
+            let users = if users.is_empty() {
+                String::new()
+            } else {
+                format!(" (rules: {})", users.join(", "))
+            };
+            details.push(format!("add {capability}{users}"));
+        }
+        for name in names.difference(expected).take(64) {
+            details.push(format!(
+                "remove unused {}",
+                directories::bounded(&name.escape_default().to_string())
+            ));
+        }
+        if names.len() != declared.len() {
+            details.push("remove duplicate capability declarations".into());
+        }
+        return Err(Error::Capabilities(details.join("; ")));
     }
     Ok(())
 }

@@ -2,6 +2,51 @@
 use super::*;
 
 #[test]
+fn local_rule_inspection_and_wrong_layer_removal_are_actionable() {
+    use assert_fs::prelude::*;
+    let (root, context, connection) = fixture();
+    root.child(".shield/config.local.yml")
+        .write_str("schema_version: 1\nrules: rules.local.yml\n")
+        .unwrap();
+    let rule = json!({"id":"acme-personal","decision":"allow","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["personal"]}}});
+    root.child(".shield/rules.local.yml")
+        .write_str(
+            &crate::policy::rules::document(std::slice::from_ref(&rule))
+                .unwrap()
+                .to_string(),
+        )
+        .unwrap();
+    let listed = invoke(
+        &context,
+        &connection,
+        "rule_list",
+        json!({"rule_ref":{"scope":"custom","rule_id":"acme-personal"}}),
+    );
+    assert_eq!(listed["error"], Value::Null, "{listed}");
+    assert_eq!(listed["data"]["layer"], "local", "{listed}");
+    for change in [
+        json!({"kind":"rule_remove","layer":"project","rule_id":"acme-personal"}),
+        json!({"kind":"rule_edit","layer":"project","rule_id":"acme-personal","rule":rule}),
+    ] {
+        let mut arguments =
+            serde_json::to_value(crate::review::tests::input("wrong-layer")).unwrap();
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .retain(|_, value| !value.is_null());
+        arguments["change"] = change;
+        let result = invoke(&context, &connection, "policy_propose", arguments);
+        assert_eq!(result["error"]["code"], "invalid_input", "{result}");
+        for text in ["acme-personal", "project", "local"] {
+            assert!(
+                result["error"]["message"].as_str().unwrap().contains(text),
+                "{result}"
+            );
+        }
+    }
+}
+
+#[test]
 fn policy_propose_checks_command_environment_in_both_shell_forms() {
     let (root, context, connection) = fixture();
     std::fs::create_dir(root.path().join("fixtures")).unwrap();

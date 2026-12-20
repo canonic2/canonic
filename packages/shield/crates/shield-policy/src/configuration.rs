@@ -386,7 +386,7 @@ struct Document {
     schema_version: u8,
     #[serde(default, deserialize_with = "present_bool")]
     publish_codex_prefixes: Option<bool>,
-    #[serde(deserialize_with = "sequence")]
+    #[serde(default, deserialize_with = "sequence")]
     packs: Vec<Selection>,
     #[serde(default, deserialize_with = "optional_path")]
     rules: Option<String>,
@@ -939,6 +939,11 @@ fn custom_rules(shared: Option<&str>, local: Option<&str>) -> Result<Option<Cust
     let mut custom = CustomRules::from_yaml(
         &policy::rules::document_with(&merged, &directory_options)?.to_string(),
     )?;
+    custom.local_rule_ids = field(&local, "rules")
+        .iter()
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect::<BTreeSet<_>>()
+        .into();
     custom.comparison_sources = comparison_sources;
     Ok(Some(custom))
 }
