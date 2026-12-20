@@ -395,7 +395,10 @@ impl Caller {
             )
             .details(json!({"admitted":false,"dispatched":false})));
         }
-        self.input_lease = self.input_lease_for(&directory, name, &args).await?;
+        self.input_lease = self
+            .input_lease_for(&directory, name, &args)
+            .await
+            .map_err(presentation::error)?;
         // Every client shares one FIFO queue per target for device-changing
         // work; a disconnect waits its turn so earlier accepted work settles
         // first. Without a pool, durable records are settled offline.

@@ -161,13 +161,16 @@ impl Server {
             self.cleanup_stage(id, "simulator_input", result, &mut failures);
         }
         #[cfg(target_os = "macos")]
-        if !self.cleanup_done(id, "hid") {
-            let result = match self.sessions[id].hid.as_ref() {
+        let hid = if self.cleanup_done(id, "hid") {
+            None
+        } else {
+            // Input closes before its media, whose tunnel it uses. The result is
+            // recorded once the media release below has settled.
+            Some(match self.sessions[id].hid.as_ref() {
                 Some(hid) => hid.close().await,
                 None => Ok(()),
-            };
-            self.cleanup_stage(id, "hid", result, &mut failures);
-        }
+            })
+        };
         let device = self
             .sessions
             .get(id)
@@ -253,6 +256,25 @@ impl Server {
                 if result.is_err() || self.cleanup_done(id, "playback") {
                     self.cleanup_stage(id, "device_media", result, &mut failures);
                 }
+            }
+            if let Some(mut result) = hid {
+                // The verified media release closed the only tunnel this input
+                // could use, so another attempt can never succeed. Keep the
+                // unconfirmed release as evidence and let the device go.
+                let released = self.cleanup_done(id, "device_media")
+                    && device
+                        .as_deref()
+                        .is_some_and(|serial| self.device_media.released(serial));
+                if released && let Err(error) = &result {
+                    self.sessions
+                        .get_mut(id)
+                        .unwrap()
+                        .cleanup
+                        .diagnostics
+                        .insert("hid".into(), json!({"releaseError":error}));
+                    result = Ok(());
+                }
+                self.cleanup_stage(id, "hid", result, &mut failures);
             }
         }
         if let Some(device) = device

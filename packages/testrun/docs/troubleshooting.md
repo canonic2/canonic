@@ -26,8 +26,9 @@ testrun doctor --target TARGET_ID
 ```
 
 Copy the exact physical iPhone or Android target ID for `doctor`. A successful
-diagnostic reply can still report `ready: false`. Read the failing check and its
-next action. On Android, confirm adb can see the target as `device` and check for
+diagnostic reply can still report `ready: false`: its `state` is `blocked` when a
+check failed and `unknown` when one could not be completed. Read that check and
+its next action. On Android, confirm adb can see the target as `device` and check for
 an authorization prompt. On iOS, check pairing, lock state and developer
 support. For an absent or stopped simulator, use
 [iOS setup](ios.md#setup-and-readiness) to check the runtime, boot state and
@@ -55,6 +56,11 @@ to find it before retrying.
 - For a device action, use `testrun status --target TARGET_ID --action-id ACTION_ID`
   to inspect the retained outcome. If the outcome is uncertain, observe the
   current screen before deciding what to do next.
+- `OUTCOME_UNKNOWN` with `cause: "process_exited"` means the Testrun process
+  serving the request stopped before it replied. `log` in the details is that
+  process's output. Check the status before repeating the request.
+- `DEVICE_ACTOR_EXITED` means that process stopped while connecting. Connect
+  again; if it repeats, include its `log` in a bug report.
 - For a browser action, poll its returned ID as shown in
   [Browser targets](cli.md#browser-targets). `WAIT_EXPIRED` with `settled: false`
   means the wait ended while work was still pending. Poll the same ID.

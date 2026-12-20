@@ -602,6 +602,13 @@ impl Client {
         let reply = tokio::task::spawn_blocking(move || admitted.result_with_timeout(timeout))
             .await
             .map_err(|_| Error::new("INTERNAL", "The manager exchange stopped unexpectedly"))?;
+        if matches!(reply, Err(canonic_process_kit::Error::OutcomeUnknown(_))) {
+            let request_id = message["requestId"].clone();
+            return exchange(&self.root, false, move |target| {
+                Err(target.lost_reply(&request_id))
+            })
+            .await;
+        }
         manager::outcome(reply, &message["requestId"])
     }
     /// Host task end: requests this MCP server received before it are

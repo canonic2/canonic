@@ -190,11 +190,84 @@ async fn startup_detects_an_exited_host_without_waiting_for_the_rpc_deadline() {
     runner.host = Some(std::sync::Arc::downgrade(&prepared.process));
     prepared.process.kill_fixture();
     prepared.process.wait().await.unwrap();
-    let error = tokio::time::timeout(Duration::from_millis(500), wait_ready(&runner))
-        .await
-        .unwrap()
-        .unwrap_err();
+    let error = tokio::time::timeout(
+        Duration::from_millis(500),
+        wait_ready(
+            &runner,
+            &prepared.configuration_dir,
+            &tokio::sync::watch::Sender::default(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
     assert_eq!(error.code, "RUNNER_EXITED");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unstarted_test_asks_for_approval_and_keeps_waiting() {
+    use super::*;
+    use tokio::time::Instant;
+    let root = tempfile::tempdir().unwrap();
+    let log = root.path().join("xctest-host.log");
+    let runner = Runner::fixture();
+    let notice = tokio::sync::watch::Sender::default();
+    let mut notices = notice.subscribe();
+
+    // A runner that started its test but never answers is not waiting for anyone.
+    std::fs::write(&log, "Running tests...\nTest Case 'Acme' started.\n").unwrap();
+    let started = Instant::now();
+    let error = wait_ready(&runner, root.path(), &notice)
+        .await
+        .err()
+        .unwrap();
+    assert_ne!(error.code, "UI_AUTOMATION_APPROVAL_REQUIRED");
+    assert!(started.elapsed() < Duration::from_secs(60));
+    assert!(!notices.has_changed().unwrap());
+
+    std::fs::write(&log, "Running tests...\n").unwrap();
+    let started = Instant::now();
+    let waiting = wait_ready(&runner, root.path(), &notice);
+    tokio::pin!(waiting);
+    tokio::select! {
+        result = &mut waiting => panic!("Startup ended before the notice: {:?}", result.err()),
+        changed = notices.changed() => changed.unwrap(),
+    }
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert_eq!(
+        notices.borrow_and_update().as_ref().unwrap().code,
+        "UI_AUTOMATION_APPROVAL_REQUIRED"
+    );
+    // The user may come back much later.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3600), &mut waiting)
+            .await
+            .is_err()
+    );
+    // Once approved, the runner has its ordinary time to answer.
+    std::fs::write(&log, "Running tests...\nTest Case 'Acme' started.\n").unwrap();
+    let approved = Instant::now();
+    let error = waiting.await.err().unwrap();
+    assert_ne!(error.code, "UI_AUTOMATION_APPROVAL_REQUIRED");
+    assert!(approved.elapsed() >= Duration::from_secs(25));
+    assert!(notices.borrow_and_update().is_none());
+}
+
+#[test]
+fn a_host_that_could_not_enable_automation_reports_the_missing_approval() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("xctest-host.log"),
+        "The test runner failed to initialize for UI testing. (Underlying Error: Timed out while enabling automation mode.)",
+    )
+    .unwrap();
+    let exited = crate::error::Error::new("RUNNER_EXITED", "Fixture host exited");
+    let error = super::preparation::with_host_diagnostic(root.path(), exited);
+    assert_eq!(error.code, "UI_AUTOMATION_APPROVAL_REQUIRED");
+    assert!(error.retryable);
+    let details = error.details.unwrap();
+    assert_eq!(details["cause"], "RUNNER_EXITED");
+    assert!(details["manualAction"].is_string());
 }
 
 #[tokio::test]

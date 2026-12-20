@@ -171,6 +171,12 @@ impl Tools {
             }
             _ => false,
         };
+        if !present && kind == "device" {
+            return Err(Error::new(
+                "USB_UNAVAILABLE",
+                "The selected device has no USB connection, which app installation and removal require",
+            ));
+        }
         if !present {
             return Err(Error::new(
                 "TARGET_UNAVAILABLE",

@@ -530,6 +530,21 @@ impl Service {
         }
         self.supervisor.running(epoch)
     }
+    /// The output of the process that runs `epoch`'s actor: its own, or this
+    /// manager's.
+    pub(super) fn actor_log(&self, epoch: &str) -> PathBuf {
+        #[cfg(target_os = "macos")]
+        if let Some(log) = self
+            .retained_resources
+            .as_ref()
+            .and_then(|resources| resources.device_log(epoch))
+        {
+            return log;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = epoch;
+        self.root.join("owner.log")
+    }
     pub(crate) fn transition(&self, from: &str, to: &str) -> Result<()> {
         self.registry().transition(from, to)
     }

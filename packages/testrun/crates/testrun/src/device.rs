@@ -14,6 +14,8 @@ pub(crate) use rpc::Runner;
 #[derive(Default)]
 pub struct Runners {
     runners: HashMap<String, RunnerState>,
+    /// What a startup in progress needs from the user.
+    notice: tokio::sync::watch::Sender<Option<Error>>,
 }
 enum RunnerState {
     Ready(PreparedRunner),
@@ -23,6 +25,11 @@ enum RunnerState {
     },
 }
 impl Runners {
+    /// Follows what a startup needs from the user while it keeps waiting.
+    #[cfg(unix)]
+    pub(crate) fn startup_notice(&self) -> tokio::sync::watch::Receiver<Option<Error>> {
+        self.notice.subscribe()
+    }
     pub async fn shutdown(&mut self) -> Result<()> {
         let ids: Vec<_> = self.runners.keys().cloned().collect();
         let mut failures = Vec::new();
@@ -86,8 +93,9 @@ impl Runners {
         prepared.signing["runnerBundleId"] = json!(selection.runner_bundle_id);
         let runner = prepared.runner.clone();
         let directory = prepared.configuration_dir.clone();
+        let notice = self.notice.clone();
         self.publish_when_ready(serial, prepared, async move {
-            wait_ready(&runner)
+            wait_ready(&runner, &directory, &notice)
                 .await
                 .map_err(|error| preparation::with_host_diagnostic(&directory, error))
         })

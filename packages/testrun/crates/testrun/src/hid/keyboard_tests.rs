@@ -81,6 +81,16 @@ fn fixture() -> (Arc<Hid>, Arc<Mutex<State>>) {
     let state = Arc::new(Mutex::new(State::default()));
     (Hid::new(Box::new(Fake(state.clone()))), state)
 }
+impl Hid {
+    /// Input whose tunnel is gone while its keyboard is still registered, so no
+    /// close can be confirmed.
+    pub(crate) fn fixture_unreachable() -> Arc<Self> {
+        let (hid, state) = fixture();
+        *hid.keyboard.lock().unwrap() = Some(0x1_0000_5555);
+        state.lock().unwrap().fail_remove = true;
+        hid
+    }
+}
 fn text(value: &str) -> Value {
     json!({"scope":{"kind":"display"},"text":value})
 }

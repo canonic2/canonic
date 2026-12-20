@@ -1,4 +1,5 @@
 //! Device actor acquisition, reuse, bounded recovery and disconnection workflows.
+use super::history::{recorded_error, waits_for_user};
 use super::{Caller, Connection, Receipt, hash, now, storage};
 use crate::{
     error::{Error, Result},
@@ -7,8 +8,18 @@ use crate::{
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
+/// How long a repeated connect gives the user to act on the phone.
+const APPROVAL_WAIT: Duration = Duration::from_secs(20);
+
 impl Caller {
     pub(super) async fn send(connection: &Connection, mut input: Value) -> Result<Value> {
+        // A startup that waits for the user serves no requests yet.
+        if let Some(state) = storage::read::<Value>(&connection.directory.join("state.json"))?
+            && waits_for_user(&state)
+            && connection.held()?
+        {
+            return Err(recorded_error(&state["error"]));
+        }
         #[cfg(target_os = "macos")]
         if let Some(route) = &connection.retained {
             connection.require_build()?;
@@ -113,7 +124,7 @@ impl Caller {
                     // A slow start, such as an emulator boot that outlasts one
                     // connect deadline, continues in its owner; await it rather
                     // than replacing it.
-                    return self.await_startup(directory, previous).await;
+                    return self.await_startup(directory, previous, APPROVAL_WAIT).await;
                 }
                 let status = Self::send(previous, json!({"kind":"status"})).await;
                 let interrupted = storage::read::<Receipt>(&directory.join("last-action.json"))?
@@ -174,7 +185,8 @@ impl Caller {
         // starts only while it is open, with its records written first so
         // the exit finds it.
         self.start_connection(directory, &desired).await?;
-        self.await_startup(directory, &desired).await
+        self.await_startup(directory, &desired, Duration::ZERO)
+            .await
     }
 
     async fn start_connection(&self, directory: &Path, desired: &Connection) -> Result<()> {
@@ -200,9 +212,18 @@ impl Caller {
         }
         Ok(())
     }
-    /// Wait for `owner` to report ready or failed.
-    async fn await_startup(&self, directory: &Path, owner: &Connection) -> Result<Value> {
+    /// Wait for `owner` to report ready or failed. A startup that waits for the
+    /// user is reported after `approval_wait` and keeps running; the next
+    /// connect joins it.
+    async fn await_startup(
+        &self,
+        directory: &Path,
+        owner: &Connection,
+        approval_wait: Duration,
+    ) -> Result<Value> {
         let target = &owner.target;
+        let joined = tokio::time::Instant::now();
+        let mut gone = false;
         // A startup failure is recorded after the owner's cleanup; wait a bounded
         // time for it so the caller sees the cause rather than the cleanup phase.
         let mut settling: Option<tokio::time::Instant> = None;
@@ -242,18 +263,29 @@ impl Caller {
                 }
                 if state["state"] == "failed" {
                     Self::never_connected(owner)?;
-                    let mut error = Error::new(
-                        state["error"]["code"]
-                            .as_str()
-                            .unwrap_or("CONNECTION_FAILED"),
-                        state["error"]["message"]
-                            .as_str()
-                            .unwrap_or("Connection failed"),
-                    )
-                    .details(state["error"]["details"].clone());
-                    error.retryable = state["error"]["retryable"].as_bool().unwrap_or(false);
-                    return Err(error);
+                    return Err(recorded_error(&state["error"]));
                 }
+                if waits_for_user(&state)
+                    && joined.elapsed() >= approval_wait
+                    && self.service()?.actor_running(&owner.epoch)
+                {
+                    return Err(recorded_error(&state["error"]));
+                }
+            }
+            // An actor records its result before it stops, so read that once
+            // more after finding it gone.
+            let service = self.service()?;
+            if service.actor_running(&owner.epoch) {
+                gone = false;
+            } else if gone {
+                Self::never_connected(owner)?;
+                return Err(Error::new(
+                    "DEVICE_ACTOR_EXITED",
+                    "The process controlling this device exited while connecting",
+                )
+                .details(json!({"log":service.actor_log(&owner.epoch)})));
+            } else {
+                gone = true;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }

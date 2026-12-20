@@ -95,6 +95,19 @@ fn result_wait_keeps_cli_and_explicit_budgets() {
     );
 }
 
+#[cfg(all(test, unix))]
+#[test]
+fn a_reply_lost_with_its_manager_names_the_exit_and_its_log() {
+    let state = crate::managed::tests::root();
+    let target = Target::new(state.path(), false).unwrap();
+    let error = target.lost_reply(&json!("acme-request"));
+    assert_eq!(error.code, "OUTCOME_UNKNOWN");
+    let details = error.details.unwrap();
+    assert_eq!(details["requestId"], "acme-request");
+    assert_eq!(details["cause"], "process_exited");
+    assert_eq!(details["log"], json!(state.path().join("owner.log")));
+}
+
 fn options(io: Duration) -> Options {
     Options {
         io,
@@ -225,6 +238,20 @@ impl Target {
                 Err(error) => return Err(host::failure(&error)),
             }
         }
+    }
+
+    /// Describe a reply that never came, naming the manager's exit and its log
+    /// when no manager holds the data root any more.
+    pub(super) fn lost_reply(&self, request_id: &Value) -> Error {
+        // The connection closes moments before an exiting manager is gone.
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while self.root.leased().unwrap_or(true) {
+            if Instant::now() >= deadline {
+                return outcome_unknown(request_id);
+            }
+            pause_release(deadline);
+        }
+        host::outcome_lost_to_exit(request_id, &self.data.join("owner.log"))
     }
 
     /// Start the manager and wait for its readiness, or report it absent.

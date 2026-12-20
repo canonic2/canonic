@@ -15,7 +15,8 @@ use canonic_process_kit::{
     server::{self, Context, Handler},
 };
 pub(crate) use canonic_testrun_host::runtime_error::{
-    absent, draining, exited, failure, outcome_unknown, overloaded, unavailable,
+    absent, draining, exited, failure, outcome_lost_to_exit, outcome_unknown, overloaded,
+    unavailable,
 };
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc, time::Duration};

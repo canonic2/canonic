@@ -241,6 +241,10 @@ impl Caller {
                         {
                             json!({"state":"failed","closed":false,"cleanupError":state["error"]})
                         }
+                        Some(state) if waits_for_user(&state) => {
+                            let waiting = presentation::error(recorded_error(&state["error"]));
+                            json!({"state":"opening","message":waiting.message,"waitingFor":waiting})
+                        }
                         state => {
                             json!({"state":"recovering","phase":state.as_ref().map(|s|&s["state"]),"message":"Testrun is restoring the connection; no input was repeated"})
                         }
@@ -256,6 +260,9 @@ impl Caller {
         )?);
         if connection.require_build().is_err() && connection.held()? {
             result["upgradeRequired"] = json!(true);
+            result["nextAction"] = json!("connect");
+        }
+        if result["state"] == "opening" {
             result["nextAction"] = json!("connect");
         }
         if result["health"]["reason"] == "RUNNER_EXITED"
@@ -302,7 +309,7 @@ impl Caller {
                 }
                 if matches!(
                     result["state"].as_str(),
-                    Some("ready" | "recovering" | "connected")
+                    Some("ready" | "recovering" | "connected" | "opening")
                 ) {
                     result["state"] = json!("lost");
                     result["nextAction"] = json!("connect");
@@ -385,6 +392,20 @@ pub(super) fn compact_status(args: &Value, mut value: Value) -> Value {
     value
 }
 
+/// Whether a recorded startup is waiting for the user.
+pub(super) fn waits_for_user(state: &Value) -> bool {
+    state["state"] == "opening" && !state["error"].is_null()
+}
+/// The error an owner recorded in its state.
+pub(super) fn recorded_error(error: &Value) -> Error {
+    let mut recorded = Error::new(
+        error["code"].as_str().unwrap_or("CONNECTION_FAILED"),
+        error["message"].as_str().unwrap_or("The connection failed"),
+    )
+    .details(error["details"].clone());
+    recorded.retryable = error["retryable"].as_bool().unwrap_or(false);
+    recorded
+}
 /// The saved state of a connection whose device actor is no longer running.
 /// Cleanup that recovery reconciled after the actor was lost is closed.
 fn stopped_owner_state(directory: &Path) -> Result<Value> {
@@ -396,16 +417,7 @@ fn stopped_owner_state(directory: &Path) -> Result<Value> {
                 json!({"state":"closed","closed":true})
             }
             Some(state) if state["state"] == "failed" => {
-                let error = &state["error"];
-                let failure = presentation::error(
-                    Error::new(
-                        error["code"].as_str().unwrap_or("CONNECTION_FAILED"),
-                        error["message"]
-                            .as_str()
-                            .unwrap_or("The previous connection failed"),
-                    )
-                    .details(error["details"].clone()),
-                );
+                let failure = presentation::error(recorded_error(&state["error"]));
                 json!({"state":"failed","message":failure.message,"failure":failure})
             }
             _ => {

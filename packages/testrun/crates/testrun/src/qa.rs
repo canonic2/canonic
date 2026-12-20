@@ -139,6 +139,12 @@ impl Server {
             runners: crate::device::Runners::default(),
         }
     }
+    #[cfg(unix)]
+    pub(crate) fn startup_notice(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<crate::error::Error>> {
+        self.runners.startup_notice()
+    }
     pub fn notifications(&mut self, sender: tokio::sync::mpsc::Sender<Value>) {
         if let Some(scheduling) = &self.scheduling {
             scheduling.notifications(sender.clone());

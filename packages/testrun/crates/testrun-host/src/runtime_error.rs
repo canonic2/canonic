@@ -44,6 +44,15 @@ pub fn outcome_unknown(request_id: &Value) -> Error {
     )
     .details(json!({"requestId":request_id}))
 }
+/// A lost reply from a process that has exited: the outcome is still unknown,
+/// and its log is where the cause is recorded.
+pub fn outcome_lost_to_exit(request_id: &Value, log: &Path) -> Error {
+    Error::new(
+        "OUTCOME_UNKNOWN",
+        "The process serving this request exited before replying; its log may name the cause. Check status before repeating the request",
+    )
+    .details(json!({"requestId":request_id,"cause":"process_exited","log":log}))
+}
 pub fn failure(error: &runtime::Error) -> Error {
     match error {
         runtime::Error::Absent => absent(),

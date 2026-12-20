@@ -35,6 +35,7 @@ mod device;
 pub(super) const PROTOCOL: u32 = 1;
 const CAPABILITY: &str = "testrun_program_owner_v1";
 const PROBE: Duration = Duration::from_secs(1);
+const LOG: &str = "owner.log";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -238,11 +239,29 @@ impl Owner {
         match result {
             Ok(value) => reply(value),
             Err(TransportError::OutcomeUnknown(_)) => {
-                Err(host::outcome_unknown(&json!(request.request_id)))
+                let request_id = json!(request.request_id);
+                Err(if self.exited() {
+                    host::outcome_lost_to_exit(&request_id, &route.path().join(LOG))
+                } else {
+                    host::outcome_unknown(&request_id)
+                })
             }
             Err(TransportError::Peer) => Err(unavailable()),
             Err(error) => Err(host::failure(&error)),
         }
+    }
+
+    /// Whether this owner's process is gone. Its connections close moments
+    /// before it is, so a just-lost reply waits briefly for the exit.
+    fn exited(&self) -> bool {
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while self.process.live() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
     }
 
     fn maintain(&self, root: &Path, coordinator: &Coordinator, draining: bool) -> Result<Value> {
@@ -316,6 +335,12 @@ impl Resources {
         self.owners().values().any(|owner| {
             owner.generation == generation && !program_target(&owner.target) && owner.process.live()
         })
+    }
+
+    /// The output of the process that owns this device epoch.
+    pub(super) fn device_log(&self, epoch: &str) -> Option<PathBuf> {
+        let route = endpoint(&self.root, Uuid::parse_str(epoch).ok()?).ok()?;
+        Some(route.path().join(LOG))
     }
 
     pub(super) fn device_route(&self, connection: &super::Connection) -> Option<Route> {
@@ -424,7 +449,7 @@ impl Resources {
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(route.path().join("owner.log"))
+            .open(route.path().join(LOG))
             .map_err(|_| unavailable())?;
         let spawn = Spawn {
             args: vec![

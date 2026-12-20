@@ -70,6 +70,8 @@ pub(crate) fn error(mut error: Error) -> Error {
             | "RELEASE_PENDING"
             | "CLEANUP_FAILED"
             | "CONTROL_NOT_OWNED"
+            | "UI_AUTOMATION_APPROVAL_REQUIRED"
+            | "DEVICE_ACTOR_EXITED"
     );
     let details = clean(error.details.take().unwrap_or(json!({})));
     error.details(json!({"nextAction":next,"result":details}))
@@ -150,12 +152,29 @@ fn guidance(code: &str) -> Option<(&'static str, &'static str)> {
             "Testrun is still finishing recovery. Check status before further input.",
             "status",
         ),
+        "DEVICE_ACTOR_EXITED" => (
+            "The process controlling this device exited while connecting. Its log may name the cause. Connect again.",
+            "connect",
+        ),
+        "CLEANUP_FAILED" | "RELEASE_PENDING" => (
+            "This device's release is unfinished. Testrun retries it automatically and no other device is affected; status reports the cause.",
+            "status",
+        ),
+        _ => return runner_setup_guidance(code),
+    })
+}
+fn runner_setup_guidance(code: &str) -> Option<(&'static str, &'static str)> {
+    Some(match code {
         "RUNNER_SETUP_REQUIRED" => (
             "No action sent: inspection, evidence screenshots and guarded typing need the signed XCTest runner. Call connect with setup: true; signing uses the saved team or first-use selection. HID remains available. Host signing default: testrun signing setup.",
             "connect",
         ),
         "UNTRUSTED_DEVELOPER" => (
             "User: trust the runner in iPhone Settings > General > VPN & Device Management > Developer App. Then connect with setup: true; Personal Team profiles expire after 7 days.",
+            "connect",
+        ),
+        "UI_AUTOMATION_APPROVAL_REQUIRED" => (
+            "User: the iPhone is probably asking for its passcode to enable UI Automation for XCTest. Enter it on the phone, then connect again with the same arguments; a runner still waiting is reused.",
             "connect",
         ),
         "RUNNER_PROFILE_INVALID" | "RUNNER_PROFILE_EXPIRED" | "RUNNER_SIGNATURE_INVALID" => (
@@ -165,10 +184,6 @@ fn guidance(code: &str) -> Option<(&'static str, &'static str)> {
         "RUNNER_BUILD_FAILED" | "RUNNER_INSTALL_FAILED" | "RUNNER_CONFIGURE_FAILED" => (
             "Runner setup failed. Inspect the reported step, diagnostic and private log; fix the Xcode/devicectl cause, then connect with setup: true.",
             "connect",
-        ),
-        "CLEANUP_FAILED" | "RELEASE_PENDING" => (
-            "This device's release is unfinished. Testrun retries it automatically and no other device is affected; status reports the cause.",
-            "status",
         ),
         _ => return None,
     })

@@ -28,8 +28,17 @@ pub(super) async fn fixture_actor(owner: &Owner) {
     if fixture_startup_failed(owner, &session) {
         return;
     }
+    if session.join("exit-startup").exists() {
+        return;
+    }
     while session.join("hold-startup").exists() {
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    if session.join("await-approval").exists() {
+        owner.state("opening", json!({"error":{"code":"UI_AUTOMATION_APPROVAL_REQUIRED","message":"Fixture waits for the user","retryable":true,"details":{}}})).unwrap();
+        while session.join("await-approval").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
     let image = json!({"source":"fixture","display":{"displayId":"main","geometryVersion":"fixture-100x200"}});
     let reported = std::fs::read_to_string(session.join("transition-target")).ok();
