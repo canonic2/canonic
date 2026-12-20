@@ -62,6 +62,20 @@ fn unavailable(
             },
             inspect(),
         ),
+        Some("invalid_file" | "invalid_pack") => (
+            format!(
+                "Shield policy is unavailable: {}.",
+                files["error"]
+                    .as_str()
+                    .unwrap_or("a policy file is invalid")
+            ),
+            if files["immutable_artifact"] == true {
+                "Update, re-add or remove the named pack through its configuration selection. Do not edit its cached artifact."
+            } else {
+                "Repair the named policy file, then run Shield doctor."
+            },
+            inspect(),
+        ),
         _ => (
             "Shield policy is unavailable.".into(),
             if doctor {
@@ -173,7 +187,7 @@ fn enforcement_evidence(value: &Value, unwritable: bool) -> Value {
     json!({
         "saved_policy":if value["policy_files"]["error"].is_string() {"unavailable"}
             else if value["enforcement"] == "disabled" {"disabled"} else {"enabled"},
-        "published_hooks":if value["repair_needed"] == true && !unwritable
+        "published_hooks":if value["repair_needed"] == true && !unwritable && !value["policy_files"]["error"].is_string()
             || value["coverage"]["repair_needed"] == true {"needs_attention"}
             else if published {"configured"}
             else if value["runtime_state"] == "absent" {"unchecked"} else {"absent"},

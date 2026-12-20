@@ -18,6 +18,63 @@ pub(super) fn input(key: &str) -> Value {
 }
 
 #[test]
+fn wrong_rule_layer_is_refused_before_creating_a_preparation_record() {
+    use assert_fs::prelude::*;
+    let (root, context, runtime) = fixture();
+    root.child(".shield/config.local.yml")
+        .write_str("schema_version: 1\nrules: rules.local.yml\n")
+        .unwrap();
+    root.child(".shield/rules.local.yml").write_str(&crate::policy::rules::document(&[
+        json!({"id":"acme-personal","decision":"allow","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}})
+    ]).unwrap().to_string()).unwrap();
+    let mut arguments = input("wrong-layer");
+    arguments["change"] = json!({"kind":"rule_remove","rule_id":"acme-personal","layer":"project"});
+    let result = runtime.start(
+        &context,
+        &arguments,
+        &|| Ok(()),
+        Box::new(|_, value| Ok(value)),
+    );
+    let error = result.err().expect("synchronous refusal");
+    assert!(matches!(error, Error::RuleLayer { .. }), "{error}");
+    for text in ["acme-personal", "project", "local"] {
+        assert!(error.to_string().contains(text), "{error}");
+    }
+    assert_eq!(
+        runtime.observation_store().entries().unwrap(),
+        Vec::<String>::new()
+    );
+    let mut batch = arguments.clone();
+    batch.as_object_mut().unwrap().remove("change");
+    batch["changes"] = json!([
+        {"kind":"rule_add","rule":{"id":"unrelated","decision":"ask","conditions":{"domain":"argv","executable":"unrelated","arguments":{"kind":"any"}}}},
+        arguments["change"]
+    ]);
+    assert!(matches!(
+        runtime.start(&context, &batch, &|| Ok(()), Box::new(|_, value| Ok(value))),
+        Err(Error::RuleLayer { .. })
+    ));
+    assert_eq!(
+        runtime.observation_store().entries().unwrap(),
+        Vec::<String>::new()
+    );
+    // A valid layer reaches admission; no prepared record grants application.
+    arguments["change"]["layer"] = json!("local");
+    assert!(
+        runtime
+            .start(
+                &context,
+                &arguments,
+                &|| Ok(()),
+                Box::new(|_, value| Ok(value))
+            )
+            .unwrap()
+            .is_some()
+    );
+    runtime.join();
+}
+
+#[test]
 fn preparation_progress_survives_a_snapshot_reader_holding_the_lease() {
     use std::{sync::mpsc, thread};
 
@@ -49,6 +106,31 @@ fn preparation_progress_survives_a_snapshot_reader_holding_the_lease() {
         store.get(&record.id).unwrap().message,
         "Checking Acme policy"
     );
+}
+
+#[test]
+fn retained_preparation_key_replays_after_its_rule_target_is_removed() {
+    use assert_fs::prelude::*;
+    let (root, _, runtime) = fixture();
+    root.child(".shield/config.local.yml")
+        .write_str("schema_version: 1\nrules: rules.local.yml\n")
+        .unwrap();
+    let row = json!({"id":"acme-personal","decision":"allow","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}});
+    root.child(".shield/rules.local.yml")
+        .write_str(&crate::policy::rules::document(&[row]).unwrap().to_string())
+        .unwrap();
+    let mut arguments = input("retained-target");
+    arguments["idempotency_key"] = json!("acme-retained-target");
+    arguments["change"] = json!({"kind":"rule_remove","rule_id":"acme-personal","layer":"local"});
+    let store = runtime.store().unwrap();
+    let (record, owner) = store.reserve(&arguments, &|| Ok(())).unwrap().unwrap();
+    root.child(".shield/rules.local.yml")
+        .write_str(&crate::policy::rules::document(&[]).unwrap().to_string())
+        .unwrap();
+    let (replayed, replacement) = store.reserve(&arguments, &|| Ok(())).unwrap().unwrap();
+    assert_eq!(replayed.id, record.id);
+    assert!(replacement.is_none());
+    drop(owner);
 }
 
 #[test]

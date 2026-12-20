@@ -88,13 +88,35 @@ fn policy_files(root: &Path, metadata: &Value) -> Value {
                 {
                     "missing_pack"
                 }
-                Error::PolicyRule { .. } => "invalid_rule",
+                Error::PolicyRule { pack: Some(_), .. } => "invalid_pack",
+                Error::PolicyRule { rule: Some(_), .. } => "invalid_rule",
+                Error::PolicyRule { .. } => "invalid_file",
                 _ => "unreadable",
             };
             let mut value = json!({"error":error.to_string(),"code":code});
-            if let Error::PolicyRule { file, rule, .. } = &error {
+            if let Error::PolicyRule {
+                file,
+                layer,
+                rule,
+                pack,
+                ..
+            } = &error
+            {
                 value["file"] = json!(file);
+                value["layer"] = json!(layer);
                 value["rule"] = json!(rule);
+                value["pack"] = json!(pack);
+                let immutable =
+                    pack.is_some() && integrations::project_sources::digest_named(file).is_some();
+                value["immutable_artifact"] = json!(immutable);
+                value["repair"] = json!(if immutable {
+                    format!(
+                        "Update, re-add or remove pack {} through its configuration selection, then run shield doctor. Do not edit its cached artifact",
+                        pack.as_deref().expect("pack artifact")
+                    )
+                } else {
+                    format!("Repair {file} ({layer} layer), then run shield doctor")
+                });
             }
             value
         }
@@ -150,8 +172,25 @@ pub(super) fn source_status(root: &Path, doctor: bool) -> Value {
         "coverage":{"live_host_verification":"unchecked","tool_interception":"unchecked"},
         "history":{"available":false},"installed_packs":null,
         "policy_files":policy_files(root, &Value::Null),"checks":[]});
+    if doctor && let Some(route) = policy_repair_route(&value["policy_files"]).map(str::to_owned) {
+        value["repair_needed"] = json!(true);
+        value["repair_route"] = json!(route);
+        value["checks"] =
+            json!([{"check":"policy","detail":value["policy_files"]["error"],"repair":route}]);
+    }
     describe(&mut value, doctor);
     value
+}
+
+fn policy_repair_route(files: &Value) -> Option<&str> {
+    files["error"].as_str()?;
+    Some(files["repair"].as_str().unwrap_or_else(|| {
+        if files["code"] == "missing_pack" {
+            "shield pack restore"
+        } else {
+            "Resolve the reported policy file problem, then run shield doctor"
+        }
+    }))
 }
 
 /// Render a checked history capture, also used by doctor's additional probes.

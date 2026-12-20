@@ -86,6 +86,9 @@ impl From<Error> for RuntimeError {
             Error::CommandCoverage { .. } => {
                 Self::Invalid("proposed command coverage did not match")
             }
+            Error::RuleLayer { .. } => {
+                Self::Invalid("the requested rule is not in the selected layer")
+            }
             Error::McpAliasConflict { .. } => {
                 Self::Invalid("MCP alias conflict. Run shield setup to identify the entry")
             }

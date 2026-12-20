@@ -234,6 +234,94 @@ fn files_that_cannot_be_followed_are_an_error_not_the_older_copy() {
     // Status stays available as the route to diagnose and fix them.
     let status = crate::review::project::status(&context).expect("status");
     assert!(status["policy_files"]["error"].is_string(), "{status}");
+    assert_eq!(
+        status["policy_files"]["file"], ".shield/config.yml",
+        "{status}"
+    );
+    let doctor = crate::review::project::doctor(&context).unwrap();
+    assert_eq!(doctor["repair_needed"], true, "{doctor}");
+}
+
+#[test]
+fn invalid_local_capabilities_name_the_file_layer_rule_and_repair() {
+    let (root, context) = crate::review::tests::enrolled();
+    root.child(".shield/config.yml").write_str(CONFIG).unwrap();
+    root.child(".shield/rules.yml").write_str(RULES).unwrap();
+    root.child(".shield/config.local.yml")
+        .write_str("schema_version: 1\nrules: personal.yml\n")
+        .unwrap();
+    root.child(".shield/personal.yml")
+        .write_str(
+            &serde_json::json!({"schema_version":1,"kind":"custom",
+        "capabilities":["structured-rules-v1"],"rules":[{"id":"acme-personal","decision":"allow",
+        "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}}]})
+            .to_string(),
+        )
+        .unwrap();
+    let report = crate::review::project::doctor(&context).unwrap();
+    assert_eq!(report["repair_needed"], true, "{report}");
+    assert_eq!(
+        report["policy_files"]["file"], ".shield/personal.yml",
+        "{report}"
+    );
+    assert_eq!(report["policy_files"]["layer"], "local", "{report}");
+    assert_eq!(report["policy_files"]["code"], "invalid_file", "{report}");
+    assert!(
+        report["summary"]
+            .as_str()
+            .unwrap()
+            .contains(".shield/personal.yml"),
+        "{report}"
+    );
+    assert!(
+        !report["summary"].as_str().unwrap().contains("<invalid id>"),
+        "{report}"
+    );
+    assert!(
+        report["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("policy file"),
+        "{report}"
+    );
+    let error = report["policy_files"]["error"].as_str().unwrap();
+    for text in ["acme-personal", "argument-rules-v1"] {
+        assert!(error.contains(text), "{error}");
+    }
+    assert!(
+        report["repair_route"]
+            .as_str()
+            .unwrap()
+            .contains(".shield/personal.yml"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_checkout_without_runtime_state_can_diagnose_invalid_local_files() {
+    let root = project();
+    root.child(".shield/config.yml")
+        .write_str("schema_version: 2\nrules: rules.yml\n")
+        .unwrap();
+    root.child(".shield/config.local.yml")
+        .write_str("schema_version: [\n")
+        .unwrap();
+    let report = crate::review::project::source_status(root.path(), true);
+    assert_eq!(report["runtime_state"], "absent", "{report}");
+    assert_eq!(report["repair_needed"], true, "{report}");
+    assert_eq!(
+        report["policy_files"]["file"], ".shield/config.local.yml",
+        "{report}"
+    );
+    assert_eq!(report["policy_files"]["code"], "invalid_file", "{report}");
+    assert!(
+        report["repair_route"]
+            .as_str()
+            .unwrap()
+            .contains("config.local.yml"),
+        "{report}"
+    );
+    assert!(!crate::layout::state(root.path()).exists());
 }
 
 #[test]
@@ -266,6 +354,102 @@ fn status_reports_malformed_custom_rules_like_requests_do() {
         check(root.path(), Some(&cache)).expect("cached"),
         policy.digest
     );
+}
+
+#[test]
+fn malformed_shared_lists_and_invalid_packs_keep_their_own_recovery() {
+    for packs in [serde_json::json!({}), serde_json::Value::Null] {
+        let root = project();
+        root.child(".shield/config.yml")
+            .write_str(&serde_json::json!({"schema_version":2,"packs":packs}).to_string())
+            .unwrap();
+        root.child(".shield/config.local.yml")
+            .write_str("schema_version: 2\nrules: rules.yml\n")
+            .unwrap();
+        let report = crate::review::project::source_status(root.path(), true);
+        assert_eq!(
+            report["policy_files"]["file"], ".shield/config.yml",
+            "{report}"
+        );
+        assert_eq!(report["policy_files"]["layer"], "project", "{report}");
+    }
+    for immutable in [false, true] {
+        let root = project();
+        let bytes = "schema_version: [\n";
+        let path = if immutable {
+            format!("cache/{}.yml", crate::policy::fingerprint(bytes.as_bytes()))
+        } else {
+            "tools.yml".into()
+        };
+        root.child(".shield/config.yml").write_str(&serde_json::json!({"schema_version":2,"packs":[{"id":"acme/tools","version":"1.0.0","path":path}]}).to_string()).unwrap();
+        root.child(format!(".shield/{path}"))
+            .write_str(bytes)
+            .unwrap();
+        let report = crate::review::project::source_status(root.path(), true);
+        assert_eq!(report["policy_files"]["code"], "invalid_pack", "{report}");
+        assert_eq!(report["policy_files"]["pack"], "acme/tools", "{report}");
+        assert_eq!(
+            report["policy_files"]["immutable_artifact"], immutable,
+            "{report}"
+        );
+        let route = report["repair_route"].as_str().unwrap();
+        let next = report["next_action"].as_str().unwrap();
+        if immutable {
+            assert!(
+                route.contains("configuration selection") && next.contains("cached artifact"),
+                "{report}"
+            );
+        } else {
+            assert!(
+                route.contains("Repair .shield/tools.yml") && next.contains("policy file"),
+                "{report}"
+            );
+            assert!(!next.contains("cached artifact"), "{report}");
+        }
+    }
+}
+
+#[test]
+fn format_and_profile_selection_recovery_survives_file_diagnosis() {
+    let root = project();
+    for failure in [
+        crate::policy::Error::Format {
+            what: "pack",
+            found: 1,
+        },
+        crate::policy::Error::Contract(crate::configuration::PROFILE_SELECTIONS),
+    ] {
+        let located = locate(
+            root.path(),
+            &root.path().join(".shield/config.yml"),
+            Error::Policy(failure),
+        );
+        assert!(located.pack_format().is_some(), "{located}");
+    }
+}
+
+#[test]
+fn enrolled_policy_without_packs_loads_and_prepares_a_rule_proposal() {
+    for local in [None, Some("schema_version: 2\nenforcement: enabled\n")] {
+        let (root, context) = crate::review::tests::enrolled();
+        root.child(".shield/config.yml")
+            .write_str("schema_version: 2\n")
+            .unwrap();
+        root.child(".shield/rules.yml").write_str(RULES).unwrap();
+        if let Some(local) = local {
+            root.child(".shield/config.local.yml")
+                .write_str(local)
+                .unwrap();
+        }
+        crate::review::project::load(&context).unwrap();
+        let proposed = crate::review::tests::propose(
+            &context,
+            &crate::review::tests::input("omitted-packs"),
+            &|| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(proposed["status"], "pending", "{proposed}");
+    }
 }
 
 #[cfg(unix)]

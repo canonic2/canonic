@@ -149,6 +149,10 @@ pub enum Error {
     /// A document violates the versioned semantic contract.
     #[error("invalid policy: {0}")]
     Contract(&'static str),
+    /// A capability declaration differs from the features used. Names are
+    /// bounded identifiers; policy values and document snippets are omitted.
+    #[error("invalid policy: capabilities must declare exactly the features used; {0}")]
+    Capabilities(String),
     /// Two selected documents declare one directory option differently. The
     /// bounded message names the option and both declaring sources.
     #[error("invalid policy: {0}")]
@@ -391,6 +395,7 @@ pub struct Pack {
 #[derive(Clone)]
 pub struct CustomRules {
     pub(crate) comparison_sources: Option<Vec<feedback::SourceIdentity>>,
+    pub(crate) local_rule_ids: std::sync::Arc<BTreeSet<String>>,
     document: CustomDocument,
     digest: String,
     index: index::Index,
@@ -1339,6 +1344,14 @@ pub fn retain_declared(source: &str, binding: &mut Binding) -> Result<(), Error>
 }
 
 impl CustomRules {
+    fn rule_source(&self, id: &str) -> &'static str {
+        if self.local_rule_ids.contains(id) {
+            "custom:local"
+        } else {
+            "custom:project"
+        }
+    }
+
     pub(crate) fn normalized_document(&self) -> Result<serde_json::Value, Error> {
         serde_json::to_value(&self.document).map_err(|_| Error::Syntax)
     }
@@ -1361,6 +1374,7 @@ impl CustomRules {
         let comparison_sources = feedback::source_custom(&document).map(|source| vec![source]);
         Ok(Self {
             comparison_sources,
+            local_rule_ids: std::sync::Arc::default(),
             document,
             digest: fingerprint(
                 serde_json::to_string(values)
@@ -1429,6 +1443,7 @@ impl CustomRules {
         let comparison_sources = feedback::source_custom(&document).map(|source| vec![source]);
         Ok(Self {
             comparison_sources,
+            local_rule_ids: std::sync::Arc::default(),
             document,
             digest: fingerprint(input.as_bytes()),
             index,
@@ -1710,7 +1725,7 @@ fn evaluate_facts(
                 request,
                 facts,
                 prepared.unwrap_or(&memo),
-                "custom:project",
+                custom.rule_source(&custom.document.rules[position].id),
                 0,
             )? {
                 matches.push(matched);

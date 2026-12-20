@@ -23,7 +23,7 @@ use std::{
 /// The plan format this engine writes and loads. Change it whenever compiled
 /// bytes would decide differently, such as how patterns are prepared, so
 /// plans written before the change are rebuilt instead of loaded.
-pub const FORMAT: &str = "SHPLAN23";
+pub const FORMAT: &str = "SHPLAN24";
 const MAGIC: &[u8] = FORMAT.as_bytes();
 const HEADER: usize = 16;
 const ENTRY: usize = 16;
@@ -102,6 +102,7 @@ struct PackMetadata {
 #[serde(deny_unknown_fields)]
 struct CustomMetadata {
     document: model::CustomDocument,
+    local_rule_ids: BTreeSet<String>,
     digest: String,
     semantic: bool,
     expirations: Vec<Timestamp>,
@@ -188,6 +189,7 @@ fn encode_custom(
     expirations.dedup();
     Ok(CustomMetadata {
         document: custom.document,
+        local_rule_ids: (*custom.local_rule_ids).clone(),
         digest: custom.digest,
         semantic: custom.semantic,
         expirations,
@@ -348,6 +350,7 @@ impl Plan {
         )?;
         let custom = metadata.custom.as_ref().map(|c| CustomRules {
             comparison_sources: None,
+            local_rule_ids: c.local_rule_ids.clone().into(),
             document: model::CustomDocument::empty(),
             digest: c.digest.clone(),
             semantic: c.semantic,
@@ -754,6 +757,7 @@ impl Plan {
             .collect::<Vec<_>>();
         let mut custom = self.custom.as_ref().map(|c| CustomRules {
             comparison_sources: None,
+            local_rule_ids: c.local_rule_ids.clone(),
             document: model::CustomDocument::empty(),
             digest: c.digest.clone(),
             semantic: c.semantic,

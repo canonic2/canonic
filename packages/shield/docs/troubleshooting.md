@@ -373,6 +373,20 @@ next one. Run:
 shield status
 ```
 
+For an invalid policy, run `shield doctor`. Its report names the failing file
+and layer when identified, and the rule ID when a rule fails validation.
+Capability errors list the missing or unused capability names and the rules
+using each missing feature. Correct that file and run `shield doctor` again.
+For a cached pack, follow the reported selection recovery instead of editing
+its digest-named artifact.
+Doctor reports that repair is needed until the policy loads. `shield setup`
+also includes the policy error when it cannot continue.
+
+Rule matches use `custom:project` or `custom:local`; the MCP `rule_list` tool includes the
+rule's `layer`. Use that layer when proposing an edit or removal. Shield names
+the actual layer if a policy proposal requests a rule from the wrong one. An omitted `packs`
+key in either configuration means an empty pack list.
+
 When policy loading fails and Shield finds Git conflict markers, it reports
 the affected paths and opening lines in the shared configuration, local
 `config.local.yml`, rules and lock files. Resolve the conflicts and run

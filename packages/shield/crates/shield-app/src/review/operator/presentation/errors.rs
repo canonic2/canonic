@@ -114,10 +114,10 @@ pub(in crate::review::operator) fn recovery(
     serde_json::json!({"details":report.cause(),"recovery":report.help})
 }
 fn invalid_policy_files(problem: &str) -> Report {
-    let mut report = Report::new(
+    let mut report = Report::detailed(
         "The policy files are invalid",
         "Shield cannot apply the project's policy files; agent requests ask until they are fixed.",
-        &["Fix the named file, then retry."],
+        &["Resolve the reported policy file problem, then run shield doctor and retry."],
     );
     report.field("Problem", problem);
     report
@@ -138,7 +138,7 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
                 "Restore an edited Shield entry, rename a different server, or remove only an obsolete entry. Then retry shield setup.",
             ],
         ),
-        Error::CommandCoverage { .. } | Error::Superseded { .. } => {
+        Error::CommandCoverage { .. } | Error::Superseded { .. } | Error::RuleLayer { .. } => {
             invalid(command, &error.to_string())
         }
         Error::WebReviewOffered => Report::new(
@@ -816,6 +816,30 @@ mod tests {
         assert!(!output.contains("registry connection"));
         assert!(!output.contains("--no-baseline"));
         assert!(!output.contains("invalid review input or state"));
+    }
+    #[test]
+    fn setup_policy_failure_keeps_the_named_file_and_cause_in_terminal_and_json() {
+        let error = Error::PolicyFiles(Box::new(Error::PolicyRule {
+            file: ".shield/personal.yml".into(),
+            layer: "local",
+            rule: Some("acme-personal".into()),
+            pack: None,
+            source: Box::new(crate::policy::Error::Contract(
+                "trust_execution requires bounded operands",
+            )),
+        }));
+        let output = compact(&report(&init(), &error), false, false);
+        let recovery = recovery(&init(), &error).to_string();
+        for output in [output, recovery] {
+            for expected in [
+                ".shield/personal.yml",
+                "local",
+                "acme-personal",
+                "trust_execution requires bounded operands",
+            ] {
+                assert!(output.contains(expected), "{expected}: {output}");
+            }
+        }
     }
     #[test]
     fn missing_request_uses_approval_recovery_and_escapes_untrusted_reference() {

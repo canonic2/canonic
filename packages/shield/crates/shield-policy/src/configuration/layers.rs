@@ -188,10 +188,7 @@ pub fn merge(shared: &str, local: Option<&str>) -> Result<String, Error> {
         settings.validate()?;
         return Ok(shared.to_owned());
     }
-    let packs = document
-        .get_mut("packs")
-        .and_then(Value::as_array_mut)
-        .ok_or(Error::Contract("configuration packs required"))?;
+    let packs = pack_rows(&mut document)?;
     // Rows a local entry already named, shared or local-only. Disabled rows
     // leave the list after every entry has matched, so indices stay stable.
     let mut named = Vec::new();
@@ -263,6 +260,16 @@ pub fn merge(shared: &str, local: Option<&str>) -> Result<String, Error> {
         document["local_settings"] = json!(settings);
     }
     Ok(document.to_string())
+}
+
+fn pack_rows(document: &mut Value) -> Result<&mut Vec<Value>, Error> {
+    document
+        .as_object_mut()
+        .ok_or(Error::Contract("configuration object required"))?
+        .entry("packs")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or(Error::Contract("configuration packs must be an array"))
 }
 
 fn complete(entry: LocalEntry) -> Result<Value, Error> {

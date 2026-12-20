@@ -234,25 +234,31 @@ fn unversioned_add_skips_a_newest_release_in_an_unsupported_schema() {
 
 #[test]
 fn unversioned_add_skips_a_newest_release_declaring_an_unknown_capability() {
-    let (root, context, _connection) = fixture();
-    let source = dependency_registry(&root, &context, &json!([]), false);
-    engine_release(&source, "1.1.0", "*");
-    engine_release(&source, "2.0.0", "*");
-    // A capability from a later Shield, used by a field this engine rejects.
-    rewrite_release(&source, "2.0.0", |pack| {
-        pack["capabilities"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!("acme-future-v1"));
-        pack["future"] = json!({"rules":"v2"});
-    });
-    let before = Store::open(root.path()).unwrap().read().unwrap();
-    let change = serde_json::from_value(
-        json!({"kind":"pack_add","reference":"acme-dependencies/acme/child"}),
-    )
-    .unwrap();
-    let (_, prepared) = review::packs::prepare_change(&context, &before, &change).unwrap();
-    assert_eq!(prepared["installed"][0]["version"], "1.1.0");
+    for unknown_field in [false, true] {
+        let (root, context, _connection) = fixture();
+        let source = dependency_registry(&root, &context, &json!([]), false);
+        engine_release(&source, "1.1.0", "*");
+        engine_release(&source, "2.0.0", "*");
+        // The capability declaration alone is incompatible; the body still decodes.
+        rewrite_release(&source, "2.0.0", |pack| {
+            pack["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("acme-future-v1"));
+            if unknown_field {
+                pack["future"] = json!({"rules":"v2"});
+            }
+        });
+        let before = Store::open(root.path()).unwrap().read().unwrap();
+        let change = serde_json::from_value(
+            json!({"kind":"pack_add","reference":"acme-dependencies/acme/child"}),
+        )
+        .unwrap();
+        let (_, prepared) = review::packs::prepare_change(&context, &before, &change).unwrap();
+        assert_eq!(prepared["installed"][0]["version"], "1.1.0");
+        let info = review::packs::info(&context, "acme-dependencies/acme/child@2.0.0").unwrap();
+        assert!(info["compatibility"].is_object(), "{info}");
+    }
 }
 
 #[test]

@@ -176,14 +176,12 @@ pub(super) fn captured_rules_with_resolution(
 fn layered_custom_rows(candidate: &Value) -> Result<Vec<Value>, Error> {
     let mut rows = Vec::new();
     let mut positions = std::collections::BTreeMap::<String, usize>::new();
-    for source in [
-        candidate["rules"].as_str(),
-        candidate["local_rules"].as_str(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        for row in custom_rows(source)? {
+    for (field, layer) in [("rules", "project"), ("local_rules", "local")] {
+        let Some(source) = candidate[field].as_str() else {
+            continue;
+        };
+        for mut row in custom_rows(source)? {
+            row["layer"] = json!(layer);
             let id = row["id"]
                 .as_str()
                 .ok_or(Error::Invalid("rule ID missing"))?;

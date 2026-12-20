@@ -457,9 +457,7 @@ mod tests {
         for (prefixes, declared) in [(mixed, false), (json!([["acme"]]), true)] {
             assert!(matches!(
                 pack(prefixes, declared),
-                Err(Error::Contract(
-                    "capabilities must declare exactly the features used"
-                ))
+                Err(Error::Capabilities(_))
             ));
         }
         for token in [
@@ -491,7 +489,10 @@ mod tests {
         let excess = (0..=MAX_PREFIXES)
             .map(|n| [format!("~/bin/tool{n}")])
             .collect::<Vec<_>>();
-        assert!(matches!(pack(json!(excess), true), Err(Error::Contract(_))));
+        assert!(
+            matches!(pack(json!(excess), true), Err(Error::Capabilities(message))
+            if message.contains(CODEX_EXECUTABLE_PREFIXES_V2))
+        );
         assert!(pack(json!(excess[..MAX_PREFIXES]), true).is_ok());
     }
 

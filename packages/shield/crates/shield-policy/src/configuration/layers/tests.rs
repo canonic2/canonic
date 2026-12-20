@@ -4,6 +4,97 @@ use super::*;
 use crate::configuration::{Candidate, Evaluator};
 use crate::policy::{Decision, Request, Scope};
 
+#[test]
+fn omitted_packs_loads_with_local_policy_content_and_invalid_types_stay_invalid() {
+    let shared = "schema_version: 2\nrules: rules.yml\n";
+    for local in [None, Some("schema_version: 2\nenforcement: enabled\n")] {
+        Candidate::from_yaml(&merge(shared, local).unwrap()).unwrap();
+    }
+    for local in [
+        json!({"schema_version":2}),
+        json!({"schema_version":2,"rules":"rules.local.yml"}),
+        json!({"schema_version":2,"access_paths":{"read":[crate::test_support::absolute("/acme")]}}),
+        json!({"schema_version":2,"packs":[{"id":"acme/tools","version":"1.0.0","path":"tools.yml"}]}),
+    ] {
+        let merged = merge(shared, Some(&local.to_string())).unwrap();
+        Candidate::from_yaml(&merged).unwrap();
+        let document: Value = policy::parse(&merged).unwrap();
+        assert_eq!(
+            document["packs"].as_array().unwrap().len(),
+            local["packs"].as_array().map_or(0, Vec::len)
+        );
+    }
+    for packs in [json!(null), json!({}), json!("empty")] {
+        let shared = json!({"schema_version":2,"packs":packs}).to_string();
+        assert!(Candidate::from_yaml(&shared).is_err());
+        assert!(merge(&shared, Some("schema_version: 2\n")).is_err());
+    }
+}
+
+#[test]
+fn custom_rule_layers_survive_direct_prepared_and_cached_evaluation() {
+    let row = |id: &str, command: &str, decision: &str| {
+        json!({"id":id,"decision":decision,
+        "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":[command]}}})
+    };
+    let shared = policy::rules::document(&[
+        row("shared", "shared", "allow"),
+        row("replaced", "replaced", "deny"),
+    ])
+    .unwrap()
+    .to_string();
+    let local = policy::rules::document(&[
+        row("personal", "personal", "allow"),
+        row("replaced", "replaced", "allow"),
+    ])
+    .unwrap()
+    .to_string();
+    for shared in [None, Some(shared.as_str())] {
+        let mut config = json!({"schema_version":2,"local_rules":"rules.local.yml"});
+        if shared.is_some() {
+            config["rules"] = json!("rules.yml");
+        }
+        let snapshot = Candidate::from_yaml(&config.to_string())
+            .unwrap()
+            .capture_layers(&[], shared, Some(&local), &[])
+            .unwrap();
+        let inputs = vec![(Scope::Project, snapshot)];
+        let prepared = Evaluator::new(inputs.clone()).unwrap();
+        let cached =
+            Evaluator::from_authenticated_compiled(prepared.compiled_bytes().to_vec()).unwrap();
+        let mut old = prepared.compiled_bytes().to_vec();
+        old[..8].copy_from_slice(b"SHPLAN23");
+        assert!(Evaluator::from_authenticated_compiled(old).is_err());
+        for (command, source) in [
+            ("personal", "custom:local"),
+            ("replaced", "custom:local"),
+            ("shared", "custom:project"),
+        ] {
+            if command == "shared" && shared.is_none() {
+                continue;
+            }
+            let request = Request {
+                executable: "acme".into(),
+                arguments: vec![command.into()],
+                cwd: crate::test_support::absolute("/acme").into_owned(),
+                project: crate::test_support::absolute("/acme").into_owned(),
+            };
+            for evaluation in [
+                crate::configuration::evaluate(&inputs, &request).unwrap(),
+                prepared.evaluate(&request).unwrap(),
+                cached.evaluate(&request).unwrap(),
+            ] {
+                let value = serde_json::to_value(evaluation).unwrap();
+                assert_eq!(value["decision"], "allow", "{value}");
+                assert_eq!(
+                    value["evaluation"]["matches"][0]["source"], source,
+                    "{value}"
+                );
+            }
+        }
+    }
+}
+
 fn shared() -> Value {
     json!({"schema_version":1,"packs":[
         {"id":"acme/aws","registry_identity":"acme","version":"1.0.0","path":"cache/aws.yml","settings":{"region":"eu"},"overrides":{"list":"ask"}},
