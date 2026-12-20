@@ -732,6 +732,45 @@ mod tests {
         assert_eq!(server.cleanup_status(), report);
     }
     #[tokio::test]
+    #[cfg(target_os = "macos")]
+    async fn unreachable_input_releases_the_device_only_after_its_media_is_released() {
+        for media_released in [true, false] {
+            let mut server = Server::new();
+            let serial = format!("Acme-unreachable-input-{}", uuid::Uuid::new_v4());
+            let mut owned = session();
+            owned.target.kind = "device".into();
+            owned.target.platform_id = serial.clone();
+            owned._control_lock = Some(crate::lease::ControlLease::acquire(&serial).unwrap());
+            owned.hid = Some(crate::hid::Hid::fixture_unreachable());
+            owned.video = Some(if media_released {
+                server.device_media.fixture_failed_stream(&serial)
+            } else {
+                server
+                    .device_media
+                    .fixture_permanent_source_failure(&serial)
+            });
+            server.sessions.insert("s".into(), owned);
+            assert_eq!(server.close_session("s").await.is_ok(), media_released);
+            let held = crate::lease::ControlLease::inspect(&serial)
+                .unwrap()
+                .unwrap()
+                .0;
+            assert_eq!(held, !media_released);
+            let progress = &server.cleanup_status()[0]["progress"];
+            if media_released {
+                assert_eq!(progress["errors"], json!([]));
+                assert_eq!(
+                    progress["diagnostics"]["hid"]["releaseError"]["code"],
+                    "CLEANUP_FAILED"
+                );
+            } else {
+                assert!(progress["diagnostics"].get("hid").is_none());
+                let errors = progress["errors"].as_array().unwrap();
+                assert!(errors.iter().any(|error| error["stage"] == "hid"));
+            }
+        }
+    }
+    #[tokio::test]
     async fn identity_admission_does_not_require_capture_or_input() {
         let (_fixture, identity) = crate::simulator::incarnation::fixtures::fixture();
         let mut session = session();

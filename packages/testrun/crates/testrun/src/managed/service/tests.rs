@@ -1848,6 +1848,91 @@ async fn a_started_device_transition_keeps_its_queue_for_every_agent() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_startup_waiting_for_the_user_is_reported_and_joined_by_the_next_connect() {
+    let fixture = Fixture::new();
+    let acme = fixture.agent("acme-approval");
+    let device = target();
+    let approval = fixture.directory().join("await-approval");
+    storage::write(&approval, &true).unwrap();
+    let connect = json!({"targetId":device});
+    let waiting = fixture
+        .cli(&acme, "connect", connect.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(waiting.code, "UI_AUTOMATION_APPROVAL_REQUIRED");
+    assert!(waiting.retryable);
+    assert_eq!(waiting.details.unwrap()["nextAction"], "connect");
+    assert!(lease_held(&device));
+    let refused = fixture
+        .cli(&acme, "observe", connect.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "UI_AUTOMATION_APPROVAL_REQUIRED");
+    let status = fixture.cli(&acme, "status", connect.clone()).await.unwrap();
+    assert_eq!(status["state"], "opening", "{status}");
+    assert_eq!(status["nextAction"], "connect");
+    let owner = fixture.owner_directory(&device);
+
+    std::fs::remove_file(approval).unwrap();
+    let ready = fixture.cli(&acme, "connect", connect).await.unwrap();
+    assert_eq!(ready["state"], "ready");
+    assert_eq!(fixture.owner_directory(&device), owner);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_actor_that_stops_during_startup_is_reported_at_once_and_can_be_replaced() {
+    let fixture = Fixture::new();
+    let acme = fixture.agent("acme-exit");
+    let device = target();
+    let exit = fixture.directory().join("exit-startup");
+    storage::write(&exit, &true).unwrap();
+    let connect = json!({"targetId":device});
+    let exited = tokio::time::timeout(
+        Duration::from_secs(10),
+        fixture.cli(&acme, "connect", connect.clone()),
+    )
+    .await
+    .expect("a stopped actor must not use the whole connect deadline")
+    .unwrap_err();
+    assert_eq!(exited.code, "DEVICE_ACTOR_EXITED");
+    let details = exited.details.unwrap();
+    assert_eq!(details["nextAction"], "connect");
+    assert!(details["result"]["log"].is_string());
+
+    std::fs::remove_file(exit).unwrap();
+    let ready = fixture.cli(&acme, "connect", connect).await.unwrap();
+    assert_eq!(ready["state"], "ready");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn app_operations_after_a_connection_ended_do_not_need_another_connect() {
+    let fixture = Fixture::new();
+    let acme = fixture.agent("acme-ended");
+    let device = target();
+    fixture
+        .cli(&acme, "connect", json!({"targetId":device}))
+        .await
+        .unwrap();
+    let owner = fixture.owner_directory(&device);
+    // The actor ends without a disconnect, so its connection stays selected.
+    std::fs::remove_file(owner.join("s/control.sock")).unwrap();
+    fixture.until(|_| !lease_held(&device)).await;
+    let refused = fixture
+        .cli(
+            &acme,
+            "app_install",
+            json!({"targetId":device,"path":"/nonexistent/acme.apk"}),
+        )
+        .await
+        .unwrap_err();
+    assert_ne!(refused.code, "SESSION_NOT_FOUND", "{refused:?}");
+    assert!(!lease_held(&device));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_ready_started_device_reconciles_its_alias_after_a_lost_connect_deadline() {
     let fixture = Fixture::new();
     let (acme, other) = (fixture.agent("acme-startup"), fixture.agent("acme-other"));

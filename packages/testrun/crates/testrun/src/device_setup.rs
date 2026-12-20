@@ -129,8 +129,13 @@ async fn doctor_inner(serial: &str, preparing: bool) -> Result<Value> {
     let provider = match provider(serial).await {
         Ok(provider) => provider,
         Err(error) => {
+            let state = if error.code == "USB_UNAVAILABLE" {
+                "blocked"
+            } else {
+                "unknown"
+            };
             return Ok(
-                json!({"targetId":format!("device:{serial}"),"ready":false,"checks":checks,"error":error}),
+                json!({"targetId":format!("device:{serial}"),"ready":false,"state":state,"checks":checks,"error":error}),
             );
         }
     };
@@ -179,11 +184,38 @@ async fn doctor_inner(serial: &str, preparing: bool) -> Result<Value> {
             checks["displayService"]["error"] = json!(error);
         }
     }
-    let ready = checks["developerMode"]["state"] == "enabled"
-        && checks["lock"]["state"] == "unlocked"
-        && checks["displayService"]["state"] == "available"
-        && checks["hidService"]["state"] == "available";
-    Ok(json!({"targetId":format!("device:{serial}"),"ready":ready,"checks":checks}))
+    Ok(report(&format!("device:{serial}"), &checks))
+}
+/// The verdict on completed checks. `ready` is a verified state; `state` tells
+/// a failed prerequisite from one that could not be verified.
+fn report(target: &str, checks: &Value) -> Value {
+    let required = [
+        ("developerMode", "enabled", "disabled"),
+        ("lock", "unlocked", "locked"),
+        ("displayService", "available", "absent"),
+        ("hidService", "available", "absent"),
+    ];
+    let unmet: Vec<_> = required
+        .iter()
+        .filter(|(check, met, _)| checks[*check]["state"] != *met)
+        .collect();
+    let state = if unmet.is_empty() {
+        "ready"
+    } else if unmet
+        .iter()
+        .any(|(check, _, failed)| checks[*check]["state"] == *failed)
+    {
+        "blocked"
+    } else {
+        "unknown"
+    };
+    let mut report =
+        json!({"targetId":target,"ready":state == "ready","state":state,"checks":checks});
+    // A connection verifies the lock state itself.
+    if state == "unknown" && unmet.iter().all(|(check, ..)| *check == "lock") {
+        report["nextAction"] = json!("connect");
+    }
+    report
 }
 pub(crate) async fn reveal(target: &str) -> Result<Value> {
     let serial = serial(target)?;
@@ -297,6 +329,33 @@ pub(crate) async fn managed_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_unverified_lock_is_not_reported_as_a_failed_prerequisite() {
+        let verdict = |mode: &str, lock: &str, hid: &str| {
+            let checks = json!({
+                "developerMode":{"state":mode},
+                "lock":{"state":lock},
+                "displayService":{"state":"available"},
+                "hidService":{"state":hid},
+            });
+            let report = report("device:Acme", &checks);
+            assert_eq!(report["ready"], report["state"] == "ready");
+            (
+                report["state"].as_str().unwrap().to_owned(),
+                report["nextAction"] == "connect",
+            )
+        };
+        for (mode, lock, hid, state, connect) in [
+            ("enabled", "unlocked", "available", "ready", false),
+            ("enabled", "unknown", "available", "unknown", true),
+            ("enabled", "locked", "available", "blocked", false),
+            ("enabled", "unknown", "absent", "blocked", false),
+            ("disabled", "unknown", "available", "blocked", false),
+            ("unknown", "unknown", "available", "unknown", false),
+        ] {
+            assert_eq!(verdict(mode, lock, hid), (state.to_owned(), connect));
+        }
+    }
     #[tokio::test]
     async fn reveal_requires_explicit_amfi_success_and_sends_only_the_reveal_action() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

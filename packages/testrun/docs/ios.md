@@ -53,7 +53,10 @@ support, display/HID services, competing tools and lock state. Unknown checks
 stay unknown, with available reasons and next steps. Doctor does not mount images
 or enable Developer Mode. CLI: `testrun doctor --target device:UDID`.
 
-`ready: false` also covers unverified readiness. If `checks.lock.state` is
+`ready: true` means every prerequisite was verified. Otherwise `state` says why
+not: `blocked` when a check failed, such as a locked phone or a missing service,
+and `unknown` when a check could not be completed. When only the lock state is
+unverified, the report adds `nextAction: "connect"`. If `checks.lock.state` is
 `unknown`, unlock status is unverified. Inspect `checks.lock.reason`; missing
 or conflicting lock fields can produce a reason without an error. When present,
 `checks.lock.error` describes the lock check's failure. Earlier failures can instead appear in the
@@ -203,9 +206,15 @@ test-manager session.
 
 The first time XCTest drives a phone's UI, iOS shows "Enter iPhone Passcode for
 'XCTest' – Enable UI Automation" and the runner waits until the user enters it
-(Settings > Developer > Enable UI Automation does the same). Setup then times out
-after 30 seconds; enter the passcode and connect with setup again. Runner setup
-failures are listed under [troubleshooting](#runner-setup-failures).
+(Settings > Developer > Enable UI Automation does the same). XCTest doesn't report
+the prompt, so when its test hasn't started after 15 seconds, `connect` returns
+retryable `UI_AUTOMATION_APPROVAL_REQUIRED` and the runner keeps waiting.
+Enter the passcode, then repeat `connect` with the same arguments: it joins the
+waiting runner without installing it again. If XCTest gave up meanwhile, or the
+phone was released after ten idle minutes, setup starts again. Until then
+the phone has no other connection, because setup replaced the previous one; a
+`connect` without setup ends the wait and returns to HID. Runner setup failures
+are listed under [troubleshooting](#runner-setup-failures).
 
 ### Simulator boot
 
@@ -1008,6 +1017,10 @@ If `disconnect` reports `CLEANUP_FAILED`, address the prerequisite in
 `details.nextAction`, such as unlocking or reattaching the phone. Testrun keeps
 the phone and retries the release on its own; `status --target` shows its
 progress, and `testrun manager retry --target device:UDID` runs it at once.
+If the phone's connection drops, releasing keys, touches and the virtual keyboard
+can't be confirmed. Once the phone's video session is confirmed closed, Testrun
+releases the phone anyway and keeps the unconfirmed input release under
+`diagnostics.hid` in the cleanup record.
 Completed release stages and input are not repeated. Status reads do not
 perform the release; prior release errors remain available after it succeeds.
 See [release, idle timeout and recovery](#release-idle-timeout-and-recovery).

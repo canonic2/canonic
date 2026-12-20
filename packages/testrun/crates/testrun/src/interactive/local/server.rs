@@ -103,6 +103,7 @@ pub(crate) async fn serve_with_owner(
         // have no remote media allocation to reconcile.
         owner.cleanup(false)?;
     }
+    let notice = server.startup_notice();
     let result = tokio::select! {
         result = Box::pin(async {
         // Startup has not admitted input. A task stop can cancel discovery,
@@ -160,6 +161,7 @@ pub(crate) async fn serve_with_owner(
         Ok::<_, Error>(common)
         } => startup?,
         ended = owner_ended(owner) => return ended,
+        failed = report_startup(owner, notice) => return failed,
         };
         serve_requests(&mut *server, &listener, common, Duration::from_millis(*idle_timeout_ms),owner,&archive).await
     }) => result,
@@ -199,6 +201,25 @@ pub(super) async fn owner_ended(owner: Option<&crate::managed::Owner>) -> Result
         return std::future::pending().await;
     };
     owner.stopped().await
+}
+/// Record what a startup needs from the user, so `connect` can report it while
+/// the startup continues; a foreground session prints it. Resolves only when
+/// the record cannot be written.
+async fn report_startup(
+    owner: Option<&crate::managed::Owner>,
+    mut notice: tokio::sync::watch::Receiver<Option<Error>>,
+) -> Result<Value> {
+    while notice.changed().await.is_ok() {
+        let error = notice.borrow_and_update().clone();
+        match (owner, error) {
+            (Some(owner), error) => owner.state("opening", json!({"error":error}))?,
+            (None, Some(_)) => eprintln!(
+                "Waiting for the iPhone: if it asks for its passcode to enable UI Automation for XCTest, enter it. This session then continues."
+            ),
+            (None, None) => {}
+        }
+    }
+    std::future::pending().await
 }
 /// A device actor exits with its manager; a foreground `testrun session`
 /// process on a process signal.

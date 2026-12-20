@@ -45,6 +45,11 @@ impl Caller {
             {
                 return Ok(None);
             }
+            // A connection that has ended has no input to fence; the operation
+            // takes its own temporary leases.
+            if !connection.held()? {
+                return Ok(None);
+            }
         }
         let connection = self.selected(directory)?;
         // Unfinished cleanup refuses input with its blocker at dispatch.

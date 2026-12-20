@@ -25,6 +25,11 @@ impl Sources {
             .and_then(|entry| entry.lifecycle.stream_error())
             .or_else(|| self.stream_errors.remove(serial))
     }
+    /// Whether this registry owns no source or startup for the device, so its
+    /// tunnel and remote session are gone.
+    pub(crate) fn released(&self, serial: &str) -> bool {
+        !self.sources.contains_key(serial) && !self.starting.contains_key(serial)
+    }
     fn remove_released(&mut self, serial: &str) {
         if let Some(entry) = self.sources.remove(serial)
             && let Some(error) = entry.lifecycle.stream_error()

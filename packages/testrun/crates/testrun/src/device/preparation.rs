@@ -281,8 +281,12 @@ pub(super) fn with_host_diagnostic(directory: &Path, mut error: Error) -> Error 
     let diagnostic = process::summary(&String::from_utf8_lossy(&text));
     let cause = error.code.clone();
     let (code, message) = startup_failure(&cause, &String::from_utf8_lossy(&text));
-    error.code = code.into();
-    error.message = message.into();
+    if code == APPROVAL_REQUIRED {
+        error = approval_required();
+    } else {
+        error.code = code.into();
+        error.message = message.into();
+    }
     let mut details = error.details.take().unwrap_or_else(|| json!({}));
     details["step"] = json!("start");
     details["cause"] = json!(cause);
@@ -308,6 +312,9 @@ fn startup_failure<'a>(cause: &'a str, diagnostic: &str) -> (&'a str, &'static s
             "Trust the runner's developer on the iPhone in Settings > General > VPN & Device Management > Developer App, then run setup again. Free Personal Team provisioning profiles expire 7 days after issuance",
         );
     }
+    if lower.contains("enabling automation mode") {
+        return (APPROVAL_REQUIRED, APPROVAL_MESSAGE);
+    }
     if diagnostic.contains("RUNNER_RUNTIME_UNSUPPORTED") {
         return (
             "RUNNER_RUNTIME_UNSUPPORTED",
@@ -328,25 +335,72 @@ fn startup_failure<'a>(cause: &'a str, diagnostic: &str) -> (&'a str, &'static s
     }
     (
         cause,
-        "The runner was installed but did not answer. Inspect the startup diagnostic and phone. If the phone shows an XCTest UI Automation passcode prompt, the user must approve it before connecting with setup again",
+        "The runner was installed but did not answer. Inspect the startup diagnostic and phone",
     )
 }
-pub(super) async fn wait_ready(runner: &Runner) -> Result<Value> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+
+const APPROVAL_REQUIRED: &str = "UI_AUTOMATION_APPROVAL_REQUIRED";
+const APPROVAL_MESSAGE: &str = "XCTest has not started on the phone, which usually means iOS is asking for the iPhone passcode to enable UI Automation. Enter it on the phone, then connect again with the same arguments";
+/// How long a started host may leave its test unstarted before the phone is
+/// presumed to be asking for approval. XCTest reports nothing while it waits.
+const APPROVAL_NOTICE: Duration = Duration::from_secs(15);
+const ANSWER_LIMIT: Duration = Duration::from_secs(30);
+
+fn approval_required() -> Error {
+    let mut error = Error::new(APPROVAL_REQUIRED, APPROVAL_MESSAGE).details(json!({
+        "step":"start",
+        "settingsPath":"Settings > Developer > Enable UI Automation",
+        "manualAction":"Enter the iPhone passcode in the UI Automation prompt on the selected iPhone",
+    }));
+    error.retryable = true;
+    error
+}
+/// The host launched its test, but the test has not started on the phone.
+fn test_unstarted(directory: &Path) -> bool {
+    let text = std::fs::read(directory.join(HOST_LOG)).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    text.contains("Running tests") && !text.contains("Test Case")
+}
+/// Wait for the runner's first answer. `notice` says what the user has to do
+/// while this keeps waiting for them, and is cleared once they have done it.
+/// Waiting for the user has no deadline: the host's exit or the startup's
+/// cancellation ends it.
+pub(super) async fn wait_ready(
+    runner: &Runner,
+    directory: &Path,
+    notice: &tokio::sync::watch::Sender<Option<Error>>,
+) -> Result<Value> {
+    use tokio::time::Instant;
+    let mut deadline = Instant::now() + ANSWER_LIMIT;
+    let mut unstarted: Option<Instant> = None;
     loop {
-        match runner
+        let error = match runner
             .call("hello", json!({}), None, Duration::from_secs(3))
             .await
         {
             Ok(reply) => {
+                notice.send_if_modified(|notice| notice.take().is_some());
                 return Ok(reply.data);
             }
             Err(error) if error.code == "RUNNER_EXITED" => return Err(error),
-            Err(_) if tokio::time::Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(250)).await
+            Err(error) => error,
+        };
+        let now = Instant::now();
+        if test_unstarted(directory) {
+            if now - *unstarted.get_or_insert(now) >= APPROVAL_NOTICE {
+                notice.send_if_modified(|notice| {
+                    let first = notice.is_none();
+                    notice.get_or_insert_with(approval_required);
+                    first
+                });
             }
-            Err(error) => return Err(error),
+        } else if unstarted.take().is_some() {
+            notice.send_if_modified(|notice| notice.take().is_some());
+            deadline = now + ANSWER_LIMIT;
+        } else if now >= deadline {
+            return Err(error);
         }
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
 impl PreparedRunner {
