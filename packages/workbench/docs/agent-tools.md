@@ -250,6 +250,15 @@ edge. `--save` also writes that screenshot into
 because it supports saving. Other captures stay outside the project: MCP captures
 last for their connection, while CLI captures keep the project's newest 50.
 
+`page_screenshot` includes `warnings` when every captured pixel is the same
+colour. The image is still returned: a blank page can be intentional. If the
+page should show content, try `page_start` and capture its returned page handle
+again. Normal captures omit `warnings`.
+
+Readiness waits for eager images even before they have a layout size. Lazy
+images outside the viewport or clipped out by a scrolling container do not
+block capture. Scroll them into view before capturing that part of the page.
+
 ## View a capture in chat
 
 When your chat host supports MCP Apps, `page_screenshot` can display a page
