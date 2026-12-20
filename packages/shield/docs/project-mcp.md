@@ -950,7 +950,9 @@ To defer an unchanged review, call `review_defer` with its `session_id`
 and an array of current `review_ids`. Deferral survives reconnect and history
 clearing; it changes no policy or approval. Storage holds at most 1,024 deferred
 IDs and returns a capacity error rather than silently forgetting a choice.
-Declined or cancelled approval must not be retried without a new user request.
+Declined approval must not be retried without a new user request. A cancelled
+form (`approval_cancelled`) is not a decline: the host may not have shown it.
+Propose again only if the user still wants the change.
 
 Recognized read-only curl/wget downloads instead include a web-fetch
 `suggested_change`, grouped by site. Local-server suggestions cover

@@ -121,11 +121,18 @@ fn forms_approve_or_decline_without_changing_the_offer(agent: &str) {
                     row["grant_id"]
                 );
             } else {
+                // Only an explicit decline is the person's answer; a cancelled
+                // form withdraws the proposal without one.
+                let (code, status) = if action == "decline" {
+                    ("approval_declined", "declined")
+                } else {
+                    ("approval_cancelled", "withdrawn")
+                };
                 assert_eq!(
-                    result["result"]["structuredContent"]["error"]["code"],
-                    "approval_declined"
+                    result["result"]["structuredContent"]["error"]["code"], code,
+                    "{result}"
                 );
-                assert_eq!(row["proposal_status"], "declined");
+                assert_eq!(row["proposal_status"], status);
                 assert!(row["grant_id"].is_null());
             }
             let previous = crate::review::session_grants::show(

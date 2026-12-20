@@ -663,22 +663,30 @@ fn event(state: &mut State, context: &Context, kind: &str, row: &Record) {
 
 /// Commit only after a direct human answer, revalidating under the writer lock.
 pub(crate) fn apply(context: &Context, args: &Value, confirmed: bool) -> Result<Value, Error> {
-    transition(context, args, confirmed, false)
+    transition(context, args, confirmed, None)
 }
 
+/// Close a proposal the person explicitly declined; it is not offered again.
 pub(crate) fn decline(context: &Context, args: &Value) -> Result<Value, Error> {
-    transition(context, args, true, true)
+    transition(context, args, true, Some("declined"))
+}
+
+/// Close a proposal whose form was cancelled, dismissed or never shown. No
+/// answer was given, so a fresh proposal may offer the same scope again.
+pub(crate) fn withdraw(context: &Context, args: &Value) -> Result<Value, Error> {
+    transition(context, args, true, Some("withdrawn"))
 }
 
 fn transition(
     context: &Context,
     args: &Value,
     confirmed: bool,
-    decline: bool,
+    close: Option<&'static str>,
 ) -> Result<Value, Error> {
+    let closing = close.is_some();
     let (id, digest) = view::apply_fields(args)?;
     let store = store(context)?;
-    let registry = if confirmed && !decline {
+    let registry = if confirmed && !closing {
         let state = store.read_checkpoint()?;
         state.check(context)?;
         let row = proposal_with_digest(&state, id, digest)?;
@@ -697,7 +705,7 @@ fn transition(
         let row = proposal_with_digest(state, id, digest)?;
         if row.policy.is_some() {
             policy::check_target(state, context, &authority, row)?;
-        } else if !decline {
+        } else if !closing {
             super::session_modes::require_legacy(context)?;
         }
         if row.status == "issued" {
@@ -709,7 +717,7 @@ fn transition(
         if !confirmed {
             return Err(Error::ApprovalRequired);
         }
-        let previous = if let Some(candidate) = row.policy.as_ref().filter(|_| !decline) {
+        let previous = if let Some(candidate) = row.policy.as_ref().filter(|_| !closing) {
             if registry.is_none() {
                 return Err(Error::StaleSnapshot);
             }
@@ -725,10 +733,10 @@ fn transition(
             None
         };
         let mut row = row.clone();
-        if decline {
-            row.status = "declined".into();
+        if let Some(reason) = close {
+            row.status = reason.into();
             row.terminal = Some(now);
-            row.terminal_reason = Some("declined".into());
+            row.terminal_reason = Some(reason.into());
         } else {
             let active = state.session_grants.records.values().filter(|r| {
                 previous.as_ref().is_none_or(|prior| prior.id != r.id)
@@ -754,10 +762,10 @@ fn transition(
         event(
             state,
             context,
-            if decline {
-                "session_grant_declined"
-            } else {
-                "session_grant_issued"
+            match close {
+                Some("declined") => "session_grant_declined",
+                Some(_) => "session_grant_withdrawn",
+                None => "session_grant_issued",
             },
             &row,
         );

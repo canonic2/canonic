@@ -436,8 +436,8 @@ impl Server {
                 guard.disarm();
             }
             let review_binding = admin.take();
-            let cancelled = if review_binding.is_none() && call.operation().name == "policy_apply" {
-                "approval_cancelled"
+            let cancelled = if review_binding.is_none() {
+                cancelled_code(&call.operation().name)
             } else {
                 "approval_declined"
             };
@@ -705,11 +705,7 @@ impl Server {
         Some(match decision {
             Ok((decision, binding, action)) => {
                 let call = action.as_ref().unwrap_or(call);
-                let cancelled = if call.name == "policy_apply" {
-                    "approval_cancelled"
-                } else {
-                    "approval_declined"
-                };
+                let cancelled = cancelled_code(&call.name);
                 Outcome::Tool(reply(
                     review,
                     &self.connection,
@@ -986,6 +982,43 @@ enum Answer {
     Failed(&'static str),
 }
 
+/// The code for a form the host cancelled: the person gave no answer, and the
+/// host may not have shown the form. Policy and session-grant reviews close
+/// it as withdrawn rather than declined, so a fresh offer remains possible.
+fn cancelled_code(tool: &str) -> &'static str {
+    if matches!(tool, "policy_apply" | "session_grant_approve") {
+        "approval_cancelled"
+    } else {
+        "approval_declined"
+    }
+}
+
+/// Close a session-grant proposal the form did not accept, and return the error
+/// to report unless another review issued the grant meanwhile. A decline is the
+/// person's answer; a cancelled form withdraws the proposal without one.
+fn close_session_grant(
+    review: &crate::review::Context,
+    call: &ToolCall,
+    answer: &Answer,
+) -> Option<serde_json::Value> {
+    let Answer::Failed(code @ ("approval_declined" | "approval_cancelled")) = *answer else {
+        return None;
+    };
+    if call.name != "session_grant_approve" {
+        return None;
+    }
+    // A failed close leaves the proposal as it was; the reply still reports
+    // that nothing was issued.
+    let message = if code == "approval_declined" {
+        let _ = crate::review::session_grants::decline(review, &call.arguments);
+        "The user declined the session-grant form. No permission was issued; ordinary policy still applies. Do not repeat the offer."
+    } else {
+        let _ = crate::review::session_grants::withdraw(review, &call.arguments);
+        "The session-grant form closed without an answer; the host may not have shown it. No permission was issued and this proposal is withdrawn. If the user still wants the grant, call session_grant_propose again."
+    };
+    Some(serde_json::json!({"code":code,"message":message,"operator_route":null}))
+}
+
 fn confirmation_answer(
     decision: Decision,
     binding: Option<u64>,
@@ -1107,11 +1140,7 @@ fn reply(
     } else {
         answer
     };
-    let declined = matches!(call.name.as_str(), "session_grant_approve")
-        && matches!(answer, Answer::Failed("approval_declined"));
-    if declined {
-        let _ = crate::review::session_grants::decline(review, &call.arguments);
-    }
+    let grant_closed = close_session_grant(review, call, &answer);
     if call.name == "session_mode_set"
         && let Answer::Failed(code) = answer
     {
@@ -1147,9 +1176,11 @@ fn reply(
             setup_binding
         },
     );
-    if declined && value["data"]["proposal_status"] != "issued" {
+    if let Some(error) = grant_closed
+        && value["data"]["proposal_status"] != "issued"
+    {
         value["data"] = serde_json::Value::Null;
-        value["error"] = serde_json::json!({"code":"approval_declined","message":"The session-grant form was declined or cancelled. No permission was issued; ordinary policy still applies. Do not repeat the offer.","operator_route":null});
+        value["error"] = error;
     }
     if let Answer::Failed(code) = answer
         && (value["error"]["code"] == "operator_review_required"

@@ -465,6 +465,12 @@ fn cancelled_confirmation_persists_withdrawal_and_cannot_be_applied_later() {
     assert_eq!(form["method"], "elicitation/create", "{form}");
     let result = transport.request(&answer(&form, &json!({"action":"cancel"})));
     assert_eq!(error_code(&result), "approval_cancelled", "{result}");
+    // The host may not have shown the form, so this is not the user's decline.
+    let message = result["result"]["structuredContent"]["error"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(!message.contains("declined"), "{message}");
+    assert!(message.contains("propose it again"), "{message}");
     let outcomes = crate::review::proposals(&project.review, None).unwrap();
     assert_eq!(
         outcomes["proposals"][0]["status"], "withdrawn",
