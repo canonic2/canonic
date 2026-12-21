@@ -103,6 +103,25 @@ the dialog there, but ignores the workspace's project settings, such as
 `hub setup` and still approve for that session, so Claude doesn't ask about
 them again.
 
+Other agents handle folder trust in their own ways. In a workspace checkout it
+created, Hub does the following for a terminal or a relayed `agent_run` turn on
+macOS, without changing the agent's saved settings:
+
+| Agent | Folder trust in a workspace Hub created |
+| --- | --- |
+| `agy` | Hub trusts the checkout for each launch through Antigravity's `--settings` option, so it doesn't ask about the folder |
+| `gemini` | Hub trusts the checkout for each launch with `GEMINI_CLI_TRUST_WORKSPACE=true`, so the project's hooks and MCP servers load. If you told Gemini not to trust the project, the checkout or a folder above them, your decision stands |
+| `copilot-cli` | Copilot decides from its own `trustedFolders`. Open it once in the workspace and answer its question before you use `agent_run` |
+| `opencode` | OpenCode has no folder trust step |
+
+This trusts the branch's own files too, including hooks and MCP servers that it
+commits for `agy` or `gemini`. Before you start one of these agents on a branch
+from someone you don't trust, read those files.
+
+In a folder Hub didn't create, such as the main checkout, these agents follow
+their own trust settings. For any other agent, attach to its terminal and answer
+its question.
+
 Hub lists the workspaces it created for each project in your per-user folder,
 `~/.hub/projects/`, where no repository can add one. Hub brings the list up to
 date on its next ordinary run, such as starting the project's manager, setup
@@ -216,6 +235,20 @@ failure, the tool returns `agent_execution_failed` with the execution ID,
 the recorded failure message and an exit code when available. Use
 `hub process list` in the workspace to inspect that execution.
 
+A relayed agent has no terminal to show its own sign-in or folder trust
+question. When `gemini`, `agy`, `copilot-cli` or `opencode` takes more than a
+minute to open its session, the turn's progress says so. Hub keeps waiting,
+because an agent can be slow to start. To check, cancel the turn and open the
+agent in the workspace from a terminal.
+
+While an agent waits for your approval, the turn needs input and does nothing
+else until you answer. `agy` and `gemini` follow their own permission settings
+and can ask before many tool calls, so stay available to answer them.
+
+If you stop a turn with `process_stop` or remove its workspace, its `outcome`
+is `cancelled`, even when the agent reports that it finished while stopping. A
+turn that returned its answer is `succeeded` in `operation_show`.
+
 Use `agent_start` when you need live milestones or an interactive terminal
 that stays open across turns, including for a Claude Code conversation that
 needs follow-ups.
@@ -232,12 +265,14 @@ The relay also handles Codex command and network approvals, ordinary Claude
 Code tool permission prompts, ACP `session/request_permission` (once-only) for
 `gemini`, `agy`, `copilot-cli` and `opencode`, and ACP `elicitation/create`
 form prompts for `copilot-cli`.
-Legacy clients can answer up to 64 questions per call.
+A turn can ask any number of questions.
 Each acceptance applies to the displayed request
 once. Codex file-change approvals and permission grants, and Claude Code's
 `AskUserQuestion`, require an attended terminal. An unsupported native request
 ends the relayed turn. The same limit applies if a question or set of pending
-questions exceeds 64 KiB, including the input shown in a tool approval. A
+questions exceeds 64 KiB, including the input shown in a tool approval. Hub
+skips progress messages over 1 MiB, such as a large diff. A longer answer,
+question or result ends the turn with an error that names the limit. A
 parent client might support only some MCP revisions, modes or form schemas.
 Hub reports those capability failures without supplying a decision.
 

@@ -471,7 +471,7 @@ fn agent_relay_ordinary_modern_runs_both_adapters_with_bound_single_use_input() 
 }
 
 #[test]
-fn agent_relay_legacy_continues_past_eight_questions() {
+fn agent_relay_legacy_has_no_question_limit() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = fixture_path(&runtime);
     let mut parent = Client::start_with_env_and_capabilities(
@@ -482,16 +482,74 @@ fn agent_relay_legacy_continues_past_eight_questions() {
     );
     let id = parent.request(
         "agent_run",
-        json!({"kind":"codex","prompt":"Nine questions"}),
+        json!({"kind":"codex","prompt":"Ask 130 questions"}),
     );
-    for index in 1..=9 {
+    for index in 1..=130 {
         let question = parent.recv();
         assert_eq!(question["method"], "elicitation/create", "{question}");
         parent.send(&json!({"jsonrpc":"2.0","id":question["id"],"result":{
             "action":"accept","content":{"label":index.to_string()}}}));
     }
     let done = parent.result(id);
-    assert_eq!(done["data"]["text"], "9", "{done}");
+    assert_eq!(done["data"]["text"], "130", "{done}");
+    assert!(parent.close().success());
+}
+
+#[test]
+fn agent_relay_and_its_execution_agree_on_how_the_run_ended() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = connect(&runtime, &path);
+    let settled = |execution: &Value| {
+        let state = runtime.wait(|status| status["state"] == "stopped");
+        state["executions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["id"] == *execution)
+            .unwrap()
+            .clone()
+    };
+
+    // The agent keeps running after its turn, so Hub ends it.
+    let id = parent.agent_task(json!({"kind":"codex","prompt":"Stay open after finishing"}));
+    let finished = parent.agent_result(&id)["data"].clone();
+    assert_eq!(finished["outcome"], "completed", "{finished}");
+    assert!(finished["resume"].is_string(), "{finished}");
+    let record = settled(&finished["execution"]);
+    assert_eq!(record["phase"], "succeeded", "{record}");
+    assert_eq!(record["reason"], "completed", "{record}");
+    assert!(record["failure"].is_null(), "{record}");
+
+    // A stopped agent can still report that its turn finished, or say nothing.
+    let mut earlier = vec![finished["execution"].clone()];
+    for prompt in ["Finish when stopped", "Exit when stopped"] {
+        let id = parent.agent_task(json!({"kind":"codex","prompt":prompt,"measure":true}));
+        wait_for_fixture(&runtime, "relay-turn-started");
+        fs::remove_file(runtime.manager.checkout.join("relay-turn-started")).unwrap();
+        let status = runtime.status();
+        let execution = &status["executions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| !earlier.contains(&record["id"]))
+            .unwrap()["id"];
+        let stop = parent.call("process_stop", json!({"execution":execution}));
+        assert_eq!(stop["ok"], true, "{stop}");
+        let stopped = parent.agent_result(&id)["data"].clone();
+        assert_eq!(&stopped["execution"], execution, "{prompt}: {stopped}");
+        assert_eq!(stopped["outcome"], "cancelled", "{prompt}: {stopped}");
+        assert!(
+            stopped.get("resume").is_none_or(Value::is_null),
+            "{prompt}: {stopped}"
+        );
+        let report = parent.call("report_show", json!({"id":stopped["report_id"]}));
+        assert_eq!(report["data"]["outcome"], "cancelled", "{prompt}: {report}");
+        let record = settled(&stopped["execution"]);
+        assert_eq!(record["phase"], "cancelled", "{prompt}: {record}");
+        assert_eq!(record["reason"], "user_stop", "{prompt}: {record}");
+        earlier.push(stopped["execution"].clone());
+    }
     assert!(parent.close().success());
 }
 

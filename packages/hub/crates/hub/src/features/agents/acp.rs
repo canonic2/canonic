@@ -2,10 +2,14 @@
 //! GitHub Copilot CLI and OpenCode): interactive terminal launch, handoff and
 //! foreground relay.
 
+mod trust;
+
 #[cfg(all(unix, any(test, target_os = "macos")))]
 use super::capabilities::PromptSyntax;
 use super::{AgentAdapter, model::Capability};
 use crate::features::reporting::Agent as ReportingAgent;
+use std::path::Path;
+use trust::FolderTrust;
 
 pub(super) struct AcpAdapter {
     id: &'static str,
@@ -15,6 +19,7 @@ pub(super) struct AcpAdapter {
     prompt_flag: &'static str,
     client_names: &'static [&'static str],
     reporting_agent: ReportingAgent,
+    trust: FolderTrust,
     #[cfg(target_os = "macos")]
     relay: super::relay::AcpConfig,
 }
@@ -27,6 +32,7 @@ pub(super) const GEMINI: AcpAdapter = AcpAdapter {
     prompt_flag: "--prompt-interactive=",
     client_names: &["gemini-cli", "gemini"],
     reporting_agent: ReportingAgent::GEMINI,
+    trust: FolderTrust::GeminiEnvironment,
     #[cfg(target_os = "macos")]
     relay: super::relay::AcpConfig::gemini(),
 };
@@ -39,6 +45,7 @@ pub(super) const AGY: AcpAdapter = AcpAdapter {
     prompt_flag: "--prompt-interactive=",
     client_names: &["antigravity", "antigravity-cli", "agy"],
     reporting_agent: ReportingAgent::AGY,
+    trust: FolderTrust::AntigravitySettings,
     #[cfg(target_os = "macos")]
     relay: super::relay::AcpConfig::agy(),
 };
@@ -51,6 +58,7 @@ pub(super) const COPILOT_CLI: AcpAdapter = AcpAdapter {
     prompt_flag: "--interactive=",
     client_names: &["copilot-cli", "github-copilot-cli"],
     reporting_agent: ReportingAgent::COPILOT_CLI,
+    trust: FolderTrust::AgentOnly,
     #[cfg(target_os = "macos")]
     relay: super::relay::AcpConfig::copilot_cli(),
 };
@@ -63,6 +71,7 @@ pub(super) const OPENCODE: AcpAdapter = AcpAdapter {
     prompt_flag: "--prompt=",
     client_names: &["opencode"],
     reporting_agent: ReportingAgent::OPENCODE,
+    trust: FolderTrust::NotAsked,
     #[cfg(target_os = "macos")]
     relay: super::relay::AcpConfig::opencode(),
 };
@@ -118,6 +127,35 @@ impl AgentAdapter for AcpAdapter {
     #[cfg(all(unix, any(test, target_os = "macos")))]
     fn terminal_prompt_syntax(&self) -> PromptSyntax {
         PromptSyntax::FlagEquals(self.prompt_flag)
+    }
+
+    fn checkout_arguments(&self, root: &Path, checkout: &Path) -> Vec<String> {
+        self.trust.arguments(root, checkout)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn prepare_terminal(
+        &self,
+        root: &Path,
+        _state: &crate::workspaces::model::Registry,
+        workspace: &crate::workspaces::model::Workspace,
+        program: String,
+    ) -> super::Result<crate::workspaces::client::agent_terminal::TerminalSetup> {
+        let checkout = &workspace.checkout.path;
+        let mut arguments = self.checkout_arguments(root, checkout);
+        let program = if let Some(assignment) = self.trust.environment(root, checkout) {
+            arguments.splice(0..0, [assignment.to_owned(), program]);
+            "/usr/bin/env".into()
+        } else {
+            program
+        };
+        Ok(crate::workspaces::client::agent_terminal::TerminalSetup {
+            program,
+            arguments,
+            codex_hook_review: false,
+            launch_files: None,
+            fallback: None,
+        })
     }
 
     fn supports_relay(&self) -> bool {

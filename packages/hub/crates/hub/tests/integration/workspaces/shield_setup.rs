@@ -136,7 +136,14 @@ fn hub_setup_runs_shield_setup_only_where_the_project_uses_shield() {
         let refused = hub_setup(&manager, &path, &[]);
         let shield = &refused["data"]["shield"];
         assert_eq!(shield["status"], expected, "{refused}");
-        assert_eq!(shield["error"]["code"], "invalid", "{refused}");
+        // The status that asked for the repair stays the cause.
+        let refusal = if working {
+            &shield["error"]
+        } else {
+            assert_eq!(shield["error"]["code"], "shield_not_ready", "{refused}");
+            &shield["setup_error"]
+        };
+        assert_eq!(refusal["code"], "invalid", "{refused}");
         assert_eq!(shield["next_action"]["server"], "shield", "{refused}");
         assert_eq!(shield["next_action"]["tool"], "setup", "{refused}");
         assert_eq!(shield["next_action"]["requires_matching_project"], true);

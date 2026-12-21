@@ -4,6 +4,7 @@
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import time
@@ -255,6 +256,24 @@ elif kind == "codex":
         send({"method": "turn/completed", "params": {"threadId": "fixture-thread",
              "turn": {"id": turn_id, "status": "completed"}}})
         sys.exit(0)
+    if prompt == "Finish when stopped":
+        def finish(*_):
+            send({"method": "turn/completed", "params": {"threadId": "fixture-thread",
+                 "turn": {"id": turn_id, "status": "completed"}}})
+            os._exit(0)
+        signal.signal(signal.SIGTERM, finish)
+        pathlib.Path("relay-turn-started").touch()
+        while True:
+            signal.pause()
+    if prompt == "Exit when stopped":
+        pathlib.Path("relay-turn-started").touch()
+        while True:
+            signal.pause()
+    if prompt == "Stay open after finishing":
+        send({"method": "turn/completed", "params": {"threadId": "fixture-thread",
+             "turn": {"id": turn_id, "status": "completed"}}})
+        while True:
+            signal.pause()
     question = {"id": "source-question", "method": "mcpServer/elicitation/request", "params": {
         "threadId": "fixture-thread", "turnId": turn_id, "serverName": "fixture-server",
         "message": message, "mode": "form", "requestedSchema": schema,
@@ -295,8 +314,8 @@ elif kind == "codex":
         send(question)
     reply = receive()
     assert reply["id"] == question["id"]
-    if prompt == "Nine questions":
-        for index in range(2, 10):
+    if prompt == "Ask 130 questions":
+        for index in range(2, 131):
             question["id"] = f"question-{index}"
             send(question)
             reply = receive()

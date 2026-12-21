@@ -29,6 +29,9 @@ pub(super) const RESULT_BYTES: usize = RECORD_BYTES - 25 * 1024;
 const MAX_RECORDS: usize = 32;
 const BYTES: u64 = 5 * 1024 * 1024;
 const SLOTS: usize = 4;
+/// The latest question keys a record keeps. Earlier Hub builds refuse a record
+/// with more.
+const RECENT_KEYS: usize = 128;
 const PREFIX: &str = "agent-";
 
 pub(super) fn id(value: &str) -> bool {
@@ -108,7 +111,7 @@ fn policy() -> TaskOptions {
         max_records: MAX_RECORDS,
         max_bytes: usize::try_from(BYTES).expect("bounded ledger"),
         max_running: SLOTS,
-        max_input_rounds: 128,
+        max_input_rounds: RECENT_KEYS as u64,
         execution_timeout: None,
     }
 }
@@ -241,13 +244,18 @@ impl Record {
             .validate_successor(&snapshot, &clock)
             .map_err(|_| unavailable())?;
         let policy = policy();
-        let mut history =
-            InputHistory::restore(self.issued.clone(), &policy).map_err(|_| unavailable())?;
         for key in snapshot
             .pending_keys()
             .filter(|key| !before.pending_keys().any(|existing| existing == *key))
         {
-            history.issue(key, &policy).map_err(|_| unavailable())?;
+            // A live turn may ask any number of questions. Keys carry the
+            // admission's generation and an increasing sequence, so the
+            // latest ones are enough to refuse reuse.
+            let expired = (self.issued.len() + 1).saturating_sub(RECENT_KEYS);
+            self.issued.drain(..expired);
+            InputHistory::restore(self.issued.clone(), &policy)
+                .and_then(|mut history| history.issue(key, &policy))
+                .map_err(|_| unavailable())?;
             self.issued.push(key.to_owned());
         }
         self.snapshot = json!(snapshot);
@@ -667,6 +675,39 @@ mod tests {
         reserve(root, &other, &owner, "client", "other".into()).unwrap();
         let second = reserve_job();
         assert_ne!(issue(&second), first_key);
+    }
+
+    #[test]
+    fn agent_task_keeps_asking_past_its_retained_question_keys() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let id = task_id(&"a".repeat(32));
+        let job = Job {
+            root: root.into(),
+            id: id.clone(),
+            _lease: reserve(root, &id, &"b".repeat(32), "client", "turn".into())
+                .unwrap()
+                .1
+                .unwrap(),
+        };
+        let question = Request::from_params(
+            &json!({"message":"Continue?","requestedSchema":{"type":"object","properties":{}}}),
+            None,
+        )
+        .unwrap();
+        let ask = |key: String| {
+            let requests = Requests::new([(key, question.clone())]).unwrap();
+            job.publish(Some(&requests), "Pending")
+        };
+        let last = 2 * RECENT_KEYS;
+        for index in 1..=last {
+            ask(format!("input-{index}")).unwrap();
+        }
+        let record = &load(root).unwrap()[&id];
+        assert_eq!(record.restore().unwrap().status(), "input_required");
+        // An earlier build still reads the record.
+        InputHistory::restore(record.issued.clone(), &policy()).unwrap();
+        assert!(ask(format!("input-{}", last - 1)).is_err());
     }
 
     #[test]

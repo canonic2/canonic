@@ -466,7 +466,11 @@ fn dispatch_with_caller(
         }
         Action::StopExecution { execution, reason } => {
             let reason = reason.as_deref().unwrap_or("user_stop");
-            if !matches!(reason, "user_stop" | "interrupt" | "output_closed") {
+            // `completed` ends an agent whose relayed turn has finished.
+            if !matches!(
+                reason,
+                "user_stop" | "interrupt" | "output_closed" | "completed"
+            ) {
                 return Err(Error::new("invocation", "invalid execution stop reason"));
             }
             let caller = caller::Caller::peer(stream, caller::Hints::default(), false)?;

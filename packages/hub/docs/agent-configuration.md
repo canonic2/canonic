@@ -235,6 +235,10 @@ setup and checks its status again. The result reports it under
 | `disabled` | Shield is set up, but its enforcement is turned off in this folder | Run `next_action`: `shield enable` in a terminal, or Shield's MCP `enable` |
 | `unavailable` | Hub couldn't run `shield`, or it didn't answer in time | Install Shield on Hub's `PATH`, or check `shield status` in the folder, then run `hub setup` again |
 
+When Shield's status needs a repair that its setup refuses, `error` keeps the
+reason from the status and `setup_error` carries the refusal. If the status
+names no repair, `next_action` is the setup for you to run.
+
 If Shield needs interactive confirmation, Hub shows the command to run
 in a terminal for this project. Review the changes there before relying on
 Shield's enforcement.

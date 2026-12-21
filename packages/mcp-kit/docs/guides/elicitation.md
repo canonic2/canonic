@@ -88,6 +88,8 @@ The response's `Action` distinguishes accept, decline and cancel. Refusal and
 dismissal expose no accepted content. The worker is free during the user wait.
 
 Successive rich questions obey `Options::elicitation`: eight rounds by default.
+Set `max_rounds: None` when the number of questions isn't yours to choose, such
+as when a handler relays another program's questions.
 Human waits have no response deadline and pause the active request budget;
 every continuation receives only the remaining time. One pending question
 shares the legacy confirmation slot. A competing question receives RPC error
@@ -150,5 +152,5 @@ limits also count escaping and enclosing envelopes; overflow is never truncated.
 Modern round count, revocation and retained storage limits are consumer policy.
 Keep a live question answerable regardless of age, and revalidate its meaning
 and any genuine external validity constraint before effects.
-Legacy `ElicitationPolicy` allows 1–64 rounds. Protocol fixtures do not establish a particular host's rendering;
+Legacy `ElicitationPolicy` allows 1–64 rounds, or any number with `None`. Protocol fixtures do not establish a particular host's rendering;
 verify its declared modes and intended UI separately.

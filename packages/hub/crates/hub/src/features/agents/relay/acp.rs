@@ -20,7 +20,7 @@ use canonic_mcp_kit::elicitation::{Action, Request, Response};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// Host-specific launch and display parameters for an ACP-speaking CLI.
@@ -70,6 +70,10 @@ impl AcpConfig {
     }
 }
 
+/// How long a session may take to open before progress names what can hold it
+/// up. The turn keeps waiting: an agent can be slow to start.
+const SLOW_START: Duration = Duration::from_mins(1);
+
 enum Phase {
     Initialize,
     Session,
@@ -89,6 +93,7 @@ pub(super) struct AcpRelay {
     can_load: bool,
     measure: bool,
     usage: Usage,
+    started: Instant,
 }
 
 impl AcpRelay {
@@ -104,6 +109,7 @@ impl AcpRelay {
             can_load: false,
             measure: start.measure,
             usage: Usage::default(),
+            started: Instant::now(),
         }
     }
 
@@ -120,7 +126,14 @@ impl AcpRelay {
             can_load: true,
             measure: false,
             usage: Usage::default(),
+            started: Instant::now(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_starting_since(&mut self, started: Instant) {
+        self.phase = Phase::Session;
+        self.started = started;
     }
 
     fn send_prompt(&mut self, ctx: &mut Context<'_>) -> Result<()> {
@@ -149,7 +162,7 @@ impl AcpRelay {
         error(
             "agent_capability",
             &format!(
-                "{} did not accept the ACP relay launch; check login and agent version in an attended terminal",
+                "{} did not accept the ACP relay launch. Open it in the workspace from a terminal to check its sign-in, folder trust and version",
                 self.config.display_name
             ),
         )
@@ -284,7 +297,7 @@ impl AcpRelay {
                 Phase::Initialize | Phase::Session => (
                     "agent_capability",
                     format!(
-                        "{} did not accept the ACP relay launch; check login and agent version in an attended terminal",
+                        "{} did not accept the ACP relay launch. Open it in the workspace from a terminal to check its sign-in, folder trust and version",
                         self.config.display_name
                     ),
                 ),
@@ -395,6 +408,9 @@ impl RelayProtocol for AcpRelay {
 
     fn progress(&self) -> &'static str {
         match self.phase {
+            Phase::Initialize | Phase::Session if self.started.elapsed() >= SLOW_START => {
+                "The agent hasn't opened a session yet. It may be waiting for sign-in or folder trust. To check, cancel this turn and open the agent in the workspace from a terminal"
+            }
             Phase::Initialize | Phase::Session | Phase::SetModel => "Starting the agent turn",
             Phase::Running => "Agent turn is running",
             Phase::Complete => "Finalizing the agent result",

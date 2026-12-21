@@ -221,6 +221,75 @@ fn workspace_agent_tool_parity() {
     assert_publication_parity(&project.manager.project, &checkout);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn acp_agents_start_trusted_in_a_created_workspace_unless_the_user_refused() {
+    let mut project = Project::new("/usr/bin:/bin".into(), "version: 2\n");
+    project.install_host_fixtures(["#!/bin/sh\n"; 2]);
+    let seen = project.home().join("launched");
+    for kind in ["agy", "gemini"] {
+        let program = project.home().join("bin").join(kind);
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"trust=$GEMINI_CLI_TRUST_WORKSPACE\" \"$@\" > '{0}.new'\nmv '{0}.new' '{0}'\n",
+                seen.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(program, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    project.initialize();
+    let checkout = project.create("trusted", "project_review_required");
+    let launched = |client: &mut Client, kind: &str| {
+        let started = client.call("agent_start", json!({"kind":kind,"prompt":"Check trust"}));
+        assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !seen.exists() {
+            assert!(Instant::now() < deadline, "{kind} did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let launch = fs::read_to_string(&seen).unwrap();
+        fs::remove_file(&seen).unwrap();
+        launch
+    };
+
+    let mut client = project.mcp(&checkout);
+    let agy = launched(&mut client, "agy");
+    let settings = agy
+        .lines()
+        .skip_while(|line| *line != "--settings")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no settings: {agy}"));
+    let settings: Value = serde_json::from_str(settings).unwrap();
+    assert!(
+        settings["trustedWorkspaces"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(checkout.canonicalize().unwrap())),
+        "{settings}"
+    );
+    let gemini = launched(&mut client, "gemini");
+    assert!(gemini.starts_with("trust=true\n"), "{gemini}");
+    assert!(client.close().success());
+
+    // Gemini reads the refusal in its usual folder: the agent doesn't receive
+    // the variable that points Hub's own environment elsewhere.
+    let saved = project.home().join(".gemini");
+    fs::create_dir(&saved).unwrap();
+    fs::write(
+        saved.join("trustedFolders.json"),
+        json!({(checkout.to_str().unwrap()): "DO_NOT_TRUST"}).to_string(),
+    )
+    .unwrap();
+    let mut command = project.command(env!("CARGO_BIN_EXE_hub"));
+    command.env("GEMINI_CLI_HOME", project.home().join("elsewhere"));
+    let mut client = Client::start_command(&project.manager.root, &checkout, command);
+    let refused = launched(&mut client, "gemini");
+    assert!(refused.starts_with("trust=\n"), "{refused}");
+    assert!(client.close().success());
+}
+
 #[test]
 fn a_codex_checkout_publishes_hub_workspace_task_access() {
     let project = Project::new("/usr/bin:/bin".into(), "version: 2\n");

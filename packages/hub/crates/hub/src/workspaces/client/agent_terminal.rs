@@ -411,6 +411,37 @@ pub(crate) struct ProtocolSession {
 }
 
 impl ProtocolSession {
+    /// Ends the agent of a finished turn as completed. A stop recorded earlier
+    /// keeps its own reason. Without a manager that accepts this, closing the
+    /// owner channel ends the agent.
+    pub(crate) fn complete(&self, root: &Path) {
+        let _ = super::request(
+            root,
+            super::Action::StopExecution {
+                execution: self.execution.clone(),
+                reason: Some("completed".into()),
+            },
+            false,
+        );
+    }
+
+    /// Whether someone stopped this execution or removed its workspace. An agent
+    /// told to stop can still report that its turn finished.
+    pub(crate) fn stopped(&self, root: &Path) -> bool {
+        storage::Store::snapshot(root).is_ok_and(|state| {
+            state
+                .executions
+                .executions
+                .get(&self.execution)
+                .is_some_and(|execution| {
+                    matches!(
+                        execution.reason.as_deref(),
+                        Some("user_stop" | "interrupt" | "workspace_closing")
+                    )
+                })
+        })
+    }
+
     /// A private pipe can close before the manager commits the guard's failure.
     /// Keep the owner while briefly waiting for this execution's committed outcome.
     pub(crate) fn failure(&self, root: &Path, cancelled: impl Fn() -> bool) -> Option<Error> {

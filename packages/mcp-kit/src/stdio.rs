@@ -273,12 +273,17 @@ impl Elicit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElicitationPolicy {
     /// Maximum rich questions issued for one original RPC, within 1..=64.
-    pub max_rounds: u8,
+    /// `None` sets no cap, for a handler that relays the questions of a live
+    /// source: each question still waits for the previous answer, and the
+    /// call ends on completion, cancellation or disconnect.
+    pub max_rounds: Option<u8>,
 }
 
 impl Default for ElicitationPolicy {
     fn default() -> Self {
-        Self { max_rounds: 8 }
+        Self {
+            max_rounds: Some(8),
+        }
     }
 }
 
@@ -874,9 +879,13 @@ pub(crate) fn encode_frame(value: &Value, limit: usize) -> Result<Vec<u8>, Optio
 }
 
 pub(crate) fn validate(options: &Options) -> Result<(), ServeError> {
-    if !(1..=64).contains(&options.elicitation.max_rounds) {
+    if options
+        .elicitation
+        .max_rounds
+        .is_some_and(|rounds| !(1..=64).contains(&rounds))
+    {
         return Err(ServeError::Options(
-            "rich elicitation requires a round limit within 1..=64",
+            "a rich elicitation round limit must be within 1..=64",
         ));
     }
     if options.lanes.is_empty() {

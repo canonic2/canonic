@@ -147,7 +147,9 @@ fn human_input_lifetime_multiround_pauses_active_time_and_frees_the_worker() {
 #[test]
 fn legacy_elicitation_caps_rounds_and_preserves_cancellation_eof_and_overflow() {
     let options = Options {
-        elicitation: ElicitationPolicy { max_rounds: 1 },
+        elicitation: ElicitationPolicy {
+            max_rounds: Some(1),
+        },
         ..Options::default()
     };
     let host = Host::ready(rich(), options, json!({"elicitation":{}}));
@@ -200,6 +202,39 @@ fn legacy_elicitation_caps_rounds_and_preserves_cancellation_eof_and_overflow() 
     );
     host.call(1, "acme_change", json!({}));
     assert_eq!(result_text(&host.recv()), "Unavailable");
+    host.finish().0.unwrap();
+}
+
+/// Asks again after every accepted answer, as a relay of a live source does.
+fn relayed(asked: u32) -> Outcome {
+    Outcome::Elicit(Elicit::new(question(), move |answer, _| match answer {
+        Answer::Response(response) if response.action == Action::Accept => relayed(asked + 1),
+        _ => text(&format!("ended after {asked}")),
+    }))
+}
+
+#[test]
+fn an_uncapped_legacy_call_keeps_asking_until_its_handler_ends() {
+    // More rounds than a byte-sized counter or the largest cap allows.
+    const ROUNDS: u32 = 300;
+    let host = Host::ready(
+        Script::new(|_, _| relayed(1)),
+        Options {
+            elicitation: ElicitationPolicy { max_rounds: None },
+            ..Options::default()
+        },
+        json!({"elicitation":{}}),
+    );
+    host.call(1, "acme_change", json!({}));
+    for _ in 1..ROUNDS {
+        answer(
+            &host,
+            &host.recv(),
+            json!({"action":"accept","content":{"format":"md"}}),
+        );
+    }
+    answer(&host, &host.recv(), json!({"action":"decline"}));
+    assert_eq!(result_text(&host.recv()), format!("ended after {ROUNDS}"));
     host.finish().0.unwrap();
 }
 
@@ -389,8 +424,12 @@ fn rich_elicitation_reports_the_unsupported_legacy_confirmation_transition() {
 #[test]
 fn invalid_rich_round_policy_refuses_before_serving() {
     for policy in [
-        ElicitationPolicy { max_rounds: 0 },
-        ElicitationPolicy { max_rounds: 65 },
+        ElicitationPolicy {
+            max_rounds: Some(0),
+        },
+        ElicitationPolicy {
+            max_rounds: Some(65),
+        },
     ] {
         let options = Options {
             elicitation: policy,

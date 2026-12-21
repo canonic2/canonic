@@ -72,7 +72,7 @@ pub struct Contract {
     budget_start: stdio::BudgetStart,
     disconnect_grace: Duration,
     output: usize,
-    elicitation: u8,
+    elicitation: Option<u8>,
     release_key_while_waiting: bool,
     resident: Value,
 }
