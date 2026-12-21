@@ -523,6 +523,7 @@ fn guard_startup_reports_application_spawn_error() {
         "{message}"
     );
     assert!(message.contains("os error 2"), "{message}");
+    assert!(message.contains(executable.to_str().unwrap()), "{message}");
 }
 
 #[test]

@@ -209,6 +209,33 @@ fn mcp_report_links_use_task_project_and_admission_keeps_resume() {
     assert!(caller.close().success());
 }
 
+#[test]
+fn a_deleted_working_directory_is_named_and_explicit_selection_still_works() {
+    let manager = Manager::new();
+    manager.attach();
+    let session = manager.temp().join("deleted-session");
+    fs::create_dir(&session).unwrap();
+    let mut client = Client::start(&manager.root, &session, json!({}));
+    fs::remove_dir(&session).unwrap();
+
+    let refused = client.call("task_show", json!({}));
+    assert_eq!(
+        refused["error"]["code"], "working_directory_unavailable",
+        "{refused}"
+    );
+    let project = &manager.project;
+    let refused = client.call("task_show", json!({"project":project}));
+    assert_eq!(
+        refused["error"]["code"], "working_directory_unavailable",
+        "{refused}"
+    );
+    let shown = client.call("task_show", json!({"project":project,"workspace":"acme"}));
+    assert_eq!(shown["ok"], true, "{shown}");
+    let listed = client.call("workspace_list", json!({"project":project}));
+    assert_eq!(listed["ok"], true, "{listed}");
+    assert!(client.close().success());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn mcp_agent_start_on_linux_returns_a_terminal_handoff() {

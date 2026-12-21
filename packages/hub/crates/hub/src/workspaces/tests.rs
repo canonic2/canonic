@@ -128,7 +128,10 @@ fn startup_log_allows_initialization_without_hiding_incomplete_or_unsafe_state()
             }
             _ => unreachable!(),
         };
+        // Listings read the same folder before any manager has initialized it.
+        let listed = storage::assessment::diagnostics(&fixture.root);
         let opened = Store::open(&fixture.root);
+        assert_eq!(listed.err().map(|error| error.code).as_deref(), expected);
         match expected {
             None => {
                 assert!(opened.is_ok());

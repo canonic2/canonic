@@ -66,7 +66,7 @@ pub(crate) fn workflow_context(
 ) -> Result<(model::Workspace, crate::features::task::model::Document)> {
     let action = Action::WorkflowContext {
         workspace: selector.map(str::to_owned),
-        directory: std::env::current_dir()?.canonicalize()?,
+        directory: project::working_directory()?,
     };
     // This is a typed internal snapshot, before public Gate policy redaction.
     #[cfg(unix)]
@@ -2012,13 +2012,7 @@ pub(crate) fn select(root: &Path, explicit: Option<&str>) -> Result<String> {
     if let Some(workspace) = explicit {
         return Ok(workspace.to_owned());
     }
-    select_directory(root, selection_directory()?)
-}
-
-pub(crate) fn selection_directory() -> Result<PathBuf> {
-    std::env::current_dir()?
-        .canonicalize()
-        .map_err(|_| Error::new("workspace_selection", "current directory is unavailable"))
+    select_directory(root, project::working_directory()?)
 }
 
 pub(crate) fn select_directory(root: &Path, here: PathBuf) -> Result<String> {

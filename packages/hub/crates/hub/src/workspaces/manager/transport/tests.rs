@@ -1345,6 +1345,11 @@ fn an_unsent_permission_denial_reports_the_os_cause() {
     let error = exchange_error(&RuntimeError::Io(cause));
     assert_eq!(error.message, "unrelated I/O failure");
     assert!(!error.manager_access_denied);
+
+    let missing = std::io::Error::from_raw_os_error(nix::errno::Errno::ENOENT as i32);
+    let error = exchange_error(&RuntimeError::Io(missing));
+    assert_eq!(error.code, "io_error");
+    assert!(error.message.contains("the project's manager"), "{error}");
 }
 
 #[test]

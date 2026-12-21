@@ -71,7 +71,8 @@ fn attach(plan: &TerminalPlan) -> Result<std::os::unix::net::UnixStream> {
             "terminal socket path is already occupied",
         ));
     }
-    let listener = UnixListener::bind(&plan.socket)?;
+    let listener = UnixListener::bind(&plan.socket)
+        .map_err(|cause| Error::io("open the terminal socket", &plan.socket, &cause))?;
     std::fs::set_permissions(&plan.socket, std::fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + ATTACH;
@@ -125,6 +126,29 @@ fn private_pty(size: nix::pty::Winsize) -> Result<(File, File)> {
     Ok((File::from(pty.master), File::from(pty.slave)))
 }
 
+/// Hub's own arguments for the helper that becomes `command` on the PTY.
+fn helper_arguments(command: &Command, receipt: &std::path::Path) -> Vec<String> {
+    let mut arguments = vec![
+        "terminal-child".to_owned(),
+        "--receipt".to_owned(),
+        receipt.to_string_lossy().into_owned(),
+        "--program".to_owned(),
+        command.program().to_string_lossy().into_owned(),
+    ];
+    if let Some(sandbox) = &command.sandbox {
+        arguments.extend([
+            "--profile".to_owned(),
+            super::super::sandbox::profile(sandbox),
+        ]);
+    }
+    arguments.extend([
+        "--".to_owned(),
+        command.executable.path.to_string_lossy().into_owned(),
+    ]);
+    arguments.extend(command.arguments.iter().cloned());
+    arguments
+}
+
 fn start(
     plan: &TerminalPlan,
     command: &Command,
@@ -144,28 +168,12 @@ fn start(
         .map_err(|_| Error::new("terminal_open", "PTY device number is out of range"))?;
     storage::verify(&command.cwd)?;
     super::verify_executable(command)?;
-    let mut arguments = vec![
-        "terminal-child".to_owned(),
-        "--receipt".to_owned(),
-        receipt.to_string_lossy().into_owned(),
-        "--program".to_owned(),
-        command.program().to_string_lossy().into_owned(),
-    ];
-    if let Some(sandbox) = &command.sandbox {
-        arguments.extend([
-            "--profile".to_owned(),
-            super::super::sandbox::profile(sandbox),
-        ]);
-    }
-    arguments.extend([
-        "--".to_owned(),
-        command.executable.path.to_string_lossy().into_owned(),
-    ]);
-    arguments.extend(command.arguments.iter().cloned());
+    let arguments = helper_arguments(command, receipt);
     trace::spawned(command.executable.path.as_os_str());
     let mut output = master.try_clone()?;
     let mut sink = client.try_clone()?;
-    let mut helper = Process::new(std::env::current_exe()?);
+    let executable = std::env::current_exe()?;
+    let mut helper = Process::new(&executable);
     helper
         .args(&arguments)
         .current_dir(&command.cwd.path)
@@ -178,7 +186,8 @@ fn start(
         .stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave))
-        .spawn()?;
+        .spawn()
+        .map_err(|cause| super::unspawned(&executable, &command.cwd.path, &cause))?;
     drop(spawn);
     let detached = Arc::new(AtomicBool::new(false));
     let outputs = Arc::new(std::sync::atomic::AtomicUsize::new(1));
@@ -245,7 +254,8 @@ fn pipe(command: &Command, client: std::os::unix::net::UnixStream) -> Result<Wor
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .map_err(|cause| super::unspawned(&command.executable.path, &command.cwd.path, &cause))?;
     let input = child.stdin.take().expect("pipe input");
     let stdout = child.stdout.take().expect("pipe output");
     let stderr = child.stderr.take().expect("pipe errors");

@@ -89,6 +89,10 @@ fn format_findings(root: &Path) -> Result<Vec<Value>> {
         return Ok(Vec::new());
     }
     super::private_directory(root)?;
+    // State no manager has initialized has no format to convert.
+    if !root.join("format.json").try_exists()? {
+        return Ok(Vec::new());
+    }
     Ok(pending(root, &format_at(root)?).into_iter().collect())
 }
 

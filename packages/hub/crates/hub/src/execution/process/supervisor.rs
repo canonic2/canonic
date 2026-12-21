@@ -746,11 +746,18 @@ fn startup_fixture(name: &str) -> Result<()> {
 }
 
 fn spawn(command: &Command) -> Result<Child> {
-    Ok(process(command)?
+    process(command)?
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()?)
+        .spawn()
+        .map_err(|cause| unspawned(&command.executable.path, &command.cwd.path, &cause))
+}
+
+/// A missing program, script interpreter or working folder all fail alike, so
+/// the message names the program and the folder.
+fn unspawned(executable: &Path, folder: &Path, cause: &std::io::Error) -> Error {
+    Error::io(&format!("start {} in", executable.display()), folder, cause)
 }
 
 /// Drops known members that exited and moves those macOS now refuses to

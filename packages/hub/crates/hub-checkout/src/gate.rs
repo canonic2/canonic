@@ -129,7 +129,12 @@ struct Worktree {
 
 pub fn installed() -> Result<(PathBuf, String)> {
     let executable = process::executable()?;
-    let version = process::version(&executable, &std::env::current_dir()?)?;
+    // The version needs no project, so a deleted working directory is no reason to fail.
+    let directory = std::env::current_dir()
+        .ok()
+        .or_else(|| executable.parent().map(Path::to_owned))
+        .unwrap_or_default();
+    let version = process::version(&executable, &directory)?;
     Ok((executable, version))
 }
 

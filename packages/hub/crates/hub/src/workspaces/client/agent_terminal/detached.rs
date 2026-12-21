@@ -61,7 +61,8 @@ pub(crate) fn start(root: &Path, input: &Start) -> Result<Value> {
         input.prompt.as_deref(),
     )?;
     let (mut client, child) = UnixStream::pair()?;
-    let mut command = Command::new(std::env::current_exe()?);
+    let executable = std::env::current_exe()?;
+    let mut command = Command::new(&executable);
     command
         .arg("agent-terminal-owner")
         .arg(root)
@@ -72,7 +73,9 @@ pub(crate) fn start(root: &Path, input: &Start) -> Result<Value> {
     unsafe {
         command.pre_exec(|| nix::unistd::setsid().map(|_| ()).map_err(io::Error::from));
     }
-    let mut child = command.spawn()?;
+    let mut child = command
+        .spawn()
+        .map_err(|cause| Error::io("start the agent terminal with", &executable, &cause))?;
     thread::Builder::new().spawn(move || {
         let _ = child.wait();
     })?;

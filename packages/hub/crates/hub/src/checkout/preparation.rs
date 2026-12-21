@@ -34,7 +34,7 @@ pub(crate) fn pin(
                 Some(workspace) => workspace.to_owned(),
                 None => crate::workspaces::select_registered(
                     &state,
-                    &crate::workspaces::selection_directory()?,
+                    &crate::workspaces::project::working_directory()?,
                 )?,
             };
             let workspace = crate::execution::coordination::select_workspace(&state, &selector)?;

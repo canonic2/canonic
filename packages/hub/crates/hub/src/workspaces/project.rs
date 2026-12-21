@@ -75,8 +75,28 @@ pub(crate) fn for_creation(start: &Path, explicit: bool) -> Result<Location> {
     discover(canonical(start)?, explicit, true)
 }
 
+/// This process's working directory, which a deleted or replaced checkout
+/// leaves without a path.
+pub(crate) fn working_directory() -> Result<PathBuf> {
+    std::env::current_dir()
+        .and_then(|directory| directory.canonicalize())
+        .map_err(|cause| {
+            Error::new(
+                "working_directory_unavailable",
+                format!(
+                    "the folder Hub runs in was deleted, replaced or is not accessible ({cause}). Pass the project and workspace explicitly, or restart the terminal or agent session that runs Hub from an existing folder"
+                ),
+            )
+        })
+}
+
 fn canonical(start: &Path) -> Result<PathBuf> {
-    let start = std::path::absolute(start)?;
+    // Only a relative path needs the working directory.
+    let start = if start.is_absolute() {
+        start.to_owned()
+    } else {
+        std::path::absolute(working_directory()?.join(start))?
+    };
     start.canonicalize().map_err(|_| {
         Error::new(
             "project_selection",

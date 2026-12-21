@@ -899,6 +899,7 @@ its built-in approvals.
 | `workspace_not_found` | No workspace in the project has that ID, name or address. Call `workspace_list` to find it. |
 | `workspace_removed` | The name or ID belongs to a removed workspace. The message gives its ID, which `workspace_show` and `workspace_remove` still accept. |
 | `workspace_link` | The folder given as `project` links to a workspace registered at another path. Pass `workspace`. |
+| `working_directory_unavailable` | The server's folder was deleted or replaced. Pass `project` and `workspace`, or restart the agent session from an existing folder. |
 | `selection_changed` | Ask for a fresh setup selection, or call `workspace_list` and pass a current workspace ID. |
 | `selection_capacity` | Answer or cancel a pending selection, or pass the choice explicitly. |
 | `request_in_progress` | The original call still owns this execution request. Wait for admission to settle before retrying with the same request ID. |
