@@ -141,11 +141,20 @@ impl HostOutcome<Value> {
     }
 }
 
+/// How entries for Hub-held logins reach Hub.
+#[derive(Clone, Copy)]
+pub(crate) struct Login<'a> {
+    /// The project ID that project-scoped logins carry.
+    pub(crate) project: Option<&'a str>,
+    /// The command entries run: `hub` or an absolute path to it.
+    pub(crate) hub: &'a str,
+}
+
 /// Desired entries for the selection, keyed by physical entry.
 pub(crate) fn project(
     effective: &Effective,
     selection: &Selection,
-    bridge_project: Option<&str>,
+    login: Login<'_>,
     agent_homes: &BTreeMap<String, PathBuf>,
     auth_settings: Option<&Path>,
 ) -> Result<Projection> {
@@ -200,7 +209,7 @@ pub(crate) fn project(
                 root,
                 server,
                 host,
-                bridge_project,
+                login,
                 agent_homes,
                 approvals,
                 &workspace_port,
@@ -437,7 +446,7 @@ fn entries(
     root: &Root,
     server: &Server,
     host: &str,
-    bridge_project: Option<&str>,
+    login: Login<'_>,
     agent_homes: &BTreeMap<String, PathBuf>,
     approvals: bool,
     workspace_port: &impl Fn() -> Result<u16>,
@@ -451,7 +460,7 @@ fn entries(
     let approvals = approvals && selected_approvals;
     let (path, key, format) = destination(root, host, &server.id, agent_homes)?;
     let alias = server.alias(host).to_owned();
-    let mut value = match native(root, server, host, &alias, bridge_project, workspace_port)? {
+    let mut value = match native(root, server, host, &alias, login, workspace_port)? {
         HostOutcome::Supported(value) => value,
         HostOutcome::Unsupported(reason) => return Ok(HostOutcome::Unsupported(reason)),
     };
@@ -1116,6 +1125,7 @@ fn hub_login_entry(
     bridge: &crate::integrations::mcp_config::bridge::BridgeArgs,
     host: &str,
     alias: &str,
+    hub: &str,
 ) -> HostOutcome<Value> {
     use crate::integrations::native_client::Client;
     let client = match host {
@@ -1126,7 +1136,7 @@ fn hub_login_entry(
                 host,
                 alias,
                 &NativeConnection::Stdio {
-                    command: "hub",
+                    command: hub,
                     args: &bridge.relay_args(),
                     cwd: None,
                     env: &BTreeMap::new(),
@@ -1134,7 +1144,7 @@ fn hub_login_entry(
             ));
         }
     };
-    HostOutcome::Supported(bridge.entry_running(client, "hub"))
+    HostOutcome::Supported(bridge.entry_running(client, hub))
 }
 
 fn native(
@@ -1142,11 +1152,11 @@ fn native(
     server: &Server,
     host: &str,
     alias: &str,
-    bridge_project: Option<&str>,
+    login: Login<'_>,
     workspace_port: &impl Fn() -> Result<u16>,
 ) -> Result<HostOutcome<Value>> {
-    if let Some(bridge) = identity::bridge(server, bridge_project)? {
-        return Ok(hub_login_entry(&bridge, host, alias));
+    if let Some(bridge) = identity::bridge(server, login.project)? {
+        return Ok(hub_login_entry(&bridge, host, alias, login.hub));
     }
     match &server.connection {
         Connection::Stdio(stdio) => stdio_entry(root, server, stdio, host, alias),

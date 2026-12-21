@@ -47,6 +47,8 @@ pub(crate) struct Environment {
     pub(crate) agent_homes: BTreeMap<String, PathBuf>,
     /// Local passthrough settings, read only when publishing workspace HTTP entries.
     pub(crate) auth_settings: Option<PathBuf>,
+    /// The installed `hub`, which login entries in user files name in full.
+    pub(crate) installed_hub: Option<PathBuf>,
 }
 
 impl Environment {
@@ -80,6 +82,7 @@ impl Environment {
             lock_dir,
             agent_homes,
             auth_settings: Some(auth_settings),
+            installed_hub: super::super::mcp_auth::installed_hub(),
         })
     }
 }
@@ -314,6 +317,33 @@ fn inherited_text(
         }
     }
     .as_deref())
+}
+
+/// Everything a project review reads from an agent's user settings: Codex's
+/// MCP servers, or Claude Code's MCP permission rules and rejected servers.
+/// `None` when the settings can't be read, so they never compare as unchanged.
+fn user_rules(path: &Path, text: Option<&str>) -> Option<Value> {
+    if path
+        .extension()
+        .is_some_and(|extension| extension == "toml")
+    {
+        let servers: BTreeMap<_, _> = bridge::codex_entries(text.unwrap_or_default().as_bytes())
+            .ok()?
+            .into_iter()
+            .collect();
+        return Some(json!(servers));
+    }
+    let text = text.unwrap_or("{}");
+    let mut lists = document::read_permission_lists(text, &["deny", "ask", "allow"]).ok()?;
+    for (_, rules) in &mut lists {
+        rules.retain(|rule| rule.starts_with("mcp__"));
+    }
+    let settings: Value = serde_json::from_str(text).ok()?;
+    let rejected: Vec<String> = match settings.get("disabledMcpjsonServers") {
+        Some(servers) => serde_json::from_value(servers.clone()).ok()?,
+        None => Vec::new(),
+    };
+    Some(json!([lists, rejected]))
 }
 
 /// Whether `item` was in the list at `key`, and the text with it present or
@@ -651,8 +681,19 @@ fn claude_rule_notices(
                         && !server.permissions.tools.contains_key(pattern)
                 };
                 if bypasses_ask {
+                    let remedy = if pattern == "*" {
+                        "Remove that rule, or keep it by setting `permissions.default: allow`"
+                            .to_owned()
+                    } else if pattern.contains('*') {
+                        "Remove that rule and allow each tool it was for with `permissions.tools.<tool>: allow`"
+                            .to_owned()
+                    } else {
+                        format!(
+                            "Remove that rule, or keep it by setting `permissions.tools.{pattern}: allow`"
+                        )
+                    };
                     return Err(Error::CapabilityUnavailable(format!(
-                        "{} on claude: {file} allows `{selector}` without asking. Narrow that rule or set the intended Hub permission explicitly before setup.",
+                        "{} on claude: {file} allows `{selector}` without asking. {remedy} in the server's Hub definition, then run setup again.",
                         server.id
                     )));
                 }
@@ -866,10 +907,17 @@ fn prepare(
     let (mut desired, servers_skipped) = if remove {
         (BTreeMap::new(), Vec::new())
     } else {
+        let hub = super::super::mcp_auth::helper_command(
+            root.scope.into(),
+            environment.installed_hub.as_deref(),
+        );
         let projected = projection::project(
             effective,
             selection,
-            bridge.as_deref(),
+            projection::Login {
+                project: bridge.as_deref(),
+                hub: &hub,
+            },
             &environment.agent_homes,
             environment.auth_settings.as_deref(),
         )?;
@@ -1789,7 +1837,13 @@ impl Plan {
 
     fn validate_destinations(&self) -> Result<()> {
         for (path, before) in &self.inherited_inputs {
-            if files::read(path, false)? != *before {
+            let now = files::read(path, false)?;
+            // Running agents keep rewriting their own user settings.
+            let unchanged = now == *before
+                || !path.starts_with(&self.root.path)
+                    && user_rules(path, before.as_deref())
+                        .is_some_and(|rules| user_rules(path, now.as_deref()) == Some(rules));
+            if !unchanged {
                 return Err(Error::Stale(
                     "Native settings changed after review; review setup again".into(),
                 ));

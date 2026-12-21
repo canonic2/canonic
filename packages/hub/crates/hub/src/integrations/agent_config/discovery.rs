@@ -6,7 +6,10 @@ use super::{
     Error, Result,
     layout::{self, Root, Scope},
 };
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 /// What one folder holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,7 +182,41 @@ fn select_marker(start: &Path, explicit: bool, marker: &Path, home: &Path) -> Re
 /// The user-scope root: the home folder, whose `.hub/config.yml` is the
 /// personal baseline. Personal sources never move.
 pub(crate) fn user_root() -> Result<Root> {
-    user_root_at(home()?)
+    let account = home()?;
+    let isolated = crate::integrations::mcp_auth::Overrides::from_environment()
+        .user_dir
+        .is_some();
+    // Windows already finds the account's home through `USERPROFILE`.
+    if cfg!(unix) && isolated {
+        let home = test_home(std::env::var_os("HOME"), &account)?;
+        // Variables such as `CODEX_HOME` move agent files out of that home.
+        for path in crate::integrations::agent_setup::agent_homes().values() {
+            let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if path.starts_with(&account) && !path.starts_with(&home) {
+                return Err(Error::InvalidSelection(format!(
+                    "HUB_TEST_USER_DIR isolates this debug build, but an agent home variable selects {}; unset it or point it at the test home",
+                    path.display()
+                )));
+            }
+        }
+        return user_root_at(home);
+    }
+    user_root_at(account)
+}
+
+/// The home folder of a debug build running with `HUB_TEST_USER_DIR`: `HOME`,
+/// where setup also finds agent files and locks. Refuses the real home.
+fn test_home(home: Option<OsString>, account: &Path) -> Result<PathBuf> {
+    home.map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .and_then(|path| path.canonicalize().ok())
+        .filter(|path| path != account)
+        .ok_or_else(|| {
+            Error::InvalidSelection(
+                "HUB_TEST_USER_DIR isolates this debug build; set HOME to an existing test folder before using --scope user"
+                    .into(),
+            )
+        })
 }
 
 pub(crate) fn user_root_at(path: PathBuf) -> Result<Root> {

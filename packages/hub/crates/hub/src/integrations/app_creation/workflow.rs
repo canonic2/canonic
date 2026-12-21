@@ -340,6 +340,7 @@ mod tests {
             lock_dir: root.join("locks"),
             agent_homes: std::collections::BTreeMap::new(),
             auth_settings: None,
+            installed_hub: None,
         }
     }
 

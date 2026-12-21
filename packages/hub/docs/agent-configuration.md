@@ -989,8 +989,11 @@ Hub writes them into each chosen agent's user-level file, such as
 in those files. `CODEX_HOME`, `XDG_CONFIG_HOME` and the other home overrides
 an agent honors move the file Hub writes, as they do for the agent. Personal
 definitions may use absolute paths and start wherever the agent runs, and
-Hub-held logins are yours across projects. `--scope user` refuses an explicit
-`--project`.
+Hub-held logins are yours across projects. Their entries name the full path of
+the installed `hub`, so agents started from the desktop can run it. If that
+path contains spaces, Claude Code and Codex entries use plain `hub`, which must
+then be on the agent's `PATH`.
+`--scope user` refuses an explicit `--project`.
 
 Setup needs an existing, accessible OS home directory. If it cannot resolve
 that folder, its error names the exact path. A dry run treats missing optional

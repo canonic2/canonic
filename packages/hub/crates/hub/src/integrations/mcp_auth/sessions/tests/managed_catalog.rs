@@ -31,6 +31,7 @@ fn project(temp: &assert_fs::TempDir, source: &str) -> (Root, resolve::Effective
         lock_dir: root.path.join("locks"),
         agent_homes: BTreeMap::new(),
         auth_settings: None,
+        installed_hub: None,
     };
     (root, effective, environment)
 }
