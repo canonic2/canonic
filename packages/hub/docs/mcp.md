@@ -198,12 +198,30 @@ Tools take the CLI's options as snake_case arguments, such as `workspace`,
 `--project`; omit it when the server's working directory already selects the
 intended project. Documentation tools take only the arguments below.
 
-A tool that acts on a workspace uses the one you name in `workspace`. Without
-it, the tool uses the workspace whose checkout folder, or a folder inside it, you
-pass as `project`, then the workspace that contains the server's working directory. The project's
-main folder selects only the project. A folder whose workspace link doesn't
-match its registration returns `workspace_link`. `process_stop` always needs an
-explicit target.
+<a id="choose-the-workspace"></a>A tool that acts on a workspace chooses it in
+this order:
+
+1. The workspace you name in `workspace`.
+2. The workspace whose checkout folder, or a folder inside it, you pass as `project`.
+3. The workspace that contains the server's working directory.
+
+For example, an agent whose server runs in the main checkout can read the task
+of the `feature` workspace with either of these `task_show` calls:
+
+```json
+{ "workspace": "feature" }
+```
+
+```json
+{ "project": "/path/to/acme-feature" }
+```
+
+The result's `workspace_id` shows which workspace answered. Passing the
+project's main folder as `project` selects only the project, so the third rule
+still applies. This differs from the CLI commands that accept `-w`, where
+`--project` doesn't choose the workspace. `process_stop` doesn't use these defaults: pass `workspace` or
+`execution`. See [Troubleshooting](#troubleshooting) for the codes a tool
+returns when it can't select one workspace.
 
 `workspace_create` without `from` uses the configured or remote default integration
 branch and fetches it before pinning its commit. Use `from: "HEAD"` for committed

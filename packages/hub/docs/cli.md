@@ -49,6 +49,11 @@ commands use the workspace containing the current directory.
 hub --project /path/to/acme workspace show -w feature
 ```
 
+On commands that accept `-w`, `--project` selects only the project, even when
+`PATH` is a workspace's checkout. Add `-w` to choose the workspace, or run the
+command from its checkout. If Hub refuses the name, see
+[when a name doesn't select a workspace](workspaces.md#when-a-name-doesnt-select-a-workspace).
+
 Use `--config PATH` to select the project configuration and
 `--agent-config PATH` to select the agent configuration marker.
 Relative override paths resolve from the directory you run Hub in.
