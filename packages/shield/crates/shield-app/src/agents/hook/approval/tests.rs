@@ -885,6 +885,15 @@ fn codex_denied_discard_recovers_in_the_session_once() {
         agent_context(&refused).contains("repeat this exact call once"),
         "{refused}"
     );
+    // A session whose Shield connection serves another checkout learns where
+    // the request is stored and the user's terminal route to it.
+    assert!(
+        agent_context(&refused).contains(&format!(
+            "shield --project {} request approve {id}",
+            super::shell_word(&context.project_root)
+        )),
+        "{refused}"
+    );
     assert!(
         refused["hookSpecificOutput"]["permissionDecisionReason"]
             .as_str()
@@ -2378,5 +2387,79 @@ fn fixed_protected_state_never_offers_in_session_approval() {
                 "{agent} {command}: {value}"
             );
         }
+    }
+}
+
+#[test]
+fn a_codex_session_learns_the_reference_its_session_tools_need() {
+    let (_root, context) = fixture();
+    let root = Path::new(&context.project_root);
+    fs::write(
+        crate::layout::config_file(root),
+        "schema_version: 2\npacks: []\n",
+    )
+    .unwrap();
+    let allowed = hook(
+        root,
+        "codex",
+        Event::Before,
+        &json!({"hook_event_name":"PreToolUse","tool_name":"mcp__shield__session_mode_show",
+            "tool_use_id":"acme-call","session_id":"acme-session","cwd":root,"tool_input":{}}),
+    );
+    let advice = agent_context(&allowed);
+    let reference = advice
+        .split_once("Shield conversation reference: ")
+        .and_then(|(_, rest)| rest.split_once('.'))
+        .unwrap_or_else(|| panic!("{allowed}"))
+        .0;
+    let shown = review::mcp::call_with_confirmation(
+        &mcp(root, "codex"),
+        &review::mcp::Connection::new("acme-connection".into()),
+        "session_mode_show",
+        &json!({"session_ref":reference}),
+        &|| Ok(()),
+        false,
+    );
+    assert!(shown["error"].is_null(), "{shown}");
+}
+
+#[test]
+fn a_refusal_in_a_sibling_checkout_names_the_project_that_can_approve_it() {
+    let (_main, session) = fixture();
+    let (_sibling, context) = discard_deny_fixture();
+    let sibling = Path::new(&context.project_root);
+    let refused = shell(sibling, "codex", "git checkout -- .codex/hooks.json");
+    let id = offered_id(&refused).expect("the refusal names request_approve");
+
+    // The session's connection serves the main checkout and cannot find it.
+    let missing = request_approve(Path::new(&session.project_root), "codex", &id, true);
+    assert_eq!(missing["error"]["code"], "not_found", "{missing}");
+    assert!(
+        agent_context(&refused).contains(&format!(
+            "shield --project {} request approve {id}",
+            super::shell_word(&context.project_root)
+        )),
+        "{refused}"
+    );
+    let approved = request_approve(sibling, "codex", &id, true);
+    assert_eq!(approved["data"]["status"], "approved", "{approved}");
+}
+
+#[test]
+fn terminal_routes_quote_project_folders_that_need_it() {
+    assert_eq!(
+        super::shell_word("/projects/acme-app"),
+        "/projects/acme-app"
+    );
+    if cfg!(windows) {
+        assert_eq!(
+            super::shell_word(r"C:\Acme Apps\it's"),
+            r"'C:\Acme Apps\it''s'"
+        );
+    } else {
+        assert_eq!(
+            super::shell_word("/Acme Apps/it's"),
+            r"'/Acme Apps/it'\''s'"
+        );
     }
 }

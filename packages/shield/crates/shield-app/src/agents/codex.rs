@@ -204,8 +204,16 @@ impl AgentAdapter for Codex {
         }
         if r.decision == Decision::Allow {
             let mut value = json!({"hookSpecificOutput":{"hookEventName":"PreToolUse"}});
-            if !r.reason.is_empty() {
-                value["hookSpecificOutput"]["additionalContext"] = json!(r.reason);
+            // The agent context carries what the agent needs next, such as the
+            // conversation reference that session tools require.
+            let context = [Some(r.reason.as_str()), r.agent_context.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter(|part| !part.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !context.is_empty() {
+                value["hookSpecificOutput"]["additionalContext"] = json!(context);
             }
             value
         } else {
@@ -530,6 +538,30 @@ mod tests {
                 assert!(instructions.contains(context));
             }
         }
+    }
+
+    /// An allowed call still delivers the hook's agent context, such as the
+    /// conversation reference that `session_mode_show` and session grants need.
+    #[test]
+    fn codex_allow_delivers_agent_context() {
+        let adapter = crate::agents::find("codex").unwrap();
+        let reply = Reply {
+            decision: Decision::Allow,
+            reason: String::new(),
+            agent_context: Some("Shield conversation reference: acme-ref.".into()),
+        };
+        let value = adapter.reply(Event::Before, &reply);
+        assert!(
+            value["hookSpecificOutput"]
+                .get("permissionDecision")
+                .is_none(),
+            "{value}"
+        );
+        assert_eq!(
+            value["hookSpecificOutput"]["additionalContext"],
+            "Shield conversation reference: acme-ref.",
+            "{value}"
+        );
     }
     #[test]
     fn explicit_codex_prefix_context_distinguishes_tool_and_session_cwd() {

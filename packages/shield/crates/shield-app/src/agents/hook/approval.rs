@@ -114,7 +114,7 @@ pub(super) fn in_session(
             ) {
                 Ok(Outcome::Allowed) => Some(allowed()),
                 Ok(Outcome::Pending(id, others)) => {
-                    route(reply, &id, others);
+                    route(reply, root, &id, others);
                     None
                 }
                 Err(_) => {
@@ -178,11 +178,15 @@ fn oversized(reply: &mut Reply, tool: &str, bytes: usize) {
     append(&mut reply.agent_context, &format!("{detail} {next}"));
 }
 
-fn route(reply: &mut Reply, id: &str, others: bool) {
+/// The request is stored in the project the operation's folder belongs to,
+/// which can differ from the project this session's Shield connection serves,
+/// so the route names it and the user's terminal alternative.
+fn route(reply: &mut Reply, root: &Path, id: &str, others: bool) {
+    let project = shell_word(&root.display().to_string());
     append(
         &mut reply.agent_context,
         &format!(
-            "To do exactly this anyway, call request_approve with request_id {id}; Shield asks the user. After it returns approved, repeat this exact call once. Do not reach the same effect another way, and do not ask in chat instead: only Shield's form grants permission."
+            "To do exactly this anyway, call request_approve with request_id {id}; Shield asks the user. After it returns approved, repeat this exact call once. Do not reach the same effect another way, and do not ask in chat instead: only Shield's form grants permission. The request is stored in the Shield project {project}; if request_approve returns not_found because this session's Shield connection serves another project, ask the user to run `shield --project {project} request approve {id}` in their terminal, then repeat this exact call once."
         ),
     );
     // Shield cannot tell which pending requests serve the same task, so the
@@ -195,6 +199,22 @@ fn route(reply: &mut Reply, id: &str, others: bool) {
     }
     if reply.decision != Decision::Allow {
         reply.reason.push_str(OFFER);
+    }
+}
+
+/// One word of a command the user pastes into their terminal: quoted when it
+/// holds anything beyond plain path characters.
+fn shell_word(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/\\:._-+@".contains(c));
+    if plain {
+        text.to_owned()
+    } else if cfg!(windows) {
+        format!("'{}'", text.replace('\'', "''"))
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
     }
 }
 
