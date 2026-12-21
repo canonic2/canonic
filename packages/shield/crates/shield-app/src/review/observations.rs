@@ -392,10 +392,16 @@ impl AskedRequest {
     }
 }
 
+/// The default is the result when history is unavailable.
+#[derive(Default)]
 pub(crate) struct AskedRequests {
     pub(crate) requests: Vec<AskedRequest>,
     pub(crate) complete: bool,
     pub(crate) available: bool,
+    /// When the oldest record the scan read was recorded.
+    pub(crate) oldest_scanned_at: Option<String>,
+    /// Asks before the latest policy change with no modeled command to recheck.
+    pub(crate) skipped_previous_policy: usize,
 }
 
 pub(crate) struct ReviewCommand<'a> {
@@ -458,25 +464,26 @@ fn has_modeled_command(explanation: &Value) -> bool {
 /// Distinct requests policy asked about in retained history, newest first and
 /// at most `cap`, counted once per pre-execution decision. A session limits
 /// them to that agent session. Retain modeled decisions from earlier policy
-/// for rechecking, without counting them as current recurrence.
+/// for rechecking, without counting them as current recurrence. The scan
+/// covers the whole retained window, since other sessions' newer records can
+/// precede a selected session's.
 pub(crate) fn asked_requests(root: &Path, session: Option<&str>, cap: usize) -> AskedRequests {
     let mut found: Vec<(Value, AskedRequest)> = Vec::new();
     let store = Store::open(root).and_then(|store| Ok((store.read_checkpoint()?, store)));
     let (state, store) = match store {
         Ok((state, store)) if state.settings.history_enabled => (state, store),
-        _ => {
-            return AskedRequests {
-                requests: vec![],
-                complete: false,
-                available: false,
-            };
-        }
+        _ => return AskedRequests::default(),
     };
     let mut capped = false;
     let mut previous_policy = false;
+    let mut oldest_scanned_at = None;
+    let mut skipped_previous_policy = 0;
     // Escalation requests not yet matched to the call they escalate.
     let mut escalations: Vec<Value> = Vec::new();
-    let scanned = history::recent(&store, &state, |event| {
+    let scanned = history::review_scan(&store, &state, |event| {
+        if let Some(at) = event["recorded_at"].as_str() {
+            oldest_scanned_at = Some(at.to_owned());
+        }
         if event["kind"] == "policy_files_written" || event["kind"] == "runtime_activated" {
             previous_policy = true;
             escalations.clear();
@@ -504,13 +511,11 @@ pub(crate) fn asked_requests(root: &Path, session: Option<&str>, cap: usize) -> 
             return ControlFlow::Continue(());
         }
         let evaluation = &details["evaluation"];
-        let explanation = evaluation
-            .get("explanation")
-            .or_else(|| evaluation.get("evaluation"))
-            .unwrap_or(evaluation);
+        let explanation = crate::review::history::explanation(evaluation);
         let literal_cwd =
             request_cwd.filter(|_| evaluation["coverage"] == "single-literal-invocation");
         if previous_policy && (literal_cwd.is_none() || !has_modeled_command(explanation)) {
+            skipped_previous_policy += 1;
             return ControlFlow::Continue(());
         }
         let invocation = provenance["tool_use_id"]
@@ -560,6 +565,8 @@ pub(crate) fn asked_requests(root: &Path, session: Option<&str>, cap: usize) -> 
         requests: found.into_iter().map(|(_, request)| request).collect(),
         complete: scanned.as_ref().is_ok_and(|complete| *complete) && !capped,
         available: scanned.is_ok(),
+        oldest_scanned_at,
+        skipped_previous_policy,
     }
 }
 

@@ -102,7 +102,8 @@ fn collected(
     let data = json!({"session_id":session,"requests":rows,
         "coverage":{"complete":collected.complete && !capped && state.is_ok(),"available":collected.available && state.is_ok(),
             "scope":"retained history; earlier modeled variants require rechecking","collection_limit":MAX_REQUESTS,
-            "reason":if !collected.available || state.is_err(){"history or review state unavailable"} else if capped {"review item limit reached"} else if !collected.complete {"history scan or retained request limit reached"} else {"complete retained window"}},
+            "oldest_scanned_at":collected.oldest_scanned_at,"skipped_previous_policy":collected.skipped_previous_policy,
+            "reason":if !collected.available || state.is_err(){"history or review state unavailable"} else if capped {"review item limit reached"} else if !collected.complete {"older history was evicted or the review item limit was reached"} else {"complete retained window"}},
         "next_action":"Eligible groups are available for review. Listing or deferral grants no permission. Incomplete evidence is not an empty successful review.",
         "authoring_examples":super::schemas::proposal_examples(),
         "approval_guidance":crate::agents::review::for_context(context).guidance().ask});

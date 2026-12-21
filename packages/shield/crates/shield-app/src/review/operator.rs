@@ -520,6 +520,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 denied,
                 approved,
                 agent,
+                session_id,
                 authorization_kind,
                 grant_id,
             } = &history.command
@@ -533,6 +534,9 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 }
                 if let Some(value) = agent {
                     args["agent"] = json!(value);
+                }
+                if let Some(value) = session_id {
+                    args["session_id"] = json!(value);
                 }
                 if let Some(value) = authorization_kind {
                     args["authorization_kind"] = json!(value);

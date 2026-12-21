@@ -472,6 +472,7 @@ fn history_next(command: &HistoryCommand) -> Option<(Vec<String>, Option<u64>)> 
             denied,
             approved,
             agent,
+            session_id,
             authorization_kind,
             grant_id,
         } => {
@@ -484,6 +485,7 @@ fn history_next(command: &HistoryCommand) -> Option<(Vec<String>, Option<u64>)> 
             }
             for (flag, value) in [
                 ("--agent", agent),
+                ("--session-id", session_id),
                 ("--authorization-kind", authorization_kind),
                 ("--grant-id", grant_id),
             ] {

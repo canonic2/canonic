@@ -137,6 +137,7 @@ fn joined_history_exposes_the_original_operation_and_preserves_ask_after_retry()
         denied: false,
         approved: true,
         agent: None,
+        session: None,
         entry: None,
     };
     let history = super::history::inspect(&context, &input).expect("history");
@@ -165,6 +166,7 @@ fn joined_history_retains_rewrite_disposition_and_explanation() {
             denied: false,
             approved: false,
             agent: None,
+            session: None,
             entry: None,
         },
     )

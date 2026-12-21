@@ -382,6 +382,26 @@ fn read(view: View, state: &State) -> Result<(Vec<Value>, bool), Error> {
 pub(in crate::review) fn recent(
     store: &Store,
     state: &State,
+    visit: impl FnMut(&Value) -> ControlFlow<()>,
+) -> Result<bool, Error> {
+    scan(store, state, TAIL_BUDGET as u64, visit)
+}
+
+/// Visits verified events newest-first across the whole retained window, for
+/// explicit reviews that select one session's records among every session's.
+pub(in crate::review) fn review_scan(
+    store: &Store,
+    state: &State,
+    visit: impl FnMut(&Value) -> ControlFlow<()>,
+) -> Result<bool, Error> {
+    scan(store, state, STORE_LIMIT as u64, visit)
+}
+
+/// Returns whether the scan reached the end of the retained window.
+fn scan(
+    store: &Store,
+    state: &State,
+    mut budget: u64,
     mut visit: impl FnMut(&Value) -> ControlFlow<()>,
 ) -> Result<bool, Error> {
     let view = {
@@ -392,7 +412,6 @@ pub(in crate::review) fn recent(
         .segments
         .first()
         .is_none_or(|(sequence, _, _)| *sequence == 0);
-    let mut budget = TAIL_BUDGET as u64;
     let mut requests = BTreeSet::new();
     for (sequence, file, length) in view.segments.into_iter().rev() {
         let mut reader = BufReader::new(file);
@@ -427,8 +446,9 @@ pub(in crate::review) fn recent(
                 && let Some(request) = event["links"]["request_id"].as_str()
             {
                 requests.insert(request.to_owned());
+                // Older requests are past retention: the retained window ends here.
                 if requests.len() > state.settings.history_limit {
-                    return Ok(false);
+                    return Ok(true);
                 }
             }
             if visit(&event).is_break() {

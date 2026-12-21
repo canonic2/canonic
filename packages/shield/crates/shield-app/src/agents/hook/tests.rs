@@ -1305,7 +1305,7 @@ fn native_handoff_retains_a_stale_ask_as_a_refusal() {
     let entries = listed["data"]["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 1, "{listed}");
     let entry = &entries[0];
-    assert_eq!(entry["evaluation"]["decision"], "ask", "{entry}");
+    assert_eq!(entry["decision"], "ask", "{entry}");
     assert_eq!(entry["disposition"], "blocked", "{entry}");
     let shown = review::mcp::call(
         &context,
@@ -2032,14 +2032,8 @@ fn claude_ask_completions_preserve_the_prompt_without_claiming_operator_approval
                 event,
                 &serde_json::to_vec(&post).unwrap(),
             );
-            let response = review::mcp::call(
-                &context,
-                &review::mcp::Connection::new("claude-ask-history".into()),
-                "history_list",
-                &json!({}),
-                &|| Ok(()),
-            );
-            let entries = response["data"]["entries"].as_array().unwrap();
+            let entries = review::mcp::shown_history(&context, json!({}));
+            let response = json!(entries);
             assert_eq!(entries.len(), 1, "{response}");
             let entry = &entries[0];
             assert_eq!(
@@ -2146,14 +2140,8 @@ fn native_rewrite_refusal_history_matches_the_delivered_block() {
     let reply = call(root.path(), "claude", source);
     assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(reason(&reply).contains("rewrite this request"), "{reply}");
-    let response = review::mcp::call(
-        &context,
-        &review::mcp::Connection::new("rewrite-history".into()),
-        "history_list",
-        &json!({}),
-        &|| Ok(()),
-    );
-    let entry = &response["data"]["entries"][0];
+    let response = json!(review::mcp::shown_history(&context, json!({})));
+    let entry = &response[0];
     assert_eq!(entry["disposition"], "blocked", "{response}");
     let decision = &entry["observations"][0]["details"];
     assert_eq!(decision["decision"], "ask");
@@ -2169,14 +2157,8 @@ fn unvalidated_find_exec_denies_with_direct_command_guidance() {
     let reply = call(root.path(), "claude", "find src -execdir wc -l '{}' +");
     assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(reason(&reply).contains("explicit file paths"), "{reply}");
-    let response = review::mcp::call(
-        &context,
-        &review::mcp::Connection::new("find-exec-history".into()),
-        "history_list",
-        &json!({}),
-        &|| Ok(()),
-    );
-    let entry = &response["data"]["entries"][0];
+    let response = json!(review::mcp::shown_history(&context, json!({})));
+    let entry = &response[0];
     assert_eq!(entry["disposition"], "blocked", "{response}");
     assert_eq!(entry["observations"][0]["details"]["decision"], "deny");
 }
@@ -2227,14 +2209,8 @@ fn native_completion_history_joins_without_a_shield_receipt() {
             Event::Completed,
             &serde_json::to_vec(&post).unwrap(),
         );
-        let response = review::mcp::call(
-            &context,
-            &review::mcp::Connection::new("native-completion-history".into()),
-            "history_list",
-            &json!({}),
-            &|| Ok(()),
-        );
-        let entries = response["data"]["entries"].as_array().unwrap();
+        let entries = review::mcp::shown_history(&context, json!({}));
+        let response = json!(entries);
         assert_eq!(entries.len(), 1, "{response}");
         assert_eq!(
             entries[0]["observations"].as_array().unwrap().len(),
@@ -2273,14 +2249,8 @@ fn native_completion_history_accepts_maximum_length_tool_ids() {
             );
             assert!(post.get("systemMessage").is_none(), "{agent}: {post}");
 
-            let response = review::mcp::call(
-                &context,
-                &review::mcp::Connection::new("maximum-tool-id".into()),
-                "history_list",
-                &json!({}),
-                &|| Ok(()),
-            );
-            let entries = response["data"]["entries"].as_array().unwrap();
+            let entries = review::mcp::shown_history(&context, json!({}));
+            let response = json!(entries);
             assert_eq!(entries.len(), 1, "{response}");
             assert_eq!(entries[0]["provenance"]["tool_use_id"], tool_id);
             assert_eq!(entries[0]["observations_total"], 2, "{response}");
@@ -2777,14 +2747,8 @@ fn invalid_policy_files_require_exact_review_and_name_the_problem() {
     assert!(!journal(root.path()).contains("private-acme-marker"));
     fs::write(config, original).unwrap();
     let connection = review::mcp::Connection::new("acme-policy-recovery".into());
-    let listed = review::mcp::call(
-        &context,
-        &connection,
-        "history_list",
-        &json!({"denied":true}),
-        &|| Ok(()),
-    );
-    let entries = listed["data"]["entries"].as_array().unwrap();
+    let entries = review::mcp::shown_history(&context, json!({"denied":true}));
+    let listed = json!(entries);
     assert_eq!(entries.len(), 3, "{listed}");
     let mcp = entries
         .iter()
@@ -3486,16 +3450,7 @@ fn native_internal_tools_defer_and_modeled_operations_keep_policy_checks() {
     let value = tool(root, "claude", "SendMessage", &message);
     assert_eq!(value, json!({}));
     // Neither adapter records a policy decision for the delegated tool.
-    let response = review::mcp::call(
-        &context,
-        &review::mcp::Connection::new("unsupported-history".into()),
-        "history_list",
-        &json!({}),
-        &|| Ok(()),
-    );
-    let told: Vec<_> = response["data"]["entries"]
-        .as_array()
-        .unwrap()
+    let told: Vec<_> = review::mcp::shown_history(&context, json!({}))
         .iter()
         .filter(|e| e["command"]["name"] == "AcmeBrowser")
         .map(|e| {
@@ -3745,14 +3700,8 @@ fn codex_open_batches_preserve_policy_decisions_and_original_input() {
     }
     let original = json!({"open":[{"ref_id":"https://docs.example.com/guide?a=1#part","lineno":12},{"ref_id":"https://docs.example.com/api"}],"response_length":"short"});
     assert_permitted(&tool(project, "codex", "webrun", &original), "codex");
-    let response = review::mcp::call(
-        &context,
-        &review::mcp::Connection::new("web-history".into()),
-        "history_list",
-        &json!({}),
-        &|| Ok(()),
-    );
-    let entries = response["data"]["entries"].as_array().unwrap();
+    let entries = review::mcp::shown_history(&context, json!({}));
+    let response = json!(entries);
     for target in [
         "https://docs.example.com/guide?a=1#part",
         "https://docs.example.com/api",
@@ -4983,14 +4932,7 @@ fn native_default_mode_is_scoped_truthful_and_never_permits_failures_or_protecte
         translate(root.path(), "codex", &serde_json::to_vec(&unknown).unwrap()),
         json!({})
     );
-    let response = review::mcp::call(
-        &context,
-        &review::mcp::Connection::new("default-mode-history".into()),
-        "history_list",
-        &json!({}),
-        &|| Ok(()),
-    );
-    let history = &response["data"];
+    let history = json!({"entries":review::mcp::shown_history(&context, json!({}))});
     assert!(
         history["entries"]
             .as_array()
@@ -5064,14 +5006,7 @@ fn decision(value: &Value) -> &Value {
 }
 
 fn history(context: &crate::review::Context) -> Vec<Value> {
-    let response = review::mcp::call(
-        context,
-        &review::mcp::Connection::new("session-mode-history".into()),
-        "history_list",
-        &json!({}),
-        &|| Ok(()),
-    );
-    response["data"]["entries"].as_array().unwrap().clone()
+    review::mcp::shown_history(context, json!({}))
 }
 
 #[test]

@@ -395,8 +395,11 @@ fn request_summary(entry: &Value) -> String {
 
 /// The policy decision, followed by the operator's when there was one.
 fn decision(entry: &Value) -> String {
+    // List rows carry the decision itself; shown entries keep the evaluation.
     let evaluation = &entry["evaluation"];
-    let mut text = label(if evaluation["decision"].is_null() {
+    let mut text = label(if entry["decision"].is_string() {
+        &entry["decision"]
+    } else if evaluation["decision"].is_null() {
         &evaluation["evaluation"]["decision"]
     } else {
         &evaluation["decision"]
@@ -453,29 +456,8 @@ pub(super) fn entry(value: &Value) -> String {
             let _ = writeln!(output, "  {}", label(&Value::from(line)));
         }
     }
-    // Agent hook entries keep the explanation; native runs keep the evaluation.
-    let evaluation = &value["evaluation"];
-    let explanation = if evaluation["explanation"].is_object() {
-        &evaluation["explanation"]
-    } else if evaluation["evaluation"].is_object() {
-        &evaluation["evaluation"]
-    } else {
-        evaluation
-    };
-    let decided = label(&explanation["decision"]);
-    let matched = explanation["matches"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|m| m["applied"] == true)
-        .find(|m| m["decision"].is_null() || label(&m["decision"]) == decided)
-        .or_else(|| {
-            explanation["matches"]
-                .as_array()?
-                .iter()
-                .find(|m| m["applied"] == true)
-        });
-    if let Some(rule) = matched {
+    let explanation = crate::review::history::explanation(&value["evaluation"]);
+    if let Some(rule) = crate::review::history::deciding_rule(explanation) {
         let _ = writeln!(
             output,
             "Rule {}: {}",
@@ -783,6 +765,7 @@ mod tests {
                     denied: false,
                     approved: false,
                     agent: None,
+                    session: None,
                 },
             )
             .unwrap();

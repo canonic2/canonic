@@ -27,10 +27,12 @@ Options:
           Filter the requesting agent
       --cache-dir <CACHE_DIR>
           Folder for this project's compiled policy plans, chosen at init or MCP setup
-      --authorization-kind <AUTHORIZATION_KIND>
-          Show requests authorized by a reusable session grant [possible values: session_grant]
       --config <PATH>
           Shared configuration file; otherwise .shield/config.yml, then .config/shield/config.yml
+      --session-id <SESSION_ID>
+          Filter one agent session by its host session ID
+      --authorization-kind <AUTHORIZATION_KIND>
+          Show requests authorized by a reusable session grant [possible values: session_grant]
       --grant-id <GRANT_ID>
           Filter uses of one reusable grant
   -h, --help

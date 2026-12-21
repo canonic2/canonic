@@ -45,14 +45,8 @@ fn check(
     );
     assert!(completion["details"]["reported_request_id"].is_null());
 
-    let history = review::mcp::call(
-        context,
-        &review::mcp::Connection::new("native-vendor-history".into()),
-        "history_list",
-        &json!({}),
-        &|| Ok(()),
-    );
-    let entry = &history["data"]["entries"][0];
+    let history = json!(review::mcp::shown_history(context, json!({})));
+    let entry = &history[0];
     if agent == "opencode" {
         assert_eq!(entry["observations_total"], 2, "{history}");
         assert_eq!(entry["outcome"]["evidence"], "host-reported");
@@ -155,14 +149,8 @@ fn native_completion_history_links_copilot_allow_and_ask() {
         assert_eq!(reply["permissionDecision"], decision, "{reply}");
         send(name, callback);
 
-        let history = review::mcp::call(
-            &context,
-            &review::mcp::Connection::new("copilot-completion-history".into()),
-            "history_list",
-            &json!({}),
-            &|| Ok(()),
-        );
-        let entries = history["data"]["entries"].as_array().unwrap();
+        let entries = review::mcp::shown_history(&context, json!({}));
+        let history = json!(entries);
         assert_eq!(entries.len(), 1, "{history}");
         let entry = &entries[0];
         assert_eq!(entry["observations_total"], 2, "{history}");

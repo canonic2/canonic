@@ -687,6 +687,9 @@ pub enum HistoryCommand {
         /// Filter the requesting agent.
         #[arg(long)]
         agent: Option<String>,
+        /// Filter one agent session by its host session ID.
+        #[arg(long)]
+        session_id: Option<String>,
         /// Show requests authorized by a reusable session grant.
         #[arg(long, value_parser=["session_grant"])]
         authorization_kind: Option<String>,

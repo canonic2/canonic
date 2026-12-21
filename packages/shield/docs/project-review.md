@@ -527,10 +527,20 @@ List requests, then copy an entry ID into `shield history show ENTRY`:
 shield history list
 shield history list --denied
 shield history list --approved --agent claude
+shield history list --denied --session-id SESSION_ID
 shield history show ENTRY
 ```
 
-Agents use the `history_list` and `history_show` MCP tools. Their optional
+`--session-id` selects one agent conversation by the session ID its host
+reported, such as the ID in a Shield hook message.
+
+Agents use the `history_list` and `history_show` MCP tools. `history_list`
+accepts the same filters, with `session_id` for one conversation, and returns
+compact rows: entry ID, time, agent, session, a bounded command, decision,
+disposition and code, approval state, outcome status and the deciding rule.
+`command_truncated` marks a shortened command. Each row's `details` names the
+`history_show` call that returns the full evaluation, request and
+observations. Their optional
 `project` argument can name the absolute root of an already enrolled worktree
 inside this connection's project, for example:
 
@@ -539,7 +549,7 @@ inside this connection's project, for example:
 ```
 
 This selects history for that read only. Results identify the selected project,
-and observation-page routes retain it. Repeat the same project and filters for
+and `details` and observation-page routes retain it. Repeat the same project and filters for
 cursor continuation. The connection retains its policy and approval target.
 For a target outside the connection's project, connect Shield in that target
 project instead; the selector does not widen the connection's filesystem scope.
