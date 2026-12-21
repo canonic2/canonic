@@ -144,6 +144,10 @@ fn project_reader_globs_preserve_reader_and_path_policy() {
             "on_unmet":{"decision":"deny","message":"Read inside the project."}}),
         json!({"id":"listing","decision":"allow","conditions":{"domain":"argv",
             "executable":{"one_of":["grep","ls"]},"arguments":{"kind":"any"}}}),
+        json!({"id":"filter","decision":"allow","conditions":{"domain":"argv",
+            "executable":"jq","arguments":{"kind":"any"}},
+            "requirements":{"targets":{"action":"read","all":{"within":{"root":"project"}}}},
+            "on_unmet":{"decision":"deny","message":"Read inside the project."}}),
     ];
     let engine = |rules: &[Value]| {
         let document = crate::policy::rules::document(rules).unwrap().to_string();
@@ -317,6 +321,24 @@ fn project_reader_globs_preserve_reader_and_path_policy() {
     symlink(&private, root.path().join("private-alias")).unwrap();
     for source in ["wc -l .private/*", "wc -l private-alias/*"] {
         assert_eq!(preview(source)["decision"], "allow", "{source}");
+    }
+    // Any reader takes a hidden folder's files, by relative or absolute path.
+    let agent = root.path().join(".agent");
+    fs::create_dir(&agent).unwrap();
+    for file in ["settings.json", "settings.local.json"] {
+        fs::write(agent.join(file), "{}").unwrap();
+    }
+    for folder in [".agent".to_owned(), format!("{cwd}/.agent")] {
+        let files = [
+            format!("{folder}/settings.json"),
+            format!("{folder}/settings.local.json"),
+        ];
+        for (command, first) in [("jq .", "."), ("wc -l", "-l")] {
+            assert_eq!(
+                arguments(&format!("{command} {folder}/settings*.json")),
+                json!([first, files[0], files[1]])
+            );
+        }
     }
     // A folder outside the read roots is never listed.
     let source = format!("wc -l {}/*", outside.path().display());

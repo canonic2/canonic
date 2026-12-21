@@ -1674,6 +1674,53 @@ fn working_files_resource_scope_covers_writes_but_not_read_only_or_foreign_paths
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn wildcards_in_working_files_decide_like_their_literal_paths() {
+    let mut fixture = ScopedWorkingFiles::new();
+    let config = fixture.scratch.join("agent-config");
+    let runs = fixture.scratch.join("acme-run");
+    for folder in [&config, &runs] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("one.txt"), "acme").unwrap();
+        fs::write(folder.join("two.txt"), "acme").unwrap();
+    }
+    std::os::unix::fs::symlink(&fixture.foreign, fixture.scratch.join("linked")).unwrap();
+    fixture.scope.protected.push(config.clone());
+    let cat = |operands: &str, scoped: bool| {
+        fixture.evaluate(
+            &json!({"kind":"shell","dialect":"bash","source":format!("cat {operands}")}),
+            scoped,
+        )
+    };
+    let scratch = fixture.scratch.display();
+
+    // Temporary folders and session outputs read by wildcard as by name.
+    for pattern in [
+        format!("{scratch}/acme-run/*.txt"),
+        format!("{scratch}/acme-*/one.txt"),
+        format!("{}/f*", fixture.output.display()),
+    ] {
+        let value = cat(&pattern, true);
+        assert_eq!(value["decision"], "allow", "{pattern}: {value}");
+        assert_ne!(cat(&pattern, false)["decision"], "allow", "{pattern}");
+    }
+    // Other folders stay closed, also when reached through a temporary one.
+    for pattern in [
+        format!("{}/*", fixture.foreign.display()),
+        format!("{scratch}/linked/*"),
+        format!("{scratch}/*/file"),
+        format!("{}/*.txt", config.display()),
+    ] {
+        let value = cat(&pattern, true);
+        assert_ne!(value["decision"], "allow", "{pattern}: {value}");
+    }
+    // A denial wins over the temporary folder that holds it.
+    deny_fixture_reads(&fixture.project, &[runs.to_str().unwrap()]);
+    let denied = cat(&format!("{scratch}/acme-run/*.txt"), true);
+    assert_ne!(denied["decision"], "allow", "{denied}");
+}
+
 #[test]
 fn git_output_requires_writable_destinations_and_preserves_protected_paths() {
     let fixture = ScopedWorkingFiles::new();

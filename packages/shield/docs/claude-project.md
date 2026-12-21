@@ -290,7 +290,8 @@ include them in the read/write location unions. On Unix this includes
 existing `/tmp` and `/var/tmp`
 roots plus the native per-user temporary directory; macOS aliases resolve to
 their actual directories. Existing and newly created temporary files need no
-folder proposal or session ownership check. Explicit command/rule denials and
+folder proposal or session ownership check. An unquoted wildcard there, such as
+`ls -d /tmp/acme-*`, is decided as the paths it matches. Explicit command/rule denials and
 protected Shield files still apply. Removing or replacing a temporary root
 itself is blocked. This access does not edit project `access_paths`.
 
@@ -304,7 +305,8 @@ The read union for Claude native hooks also includes the current session's
 output folder, `projects/<encoded-project>/<session>/`, when the transcript path
 matches the registered project, session ID and configured Claude directory. It
 holds persisted tool results and subagent and workflow output, which the agent
-can inspect through Read or supported text filters. The session transcript beside
+can inspect through Read or supported text filters. Name these files explicitly:
+a shell wildcard in this folder is refused. The session transcript beside
 that folder, other sessions, settings, credentials and writes receive no extra
 access through this session scope. Directory or operand symlinks
 cannot redirect this scope outside the verified session folder. The scope is
