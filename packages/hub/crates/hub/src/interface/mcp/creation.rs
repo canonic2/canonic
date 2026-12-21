@@ -9,12 +9,10 @@ use canonic_mcp_kit::{Control, stdio::Context};
 use serde_json::Value;
 use std::time::Duration;
 
-/// How long a creation observes the manager operation before returning its handle.
-const WAIT: Duration = Duration::from_mins(10);
-
-/// How long a confirmed removal or data reset runs before returning its handle.
-/// It replies before a host that allows two minutes per call gives up.
-const REMOVAL_WAIT: Duration = Duration::from_secs(100);
+/// How long a call observes its operation before returning the handle. It
+/// replies before a host that allows two minutes per call gives up, which would
+/// leave the caller without the operation's ID.
+const WAIT: Duration = Duration::from_secs(100);
 
 /// How long this command may wait here and what it first reports, or `None`
 /// when it returns after the short script wait.
@@ -37,7 +35,7 @@ pub(super) fn waits(cli: &Cli) -> Option<(Duration, &'static str)> {
             no_wait: false,
             confirm: Some(_),
             ..
-        } => Some((REMOVAL_WAIT, "Checking the workspace")),
+        } => Some((WAIT, "Checking the workspace")),
         _ => None,
     }
 }
@@ -80,7 +78,7 @@ pub(super) fn removes(cli: &Cli) -> bool {
 /// part of the same call numbers its own from the start.
 pub(super) fn quiet(cli: &Cli, context: &Context, margin: Duration) -> Value {
     let stopped = || context.check().is_err();
-    let window = reply_window(context.control(), margin, REMOVAL_WAIT);
+    let window = reply_window(context.control(), margin, WAIT);
     crate::envelope_waiting(cli, &workspaces::Wait::new(window, &stopped), None)
 }
 
@@ -89,15 +87,18 @@ fn reply_window(control: &Control, margin: Duration, limit: Duration) -> Duratio
     control.remaining().saturating_sub(margin).min(limit)
 }
 
-/// What a live operation view reports: the copy position or the removal step.
+/// What a live operation view reports: the preparation or removal step.
 fn progress_message(result: &Value) -> Option<String> {
-    copy_message(result).or_else(|| workspaces::removal_step(result).map(str::to_owned))
+    preparation_message(result).or_else(|| workspaces::removal_step(result).map(str::to_owned))
 }
 
-/// The copy position of a live operation view; saved views carry none.
-pub(super) fn copy_message(result: &Value) -> Option<String> {
-    let (done, total, path) = workspaces::copy_position(result)?;
-    Some(format!("Copying {} of {total}: {path}", done + 1))
+/// What a live preparation is doing: the path it copies now, or else its step.
+/// Saved views carry neither.
+pub(super) fn preparation_message(result: &Value) -> Option<String> {
+    if let Some((done, total, path)) = workspaces::copy_position(result) {
+        return Some(format!("Copying {} of {total}: {path}", done + 1));
+    }
+    result["preparation"]["step"].as_str().map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -106,23 +107,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn copy_positions_become_one_message_each() {
+    fn preparation_steps_and_copies_become_one_message_each() {
         let mut phases = Phases::default();
         let mut messages = Vec::new();
+        let creating = json!({"operation":{"phase":"effect_pending"},
+            "preparation":{"outcome":"pending","step":"Creating the checkout"}});
         for view in [
-            json!({"operation":{"phase":"effect_pending"}}),
+            creating.clone(),
+            creating,
             json!({"copying":{"done":0,"total":2,"path":"apps/web/node_modules"}}),
             json!({"copying":{"done":0,"total":2,"path":"apps/web/node_modules"}}),
             json!({"copying":{"done":1,"total":2,"path":"vendor"}}),
             json!({"operation":{"phase":"succeeded"}}),
         ] {
-            if let Some(message) = copy_message(&view) {
+            if let Some(message) = preparation_message(&view) {
                 phases.emit(&message, |_, message| messages.push(message.to_owned()));
             }
         }
         assert_eq!(
             messages,
             [
+                "Creating the checkout",
                 "Copying 1 of 2: apps/web/node_modules",
                 "Copying 2 of 2: vendor"
             ]
@@ -142,9 +147,12 @@ mod tests {
         let nearly_over = Control::new(Duration::from_millis(50));
         assert_eq!(reply_window(&nearly_over, margin, WAIT), Duration::ZERO);
         assert_eq!(
-            reply_window(&Control::without_deadline(), margin, REMOVAL_WAIT),
-            REMOVAL_WAIT
+            reply_window(&Control::without_deadline(), margin, WAIT),
+            WAIT
         );
+        // Hosts end a call at two minutes at the earliest; past that, the
+        // caller would lose the operation's handle.
+        assert!(WAIT + margin < Duration::from_mins(2));
     }
 
     #[test]
@@ -196,7 +204,7 @@ mod tests {
         assert_eq!(limit(&["workspace", "list"]), None);
         for verb in ["remove", "data-reset"] {
             let confirmed = ["workspace", verb, "-w", "acme", "--confirm", "digest"];
-            assert_eq!(limit(&confirmed), Some(REMOVAL_WAIT), "{verb}");
+            assert_eq!(limit(&confirmed), Some(WAIT), "{verb}");
             // A preview records nothing to wait for.
             assert_eq!(limit(&confirmed[..4]), None, "{verb}");
             let detached = [&confirmed[..], &["--no-wait"]].concat();

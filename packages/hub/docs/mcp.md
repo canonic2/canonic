@@ -268,20 +268,35 @@ to pin an attempt. Hub derives a stable request ID for ordinary calls. If a new
 source choice is needed, supply `from` (Git) or the complete replacement
 `repo_from` map (Gate). Preparation preserves workspace content and history and refuses when
 native effects prevent safe reselection. MCP `workspace_create`,
-`workspace_attach` and `workspace_prepare` wait up to ten minutes for the
+`workspace_attach` and `workspace_prepare` wait up to 100 seconds for the
 checkout and its copied paths; CLI `--json` create and prepare wait up to five
 seconds. When the wait ends first, the operation keeps running and the pending
-reply includes the operation polling action. Cancelling the
+reply includes the operation polling action: follow it with `operation_show` and
+`wait_ms`, and don't create the workspace again. When one call creates many
+workspaces, `wait_expired` marks those the limit left unrecorded: call again for
+them. Cancelling the
 request also leaves the operation running, without a reply; find it again with
 `workspace_show` or `operation_show`. Base resolution and fresh fetching precede
 creation acceptance. `no_wait: true` returns after durable base admission without
 waiting for checkout preparation.
 
+A `pending` preparation is one that the running manager is working on, so it is
+slow rather than lost. Its `preparation.step` says what the manager is doing:
+
+| Step | Meaning |
+| --- | --- |
+| `Waiting to start` | Other workspaces are being prepared first |
+| `Creating the checkout` | Git or Gate is creating it. Gate can also be waiting for other Gate work in the project |
+| `Copying files into the checkout` | The `checkout.copy` paths of `hub.yml` are being copied |
+| `Running the checkout hooks` | The `after_checkout` hooks are running |
+| `Setting up the workspace` | Hub is publishing agent configuration and the workspace's storage. This can show both before and after the hooks |
+
 While copying, `operation_show` and `workspace_show` include `copying` with the current
 `path`, the number of copies `done` and their `total`. With MCP
 `_meta.progressToken`, the waiting creation tools send a progress notification
-as each copy starts (`Copying 3 of 13: apps/web/node_modules`), at most 32 per
-call. A `deferred` Task shows the same text as its `statusMessage` when polled.
+for each step and as each copy starts (`Copying 3 of 13: apps/web/node_modules`),
+at most 32 per call. A `deferred` Task shows the same text as its `statusMessage`
+when polled.
 
 ### Close completed workspaces
 
@@ -303,6 +318,13 @@ After `manager_timeout`, check its `request_id` with `operation_show`
 before you repeat the removal. With `_meta.progressToken`, the call
 reports each step it observes, such as `Removing the checkout`. Cancelling the
 request stops the wait, not a removal that was already accepted.
+
+Until a removal settles, `workspace_show`, `workspace_list` and `status` include
+`removing` with the removal's `operation_id`, its `phase`, its current `step` and
+the `operation_show` call that follows it. While it deletes the checkout,
+checkout, setup and preparation results are left out, because the files they
+describe are being deleted. A removal that stopped partway shows the phase
+`recovery_required` and no `step`, beside the problems it left.
 
 When the user asks you to find workspaces ready for cleanup, read the bundled
 `skill://hub/workspace-cleanup/SKILL.md` workflow through MCP `resources/read`.

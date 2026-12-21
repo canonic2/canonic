@@ -2191,14 +2191,70 @@ pub(crate) fn stop_action(project: &Path, workspace: &str) -> Value {
     })
 }
 
-/// Following the accepted stop `operation`.
-#[cfg(unix)]
+/// Following the accepted stop or removal `operation`.
 pub(crate) fn stop_operation_action(project: &Path, operation: &str, prerequisites: &str) -> Value {
     json!({
         "tool":"operation_show","arguments":{"id":operation,"project":project},
         "command":super::project::command(project, &format!("operation show {operation}")),
         "prerequisites":prerequisites
     })
+}
+
+/// The confirmed removal of this workspace that has not settled: its operation,
+/// phase and the call that follows it, with its `step` unless it needs recovery.
+/// A data reset leaves the workspace in place.
+pub(crate) fn unfinished(root: &Path, state: &Registry, workspace: &str) -> Option<Value> {
+    // Unsettled operations are exactly the live ones.
+    let (operation, cleanup) = state.operations.live().find_map(|(_, op)| {
+        let cleanup = op.cleanup.as_ref().filter(|c| c.kind != "reset")?;
+        (op.workspace_id == workspace).then_some((op, cleanup))
+    })?;
+    let mut removing = json!({
+        "operation_id":operation.id,
+        "phase":operation.phase,
+        "deletes_checkout":cleanup.delete_checkout,
+        "next_actions":[stop_operation_action(
+            super::project::root_of(root),
+            &operation.id,
+            "Follow this removal before repairing the workspace or removing it again.",
+        )]
+    });
+    if let Some(step) = super::removal_step(&json!({"operation":operation})) {
+        removing["step"] = json!(step);
+    }
+    Some(removing)
+}
+
+/// Whether the removal a view shows is deleting the checkout now, so what is
+/// missing from the checkout is its own effect.
+pub(crate) fn deletes_checkout(removing: &Value) -> bool {
+    removing["deletes_checkout"] == true && removing["step"].is_string()
+}
+
+/// Adds the unfinished removal to a workspace view. While it deletes the
+/// checkout, it replaces what its own deletions make look broken: a checkout
+/// that is half gone needs no repair, setup or new preparation.
+pub(crate) fn show_unfinished(view: &mut Value, workspace: &Workspace, removing: Option<Value>) {
+    let Some(removing) = removing else { return };
+    if deletes_checkout(&removing) {
+        if let Some(fields) = view.as_object_mut() {
+            for fault in [
+                "checkout_problem",
+                "agent_setup",
+                "diagnostics",
+                "preparation",
+                "retry_command",
+            ] {
+                fields.remove(fault);
+            }
+        }
+        view["checkout_observation"] = json!("unobserved");
+        view["data_observation"] = json!("unobserved");
+        if view["state"] == "recovery_required" {
+            view["state"] = json!(workspace.state);
+        }
+    }
+    view["removing"] = removing;
 }
 
 /// Reviewing the refused cleanup again. It must repeat the same kind of

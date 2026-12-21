@@ -47,6 +47,33 @@ fn outcome(
     }
 }
 
+/// What a running preparation is doing, from the checkpoints it has recorded.
+fn step(workspace: &Workspace, operation: &Operation) -> &'static str {
+    let copied = || {
+        operation.attach().copy.is_empty()
+            || workspace
+                .copies
+                .as_ref()
+                .is_some_and(|copies| copies.iter().all(|copy| copy.outcome.finished()))
+    };
+    if operation.phase == Phase::Accepted {
+        "Waiting to start"
+    } else if workspace.git_receipt.is_none() && workspace.gate_receipt.is_none() {
+        "Creating the checkout"
+    } else if !copied() {
+        "Copying files into the checkout"
+    } else if operation
+        .checkout_hooks
+        .as_ref()
+        .is_some_and(crate::checkout::hooks::Progress::unfinished)
+    {
+        "Running the checkout hooks"
+    } else {
+        // Setup runs on both sides of the hooks.
+        "Setting up the workspace"
+    }
+}
+
 pub(crate) fn decorate(
     value: &mut Value,
     root: &Path,
@@ -144,6 +171,9 @@ pub(crate) fn decorate(
     }
     value["preparation"] = json!({"outcome":outcome,"workspace_id":workspace.id,"operation_id":operation.id,"generation_id":operation.generation_id,
         "current_operation_id":workspace.operation_id,"blocker":blocker,"next_actions":next});
+    if outcome == "pending" {
+        value["preparation"]["step"] = json!(step(workspace, operation));
+    }
 }
 
 /// The user-confirmed removal that abandons an unfinished preparation.
@@ -199,6 +229,18 @@ pub(crate) fn summary(value: &Value) -> Option<String> {
     {
         return None;
     }
+    for workspace in [value, &value["workspace"]] {
+        let removing = &workspace["removing"];
+        if let (Some(id), Some(command)) = (
+            workspace["id"].as_str(),
+            removing["next_actions"][0]["command"].as_str(),
+        ) {
+            return Some(removing["step"].as_str().map_or_else(
+                || format!("The removal of workspace {id} did not finish. Inspect it with `{command}`"),
+                |step| format!("Workspace {id} is being removed. Current step: {step}. Follow it with `{command}`"),
+            ));
+        }
+    }
     let preparation = value.get("preparation").or_else(|| {
         value
             .get("workspace")
@@ -209,6 +251,9 @@ pub(crate) fn summary(value: &Value) -> Option<String> {
         preparation["workspace_id"].as_str()?,
         preparation["outcome"].as_str()?
     );
+    if let Some(step) = preparation["step"].as_str() {
+        write!(text, " Current step: {step}.").expect("writing to a string");
+    }
     if let Some(message) = preparation["blocker"]["message"].as_str() {
         text.push(' ');
         text.push_str(message);

@@ -764,7 +764,9 @@ fn list_is_a_table_with_a_summary_and_retired_workspaces() {
     let data = json!({
         "workspaces": [
             {"address": "acme#feature", "state": "running", "checkout": {"path": "/work/a"}},
-            {"address": "acme#fix", "state": "stopped", "checkout": {"path": "/work/b"}}
+            {"address": "acme#fix", "state": "stopped", "checkout": {"path": "/work/b"}},
+            {"address": "acme#done", "state": "stopped", "checkout": {"path": "/work/c"},
+                "removing": {"step": "Removing the checkout"}}
         ],
         "tombstones": [{"address": "acme#old", "id": "0123", "removal": {"checkout": "retained"}}]
     });
@@ -780,7 +782,10 @@ fn list_is_a_table_with_a_summary_and_retired_workspaces() {
         Style::plain(true),
     );
     let lines: Vec<_> = text.lines().collect();
-    assert_eq!(lines[0], "Workspaces    runtime: 1 running · 1 stopped");
+    assert_eq!(
+        lines[0],
+        "Workspaces    runtime: 1 removing · 1 running · 1 stopped"
+    );
     assert!(
         lines[2].contains("WORKSPACE")
             && lines[2].contains("RUNTIME")
@@ -794,11 +799,15 @@ fn list_is_a_table_with_a_summary_and_retired_workspaces() {
         lines[4].split_whitespace().collect::<Vec<_>>(),
         ["acme#fix", "unknown", "stopped", "/work/b"]
     );
-    assert_eq!(lines[6], "Removed workspaces    1");
-    assert_eq!(lines[8], "  WORKSPACE   ID     CHECKOUT");
-    assert_eq!(lines[9], "  acme#old    0123   retained");
     assert_eq!(
-        lines[10],
+        lines[5].split_whitespace().collect::<Vec<_>>(),
+        ["acme#done", "unknown", "removing", "/work/c"]
+    );
+    assert_eq!(lines[7], "Removed workspaces    1");
+    assert_eq!(lines[9], "  WORKSPACE   ID     CHECKOUT");
+    assert_eq!(lines[10], "  acme#old    0123   retained");
+    assert_eq!(
+        lines[11],
         "  Delete what a removed workspace kept: hub workspace remove -w ID"
     );
     let (retired, _) = render(

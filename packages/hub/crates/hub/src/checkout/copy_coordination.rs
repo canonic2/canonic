@@ -812,20 +812,34 @@ mod tests {
             assert_eq!(operation, status);
             operation
         };
+        // A pending preparation names its step; a settled one has none.
+        let step = |engine: &std::sync::Arc<crate::workspaces::engine::Engine>| {
+            engine
+                .dispatch(Action::Status {
+                    workspace: "alpha".into(),
+                })
+                .unwrap()["preparation"]["step"]
+                .clone()
+        };
+        assert_eq!(step(&engine), "Waiting to start");
         let observed = std::rc::Rc::new(std::cell::RefCell::new(None));
         let during = std::rc::Rc::clone(&observed);
         let watched = std::sync::Arc::clone(&engine);
         let operation = op.id.clone();
         BEFORE_PLACE.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
-                *during.borrow_mut() = Some(progress(&watched, &operation));
+                *during.borrow_mut() = Some((progress(&watched, &operation), step(&watched)));
             }));
         });
         engine.work(&op.id, &op.generation_id, true).unwrap();
         assert_eq!(
             observed.borrow().clone(),
-            Some(serde_json::json!({"done":0,"total":2,"path":"deps/left"}))
+            Some((
+                serde_json::json!({"done":0,"total":2,"path":"deps/left"}),
+                serde_json::json!("Copying files into the checkout")
+            ))
         );
+        assert!(step(&engine).is_null());
         assert!(
             progress(&engine, &op.id).is_null(),
             "the position ends with copying"

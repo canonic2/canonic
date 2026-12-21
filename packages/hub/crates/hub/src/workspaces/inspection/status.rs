@@ -134,8 +134,10 @@ pub(crate) fn selected(root: &Path, state: &Registry, context: &Value) -> Option
         "id":view["id"],"name":view["name"],"address":view["address"],"selected_by":source,
         "checkout":view["checkout"]["path"],"state":view["state"],"processes":view["executions"],"processes_total":view["executions_total"],"processes_tool":"process_list",
     });
-    if let Some(diagnostics) = view.get("diagnostics") {
-        result["diagnostics"] = diagnostics.clone();
+    for field in ["diagnostics", "removing"] {
+        if let Some(value) = view.get(field) {
+            result[field] = value.clone();
+        }
     }
     Some(Selected {
         view: result,

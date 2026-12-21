@@ -391,7 +391,10 @@ fn observe(
         Some("succeeded" | "failed" | "recovery_required") => {
             settle(record, State::Completed(envelopes::result(outcome)))
         }
-        _ => describe(record, super::creation::copy_message(&outcome["data"])),
+        _ => describe(
+            record,
+            super::creation::preparation_message(&outcome["data"]),
+        ),
     }
 }
 
