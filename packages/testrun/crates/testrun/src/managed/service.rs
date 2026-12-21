@@ -566,6 +566,10 @@ impl Service {
         self.registry().viewer(target, holding);
         self.notify();
     }
+    /// Whether `action`, or any accepted work on `target`, still runs.
+    pub(super) fn running(&self, target: Option<&str>, action: Option<&str>) -> bool {
+        self.registry().running(target, action)
+    }
     /// The pending release of `target`, when an earlier one failed.
     pub(crate) fn pending_release(&self, target: &str) -> Option<registry::Release> {
         self.registry().pending_release(target)

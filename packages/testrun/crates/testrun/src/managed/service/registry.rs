@@ -519,6 +519,26 @@ impl Registry {
         let pool = self.pool.as_ref()?;
         pool.targets.get(&pool.primary(target)?)?.release.clone()
     }
+    /// Whether accepted work still runs: the operation `action` names, else
+    /// any on `target`, else any on a target.
+    pub(crate) fn running(&self, target: Option<&str>, action: Option<&str>) -> bool {
+        let Some(pool) = &self.pool else {
+            return false;
+        };
+        let primary = |target: &str| pool.primary(target).unwrap_or_else(|| target.to_owned());
+        let target = target.map(primary);
+        pool.operations
+            .iter()
+            .any(|(id, operation)| match (action, &target) {
+                (Some(action), _) => {
+                    id == action || crate::managed::applications::reference(id) == action
+                }
+                (None, Some(target)) => {
+                    operation.target.as_deref().map(primary).as_ref() == Some(target)
+                }
+                (None, None) => operation.target.is_some(),
+            })
+    }
     /// Targets whose failed release is due for its next attempt.
     pub(crate) fn due_releases(&self) -> Vec<String> {
         self.due_releases_at(Awake::now())

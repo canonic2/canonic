@@ -110,6 +110,60 @@ fn unions_keep_unique_nested_errors_and_refuse_ambiguous_matches() {
 }
 
 #[test]
+fn tagged_unions_report_the_selected_variant_and_name_missing_fields() {
+    for union in ["oneOf", "anyOf"] {
+        let mut options = json!({"type":"object","properties":{"width":{"type":"integer"},"scale":{"type":"integer"},"device":{"type":"string"},"script":{"type":"boolean"}},"additionalProperties":false});
+        options["anyOf"] = json!([{"required":["width","scale"]},{"required":["device"]}]);
+        let mut schema = json!({});
+        schema[union] = json!([
+            {"type":"object","properties":{"operation":{"const":"create"},"options":options},"required":["operation","options"],"additionalProperties":false},
+            {"type":"object","properties":{"operation":{"const":"fetch"},"options":{"type":"object","properties":{"url":{"type":"string"}},"additionalProperties":false}},"required":["operation","options"],"additionalProperties":false},
+            {"type":"object","properties":{"operation":{"const":"list"}},"required":["operation"],"additionalProperties":false}
+        ]);
+        for (value, expected) in [
+            (
+                json!({"operation":"create","options":{"script":false}}),
+                "arguments.options requires width and scale, or device",
+            ),
+            (
+                json!({"operation":"create","options":{"width":1}}),
+                "arguments.options requires scale, or device",
+            ),
+            (
+                json!({"operation":"create"}),
+                "arguments.options is required",
+            ),
+            (
+                json!({"operation":"list","page":1}),
+                "arguments.page is not a supported field",
+            ),
+            (json!({}), "arguments.operation is required"),
+        ] {
+            assert_eq!(message(&schema, &value), expected);
+        }
+    }
+    // Within the selected variant, the deepest error names the field to fix,
+    // not a constraint that refuses the variant as a whole.
+    let nested = json!({"oneOf":[
+        {"type":"object","minProperties":4,"properties":{"domain":{"const":"argv"},"cwd":{"type":"object","properties":{"exact":{"type":"object"}}}},"required":["domain"]},
+        {"type":"object","properties":{"domain":{"const":"path"}},"required":["domain"],"additionalProperties":false}
+    ]});
+    assert_eq!(
+        message(&nested, &json!({"domain":"argv","cwd":{"exact":"/acme"}})),
+        "arguments.cwd.exact must be object"
+    );
+    // An untagged variant is not selected by refusing the tag.
+    let mixed = json!({"anyOf":[
+        {"type":"object","properties":{"kind":{"const":"create"}},"required":["kind"]},
+        {"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}
+    ]});
+    assert_eq!(
+        message(&mixed, &json!({"kind":"other"})),
+        r#"arguments.kind must match one of "create""#
+    );
+}
+
+#[test]
 fn unions_references_conditionals_and_formats_validate() {
     let schema = json!({
         "$defs": {"id": {"type": "string", "format": "uuid"}},

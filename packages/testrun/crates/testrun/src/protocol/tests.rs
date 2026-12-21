@@ -329,6 +329,66 @@ async fn shared_argument_errors_keep_their_message_and_tool_result_shape() {
 }
 
 #[tokio::test]
+async fn shared_tool_refusals_name_the_problem_for_the_selected_target() {
+    let mut server = Server::new();
+    let mut protocol = ready_protocol();
+    let browser = format!("browser:{}", uuid::Uuid::new_v4());
+    let launch = json!({"action":"app_launch","appId":"com.example.acme"});
+    let locator = json!({"kind":"role","role":"button","name":"Save"});
+    for (index, (tool, arguments, expected)) in [
+        (
+            "act",
+            json!({"targetId":"device:Acme","actions":[launch],"timeoutMs":60000}),
+            vec!["arguments.timeoutMs is not a supported field"],
+        ),
+        (
+            "act",
+            json!({"targetId":"device:Acme","actions":[{"action":"page_action"}]}),
+            vec!["page_action", "browser: targetId", "browser_send"],
+        ),
+        (
+            "act",
+            json!({"targetId":browser,"actions":[{"action":"page_action","locator":locator,"input":{"action":"click"}}]}),
+            vec!["arguments.actions[0].page is required"],
+        ),
+        (
+            "act",
+            json!({"targetId":browser,"actions":[{"action":"delay","durationMs":10}]}),
+            vec!["actions[0].action delay is a mobile action", "browser_send"],
+        ),
+        (
+            "act",
+            json!({"targetId":"device:Acme","actions":[{"action":"delay","durationMs":60001}]}),
+            vec!["between 0 and 60000", "split"],
+        ),
+        (
+            "browser_send",
+            json!({"targetId":browser,"request":{"operation":"context_create","options":{"javaScriptEnabled":false}}}),
+            vec!["arguments.request.options requires", "viewport", "device"],
+        ),
+        (
+            "status",
+            json!({"targetId":"device:Acme","waitMs":30001}),
+            vec!["arguments.waitMs must be between 0 and 30000"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let response = protocol
+            .request(&mut server, json!({"jsonrpc":"2.0","id":index,"method":"tools/call","params":{"name":tool,"arguments":arguments}}))
+            .await
+            .unwrap();
+        let result = &response["result"]["structuredContent"];
+        assert_eq!(result["code"], "INVALID_ARGUMENT", "{response}");
+        let message = result["message"].as_str().unwrap();
+        for part in expected {
+            assert!(message.contains(part), "{part}: {message}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn mcp_fixture_path_refusal_points_to_the_cli() {
     let mut server = Server::new();
     let mut protocol = ready_protocol();

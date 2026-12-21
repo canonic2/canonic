@@ -568,7 +568,8 @@ fn invalid_arguments(
     let error = crate::browser::transfer::fixture_path_guidance(name, &call.arguments)
         .err()
         .unwrap_or_else(|| {
-            let error = Error::invalid(error.message);
+            let error = selected_refusal(name, &call.arguments)
+                .unwrap_or_else(|| Error::invalid(error.message));
             if mobile_act(name, &call.arguments) {
                 // Preserve the mobile action's validation and dispatch facts.
                 crate::managed::invalid_action(
@@ -611,6 +612,21 @@ fn validate_arguments(name: &str, schema: &Value, arguments: &Value) -> crate::e
         crate::managed::validate_actions(arguments)?;
     }
     crate::schema::validate(schema, arguments)
+        .map_err(|error| selected_refusal(name, arguments).unwrap_or(error))
+}
+/// Why the branch of a shared tool that the arguments select refuses them. The
+/// published union reports every target kind's errors together, so another
+/// kind's mismatch can hide the field that is wrong.
+fn selected_refusal(name: &str, arguments: &Value) -> Option<Error> {
+    if crate::browser::api::selected(name, arguments) {
+        return crate::browser::api::validate(name, arguments).err();
+    }
+    if crate::program::selected(name, arguments) {
+        return crate::program::schema::validate(name, arguments).err();
+    }
+    let definition = definition(name)?;
+    let mobile = definition["inputSchema"]["anyOf"].get(0)?;
+    crate::schema::validate(mobile, arguments).err()
 }
 fn rpc_error(id: Value, code: i32, message: &str) -> Value {
     canonic_mcp_kit::rpc::failure(id, &canonic_mcp_kit::RpcError::new(code, message))

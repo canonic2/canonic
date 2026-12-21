@@ -71,7 +71,15 @@ pub(super) fn argument(
             }
         }
         ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
+            let union = error.instance_path().to_string();
+            if let Some(variant) = selected_variant(context, &union) {
+                return union_argument(schema, instance, std::slice::from_ref(variant), root)
+                    .unwrap_or_else(|| argument(schema, instance, &variant[0], root));
+            }
             if let Some(error) = union_argument(schema, instance, context, root) {
+                return error;
+            }
+            if let Some(error) = missing_fields(context, &union, &path) {
                 return error;
             }
             return mismatch();
@@ -79,6 +87,74 @@ pub(super) fn argument(
         _ => return mismatch(),
     };
     ArgumentError::new(&path, message)
+}
+
+/// The errors of the one variant whose constant fields, such as `action`,
+/// accept the value. The other variants describe different objects, so their
+/// errors would mislead.
+fn selected_variant<'a, 'i>(
+    context: &'a [Vec<ValidationError<'i>>],
+    union: &str,
+) -> Option<&'a Vec<ValidationError<'i>>> {
+    // The field at the union itself whose constant this error refuses.
+    let refused_tag = |error: &ValidationError<'_>| {
+        matches!(error.kind(), ValidationErrorKind::Constant { .. })
+            .then(|| error.instance_path().to_string())?
+            .strip_prefix(union)?
+            .strip_prefix('/')
+            .filter(|field| !field.contains('/'))
+            .map(|field| field.replace("~1", "/").replace("~0", "~"))
+    };
+    let tags: Vec<String> = context.iter().flatten().filter_map(refused_tag).collect();
+    let mut open = context
+        .iter()
+        .filter(|errors| !errors.iter().any(|error| refused_tag(error).is_some()));
+    let variant = open.next()?;
+    // A variant that does not know the tag was not selected by it.
+    let unknown_tag = variant.iter().any(|error| {
+        matches!(error.kind(), ValidationErrorKind::AdditionalProperties { unexpected }
+            if unexpected.iter().any(|field| tags.contains(field)))
+    });
+    if tags.is_empty() || unknown_tag || variant.is_empty() || open.next().is_some() {
+        return None;
+    }
+    Some(variant)
+}
+
+/// Names the fields the value lacks when that is every variant's only problem:
+/// the one they all require, or each variant's own set.
+fn missing_fields(
+    context: &[Vec<ValidationError<'_>>],
+    union: &str,
+    path: &str,
+) -> Option<ArgumentError> {
+    let variants = context
+        .iter()
+        .map(|errors| {
+            errors
+                .iter()
+                .map(|error| match error.kind() {
+                    ValidationErrorKind::Required { property }
+                        if error.instance_path().to_string() == union =>
+                    {
+                        property.as_str()
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let (first, others) = variants.split_first()?;
+    let message = if let Some(shared) = first
+        .iter()
+        .find(|field| others.iter().all(|fields| fields.contains(field)))
+    {
+        format!("{path}.{shared} is required")
+    } else {
+        let sets: Vec<_> = variants.iter().map(|fields| fields.join(" and ")).collect();
+        format!("{path} requires {}", sets.join(", or "))
+    };
+    Some(ArgumentError::new(path, message))
 }
 
 fn union_argument(
