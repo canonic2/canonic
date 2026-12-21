@@ -574,10 +574,16 @@ impl Book {
         }
         instance.phase = phase;
         instance.exit_code = exit_code;
+        // Ending what a completed execution leaves running sets an exit code
+        // that says nothing about its work.
+        let completed = self
+            .executions
+            .get(&instance.creator_execution)
+            .is_some_and(|execution| execution.reason.as_deref() == Some("completed"));
         if instance.failure.is_none() {
             instance.failure = failure.or_else(|| {
                 exit_code
-                    .filter(|code| *code != 0)
+                    .filter(|code| *code != 0 && !completed)
                     .map(|code| format!("command_exit:{code}"))
             });
         }

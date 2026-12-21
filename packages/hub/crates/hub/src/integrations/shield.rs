@@ -93,6 +93,9 @@ pub(crate) struct Report {
     outcome: Outcome,
     /// Shield's error code and message, when it refused.
     error: Option<(String, String)>,
+    /// Why Shield's setup didn't repair the folder, beside the status that
+    /// asked for it.
+    setup_error: Option<(String, String)>,
     recovery: Option<Value>,
 }
 
@@ -101,6 +104,7 @@ impl Report {
         Self {
             outcome,
             error: None,
+            setup_error: None,
             recovery: None,
         }
     }
@@ -117,6 +121,9 @@ impl Report {
         let mut value = json!({"status": self.outcome});
         if let Some((code, message)) = &self.error {
             value["error"] = json!({"code": code, "message": message});
+        }
+        if let Some((code, message)) = &self.setup_error {
+            value["setup_error"] = json!({"code": code, "message": message});
         }
         let (message, tool) = match self.outcome {
             Outcome::Configured => return value,
@@ -173,7 +180,7 @@ fn with_program(root: &Path, run: impl FnOnce(&Path, &Path) -> Report) -> Option
         return None;
     }
     Some(program().map_or_else(
-        || Report::new(Outcome::Unavailable),
+        || unavailable("Hub found no shield on its PATH"),
         |program| run(&program, root),
     ))
 }
@@ -202,18 +209,40 @@ pub(crate) fn after_publication(root: &Path, changed: bool) -> Option<(Report, b
 
 /// The same decision for publication and launch. Only report a repair if
 /// the final observation verifies it, never on the strength of a setup exit.
+/// When setup can't repair the folder, the status that asked for it stays the
+/// reported cause: setup often refuses only because a person must run it.
 fn reconcile(
     changed: bool,
     mut observe: impl FnMut() -> Option<Report>,
     apply: impl FnOnce() -> Option<Report>,
 ) -> Option<(Report, bool)> {
+    let mut failed = None;
     if !changed {
         let current = observe()?;
         if current.applied() || current.outcome == Outcome::Unavailable {
             return Some((current, false));
         }
+        failed = Some(current);
     }
     let report = apply()?;
+    if matches!(
+        report.outcome,
+        Outcome::SetupRequired | Outcome::Unavailable
+    ) && let Some(mut status) = failed
+    {
+        // Doctor only inspects. Where the status names no repair, the refused
+        // setup is the one a person can run.
+        if report.outcome == Outcome::SetupRequired
+            && status
+                .recovery
+                .as_ref()
+                .is_some_and(|next| next["tool"] == "doctor")
+        {
+            status.recovery = report.recovery;
+        }
+        status.setup_error = report.error;
+        return Some((status, false));
+    }
     if report.outcome != Outcome::Configured {
         return Some((report, false));
     }
@@ -237,7 +266,7 @@ pub(crate) fn setup_unreported(root: &Path) -> bool {
 fn run_reported_setup(program: &Path, root: &Path) -> Report {
     let mut report = run_setup(program, root);
     if report.error.is_some()
-        && run_status(program, root).is_some_and(|status| {
+        && run_status(program, root).is_ok_and(|status| {
             status_report(&status, root).outcome == Outcome::Configured
                 && status["enforcement_evidence"]["published_hooks"] == "configured"
         })
@@ -256,23 +285,18 @@ fn run_setup(program: &Path, root: &Path) -> Report {
         OsStr::new("setup"),
     ];
     match run(program, &arguments, root, SETUP_LIMIT) {
-        None => Report::new(Outcome::Unavailable),
+        Err(reason) => unavailable(reason),
         // A successful setup leaves enforcement as the folder chose it: its
         // receipt says `disabled` when a person turned Shield off, and only
         // Shield's reviewed `enable` changes that.
-        Some((true, Some(value))) if value["error"].is_null() && matches_project(&value, root) => {
+        Ok((true, Some(value))) if value["error"].is_null() && matches_project(&value, root) => {
             Report::new(enforcement(&value, Outcome::Configured))
         }
-        Some((_, value)) => Report {
+        Ok((_, value)) => Report {
             outcome: Outcome::SetupRequired,
+            setup_error: None,
             recovery: value.as_ref().and_then(|value| recovery(value, root)),
-            error: value.as_ref().and_then(|value| {
-                let error = &value["error"];
-                Some((
-                    error["code"].as_str()?.to_owned(),
-                    error["message"].as_str().unwrap_or_default().to_owned(),
-                ))
-            }),
+            error: value.as_ref().and_then(refusal),
         },
     }
 }
@@ -280,6 +304,23 @@ fn run_setup(program: &Path, root: &Path) -> Report {
 #[cfg(not(unix))]
 fn run_setup(_: &Path, _: &Path) -> Report {
     Report::new(Outcome::SetupRequired)
+}
+
+/// Shield's own error in a `--json` result.
+#[cfg(unix)]
+fn refusal(value: &Value) -> Option<(String, String)> {
+    let error = &value["error"];
+    Some((
+        error["code"].as_str()?.to_owned(),
+        error["message"].as_str().unwrap_or_default().to_owned(),
+    ))
+}
+
+#[cfg(unix)]
+fn unavailable(reason: &str) -> Report {
+    let mut report = Report::new(Outcome::Unavailable);
+    report.error = Some(("shield_unavailable".into(), reason.into()));
+    report
 }
 
 /// `otherwise`, unless Shield's JSON says enforcement is turned off.
@@ -297,10 +338,8 @@ fn enforcement(value: &Value, otherwise: Outcome) -> Outcome {
 /// `None` when the folder doesn't use Shield.
 pub(crate) fn readiness(root: &Path) -> Option<Report> {
     with_program(root, |program, root| {
-        run_status(program, root).map_or_else(
-            || Report::new(Outcome::Unavailable),
-            |status| status_report(&status, root),
-        )
+        run_status(program, root)
+            .map_or_else(|report| *report, |status| status_report(&status, root))
     })
 }
 
@@ -309,7 +348,12 @@ pub(crate) fn readiness(root: &Path) -> Option<Report> {
 pub(crate) fn prepare_agent(checkout: &Path) -> crate::workspaces::Result<()> {
     let report = after_publication(checkout, false)
         .map_or_else(|| Report::new(Outcome::Unavailable), |(report, _)| report);
-    if report.outcome == Outcome::Configured {
+    // A refused setup where Shield's status reports working enforcement
+    // leaves a review for later, not an unprotected agent.
+    if matches!(
+        report.outcome,
+        Outcome::Configured | Outcome::ReviewRequired
+    ) {
         return Ok(());
     }
     let view = report.view(checkout);
@@ -331,23 +375,34 @@ pub(crate) fn prepare_agent(checkout: &Path) -> crate::workspaces::Result<()> {
     Err(error)
 }
 
-/// `shield --json status` in `checkout`, when it succeeds with JSON.
+/// `shield --json status` in `checkout`, or why it gave no usable status.
 #[cfg(unix)]
-fn run_status(program: &Path, checkout: &Path) -> Option<Value> {
+fn run_status(program: &Path, checkout: &Path) -> Result<Value, Box<Report>> {
     match run(
         program,
         &[OsStr::new("--json"), OsStr::new("status")],
         checkout,
         STATUS_LIMIT,
-    )? {
-        (true, value) => value,
-        (false, _) => None,
+    ) {
+        Ok((true, Some(value))) => Ok(value),
+        Ok((success, value)) => {
+            let mut report = unavailable(if success {
+                "shield status returned no JSON Hub can read"
+            } else {
+                "shield status failed"
+            });
+            if let Some(error) = value.as_ref().and_then(refusal) {
+                report.error = Some(error);
+            }
+            Err(Box::new(report))
+        }
+        Err(reason) => Err(Box::new(unavailable(reason))),
     }
 }
 
 #[cfg(not(unix))]
-fn run_status(_: &Path, _: &Path) -> Option<Value> {
-    None
+fn run_status(_: &Path, _: &Path) -> Result<Value, Box<Report>> {
+    Err(Box::new(Report::new(Outcome::Unavailable)))
 }
 
 /// Whether a `shield --json status` result shows enforcement enabled, no
@@ -427,6 +482,7 @@ fn status_report(status: &Value, root: &Path) -> Report {
     Report {
         outcome,
         error,
+        setup_error: None,
         recovery,
     }
 }
@@ -514,7 +570,7 @@ fn matches_agents(args: &[&str], selection: &Value) -> bool {
 
 /// Runs `program` with `arguments` in `directory` and returns whether it
 /// exited successfully within `limit`, with its JSON output when it printed
-/// JSON. `None` when it couldn't start or didn't finish in time.
+/// JSON. Otherwise, says why it couldn't start or finish.
 ///
 /// Shield runs in its own process group. When it or a descendant still holds
 /// the output open at `limit`, Hub kills the whole group, which also closes
@@ -526,7 +582,8 @@ fn run(
     arguments: &[&OsStr],
     directory: &Path,
     limit: Duration,
-) -> Option<(bool, Option<Value>)> {
+) -> Result<(bool, Option<Value>), &'static str> {
+    const SLOW: &str = "Shield didn't answer in time. Try again";
     use std::os::unix::process::CommandExt;
     let deadline = Instant::now() + limit;
     let _traced = crate::interface::trace::spawn(program.as_os_str());
@@ -541,7 +598,7 @@ fn run(
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .ok()?;
+        .map_err(|_| "Hub couldn't start shield")?;
     let kill_group = |child: &mut std::process::Child| {
         if let Ok(pid) = i32::try_from(child.id()) {
             let _ = nix::sys::signal::killpg(
@@ -554,7 +611,7 @@ fn run(
     };
     // Read on another thread so a full pipe can't stall Shield past the
     // deadline.
-    let stdout = child.stdout.take()?;
+    let stdout = child.stdout.take().expect("piped output");
     let (sender, output) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -570,19 +627,19 @@ fn run(
             // Shield hit the deadline or couldn't be observed.
             _ => {
                 kill_group(&mut child);
-                return None;
+                return Err(SLOW);
             }
         }
     };
     let Ok(read) = output.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
         // A descendant still holds the output: end it with the group.
         kill_group(&mut child);
-        return None;
+        return Err(SLOW);
     };
     let value = read
         .filter(|bytes| bytes.len() as u64 <= OUTPUT_BYTES)
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    Some((success, value))
+    Ok((success, value))
 }
 
 #[cfg(all(test, unix))]
@@ -643,6 +700,27 @@ mod tests {
         assert!(!repaired);
     }
 
+    #[test]
+    fn a_setup_that_cannot_repair_keeps_the_status_that_asked_for_it() {
+        let root = Path::new("/acme");
+        let status = json!({"policy_files":{"error":"Locked Acme pack is missing","code":"missing_pack"},
+            "next":{"server":"shield","tool":"pack_restore","project":root,"arguments":{},"argv":["--project","/acme","pack","restore"]}});
+        let mut refused = Report::new(Outcome::SetupRequired);
+        refused.error = Some(("invalid-review".into(), "JSON is read-only".into()));
+        let (report, repaired) = reconcile(
+            false,
+            || Some(status_report(&status, root)),
+            || Some(refused),
+        )
+        .unwrap();
+        assert!(!repaired);
+        let view = report.view(root);
+        assert_eq!(view["status"], "setup_required");
+        assert_eq!(view["error"]["code"], "missing_pack");
+        assert_eq!(view["setup_error"]["code"], "invalid-review");
+        assert_eq!(view["next_action"]["tool"], "pack_restore");
+    }
+
     fn script(folder: &Path, name: &str, body: &str) -> PathBuf {
         let path = folder.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write fixture script");
@@ -659,11 +737,29 @@ mod tests {
             "replies",
             r#"[ "$*" = "--json status" ] && echo '{"enforcement":"enabled","repair_needed":false,"policy_files":{"digest":"sha256:acme"}}'"#,
         );
-        assert!(run_status(&replies, folder.path()).is_some_and(|status| working(&status)));
+        assert!(run_status(&replies, folder.path()).is_ok_and(|status| working(&status)));
         let fails = script(folder.path(), "fails", r#"echo '{"data":{}}'; exit 1"#);
-        assert_eq!(run_status(&fails, folder.path()), None);
+        let reason = |program: &Path| {
+            let report = run_status(program, folder.path()).unwrap_err();
+            assert_eq!(report.outcome, Outcome::Unavailable);
+            report.error.unwrap().1
+        };
+        assert_eq!(reason(&fails), "shield status failed");
+        let refuses = script(
+            folder.path(),
+            "refuses",
+            r#"echo '{"error":{"code":"missing_pack","message":"Acme pack is missing"}}'; exit 1"#,
+        );
+        assert_eq!(reason(&refuses), "Acme pack is missing");
+        assert_eq!(
+            reason(&folder.path().join("absent")),
+            "Hub couldn't start shield"
+        );
         let prose = script(folder.path(), "prose", "echo enforcement enabled");
-        assert_eq!(run_status(&prose, folder.path()), None);
+        assert_eq!(
+            reason(&prose),
+            "shield status returned no JSON Hub can read"
+        );
 
         // A hung Shield is stopped at the limit, and a child that keeps the
         // output pipe open after Shield exits doesn't extend the wait.
@@ -671,7 +767,7 @@ mod tests {
         let started = Instant::now();
         let status = [OsStr::new("--json"), OsStr::new("status")];
         assert_eq!(
-            run(&hangs, &status, folder.path(), Duration::from_millis(200)),
+            run(&hangs, &status, folder.path(), Duration::from_millis(200)).ok(),
             None
         );
         assert!(started.elapsed() < Duration::from_secs(2));
@@ -684,7 +780,7 @@ mod tests {
         );
         let started = Instant::now();
         assert_eq!(
-            run(&lingers, &status, folder.path(), Duration::from_millis(300)),
+            run(&lingers, &status, folder.path(), Duration::from_millis(300)).ok(),
             None
         );
         assert!(started.elapsed() < Duration::from_secs(2));

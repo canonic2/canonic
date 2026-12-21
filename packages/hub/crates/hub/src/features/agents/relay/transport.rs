@@ -8,12 +8,15 @@ use super::{
 };
 use crate::{
     execution::process::terminal::{DATA, MAX_FRAME, read_frame, write_frame},
-    features::reporting::Tokens,
+    features::reporting::{Outcome, Tokens},
     workspaces::{Error, Result, client::agent_terminal::ProtocolSession},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    io::{self, BufRead, Read},
     net::Shutdown,
+    os::unix::net::UnixStream,
     path::Path,
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -267,6 +270,25 @@ impl Connection {
             .unwrap_or(cause)
     }
 
+    /// The outcome of a turn the agent reported as ended, after ending its
+    /// process to match. A recorded stop makes the turn cancelled, whatever
+    /// the agent reported.
+    pub(super) fn settle(&self, root: &Path, outcome: Outcome) -> Outcome {
+        if outcome == Outcome::Completed {
+            self.session.complete(root);
+        }
+        if self.stopped(root) {
+            Outcome::Cancelled
+        } else {
+            outcome
+        }
+    }
+
+    /// Whether someone stopped the agent's execution.
+    pub(super) fn stopped(&self, root: &Path) -> bool {
+        self.session.stopped(root)
+    }
+
     pub(super) fn observation(&self) -> &Observation {
         &self.observation
     }
@@ -329,59 +351,152 @@ impl Drop for Connection {
 }
 
 fn read(
-    stream: &std::os::unix::net::UnixStream,
+    stream: &UnixStream,
     send: &SyncSender<Result<Received>>,
     source: &Observation,
     filter: Filter,
     measure: bool,
 ) {
+    let mut output = Output {
+        stream,
+        bytes: Vec::new(),
+        read: 0,
+    };
     let mut line = Vec::new();
-    while let Ok(Some((kind, bytes))) = read_frame(stream) {
-        if kind != DATA {
+    loop {
+        line.clear();
+        let limit = FRAME_BYTES as u64;
+        if !matches!(
+            (&mut output).take(limit).read_until(b'\n', &mut line),
+            Ok(1..)
+        ) {
+            return;
+        }
+        let frame = if line.ends_with(b"\n") {
+            serde_json::from_slice(&line).map_err(|_| invalid_json())
+        } else if line.len() < FRAME_BYTES {
+            // The pipe closed inside a line.
+            return;
+        } else {
+            match oversized(&line, &mut output, filter) {
+                Ok(()) => continue,
+                Err(cause) => Err(cause),
+            }
+        };
+        let protocol = frame.as_ref().map_or(true, |frame| filter.relevant(frame));
+        let observed = frame.as_ref().is_ok_and(|frame: &Value| {
+            (measure
+                && filter == Filter::Codex
+                && matches!(
+                    frame["method"].as_str(),
+                    Some("thread/tokenUsage/updated" | "model/rerouted")
+                ))
+                || (filter == Filter::Acp && acp::chunk_update(frame))
+                || (measure && filter == Filter::Claude && frame["type"] == "assistant")
+        });
+        if !protocol && !observed {
             continue;
         }
-        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
-            if line.len() + part.len() > FRAME_BYTES {
-                let _ = source.publish(
-                    send,
-                    Err(error(
-                        "agent_protocol",
-                        "Native protocol output exceeds the frame limit",
-                    )),
-                    true,
-                );
-                return;
-            }
-            line.extend_from_slice(part);
-            if part.ends_with(b"\n") {
-                let frame: Result<Value> = serde_json::from_slice(&line).map_err(|_| {
-                    error(
-                        "agent_protocol",
-                        "Native agent returned invalid protocol JSON",
-                    )
-                });
-                line.clear();
-                let protocol = frame.as_ref().map_or(true, |frame| filter.relevant(frame));
-                let observed = frame.as_ref().is_ok_and(|frame| {
-                    (measure
-                        && filter == Filter::Codex
-                        && matches!(
-                            frame["method"].as_str(),
-                            Some("thread/tokenUsage/updated" | "model/rerouted")
-                        ))
-                        || (filter == Filter::Acp && acp::chunk_update(frame))
-                        || (measure && filter == Filter::Claude && frame["type"] == "assistant")
-                });
-                if !protocol && !observed {
-                    continue;
-                }
-                let failed = frame.is_err();
-                // A parked caller cannot drain the bounded queue. Overflow closes
-                // the transport instead of blocking the reader before EOF.
-                if !source.publish(send, frame, protocol) || failed {
-                    return;
-                }
-            }
+        let failed = frame.is_err();
+        // A parked caller cannot drain the bounded queue. Overflow closes
+        // the transport instead of blocking the reader before EOF.
+        if !source.publish(send, frame, protocol) || failed {
+            return;
         }
     }
+}
+
+fn invalid_json() -> Error {
+    error(
+        "agent_protocol",
+        "Native agent returned invalid protocol JSON",
+    )
+}
+
+/// The agent's protocol output as one byte stream.
+struct Output<'a> {
+    stream: &'a UnixStream,
+    bytes: Vec<u8>,
+    read: usize,
+}
+
+impl BufRead for Output<'_> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        while self.read == self.bytes.len() {
+            match read_frame(self.stream)? {
+                Some((DATA, bytes)) => {
+                    self.bytes = bytes;
+                    self.read = 0;
+                }
+                Some(_) => {}
+                None => return Ok(&[]),
+            }
+        }
+        Ok(&self.bytes[self.read..])
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.read += amount;
+    }
+}
+
+impl Read for Output<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.fill_buf()?.read(buffer)?;
+        self.consume(count);
+        Ok(count)
+    }
+}
+
+/// The fields that tell whether the relay needs a message. Parsing one skips
+/// the rest of the message without keeping it. The fields it keeps are IDs and
+/// names, which the agents' protocols keep short.
+#[derive(Deserialize, Serialize)]
+struct Envelope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method: Option<String>,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subtype: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<Value>,
+    params: Option<EnvelopeParams>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct EnvelopeParams {
+    item: Option<EnvelopeItem>,
+    update: Option<EnvelopeUpdate>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct EnvelopeItem {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EnvelopeUpdate {
+    session_update: Option<String>,
+}
+
+/// Skips the rest of a message over the limit, such as a progress event that
+/// repeats a large diff. A message the turn depends on fails the turn instead.
+fn oversized(start: &[u8], output: &mut Output<'_>, filter: Filter) -> Result<()> {
+    let mut message = serde_json::Deserializer::from_reader(start.chain(&mut *output));
+    let envelope = Envelope::deserialize(&mut message)
+        .and_then(serde_json::to_value)
+        .map_err(|_| invalid_json())?;
+    if filter.relevant(&envelope) || (filter == Filter::Acp && acp::chunk_update(&envelope)) {
+        return Err(error(
+            "agent_protocol",
+            "The agent sent a request, reply or answer over Hub's 1 MiB message limit. Its work so far stays in the workspace. Inspect it, then start another turn that works in smaller steps, or use agent_start",
+        ));
+    }
+    output.skip_until(b'\n')?;
+    Ok(())
 }

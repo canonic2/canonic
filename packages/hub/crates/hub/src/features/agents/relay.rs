@@ -20,6 +20,7 @@ use adapter::{Context, ProtocolStart, RelayProtocol, Source};
 use canonic_mcp_kit::elicitation::{Relay, Requests, Response};
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -29,7 +30,9 @@ use transport::Connection;
 /// How long Codex usage history may take to answer before the turn goes on
 /// without a usage baseline. It bounds that optional read, never the turn.
 const HISTORY_LIMIT: Duration = Duration::from_secs(2);
-const MAX_NATIVE_REQUESTS: usize = 128;
+/// The latest native request IDs kept to refuse a repeated one. A turn may ask
+/// any number of questions.
+const RECENT_REQUESTS: usize = 128;
 
 pub(crate) struct Run {
     io: Connection,
@@ -37,7 +40,7 @@ pub(crate) struct Run {
     root: PathBuf,
     workspace: String,
     completed: Option<Outcome>,
-    seen: Vec<Value>,
+    seen: VecDeque<Value>,
     questions: Relay<Source>,
     text: String,
     measurement: Option<Measurement>,
@@ -205,7 +208,7 @@ impl Run {
             root: root.to_owned(),
             workspace: input.workspace.clone(),
             completed: None,
-            seen: Vec::new(),
+            seen: VecDeque::new(),
             questions: Relay::default(),
             text: String::new(),
             measurement,
@@ -249,6 +252,8 @@ impl Run {
     fn advance_frames(&mut self, mut wait: Duration) -> Result<Option<Value>> {
         loop {
             if let Some(outcome) = self.completed {
+                let outcome = self.io.settle(&self.root, outcome);
+                self.completed = Some(outcome);
                 let mut result = self.result(outcome);
                 if let Err(error) = self.finish_measurement(outcome, true) {
                     result["report_status"] = json!("incomplete");
@@ -285,6 +290,11 @@ impl Run {
                 Err(err) => {
                     if let Some(outcome) = self.protocol.on_disconnect() {
                         self.completed = Some(outcome);
+                        continue;
+                    }
+                    // A stopped agent usually exits without a final message.
+                    if self.io.stopped(&self.root) {
+                        self.completed = Some(Outcome::Cancelled);
                         continue;
                     }
                     return Err(err);
@@ -371,13 +381,13 @@ impl Run {
     }
 
     fn offer(&mut self, frame: &Value, id: &Value) -> Result<()> {
-        if self.seen.contains(id) || self.seen.len() == MAX_NATIVE_REQUESTS {
-            return Err(error(
-                "agent_protocol",
-                "Native request ID repeated or the turn exceeded its request limit",
-            ));
+        if self.seen.contains(id) {
+            return Err(error("agent_protocol", "Native request ID repeated"));
         }
-        self.seen.push(id.clone());
+        if self.seen.len() == RECENT_REQUESTS {
+            self.seen.pop_front();
+        }
+        self.seen.push_back(id.clone());
         let question = workspaces::model::id()
             .map_err(|_| "Cannot create input identity")
             .and_then(|url_id| {

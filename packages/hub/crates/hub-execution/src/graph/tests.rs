@@ -604,6 +604,38 @@ fn failed_root_cancels_its_unit_without_releasing_another_owners_services() {
 }
 
 #[test]
+fn ending_a_command_whose_work_completed_succeeds_whatever_its_exit_code() {
+    for (reason, phase, failure) in [
+        ("completed", ExecutionPhase::Succeeded, None),
+        (
+            "user_stop",
+            ExecutionPhase::Cancelled,
+            Some("command_exit:143"),
+        ),
+    ] {
+        let mut book = admit(&Book::default(), "first", "workspace", &["test"]).unwrap();
+        book.cancel("first", reason).unwrap();
+        // The first recorded reason stands.
+        book.cancel("first", "client_disconnected").unwrap();
+        book.observe(
+            "first:test",
+            InstancePhase::Stopped,
+            Some(143),
+            None,
+            vec![],
+        )
+        .unwrap();
+        for dependency in ["first:setup", "first:web", "first:database"] {
+            book.observe(dependency, InstancePhase::Stopped, None, None, vec![])
+                .unwrap();
+        }
+        book.advance();
+        assert_eq!(book.executions["first"].phase, phase);
+        assert_eq!(book.instances["first:test"].failure.as_deref(), failure);
+    }
+}
+
+#[test]
 fn cancellation_prevents_pending_launch_and_waits_for_its_finite_cleanup() {
     let mut book = admit(&Book::default(), "first", "workspace", &["setup"]).unwrap();
     book.cancel("first", "client_disconnected").unwrap();

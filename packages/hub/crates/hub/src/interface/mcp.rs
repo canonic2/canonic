@@ -185,8 +185,9 @@ pub(crate) fn options(
             Lane::new("waits", MAX_AGENT_WAITS, MAX_AGENT_WAITS),
             Lane::new("agent_relay", 4, 4),
         ],
-        // Legacy agent_run relays one native question per elicitation.
-        elicitation: canonic_mcp_kit::stdio::ElicitationPolicy { max_rounds: 64 },
+        // Legacy agent_run relays one native question per elicitation, for as
+        // many questions as the live turn asks.
+        elicitation: canonic_mcp_kit::stdio::ElicitationPolicy { max_rounds: None },
         budget_start: BudgetStart::Never,
         release_key_while_waiting: true,
         ..Options::default()

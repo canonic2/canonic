@@ -947,7 +947,11 @@ impl Scheduler {
         step: Elicit,
         out: &mut Vec<Outgoing>,
     ) {
-        if self.disconnected || meta.rich_rounds >= self.elicitation_policy.max_rounds {
+        let exhausted = self
+            .elicitation_policy
+            .max_rounds
+            .is_some_and(|rounds| meta.rich_rounds >= rounds);
+        if self.disconnected || exhausted {
             self.lanes[meta.lane].release(meta.key.as_ref());
             let (code, message) = if self.disconnected {
                 (
@@ -963,7 +967,7 @@ impl Scheduler {
         if self.refuse_busy(session, &meta, out) {
             return;
         }
-        meta.rich_rounds += 1;
+        meta.rich_rounds = meta.rich_rounds.saturating_add(1);
         match session.request_elicitation(step.question) {
             Ok((elicitation, request)) => {
                 let encoded = {

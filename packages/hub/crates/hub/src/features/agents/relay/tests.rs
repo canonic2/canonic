@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    execution::process::terminal::{DATA, read_frame, write_frame},
+    execution::process::terminal::{DATA, MAX_FRAME, read_frame, write_frame},
     features::agents::relay::{
         acp::{AcpConfig, AcpRelay, format_acp_response, parse_acp_request},
         adapter::{MISMATCH, ProtocolStart, RelayProtocol, Source},
@@ -299,7 +299,7 @@ fn run_with(
         root: "/workspace".into(),
         workspace: "workspace".into(),
         completed: None,
-        seen: Vec::new(),
+        seen: std::collections::VecDeque::new(),
         questions: Relay::default(),
         text: String::new(),
         measurement: None,
@@ -416,6 +416,133 @@ fn two_questions_from_one_child_resolve_by_request_id_and_ignore_late_answers() 
         assert_eq!(outcome(kind, &reply), &json!({"action":"accept"}));
         assert!(run.questions().is_none());
     }
+}
+
+#[test]
+fn a_turn_may_ask_any_number_of_questions_but_never_reuse_a_recent_id() {
+    let (mut run, peer, _) = run(TestKind::Codex);
+    let ask = |run: &mut Run, id: usize| {
+        let mut question = request_frame(TestKind::Codex, true);
+        question["id"] = json!(id);
+        run.frame(&question, Instant::now())
+    };
+    let last = 3 * RECENT_REQUESTS;
+    for id in 0..last {
+        ask(&mut run, id).unwrap();
+        let (key, _, question) = run.questions.first().unwrap();
+        let (key, answer) = (
+            key.to_owned(),
+            question.answer(&json!({"action":"accept"})).unwrap(),
+        );
+        run.settle(&key, &answer).unwrap();
+        assert_eq!(read_wire_frame(&peer)["id"], id);
+    }
+    assert_eq!(ask(&mut run, last - 1).unwrap_err().code, "agent_protocol");
+}
+
+/// Writes one protocol line longer than a pipe frame.
+fn send_wire_line(peer: &mut UnixStream, frame: &Value) {
+    let mut line = serde_json::to_vec(frame).unwrap();
+    line.push(b'\n');
+    for chunk in line.chunks(MAX_FRAME) {
+        write_frame(&mut *peer, DATA, chunk).unwrap();
+    }
+}
+
+#[test]
+fn messages_over_the_limit_end_the_turn_only_when_it_needs_them() {
+    let large = "x".repeat(1024 * 1024 + MAX_FRAME);
+    let codex = || -> Box<dyn RelayProtocol> { Box::new(CodexRelay::fixture()) };
+    let claude = || -> Box<dyn RelayProtocol> { Box::new(ClaudeRelay::fixture()) };
+    let acp = || -> Box<dyn RelayProtocol> { Box::new(AcpRelay::fixture(AcpConfig::agy())) };
+    let codex_done = json!({"method":"turn/completed","params":{"threadId":"session",
+        "turn":{"id":"turn","status":"completed"}}});
+    let claude_done = json!({"type":"result","subtype":"success","is_error":false,
+        "session_id":"session","result":"done"});
+    let acp_done = json!({"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}});
+    for (protocol, filter, progress, done) in [
+        (
+            codex(),
+            Filter::Codex,
+            json!({"method":"turn/diff/updated","params":{"threadId":"session","diff":large}}),
+            &codex_done,
+        ),
+        (
+            codex(),
+            Filter::Codex,
+            // The fields that identify the message can follow the large ones.
+            serde_json::from_str(&format!(
+                r#"{{"params":{{"item":{{"changes":["{large}"],"type":"fileChange"}}}},"method":"item/completed"}}"#
+            ))
+            .unwrap(),
+            &codex_done,
+        ),
+        (
+            claude(),
+            Filter::Claude,
+            json!({"type":"user","message":{"content":large}}),
+            &claude_done,
+        ),
+        (
+            acp(),
+            Filter::Acp,
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session",
+                "update":{"sessionUpdate":"tool_call_update","content":large}}}),
+            &acp_done,
+        ),
+    ] {
+        let (mut run, mut peer, _) = run_protocol(protocol, filter, Arc::new(|| None));
+        send_wire_line(&mut peer, &progress);
+        send_wire_frame(&mut peer, done);
+        let result = run.advance(Duration::from_mins(1)).unwrap().unwrap();
+        assert_eq!(result["outcome"], "completed", "{result}");
+    }
+
+    let mut question = request_frame(TestKind::Codex, false);
+    question["params"]["message"] = json!(large);
+    for (protocol, filter, needed) in [
+        (codex(), Filter::Codex, question),
+        (
+            codex(),
+            Filter::Codex,
+            json!({"method":"item/completed","params":{"item":{"type":"agentMessage","text":large}}}),
+        ),
+        (
+            claude(),
+            Filter::Claude,
+            json!({"type":"result","result":large}),
+        ),
+        (acp(), Filter::Acp, acp_chunk("session", &large)),
+    ] {
+        let (mut run, mut peer, _) = run_protocol(protocol, filter, Arc::new(|| None));
+        // The reader stops at this message, so the rest may find a closed pipe.
+        let writer = std::thread::spawn(move || {
+            let mut line = serde_json::to_vec(&needed).unwrap();
+            line.push(b'\n');
+            for chunk in line.chunks(MAX_FRAME) {
+                if write_frame(&mut peer, DATA, chunk).is_err() {
+                    break;
+                }
+            }
+        });
+        let error = run.advance(Duration::from_mins(1)).unwrap_err();
+        assert_eq!(error.code, "agent_protocol");
+        assert!(error.message.contains("1 MiB"), "{error:?}");
+        drop(run);
+        writer.join().unwrap();
+    }
+}
+
+#[test]
+fn a_slow_acp_start_says_what_can_hold_it_up_and_keeps_waiting() {
+    let mut acp = AcpRelay::fixture(AcpConfig::agy());
+    assert_eq!(acp.progress(), "Agent turn is running");
+    acp.set_starting_since(Instant::now());
+    assert_eq!(acp.progress(), "Starting the agent turn");
+    acp.set_starting_since(Instant::now().checked_sub(Duration::from_mins(2)).unwrap());
+    assert!(acp.progress().contains("folder trust"));
+    let (mut run, _peer, _) = run_protocol(Box::new(acp), Filter::Acp, Arc::new(|| None));
+    assert!(run.advance(Duration::ZERO).unwrap().is_none());
 }
 
 #[test]
