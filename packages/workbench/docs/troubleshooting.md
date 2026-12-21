@@ -50,7 +50,8 @@ workbench start --trace /path/to/acme
 
 From the project folder, run `workbench config show --problems` to list
 configuration problems, or `workbench config show --json` for the full space
-and page catalog. Use `--page <path>` or `--space <id>` to narrow the result.
+and page catalog. Use `--page <path>` or `--space <id>` to narrow the result;
+`--space` also takes the space's key in `workbench.yaml`.
 The running canvas server also exposes its resolved config. Copy the address
 of the space you're checking with **Workbench: Copy Canvas URL**, or use the
 address printed by `workbench start`. Paste it when `read` waits for input:

@@ -122,8 +122,8 @@ A target names a `page`, optionally a `space`, `scenario`, `artboard`,
 for explicit CSS dimensions. The CLI takes these as flags. Set
 `--color-scheme light` or `--color-scheme dark` on private page renders that
 accept it to check CSS media preferences. Use `--scenario` for a declared page
-variant. If several spaces contain the page, supply `--space` with its ID from
-`config show`.
+variant. If several spaces contain the page, supply `--space` with the space's
+key in `workbench.yaml`, such as `web`, or its generated ID from `config show`.
 
 ## Read the Workbench workflow
 
@@ -186,7 +186,8 @@ space for the project manager's lifetime, including its five-minute idle grace
 after the last client disconnects. Resolve again after the space or its manager
 restarts. If Workbench reports `manager_upgrade_required`, reconnect after
 restarting the manager with the current Workbench version. For an ambiguous
-page, choose a space from `config_show` and include its ID in the target.
+page, choose a space from `config_show` and include its `key` or `id` as the
+target's `space`.
 
 ## Check a page
 
