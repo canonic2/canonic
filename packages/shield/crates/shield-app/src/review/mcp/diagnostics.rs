@@ -85,7 +85,23 @@ pub(super) fn evaluate(
     let (evaluation, mcp_match) =
         evaluate_captured(context, &captured, &input, &request_context, checkpoint)?;
     checkpoint()?;
-    let next_action = if selected.is_some() {
+    // Agents started in another enrolled project follow its own policy.
+    let other_project =
+        crate::mcp_io::session_project(Path::new(&request_context.cwd)).filter(|found| {
+            Path::new(&context.project_root)
+                .canonicalize()
+                .ok()
+                .as_ref()
+                != Some(found)
+        });
+    let next_action = if let Some(other) = other_project {
+        Some(format!(
+            "context.cwd is in another Shield project, {}, with its own policy. This preview applies this connection's project policy, as for an agent started here. For an agent started in that project, preview from a Shield connection there.",
+            other.display()
+        ))
+    } else if request_context.environment.is_none() && evaluation.environment_unchecked() {
+        Some("This decision depends on the agent's environment, which context.environment omitted; agent hooks report it. Pass the agent's environment in context.environment to preview the live decision.".into())
+    } else if selected.is_some() {
         None
     } else if evaluation.decision == policy::Decision::Allow {
         Some(match input {
@@ -267,8 +283,16 @@ pub(in crate::review) fn request(
         // No native tool envelope is available. Reuse the adapter's verified
         // temporary roots and configuration boundaries without session files,
         // skill libraries, or the server process's environment observations.
-        let scope = adapter.working_files(&Value::Null, Path::new(&context.project_root));
+        let project = Path::new(&context.project_root);
+        let scope = adapter.working_files(&Value::Null, project);
+        // Session output the request names is readable, as the hook allows it
+        // for that session.
+        let read = serde_json::to_string(&input).map_or_else(
+            |_| Vec::new(),
+            |text| adapter.preview_read_roots(project, &text),
+        );
         ctx.working_files = Some(crate::location::WorkingFiles {
+            read,
             write: scope.write,
             protected: scope.protected,
             ..Default::default()
@@ -278,8 +302,8 @@ pub(in crate::review) fn request(
 }
 
 /// Admit a cwd inside the project, or, for a command, inside an approved
-/// write root of one of `access` or a verified Hub workspace checkout, as
-/// hooks evaluate commands there.
+/// write root of one of `access`, a verified Hub workspace checkout or one of
+/// the agent's temporary folders, as hooks evaluate commands there.
 pub(in crate::review) fn admit_cwd(
     context: &Context,
     input: &Input,
@@ -291,6 +315,11 @@ pub(in crate::review) fn admit_cwd(
     let command = matches!(input, Input::Argv { .. } | Input::Shell { .. });
     let managed = std::cell::OnceCell::new();
     if cwd.starts_with(project)
+        || command
+            && ctx
+                .working_files
+                .as_ref()
+                .is_some_and(|files| files.write.iter().any(|root| cwd.starts_with(root)))
         || command
             && access.iter().any(|paths| {
                 crate::location::command_root(
@@ -311,7 +340,7 @@ pub(in crate::review) fn admit_cwd(
 
 fn cwd_outside() -> Error {
     Error::Invalid(
-        "cwd must be a directory inside the registered project, or for a command inside an approved write access path or a Hub worktree of the project",
+        "cwd must be a directory inside the registered project, or for a command inside an approved write access path, a Hub worktree of the project or the agent's temporary folder",
     )
 }
 fn evaluate_captured(

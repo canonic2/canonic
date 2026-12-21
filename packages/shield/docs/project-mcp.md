@@ -1094,9 +1094,21 @@ handles through `status` or `policy_show` on the same connection. Unknown and
 foreign handles also refuse. Each connection retains at most 256 snapshots;
 capacity is reserved before persisting a proposal that needs new handles.
 
-`policy_evaluate` accepts typed input, its preserved vendor `original_input`, cwd
-within the enrolled project, and a nullable explicit environment map. It selects
-active policy by default, or a retained `candidate_id`.
+`policy_evaluate` accepts typed input, its preserved vendor `original_input`, a
+cwd, and a nullable explicit environment map. It selects active policy by
+default, or a retained `candidate_id`. The cwd is a folder in the enrolled
+project or, for a command, in an approved write path, one of the project's Hub
+worktrees or the enrolled agent's temporary folder, where agent hooks also
+decide commands.
+
+`data.next_action` warns when a preview can't match the live hook:
+
+- `context.cwd` is in another Shield project. The preview applies this
+  connection's policy, as for an agent started here; an agent started in that
+  project follows its own policy, so preview from a Shield connection there.
+- The decision depends on an environment requirement and `context.environment`
+  is omitted. Agent hooks report the environment, so pass the agent's
+  environment to preview the live decision.
 
 When a compound request asks solely because it chains a literal interpreter
 command that active policy allows on its own, `data.next_action` identifies the
@@ -1108,8 +1120,11 @@ For an enrolled agent, Shield observes the MCP server host's verified native
 temporary directories. `data.temporary_roots_observed` reports whether that
 observation was available. Preview `read` and `write` roots include those
 directories. Sample comparisons use the same discovery. The diagnostic environment map
-supplies request facts for policy matching. Session-specific working files
-require live host observations.
+supplies request facts for policy matching. Other session-specific working
+files require live host observations, except Claude Code session output: a
+request that names a file in an existing session folder of this project, such
+as a saved tool result, can read that folder, as the hook allows for that
+session.
 
 ```json
 {

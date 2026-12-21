@@ -378,6 +378,11 @@ pub(crate) trait AgentAdapter: Sync {
         None
     }
     fn working_files(&self, host: &Value, project: &Path) -> crate::location::WorkingFiles;
+    /// Session read roots a preview can verify from the previewed request
+    /// alone, which the hook admits for that session from its envelope.
+    fn preview_read_roots(&self, _project: &Path, _request: &str) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
     fn working_file_categories(&self) -> &'static [&'static str] {
         &[]
     }
