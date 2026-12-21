@@ -198,14 +198,35 @@ workbench page snapshot pages/pricing.html --size mobile --json
 workbench page console pages/pricing.html --json
 ```
 
-`page_check` runs build, console and layout checks. A clean MCP result is
-`{"ok":true}`. Request `details: true` for the full report. Use
+`page_check` runs build, console, layout and accessibility checks. A clean MCP
+result is `{"ok":true}`. Request `details: true` for the full report. Use
 `--checks build,console` to select checks. Problems carry a severity, message
 and target; compiler diagnostics include their source file and range when
 available. `ok` means there are no errors; warnings can still need review.
 Layout checks identify document overflow, clipped elements, truncated text,
 overlapping controls, failed images and controls smaller than 24 × 24 CSS
 pixels. Intended clipping and layered controls can produce warnings.
+
+The accessibility check runs [axe-core](https://github.com/dequelabs/axe-core)'s
+WCAG 2.2 level A and AA rules on the rendered page, at each size and scenario
+you ask for. To run it alone:
+
+```sh
+workbench page check pages/pricing.html --sizes mobile,laptop --checks accessibility --json
+```
+
+- Text below 4.5:1 contrast, or 3:1 for large text, is an error. `contrast`
+  gives the measured and required ratios and both colors.
+- A button, link or form field without an accessible name is an error.
+- A field whose own border and fill stay below 3:1 is a warning, as is
+  anything the rules can't decide, such as text over an image or gradient.
+- `kind` is the rule, such as `color-contrast`, and `wcag` lists its success
+  criteria, such as `1.4.3`.
+
+Automated rules cover only part of WCAG. A clean result doesn't make a page
+accessible: still check keyboard use, focus order, reading order and whether
+names and text make sense. Frames inside the page aren't checked, nor are
+rules about the whole document, such as its title and language.
 
 `page_inspect` returns up to 20 matching elements, their selectors, accessible
 roles and names, border boxes in document CSS pixels, and computed styles.
