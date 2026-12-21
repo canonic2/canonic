@@ -2898,7 +2898,7 @@ fn semantically_invalid_trust_execution_rule_names_the_problem_without_handoff_f
             root.path(),
             agent,
             "Bash",
-            &json!({"command":"echo \"$HOME\""}),
+            &json!({"command":"echo \"$ACME_UNKNOWN\""}),
         );
         let text = value.to_string();
         assert_eq!(denial_decision(&value), "deny", "{agent}: {value}");

@@ -281,8 +281,8 @@ pub(in crate::review) fn request(
     ctx.cwd = cwd.to_string_lossy().into_owned();
     if let Some(adapter) = context.agent.as_deref().and_then(crate::agents::find) {
         // No native tool envelope is available. Reuse the adapter's verified
-        // temporary roots and configuration boundaries without session files,
-        // skill libraries, or the server process's environment observations.
+        // temporary roots, configuration boundaries and shell home without
+        // session files, skill libraries, or other environment observations.
         let project = Path::new(&context.project_root);
         let scope = adapter.working_files(&Value::Null, project);
         // Session output the request names is readable, as the hook allows it
@@ -295,6 +295,7 @@ pub(in crate::review) fn request(
             read,
             write: scope.write,
             protected: scope.protected,
+            shell_home: scope.shell_home,
             ..Default::default()
         });
     }

@@ -447,6 +447,10 @@ Quote the word, as in `"logs/$name"`, when the value can contain them. Put
 braces around a name that a colon and a letter follow, quoted or not, as in
 `"${image}:latest"`. zsh reads the `:l` in `$image:latest` as an instruction to
 lowercase the value, so Shield treats the argument as unknown without them.
+On macOS and Linux, `~/` and `$HOME` stand for the `HOME` the agent runs hooks
+with, so `ls ~/Code/acme` is decided like the same command with the full path. A
+`HOME` set earlier in the command replaces it. Another user's folder, such as
+`~acme/`, stays unknown.
 Unresolved command arguments or unsupported control flow can separately require
 a rewrite or approval.
 Using `PATH` as the loop variable separately asks because it changes which

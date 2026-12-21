@@ -28,6 +28,25 @@ pub fn identifier(name: &str) -> bool {
 /// # Errors
 /// Reports malformed quoting or exhausted limits.
 pub fn literal_words(source: &str, dialect: Dialect) -> Result<Option<Vec<String>>, Error> {
+    decode(source, dialect, false)
+}
+
+/// Decode one `NAME=value` word that sets a variable. Shells match no
+/// filenames against such a value, so its unquoted wildcards are literal.
+pub(super) fn literal_assignment(source: &str, dialect: Dialect) -> Result<Option<String>, Error> {
+    Ok(decode(source, dialect, true)?.and_then(single))
+}
+
+/// The only word of a decoded token.
+pub(super) fn single(mut words: Vec<String>) -> Option<String> {
+    if words.len() == 1 { words.pop() } else { None }
+}
+
+fn decode(
+    source: &str,
+    dialect: Dialect,
+    literal_wildcards: bool,
+) -> Result<Option<Vec<String>>, Error> {
     let mut chars = source.chars().peekable();
     let mut quote = None;
     let mut word = String::new();
@@ -67,6 +86,7 @@ pub fn literal_words(source: &str, dialect: Dialect) -> Result<Option<Vec<String
                     started = true;
                 }
             }
+            (None, '*' | '?' | '[' | ']') if literal_wildcards => word.push(ch),
             // Tilde expansion is a word-prefix operation (or assignment value),
             // not an embedded character in ordinary arguments such as HEAD~3.
             (None, '~') if !word.is_empty() && !word.contains('=') => word.push(ch),

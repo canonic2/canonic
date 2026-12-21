@@ -1020,11 +1020,35 @@ fn default_temporary_access_fixture() {
         without_requests(&state)
     );
     assert!(!temp.path().join("new-unowned-name").exists());
+    if cfg!(unix) {
+        check_home_shortcut(root);
+    }
     check_skill_access(root);
     check_claude_memory_access(root);
     check_codex_plugin_and_memory_access(root);
     check_google_skill_access(root);
     check_google_session_access(root);
+}
+
+/// Hooks know the shell's home, so a shortcut to a folder outside the project
+/// is refused for that folder and not as a command Shield cannot read.
+fn check_home_shortcut(project: &Path) {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let folder = home.join("unapproved");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("file"), "acme").unwrap();
+    for agent in ["claude", "codex"] {
+        let absolute = call(project, agent, &format!("cat '{}/file'", folder.display()));
+        let shortcut = call(project, agent, "cat ~/unapproved/file");
+        let reason = |value: &Value| {
+            value["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        assert_eq!(denial_decision(&shortcut), "deny", "{agent}: {shortcut}");
+        assert_eq!(reason(&shortcut), reason(&absolute), "{agent}");
+    }
 }
 
 fn temporary_release_preview_matches_the_hook() {
@@ -1672,6 +1696,36 @@ fn working_files_resource_scope_covers_writes_but_not_read_only_or_foreign_paths
             "deny"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn home_shortcuts_decide_like_the_paths_they_name() {
+    let mut fixture = ScopedWorkingFiles::new();
+    let home = fixture.project.parent().unwrap().to_path_buf();
+    fixture.scope.shell_home = Some(home.to_str().unwrap().into());
+    let decide = |source: &str| {
+        fixture.evaluate(
+            &json!({"kind":"shell","dialect":"bash","source":source}),
+            true,
+        )["decision"]
+            .clone()
+    };
+    for (command, path, expected) in [
+        ("cat", "scratch/file", "allow"),
+        ("cat", "session-output/file", "allow"),
+        ("cat", "foreign/file", "deny"),
+        ("rm", "foreign/file", "ask"),
+        ("rm", "project/.shield/config.yml", "deny"),
+    ] {
+        let absolute = decide(&format!("{command} '{}'", home.join(path).display()));
+        assert_eq!(absolute, expected, "{command} {path}");
+        for shortcut in ["~/", "\"$HOME\"/"] {
+            let source = format!("{command} {shortcut}{path}");
+            assert_eq!(decide(&source), absolute, "{source}");
+        }
+    }
+    assert_ne!(decide("cat ~other/scratch/file"), "allow");
 }
 
 #[cfg(unix)]

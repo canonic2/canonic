@@ -735,6 +735,11 @@ Shield does not observe, so the user decides. `env -S`, other options, a value
 known only when it runs, such as `NAME="$VALUE"` or `NAME=$(…)`, and a name
 that is not a variable name keep their own review.
 
+Shells match no files against a value set before the command, so an unquoted
+`?`, `*` or `[` there is literal:
+`DATABASE_URL=postgresql://127.0.0.1/acme?schema=test npm test` is decided like
+the quoted form. After `env` the same text is an argument; quote it there.
+
 Assigning a variable that changes what a program runs asks and names the
 variable:
 

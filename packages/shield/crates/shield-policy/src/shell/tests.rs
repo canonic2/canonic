@@ -3532,6 +3532,45 @@ fn tilde_executable_uses_the_reported_shell_home_and_exact_argv_policy() {
                 "{reported:?} {source}: {result}"
             );
         }
+        // The host's HOME stands in only when the request reports no environment.
+        let files = crate::location::WorkingFiles {
+            shell_home: home.map(Into::into),
+            ..Default::default()
+        };
+        let empty = BTreeMap::new();
+        let other = BTreeMap::from([("HOME".into(), "/home/other".into())]);
+        // Working files need an absolute folder on every platform.
+        let folder = assert_fs::TempDir::new().unwrap();
+        let cwd = folder.path().to_str().unwrap();
+        for (environment, source, expected) in [
+            (None, command, "allow"),
+            (
+                None,
+                "\"$HOME/.cargo/bin/cargo\" nextest run --locked",
+                "allow",
+            ),
+            (
+                None,
+                "HOME=/home/other; ~/.cargo/bin/cargo nextest run --locked",
+                "deny",
+            ),
+            (None, "~/.cargo/{bin,lib}/cargo nextest run --locked", "ask"),
+            (Some(&empty), command, "ask"),
+            (Some(&other), command, "deny"),
+        ] {
+            let result = analyze_with_working_files(
+                source,
+                dialect,
+                cwd,
+                environment,
+                cwd,
+                &evaluator,
+                &|| Ok(()),
+                Some(&files),
+            )
+            .unwrap();
+            assert_eq!(result["decision"], expected, "{source}: {result}");
+        }
     }
 }
 

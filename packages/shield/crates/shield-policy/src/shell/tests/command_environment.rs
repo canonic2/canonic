@@ -626,6 +626,53 @@ fn literal_environment_is_decided_on_the_launched_command() {
 }
 
 #[test]
+fn unquoted_wildcards_in_assignment_values_decide_like_quoted_ones() {
+    let evaluator = packs(false);
+    for dialect in [Dialect::Posix, Dialect::Bash] {
+        for (source, expected) in [
+            (
+                format!("ACME_URL=postgresql://127.0.0.1:5432/main?schema=public {NEXTEST}"),
+                "allow",
+            ),
+            (
+                format!("ACME_GLOB=src/*.rs ACME_SET=[ab] {NEXTEST}"),
+                "allow",
+            ),
+            ("ACME_URL=http://acme?x=1 acme write".into(), "deny"),
+            // The value stays literal, but the variable still names code.
+            (format!("LD_PRELOAD=/tmp/acme?.so {NEXTEST}"), "ask"),
+            // Values the shell does expand keep their review.
+            (format!("ACME_URL=http://acme?x=$UNKNOWN {NEXTEST}"), "ask"),
+            // The substituted command keeps its own decision too.
+            (format!("ACME_URL=http://acme?x=$(id) {NEXTEST}"), "deny"),
+            (format!("ACME_DIR=~/acme? {NEXTEST}"), "ask"),
+        ] {
+            let result = analyze(&source, dialect, "/acme", "/acme", &evaluator).unwrap();
+            assert_eq!(result["decision"], expected, "{source}: {result}");
+        }
+    }
+    let source = format!("ACME_URL=http://acme?x=[1] {NEXTEST} ACME_LATER=a?b");
+    let result = analyze(&source, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap();
+    let words = result["structure"]["words"].as_array().unwrap();
+    assert_eq!(words[0]["literal"], "ACME_URL=http://acme?x=[1]");
+    // After the command name, the same text is an argument the shell globs.
+    assert!(words.last().unwrap()["literal"].is_null(), "{result}");
+}
+
+#[cfg(unix)]
+#[test]
+fn shells_match_no_files_against_assignment_values() {
+    let folder = assert_fs::TempDir::new().unwrap();
+    std::fs::write(folder.path().join("a1"), "acme").unwrap();
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", "X=a? /usr/bin/printenv X; Y=a[1]; printf '%s' \"$Y\""])
+        .current_dir(folder.path())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "a?\na[1]");
+}
+
+#[test]
 fn code_variables_ask_and_name_the_variable() {
     for tool in [false, true] {
         let evaluator = packs(tool);
