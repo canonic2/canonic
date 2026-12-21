@@ -889,6 +889,9 @@ pub(crate) fn project_label(source: &std::path::Path) -> String {
     )
 }
 
+/// Workspaces listed when a selector matches several.
+const SHOWN_MATCHES: usize = 8;
+
 impl Registry {
     /// An operation's workspace arguments: its own copy, or for a command operation
     /// that references its workspace, the workspace registration's.
@@ -915,6 +918,103 @@ impl Registry {
         workspace.id == selector
             || workspace.name == selector
             || (selector.contains('#') && self.address(workspace) == selector)
+    }
+
+    /// The one live workspace `selector` names.
+    pub(crate) fn live_workspace(&self, selector: &str) -> Result<&Workspace> {
+        let mut live = self
+            .workspaces
+            .values()
+            .filter(|workspace| workspace.removal.is_none() && self.selects(workspace, selector));
+        match (live.next(), live.next()) {
+            (Some(workspace), None) => Ok(workspace),
+            _ => Err(self.selection_refusal(selector)),
+        }
+    }
+
+    /// The one live workspace `selector` names, or the removed one with that exact
+    /// ID. A removed workspace's name can be reused, so its name never selects it.
+    pub(crate) fn recorded_workspace(&self, selector: &str) -> Result<&Workspace> {
+        self.live_workspace(selector).or_else(|error| {
+            self.workspaces
+                .get(selector)
+                .filter(|workspace| workspace.removal.is_some())
+                .ok_or(error)
+        })
+    }
+
+    /// Why `selector` selects no single workspace: nothing matches, only a removed
+    /// workspace does, or several do. The matching IDs are the way to select one.
+    pub(crate) fn selection_refusal(&self, selector: &str) -> Error {
+        let mut matches: Vec<_> = self
+            .workspaces
+            .values()
+            .filter(|workspace| self.selects(workspace, selector))
+            .collect();
+        matches.sort_by_key(|workspace| {
+            (
+                workspace.removal.is_some(),
+                std::cmp::Reverse(workspace.created_at),
+            )
+        });
+        let state = |workspace: &Workspace| {
+            if workspace.removal.is_some() {
+                "removed"
+            } else {
+                "registered"
+            }
+        };
+        let mut error = match matches.as_slice() {
+            [] => Error::new(
+                "workspace_not_found",
+                format!(
+                    "no workspace in this project matches {selector:?}; hub workspace list shows their names and IDs"
+                ),
+            ),
+            [only] if only.id == selector => Error::new(
+                "workspace_removed",
+                format!("workspace {selector} is removed"),
+            ),
+            [only] => Error::new(
+                "workspace_removed",
+                format!("{selector:?} names removed workspace {}", only.id),
+            ),
+            several => {
+                let shown: Vec<_> = several
+                    .iter()
+                    .take(SHOWN_MATCHES)
+                    .map(|workspace| format!("{} ({})", workspace.id, state(workspace)))
+                    .collect();
+                let more = several.len() - shown.len();
+                Error::new(
+                    "workspace_selection",
+                    format!(
+                        "{selector:?} matches {} workspaces, so an exact ID is needed: {}{}",
+                        several.len(),
+                        shown.join(", "),
+                        if more == 0 {
+                            String::new()
+                        } else {
+                            format!(" and {more} more")
+                        }
+                    ),
+                )
+            }
+        };
+        if !matches.is_empty() {
+            let shown: Vec<_> = matches
+                .iter()
+                .take(SHOWN_MATCHES)
+                .map(|workspace| {
+                    serde_json::json!({"workspace_id":workspace.id,
+                        "address":self.address(workspace),"state":state(workspace)})
+                })
+                .collect();
+            error
+                .context
+                .insert("matches".into(), serde_json::json!(shown));
+        }
+        error
     }
 
     /// Resolve an ID previously selected from this project as a registry key.

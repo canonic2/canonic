@@ -361,6 +361,9 @@ when the current directory is inside a registered checkout. A checkout
 nested inside another registered checkout, such as a workspace under
 `.gate/worktrees`, wins over the enclosing one. Outside every checkout, or inside
 two equally deep ones, they refuse with `workspace_selection`.
+A name that matches no workspace refuses with `workspace_not_found`. A name that
+only a removed workspace has refuses with `workspace_removed` and gives its ID.
+When a name matches several, the refusal lists their IDs so you can pass one.
 A retained managed checkout of a removed nested workspace reports
 `workspace_removed` instead of selecting the project root. Removing a borrowed
 attachment releases its directory to the enclosing workspace.

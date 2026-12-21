@@ -332,7 +332,12 @@ impl Scope {
                     ),
                 }
             }
-            Err(error) if error.code == "workspace_selection" => {
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "workspace_selection" | "workspace_not_found"
+                ) =>
+            {
                 Outcome::ResourceNotFound(uri.into())
             }
             Err(_) => failure("The committed task could not be read; retry or inspect task_show"),

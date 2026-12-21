@@ -988,6 +988,13 @@ fn errors_name_the_next_step_and_keep_the_code() {
         ),
         "hub: choose a workspace\n-> name a workspace; hub workspace list shows them\n  workspace_selection"
     );
+    // A refusal that lists the matching IDs needs no further hint.
+    let mut ambiguous = Error::new("workspace_selection", "several match: a, b");
+    ambiguous.context.insert("matches".into(), json!([]));
+    assert_eq!(
+        error(&ambiguous, Style::plain(false)),
+        "hub: several match: a, b\n  workspace_selection"
+    );
 }
 
 #[test]

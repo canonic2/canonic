@@ -125,7 +125,7 @@ fn schema(tool: &str, field: &str) -> Value {
             "description":format!("Report text for the orchestrator, up to {max_bytes} UTF-8 bytes. Reports grant no approval.")})
         }
         "workspace" => text(
-            "Workspace ID or name; defaults to the workspace whose checkout contains the server's working directory.",
+            "Workspace ID or name; defaults to the workspace checkout given as project, otherwise the one containing the server's working directory.",
         ),
         "kind" if tool == AGENT_RUN => json!({
             "enum": crate::features::agents::relay_kinds(),

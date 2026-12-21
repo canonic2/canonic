@@ -281,10 +281,7 @@ impl Engine {
                 .filter(|workspace| store.state.selects(workspace, selector))
                 .collect();
             let [workspace] = workspaces.as_slice() else {
-                return Err(Error::new(
-                    "workspace_selection",
-                    "select one workspace; use its exact ID from hub workspace list for reused names",
-                ));
+                return Err(store.state.selection_refusal(selector));
             };
             (*workspace).clone()
         };

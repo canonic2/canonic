@@ -63,7 +63,7 @@ fn workspace() -> Property {
     (
         "workspace",
         text(
-            "Workspace ID, name or project#workspace; defaults to the workspace containing the server's working directory.",
+            "Workspace ID, name or project#workspace; defaults to the workspace checkout given as project, otherwise the one containing the server's working directory.",
         ),
     )
 }

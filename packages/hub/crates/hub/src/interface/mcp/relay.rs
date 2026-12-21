@@ -490,7 +490,9 @@ impl RunInput {
                 "The relay prompt must contain text and hold at most 128 KiB",
             ));
         }
-        let workspace = workspaces::select_id(&root, arguments["workspace"].as_str())?;
+        let linked = super::selections::linked_workspace(arguments)?;
+        let workspace =
+            workspaces::select_id(&root, arguments["workspace"].as_str().or(linked.as_deref()))?;
         let kind = arguments["kind"].as_str().expect("validated kind");
         let adapter = crate::features::agents::adapter(kind)?;
         let agent = adapter.reporting_agent().ok_or_else(|| {

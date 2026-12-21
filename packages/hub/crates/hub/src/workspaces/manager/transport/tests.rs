@@ -542,7 +542,7 @@ fn retained_manager_uses_compatible_reads_for_new_compose_and_log_requests() {
         cursor,
     };
     let error = request(&root, page(None), false).unwrap_err();
-    assert_eq!(error.code, "workspace_selection", "{error}");
+    assert_eq!(error.code, "workspace_not_found", "{error}");
     let continued = request(&root, page(Some("continuation".into())), false).unwrap();
     assert_eq!(continued["legacy_page"], true);
     assert_eq!(

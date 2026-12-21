@@ -1261,7 +1261,7 @@ fn a_removed_workspace_is_forgotten_only_with_its_data_deleted() {
     );
     assert_eq!(
         forget(&manager, &[])["error"]["code"],
-        "workspace_selection"
+        "workspace_not_found"
     );
     // The journal stays valid across a restart, and the neighbor is unaffected.
     manager.stop();

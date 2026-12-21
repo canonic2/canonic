@@ -2019,34 +2019,17 @@ impl Engine {
         self.status_in(&version, selector)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Status combines one consistent runtime snapshot with compact workspace work metadata"
-    )]
     fn status_in(&self, version: &storage::Version, selector: &str) -> Result<Value> {
         let store = version;
-        let matches: Vec<_> = store
-            .state
-            .workspaces
-            .values()
-            .filter(|s| s.removal.is_none() && store.state.selects(s, selector))
-            .collect();
-        if matches.is_empty()
-            && let Some(workspace) = store.state.workspaces.get(selector)
-        {
+        let workspace = store.state.recorded_workspace(selector)?;
+        if workspace.removal.is_some() {
             return Ok(super::removal::tombstone_view(
                 &store.root,
                 &store.state,
                 workspace,
             ));
         }
-        if matches.len() != 1 {
-            return Err(Error::new(
-                "workspace_selection",
-                "select one unambiguous workspace name or ID",
-            ));
-        }
-        let workspace = matches[0].clone();
+        let workspace = workspace.clone();
         let operation = store.state.operations[&workspace.operation_id].clone();
         let root = store.root.clone();
         let poisoned = store.poisoned;

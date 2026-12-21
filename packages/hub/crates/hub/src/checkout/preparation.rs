@@ -97,21 +97,7 @@ impl Engine {
         }
         let workspace_id = {
             let store = lock(&self.store)?;
-            let matches: Vec<_> = store
-                .state
-                .workspaces
-                .values()
-                .filter(|workspace| {
-                    workspace.removal.is_none() && store.state.selects(workspace, selector)
-                })
-                .collect();
-            if matches.len() != 1 {
-                return Err(Error::new(
-                    "workspace_selection",
-                    "select one unambiguous registered workspace",
-                ));
-            }
-            matches[0].id.clone()
+            store.state.live_workspace(selector)?.id.clone()
         };
         let mutex = self.workspace_lock(&workspace_id)?;
         let guard = lock(&mutex)?;

@@ -24,24 +24,7 @@ fn workspace<'a>(
     if let Some(id) = crate::workspaces::model::exact_workspace_id(selector) {
         return state.workspace_by_id(id);
     }
-    let current: Vec<_> = state
-        .workspaces
-        .values()
-        .filter(|workspace| workspace.removal.is_none() && state.selects(workspace, selector))
-        .collect();
-    match current.as_slice() {
-        [workspace] => Ok(workspace),
-        [] => state.workspaces.get(selector).ok_or_else(|| {
-            Error::new(
-                "workspace_selection",
-                "select one unambiguous registered workspace",
-            )
-        }),
-        _ => Err(Error::new(
-            "workspace_selection",
-            "select one unambiguous registered workspace",
-        )),
-    }
+    state.recorded_workspace(selector)
 }
 
 fn selected<'a>(

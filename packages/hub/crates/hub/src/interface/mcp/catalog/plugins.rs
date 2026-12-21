@@ -11,7 +11,9 @@ pub(super) fn tools() -> Vec<Tool> {
     );
     let workspace = (
         "workspace",
-        text("Registered workspace; defaults to current checkout."),
+        text(
+            "Registered workspace; defaults to the workspace checkout given as project, otherwise the current checkout.",
+        ),
     );
     let binding = (
         "binding",
@@ -201,7 +203,9 @@ fn receipt_tools(workspace: Property, operation: Property) -> Vec<Tool> {
 fn workflow_tools() -> Vec<Tool> {
     let workspace = (
         "workspace",
-        text("Registered workspace; defaults to current checkout."),
+        text(
+            "Registered workspace; defaults to the workspace checkout given as project, otherwise the current checkout.",
+        ),
     );
     let operation = ("operation", text("Retained plugin operation ID."));
     let mut tools = receipt_tools(workspace.clone(), operation.clone());
