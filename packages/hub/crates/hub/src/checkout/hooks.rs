@@ -50,6 +50,11 @@ enum Step {
 }
 
 impl Progress {
+    /// Whether steps remain to run.
+    pub(crate) fn unfinished(&self) -> bool {
+        self.completed < self.steps.len()
+    }
+
     pub(crate) fn view(&self, failed: bool, cancelled: bool) -> Value {
         json!(self.steps.iter().enumerate().map(|(index, step)| {
             let status = if index < self.completed { "completed" }

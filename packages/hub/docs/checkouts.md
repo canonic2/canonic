@@ -123,8 +123,10 @@ choose one of their repositories. Attachment remains available without Git.
 Creation resolves and pins its base before acceptance. Fresh remote transport
 shares a 30-second budget, with provider observations admitted under the
 125-second reply deadline. After acceptance, CLI JSON creation waits up to five
-seconds for preparation; MCP can observe it for up to ten minutes. If that wait
-ends first, the reply returns the durable handle. In a terminal, the command
+seconds for preparation. An MCP call waits up to 100 seconds, counted from its
+start and including acceptance. If that wait
+ends first, the reply returns the durable handle and the
+[current step](mcp.md#continue-blocked-checkout-preparation). In a terminal, the command
 waits for the outcome. Ctrl+C stops waiting, not the creation.
 
 The project's background manager prepares every checkout, and creation starts it

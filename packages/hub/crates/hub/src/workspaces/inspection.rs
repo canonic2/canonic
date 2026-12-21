@@ -404,12 +404,15 @@ pub(crate) fn inspect(root: &Path, action: &Action) -> Result<Value> {
             .and_then(|id| state.workspaces.get(id))
             .filter(|workspace| workspace.removal.is_none())
     {
-        observe_agent_setup(
-            &mut value,
-            root,
-            workspace,
-            &state.operations[&workspace.operation_id],
-        );
+        // A checkout being deleted has no setup to repair.
+        if !super::removal::deletes_checkout(&value["removing"]) {
+            observe_agent_setup(
+                &mut value,
+                root,
+                workspace,
+                &state.operations[&workspace.operation_id],
+            );
+        }
         value["agents"] =
             super::inspection::status::agents(root, workspace, state.planning.get(&workspace.id));
     }
@@ -855,6 +858,11 @@ pub(super) fn workspace_view(
     );
     crate::checkout::preparation::view::decorate(
         &mut value, root, workspace, operation, false, false,
+    );
+    super::removal::show_unfinished(
+        &mut value,
+        workspace,
+        super::removal::unfinished(root, state, &workspace.id),
     );
     value["executions_total"] = json!(executions.len() + retained.executions);
     value["executions_tool"] = json!("process_list");

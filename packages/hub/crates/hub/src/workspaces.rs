@@ -98,6 +98,7 @@ pub(crate) fn workflow_apply(
 fn waiting_changed(previous: &serde_json::Value, next: &serde_json::Value) -> bool {
     previous["operation"]["phase"] != next["operation"]["phase"]
         || previous["preparation"]["outcome"] != next["preparation"]["outcome"]
+        || previous["preparation"]["step"] != next["preparation"]["step"]
         || previous["copying"] != next["copying"]
         || previous["operation"]["cleanup"]["results"] != next["operation"]["cleanup"]["results"]
 }
@@ -171,20 +172,30 @@ impl<'a> Wait<'a> {
 
     /// Refuses to start a deletion nobody waits for any more.
     pub(crate) fn admit_deletion(&self) -> Result<()> {
+        self.admit(
+            "the request was cancelled before a deletion started, so nothing was deleted; a confirmed removal may already have stopped the workspace's running work",
+            "the call reached its time limit before a deletion started, so nothing was deleted for this workspace, though a confirmed removal may already have stopped its running work; review it again",
+        )
+    }
+
+    /// Refuses to start a preparation when the call has no time left to return
+    /// its handle, such as the later items of a large batch.
+    pub(crate) fn admit_preparation(&self) -> Result<()> {
+        self.admit(
+            "the request was cancelled before this workspace was recorded, so nothing changed for it",
+            "the call reached its time limit before this workspace was recorded, so nothing changed for it; call again for this workspace",
+        )
+    }
+
+    fn admit(&self, cancelled: &str, expired: &str) -> Result<()> {
         if (self.stopped)() {
-            return Err(Error::new(
-                "cancelled",
-                "the request was cancelled before a deletion started, so nothing was deleted; a confirmed removal may already have stopped the workspace's running work",
-            ));
+            return Err(Error::new("cancelled", cancelled));
         }
         if self
             .deadline
             .is_some_and(|deadline| std::time::Instant::now() >= deadline)
         {
-            return Err(Error::new(
-                "wait_expired",
-                "the call reached its time limit before a deletion started, so nothing was deleted for this workspace, though a confirmed removal may already have stopped its running work; review it again",
-            ));
+            return Err(Error::new("wait_expired", expired));
         }
         Ok(())
     }
@@ -340,9 +351,21 @@ pub(crate) fn command_waiting(
     };
     ensure_single_selector(&cli.command)?;
     let outlives = outlives_command(&cli.command, wait);
-    let deletion = wait.filter(|_| outlives);
-    if let Some(wait) = deletion {
-        wait.admit_deletion()?;
+    let prepares = matches!(
+        cli.command,
+        Command::Workspace {
+            command: WorkspaceCommand::Create { .. }
+                | WorkspaceCommand::Attach { .. }
+                | WorkspaceCommand::Prepare { .. }
+        }
+    );
+    let admission = wait.filter(|_| outlives || prepares);
+    if let Some(wait) = admission {
+        if prepares {
+            wait.admit_preparation()?;
+        } else {
+            wait.admit_deletion()?;
+        }
     }
     if let Command::Trace { command } = &cli.command
         && command.all_projects()
@@ -939,7 +962,7 @@ pub(crate) fn command_waiting(
     ) || (root.join("format.json").exists()
         && !matches!(cli.command, Command::Manager { .. }));
     let mut result =
-        queue.run(|| request_with(&root, action.clone(), launch, !outlives, deletion))?;
+        queue.run(|| request_with(&root, action.clone(), launch, !outlives, admission))?;
     // An in-process operation ends with this command, so it is always followed
     // to its outcome and Ctrl+C ends it like any interrupted owner.
     #[cfg(unix)]
@@ -1155,6 +1178,10 @@ fn observe_shield(command: &crate::interface::cli::Command, result: &mut serde_j
         }
         _ => return,
     };
+    // A checkout being deleted has no enforcement to set up.
+    if removal::deletes_checkout(&view["removing"]) {
+        return;
+    }
     // Shield runs independently of the checkout's Hub publication.
     let Some(checkout) = view["checkout"]["path"].as_str().map(Path::new) else {
         return;
@@ -2174,7 +2201,7 @@ pub(crate) fn manager_available(root: &Path) -> bool {
 }
 
 /// [`request`], where `local` false keeps the work in a manager so it can
-/// continue after this command returns. `wait` bounds a deletion's admission; a
+/// continue after this command returns. `wait` bounds the admission; a
 /// request it cuts off is looked up by its ID.
 fn request_with(
     root: &Path,

@@ -746,6 +746,7 @@ impl Engine {
                     if workspace.removal.is_some() {return Ok(super::removal::tombstone_view(&store.root,&store.state,workspace));}
                     let operation=&store.state.operations[&workspace.operation_id];
                     let mut view=workspace_view(&store.root,store.poisoned,workspace,operation,self.orphan(operation),Observations::List)?;
+                    super::removal::show_unfinished(&mut view,workspace,unfinished_removal(&store,workspace));
                     view["address"]=json!(store.state.address(workspace));
                     view["work"]=crate::features::task::storage::summary(&store.state,&workspace.id);
                     self.runtime_view(&mut view,workspace.runtime_id.as_ref().and_then(|id|store.state.runs.get(id)));
@@ -1823,6 +1824,11 @@ impl Engine {
                 Observations::Progress
             },
         )?;
+        super::removal::show_unfinished(
+            &mut view,
+            workspace,
+            unfinished_removal(&version, workspace),
+        );
         view["address"] = json!(address);
         view["work"] = work;
         self.runtime_view(&mut view, runtime);
@@ -1916,6 +1922,7 @@ impl Engine {
                         .and_then(|id| state.runs.get(id))
                         .cloned(),
                     targets: target_summary(state, workspace, &self.manager_id),
+                    removing: unfinished_removal(&version, workspace),
                 })
                 .collect();
             (
@@ -1938,6 +1945,7 @@ impl Engine {
                     self.orphan(&listed.registration),
                     Observations::List,
                 )?;
+                super::removal::show_unfinished(&mut view, &listed.workspace, listed.removing);
                 view["address"] = json!(listed.address);
                 view["work"] = listed.work;
                 self.runtime_view(&mut view, listed.run.as_ref());
@@ -2019,6 +2027,38 @@ impl Engine {
         self.status_in(&version, selector)
     }
 
+    /// The workspace's own view with its agent setup, or its unfinished
+    /// removal in place of what that removal's deletions break.
+    fn live_view(
+        &self,
+        version: &storage::Version,
+        workspace: &Workspace,
+        operation: &Operation,
+    ) -> Result<Value> {
+        let removing = unfinished_removal(version, workspace);
+        // Provider and setup checks say nothing about a checkout being deleted.
+        let deleting = removing
+            .as_ref()
+            .is_some_and(super::removal::deletes_checkout);
+        let mut view = workspace_view(
+            &version.root,
+            version.poisoned,
+            workspace,
+            operation,
+            self.orphan(operation),
+            if deleting {
+                Observations::Progress
+            } else {
+                Observations::Full
+            },
+        )?;
+        if !deleting {
+            super::inspection::observe_agent_setup(&mut view, &version.root, workspace, operation);
+        }
+        super::removal::show_unfinished(&mut view, workspace, removing);
+        Ok(view)
+    }
+
     fn status_in(&self, version: &storage::Version, selector: &str) -> Result<Value> {
         let store = version;
         let workspace = store.state.recorded_workspace(selector)?;
@@ -2032,7 +2072,6 @@ impl Engine {
         let workspace = workspace.clone();
         let operation = store.state.operations[&workspace.operation_id].clone();
         let root = store.root.clone();
-        let poisoned = store.poisoned;
         let runtime = workspace
             .runtime_id
             .as_ref()
@@ -2089,16 +2128,7 @@ impl Engine {
             .get(&workspace.id)
             .map(|close| close.view(&store.state));
         let task = store.state.planning.get(&workspace.id).cloned();
-        let orphan = self.orphan(&operation);
-        let mut view = workspace_view(
-            &root,
-            poisoned,
-            &workspace,
-            &operation,
-            orphan,
-            Observations::Full,
-        )?;
-        super::inspection::observe_agent_setup(&mut view, &root, &workspace, &operation);
+        let mut view = self.live_view(store, &workspace, &operation)?;
         view["address"] = json!(address);
         self.runtime_view(&mut view, runtime.as_ref());
         merge_target_summary(&mut view, targets);
@@ -2164,6 +2194,7 @@ struct Listed {
     work: Value,
     run: Option<crate::execution::process::model::Run>,
     targets: Option<Value>,
+    removing: Option<Value>,
 }
 
 fn target_summary(
@@ -2358,6 +2389,15 @@ pub(crate) fn same_location(old: &Binding, new: &Binding) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// The workspace's unfinished removal, unless a failed state write leaves its
+/// progress unknown.
+fn unfinished_removal(version: &storage::Version, workspace: &Workspace) -> Option<Value> {
+    if version.poisoned {
+        return None;
+    }
+    super::removal::unfinished(&version.root, &version.state, &workspace.id)
 }
 
 /// Progress checks native directory identity; explicit reads may inspect Git.

@@ -691,6 +691,20 @@ mod tests {
                 assert_eq!(refused["error"]["code"], code, "{refused}");
             }
         }
+        // A creation with no time left to return its handle records nothing.
+        let items = ["gamma", "delta"].map(|name| {
+            let cli = parse(&["--project", root, "workspace", "create", name]);
+            (name.to_owned(), cli)
+        });
+        let stopped = || false;
+        let wait = workspaces::Wait::new(std::time::Duration::ZERO, &stopped);
+        let created = run_commands(None, items.to_vec(), Some(&wait));
+        for item in 0..2 {
+            let code = &created["results"][item]["error"]["code"];
+            assert_eq!(code, "wait_expired", "{created}");
+        }
+        let listed = crate::envelope(&parse(&["--project", root, "workspace", "list"]));
+        assert!(!listed.to_string().contains("gamma"), "{listed}");
         // Cancelling during the repeated review is seen before admission.
         let single = ["--project", root, "workspace", "remove", "alpha"];
         let review = crate::envelope(&parse(&single));

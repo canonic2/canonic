@@ -595,7 +595,7 @@ fn list(data: &Value, include_removed: bool, style: Style) -> String {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for workspace in &workspaces {
         *counts
-            .entry(text(&workspace["state"]).to_owned())
+            .entry(listed_state(workspace).to_owned())
             .or_default() += 1;
     }
     let summary = counts
@@ -620,6 +620,14 @@ fn list(data: &Value, include_removed: bool, style: Style) -> String {
     out.trim_end().to_owned()
 }
 
+/// The runtime state, or `removing` while a removal runs.
+fn listed_state(workspace: &Value) -> &str {
+    if workspace["removing"]["step"].is_string() {
+        return "removing";
+    }
+    text(&workspace["state"])
+}
+
 /// Recorded work progress stays visible independently of runtime activity.
 fn workspace_table(workspaces: &[Value], style: Style) -> String {
     let width = workspaces
@@ -631,7 +639,7 @@ fn workspace_table(workspaces: &[Value], style: Style) -> String {
         + 3;
     let states = workspaces
         .iter()
-        .map(|s| text(&s["state"]).chars().count())
+        .map(|s| listed_state(s).chars().count())
         .max()
         .unwrap_or(0)
         .max("RUNTIME".len())
@@ -665,7 +673,7 @@ fn workspace_table(workspaces: &[Value], style: Style) -> String {
     );
     for workspace in workspaces {
         let name = address(workspace);
-        let state = text(&workspace["state"]);
+        let state = listed_state(workspace);
         let padding = width.saturating_sub(name.chars().count());
         let _ = writeln!(
             out,

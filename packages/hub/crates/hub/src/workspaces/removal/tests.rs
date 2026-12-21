@@ -1850,6 +1850,67 @@ mod git {
         let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
         f.wait_crash("cleanup_after_checkout");
         assert!(!repository.path("alpha").exists());
+        // The deleted checkout reads as a running removal, live and saved, not
+        // as a broken workspace to repair, set up or prepare again.
+        let status = Action::Status {
+            workspace: workspace.clone(),
+        };
+        let live = f.call(status.clone()).unwrap();
+        let saved = crate::workspaces::inspection::inspect(&f.root, &status).unwrap();
+        let list = f.call(Action::List { removed: false }).unwrap();
+        let listed = list["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|listed| listed["id"] == workspace.as_str())
+            .unwrap()
+            .clone();
+        for view in [&live, &saved, &listed] {
+            let removing = &view["removing"];
+            assert_eq!(
+                removing["operation_id"], admitted["operation"]["id"],
+                "{view}"
+            );
+            assert_eq!(removing["step"], "Finishing the removal", "{removing}");
+            assert_eq!(removing["next_actions"][0]["tool"], "operation_show");
+            assert_eq!(view["state"], "stopped", "{view}");
+            assert_eq!(view["checkout_observation"], "unobserved", "{view}");
+            for fault in [
+                "checkout_problem",
+                "agent_setup",
+                "diagnostics",
+                "preparation",
+            ] {
+                assert!(view.get(fault).is_none(), "{fault}: {view}");
+            }
+        }
+        let summary = crate::checkout::preparation::view::summary(&live).unwrap();
+        assert!(summary.contains("is being removed"), "{summary}");
+        let mut state = storage::Store::snapshot(&f.root).unwrap();
+        let record = state.workspaces.get(&workspace).unwrap().clone();
+        let broken = |removing: Value| {
+            let mut view = serde_json::json!({"id":workspace,"state":"recovery_required",
+                "checkout_problem":{"code":"gate_changed"}});
+            crate::workspaces::removal::show_unfinished(&mut view, &record, Some(removing));
+            view
+        };
+        // A removal that keeps the checkout did not cause the checkout's fault.
+        let mut keeping = live["removing"].clone();
+        keeping["deletes_checkout"] = false.into();
+        let kept = broken(keeping);
+        assert_eq!(kept["checkout_problem"]["code"], "gate_changed", "{kept}");
+        assert_eq!(kept["state"], "recovery_required", "{kept}");
+        assert!(kept["removing"]["step"].is_string(), "{kept}");
+        // One that needs recovery is named beside the faults it left.
+        let id = admitted["operation"]["id"].as_str().unwrap();
+        state.operations.get_mut(id).unwrap().phase = Phase::RecoveryRequired;
+        let removing = crate::workspaces::removal::unfinished(&f.root, &state, &workspace).unwrap();
+        assert_eq!(removing["operation_id"], id);
+        assert_eq!(removing["phase"], "recovery_required");
+        let stuck = broken(removing);
+        assert!(stuck.get("checkout_problem").is_some(), "{stuck}");
+        let summary = crate::checkout::preparation::view::summary(&stuck).unwrap();
+        assert!(summary.contains("did not finish"), "{summary}");
         git(
             &repository.source,
             &["commit", "--allow-empty", "-m", "new source commit"],

@@ -780,7 +780,7 @@ pub(crate) fn request_with(
     request_waiting(root, action, launch, local, None)
 }
 
-/// [`request_with`] for a deletion: `wait` is checked again before each send,
+/// [`request_with`] for a deletion or preparation: `wait` is checked again before each send,
 /// because starting a manager can outlast it, and shortens the reply deadline.
 pub(crate) fn request_waiting(
     root: &Path,
@@ -925,7 +925,15 @@ fn send_request(
         });
         client::call(&runtime, envelope, &options(deadline))
     };
-    let still_waited = || wait.map_or(Ok(()), crate::workspaces::Wait::admit_deletion);
+    let prepares = matches!(
+        action,
+        Action::Create { .. } | Action::Attach { .. } | Action::Prepare { .. }
+    );
+    let still_waited = || match wait {
+        Some(wait) if prepares => wait.admit_preparation(),
+        Some(wait) => wait.admit_deletion(),
+        None => Ok(()),
+    };
     // Send to a serving manager directly. Absent, starting and draining are
     // definite refusals before admission, so falling back cannot repeat work.
     // Without an endpoint no manager serves; a directory Hub never prepared
