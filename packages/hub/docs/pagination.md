@@ -16,8 +16,8 @@ the transport limit.
 `process list` and `process_list` default to 10 items and use a 24 KiB
 page budget with current managers. A compatible older manager can apply its
 legacy 256 KiB budget to the unfiltered list. Use `--running` or `running: true`
-to list running executions and ready, running or degraded services and
-generations supervised by the current manager. The filtered list is empty when
+to list executions, services and generations the current manager is starting
+or running. The filtered list is empty when
 the project has no manager.
 If the manager is starting or draining, Hub returns `manager_unavailable`.
 Retry the filter after the transition.

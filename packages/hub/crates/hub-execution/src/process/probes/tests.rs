@@ -42,7 +42,11 @@ fn http_attempt_obeys_a_shorter_readiness_budget() {
     let result = answer_until(port, Some("/"), Instant::now() + Duration::from_millis(50));
     release.send(()).unwrap();
     server.join().unwrap();
-    assert_eq!(result.unwrap_err().code, "runtime_probe");
+    let error = result.unwrap_err();
+    assert_eq!(error.code, "runtime_probe");
+    assert!(unanswered(&error));
+    // The listener is gone, so the next attempt is refused rather than late.
+    assert!(!unanswered(&answer(port, Some("/")).unwrap_err()));
 }
 
 #[test]

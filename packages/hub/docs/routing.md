@@ -93,6 +93,11 @@ route as `suspended` if its endpoint or dependencies lose readiness or the
 gateway worker cannot serve that route. A ready direct URL remains available
 when only the gateway route is unavailable.
 
+A service that is too busy to answer its readiness check in time keeps its
+route, as long as it still listens on its port. If its answers stay late for the
+whole readiness timeout (`timeout_ms`), Hub suspends the route until it answers
+again.
+
 Browsers resolve `*.localhost` to loopback themselves. Command-line clients may
 not; send the host explicitly, for example
 `curl -H 'Host: web.s0123456789ab.localhost:4780' http://127.0.0.1:4780/`.

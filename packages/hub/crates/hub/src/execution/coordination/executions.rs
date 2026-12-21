@@ -435,41 +435,52 @@ impl Engine {
             .recipe
             .select(targets, detach)
             .map_err(|error| failed(graph_error(&error)))?;
-        let TargetResources {
-            root,
-            root_id,
-            before,
-        } = self.target_resources(&workspace, &selected)?;
-        let planned = TargetPlanner::new(TargetPlanInputs {
-            engine: self,
-            workspace: &workspace,
-            config: &config,
-            selected: &selected,
-            environment,
-            request,
-            detach,
-            check_only: false,
-            show_private,
-            deadline,
-            root,
-            root_id,
-            before,
-        })?
-        .build()?;
-        self.admit_targets(
-            TargetCommitContext {
+        loop {
+            let TargetResources {
+                root,
+                root_id,
+                before,
+            } = self.target_resources(&workspace, &selected)?;
+            let planned = TargetPlanner::new(TargetPlanInputs {
+                engine: self,
                 workspace: &workspace,
                 config: &config,
                 selected: &selected,
-                request,
-                digest: &digest,
-                detach,
                 environment,
-                file,
+                request,
+                detach,
+                check_only: false,
+                show_private,
                 deadline,
-            },
-            planned,
-        )
+                root,
+                root_id,
+                before,
+            })?
+            .build()?;
+            #[cfg(test)]
+            self.pause_runtime_commit()?;
+            let admitted = self.admit_targets(
+                TargetCommitContext {
+                    workspace: &workspace,
+                    config: &config,
+                    selected: &selected,
+                    request,
+                    digest: &digest,
+                    detach,
+                    environment,
+                    file,
+                    deadline,
+                },
+                planned,
+            );
+            match admitted {
+                // A service this plan was going to reuse finished stopping while
+                // it was being planned. Plan again to start a new generation;
+                // the planning deadline still bounds the request.
+                Err(error) if error.code == "generation_conflict" => {}
+                admitted => return admitted,
+            }
+        }
     }
 
     /// Freeze the incoming Compose models while the existing execution can still serve.
@@ -2036,6 +2047,11 @@ impl<'a> TargetPlanner<'a> {
                     .chain(archived.iter().flat_map(|bundle| bundle.runs.values())),
                 &workspace.released_volumes,
             )?;
+            if !inputs.check_only
+                && let Some(admitted) = existing.and_then(|id| store.state.node_plans.get(id))
+            {
+                compose::keep_admitted_volumes(&mut plan, admitted);
+            }
             drop(store);
             if existing.is_none() && !inputs.check_only {
                 let checked = compose::check_planned_volumes(&plan, deadline, &cancelled);

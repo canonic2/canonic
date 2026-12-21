@@ -666,7 +666,7 @@ pub enum ProcessCommand {
     List {
         #[arg(short = 'w', long)]
         workspace: Option<String>,
-        /// Show only running work supervised by the current manager.
+        /// Show only starting or running work supervised by the current manager.
         #[arg(long)]
         running: bool,
         #[command(flatten)]

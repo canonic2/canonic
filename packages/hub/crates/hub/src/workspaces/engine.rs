@@ -94,6 +94,9 @@ pub(crate) struct Engine {
     /// Test-only rendezvous between workspace selection and execution admission.
     #[cfg(test)]
     pub(crate) runtime_admission_pause: Mutex<Option<Arc<std::sync::Barrier>>>,
+    /// Test-only rendezvous, taken once, between target planning and its commit.
+    #[cfg(test)]
+    pub(crate) runtime_commit_pause: Mutex<Option<Arc<std::sync::Barrier>>>,
     /// Test-only rendezvous at content I/O boundaries, outside the store lock.
     #[cfg(test)]
     pub(crate) content_io_hook: Mutex<Option<crate::features::task::coordination::ContentIoHook>>,
@@ -560,6 +563,8 @@ impl Engine {
             content_io_hook: Mutex::new(None),
             #[cfg(test)]
             runtime_admission_pause: Mutex::new(None),
+            #[cfg(test)]
+            runtime_commit_pause: Mutex::new(None),
             #[cfg(test)]
             preparation_hook: Mutex::new(None),
         })

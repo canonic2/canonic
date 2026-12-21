@@ -653,6 +653,49 @@ fn occupied_gateway_ports_dead_upstreams_and_manager_restart_never_fall_back() {
 }
 
 #[test]
+fn a_route_stays_available_while_its_service_answers_readiness_late() {
+    // While `busy` exists the readiness path never answers; other paths do.
+    // `late` counts the readiness requests Hub gave up on.
+    let app = "const fs=require('fs');let late=0;require('http').createServer((q,s)=>{if(q.url==='/whoami'&&fs.existsSync('busy')){s.on('close',()=>fs.writeFileSync('late',String(++late)));return;}s.end('ok');}).listen(Number(process.env.WEB_PORT),'127.0.0.1')";
+    let mut recipe = recipe();
+    recipe["services"]["web"]["command"] = json!([node(), "-e", app]);
+    let routed = Routed::with(&recipe, &[]);
+    routed.start("acme");
+    let host = routed.host("acme", "web");
+    let checkout = &routed.runtime.manager.checkout;
+    fs::write(checkout.join("busy"), "").unwrap();
+    let phase = || {
+        routed.runtime.call(&["workspace", "show", "-w", "acme"])["instances"][0]["phase"].clone()
+    };
+    let deadline = Instant::now() + Duration::from_mins(1);
+    let mut served_late = 0;
+    loop {
+        // The route is suspended just before the phase is published, so a
+        // response counts only between two reads that both say ready.
+        let before = phase();
+        let status = request(routed.gateway, &host, "/").status;
+        let late = checkout.join("late").exists();
+        let after = phase();
+        if after == "degraded" {
+            break;
+        }
+        assert_eq!((&before, &after), (&json!("ready"), &json!("ready")));
+        assert_eq!(status, 200);
+        served_late += u32::from(late);
+        assert!(Instant::now() < deadline, "readiness loss never expired");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(served_late > 0, "no readiness request ran out of time");
+    assert_eq!(request(routed.gateway, &host, "/").status, 503);
+    fs::remove_file(checkout.join("busy")).unwrap();
+    routed
+        .runtime
+        .wait(|s| s["instances"][0]["phase"] == "ready");
+    assert_eq!(request(routed.gateway, &host, "/").status, 200);
+    routed.stop("acme");
+}
+
+#[test]
 fn routes_withdraw_when_any_dependency_in_their_closure_fails() {
     let api = "require('http').createServer((q,s)=>s.end('api')).listen(Number(process.env.API_PORT),'127.0.0.1')";
     let mut recipe = recipe();

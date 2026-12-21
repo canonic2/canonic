@@ -387,6 +387,17 @@ impl Engine {
         Ok(())
     }
 
+    #[cfg(test)]
+    #[cfg(unix)]
+    pub(crate) fn pause_runtime_commit(&self) -> Result<()> {
+        let pause = lock(&self.runtime_commit_pause)?.take();
+        if let Some(pause) = pause {
+            pause.wait();
+            pause.wait();
+        }
+        Ok(())
+    }
+
     pub(crate) fn runtime_view(&self, view: &mut Value, run: Option<&Run>) {
         if let Some(run) = run {
             view["generation_id"] = json!(run.id);

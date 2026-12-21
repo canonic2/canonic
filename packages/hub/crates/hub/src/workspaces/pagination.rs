@@ -389,14 +389,20 @@ fn process_rows<'a>(
         (Some(_), None) => Some((Tag::Live, "")),
         (None, workspace) => workspace.map(|id| (Tag::Workspace, id)),
     };
-    // Without a manager filter every record is kept; with one, only live work
-    // that manager supervises in the selected workspace.
+    // Without a manager filter every record is kept; with one, only work that
+    // manager is starting or running in the selected workspace.
     let keep =
         move |live: bool, owner: &str| running_in.is_none_or(|manager| live && manager == owner);
     process_records(&state.executions.executions, index, kind_start(start, 'e'))
         .filter(move |(_, execution)| {
             keep(
-                execution.phase == ExecutionPhase::Running,
+                matches!(
+                    execution.phase,
+                    ExecutionPhase::Accepted
+                        | ExecutionPhase::Planning
+                        | ExecutionPhase::Waiting
+                        | ExecutionPhase::Running
+                ),
                 &execution.manager_id,
             )
         })
@@ -407,7 +413,11 @@ fn process_rows<'a>(
                     keep(
                         matches!(
                             instance.phase,
-                            InstancePhase::Ready | InstancePhase::Running | InstancePhase::Degraded
+                            InstancePhase::Preparing
+                                | InstancePhase::Starting
+                                | InstancePhase::Ready
+                                | InstancePhase::Running
+                                | InstancePhase::Degraded
                         ),
                         &instance.manager_id,
                     )
@@ -419,7 +429,12 @@ fn process_rows<'a>(
                 .filter(move |(_, run)| {
                     keep(
                         !run.stop_requested
-                            && matches!(run.state, RuntimeState::Running | RuntimeState::Degraded),
+                            && matches!(
+                                run.state,
+                                RuntimeState::Starting
+                                    | RuntimeState::Running
+                                    | RuntimeState::Degraded
+                            ),
                         &run.manager_id,
                     )
                 })
@@ -871,6 +886,59 @@ mod tests {
             insert(&mut state, 1025 + number, "neighbor");
         }
         read_page(&state);
+    }
+
+    #[test]
+    fn running_process_page_includes_work_that_is_still_starting() {
+        use crate::execution::graph::{Execution, Instance};
+        use crate::execution::process::model::Run;
+
+        let listed = |execution: &str, instance: &str, run: &str| {
+            let id = format!("{:032x}", 1);
+            let execution: Execution = serde_json::from_value(json!({
+                "id":id, "operation_id":id, "workspace_id":"workspace", "manager_id":"manager",
+                "request_digest":"", "detached":true, "phase":execution, "roots":{}, "nodes":[],
+                "service_references":[], "references_released":false, "reason":null, "failure":null
+            }))
+            .unwrap();
+            let instance: Instance = serde_json::from_value(json!({
+                "id":id, "creator_execution":id, "workspace_id":"workspace", "manager_id":"manager",
+                "target":"web", "kind":"service", "fingerprint":"", "dependencies":{},
+                "service_references":[], "phase":instance, "exit_code":null, "failure":null,
+                "cleanup_errors":[]
+            }))
+            .unwrap();
+            let run: Run = serde_json::from_value(json!({
+                "id":id, "workspace_id":"workspace", "operation_id":id, "manager_id":"manager",
+                "plan_path":"plan.json", "plan_digest":"digest", "inputs_digest":"digest",
+                "environment_digest":"digest", "environment_keys":[], "state":run,
+                "stop_requested":false, "services":{}, "cleanup_errors":[]
+            }))
+            .unwrap();
+            let mut state = Registry::default();
+            state.executions.executions.insert(id.clone(), execution);
+            state.executions.instances.insert(id.clone(), instance);
+            state.runs.insert(id, run);
+            let page = Arguments::default();
+            let query = Query {
+                name: "process_list_running",
+                workspace: None,
+                page: &page,
+                filters: &Filters::default(),
+                removed: false,
+            };
+            let result = read(Path::new("fixture"), &state, query, Some("manager")).unwrap();
+            result["items"].as_array().unwrap().len()
+        };
+        assert_eq!(listed("accepted", "preparing", "starting"), 3);
+        assert_eq!(listed("planning", "preparing", "starting"), 3);
+        assert_eq!(listed("waiting", "starting", "starting"), 3);
+        assert_eq!(listed("running", "ready", "running"), 3);
+        assert_eq!(listed("stopping", "stopping", "stopping"), 0);
+        assert_eq!(
+            listed("failed", "recovery_required", "recovery_required"),
+            0
+        );
     }
 
     #[test]

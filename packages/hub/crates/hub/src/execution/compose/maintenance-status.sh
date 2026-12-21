@@ -7,11 +7,28 @@ if test "$mode" = cancel; then
     umask 077
     test -d "$d" || mkdir "$d" || exit 125
     touch "$d/cancel" || exit 125
+    : >>"$d/stdout"
+    : >>"$d/stderr"
+    # A command can delete this folder and keep running. Its supervising timeout
+    # still names the folder in its arguments, so restore the anchor from there.
+    if test ! -f "$d/anchor"; then
+        set +f
+        for p in /proc/[0-9]*; do
+            { c=$(cat "$p/cmdline"); } 2>/dev/null || continue
+            case $c in timeout--kill-after=*"hub$d"*) ;; *) continue;; esac
+            s=$(cat "$p/stat" 2>/dev/null) || continue
+            s=${s##*) }
+            set -- $s
+            test "$3" = "${p##*/}" || continue
+            printf '%s %s\n' "$3" "${20}" >"$d/anchor.restored"
+            mv "$d/anchor.restored" "$d/anchor" || exit 125
+            break
+        done
+        set -f
+    fi
     # One atomic claim fences a wrapper that has not started, including late
     # daemon delivery after Hub lost the Docker client's response.
-    if mkdir "$d/claim" 2>/dev/null; then
-        : >"$d/stdout"
-        : >"$d/stderr"
+    if mkdir "$d/claim" 2>/dev/null && test ! -f "$d/anchor"; then
         printf '130\n' >"$d/done"
     fi
 fi
