@@ -84,6 +84,11 @@ Canonic is proprietary. See [LICENSE](LICENSE).
 [modern-screenshot](https://github.com/qq15725/modern-screenshot) (MIT, ©
 qq15725).
 
+The server includes an unmodified copy of
+[axe-core](https://github.com/dequelabs/axe-core) 4.14.1 (© Deque Systems,
+Inc.), under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/).
+Its source is available from that repository.
+
 The bundled Node includes its license in `server/node/runtime/runtime.tar.gz`,
 preserved where it is unpacked. The browser runtime is built on the Chromium
 Embedded Framework (BSD) and Chromium. Its archive, which Workbench downloads
