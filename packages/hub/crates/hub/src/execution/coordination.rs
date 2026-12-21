@@ -96,21 +96,7 @@ pub(crate) fn select_workspace(
     state: &crate::workspaces::model::Registry,
     selector: &str,
 ) -> Result<Workspace> {
-    let matches: Vec<_> = state
-        .workspaces
-        .values()
-        .filter(|s| s.removal.is_none() && state.selects(s, selector))
-        .collect();
-    if matches.is_empty() && state.workspaces.contains_key(selector) {
-        return Err(Error::new("workspace_removed", "the workspace is removed"));
-    }
-    if matches.len() != 1 {
-        return Err(Error::new(
-            "workspace_selection",
-            "select one unambiguous workspace",
-        ));
-    }
-    Ok(matches[0].clone())
+    state.live_workspace(selector).cloned()
 }
 
 /// The checkout's version 2 recipe for exec and shell, from `file` when given,

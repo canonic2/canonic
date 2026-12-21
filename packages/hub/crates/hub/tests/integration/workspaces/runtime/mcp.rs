@@ -14,7 +14,7 @@ fn web_running(status: &Value) -> bool {
 }
 
 #[test]
-fn process_exec_requires_workspace_for_a_different_linked_checkout() {
+fn a_linked_checkout_given_as_project_selects_its_workspace() {
     let runtime = Runtime::new(json!({"version":2}));
     let manager = &runtime.manager;
     let other = manager.checkout.with_file_name("other");
@@ -31,36 +31,63 @@ fn process_exec_requires_workspace_for_a_different_linked_checkout() {
         json!({"elicitation":{"form":{}}}),
     );
 
-    let command = ["/usr/bin/touch", "exec-marker"];
+    // The server's folder selects another workspace, or none.
     let mut no_default = Client::start(
         &manager.root,
         manager.project.parent().unwrap(),
         json!({"elicitation":{"form":{}}}),
     );
     for connection in [&mut client, &mut no_default] {
-        let id = connection.request("process_exec", json!({"project":other,"command":command}));
-        let reply = connection.recv();
-        assert_eq!(
-            reply["id"], id,
-            "expected a tool result without elicitation: {reply}"
+        let shown = connection.call("task_show", json!({"project":other}));
+        assert_eq!(shown["data"]["workspace_id"], other_id, "{shown}");
+        let summary = connection.call("task_show", json!({"project":other,"section":"summary"}));
+        assert_eq!(summary["data"]["workspace_id"], other_id, "{summary}");
+        let noted = connection.call(
+            "task_note_add",
+            json!({"project":other,"if_revision":shown["data"]["revision"],"text":"linked note"}),
         );
-        let error = &reply["result"]["structuredContent"]["error"];
-        assert_eq!(error["code"], "workspace_required", "{reply}");
-        assert_eq!(error["context"]["workspace_id"], other_id, "{reply}");
+        assert_eq!(noted["ok"], true, "{noted}");
+        let status = connection.call("workspace_show", json!({"project":other}));
+        assert_eq!(status["data"]["id"], other_id, "{status}");
+        let removal = connection.call("workspace_remove_preview", json!({"project":other}));
+        assert_eq!(removal["data"]["workspace"]["id"], other_id, "{removal}");
+        // Every workspace's steps stay available through a checkout.
+        let steps = connection.call("task_step_next", json!({"project":other,"all":true}));
+        assert_eq!(steps["ok"], true, "{steps}");
     }
     assert!(no_default.close().success());
+    let notes = |client: &mut Client, workspace: &str| {
+        client.call(
+            "task_show",
+            json!({"workspace":workspace,"section":"notes"}),
+        )["data"]
+            .to_string()
+            .matches("linked note")
+            .count()
+    };
+    assert_eq!(notes(&mut client, "other"), 2);
+    assert_eq!(notes(&mut client, "acme"), 0);
+    // A stop still needs an explicit target.
+    let stop = client.call("process_stop", json!({"project":other}));
+    assert_eq!(stop["error"]["code"], "invocation", "{stop}");
 
     let copy = manager.checkout.with_file_name("copied-checkout");
     let link = ".hub/local/workspace.json";
     fs::create_dir_all(copy.join(".hub/local")).unwrap();
     fs::copy(manager.checkout.join(link), copy.join(link)).unwrap();
-    let result = client.call("process_exec", json!({"project":copy,"command":command}));
-    assert_eq!(result["error"]["code"], "workspace_link", "{result}");
+    let command = ["/usr/bin/touch", "exec-marker"];
+    for (tool, arguments) in [
+        ("process_exec", json!({"project":copy,"command":command})),
+        ("task_show", json!({"project":copy})),
+    ] {
+        let result = client.call(tool, arguments);
+        assert_eq!(result["error"]["code"], "workspace_link", "{result}");
+    }
     assert!(!manager.checkout.join("exec-marker").exists());
-    assert!(!other.join("exec-marker").exists());
     assert!(!copy.join("exec-marker").exists());
 
     for (selection, expected) in [
+        (json!({"project":other}), &other),
         (json!({"project":other,"workspace":"other"}), &other),
         (
             json!({"project":other,"workspace":"acme"}),

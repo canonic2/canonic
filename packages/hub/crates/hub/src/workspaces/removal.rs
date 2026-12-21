@@ -420,10 +420,7 @@ impl Engine {
             .filter(|workspace| store.state.selects(workspace, selector))
             .collect();
         let [workspace] = matches.as_slice() else {
-            return Err(Error::new(
-                "workspace_selection",
-                "select one unambiguous workspace name, project#workspace address or ID; use the exact ID from hub workspace list for reused names",
-            ));
+            return Err(store.state.selection_refusal(selector));
         };
         let workspace = (*workspace).clone();
         drop(store);
@@ -667,10 +664,7 @@ impl Engine {
                 ));
             }
         }
-        Err(Error::new(
-            "workspace_selection",
-            "select one unambiguous workspace name, project#workspace address or ID",
-        ))
+        Err(store.state.selection_refusal(selector))
     }
 
     fn retire(&self, workspace: &Workspace, request: &str) -> Result<Value> {

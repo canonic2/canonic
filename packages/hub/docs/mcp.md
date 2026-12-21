@@ -192,6 +192,13 @@ Tools take the CLI's options as snake_case arguments, such as `workspace`,
 `--project`; omit it when the server's working directory already selects the
 intended project. Documentation tools take only the arguments below.
 
+A tool that acts on a workspace uses the one you name in `workspace`. Without
+it, the tool uses the workspace whose checkout folder you pass as `project`,
+then the workspace that contains the server's working directory. The project's
+main folder selects only the project. A folder whose workspace link doesn't
+match its registration returns `workspace_link`. `process_stop` always needs an
+explicit target.
+
 `workspace_create` without `from` uses the configured or remote default integration
 branch and fetches it before pinning its commit. Use `from: "HEAD"` for committed
 local work, with `source: "feature"` to resolve it in a registered workspace.
@@ -787,11 +794,7 @@ Legacy hosts use server-originated forms while the original request stays open.
 - `process_exec` runs one program in the workspace's environment and returns its exit
   status with the end of its stdout and stderr (`output_bytes`, 16 KiB by
   default). It waits until the program exits or the call is cancelled; pass
-  `timeout_ms` to set a deadline. If `project` points to a
-  linked checkout that the server's working directory does not select, pass
-  `workspace` explicitly. Without it, the call returns `workspace_required`
-  before running the command. A link that no longer matches its registration
-  returns `workspace_link`.
+  `timeout_ms` to set a deadline.
 - `process_stop` needs exactly one of `workspace` and `execution`; without either it
   returns `invocation`. With `workspace` it stops every execution of that workspace,
   including ones started in a terminal. Only workspace-wide stop accepts
@@ -890,7 +893,10 @@ its built-in approvals.
 | --- | --- |
 | `invalid_arguments` | A required argument is missing, or an argument has the wrong type, an out-of-range value or an unknown name; nothing ran. |
 | `invocation` | The arguments combine options the CLI refuses together, or one needs another, as the message names; nothing ran. |
-| `workspace_selection` | No registered checkout contains the server's folder; pass `workspace`. |
+| `workspace_selection` | No registered checkout contains the server's folder, so pass `workspace`; or the name matches several workspaces, so pass one of the IDs in the message. |
+| `workspace_not_found` | No workspace in the project has that ID, name or address. Call `workspace_list` to find it. |
+| `workspace_removed` | The name or ID belongs to a removed workspace. The message gives its ID, which `workspace_show` and `workspace_remove` still accept. |
+| `workspace_link` | The folder given as `project` links to a workspace registered at another path. Pass `workspace`. |
 | `selection_changed` | Ask for a fresh setup selection, or call `workspace_list` and pass a current workspace ID. |
 | `selection_capacity` | Answer or cancel a pending selection, or pass the choice explicitly. |
 | `request_in_progress` | The original call still owns this execution request. Wait for admission to settle before retrying with the same request ID. |

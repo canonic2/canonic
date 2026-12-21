@@ -203,6 +203,23 @@ pub(super) fn read_only(name: &str) -> bool {
         || crate::features::plugins::api::read_only(name)
 }
 
+/// Whether `name` acts on a default workspace when `workspace` is omitted.
+/// `process_stop` requires an explicit target instead.
+pub(super) fn defaults_workspace(name: &str) -> bool {
+    static NAMES: std::sync::OnceLock<std::collections::BTreeSet<String>> =
+        std::sync::OnceLock::new();
+    name != "process_stop"
+        && NAMES
+            .get_or_init(|| {
+                tools()
+                    .into_iter()
+                    .filter(|tool| tool.input_schema["properties"]["workspace"].is_object())
+                    .map(|tool| tool.name)
+                    .collect()
+            })
+            .contains(name)
+}
+
 /// Whether `mcp setup` approves `name` by default; tools that may delete or
 /// overwrite data, act through another agent's host, or drain the whole
 /// project's manager ask each time.
@@ -1255,12 +1272,7 @@ fn process_work() -> Vec<Tool> {
                     "command",
                     nonempty_strings("Program and arguments, passed exactly."),
                 ),
-                (
-                    "workspace",
-                    text(
-                        "Workspace ID, name or project#workspace; defaults to the workspace containing the server's working directory. Pass it explicitly when project names a linked checkout that the server's working directory does not select.",
-                    ),
-                ),
+                workspace(),
                 (
                     "target",
                     text("Owned Compose target; requires execution and service."),
@@ -1580,7 +1592,7 @@ fn workspace() -> Property {
     (
         "workspace",
         text(
-            "Workspace ID, name or project#workspace; defaults to the workspace containing the server's working directory.",
+            "Workspace ID, name or project#workspace; defaults to the workspace checkout given as project, otherwise the one containing the server's working directory.",
         ),
     )
 }

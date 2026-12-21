@@ -552,21 +552,7 @@ pub(crate) fn inspect_state(root: &Path, state: &Registry, action: &Action) -> R
         ),
         Action::List { removed } => Ok(list(root, state, *removed)),
         Action::Status { workspace } => {
-            let matches: Vec<_> = state
-                .workspaces
-                .values()
-                .filter(|candidate| {
-                    (candidate.removal.is_none() || candidate.id == *workspace)
-                        && state.selects(candidate, workspace)
-                })
-                .collect();
-            if matches.len() != 1 {
-                return Err(Error::new(
-                    "workspace_selection",
-                    "select one unambiguous registered workspace",
-                ));
-            }
-            let workspace = matches[0];
+            let workspace = state.recorded_workspace(workspace)?;
             Ok(workspace_view(
                 root,
                 state,

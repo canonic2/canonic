@@ -126,6 +126,33 @@ pub(super) fn prepare(
     Ok(None)
 }
 
+/// The workspace whose checkout a call's `project` names, unless the call selects
+/// workspaces itself. A project root or an unlinked folder names none.
+pub(super) fn linked_workspace(arguments: &Value) -> workspaces::Result<Option<String>> {
+    let selects = arguments["workspace"].is_string()
+        || arguments["workspaces"]
+            .as_array()
+            .is_some_and(|workspaces| !workspaces.is_empty())
+        || arguments["all"] == true;
+    let Some(project) = arguments["project"].as_str().filter(|_| !selects) else {
+        return Ok(None);
+    };
+    let project = workspaces::project::locate(std::path::Path::new(project), true)?;
+    let Some(linked) = project.linked_checkout else {
+        return Ok(None);
+    };
+    // A copied link still names a live workspace, so the registry must agree
+    // that the workspace's checkout is this folder.
+    match workspaces::select_directory(&project.state, linked.path) {
+        Ok(selected) if selected == linked.workspace_id => Ok(Some(selected)),
+        Err(error) if error.code != "workspace_selection" => Err(error),
+        _ => Err(workspaces::Error::new(
+            "workspace_link",
+            "The project path does not match its registered workspace checkout. Pass workspace explicitly to select a registered checkout.",
+        )),
+    }
+}
+
 /// Revalidate the answer against the pinned target before entering the tool.
 pub(super) fn revalidate(
     cli: &Cli,

@@ -231,6 +231,63 @@ fn forgetting_reused_names_requires_an_exact_id() {
 }
 
 #[test]
+fn a_selector_without_one_workspace_says_why() {
+    let f = Fixture::new();
+    let status = |selector: &str| {
+        f.call(Action::Status {
+            workspace: selector.into(),
+        })
+    };
+    let retire = |workspace: &str| {
+        f.call(Action::Remove {
+            workspace: workspace.into(),
+            delete_checkout: false,
+            discard_changes: false,
+            confirm: None,
+            request_id: id().unwrap(),
+        })
+        .unwrap();
+    };
+    let unknown = status("trial").unwrap_err();
+    assert_eq!(unknown.code, "workspace_not_found");
+    assert!(unknown.message.contains("\"trial\""), "{unknown}");
+
+    let first = f.attach("trial", &f.checkout("first"));
+    retire(&first);
+    for selector in ["trial", "project#trial"] {
+        let removed = status(selector).unwrap_err();
+        assert_eq!(removed.code, "workspace_removed");
+        assert!(removed.message.contains(&first), "{removed}");
+        assert_eq!(removed.context["matches"][0]["workspace_id"], first);
+    }
+
+    // A live workspace that reuses the name is selected over the removed one.
+    let second = f.attach("trial", &f.checkout("second"));
+    assert_eq!(status("trial").unwrap()["id"], second);
+    // Forgetting never chooses between them.
+    let several = f
+        .call(Action::Forget {
+            workspace: "trial".into(),
+        })
+        .unwrap_err();
+    assert_eq!(several.code, "workspace_selection");
+    assert!(
+        several.message.contains(&format!("{second} (registered)")),
+        "{several}"
+    );
+    assert!(
+        several.message.contains(&format!("{first} (removed)")),
+        "{several}"
+    );
+
+    retire(&second);
+    let several = status("trial").unwrap_err();
+    assert_eq!(several.code, "workspace_selection");
+    assert_eq!(several.context["matches"].as_array().unwrap().len(), 2);
+    assert_eq!(status(&first).unwrap()["state"], "removed");
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "One lifecycle verifies retirement, retry identity, name reuse and resource preservation across a manager restart"
@@ -269,7 +326,7 @@ fn retirement_frees_name_and_checkout_while_keeping_every_resource() {
         })
         .unwrap_err()
         .code,
-        "workspace_selection"
+        "workspace_removed"
     );
     let tombstone = f
         .call(Action::Status {
@@ -407,10 +464,7 @@ fn data_reset_deletes_only_the_confirmed_inventory() {
         request_id: id().unwrap(),
     })
     .unwrap();
-    assert_eq!(
-        f.reset("acme", None).unwrap_err().code,
-        "workspace_selection"
-    );
+    assert_eq!(f.reset("acme", None).unwrap_err().code, "workspace_removed");
     let plan = f.reset(&a, None).unwrap();
     let operation = f.reset(&a, Some(plan["digest"].as_str().unwrap())).unwrap();
     let done = f.settle(operation["operation"]["id"].as_str().unwrap());

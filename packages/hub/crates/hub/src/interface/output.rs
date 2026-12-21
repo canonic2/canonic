@@ -2386,6 +2386,8 @@ pub(crate) fn error(error: &crate::workspaces::Error, style: Style) -> String {
     if let Some(command) = next {
         let command = crate::escape_controls(command);
         let _ = write!(out, "\n{} {command}", style.arrow());
+    } else if error.code == "workspace_selection" && error.context.contains_key("matches") {
+        // The message already lists the IDs to choose from.
     } else if let Some(hint) = hint(&error.code) {
         let _ = write!(out, "\n{} {hint}", style.arrow());
     }

@@ -321,7 +321,7 @@ impl Server {
         }
         let normalized = preview::source(catalog::PREVIEWS, &public.name)
             .map(|_| preview::normalize(catalog::PREVIEWS, public.clone()));
-        let call = normalized.as_ref().unwrap_or(public);
+        let mut call = normalized.as_ref().unwrap_or(public);
         let original = &public.arguments;
         if let Some(protocol) = context.request_context() {
             if protocol.request_state.is_some() && context.check().is_err() {
@@ -341,6 +341,21 @@ impl Server {
                 Ok(Some(approved)) => return self.resume(approved, context),
                 Ok(None) => {}
                 Err(error) => return Outcome::Method(Err(error)),
+            }
+        }
+        let linked;
+        if catalog::defaults_workspace(&call.name) {
+            match selections::linked_workspace(&call.arguments) {
+                Ok(None) => {}
+                Ok(Some(workspace)) => {
+                    let mut pinned = call.clone();
+                    pinned.arguments["workspace"] = json!(workspace);
+                    linked = pinned;
+                    call = &linked;
+                }
+                Err(error) => {
+                    return Outcome::Tool(envelopes::result(envelopes::workspace_error(&error)));
+                }
             }
         }
         match selections::prepare(&self.cli(&call.arguments), &call.name, &call.arguments) {
@@ -642,13 +657,10 @@ impl Server {
                     json!({ "terminal_command": command, "requires_user": true }),
                 )
             }
-            "process_exec" => match workspaces::project::locate(&base.root, base.root_explicit) {
-                Ok(project) => executions::exec(&project, arguments, context),
-                Err(error) => envelopes::workspace_error(&error),
-            },
-            "process_run" | "process_restart" | "process_pause" | "process_resume"
-            | "process_stop" => match Self::state_root(&base) {
+            "process_exec" | "process_run" | "process_restart" | "process_pause"
+            | "process_resume" | "process_stop" => match Self::state_root(&base) {
                 Err(envelope) => envelope,
+                Ok(root) if name == "process_exec" => executions::exec(&root, arguments, context),
                 Ok(root) if name == "process_run" => executions::run(
                     &self.owners,
                     &root,

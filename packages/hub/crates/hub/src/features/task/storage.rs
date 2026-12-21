@@ -63,21 +63,7 @@ pub(crate) fn summary(state: &Registry, workspace_id: &str) -> Value {
 }
 
 pub(crate) fn selected<'a>(state: &'a Registry, selector: &str) -> Result<&'a Workspace> {
-    let workspaces: Vec<_> = state
-        .workspaces
-        .values()
-        .filter(|workspace| {
-            (workspace.removal.is_none() || workspace.id == selector)
-                && state.selects(workspace, selector)
-        })
-        .collect();
-    if workspaces.len() != 1 {
-        return Err(Error::new(
-            "workspace_selection",
-            "select one unambiguous registered workspace; removed workspaces require their exact ID",
-        ));
-    }
-    Ok(workspaces[0])
+    state.recorded_workspace(selector)
 }
 
 pub(crate) fn load(root: &Path, state: &Registry, workspace: &Workspace) -> Result<Document> {

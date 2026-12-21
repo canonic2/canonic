@@ -1,6 +1,6 @@
 //! Creation inputs and resolved provenance, independent of provider and copy data.
 use crate::workspaces::{
-    model::{Binding, Error, Registry, Result},
+    model::{Binding, Registry, Result},
     storage,
 };
 use serde::{Deserialize, Serialize};
@@ -87,23 +87,7 @@ pub(crate) fn source(
         return storage::binding(project);
     }
     let path = if let Some(selector) = selector {
-        let mut candidates = state
-            .workspaces
-            .values()
-            .filter(|w| w.removal.is_none() && state.selects(w, selector));
-        let workspace = candidates.next().ok_or_else(|| {
-            Error::new(
-                "workspace_not_found",
-                "source workspace does not exist in this project",
-            )
-        })?;
-        if candidates.next().is_some() {
-            return Err(Error::new(
-                "workspace_ambiguous",
-                "select an exact source workspace",
-            ));
-        }
-        &workspace.checkout.path
+        &state.live_workspace(selector)?.checkout.path
     } else {
         fallback
     };
