@@ -111,8 +111,8 @@ and `permission_mode_reason` to see why Claude Code
 uses host permissions. For `agent_claude_profile_unavailable`, use
 `next.command` to open an attended Claude Code terminal with the workspace
 environment. See [managed agent launches](agents.md).
-`agent_message` can send a follow-up prompt to a Claude Code terminal the
-session started while it waits for input.
+`agent_message` can send a follow-up prompt to a Claude Code or Codex terminal
+that this session or `hub agent start` started, while it waits for input.
 
 For live milestones, use `agent_start` and keep the originating MCP connection
 open. After a supervised launch returns `terminal_started`, promptly
@@ -639,10 +639,11 @@ revisions. `agent_list` and `agent_show` report host-thread agent capabilities.
 `agent_list` also returns the workspace's live agent terminals, whichever
 connection or CLI started them, as entries with `source: "terminal"`, `kind`,
 `execution`, execution `state`, `turn_observable` and `attach_command`.
-Pass the execution ID as `agent` to `agent_show` in the same workspace to
-inspect the terminal. For a finished execution still in the workspace registry,
-`agent_not_found` includes its state and a lookup for `agent_terminal_read`
-on the original connection. For Claude Code started by `agent_start` or `agent_run`,
+Pass the execution ID as `agent` to `agent_show` to inspect the terminal; the
+ID finds its workspace in the project. An ended terminal has `ended: true`, its
+final `state`, the `reason` it ended and a lookup for its task messages.
+`terminal_closed: true` marks a terminal that closed while its execution is
+unfinished, with the `stop_tool` to use if it stays that way. For Claude Code started by `agent_start` or `agent_run`,
 both tools report the launch selection while the session's owner can report it.
 `permission_mode` is `auto` or `host_default`; `permission_mode_reason` is
 present for `host_default`. For `shield_hooks_suppressed`,
@@ -657,8 +658,9 @@ Interactive Claude Code and Codex terminals report live turn state (`OSC 7501`
 for Codex); older Codex releases and other interactive CLI kinds fall back to
 `not_observable` with an attach command while `agent_wait` still carries
 reports, task changes and exit. Stop a terminal with `process_stop`
-using the execution ID. If given a listed terminal's execution ID,
-`agent_stop` returns that action in `error.context.stop_tool`.
+using the execution ID, from any connection. `agent_stop` stops a terminal
+only on the connection that started it. On others, it returns the
+`process_stop` action in `error.context.stop_tool`.
 The [agent tools](agents.md)
 retain exact host identities, and `operation_show` and `operation_cancel`
 (with `reason`) inspect and acknowledge unknown outcomes. Native tool

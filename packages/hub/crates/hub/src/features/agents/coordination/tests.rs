@@ -75,6 +75,36 @@ fn terminal(
     }
 }
 
+/// `agent show` finds only an ended agent terminal among unlisted executions.
+fn assert_shown_by_id(
+    fixture: &Fixture,
+    root: &std::path::Path,
+    state: &crate::workspaces::model::Registry,
+    execution: &crate::execution::graph::Execution,
+) {
+    let mut input = fixture.input();
+    input.id = Some(execution.id.clone());
+    let shown = read::inspect_registry(root, state, "agent_show", &input);
+    let ended = execution.phase.finished();
+    if ended {
+        // An ended terminal stays inspectable, with how it ended.
+        let agent = &shown.unwrap()["agent"];
+        assert_eq!(agent["ended"], true, "{agent}");
+        assert_eq!(agent["state"], "succeeded", "{agent}");
+        assert_eq!(agent["terminal_lookup"]["execution"], execution.id);
+        assert!(agent.get("attach_command").is_none(), "{agent}");
+    } else {
+        assert_eq!(shown.unwrap_err().code, "agent_not_found");
+    }
+    #[cfg(target_os = "macos")]
+    assert_eq!(read::is_ended(state, &execution.id), ended);
+    // The exact ID selects its own workspace, whichever that is.
+    assert_eq!(
+        read::execution_workspace(state, &execution.id),
+        Some(execution.workspace_id.as_str())
+    );
+}
+
 #[test]
 fn agent_list_pages_live_agent_terminals_after_host_thread_records() {
     use crate::execution::graph::ExecutionPhase;
@@ -113,15 +143,7 @@ fn agent_list_pages_live_agent_terminals_after_host_thread_records() {
         crate::features::agents::read::inspect_registry(&root, &state, "agent_list", input)
     };
     for execution in &unlisted {
-        let mut input = fixture.input();
-        input.id = Some(execution.id.clone());
-        let error = read::inspect_registry(&root, &state, "agent_show", &input).unwrap_err();
-        assert_eq!(error.code, "agent_not_found");
-        if execution.phase.finished() {
-            assert_eq!(error.context["terminal_lookup"]["execution"], execution.id);
-        } else {
-            assert!(!error.context.contains_key("terminal_lookup"));
-        }
+        assert_shown_by_id(&fixture, &root, &state, execution);
     }
     let mut expected: Vec<_> = listed.iter().collect();
     expected.sort_by(|a, b| a.id.cmp(&b.id));
@@ -156,6 +178,16 @@ fn agent_list_pages_live_agent_terminals_after_host_thread_records() {
             assert_eq!(entry["kind"], json!(execution.agent_kind));
             assert_eq!(entry["state"], json!(execution.phase));
             assert_eq!(entry["workspace_id"], workspace);
+            // No owner listens for these, so a running one has closed.
+            if cfg!(target_os = "macos") && execution.phase == ExecutionPhase::Running {
+                assert_eq!(entry["terminal_closed"], true, "{entry}");
+                assert!(entry.get("attach_command").is_none(), "{entry}");
+                assert_eq!(
+                    entry["stop_tool"]["arguments"]["execution"], execution.id,
+                    "{entry}"
+                );
+                continue;
+            }
             assert!(
                 entry["attach_command"]
                     .as_str()

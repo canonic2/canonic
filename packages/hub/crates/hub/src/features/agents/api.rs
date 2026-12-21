@@ -86,7 +86,7 @@ pub enum Command {
         #[arg(long)]
         refresh: bool,
     },
-    /// Show one or more host-thread agents or live agent terminals.
+    /// Show one or more host-thread agents or agent terminals, live or ended.
     Show {
         /// Agent IDs or terminal execution IDs.
         #[arg(required = true, num_args = 1.., value_name = "AGENT")]
@@ -97,9 +97,9 @@ pub enum Command {
         #[arg(long)]
         refresh: bool,
     },
-    /// Send a host-thread agent the exact explicit prompt; its host starts a turn or, where supported, joins the active one.
+    /// Send an agent the exact explicit prompt; a host thread starts a turn or, where supported, joins the active one, and a terminal receives it only while waiting for input.
     Message {
-        /// Agent ID.
+        /// Agent ID, or the execution ID of a terminal hub agent start started.
         agent: String,
         #[command(flatten)]
         selection: Selection,

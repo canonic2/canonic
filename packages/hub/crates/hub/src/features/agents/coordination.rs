@@ -132,26 +132,22 @@ fn outcome(name: &str, op: &Operation) -> &'static str {
 
 fn terminal_stop(root: &std::path::Path, execution: &crate::execution::graph::Execution) -> Error {
     let id = &execution.id;
-    let command =
-        crate::workspaces::project::command(root, &format!("process stop --execution {id}"));
+    let mut actions = json!({});
+    agents::stop_actions(root, id, &mut actions);
     let mut error = Error::new(
         "agent_terminal_stop",
         format!(
-            "This agent is a terminal execution. Call process_stop with execution {id}, or run `{command}`."
+            "This agent is a terminal execution. Call process_stop with execution {id}, or run `{}`.",
+            actions["stop_command"].as_str().unwrap_or_default()
         ),
     );
     error.context.insert("execution".into(), json!(id));
     error
         .context
         .insert("workspace_id".into(), json!(execution.workspace_id));
-    error.context.insert("stop_command".into(), json!(command));
-    error.context.insert(
-        "stop_tool".into(),
-        json!({"tool":"process_stop","arguments":{
-            "project":crate::workspaces::project::root_of(root),
-            "execution":id,
-        }}),
-    );
+    for name in ["stop_command", "stop_tool"] {
+        error.context.insert(name.into(), actions[name].take());
+    }
     error
 }
 

@@ -41,6 +41,13 @@ impl AgentAdapter for Codex {
                 },
             );
         }
+        capabilities.insert(
+            "terminal_message",
+            Capability {
+                status: "available",
+                reason: "A macOS terminal started by this MCP connection or by hub agent start receives a prompt only while Codex reports that it is idle; otherwise Hub refuses with agent_busy.",
+            },
+        );
         for name in ["inspect", "reconcile"] {
             capabilities.insert(
                 name,

@@ -644,11 +644,62 @@ fn release_and_stop(engine: &Engine, execution: &str, token: &str, reason: &str)
     let Some(_pass) = engine.succession.enter() else {
         return;
     };
-    if release_owner(engine, execution, token, reason != "admission_failed")
-        && let Err(error) = engine.stop_execution(execution, reason)
-        && error.code != "execution_missing"
-    {
-        eprintln!("hub manager: releasing foreground execution: {error}");
+    if !release_owner(engine, execution, token, reason != "admission_failed") {
+        return;
+    }
+    let abandoned = (reason == "client_disconnected")
+        .then(|| running_agent_terminal(engine, execution))
+        .flatten();
+    match engine.stop_execution(execution, reason) {
+        Ok(stopped) => {
+            // Another stop can win the race and keep its own reason.
+            if let Some((workspace, kind)) = abandoned
+                && stopped["execution"]["reason"] == reason
+            {
+                report_abandoned(engine, &workspace, execution, &kind);
+            }
+        }
+        Err(error) if error.code == "execution_missing" => {}
+        Err(error) => eprintln!("hub manager: releasing foreground execution: {error}"),
+    }
+}
+
+/// The workspace and agent kind of `execution` when it is an agent terminal
+/// that nothing has stopped yet.
+fn running_agent_terminal(engine: &Engine, execution: &str) -> Option<(String, String)> {
+    use crate::{execution::graph::ExecutionPhase, features::agents::read};
+    let store = lock(&engine.store).ok()?;
+    let record = read::live_terminal(&store.state, execution).filter(|record| {
+        !record.phase.terminal()
+            && record.phase != ExecutionPhase::Stopping
+            && !read::is_relayed_execution(&store.state, record)
+    })?;
+    Some((record.workspace_id.clone(), record.agent_kind.clone()?))
+}
+
+/// Leaves the reason in the task, where a later session looks: the session
+/// that could have read the terminal is gone. An agent that already reported
+/// `done` left nothing unfinished.
+fn report_abandoned(engine: &Engine, workspace: &str, execution: &str, kind: &str) {
+    use crate::features::{agents::messages, task};
+    let record = || {
+        let (root, state) = {
+            let store = lock(&engine.store)?;
+            (store.root.clone(), store.state.clone())
+        };
+        let document =
+            task::storage::load(&root, &state, task::storage::selected(&state, workspace)?)?;
+        if !messages::finished(&document, execution) {
+            engine.planning_from(
+                "agent_report",
+                &messages::abandoned(workspace.to_owned(), execution, kind),
+                crate::workspaces::model::Origin::current(),
+            )?;
+        }
+        Ok::<_, crate::workspaces::Error>(())
+    };
+    if let Err(error) = record() {
+        eprintln!("hub manager: recording why agent {execution} ended: {error}");
     }
 }
 

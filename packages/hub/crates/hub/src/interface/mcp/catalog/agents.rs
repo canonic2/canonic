@@ -44,7 +44,7 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         "agent_show",
-        "Show one or more host-thread agents with their capabilities, or live agent terminals with execution state and attach commands.",
+        "Show one or more host-thread agents with their capabilities, or agent terminals with their execution state, attach command while live and reason once ended.",
         &["workspace", "agent", "agents", "refresh"],
         &[],
     ),
@@ -80,7 +80,7 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         "agent_terminal_read",
-        "Read a bounded page of raw PTY output, including redraws, from a terminal started by this connection, with its cursor, capture status and attach command while open.",
+        "Read a bounded page of raw PTY output, including redraws, from a terminal started by this connection, with its cursor, capture status, attach command while open and execution state once closed.",
         &["execution", "cursor", "limit"],
         &["execution"],
     ),
@@ -135,7 +135,7 @@ fn schema(tool: &str, field: &str) -> Value {
             "Agent kind: codex, claude, gemini, agy, copilot-cli, opencode or another agent ID Hub supports.",
         ),
         "agent" if tool == "agent_message" => text(
-            "Agent ID, or the execution ID agent_start returned for a terminal this connection started.",
+            "Agent ID, or the execution ID of a Claude Code or Codex terminal started by this connection or by hub agent start.",
         ),
         "agent" if tool == "agent_show" => {
             text("Agent ID or terminal execution ID; give this or agents.")

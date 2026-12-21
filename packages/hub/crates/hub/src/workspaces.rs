@@ -590,8 +590,35 @@ pub(crate) fn command_waiting(
             }
             let (name, mut input) = command.input()?;
             input.project = Some(project.root.clone());
+            // The registry is read only for a command that names one agent.
+            let named = input
+                .id
+                .as_deref()
+                .map(|id| storage::Store::snapshot(&root).map(|state| (id, state)))
+                .transpose()?;
             if input.workspace.is_empty() {
-                input.workspace = select(&root, None)?;
+                input.workspace = match named.as_ref().and_then(|(id, state)| {
+                    crate::features::agents::read::execution_workspace(state, id)
+                }) {
+                    Some(workspace) => workspace.to_owned(),
+                    None => select(&root, None)?,
+                };
+            }
+            #[cfg(target_os = "macos")]
+            if name == "agent_message"
+                && let Some((id, state)) = &named
+                && crate::features::agents::read::execution_workspace(state, id)
+                    == Some(
+                        &crate::execution::coordination::select_workspace(state, &input.workspace)?
+                            .id,
+                    )
+            {
+                if let Some(execution) = crate::features::agents::read::live_terminal(state, id) {
+                    return client::agent_terminal::message(&root, state, execution, &input);
+                }
+                if crate::features::agents::read::is_ended(state, id) {
+                    return Err(client::agent_terminal::ended());
+                }
             }
             if crate::features::agents::api::read_only(name) {
                 let mut value = crate::features::agents::read::inspect(&root, name, &input)?;

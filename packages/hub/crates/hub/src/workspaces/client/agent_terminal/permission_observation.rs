@@ -8,26 +8,32 @@ use super::{
 
 pub(super) const TIMEOUT: Duration = Duration::from_millis(200);
 
-pub(super) fn read(path: &Path, timeout: Duration, report: &mut Value) {
-    if let Ok(observed) = observe_at(path, &json!({"permission_mode": true}), timeout) {
-        if report["source"] == "terminal"
-            && let Some(screen) = observed["screen"].as_str()
-        {
-            report["turn_state"] = json!(screen);
-            if let Some(reason) = observed["reason"].as_str() {
-                report["turn_state_reason"] = json!(reason);
-            }
-        }
-        for field in [
-            "permission_mode",
-            "permission_mode_reason",
-            "permission_mode_detail",
-        ] {
-            if let Some(value) = observed.get(field) {
-                report[field] = value.clone();
-            }
+/// Copies the owner's answer into `report`; true when the terminal is closed.
+/// The owner listens before its execution is admitted, so a missing endpoint
+/// also means that the terminal closed.
+pub(super) fn read(path: &Path, timeout: Duration, report: &mut Value) -> bool {
+    let observed = match observe_at(path, &json!({"permission_mode": true}), timeout) {
+        Ok(observed) => observed,
+        Err(error) => return error.code == "terminal_missing",
+    };
+    if report["turn_observable"] == true
+        && let Some(screen) = observed["screen"].as_str()
+    {
+        report["turn_state"] = json!(screen);
+        if let Some(reason) = observed["reason"].as_str() {
+            report["turn_state_reason"] = json!(reason);
         }
     }
+    for field in [
+        "permission_mode",
+        "permission_mode_reason",
+        "permission_mode_detail",
+    ] {
+        if let Some(value) = observed.get(field) {
+            report[field] = value.clone();
+        }
+    }
+    observed["closed"] == true
 }
 
 /// Answers only permission-mode observations until the protocol session drops

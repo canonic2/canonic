@@ -756,7 +756,7 @@ impl Server {
         arguments: &Value,
         context: &Context,
     ) -> Value {
-        use crate::workspaces::client::agent_terminal::Start;
+        use crate::workspaces::client::agent_terminal::{Start, record_delivery};
         let get = Arguments(arguments);
         let result = match name {
             "agent_start" => (|| {
@@ -793,30 +793,7 @@ impl Server {
                 let prompt = arguments["prompt"].as_str().unwrap_or_default();
                 self.agent_terminals
                     .message(root, &execution, prompt)
-                    .map(|mut data| {
-                        // The prompt was written. Report any failure to save the delivery.
-                        let workspace = data["workspace_id"].as_str().unwrap_or_default();
-                        let record = crate::features::agents::messages::delivered(
-                            workspace.into(),
-                            &execution,
-                            prompt.len(),
-                        );
-                        match workspaces::request(
-                            root,
-                            crate::features::task::coordination::action(
-                                "agent_report".into(),
-                                record,
-                            ),
-                            true,
-                        ) {
-                            Ok(recorded) => data["message_id"] = recorded["id"].clone(),
-                            Err(error) => {
-                                data["history_error"] =
-                                    json!({"code":error.code,"message":error.message});
-                            }
-                        }
-                        data
-                    })
+                    .map(|data| record_delivery(root, data))
             }
             _ => unreachable!("only agent terminal tools reach this handler"),
         };
