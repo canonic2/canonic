@@ -49,7 +49,7 @@ impl AgentAdapter for Claude {
             "terminal_message",
             Capability {
                 status: "available",
-                reason: "A macOS terminal this MCP connection started receives a prompt only while its output shows Claude Code waiting for input; otherwise Hub refuses with agent_busy.",
+                reason: "A macOS terminal started by this MCP connection or by hub agent start receives a prompt only while its output shows Claude Code waiting for input; otherwise Hub refuses with agent_busy.",
             },
         );
         capabilities
@@ -168,10 +168,6 @@ impl TerminalScreen for ClaudeScreen {
 
     fn interrupted(&self, output: &[u8]) -> bool {
         interrupted(output)
-    }
-
-    fn submission(&self, prompt: &str) -> Option<Vec<u8>> {
-        submission(prompt)
     }
 }
 
@@ -454,24 +450,6 @@ fn visible_text(bytes: &[u8]) -> String {
     visible
 }
 
-/// The bytes that enter `prompt` as one pasted turn and submit it. Only
-/// newlines and tabs are allowed as controls, so a message can never send a
-/// key press that answers a prompt.
-#[cfg(any(test, target_os = "macos"))]
-pub(crate) fn submission(prompt: &str) -> Option<Vec<u8>> {
-    if prompt.trim().is_empty()
-        || prompt
-            .chars()
-            .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
-    {
-        return None;
-    }
-    let mut bytes = b"\x1b[200~".to_vec();
-    bytes.extend_from_slice(prompt.as_bytes());
-    bytes.extend_from_slice(b"\x1b[201~\r");
-    Some(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,16 +681,5 @@ mod tests {
             visible_text(b"\x1b]0;title? for shortcuts\x07Do \x1b[1myou\x1b[0m want"),
             "Do you want"
         );
-    }
-
-    #[test]
-    fn submissions_paste_text_and_refuse_key_presses() {
-        assert_eq!(
-            submission("Fix it\n\tnow").unwrap(),
-            b"\x1b[200~Fix it\n\tnow\x1b[201~\r"
-        );
-        for refused in ["", "  \n", "1\r", "go\x1b[201~\r1", "\x03", "y\u{7f}"] {
-            assert_eq!(submission(refused), None, "{refused:?}");
-        }
     }
 }

@@ -43,12 +43,13 @@ fn capability_matrix_never_claims_unaccepted_host_effects() {
         assert!(super::capabilities::available(&codex, name).is_err());
     }
     assert_eq!(codex["inspect"].status, "available");
+    assert_eq!(codex["terminal_message"].status, "available");
     let offline = super::capabilities::capabilities("codex", false).unwrap();
     assert_eq!(offline["inspect"].status, "unavailable");
     for kind in ["claude", "agy", "copilot-cli", "opencode", "gemini"] {
         let caps = super::capabilities::capabilities(kind, true).unwrap();
         assert_eq!(caps["terminal_launch"].status, "available");
-        // Only Claude Code's idle prompt is recognized for terminal messages.
+        // Hub cannot tell when the other kinds wait for input.
         let message = if kind == "claude" {
             "available"
         } else {
@@ -663,4 +664,15 @@ fn terminal_view_omits_attach_command_for_relayed_agent_run_turns() {
     let rendered = super::presentation::render(&json!({"agent": view}));
     assert!(!rendered.contains("  attach"), "{rendered}");
     assert!(rendered.contains("task_show"), "{rendered}");
+}
+
+#[test]
+fn submissions_paste_text_and_refuse_key_presses() {
+    assert_eq!(
+        super::submission("Fix it\n\tnow").unwrap(),
+        b"\x1b[200~Fix it\n\tnow\x1b[201~\r"
+    );
+    for refused in ["", "  \n", "1\r", "go\x1b[201~\r1", "\x03", "y\u{7f}"] {
+        assert_eq!(super::submission(refused), None, "{refused:?}");
+    }
 }

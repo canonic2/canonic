@@ -4,6 +4,8 @@
 //! a prompt, and its recorded identity is only what Hub established itself.
 
 use crate::features::task::model::{Change, Input};
+#[cfg(unix)]
+use crate::features::task::model::{Document, MessageKind};
 use crate::workspaces::{Error, Result};
 use serde_json::{Value, json};
 
@@ -31,6 +33,33 @@ pub(crate) fn delivered(workspace: String, execution: &str, bytes: usize) -> Inp
         workspace,
         json!({"direction":"to_agent","kind":"message","bytes":bytes,"execution_id":execution}),
     )
+}
+
+/// The report the manager records on behalf of an agent it stopped because the
+/// connection that owned its terminal ended.
+#[cfg(unix)]
+pub(crate) fn abandoned(workspace: String, execution: &str, kind: &str) -> Input {
+    request(
+        workspace,
+        json!({
+            "direction": "from_agent",
+            "kind": "blocked",
+            "text": format!("Recorded by Hub: this {kind} agent was stopped because the session or process that started it ended. Its work may be unfinished. Check the checkout, then start another agent to continue."),
+            "execution_id": execution,
+            "identity": "verified",
+        }),
+    )
+}
+
+/// Whether the last thing `doc` records for `execution` is its `done` report,
+/// so its end leaves no work behind.
+#[cfg(unix)]
+pub(crate) fn finished(doc: &Document, execution: &str) -> bool {
+    doc.messages
+        .iter()
+        .rev()
+        .find(|message| message.execution_id.as_deref() == Some(execution))
+        .is_some_and(|message| message.kind == MessageKind::Done)
 }
 
 fn request(workspace: String, fields: Value) -> Input {
@@ -106,6 +135,28 @@ fn invalid() -> Error {
 mod tests {
     use super::*;
     use crate::features::task::{self, model::Document};
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_is_finished_only_while_done_is_its_latest_record() {
+        use crate::features::task::model::Message;
+        let message = |kind, execution: &str| Message {
+            kind,
+            execution_id: Some(execution.into()),
+            ..Message::default()
+        };
+        let mut doc = Document {
+            messages: vec![message(MessageKind::Progress, "agent")],
+            ..Document::default()
+        };
+        assert!(!finished(&doc, "agent"));
+        doc.messages.push(message(MessageKind::Done, "agent"));
+        doc.messages.push(message(MessageKind::Question, "other"));
+        assert!(finished(&doc, "agent"));
+        // A later message starts new work.
+        doc.messages.push(message(MessageKind::Message, "agent"));
+        assert!(!finished(&doc, "agent"));
+    }
 
     fn apply(doc: &Document, mut input: Input, hosts: &[String]) -> Result<Document> {
         stamp(&mut input, |_| hosts.to_vec(), |_, _| Ok(false))?;

@@ -59,6 +59,10 @@ const REPLAY: u8 = 19;
 const OBSERVE: u8 = 20;
 /// The first CLI attachment can consume output even if startup already exited.
 const ATTACH_STARTED: u8 = 21;
+/// A new turn for a CLI-started terminal, answered with one JSON frame.
+const MESSAGE: u8 = 22;
+/// How long a sender waits for the owner to deliver and record its message.
+const MESSAGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a closed terminal's owner still answers followers, so the last
 /// milestones reach them.
 const CLOSED_GRACE: Duration = Duration::from_secs(5);
@@ -68,6 +72,7 @@ const QUIET: Duration = Duration::from_secs(1);
 /// Maximum queued Codex OSC 7501 transitions kept between `track` ticks.
 const CODEX_PENDING_MAX: usize = 64;
 const NOT_OBSERVABLE: &str = "not_observable";
+const DELIVERING: &str = "a message is still being delivered";
 /// The largest message written into a terminal, as one pasted turn.
 const MESSAGE_BYTES: usize = 32 * 1024;
 
@@ -107,6 +112,7 @@ struct Launch<'a> {
 }
 
 struct Operator {
+    root: PathBuf,
     terminal: Arc<Terminal>,
     listener: Listener,
     closed: UnixStream,
@@ -119,6 +125,7 @@ impl Operator {
             &self.terminal,
             &self.listener.socket,
             &self.closed,
+            &self.root,
             replay_digest,
         );
         drop(self.launch_files);
@@ -389,6 +396,7 @@ impl<'a> Launch<'a> {
         Ok((
             session,
             Operator {
+                root: self.root.to_path_buf(),
                 terminal,
                 listener,
                 closed,
@@ -686,6 +694,9 @@ struct State {
     /// Deadline until which a Codex terminal with no OSC 7501 report yet stays
     /// in startup grace (`output_active`) instead of emitting `not_observable`.
     codex_grace_until: Option<Instant>,
+    /// When a message was entered that no Codex report has followed yet. The
+    /// status still describes the prompt before that message.
+    codex_submitted: Option<Instant>,
 }
 
 impl State {
@@ -728,6 +739,7 @@ impl State {
                 let previous = self.codex_scanned_to;
                 self.codex_scanned_to = abs_end;
                 self.codex_grace_until = None;
+                self.codex_submitted = None;
                 let screen = match report {
                     codex::terminal::Report::Status(status) => {
                         if !matches!(status, codex::terminal::Status::Blocked { .. }) {
@@ -795,6 +807,12 @@ impl State {
     fn is_changing(&self, now: Instant) -> bool {
         self.changed
             .is_some_and(|changed| now.duration_since(changed) < QUIET)
+    }
+
+    /// Whether a message was just entered and Codex has yet to report on it.
+    fn codex_submission_pending(&self, now: Instant) -> bool {
+        self.codex_submitted
+            .is_some_and(|sent| now.duration_since(sent) < QUIET)
     }
 
     fn capture_unavailable(&self) -> Option<NotReady> {
@@ -880,6 +898,20 @@ impl Terminal {
         crate::features::agents::adapter(&self.kind)
             .ok()
             .and_then(AgentAdapter::terminal_screen)
+    }
+
+    /// Whether the agent waits for a new turn, or `None` for a kind whose
+    /// state Hub cannot tell.
+    fn input_ready(
+        &self,
+        state: &State,
+        now: Instant,
+    ) -> Option<std::result::Result<(), NotReady>> {
+        if self.kind == "codex" {
+            return Some(codex_ready(state, now));
+        }
+        self.screen_observer()
+            .map(|observer| screen(observer, state, now))
     }
 
     fn cursor(&self, offset: u64) -> Result<String> {
@@ -1002,6 +1034,78 @@ impl Terminal {
         Ok(observation)
     }
 
+    /// Writes `prompt` into the terminal as a new turn, only while its latest
+    /// output shows the agent waiting for one. Reserves exclusive input
+    /// before releasing the state lock so capture can drain during the write.
+    fn message(&self, root: &Path, id: &str, prompt: &str) -> Result<Value> {
+        let attach = || json!(crate::features::agents::attach_command(root, id));
+        let Some(ready) = self.input_ready(&self.state(), Instant::now()) else {
+            let mut error = Error::new(
+                "agent_capability",
+                format!(
+                    "terminal_message: Hub cannot tell when a {} terminal is waiting for input; type into it with hub agent attach",
+                    self.kind
+                ),
+            );
+            error
+                .context
+                .insert("capability".into(), json!("terminal_message"));
+            error.context.insert("attach_command".into(), attach());
+            return Err(error);
+        };
+        if prompt.len() > MESSAGE_BYTES {
+            return Err(message_too_long());
+        }
+        let Some(bytes) = crate::features::agents::submission(prompt) else {
+            return Err(Error::new(
+                "invalid_arguments",
+                "a terminal message needs text and may contain no control characters other than newlines and tabs",
+            ));
+        };
+        // Codex ignores pasted text at a prompt, so the submitting Enter would
+        // accept its highlighted choice. Never send there.
+        let at_prompt =
+            self.kind != "codex" && ready == Err(NotReady::Screen(TerminalBusy::Prompt));
+        // Ordinary input must not depend on project configuration. Recheck
+        // readiness after loading, and refuse a newly appeared prompt until
+        // a retry can read its setting outside the terminal lock.
+        let block_on_prompt = if at_prompt {
+            block_on_prompt(&self.checkout, self.config.as_deref())?
+        } else {
+            true
+        };
+        {
+            let mut state = self.state();
+            let now = Instant::now();
+            let ready = self
+                .input_ready(&state, now)
+                .expect("the terminal kind is observable");
+            busy(ready, &state, block_on_prompt).map_err(|mut error| {
+                if error.code == "agent_busy" {
+                    error.context.insert("attach_command".into(), attach());
+                }
+                error
+            })?;
+            state.delivering = true;
+            state.codex_submitted = Some(now);
+        }
+        let sent = self.send(DATA, &bytes);
+        {
+            let mut state = self.state();
+            state.changed = Some(Instant::now());
+            state.delivering = false;
+        }
+        // A write error can leave a partial frame, so the outcome is unknown.
+        sent.map_err(|_| message_outcome_unknown())?;
+        Ok(json!({
+            "outcome": "delivered",
+            "kind": self.kind,
+            "workspace_id": self.workspace,
+            "execution": id,
+            "bytes": prompt.len(),
+        }))
+    }
+
     fn send(&self, kind: u8, bytes: &[u8]) -> Result<()> {
         if let Err(error) = write_frame(&self.stream, kind, bytes) {
             // A partial frame cannot be retried safely on this connection.
@@ -1119,77 +1223,9 @@ impl Sessions {
         workspaces
     }
 
-    /// Writes `prompt` into the terminal `id` as a new turn, only while its
-    /// latest output shows the agent waiting for one. Reserves exclusive input
-    /// before releasing the state lock so capture can drain during the write.
+    /// Messages the terminal `id` this connection started.
     pub(crate) fn message(&self, root: &Path, id: &str, prompt: &str) -> Result<Value> {
-        let terminal = self.terminal(root, id)?;
-        let Some(observer) = terminal.screen_observer() else {
-            let mut error = Error::new(
-                "agent_capability",
-                format!(
-                    "terminal_message: Hub cannot tell when a {} terminal is waiting for input; type into it with hub agent attach",
-                    terminal.kind
-                ),
-            );
-            error
-                .context
-                .insert("capability".into(), json!("terminal_message"));
-            error.context.insert(
-                "attach_command".into(),
-                json!(crate::features::agents::attach_command(root, id)),
-            );
-            return Err(error);
-        };
-        if prompt.len() > MESSAGE_BYTES {
-            return Err(Error::new(
-                "invalid_arguments",
-                format!("a terminal message holds at most {MESSAGE_BYTES} bytes"),
-            ));
-        }
-        let Some(bytes) = observer.submission(prompt) else {
-            return Err(Error::new(
-                "invalid_arguments",
-                "a terminal message needs text and may contain no control characters other than newlines and tabs",
-            ));
-        };
-        let at_prompt = matches!(
-            screen(observer, &terminal.state(), Instant::now()),
-            Err(NotReady::Screen(TerminalBusy::Prompt))
-        );
-        // Ordinary input must not depend on project configuration. Recheck
-        // readiness after loading, and refuse a newly appeared prompt until
-        // a retry can read its setting outside the terminal lock.
-        let block_on_prompt = if at_prompt {
-            block_on_prompt(&terminal.checkout, terminal.config.as_deref())?
-        } else {
-            true
-        };
-        {
-            let mut state = terminal.state();
-            busy(observer, &state, Instant::now(), block_on_prompt)?;
-            state.delivering = true;
-        }
-        let sent = terminal.send(DATA, &bytes);
-        {
-            let mut state = terminal.state();
-            state.changed = Some(Instant::now());
-            state.delivering = false;
-        }
-        // A write error can leave a partial frame, so the outcome is unknown.
-        sent.map_err(|_| {
-            Error::new(
-                "agent_outcome_unknown",
-                "the terminal write failed; read the terminal before sending again",
-            )
-        })?;
-        Ok(json!({
-            "outcome": "delivered",
-            "kind": terminal.kind,
-            "workspace_id": terminal.workspace,
-            "execution": id,
-            "bytes": prompt.len(),
-        }))
+        self.terminal(root, id)?.message(root, id, prompt)
     }
 
     pub(crate) fn read(&self, root: &Path, id: &str, arguments: &Value) -> Result<Value> {
@@ -1246,8 +1282,8 @@ impl Sessions {
                 page["resume_capture_command"] = json!(format!("{attach} --resume-capture"));
             }
             page["attach_command"] = json!(attach);
-        } else if let Some(status) = execution_exit_status(root, id) {
-            page["exit_status"] = json!(status);
+        } else if let Ok(view) = owned::execution(root, id) {
+            closed_state(root, id, &view, &mut page);
         }
         Ok(page)
     }
@@ -1257,6 +1293,27 @@ impl Sessions {
 fn execution_exit_status(root: &Path, execution: &str) -> Option<u8> {
     let view = owned::execution(root, execution).ok()?;
     super::terminal_phase(&view["execution"]).then(|| super::exit_status(&view))
+}
+
+/// Adds what Hub knows about the process behind a closed terminal. Capture can
+/// end first, so a process without a recorded exit is reported as such, with
+/// the way to stop it.
+fn closed_state(root: &Path, id: &str, view: &Value, page: &mut Value) {
+    let execution = &view["execution"];
+    page["execution_state"] = execution["phase"].clone();
+    // An execution awaiting recovery may still have a live process.
+    if !super::terminal_phase(execution) || execution["phase"] == "recovery_required" {
+        page["execution_hint"] = json!(crate::features::agents::CLOSED_TERMINAL_HINT);
+        crate::features::agents::stop_actions(root, id, page);
+        return;
+    }
+    page["exit_status"] = json!(super::exit_status(view));
+    if let Some(reason) = execution["reason"].as_str() {
+        page["reason"] = json!(reason);
+        if let Some(detail) = crate::features::agents::read::end_reason(Some(reason)) {
+            page["reason_detail"] = json!(detail);
+        }
+    }
 }
 
 fn settle_trace(root: &Path, trace: crate::features::tracing::Capture) {
@@ -1332,12 +1389,33 @@ fn codex_screen(state: &State, now: Instant) -> Option<Screen> {
         return Some(Screen::Unknown(reason.state()));
     }
     match &state.codex_status {
+        Some(codex::terminal::Status::Idle) if state.codex_submission_pending(now) => None,
         Some(status) => Some(codex_status_screen(
             status,
             &state.output[state.codex_offset()..],
         )),
         None if state.codex_grace_until.is_some_and(|until| now < until) => None,
         None => Some(Screen::Unknown(NOT_OBSERVABLE)),
+    }
+}
+
+/// Whether Codex's latest report shows it waiting for a new turn.
+fn codex_ready(state: &State, now: Instant) -> std::result::Result<(), NotReady> {
+    use codex::terminal::Status;
+    if let Some(reason) = state.capture_unavailable() {
+        return Err(reason);
+    }
+    if state.delivering {
+        return Err(NotReady::Changing(DELIVERING));
+    }
+    match &state.codex_status {
+        Some(Status::Idle) if state.codex_submission_pending(now) => Err(NotReady::Changing(
+            "Codex has not reported on the last message yet",
+        )),
+        Some(Status::Idle) => Ok(()),
+        Some(Status::Working) => Err(NotReady::Screen(TerminalBusy::Working)),
+        Some(Status::Blocked { .. }) => Err(NotReady::Screen(TerminalBusy::Prompt)),
+        None => Err(NotReady::Screen(TerminalBusy::Unknown)),
     }
 }
 
@@ -1351,7 +1429,7 @@ fn screen(
         return Err(reason);
     }
     if state.delivering {
-        return Err(NotReady::Changing("a message is still being delivered"));
+        return Err(NotReady::Changing(DELIVERING));
     }
     let ready = observer.input_ready(state.observed(), state.running);
     // An interactive spinner redraws continuously while a turn runs, so
@@ -1379,18 +1457,17 @@ fn block_on_prompt(checkout: &Path, selected: Option<&Path>) -> Result<bool> {
 /// Refuses unless the terminal's observed output shows it idle and settled,
 /// or waiting at a prompt that `block_on_prompt` leaves open.
 fn busy(
-    observer: &dyn TerminalScreen,
+    ready: std::result::Result<(), NotReady>,
     state: &State,
-    now: Instant,
     block_on_prompt: bool,
 ) -> Result<()> {
     const READ: &str = "Read it with agent_terminal_read and retry later";
     const WAIT: &str = "To reach it, wait with agent_wait and states [\"idle\"], then retry, or add a task note with task_note_add, which reaches an agent that follows its task";
     const READ_OR_WAIT: &str = "Read it with agent_terminal_read. If a turn is running, wait with agent_wait and states [\"idle\"], then retry, or add a task note with task_note_add, which reaches an agent that follows its task";
     if state.closed {
-        return Err(Error::new("agent_stopped", "the agent terminal has ended"));
+        return Err(ended());
     }
-    let Err(reason) = screen(observer, state, now) else {
+    let Err(reason) = ready else {
         return Ok(());
     };
     if reason == NotReady::Screen(TerminalBusy::Prompt) && !block_on_prompt {
@@ -1410,6 +1487,103 @@ fn busy(
     let mut error = Error::new("agent_busy", format!("{message}; nothing was sent. {next}"));
     error.context.insert("state".into(), json!(reason.state()));
     Err(error)
+}
+
+fn message_too_long() -> Error {
+    Error::new(
+        "invalid_arguments",
+        format!("a terminal message holds at most {MESSAGE_BYTES} bytes"),
+    )
+}
+
+fn message_outcome_unknown() -> Error {
+    Error::new(
+        "agent_outcome_unknown",
+        "the message may have reached the terminal; look at the terminal before sending again",
+    )
+}
+
+/// Records a delivered message in the task. The prompt was already written,
+/// so a failure to save it is reported beside the delivery.
+pub(crate) fn record_delivery(root: &Path, mut data: Value) -> Value {
+    let field = |name: &str| data[name].as_str().unwrap_or_default().to_owned();
+    let bytes = data["bytes"]
+        .as_u64()
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .unwrap_or_default();
+    let record = crate::features::agents::messages::delivered(
+        field("workspace_id"),
+        &field("execution"),
+        bytes,
+    );
+    match super::request(
+        root,
+        crate::features::task::coordination::action("agent_report".into(), record),
+        true,
+    ) {
+        Ok(recorded) => data["message_id"] = recorded["id"].clone(),
+        Err(error) => {
+            data["history_error"] = json!({"code":error.code,"message":error.message});
+        }
+    }
+    data
+}
+
+/// Messages a live agent terminal from a process that does not own it. The
+/// terminal's owner decides, delivers and records it.
+pub(crate) fn message(
+    root: &Path,
+    state: &model::Registry,
+    execution: &Execution,
+    input: &crate::features::agents::model::Input,
+) -> Result<Value> {
+    if crate::features::agents::read::is_relayed_execution(state, execution) {
+        return Err(Error::new(
+            "agent_capability",
+            crate::features::agents::RELAY_OBSERVATION_HINT,
+        ));
+    }
+    if input.if_operation_sequence.is_some() || input.request_id.is_some() {
+        return Err(Error::new(
+            "invalid_arguments",
+            "an operation sequence or request ID applies only to a host-thread agent; a terminal message has neither",
+        ));
+    }
+    let prompt = input.prompt.as_deref().unwrap_or_default();
+    if prompt.len() > MESSAGE_BYTES {
+        return Err(message_too_long());
+    }
+    let path = socket_path(root, &execution.id)?;
+    let stream = connect_operator(&path, "the agent terminal is unavailable")?;
+    stream.set_read_timeout(Some(MESSAGE_TIMEOUT))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    write_frame(&stream, MESSAGE, prompt.as_bytes())?;
+    let reply = match read_frame(&stream) {
+        Ok(Some((MESSAGE, reply))) => serde_json::from_slice::<Result<Value>>(&reply)?,
+        // An owner from an earlier Hub closes requests it does not know.
+        Ok(_) if path.exists() => Err(Error::new(
+            "agent_capability",
+            "this agent terminal's owner predates terminal messages; type into it with hub agent attach, or restart the agent with this Hub version",
+        )),
+        Ok(_) => Err(ended()),
+        Err(_) => Err(message_outcome_unknown()),
+    };
+    reply.map_err(|mut error| {
+        if matches!(
+            error.code.as_str(),
+            "agent_capability" | "agent_terminal_owner" | "agent_outcome_unknown"
+        ) {
+            error.context.insert(
+                "attach_command".into(),
+                json!(crate::features::agents::attach_command(root, &execution.id)),
+            );
+        }
+        error
+    })
+}
+
+pub(crate) fn ended() -> Error {
+    Error::new("agent_stopped", "the agent terminal has ended")
 }
 
 fn starting() -> Error {
@@ -1565,6 +1739,7 @@ fn serve_operator(
     terminal: &Terminal,
     listener: &UnixListener,
     closed: &UnixStream,
+    root: &Path,
     replay_digest: Option<&str>,
 ) {
     let mut watched = [
@@ -1587,18 +1762,32 @@ fn serve_operator(
             }
             match listener.accept() {
                 Ok((stream, _)) => {
-                    if canonic_process_kit::endpoint::check_peer(&stream).is_ok()
-                        && let Ok(Some(operator)) = handshake(terminal, stream, replay_digest)
-                    {
-                        // The attachment relays input on its own thread, so
-                        // observers are answered while someone is attached.
-                        let attached = Arc::clone(&operator);
-                        if thread::Builder::new()
-                            .spawn_scoped(scope, move || relay_input(terminal, &attached))
-                            .is_err()
-                        {
-                            end_attachment(terminal, &operator);
+                    if canonic_process_kit::endpoint::check_peer(&stream).is_err() {
+                        continue;
+                    }
+                    // Attachments and deliveries run on their own threads, so
+                    // observers are answered meanwhile.
+                    match handshake(terminal, stream, replay_digest) {
+                        Ok(Some(Admitted::Operator(operator))) => {
+                            let attached = Arc::clone(&operator);
+                            if thread::Builder::new()
+                                .spawn_scoped(scope, move || relay_input(terminal, &attached))
+                                .is_err()
+                            {
+                                end_attachment(terminal, &operator);
+                            }
                         }
+                        // A failed spawn drops the stream before anything is sent.
+                        Ok(Some(Admitted::Message(stream, prompt))) => {
+                            let _ = thread::Builder::new().spawn_scoped(scope, move || {
+                                let id = terminal.state().journal.execution().to_owned();
+                                let reply = terminal
+                                    .message(root, &id, &prompt)
+                                    .map(|data| record_delivery(root, data));
+                                let _ = answer_message(&stream, &reply);
+                            });
+                        }
+                        Ok(None) | Err(_) => {}
                     }
                 }
                 Err(error) if accept_retryable(&error) => {}
@@ -1709,19 +1898,32 @@ fn relay_operator(
     stream: UnixStream,
     replay_digest: Option<&str>,
 ) -> Result<()> {
-    if let Some(operator) = handshake(terminal, stream, replay_digest)? {
+    if let Some(Admitted::Operator(operator)) = handshake(terminal, stream, replay_digest)? {
         relay_input(terminal, &operator);
     }
     Ok(())
 }
 
+/// A local client whose request continues after the handshake.
+enum Admitted {
+    /// An exclusive attachment.
+    Operator(Arc<UnixStream>),
+    /// A sender waiting for the outcome of its message.
+    Message(UnixStream, String),
+}
+
+fn answer_message(stream: &UnixStream, reply: &Result<Value>) -> Result<()> {
+    write_frame(stream, MESSAGE, &serde_json::to_vec(reply)?)?;
+    Ok(())
+}
+
 /// Answers one local client: a replay check, an observation, resumed capture
-/// or a refusal, or else starts its exclusive attachment and returns it.
+/// or a refusal, or else admits its attachment or message and returns it.
 fn handshake(
     terminal: &Terminal,
     stream: UnixStream,
     replay_digest: Option<&str>,
-) -> Result<Option<Arc<UnixStream>>> {
+) -> Result<Option<Admitted>> {
     // Accepted sockets can inherit the listener's nonblocking mode on macOS.
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
@@ -1729,6 +1931,24 @@ fn handshake(
     let Some((mode, payload)) = read_frame(&stream)? else {
         return Ok(None);
     };
+    if mode == MESSAGE {
+        // The MCP connection that started a terminal also decides its turns.
+        // A CLI-started terminal has no such connection to go through.
+        let refusal = if terminal.state().closed {
+            ended()
+        } else if replay_digest.is_none() {
+            Error::new(
+                "agent_terminal_owner",
+                "only the MCP connection that started this terminal can message it; send the message from there, or type into it with hub agent attach",
+            )
+        } else if let Ok(prompt) = String::from_utf8(payload) {
+            return Ok(Some(Admitted::Message(stream, prompt)));
+        } else {
+            Error::new("invalid_arguments", "a terminal message must be UTF-8")
+        };
+        answer_message(&stream, &Err(refusal))?;
+        return Ok(None);
+    }
     // After exit, only followers and the first CLI attachment can drain it.
     if !matches!(mode, OBSERVE | ATTACH_STARTED) && terminal.state().closed {
         return Ok(None);
@@ -1791,7 +2011,7 @@ fn handshake(
     state.running = false;
     state.reset_codex_observation(false);
     state.operator = Some(Arc::clone(&stream));
-    Ok(Some(stream))
+    Ok(Some(Admitted::Operator(stream)))
 }
 
 /// Relays an attachment's keyboard and resize frames until it detaches.
@@ -1857,10 +2077,22 @@ pub(crate) fn observe(root: &Path, id: &str, request: &Value, window: Duration) 
     observe_at(&socket_path(root, id)?, request, window)
 }
 
-/// Reads a live owner's launch selection without probing the checkout again.
-pub(crate) fn report_permission_mode(root: &Path, id: &str, report: &mut Value) {
-    if let Ok(path) = socket_path(root, id) {
-        permission_observation::read(&path, permission_observation::TIMEOUT, report);
+/// Adds what a live execution's owner reports: its turn state and launch
+/// selection, or that its terminal closed while the execution is unfinished.
+pub(crate) fn report_owner_state(root: &Path, id: &str, report: &mut Value) {
+    if let Ok(path) = socket_path(root, id)
+        && permission_observation::read(&path, permission_observation::TIMEOUT, report)
+        && report["attach_command"].is_string()
+        && report["state"] == "running"
+    {
+        // Only an open terminal can be attached to.
+        report
+            .as_object_mut()
+            .expect("terminal view")
+            .remove("attach_command");
+        report["terminal_closed"] = json!(true);
+        report["observation_hint"] = json!(crate::features::agents::CLOSED_TERMINAL_HINT);
+        crate::features::agents::stop_actions(root, id, report);
     }
 }
 
@@ -2408,6 +2640,128 @@ mod tests {
         );
     }
 
+    fn codex_terminal() -> (Terminal, UnixStream) {
+        let (stream, peer) = UnixStream::pair().unwrap();
+        let terminal = Terminal {
+            state: Mutex::default(),
+            stream,
+            output_scope: crate::features::pagination::scope("agent_terminal_read", &"codex")
+                .unwrap(),
+            workspace: "workspace".into(),
+            kind: "codex".into(),
+            // Codex never consults the prompt setting, so none exists here.
+            checkout: "fixture".into(),
+            config: None,
+            permission_mode: None,
+        };
+        (terminal, peer)
+    }
+
+    #[test]
+    fn codex_accepts_a_message_only_while_its_latest_report_is_idle() {
+        let (terminal, peer) = codex_terminal();
+        let root = Path::new("fixture");
+        let refusal = |expected: &str| {
+            let error = terminal.message(root, "agent", "Continue").unwrap_err();
+            assert_eq!(error.code, "agent_busy", "{error:?}");
+            assert_eq!(error.context["state"], expected);
+            assert!(error.context.contains_key("attach_command"), "{error:?}");
+        };
+        let report = |state: &str| {
+            terminal.state().append(
+                "codex",
+                format!("\x1b]7501;state={state}:app=codex\x1b\\").as_bytes(),
+            );
+        };
+        refusal("unknown");
+        report("working");
+        refusal("working");
+        // Enter would accept the choice highlighted at a prompt.
+        report("blocked:kind=permission");
+        refusal("waiting_prompt");
+        report("idle");
+        let sent = terminal.message(root, "agent", "Run the tests").unwrap();
+        assert_eq!(sent["outcome"], "delivered");
+        assert_eq!(
+            read_frame(&peer).unwrap().unwrap(),
+            (DATA, b"\x1b[200~Run the tests\x1b[201~\r".to_vec())
+        );
+        // The idle report predates the message, so it describes no turn yet.
+        refusal("output_active");
+        assert_eq!(
+            terminal.read_screen(&terminal.state(), Instant::now()),
+            None
+        );
+        report("working");
+        refusal("working");
+        report("done");
+        assert!(terminal.message(root, "agent", "Continue").is_ok());
+        // Input that starts no turn leaves Codex at its prompt.
+        terminal.state().codex_submitted = Instant::now().checked_sub(QUIET);
+        assert!(terminal.message(root, "agent", "Continue").is_ok());
+        // Output during a private attachment is not observed.
+        report("idle");
+        terminal.state().reset_codex_observation(false);
+        refusal("unknown");
+    }
+
+    #[test]
+    fn only_a_cli_started_terminal_takes_messages_from_another_process() {
+        let (terminal, _peer) = codex_terminal();
+        let ask = |digest: Option<&str>| {
+            let (client, server) = UnixStream::pair().unwrap();
+            write_frame(&client, MESSAGE, b"Continue").unwrap();
+            let admitted = handshake(&terminal, server, digest).unwrap();
+            (client, admitted)
+        };
+        let refused = |client: &UnixStream| {
+            let (kind, reply) = read_frame(client).unwrap().unwrap();
+            assert_eq!(kind, MESSAGE);
+            serde_json::from_slice::<Result<Value>>(&reply)
+                .unwrap()
+                .unwrap_err()
+                .code
+        };
+        let (client, admitted) = ask(None);
+        assert!(admitted.is_none());
+        assert_eq!(refused(&client), "agent_terminal_owner");
+        let (_client, admitted) = ask(Some("digest"));
+        assert!(matches!(admitted, Some(Admitted::Message(_, prompt)) if prompt == "Continue"));
+        terminal.state().closed = true;
+        let (client, admitted) = ask(Some("digest"));
+        assert!(admitted.is_none());
+        assert_eq!(refused(&client), "agent_stopped");
+    }
+
+    #[test]
+    fn a_closed_page_separates_an_unfinished_process_from_its_exit() {
+        let root = Path::new("/tmp/acme/.hub/local/state");
+        for phase in ["running", "stopping", "recovery_required"] {
+            let mut page = json!({"closed": true});
+            closed_state(
+                root,
+                "agent",
+                &json!({"execution":{"phase":phase}}),
+                &mut page,
+            );
+            assert_eq!(page["execution_state"], phase, "{page}");
+            assert!(page["exit_status"].is_null(), "{page}");
+            assert_eq!(page["stop_tool"]["tool"], "process_stop", "{page}");
+            assert_eq!(
+                page["stop_tool"]["arguments"]["execution"], "agent",
+                "{page}"
+            );
+        }
+        let mut page = json!({"closed": true});
+        let ended = json!({"operation":{"phase":"cancelled"},"execution":{"phase":"cancelled","reason":"client_disconnected"}});
+        closed_state(root, "agent", &ended, &mut page);
+        assert_eq!(page["execution_state"], "cancelled", "{page}");
+        assert_eq!(page["exit_status"], 130, "{page}");
+        assert_eq!(page["reason"], "client_disconnected", "{page}");
+        assert!(page["reason_detail"].is_string(), "{page}");
+        assert!(page.get("stop_tool").is_none(), "{page}");
+    }
+
     #[test]
     fn terminal_capture_drains_while_message_keeps_exclusive_input() {
         let sessions = Sessions::default();
@@ -2475,10 +2829,7 @@ mod tests {
             let length = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
             let mut paste = vec![0; length];
             peer.read_exact(&mut paste).unwrap();
-            assert_eq!(
-                paste,
-                crate::features::agents::claude::submission(&prompt).unwrap()
-            );
+            assert_eq!(paste, crate::features::agents::submission(&prompt).unwrap());
             assert_eq!(delivery.join().unwrap().unwrap()["outcome"], "delivered");
         });
     }
@@ -2508,7 +2859,9 @@ mod tests {
         settle(b"\x1b[2K\x1b[G> \r\n ? for shortcuts");
         let (wake, closed) = UnixStream::pair().unwrap();
         thread::scope(|scope| {
-            scope.spawn(|| serve_operator(&terminal, &listener.socket, &closed, None));
+            scope.spawn(|| {
+                serve_operator(&terminal, &listener.socket, &closed, temp.path(), None);
+            });
             let observed = observe_at(&path, &json!({}), HANDSHAKE_TIMEOUT).unwrap();
             assert_eq!(observed["screen"], "idle", "{observed}");
             assert_eq!(observed["workspace_id"], "workspace", "{observed}");
@@ -2720,9 +3073,11 @@ mod tests {
 
             let (client, server) = UnixStream::pair().unwrap();
             write_frame(&client, ATTACH, &[]).unwrap();
-            let operator = handshake(&terminal, server, replay_digest)
-                .unwrap()
-                .expect("attachment accepted");
+            let Some(Admitted::Operator(operator)) =
+                handshake(&terminal, server, replay_digest).unwrap()
+            else {
+                panic!("attachment accepted");
+            };
             assert_eq!(read_frame(&client).unwrap(), Some((ATTACHED, Vec::new())));
             // Replay still delivers retained output to the attaching user.
             let (kind, replayed) = read_frame(&client).unwrap().unwrap();
@@ -2873,7 +3228,13 @@ mod tests {
         let (wake, closed) = UnixStream::pair().unwrap();
         let (done, wait) = std::sync::mpsc::channel();
         let worker = thread::spawn(move || {
-            serve_operator(&terminal, &listener.socket, &closed, None);
+            serve_operator(
+                &terminal,
+                &listener.socket,
+                &closed,
+                Path::new("fixture"),
+                None,
+            );
             done.send(()).unwrap();
         });
         drop(wake);

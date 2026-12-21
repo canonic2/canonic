@@ -26,13 +26,13 @@ presents an `unverified` one as available.
 
 | Kind | Available | Unverified | Everything else |
 | --- | --- | --- | --- |
-| `codex` | `terminal_launch`, `terminal_resume`; `inspect` and `reconcile` with a connected control socket | `start`, `turn_start`, `turn_message`, `archive` | `inspect` and `reconcile` are `unavailable` without a socket |
+| `codex` | `terminal_launch`, `terminal_message`, `terminal_resume`; `inspect` and `reconcile` with a connected control socket | `start`, `turn_start`, `turn_message`, `archive` | `inspect` and `reconcile` are `unavailable` without a socket |
 | `claude` | `terminal_launch`, `terminal_message` | | `unsupported`: Hub receives no Claude Code thread identity |
 | `gemini`, `agy`, `copilot-cli`, `opencode` | `terminal_launch` | | `unsupported` for host threads; foreground `agent_run` uses ACP over stdio |
 | Another agent ID, such as `qwen` | `terminal_launch`: a Hub shell in the checkout | | `unsupported` |
 
-`terminal_message` means an MCP session can send a new prompt to a Claude Code
-terminal it started; see [Message a Claude Code terminal](#message-a-claude-code-terminal).
+`terminal_message` means Hub can send a new prompt to that agent's terminal
+while it waits for input; see [Message an agent terminal](#message-an-agent-terminal).
 
 On macOS, `hub agent start` can open a Hub-owned terminal for local Claude Code,
 Codex, Gemini CLI (`gemini`), Antigravity CLI (`agy`), GitHub Copilot CLI (`copilot-cli`) or OpenCode
@@ -659,7 +659,8 @@ terminal to attach to or watch: `agent list` and `agent show` omit
 `hub agent wait` and `agent_wait` refuse it with `agent_capability`. In `--json`
 output, terminal entries have `"source": "terminal"` and the agents above
 `"source": "host_thread"`. Pass the execution ID to `hub agent show` or
-`agent_show` in the same workspace to see that terminal on its own.
+`agent_show` to see that terminal on its own. The ID finds its workspace, so
+you can leave out `-w` anywhere in the project.
 For a live Claude Code session, both commands show the permission mode Hub
 selected when it launched the session. JSON output names it `permission_mode`
 and includes `permission_mode_reason` for a `host_default` launch, plus
@@ -672,7 +673,21 @@ When the owner can observe the screen, `turn_state` reports `idle`, `working`,
 `turn_observable` says whether Hub can observe the agent's terminal state
 (true for interactive Claude Code and Codex terminals). For other terminal
 kinds, `observation_hint` gives the available ways to check progress. Use
-`agent_wait` or `hub agent watch` for milestones. A terminal leaves the list when it ends. The list
+`agent_wait` or `hub agent watch` for milestones.
+
+A terminal leaves the list when it ends. `hub agent show EXECUTION` still finds
+it, with `ended: true`, its final `state`, the `reason` it ended and its
+`exit_code` when Hub has one. For example, `client_disconnected` means that the
+session or process that started it ended.
+
+A terminal can close before Hub records that its process ended. It then shows
+`terminal_closed: true` with a `stop_command` and `stop_tool`, and takes no more
+input. Check again in a moment. If it stays that way, run the stop command before you
+start a replacement. `agent_terminal_read` gives the same information on a
+closed terminal: `execution_state` with the stop action, or the exit status and
+reason once the process has ended.
+
+The list
 shows the state Hub last saved: if the project manager stopped unexpectedly,
 for example in a crash or restart, a terminal keeps its last state until a
 Hub command starts the manager again and it recovers the terminal. Terminals
@@ -699,11 +714,20 @@ a message.
 - A stopped agent refuses with `agent_stopped`; an agent with a request in
   progress refuses with `agent_busy` and that request's operation ID.
 
-### Message a Claude Code terminal
+### Message an agent terminal
 
-On macOS, the MCP session that started an interactive Claude Code terminal can send it a
-follow-up prompt with `agent_message`, passing the terminal's `execution` ID as
-`agent`:
+On macOS, you can send a follow-up prompt to an interactive Claude Code or
+Codex terminal by its execution ID. Who can send it depends on how the
+terminal was started:
+
+- **`hub agent start`:** any process of the same user in the project, with
+  `hub agent message` or `agent_message`.
+- **MCP `agent_start`:** only the MCP session that started it, with
+  `agent_message`. Other callers are refused with `agent_terminal_owner`.
+
+```sh
+hub agent message EXECUTION --prompt 'Also update the changelog'
+```
 
 ```json
 {"name": "agent_message", "arguments": {"agent": "EXECUTION", "prompt": "Also update the changelog"}}
@@ -711,31 +735,39 @@ follow-up prompt with `agent_message`, passing the terminal's `execution` ID as
 
 Hub types the prompt into the terminal as one pasted message and presses
 Enter, and returns `outcome: "delivered"`. Delivered means the text reached the
-terminal; read `agent_terminal_read` to see the agent pick it up.
+terminal; use `hub agent watch`, `agent_wait` or `agent_terminal_read` to see
+the agent pick it up. If the result is `agent_outcome_unknown`, look at the
+terminal before you send the prompt again.
 
-Hub sends when Claude Code is waiting for input, including recognized question
-and approval prompts by default. Set `agent_input.block_on_prompt: true` in
-the project's `hub.yml` or `hub.local.yml` to refuse prompt input. Other
-unavailable terminal states refuse with `agent_busy`, whose `state` says why:
+Hub sends when the agent is waiting for input. For Claude Code, this includes
+recognized question and approval prompts by default. Set
+`agent_input.block_on_prompt: true` in the project's `hub.yml` or
+`hub.local.yml` to refuse prompt input. Hub never sends to Codex at a prompt,
+because Enter would accept the highlighted choice. Other unavailable terminal
+states refuse with `agent_busy`, whose `state` says why:
 
 | `state` | What to do |
 | --- | --- |
-| `waiting_prompt` | Prompt input is blocked by `agent_input.block_on_prompt: true`. Attach to answer or change the project setting. |
+| `waiting_prompt` | The agent is at a question or approval prompt that takes no messages. Attach to answer it. For Claude Code, you can also change `agent_input.block_on_prompt`. |
 | `working` | A turn is running. Wait with `agent_wait` and `states: ["idle"]` (or follow `hub agent watch`) and retry once the terminal is idle, or add a task note with `task_note_add`: an agent that follows its task with `hub agent watch` sees the note during its turn. |
 | `output_active` | Another message is being delivered or the screen changed in the last second. Retry shortly. |
 | `operator_attached` | Someone is attached with `hub agent attach`. Retry after they detach. |
 | `capture_paused` | Run `hub agent attach EXECUTION --resume-capture` first. |
-| `unknown` | Hub does not recognize the screen as waiting for input. Read it with `agent_terminal_read`. If a turn is running, wait or leave a task note as for `working`; if the screen stays unrecognized, type into the terminal with `hub agent attach`. |
+| `unknown` | Hub can't tell that the agent is waiting for input. Read the terminal with `agent_terminal_read`. If a turn is running, wait or leave a task note as for `working`; if the screen stays unrecognized, type into the terminal with `hub agent attach`. |
 
 Hub recognizes Claude Code's screens from the terminal output, by its
 "? for shortcuts" hint, its prompt text, its "esc to interrupt" footer and
 the terminal progress report Claude Code sets while a turn runs. If a Claude Code update changes
 that text, messages refuse with `unknown` instead of guessing; type into the
-terminal with `hub agent attach` meanwhile. Prompts are at most 32 KiB and
-can't contain control characters other than newlines and tabs. Only the session
-that started the terminal can message it, and other agent kinds refuse with
-`agent_capability`. Use the returned `attach_command` to type a prompt into
-an interactive Codex terminal.
+terminal with `hub agent attach` meanwhile.
+
+For Codex, Hub uses the status that Codex reports to its terminal (`OSC 7501`).
+Older Codex releases don't report it, so their state stays `unknown`. The
+state is also `unknown` after someone attaches, until Codex reports again.
+Use the returned `attach_command` to type the prompt yourself.
+
+Prompts are at most 32 KiB and can't contain control characters other than
+newlines and tabs. Other agent kinds refuse with `agent_capability`.
 
 ## Hear from an agent
 
@@ -766,10 +798,15 @@ process runs inside the terminal Hub started, the report carries that
 terminal's `execution_id` with `identity: "verified"`. Other reports carry
 `identity: "unknown"`. Read reports newest first with
 `hub task show --section messages` or `task_show` with `section: messages`.
-The task summary shows the latest three. For a Claude Code terminal delivery,
+The task summary shows the latest three. For a message delivered to a terminal,
 Hub checks the terminal's live owner before recording the prompt's byte count
 and the terminal's execution ID. The task keeps the newest 32 reports and
 deliveries, each with its task revision.
+
+An agent terminal stops when the MCP session or `hub agent start` process that
+owns it ends. If the agent was still running and its latest report isn't
+`done`, Hub adds a `blocked` report for it that starts with `Recorded by Hub:` and says why it stopped. A later session
+can read that report in the task and decide whether to start the agent again.
 
 The MCP session that started the agent's terminal is notified within about a
 second when the agent reports or its task changes: Hub sends
@@ -912,11 +949,13 @@ For a live terminal listed by `agent list`, stop its exact execution:
 hub process stop --execution EXECUTION
 ```
 
-The launching MCP connection can call `agent_stop` with just the execution ID
-as `agent` and any workspace and project selectors. Hub runs the same process
-stop. Other connections, calls with host request controls and `hub agent stop`
-return `agent_terminal_stop` with the project-scoped `stop_command` and
-`stop_tool` for `process_stop`. Follow the process stop confirmation if
+This works from any session or terminal of the same user in the project, so
+you can stop an agent whose starting session you no longer have.
+
+`agent_stop` with an execution ID stops the terminal directly only on the MCP
+connection that started it. Other connections, calls with host request
+controls and `hub agent stop` stop nothing: they return `agent_terminal_stop`
+with the project-scoped `stop_command` and `stop_tool` for `process_stop`. Follow the process stop confirmation if
 Hub requests one. If stop returns a pending operation, use `hub operation
 show` or `operation_show` to wait for cleanup.
 
@@ -961,7 +1000,8 @@ one. A retry with a request ID older than that refuses with
 | `agent_unverified` | The agent's thread or host could not be verified |
 | `agent_bound` | The host thread already belongs to an agent of another workspace |
 | `agent_refused` | The host refused the request |
-| `agent_busy` | Another request on this agent is in progress, or a Claude Code terminal is not waiting for input (see its `state`) |
+| `agent_busy` | Another request on this agent is in progress, or an agent terminal is not waiting for input (see its `state`) |
+| `agent_terminal_owner` | Only the MCP session that started this terminal can message it. Attach to it instead |
 | `agent_input_config` | The launched workspace's configuration is invalid; fix it before sending input at a question or approval prompt |
 | `agent_conflict` | `--if-operation-sequence` is stale |
 | `agent_capacity` | The project's active-request limit is reached |

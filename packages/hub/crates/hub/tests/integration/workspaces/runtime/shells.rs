@@ -606,6 +606,15 @@ fn terminal_stop_action_keeps_another_projects_foreground_owner_with_the_same_id
         json!({"project":agent_project,"execution":execution,"states":["exited"],"timeout_ms":10000}),
     );
     assert_eq!(exited["data"]["state"], "exited", "{exited}");
+    // The owner's stop closes the terminal it reads and settles its execution.
+    let page = await_terminal_page(
+        &mut client,
+        &json!({"project":agent_project,"execution":execution}),
+        |page| page["exit_status"].is_number(),
+    );
+    assert_eq!(page["closed"], true, "{page}");
+    assert_eq!(page["execution_state"], "cancelled", "{page}");
+    assert_eq!(page["reason"], "user_stop", "{page}");
     let status = runtime.status();
     assert_eq!(status["state"], "running", "{status}");
     assert_eq!(
@@ -1456,6 +1465,157 @@ fn claude_terminal_messages_respect_prompt_setting_and_reports_notify_the_owner(
     assert!(client.close().success());
 }
 
+/// A Codex that waits for one pasted turn, reports it through Hub and stays
+/// open, on a PATH that finds it first.
+fn codex_turn_fixture(runtime: &Runtime) -> String {
+    let tools = runtime.manager.temp().join("tools");
+    fs::create_dir(&tools).unwrap();
+    let codex = tools.join("codex");
+    fs::write(
+        &codex,
+        format!(
+            concat!(
+                "#!/bin/sh\n",
+                "printf '\\033]7501;state=idle:app=codex\\033\\\\ready'\n",
+                "IFS= read -r line\n",
+                "printf '\\033]7501;state=working:app=codex\\033\\\\'\n",
+                "line=$(printf '%s' \"$line\" | /usr/bin/tr -cd '[:alnum:] ')\n",
+                "HUB_TEST_USER_DIR='{user}' '{hub}' agent report progress \"received $line\" >/dev/null || exit 9\n",
+                "while true; do /bin/sleep 1; done\n",
+            ),
+            user = crate::workspaces::user_dir(&runtime.manager.root).display(),
+            hub = env!("CARGO_BIN_EXE_hub"),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+    format!("{}:/usr/bin:/bin", tools.display())
+}
+
+/// The task's messages, newest first, once `ready` accepts them.
+fn await_messages(runtime: &Runtime, ready: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let shown = runtime.call(&["task", "show", "-w", "acme", "--section", "messages"]);
+        let messages = shown["objects"].as_array().unwrap();
+        if ready(messages) {
+            return messages.clone();
+        }
+        assert!(Instant::now() < deadline, "{shown}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The delivery and the agent's report of it, which race to be recorded.
+fn assert_turn_recorded(messages: &[Value], execution: &str) {
+    for (direction, text) in [
+        ("to_agent", None),
+        ("from_agent", Some("received 200Run the tests201")),
+    ] {
+        let message = messages
+            .iter()
+            .find(|message| message["direction"] == direction)
+            .unwrap_or_else(|| panic!("{direction} missing from {messages:?}"));
+        assert_eq!(message["text"].as_str(), text, "{messages:?}");
+        assert_eq!(message["execution_id"], execution, "{messages:?}");
+    }
+}
+
+#[test]
+fn codex_takes_a_message_and_a_lost_session_leaves_its_reason_for_the_next_one() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = codex_turn_fixture(&runtime);
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &path)],
+    );
+    let started = client.call("agent_start", json!({"kind":"codex"}));
+    let execution = started["data"]["execution"].as_str().unwrap().to_owned();
+    await_agent_terminal_page(&mut client, &execution, |page| {
+        terminal_output_contains(page, "ready")
+    });
+
+    // Another process cannot send a turn on the starting connection's behalf.
+    let output = command(&runtime.manager.root)
+        .args(["agent", "message", &execution, "--prompt", "Not yours"])
+        .output()
+        .unwrap();
+    let refused: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        refused["error"]["code"], "agent_terminal_owner",
+        "{refused}"
+    );
+
+    let delivered = client.call(
+        "agent_message",
+        json!({"agent":execution,"prompt":"Run the tests"}),
+    );
+    assert_eq!(delivered["data"]["outcome"], "delivered", "{delivered}");
+    assert!(delivered["data"]["message_id"].is_string(), "{delivered}");
+    let messages = await_messages(&runtime, |messages| messages.len() == 2);
+    assert_turn_recorded(&messages, &execution);
+
+    // The session ends while its agent is still running.
+    assert!(client.close().success());
+    let messages = await_messages(&runtime, |messages| messages.len() == 3);
+    assert_eq!(messages[0]["kind"], "blocked", "{messages:?}");
+    assert_eq!(messages[0]["execution_id"], execution, "{messages:?}");
+    assert!(
+        messages[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Recorded by Hub: this codex agent was stopped"),
+        "{messages:?}"
+    );
+    // The ID alone finds the ended agent, also after it moves to history.
+    runtime.wait(|status| status["state"] == "stopped");
+    let shown = runtime.call(&["agent", "show", &execution]);
+    assert_eq!(shown["agent"]["ended"], true, "{shown}");
+    assert_eq!(shown["agent"]["state"], "cancelled", "{shown}");
+    assert_eq!(shown["agent"]["reason"], "client_disconnected", "{shown}");
+}
+
+#[test]
+fn a_cli_started_agent_is_shown_and_messaged_by_its_execution_id_alone() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = codex_turn_fixture(&runtime);
+    let started = cli_agent_start(&runtime, &path, &["codex"]);
+    let execution = started["data"]["execution"].as_str().unwrap();
+    // These run in the project, outside every registered checkout.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let shown = runtime.call(&["agent", "show", execution]);
+        assert_eq!(shown["agent"]["execution"], execution, "{shown}");
+        if shown["agent"]["turn_state"] == "idle" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{shown}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let delivered = runtime.call(&["agent", "message", execution, "--prompt", "Run the tests"]);
+    assert_eq!(delivered["outcome"], "delivered", "{delivered}");
+    assert!(delivered["message_id"].is_string(), "{delivered}");
+    let messages = await_messages(&runtime, |messages| messages.len() == 2);
+    assert_turn_recorded(&messages, execution);
+    // Any MCP connection reaches the same owner, which still sees the turn.
+    let mut client = Client::start_with_env(&runtime.manager.root, &runtime.manager.checkout, &[]);
+    let follow_up = json!({"agent":execution,"prompt":"Continue"});
+    let busy = client.call("agent_message", follow_up.clone());
+    assert_eq!(busy["error"]["code"], "agent_busy", "{busy}");
+    assert_eq!(busy["error"]["context"]["state"], "working", "{busy}");
+
+    // A requested stop already has its reason and adds no message.
+    runtime.call(&["process", "stop", "--execution", execution]);
+    runtime.wait(|status| status["state"] == "stopped");
+    let shown = runtime.call(&["agent", "show", execution]);
+    assert_eq!(shown["agent"]["reason"], "user_stop", "{shown}");
+    let ended = client.call("agent_message", follow_up);
+    assert_eq!(ended["error"]["code"], "agent_stopped", "{ended}");
+    assert!(client.close().success());
+    assert_eq!(await_messages(&runtime, |_| true).len(), 2);
+}
+
 /// Starts `hub agent <command> EXECUTION --json` with `arguments` as another
 /// process, the way an orchestrator runs it as a background command.
 fn spawn_agent_follow(
@@ -1536,11 +1696,9 @@ fn codex_terminal_wait_guides_recovery_and_preserves_reports_exit_and_raw_output
         "agent_message",
         json!({"agent":execution,"prompt":"follow up"}),
     );
-    assert_eq!(refused["error"]["code"], "agent_capability", "{refused}");
-    assert_eq!(
-        refused["error"]["context"]["capability"], "terminal_message",
-        "{refused}"
-    );
+    // A Codex that reports no status is never assumed to be idle.
+    assert_eq!(refused["error"]["code"], "agent_busy", "{refused}");
+    assert_eq!(refused["error"]["context"]["state"], "unknown", "{refused}");
     assert_eq!(
         refused["error"]["context"]["attach_command"], *attach,
         "{refused}"

@@ -68,8 +68,8 @@ impl TerminalBusy {
     }
 }
 
-/// Interactive terminal screen classification and message encoding for an
-/// adapter whose TUI Hub can positively observe.
+/// Interactive terminal screen classification for an adapter whose TUI Hub can
+/// positively observe.
 #[cfg(target_os = "macos")]
 pub(crate) trait TerminalScreen: Sync {
     fn progress_report_max(&self) -> usize;
@@ -79,7 +79,6 @@ pub(crate) trait TerminalScreen: Sync {
     fn prompt_kind(&self, output: &[u8]) -> &'static str;
     fn excerpt(&self, output: &[u8]) -> String;
     fn interrupted(&self, output: &[u8]) -> bool;
-    fn submission(&self, prompt: &str) -> Option<Vec<u8>>;
 }
 
 /// Vendor syntax, capabilities, terminal launch and relay contract for one kind of agent.
@@ -324,6 +323,22 @@ pub(crate) fn terminal_turn_observable(kind: &str) -> bool {
 pub(crate) const TERMINAL_OBSERVATION_HINT: &str = "Hub cannot infer turn state from this interactive terminal. Attach to inspect it, or follow agent reports, task changes and process exit with agent_wait or hub agent watch.";
 pub(crate) const RELAY_OBSERVATION_HINT: &str = "This execution is a foreground agent_run turn over protocol pipes and has no interactive terminal to attach to or watch. Read reports with task_show (section: messages) and wait for the agent_run call or Task result.";
 
+/// A terminal whose capture ended while its execution is unfinished.
+#[cfg(target_os = "macos")]
+pub(crate) const CLOSED_TERMINAL_HINT: &str = "The terminal closed and takes no more input, but Hub has not recorded its process's exit. Check again in a moment. If the execution stays unfinished, stop it with stop_tool before you replace the agent.";
+
+/// The commands that stop a terminal's execution from anywhere in its project.
+pub(crate) fn stop_actions(root: &Path, execution: &str, report: &mut serde_json::Value) {
+    report["stop_command"] = serde_json::json!(crate::workspaces::project::command(
+        root,
+        &format!("process stop --execution {execution}")
+    ));
+    report["stop_tool"] = serde_json::json!({"tool":"process_stop","arguments":{
+        "project":crate::workspaces::project::root_of(root),
+        "execution":execution,
+    }});
+}
+
 /// Try the reviewed checkout publisher once. Missing integrations affect what
 /// the agent can use, never whether Hub can start it. Attached folders and the
 /// project itself are not managed checkouts.
@@ -352,6 +367,24 @@ pub(crate) fn prepare_publication(
     for (agent, error) in &report.errors {
         eprintln!("hub: directory access for {agent} was not updated: {error}");
     }
+}
+
+/// The bytes that enter `prompt` as one pasted turn and submit it. Only
+/// newlines and tabs are allowed as controls, so a message can never send a
+/// key press that answers a prompt.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn submission(prompt: &str) -> Option<Vec<u8>> {
+    if prompt.trim().is_empty()
+        || prompt
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
+    {
+        return None;
+    }
+    let mut bytes = b"\x1b[200~".to_vec();
+    bytes.extend_from_slice(prompt.as_bytes());
+    bytes.extend_from_slice(b"\x1b[201~\r");
+    Some(bytes)
 }
 
 /// Client identity is self-reported and selects presentation, never authority.

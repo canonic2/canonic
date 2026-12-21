@@ -10,8 +10,8 @@ use crate::execution::graph::Execution;
 use crate::features::pagination;
 use crate::features::task;
 use crate::features::task::model::Document;
-use crate::workspaces::model::{Registry, Tag, Workspace};
-use crate::workspaces::storage::Store;
+use crate::workspaces::model::{HistoryKind, Registry, Tag, Workspace};
+use crate::workspaces::storage::{Store, history};
 use crate::workspaces::{Error, Result};
 use canonic_mcp_kit::page::{Builder, Limits, Position, Request as PageRequest};
 use serde_json::{Value, json};
@@ -308,8 +308,8 @@ pub(in crate::features::agents) fn terminal_view(
         }
     }
     #[cfg(target_os = "macos")]
-    if turn_observable || execution.agent_kind.as_deref() == Some("claude") {
-        crate::workspaces::client::agent_terminal::report_permission_mode(
+    if !relayed || execution.agent_kind.as_deref() == Some("claude") {
+        crate::workspaces::client::agent_terminal::report_owner_state(
             root,
             &execution.id,
             &mut view,
@@ -338,20 +338,73 @@ fn selected_entry<'a>(
         .and_then(|id| state.executions.executions.get(id))
         .filter(|e| e.workspace_id == workspace.id && e.agent_kind.is_some())
         .ok_or(error)?;
-    if !execution.phase.finished() {
-        return Ok(Entry::Terminal(execution));
+    Ok(Entry::Terminal(execution))
+}
+
+/// The workspace of the execution `id` names, live or in history. An exact
+/// execution ID selects its workspace wherever the caller runs.
+pub(crate) fn execution_workspace<'a>(state: &'a Registry, id: &str) -> Option<&'a str> {
+    if let Some(execution) = state.executions.executions.get(id) {
+        return Some(&execution.workspace_id);
     }
-    let mut ended = Error::new(
-        "agent_not_found",
-        "This terminal execution has ended. Use agent_terminal_read on the starting connection to inspect retained output and exit status.",
-    );
-    ended.context.insert("agent_id".into(), json!(execution.id));
-    ended.context.insert("state".into(), json!(execution.phase));
-    ended.context.insert(
-        "terminal_lookup".into(),
-        json!({"tool":"agent_terminal_read","execution":execution.id}),
-    );
-    Err(ended)
+    state
+        .history
+        .get(id)
+        .filter(|entry| entry.kind == HistoryKind::Execution)
+        .map(|entry| entry.workspace_id.as_str())
+}
+
+/// Whether `id` names an ended agent terminal, or an execution that has
+/// already left the registry for history.
+#[cfg(target_os = "macos")]
+pub(crate) fn is_ended(state: &Registry, id: &str) -> bool {
+    match state.executions.executions.get(id) {
+        Some(execution) => execution.agent_kind.is_some() && execution.phase.finished(),
+        None => execution_workspace(state, id).is_some(),
+    }
+}
+
+/// How an ended agent terminal ended, as `agent show` and
+/// `agent_terminal_read` report it.
+pub(crate) fn end_reason(reason: Option<&str>) -> Option<&'static str> {
+    Some(match reason? {
+        "client_disconnected" => "The session or process that started this agent ended.",
+        "user_stop" => "It was stopped through Hub.",
+        "interrupt" => "It was interrupted.",
+        "output_closed" => "The reader of its output closed.",
+        "completed" => "Its turn finished.",
+        "workspace_closing" => "Its workspace was closing.",
+        _ => return None,
+    })
+}
+
+/// An ended agent terminal as `agent show` reports it.
+fn ended_view(state: &Registry, execution: &Execution) -> Value {
+    let mut view = json!({
+        "source": "terminal",
+        "kind": execution.agent_kind,
+        "workspace_id": execution.workspace_id,
+        "execution": execution.id,
+        "state": execution.phase,
+        "ended": true,
+        "reason": execution.reason,
+        "messages_lookup": {"tool":"task_show","arguments":{
+            "workspace":execution.workspace_id,"section":"messages",
+        }},
+        "terminal_lookup": {"tool":"agent_terminal_read","execution":execution.id},
+    });
+    if let Some(detail) = end_reason(execution.reason.as_deref()) {
+        view["reason_detail"] = json!(detail);
+    }
+    if let Some(code) = execution
+        .roots
+        .get("command")
+        .and_then(|id| state.executions.instances.get(id))
+        .and_then(|instance| instance.exit_code)
+    {
+        view["exit_code"] = json!(code);
+    }
+    view
 }
 
 /// `inspect` over `state`, which tests can hold executions in that only a
@@ -374,9 +427,17 @@ pub(in crate::features::agents) fn inspect_registry(
         Limits::STANDARD,
     )?;
     let limit = usize::try_from(request.limit.get()).expect("validated item limit");
+    // A finished execution soon leaves the registry for its workspace's history.
+    let archived = match input.id.as_deref() {
+        Some(id) if name == "agent_show" && !state.executions.executions.contains_key(id) => {
+            history::with_history_of(state, root, id)?
+        }
+        _ => None,
+    };
+    let recorded = archived.as_ref().unwrap_or(state);
     let mut entries: Vec<_> = if name == "agent_show" {
         vec![selected_entry(
-            state,
+            recorded,
             &document,
             workspace,
             input.id.as_deref(),
@@ -432,6 +493,9 @@ pub(in crate::features::agents) fn inspect_registry(
                     value["refresh_error"] = json!({"code":error.code,"message":error.message});
                 }
                 value
+            }
+            Entry::Terminal(execution) if execution.phase.finished() => {
+                ended_view(recorded, execution)
             }
             Entry::Terminal(execution) => terminal_view(root, state, execution),
         };

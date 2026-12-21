@@ -131,7 +131,7 @@ when a message encounters a prompt; local overrides can enable or disable it.
 An explicit configuration file selected at launch also applies to messages.
 Invalid configuration refuses prompt input. Running turns, unavailable capture,
 changing output, unrecognized screens and a local operator's exclusive
-attachment still prevent messages. See the [terminal state table](agents.md#message-a-claude-code-terminal).
+attachment still prevent messages. See the [terminal state table](agents.md#message-an-agent-terminal).
 
 ## Configure agent tracing
 

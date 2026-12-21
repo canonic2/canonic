@@ -48,6 +48,18 @@ fn agent(out: &mut String, agent: &Value) {
         if let Some(hint) = agent["observation_hint"].as_str() {
             let _ = writeln!(out, "  {hint}");
         }
+        if let Some(stop) = agent["stop_command"].as_str() {
+            let _ = writeln!(out, "  stop          {stop}");
+        }
+        if let Some(reason) = agent["reason_detail"]
+            .as_str()
+            .or_else(|| agent["reason"].as_str())
+        {
+            let _ = writeln!(out, "  ended         {reason}");
+        }
+        if let Some(code) = agent["exit_code"].as_i64() {
+            let _ = writeln!(out, "  exit code     {code}");
+        }
         if let Some(mode) = agent["permission_mode"].as_str() {
             let _ = write!(out, "  permissions   {mode}");
             if let Some(reason) = agent["permission_mode_reason"].as_str() {
@@ -143,6 +155,17 @@ pub(crate) fn render(data: &Value) -> String {
             );
             if let Some(prompt) = data["prompt"].as_str() {
                 let _ = write!(out, "Prompt for that agent:\n{prompt}");
+            }
+        }
+        Some("delivered") => {
+            let _ = writeln!(
+                out,
+                "Delivered to {} terminal {}",
+                text(&data["kind"]),
+                text(&data["execution"])
+            );
+            if let Some(error) = data["history_error"]["message"].as_str() {
+                let _ = writeln!(out, "  not recorded in the task: {error}");
             }
         }
         Some("replayed") => {
