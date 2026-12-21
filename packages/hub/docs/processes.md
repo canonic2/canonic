@@ -39,7 +39,7 @@ Detached finite commands are refused. When a process command takes
 checkout contains the current directory.
 
 Use `hub process list --running -w acme#feature` to inspect work the current
-manager is running. The equivalent MCP call is
+manager is starting or running. The equivalent MCP call is
 `process_list` with `{"workspace":"acme#feature","running":true}`. Omit the
 filter to page through retained history too.
 

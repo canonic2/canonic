@@ -39,8 +39,10 @@ struct Guard {
     docker_listeners: compose::listeners::Observer,
 }
 
-/// A running service may be temporarily unavailable during rebuilds. Suspend
-/// its routes immediately and report it `starting`; continuous failure for its
+/// A running service may be temporarily unavailable during rebuilds. When it
+/// refuses or rejects a probe, suspend its routes immediately and report it
+/// `starting`. When its verified listener only answers too late, it is busy:
+/// keep its phase and routes. Continuous failure of either kind for its
 /// authored readiness timeout reports it `unhealthy` and the run degraded.
 /// Readiness loss never fails consumers or stops processes: only process exit,
 /// listener or ownership failures and explicit stops end a running generation.
@@ -1780,6 +1782,7 @@ fn observe(
         let mut failure_code = None;
         let mut endpoints_ready = true;
         let mut unobserved = false;
+        let mut busy = false;
         let previous = saved.phase.clone();
         // Ready services reuse verified listener and network-readiness evidence
         // until their shared backoff expires; guard reports stay on this loop.
@@ -2023,6 +2026,10 @@ fn observe(
                         .join(", ")
                 ));
             }
+            busy = endpoints_ready
+                && observed
+                    .as_ref()
+                    .is_err_and(process::probes::unanswered);
             let probed = observed.unwrap_or(Some(false));
             unobserved |= probed.is_none();
             let ready = endpoints_ready && probed == Some(true);
@@ -2045,6 +2052,12 @@ fn observe(
                 // A timed-out ownership inspection is unknown, not endpoint loss.
                 // Keep the last verified phase; the route stays suspended because
                 // its endpoint is not verified, and the next loop observes again.
+                previous.as_str()
+            } else if busy
+                && was_running
+                && !loss_expired
+                && matches!(previous.as_str(), "ready" | "running")
+            {
                 previous.as_str()
             } else if was_running && (loss_expired || previous == "unhealthy") {
                 // Sustained loss after readiness degrades the run; its processes,
@@ -2076,6 +2089,7 @@ fn observe(
         if !network_pending {
             let unchanged = steady
                 && !unobserved
+                && !busy
                 && !listeners_changed
                 && failure.is_none()
                 && saved.phase == previous;

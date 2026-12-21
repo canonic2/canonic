@@ -698,7 +698,7 @@ fn inspection() -> Vec<Tool> {
                 workspace(),
                 (
                     "running",
-                    flag("Show only running work supervised by the current manager."),
+                    flag("Show only starting or running work supervised by the current manager."),
                 ),
             ],
             &[],

@@ -101,14 +101,27 @@ pub fn answer(port: u16, path: Option<&str>) -> Result<()> {
     answer_until(port, path, Instant::now() + IO_TIMEOUT)
 }
 
+/// Marks a probe that ran out of time, as opposed to one that was rejected.
+const TIMED_OUT: &str = "probe_timed_out";
+
+fn timed_out(message: impl Into<String>) -> Error {
+    let mut error = Error::new("runtime_probe", message);
+    error.context.insert(TIMED_OUT.into(), true.into());
+    error
+}
+
+/// Whether a probe failed only because no answer came in time. A busy server
+/// does this; a stopped or failing one refuses or rejects the request.
+#[must_use]
+pub fn unanswered(error: &Error) -> bool {
+    error.context.contains_key(TIMED_OUT)
+}
+
 pub fn answer_until(port: u16, path: Option<&str>, deadline: Instant) -> Result<()> {
     let remaining = || {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            Err(Error::new(
-                "runtime_probe",
-                "network probe deadline exceeded",
-            ))
+            Err(timed_out("network probe deadline exceeded"))
         } else {
             Ok(remaining)
         }
@@ -134,25 +147,22 @@ pub fn answer_until(port: u16, path: Option<&str>, deadline: Instant) -> Result<
         while !bytes.contains(&b'\n') {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(Error::new(
-                    "runtime_probe",
-                    "HTTP status-line deadline exceeded",
-                ));
+                return Err(timed_out("HTTP status-line deadline exceeded"));
             }
             stream.set_read_timeout(Some(remaining))?;
             let mut chunk = [0; 128];
             let count = stream.read(&mut chunk).map_err(|error| {
-                Error::new(
-                    "runtime_probe",
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) {
-                        "HTTP status-line deadline exceeded".into()
-                    } else {
-                        format!("HTTP status-line read: {}", error.kind())
-                    },
-                )
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) {
+                    timed_out("HTTP status-line deadline exceeded")
+                } else {
+                    Error::new(
+                        "runtime_probe",
+                        format!("HTTP status-line read: {}", error.kind()),
+                    )
+                }
             })?;
             if count == 0 || bytes.len() + count > 1024 {
                 return Err(Error::new(

@@ -1053,6 +1053,22 @@ pub(crate) fn retain_volumes<'a>(
     Err(error)
 }
 
+/// Compares a live generation by the volumes it was admitted with. Volumes it
+/// created since then are its own results, not changed launch inputs.
+#[cfg(unix)]
+pub(crate) fn keep_admitted_volumes(
+    plan: &mut super::process::model::Plan,
+    admitted: &super::process::model::Plan,
+) {
+    for (name, service) in &mut plan.services {
+        if let Some(compose) = service.compose.as_mut()
+            && let Some(saved) = admitted.services.get(name).and_then(|s| s.compose.as_ref())
+        {
+            compose.volumes.clone_from(&saved.volumes);
+        }
+    }
+}
+
 #[cfg(unix)]
 pub(crate) fn check_planned_volumes(
     plan: &super::process::model::Plan,

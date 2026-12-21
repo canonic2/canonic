@@ -2277,3 +2277,35 @@ fn run_overrides_reach_the_frozen_plan_and_the_retry_identity() {
         "invocation"
     );
 }
+
+#[test]
+fn a_service_that_stops_during_planning_is_replaced_by_a_new_generation() {
+    let f = Fixture::new();
+    let (_, ended) = f.failed_node();
+    let stopped = {
+        let mut store = lock(&f.engine.store).unwrap();
+        let stopped = store.state.clone();
+        let mut stopping = stopped.clone();
+        stopping.executions.instances.get_mut(&ended).unwrap().phase = InstancePhase::Stopping;
+        store.commit(stopping).unwrap();
+        stopped.executions.instances[&ended].clone()
+    };
+    let pause = Arc::new(std::sync::Barrier::new(2));
+    *lock(&f.engine.runtime_commit_pause).unwrap() = Some(Arc::clone(&pause));
+    let request = id().unwrap();
+    let admitted = std::thread::scope(|scope| {
+        let admission = scope.spawn(|| f.admit(&request, "worker"));
+        pause.wait();
+        let settled = {
+            let mut store = lock(&f.engine.store).unwrap();
+            let mut state = store.state.clone();
+            state.executions.instances.insert(ended.clone(), stopped);
+            store.commit(state)
+        };
+        pause.wait();
+        settled.unwrap();
+        admission.join().unwrap().unwrap()
+    });
+    assert_eq!(admitted["execution"]["id"], request);
+    assert_ne!(admitted["execution"]["roots"]["worker"], ended);
+}

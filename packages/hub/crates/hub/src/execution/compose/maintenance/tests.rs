@@ -955,3 +955,75 @@ fn an_operation_without_a_deadline_disables_the_remote_timeout() {
     assert_ne!(remote_budget(bounded), "0");
     assert!(remote_budget(bounded).ends_with('s'));
 }
+
+#[test]
+fn compose_cancel_finds_a_running_command_whose_operation_folder_was_deleted() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    let root = assert_fs::TempDir::new().unwrap();
+    let remote = root.join("remote");
+    let proc = root.join("proc");
+    let mut command = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = command.id();
+    let entry = |pid: u32, group: u32, arguments: &[&str]| {
+        let entry = proc.join(pid.to_string());
+        std::fs::create_dir_all(&entry).unwrap();
+        std::fs::write(entry.join("cmdline"), arguments.join("\0") + "\0").unwrap();
+        // The process birth is field 22, the 20th after the command name.
+        std::fs::write(
+            entry.join("stat"),
+            format!("{pid} (name) S 1 {group}{} 4242 0\n", " 0".repeat(16)),
+        )
+        .unwrap();
+    };
+    let folder = remote.to_str().unwrap();
+    let supervisor = |folder| {
+        [
+            "timeout",
+            "--kill-after=5s",
+            "0",
+            "/bin/sh",
+            "-c",
+            "script\n",
+            "hub",
+            folder,
+            "touch",
+        ]
+    };
+    // Another operation's supervisor and this operation's launch wrapper.
+    entry(1, 1, &supervisor("/tmp/other"));
+    entry(
+        2,
+        2,
+        &["/bin/sh", "-c", "script\n", "hub", folder, "0", "touch"],
+    );
+    entry(pid, pid, &supervisor(folder));
+    let script = include_str!("../maintenance-status.sh").replace("/proc", proc.to_str().unwrap());
+    let status = |mode: &str| {
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &script, "hub"])
+            .arg(&remote)
+            .arg(mode)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let cancelled = status("cancel");
+    let ended = command.wait().unwrap();
+    assert_eq!(cancelled, "running\n");
+    assert_eq!(ended.signal(), Some(nix::libc::SIGTERM));
+    assert_eq!(
+        std::fs::read_to_string(remote.join("anchor")).unwrap(),
+        format!("{pid} 4242\n")
+    );
+    // The surviving wrapper records the result once the group is gone.
+    std::fs::remove_dir_all(proc.join(pid.to_string())).unwrap();
+    assert_eq!(status("cancel"), "pending\n");
+    std::fs::write(remote.join("done"), "143\n").unwrap();
+    assert_eq!(status("cancel"), "done 143\n");
+}

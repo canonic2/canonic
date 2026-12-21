@@ -1848,11 +1848,16 @@ fn retained_data_requires_consistent_creation_and_engine_receipts() {
         "version":3,"root_id":"root","workspace_id":"workspace","generation_id":"new-generation","checkout":fixture.command.cwd,
         "services":{"infra":{"compose":fixture.plan,"command":fixture.command,"job":false,"dependencies":{},"probe":{"kind":"compose"},"deadline_ms":1000}}
     })).unwrap();
+    let admitted = plan.clone();
     super::super::retain_volumes(&mut plan, [history(receipt.clone())].iter(), &[]).unwrap();
     assert_eq!(
         plan.services["infra"].compose.as_ref().unwrap().volumes,
         receipt.volumes
     );
+    // Volumes a live generation created after admission are not changed inputs.
+    let mut reused = plan.clone();
+    super::super::keep_admitted_volumes(&mut reused, &admitted);
+    assert_eq!(json!(reused), json!(admitted));
     let mut changed = receipt.clone();
     changed.engine = "replacement-engine".into();
     assert_eq!(
