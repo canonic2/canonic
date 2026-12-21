@@ -87,7 +87,9 @@ fn candidate(build: &str, admission: SelectionMode<'_>) -> Result<std::path::Pat
         Some((version, path)) if version == build => path.to_path_buf(),
         _ => std::env::current_exe()?,
     };
-    Ok(image.canonicalize()?)
+    image
+        .canonicalize()
+        .map_err(|cause| Error::io("locate the Hub executable", &image, &cause))
 }
 
 fn preparation(

@@ -226,17 +226,44 @@ fn admit_shell(
         .ok_or_else(|| Error::new("protocol_frame", "terminal token missing"))?;
     #[cfg(target_os = "macos")]
     let failure = || {
-        if !pipe || agent.is_none() {
-            return None;
-        }
+        // A shell session reports its own outcome once it ends.
+        agent?;
         let state = super::storage::Store::snapshot(root).ok()?;
         let execution = state.executions.executions.get(&request_id)?;
         agent_terminal::protocol_failure(&state, execution)
     };
     #[cfg(not(target_os = "macos"))]
     let failure = || None;
-    let stream = connect_terminal(Path::new(socket), token, cancelled, failure)?;
+    let stream =
+        connect_terminal(Path::new(socket), token, cancelled, failure).map_err(|mut error| {
+            if error.code == "terminal_unopened" {
+                error.context.insert("execution".into(), json!(request_id));
+                error.context.insert(
+                    "next".into(),
+                    json!({"tool":"process_list", "arguments":{"workspace":workspace}}),
+                );
+            }
+            error
+        })?;
     Ok((request_id, stream, owner))
+}
+
+/// How long an admitted command has to open its terminal socket.
+const CONNECT: Duration = Duration::from_secs(10);
+
+/// The command was admitted, but its guard opened no terminal in time and
+/// recorded no failure.
+fn terminal_unopened(socket: &Path, cause: &std::io::Error) -> Error {
+    let mut error = Error::new(
+        "terminal_unopened",
+        format!(
+            "Hub admitted the command but could not connect to its terminal at {} within {} seconds, so the command did not start: {cause}",
+            socket.display(),
+            CONNECT.as_secs()
+        ),
+    );
+    error.context.insert("path".into(), json!(socket));
+    error
 }
 
 fn connect_terminal(
@@ -248,7 +275,7 @@ fn connect_terminal(
     use crate::execution::process::terminal::{TOKEN, write_frame};
     use std::os::unix::net::UnixStream;
     let _connect = crate::interface::trace::span("terminal.connect");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + CONNECT;
     let stream = loop {
         check_terminal_cancellation(cancelled)?;
         match UnixStream::connect(socket) {
@@ -258,7 +285,7 @@ fn connect_terminal(
                     return Err(failure);
                 }
                 if Instant::now() >= deadline {
-                    return Err(error.into());
+                    return Err(terminal_unopened(socket, &error));
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -304,6 +331,15 @@ mod terminal_admission_tests {
         assert!(matches!(result, Err(error) if error.code == "request_cancelled"));
         let (peer, _) = listener.accept().unwrap();
         assert!(read_frame(&peer).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_unopened_terminal_names_its_socket() {
+        let cause = std::io::Error::from_raw_os_error(2);
+        let error = terminal_unopened(Path::new("/acme/terminal.sock"), &cause);
+        assert_eq!(error.code, "terminal_unopened");
+        assert!(error.message.contains("/acme/terminal.sock"), "{error}");
+        assert!(error.message.contains("os error 2"), "{error}");
     }
 }
 

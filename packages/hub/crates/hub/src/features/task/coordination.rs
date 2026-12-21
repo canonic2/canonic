@@ -363,7 +363,7 @@ pub(crate) fn inspect(
     }
     let summary = is_summary(name, input);
     let directory = (summary && input.workspace.is_empty())
-        .then(crate::workspaces::selection_directory)
+        .then(crate::workspaces::project::working_directory)
         .transpose()?;
     let mut state = storage::Store::snapshot(root)?;
     let inferred = directory
@@ -496,7 +496,7 @@ fn export_file(
         let destination = if path.is_absolute() {
             path.to_path_buf()
         } else {
-            std::env::current_dir()?.join(path)
+            crate::workspaces::project::working_directory()?.join(path)
         };
         storage::atomic(&destination, text.as_bytes())?;
     } else {

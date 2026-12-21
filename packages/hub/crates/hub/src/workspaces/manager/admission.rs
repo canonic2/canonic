@@ -224,6 +224,17 @@ pub(crate) fn runtime_error(error: &RuntimeError) -> Error {
             "unsupported_platform",
             "workspace management requires a Unix host".into(),
         ),
+        // A bare OS cause doesn't say that the manager was involved; the
+        // caller describes a permission denial itself.
+        RuntimeError::Io(cause)
+            if cause.raw_os_error().is_some()
+                && cause.kind() != std::io::ErrorKind::PermissionDenied =>
+        {
+            (
+                "io_error",
+                format!("could not reach or start the project's manager: {cause}"),
+            )
+        }
         RuntimeError::Io(cause) => ("io_error", cause.to_string()),
         other => ("manager_protocol", other.to_string()),
     };

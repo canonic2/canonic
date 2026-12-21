@@ -25,6 +25,7 @@ with that ID.
 | Required Shield enforcement cannot be verified | Follow the command in the launch error. It targets the checkout that needs attention. An open Shield connection for another directory cannot confirm this project's policy. |
 | The host asks for permission | Read the current `agent_wait` prompt. Use the returned attach command to inspect and answer it. A terminal start alone gives no evidence of work completed. |
 | Wrong project, workspace, or configuration | Check [working directory and workspace selection](cli.md#select-the-project-and-workspace) and [configuration precedence](configuration.md#choose-where-the-configuration-lives). |
+| A command or MCP tool refuses with `working_directory_unavailable` | The folder Hub runs in was deleted, often by removing its checkout. Pass the project and workspace explicitly, or restart the terminal or agent session from an existing folder. |
 | A workspace creation refused or got stuck | Read its operation and [continue blocked creation](checkouts.md#continue-a-blocked-creation). |
 | An ignored file is missing from a new checkout | Check the [copy results](checkouts.md#copy-dependencies-and-local-files-into-new-workspaces) or the [checkout hook](hooks.md#retry-a-blocked-hook) that should have produced it. |
 | A project or checkout folder has moved | Follow [missing folders and ownership warnings](workspaces.md#missing-folders-and-ownership-warnings). |

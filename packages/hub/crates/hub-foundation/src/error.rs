@@ -1,6 +1,6 @@
 //! Hub's version-preserving command and adapter failures.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 /// Retain bounded diagnostic context plus a 1,024-character Git stderr excerpt.
 /// Provider wrapping and operation persistence use the same character limit.
@@ -55,11 +55,34 @@ impl Error {
             manager_access_denied: false,
         }
     }
+
+    /// An I/O failure that names what Hub was doing (`action`, such as
+    /// "read") and the path, because the operating system's message has neither.
+    #[must_use]
+    pub fn io(action: &str, path: &Path, cause: &std::io::Error) -> Self {
+        let mut error = Self::new(
+            "io_error",
+            format!("could not {action} {}: {cause}", path.display()),
+        );
+        error
+            .context
+            .insert("path".into(), path.to_string_lossy().into());
+        error
+    }
 }
 
+/// The fallback for a failure no caller described with [`Error::io`]:
+/// `raised_at` names the source line of the `?` or `.into()` that converted it.
 impl From<std::io::Error> for Error {
+    #[track_caller]
     fn from(error: std::io::Error) -> Self {
-        Self::new("io_error", error.to_string())
+        let caller = std::panic::Location::caller();
+        let mut error = Self::new("io_error", error.to_string());
+        error.context.insert(
+            "raised_at".into(),
+            format!("{}:{}", caller.file(), caller.line()).into(),
+        );
+        error
     }
 }
 
@@ -74,5 +97,22 @@ impl From<serde_json::Error> for Error {
 impl From<canonic_mcp_kit::page::Error> for Error {
     fn from(error: canonic_mcp_kit::page::Error) -> Self {
         Self::new(error.code(), error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_undescribed_io_failure_names_the_line_that_raised_it() {
+        fn read() -> Result<Vec<u8>> {
+            Ok(std::fs::read("/no-such-acme-folder/state")?)
+        }
+        for error in [read().unwrap_err(), std::io::Error::other("acme").into()] {
+            assert_eq!(error.code, "io_error");
+            let raised_at = error.context["raised_at"].as_str().unwrap();
+            assert!(raised_at.contains("error.rs:"), "{raised_at}");
+        }
     }
 }

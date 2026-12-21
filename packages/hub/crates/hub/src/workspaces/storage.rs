@@ -32,7 +32,6 @@ use std::{
 };
 
 /// The project state's private record of the last background manager start's output.
-#[cfg(unix)]
 pub(super) const STARTUP_LOG: &str = "manager-start.log";
 
 pub(crate) use canonic_hub_foundation::filesystem::{
@@ -70,7 +69,7 @@ pub(crate) fn directory(path: &Path) -> Result<()> {
             })?)?)?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(Error::io("create", path, &error)),
     }
     identity(path)?;
     #[cfg(unix)]
@@ -108,7 +107,12 @@ pub(crate) fn prepare(path: &Path) -> Result<PathBuf> {
 }
 
 pub(crate) fn regular(path: &Path) -> Result<()> {
-    regular_metadata(&fs::symlink_metadata(path)?)
+    regular_metadata(&inspect(path)?)
+}
+
+/// A state entry's own metadata; a failure names the entry.
+fn inspect(path: &Path) -> Result<fs::Metadata> {
+    fs::symlink_metadata(path).map_err(|cause| Error::io("inspect", path, &cause))
 }
 
 fn regular_metadata(metadata: &fs::Metadata) -> Result<()> {
@@ -130,7 +134,7 @@ fn regular_metadata(metadata: &fs::Metadata) -> Result<()> {
 
 pub(crate) fn read(path: &Path) -> Result<Vec<u8>> {
     regular(path)?;
-    read_bounded(File::open(path)?)
+    read_bounded(File::open(path).map_err(|cause| Error::io("read", path, &cause))?)
 }
 
 fn read_bounded(file: File) -> Result<Vec<u8>> {
@@ -155,7 +159,11 @@ pub(crate) fn options() -> OpenOptions {
 
 pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let next = path.with_extension(format!("{}.pending", id()?));
-    let mut file = options().write(true).create_new(true).open(&next)?;
+    let mut file = options()
+        .write(true)
+        .create_new(true)
+        .open(&next)
+        .map_err(|cause| Error::io("create", &next, &cause))?;
     file.write_all(bytes)?;
     sync(&file)?;
     drop(file);
@@ -318,7 +326,7 @@ fn state_path(root: &Path, relative: &str) -> Result<PathBuf> {
 }
 
 pub(crate) fn private_directory(path: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
+    let metadata = inspect(path)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(Error::new(
             "path_identity",
@@ -326,7 +334,7 @@ pub(crate) fn private_directory(path: &Path) -> Result<()> {
         ));
     }
     #[cfg(unix)]
-    if fs::symlink_metadata(path)?.permissions().mode() & 0o077 != 0 {
+    if metadata.permissions().mode() & 0o077 != 0 {
         return Err(Error::new(
             "private_permissions",
             "Hub-owned directories must have mode 0700",
@@ -497,13 +505,19 @@ const READ_RACE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg(unix)]
 const QUIET_RETRIES: usize = 3;
 
+/// How long a reader waits for a first initialization, which writes the
+/// format record last. No stamp shows its progress before that record exists.
+#[cfg(unix)]
+const INITIALIZATION_LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Reads state without the writer lease, retrying a corruption refusal that
 /// a concurrent commit can cause. A reader takes the snapshot and then the
 /// journal, so a commit that compacts in between leaves it a snapshot the
 /// new journal no longer holds; the files' stamp then differs, and the read
 /// is retried for as long as commits keep changing them, up to `limit`.
 /// While the stamp stays the same, [`QUIET_RETRIES`] retries cover an append
-/// in progress; a refusal that outlasts them is returned. `seen` is the
+/// in progress; a refusal that outlasts them is returned. State still being
+/// initialized is retried up to [`INITIALIZATION_LIMIT`]. `seen` is the
 /// stamp taken before the first read.
 #[cfg(unix)]
 fn settled<S: PartialEq>(
@@ -512,21 +526,24 @@ fn settled<S: PartialEq>(
     mut stamp: impl FnMut() -> S,
     limit: std::time::Duration,
 ) -> Result<Registry> {
-    let deadline = std::time::Instant::now() + limit;
+    let started = std::time::Instant::now();
     let mut quiet = 0;
     loop {
         let outcome = read();
-        let raced = outcome
-            .as_ref()
-            .is_err_and(|error| matches!(error.code.as_str(), "corrupt_journal" | "corrupt_state"));
-        if !raced {
-            return outcome;
-        }
+        let (initializing, limit) = match &outcome {
+            Err(error) if error.code == "incomplete_state" => {
+                (true, limit.min(INITIALIZATION_LIMIT))
+            }
+            Err(error) if matches!(error.code.as_str(), "corrupt_journal" | "corrupt_state") => {
+                (false, limit)
+            }
+            _ => return outcome,
+        };
         let now = stamp();
-        if now == seen {
+        if now == seen && !initializing {
             quiet += 1;
         }
-        if quiet > QUIET_RETRIES || std::time::Instant::now() >= deadline {
+        if quiet > QUIET_RETRIES || started.elapsed() >= limit {
             return outcome;
         }
         seen = now;
@@ -811,6 +828,11 @@ impl Store {
                 "private_permissions",
                 "Hub-owned directories must have mode 0700",
             ));
+        }
+        // A manager that is still starting, or failed to, leaves its log here.
+        if !path.join("format.json").try_exists()? {
+            require_uninitialized(path)?;
+            return Ok(Registry::default());
         }
         let format = format_at(path)?;
         let (registry, journal) = format.files()?;
@@ -1527,21 +1549,34 @@ fn transient_identity(path: &Path) -> Result<Identity> {
     ))
 }
 
-#[cfg(unix)]
-fn initialize(root: &Path) -> Result<()> {
-    for entry in fs::read_dir(root)? {
+/// Checks that `root`, which has no format record, was never initialized: it
+/// holds only what the launcher and the in-process lease create first.
+fn require_uninitialized(root: &Path) -> Result<()> {
+    for entry in fs::read_dir(root).map_err(|cause| Error::io("list", root, &cause))? {
         let entry = entry?;
         let name = entry.file_name();
         if name == STARTUP_LOG || name == "liveness.lock" {
-            // The launcher and the in-process lease can create these before initialization.
             regular(&entry.path())?;
         } else if name != "manager.lock" {
-            return Err(Error::new(
+            let mut error = Error::new(
                 "incomplete_state",
-                "state format is missing in a nonempty root; no registry was reset",
-            ));
+                format!(
+                    "state format is missing in the nonempty folder {}; no registry was reset",
+                    root.display()
+                ),
+            );
+            error
+                .context
+                .insert("path".into(), root.to_string_lossy().into());
+            return Err(error);
         }
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn initialize(root: &Path) -> Result<()> {
+    require_uninitialized(root)?;
     let root_id = id()?;
     let state = Registry::default();
     let entry = Entry {
@@ -2261,6 +2296,23 @@ mod tests {
             Duration::from_secs(10),
         );
         assert_eq!(other.expect_err("refused").code, "state_version");
+    }
+
+    #[test]
+    fn a_read_waits_for_initialization_that_no_stamp_shows() {
+        let incomplete = || Err(Error::new("incomplete_state", "format is missing"));
+        let mut reads = std::iter::repeat_with(incomplete)
+            .take(super::QUIET_RETRIES + 3)
+            .chain([Ok(Registry::default())]);
+        let outcome = settled(
+            0,
+            || reads.next().expect("only the planned reads"),
+            || 0,
+            Duration::from_secs(10),
+        );
+        assert!(outcome.is_ok());
+        let abandoned = settled(0, incomplete, || 0, Duration::ZERO);
+        assert_eq!(abandoned.expect_err("refused").code, "incomplete_state");
     }
 
     #[test]

@@ -230,10 +230,12 @@ connection closes or newer tokens fill its bounded history. Starting a
 follow-up spends the token. The turn fails if the agent cannot reopen that
 session or thread.
 
-If the relayed agent fails during startup and Hub records the execution
-failure, the tool returns `agent_execution_failed` with the execution ID,
-the recorded failure message and an exit code when available. Use
-`hub process list` in the workspace to inspect that execution.
+If the agent fails during startup and Hub records the execution
+failure, `agent_run` and `agent_start` return `agent_execution_failed` with
+the execution ID, the recorded failure message, and a `detail` explanation and
+exit code when available. If Hub can't connect to the agent's terminal within
+10 seconds and no failure is recorded, they return `terminal_unopened` with the
+execution ID. Use `hub process list` in the workspace to inspect that execution.
 
 A relayed agent has no terminal to show its own sign-in or folder trust
 question. When `gemini`, `agy`, `copilot-cli` or `opencode` takes more than a

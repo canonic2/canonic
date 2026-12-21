@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     execution::{
-        coordination::application_exit_observed,
+        coordination::{application_exit_observed, launch_detail},
         graph::Execution,
         process::terminal::{DATA, RESIZE, read_frame, resize, write_frame},
     },
@@ -508,6 +508,15 @@ pub(super) fn protocol_failure(state: &model::Registry, execution: &Execution) -
         .and_then(|instance| instance.exit_code)
     {
         error.context.insert("exit_code".into(), json!(code));
+    }
+    // The recorded failure is a short code; the guard's report explains it.
+    if let Some(detail) = execution
+        .roots
+        .get("command")
+        .and_then(|id| state.runs.get(id))
+        .and_then(launch_detail)
+    {
+        error.context.insert("detail".into(), json!(detail));
     }
     error.context.insert(
         "next".into(),

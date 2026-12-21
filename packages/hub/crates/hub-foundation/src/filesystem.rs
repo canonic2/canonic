@@ -138,7 +138,8 @@ impl Binding {
 }
 
 pub fn identity(path: &Path) -> Result<Identity> {
-    let metadata = fs::symlink_metadata(path)?;
+    let metadata =
+        fs::symlink_metadata(path).map_err(|cause| Error::io("inspect", path, &cause))?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(Error::new(
             "path_identity",
@@ -167,7 +168,8 @@ pub fn identity(path: &Path) -> Result<Identity> {
 /// glibc, `symlink_metadata` is one `statx` call that requests `STATX_BTIME`,
 /// and the time is present only when the file system reports it.
 pub fn entry_identity(path: &Path) -> Result<(Identity, bool)> {
-    let metadata = fs::symlink_metadata(path)?;
+    let metadata =
+        fs::symlink_metadata(path).map_err(|cause| Error::io("inspect", path, &cause))?;
     #[cfg(unix)]
     return Ok((
         Identity {
@@ -198,7 +200,9 @@ fn persistent_volume(path: &Path) -> Result<Option<[u8; 16]>> {
 }
 
 pub fn binding(path: &Path) -> Result<Binding> {
-    let path = path.canonicalize()?;
+    let path = path
+        .canonicalize()
+        .map_err(|cause| Error::io("locate", path, &cause))?;
     let identity = identity(&path)?;
     Ok(Binding { path, identity })
 }

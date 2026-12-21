@@ -1067,6 +1067,12 @@ fn observed_run(saved: &Run, observed: &Run) -> Run {
     run
 }
 
+/// Why the guard could not launch the failed `run`, when its report says so.
+#[cfg(target_os = "macos")]
+pub(crate) fn launch_detail(run: &Run) -> Option<String> {
+    launch_message(run.failure.as_deref()?, &run.services)
+}
+
 fn launch_message(failure: &str, services: &BTreeMap<String, Observation>) -> Option<String> {
     services.iter().find_map(|(name, service)| {
         let (code, message) = service.report.as_ref()?.launch_failure()?;

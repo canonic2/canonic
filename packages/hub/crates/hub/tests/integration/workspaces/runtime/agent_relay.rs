@@ -914,6 +914,61 @@ fn agent_relay_reports_a_guard_failure_before_the_native_pipe_opens() {
 }
 
 #[test]
+fn agent_launch_failures_name_what_is_missing() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let codex = runtime.manager.temp().join("relay-bin/codex");
+    fs::write(&codex, "#!/no-such-acme-interpreter\n").unwrap();
+    let mut parent = connect(&runtime, &path);
+    let id = parent.agent_task(json!({"kind":"codex","prompt":"Never deliver this prompt"}));
+    let unspawned = parent.agent_result(&id);
+    assert_eq!(
+        unspawned["error"]["code"], "agent_execution_failed",
+        "{unspawned}"
+    );
+    let detail = unspawned["error"]["context"]["detail"].as_str();
+    assert!(
+        detail.is_some_and(|detail| detail.contains("relay-bin/codex")),
+        "{unspawned}"
+    );
+
+    let checkout = &runtime.manager.checkout;
+    fs::rename(checkout, runtime.manager.temp().join("moved-checkout")).unwrap();
+    let missing = parent.call(
+        "agent_start",
+        json!({"project":runtime.manager.project,"workspace":"acme","kind":"codex"}),
+    );
+    fs::rename(runtime.manager.temp().join("moved-checkout"), checkout).unwrap();
+    assert_eq!(missing["ok"], false, "{missing}");
+    let message = missing["error"]["context"]["message"].as_str();
+    assert!(
+        message.is_some_and(|message| message.contains(checkout.to_str().unwrap())),
+        "{missing}"
+    );
+    assert!(parent.close().success());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn agent_start_reports_a_guard_failure_before_its_terminal_opens() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let fault = user_dir(&runtime.manager.root).join("guard-startup-command");
+    fs::write(&fault, "fail").unwrap();
+    let mut parent = connect(&runtime, &path);
+    let result = parent.call("agent_start", json!({"kind":"codex"}));
+    let error = &result["error"];
+    assert_eq!(error["code"], "agent_execution_failed", "{result}");
+    let state = runtime.wait(|status| status["state"] == "stopped");
+    let execution = &state["executions"][0];
+    assert_eq!(error["context"]["execution"], execution["id"], "{state}");
+    assert_eq!(error["context"]["message"], execution["failure"], "{state}");
+    assert_eq!(error["context"]["next"]["tool"], "process_list", "{result}");
+    assert!(!fault.exists());
+    assert!(parent.close().success());
+}
+
+#[test]
 fn agent_relay_task_input_is_bound_to_the_starting_connection_and_consumed_once() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = fixture_path(&runtime);
