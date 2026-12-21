@@ -517,6 +517,7 @@ pub(in crate::review) fn review_input(
         .map_err(|_| Error::Invalid("preparation input invalid"))?;
     input.prepared = Some(capture.prepared);
     input.expected_policy_revision = Some(capture.revision);
+    input.derived_key = input.idempotency_key.is_none();
     input.idempotency_key = Some(format!("preparation-{id}"));
     Ok(input)
 }

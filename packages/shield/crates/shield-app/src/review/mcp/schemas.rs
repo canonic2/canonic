@@ -347,7 +347,7 @@ fn pack_updates_schema() -> Value {
 fn policy_propose() -> Definition {
     (
         "policy_propose",
-        "Prepare an inactive proposal for human approval. Supplied command_checks require 3-33 examples within 16 KiB: two different allowed argument vectors and one Ask or Deny boundary. Modern Tasks-capable calls may return a preparation task inspected through tasks/get; its continuation accepts only preparation_task_id. pack_add provides guided settings. Identical arguments recover uncertain delivery. Never retry cancellation automatically.",
+        "Prepare an inactive proposal for human approval. Supplied command_checks require 3-33 examples within 16 KiB: two different allowed argument vectors (one when every Allow rule has exact arguments and no pack is added, updated or configured) and one Ask or Deny boundary. Modern Tasks-capable calls may return a preparation task inspected through tasks/get; its continuation accepts only preparation_task_id. pack_add provides guided settings. Identical arguments recover uncertain delivery. Never retry cancellation automatically.",
         || {
             let mut schema = object(
                 json!({"preparation_task_id":id(),"change":change(),"changes":{"type":"array","minItems":1,"maxItems":16,"items":change()},"idempotency_key":id(),"agent_reason":string(),"source_entry_id":id(),"review_ids":{"type":"array","maxItems":MAX_REVIEW_IDS,"items":{"type":"string","minLength":64,"maxLength":64}},"command_checks":command_checks(),"supersedes_proposal_id":id()}),

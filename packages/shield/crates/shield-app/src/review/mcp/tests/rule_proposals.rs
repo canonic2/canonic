@@ -291,11 +291,11 @@ fn policy_propose_reports_the_deciding_pack_without_a_superseded_shell_requireme
     .unwrap();
     let (_root, context, connection) = fixture_with(&bundle);
     let source = "acme-check verify";
-    let check = |expected| {
+    let check = |source: &str, expected: &str| {
         json!({"input":{"kind":"shell","source":source,"dialect":"bash","original_input":{}},
         "context":{"cwd":context.project_root,"environment":{}},"expected":expected})
     };
-    let preview = check("deny");
+    let preview = check(source, "deny");
     let report = invoke(
         &context,
         &connection,
@@ -322,7 +322,7 @@ fn policy_propose_reports_the_deciding_pack_without_a_superseded_shell_requireme
                 "id":"whole-shell-review","decision":"ask","conditions":{"domain":"shell","source":source,"dialect":"bash"},
                 "requirements":{"environment":{"fields":{"ACME_MODE":{"exact":"review"}}}},
                 "on_unmet":{"decision":"ask"}}},
-            "command_checks":[check("allow"),check("deny"),check("deny")]
+            "command_checks":[check(source, "allow"),check("acme-check read", "allow"),check(source, "deny")]
         }),
     );
     assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");

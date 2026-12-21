@@ -712,10 +712,10 @@ use the project condition schema.
 
 A proposal is built on the policy files as they are, hand edits included, and
 applying it keeps those edits. If the files change between proposal and
-approval, `policy_apply` returns `stale_revision`. Call `status`, then prepare
-any still-needed change with a new `idempotency_key`, even if the original
-proposal omitted it. For a preparation task, submit the original changes with
-the new key to get a fresh task and review.
+approval, `policy_apply` returns `stale_revision`. Call `status`, then submit
+any still-needed change again to prepare it on the current files. If the original
+call set an `idempotency_key`, use a new one. For a preparation task, submit the
+original changes rather than the old `preparation_task_id`.
 The semantic comparison covers supported command decisions; file, web and
 pack-precondition decisions are not compared. The prompt reports incomplete
 comparison coverage, and its summary can abbreviate large changes. Use
@@ -840,8 +840,9 @@ when the hook cannot verify their authorization.
 
 ### Replay and withdrawal
 
-Without an idempotency key, identical arguments return the same proposal;
-changed arguments create another. With a key, the same input recovers its saved
+Without an idempotency key, identical arguments return the same proposal, unless
+a policy change made it stale: they then prepare a new one. Changed arguments
+always create another. With a key, the same input recovers its saved
 identity or closed outcome; changed input is refused. Reconnect cannot take over
 a candidate. Closed attempts return no apply arguments. To try again while still
 authorized, prepare with a new `idempotency_key` or `supersedes_proposal_id` and
@@ -1008,7 +1009,10 @@ checkout. Cover the operation's reviewed variants with one rule:
 
 Shield evaluates 3–33 normalized argv or Bash and POSIX shell samples within
 16 KiB against both the active policy and the proposal. Use at least two
-different allowed argument vectors and one Ask or Deny boundary. A shell sample
+different allowed argument vectors and one Ask or Deny boundary. When every Allow
+rule in the proposal has `exact` arguments, and it adds, updates or configures no
+pack, one allowed vector is enough; fill the other samples with boundaries. Samples
+that can't meet this are refused before preparation starts. A shell sample
 contributes its child argument vector when one command's assignments are
 covered by a [command environment rule](policy-rules.md#allow-explicit-environment-assignments).
 Use `input.kind: shell` with `source`, `dialect` and `original_input` to test
@@ -1197,8 +1201,8 @@ instead of waiting for preparation. Legacy calls and calls without that extensio
 keep their ordinary synchronous result. Guided settings forms keep their existing
 workflow. Shield checks each change on its own before creating a task: a rule's
 contract and patterns, that `rule_edit` keeps the
-rule's `id`, and that an added access path is an absolute root without `.` or
-`..`. A change that fails these checks returns the ordinary `invalid_input`
+rule's `id`, that an added access path is an absolute root without `.` or
+`..`, and that `command_checks` include enough samples. A change that fails these checks returns the ordinary `invalid_input`
 result at once instead of a task, even when it repeats the arguments of a task
 an earlier Shield version created.
 

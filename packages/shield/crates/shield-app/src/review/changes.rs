@@ -200,6 +200,9 @@ pub(super) struct Input {
     /// Private workflow binding; never accepted from model-supplied JSON.
     #[serde(skip)]
     pub(super) expected_policy_revision: Option<String>,
+    /// Whether Shield derived `idempotency_key` because the agent set none.
+    #[serde(skip)]
+    pub(super) derived_key: bool,
     /// One change, or `changes` for several applied together.
     #[serde(
         default,
@@ -262,7 +265,25 @@ impl Input {
             format!("proposal-{}", &digest[..32])
         })
     }
+
+    /// The retained proposal this submission replays. Without a key of its
+    /// own, a submission passes over a proposal that a policy change closed:
+    /// the same change is then prepared again on the current files.
+    fn replayed<'a>(
+        &self,
+        proposals: &'a mut [Proposal],
+        owner: &str,
+        key: &str,
+    ) -> Option<&'a mut Proposal> {
+        let keyed = self.idempotency_key.is_some() && !self.derived_key;
+        proposals.iter_mut().find(|row| {
+            row.retry_owner == owner && row.retry_key == key && (keyed || row.status != "stale")
+        })
+    }
 }
+
+/// What a proposal's `command_checks` have to show.
+const COMMAND_CHECK_COVERAGE: &str = "command_checks requires two different allowed argument vectors and one Ask or Deny boundary; one allowed vector is enough when every Allow rule in the proposal has arguments of kind exact and no pack is added, updated or configured";
 
 /// Live pending proposals a project retains.
 const MAX_PENDING_PROPOSALS: usize = 128;
@@ -353,6 +374,7 @@ pub(super) fn propose(
     let _trace = crate::diagnostics::trace::span("proposal.prepare");
     validate_input(input)?;
     let changes = input.changes()?;
+    validate_command_checks(input, &changes)?;
     let request_signature = policy::fingerprint(json!(input).to_string().as_bytes());
     let mut signature = request_signature.clone();
     if let Some(prepared) = &input.prepared {
@@ -391,11 +413,8 @@ pub(super) fn propose(
             "operator workflow requires project-only policy",
         ));
     }
-    if let Some(row) = before
-        .proposals
-        .iter_mut()
-        .find(|p| p.retry_owner == context.retry_owner() && p.retry_key == retry_key)
-    {
+    let retry_owner = context.retry_owner();
+    if let Some(row) = input.replayed(&mut before.proposals, &retry_owner, &retry_key) {
         let applied_replay = input.idempotency_key.is_some()
             && row.status == "applied"
             && row
@@ -513,6 +532,7 @@ pub(super) fn propose(
             &next_plan,
             &meta,
             &input.command_checks,
+            required_allowed_vectors(&changes),
             checkpoint,
         )?;
     }
@@ -590,7 +610,7 @@ pub(super) fn propose(
         {
             return Err(Error::StaleSnapshot);
         }
-        if let Some(row) = state.proposals.iter_mut().find(|p| p.retry_owner == context.retry_owner() && p.retry_key == retry_key) {
+        if let Some(row) = input.replayed(&mut state.proposals, &retry_owner, &retry_key) {
             let applied_replay = input.idempotency_key.is_some() && row.status == "applied"
                 && row.signature.split_once(':').is_some_and(|(original, _)| original == request_signature);
             return if row.signature == signature || applied_replay {
@@ -1157,12 +1177,64 @@ pub(super) fn validate_input(input: &Input) -> Result<(), Error> {
     Ok(())
 }
 
+/// How many different allowed argument vectors `command_checks` must show. A
+/// rule with exact arguments allows only one, so nothing else could be shown.
+fn required_allowed_vectors(changes: &[&Change]) -> usize {
+    let mut allows = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::RuleAdd { rule, .. } | Change::RuleEdit { rule, .. } => (rule.decision
+                == policy::Decision::Allow)
+                .then(|| rule.conditions["arguments"]["kind"] == "exact"),
+            // A pack can allow any number of argument vectors.
+            Change::PackAdd { .. } | Change::PackUpdate { .. } | Change::PackConfigure { .. } => {
+                Some(false)
+            }
+            _ => None,
+        })
+        .peekable();
+    if allows.peek().is_some() && allows.all(|exact| exact) {
+        1
+    } else {
+        2
+    }
+}
+
+/// Refuse `command_checks` that cannot give the required coverage whatever the
+/// policy decides, before any preparation. A shell sample's argument vector is
+/// only known once it is evaluated and can depend on its context, so each
+/// different sample counts as one.
+fn validate_command_checks(input: &Input, changes: &[&Change]) -> Result<(), Error> {
+    let checks = &input.command_checks;
+    if checks.is_empty() {
+        return Ok(());
+    }
+    let (allowed, boundaries): (Vec<_>, Vec<_>) = checks
+        .iter()
+        .partition(|check| check.expected == policy::Decision::Allow);
+    let vectors: std::collections::BTreeSet<_> = allowed
+        .iter()
+        .map(|check| {
+            if check.input["kind"] == "shell" {
+                json!([check.input["source"], check.context]).to_string()
+            } else {
+                check.input["arguments"].to_string()
+            }
+        })
+        .collect();
+    if boundaries.is_empty() || vectors.len() < required_allowed_vectors(changes) {
+        return Err(Error::Invalid(COMMAND_CHECK_COVERAGE));
+    }
+    Ok(())
+}
+
 fn check_commands(
     context: &Context,
     before: &configuration::Evaluator,
     after: &configuration::Evaluator,
     metadata: &Value,
     checks: &[CommandCheck],
+    required: usize,
     checkpoint: super::Checkpoint<'_>,
 ) -> Result<Value, Error> {
     use super::mcp::diagnostics;
@@ -1251,10 +1323,8 @@ fn check_commands(
         super::model::redact(&mut example);
         examples.push(example);
     }
-    if positive.len() < 2 || !negative {
-        return Err(Error::Invalid(
-            "command_checks requires two different allowed argument vectors and one Ask or Deny boundary",
-        ));
+    if positive.len() < required || !negative {
+        return Err(Error::Invalid(COMMAND_CHECK_COVERAGE));
     }
     Ok(json!(examples))
 }
@@ -1350,6 +1420,93 @@ fn require_family_examples(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod command_check_tests {
+    use super::*;
+
+    fn rule(kind: &str, decision: &str, arguments: &Value) -> Value {
+        let mut change = json!({"kind":kind,"rule":{"id":"acme-check","decision":decision,
+            "conditions":{"domain":"argv","executable":"acme","arguments":arguments}}});
+        if kind == "rule_edit" {
+            change["rule_id"] = json!("acme-check");
+        }
+        change
+    }
+
+    fn validate(changes: &[Value], checks: &[Value]) -> Result<(), Error> {
+        let input: Input =
+            serde_json::from_value(json!({"changes":changes,"command_checks":checks})).unwrap();
+        validate_command_checks(&input, &input.changes()?)
+    }
+
+    #[test]
+    fn one_allowed_vector_is_enough_only_for_fixed_commands() {
+        let check = |argument: &str, expected: &str| {
+            json!({"input":{"kind":"argv","executable":"acme","arguments":[argument]},
+                "context":{"cwd":"/workspace/acme"},"expected":expected})
+        };
+        let one = [
+            check("test", "allow"),
+            check("read", "ask"),
+            check("write", "ask"),
+        ];
+        let two = [
+            check("test", "allow"),
+            check("verify", "allow"),
+            check("write", "ask"),
+        ];
+        let exact = json!({"kind":"exact","values":["test"]});
+        let any = json!({"kind":"any"});
+        for (changes, enough) in [
+            (vec![rule("rule_add", "allow", &exact)], true),
+            (vec![rule("rule_edit", "allow", &exact)], true),
+            (
+                vec![
+                    rule("rule_add", "allow", &exact),
+                    rule("rule_add", "deny", &any),
+                ],
+                true,
+            ),
+            (
+                vec![
+                    rule("rule_add", "allow", &exact),
+                    rule("rule_add", "allow", &any),
+                ],
+                false,
+            ),
+            (
+                vec![
+                    rule("rule_add", "allow", &exact),
+                    json!({"kind":"pack_configure","reference":"acme/tools","set":{"tool":"make"}}),
+                ],
+                false,
+            ),
+            (vec![rule("rule_add", "deny", &exact)], false),
+        ] {
+            assert_eq!(validate(&changes, &one).is_ok(), enough, "{changes:?}");
+            assert!(validate(&changes, &two).is_ok(), "{changes:?}");
+        }
+    }
+
+    #[test]
+    fn shell_samples_with_different_homes_can_show_different_vectors() {
+        let check = |home: &str, expected: &str| {
+            json!({"input":{"kind":"shell","source":"ACME_MODE=fixture acme ~/a","dialect":"bash"},
+                "context":{"cwd":"/workspace/acme","environment":{"HOME":home}},"expected":expected})
+        };
+        let changes = [rule("rule_add", "allow", &json!({"kind":"any"}))];
+        let boundary = check("/work/other", "ask");
+        for (second, enough) in [("/work/two", true), ("/work/one", false)] {
+            let checks = [
+                check("/work/one", "allow"),
+                check(second, "allow"),
+                boundary.clone(),
+            ];
+            assert_eq!(validate(&changes, &checks).is_ok(), enough, "{second}");
+        }
+    }
 }
 
 #[cfg(test)]

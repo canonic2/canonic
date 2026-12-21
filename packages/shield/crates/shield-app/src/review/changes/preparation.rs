@@ -1,7 +1,7 @@
 //! Durable captures contain no live proposal or approval authority.
 use super::{
     Change, Input, Prepared, compare_prefixes, historical, prepare_all, prepared_binding,
-    validate_changes, validate_input,
+    validate_changes, validate_command_checks, validate_input,
 };
 use crate::{
     configuration,
@@ -30,7 +30,9 @@ pub(in crate::review) fn eligible(arguments: &Value) -> Result<bool, Error> {
     let input: Input = serde_json::from_value(arguments.clone())
         .map_err(|_| Error::Invalid("invalid preparation arguments"))?;
     validate_input(&input)?;
-    validate_changes(&input.changes()?)?;
+    let changes = input.changes()?;
+    validate_command_checks(&input, &changes)?;
+    validate_changes(&changes)?;
     Ok(true)
 }
 
