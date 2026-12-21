@@ -1320,9 +1320,15 @@ impl Rule {
         Ok(requirement_checks)
     }
     /// The met branch ranks conditions and requirements together, since both
-    /// were verified; each side's predicates fill keys the other lacks.
+    /// were verified; each side's predicates fill keys the other lacks. A
+    /// fallback ranks by its conditions alone: its requirements check the
+    /// default it supplies and never make it outrank its pack's regular rules.
     fn rank(&self) -> u8 {
-        let Some(requirements) = &self.requirements else {
+        let Some(requirements) = self
+            .requirements
+            .as_ref()
+            .filter(|_| self.fallback != Some(true))
+        else {
             return rank(&self.conditions);
         };
         let merged = |first: &Value, second: &Value| {

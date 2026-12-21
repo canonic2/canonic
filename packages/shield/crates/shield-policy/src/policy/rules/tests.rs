@@ -411,6 +411,53 @@ fn argument_paths_validate_declared_values_and_do_not_claim_runtime_footprints()
 }
 
 #[test]
+fn fallback_requirements_never_outrank_their_packs_regular_rules() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let mut review = rule(json!({"kind":"any"}));
+    review["id"] = json!("review");
+    review["fallback"] = json!(true);
+    review["requirements"] = json!({"argument_paths":{
+        "grammar":{"kind":"options","prefix":[],"flags":[],"values":[],"operands":true,"unknown_options":"skip"},
+        "operands":{"path":{"within":{"root":"read"}}}}});
+    review["on_unmet"] = json!({"decision":"ask"});
+    let mut global = rule(json!({"kind":"prefix","values":["global"]}));
+    global["id"] = json!("global");
+    global["decision"] = json!("ask");
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/tool","version":"1.0.0",
+        "description":"Acme fallback ranking fixture","license":"MIT","maintainers":["Acme"],
+        "engines":{"shield":env!("CARGO_PKG_VERSION")},
+        "capabilities":["access-paths-v1","argument-paths-v1","argument-rules-v1","fallback-rules-v1","location-v1",
+            "requirements-v1","structured-rules-v1","unknown-options-v1"],
+        "rules":[review, global]});
+    let evaluator = configuration::Evaluator::new(vec![(
+        Scope::Project,
+        configuration::Candidate::from_yaml(
+            r#"{"schema_version":1,"packs":[{"id":"acme/tool","version":"1.0.0","path":"acme-tool.yml"}]}"#,
+        )
+        .unwrap()
+        .capture(&[pack.to_string()], None)
+        .unwrap(),
+    )])
+    .unwrap();
+    let decide = |args: &[&str]| {
+        let req = Request {
+            executable: "acme".into(),
+            arguments: args.iter().map(|a| (*a).into()).collect(),
+            cwd: root.to_string_lossy().into_owned(),
+            project: root.to_string_lossy().into_owned(),
+        };
+        evaluator.evaluate(&req).unwrap().decision
+    };
+    // Other forms keep the fallback's checked default.
+    assert_eq!(decide(&["list", "example"]), Decision::Allow);
+    assert_eq!(decide(&["list", "/"]), Decision::Ask);
+    // The pack's own Ask rule decides the form it names, though the fallback's
+    // requirement is met, as it does when the fallback has no requirement.
+    assert_eq!(decide(&["global", "install", "example"]), Decision::Ask);
+}
+
+#[test]
 fn argument_path_indices_check_selected_operands_and_fail_when_absent() {
     let root = assert_fs::TempDir::new().unwrap();
     let root = root.path().canonicalize().unwrap();
