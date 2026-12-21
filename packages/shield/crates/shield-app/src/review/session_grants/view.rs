@@ -63,6 +63,12 @@ fn public_with(row: &Record, state: &State, authority: &super::Authority, now: u
         "declined" => {
             "Do not offer this scope again automatically. Only if the person explicitly asks to reconsider, call session_grant_reconsider with this proposal_id, candidate_digest and a fresh idempotency_key; then obtain fresh human confirmation."
         }
+        "unavailable" => {
+            "Shield could not read the policy files for this view. session_grant_approve rechecks them before asking; pass apply_arguments unchanged if the grant is still needed."
+        }
+        "withdrawn" => {
+            "This proposal was withdrawn without a decision and issued nothing. If the grant is still needed, call session_grant_propose for a fresh proposal."
+        }
         _ => {
             "This authorization is unavailable. Inspect current policy and obtain fresh confirmation only if still needed."
         }

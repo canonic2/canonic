@@ -875,6 +875,8 @@ pub(crate) fn policy_outcome(context: &Context, args: &Value, code: &str) -> Val
             } else {
                 "This approval attempt is closed. Host settings control confirmation prompts in this session (Codex: /permissions); a later authorized attempt requires fresh preparation and a new idempotency_key. Do not change host settings yourself."
             }
+        } else if code == "approval_cancelled" {
+            "The confirmation form closed without an answer; the host may not have shown it. Nothing was applied and this proposal is withdrawn. If the user still wants the change, propose it again with a new idempotency_key."
         } else {
             "This approval attempt is closed without applying. Active policy is unchanged; do not repeat a declined offer unless the user requests it."
         };

@@ -259,6 +259,46 @@ fn session_grants_transport_decline_and_missing_forms_issue_nothing() {
     }
 }
 
+/// A form the host cancelled, or never showed, is not the person's decline:
+/// the proposal is withdrawn and the same scope can be offered again.
+#[test]
+fn session_grants_cancelled_form_withdraws_without_declining_the_scope() {
+    let (transport, _root, context, reference) = prepared("claude", true);
+    let propose = |id, key: &str| {
+        transport.call(
+            json!(id),
+            "session_grant_propose",
+            &json!({"session_ref":reference,"idempotency_key":key,"scope":scope()}),
+        )["result"]["structuredContent"]["data"]
+            .clone()
+    };
+    let first = propose(2, "first");
+    let form = transport.call(json!(3), "session_grant_approve", &first["apply_arguments"]);
+    assert_eq!(form["method"], "elicitation/create", "{form}");
+    let result =
+        transport.request(&json!({"jsonrpc":"2.0","id":form["id"],"result":{"action":"cancel"}}));
+    let error = &result["result"]["structuredContent"]["error"];
+    assert_eq!(error["code"], "approval_cancelled", "{result}");
+    let message = error["message"].as_str().unwrap();
+    assert!(!message.contains("Do not repeat"), "{message}");
+    assert!(message.contains("session_grant_propose"), "{message}");
+    let row =
+        crate::review::session_grants::show(&context, &json!({"proposal_id":first["proposal_id"]}))
+            .unwrap();
+    assert_eq!(row["proposal_status"], "withdrawn", "{row}");
+    assert!(row["grant_id"].is_null());
+    assert!(
+        row["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("session_grant_propose")
+    );
+    // Unlike a decline, the same scope is offered again as a new proposal.
+    let second = propose(4, "second");
+    assert_eq!(second["proposal_status"], "pending", "{second}");
+    assert_ne!(second["proposal_id"], first["proposal_id"]);
+}
+
 #[test]
 fn session_grants_modern_confirmation_binds_arguments_and_consumes_continuation() {
     for action in ["accept", "decline", "cancel"] {

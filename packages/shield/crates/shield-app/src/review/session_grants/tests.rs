@@ -392,6 +392,28 @@ fn explicit_grant_survives_temporarily_unavailable_policy_files() {
     );
 }
 
+/// An unreadable policy file makes a pending proposal `unavailable` only for
+/// the moment; its guidance keeps the approval route, which rechecks policy.
+#[test]
+fn unreadable_policy_keeps_a_pending_proposal_approvable() {
+    let (root, context, _) = fixture();
+    let config = crate::layout::config_file(root.path());
+    std::fs::write(&config, "schema_version: 2\npacks: []\n").unwrap();
+    let change = json!({"kind":"rule_add","rule":{"id":"docs-search","decision":"allow",
+        "conditions":{"domain":"web","action":"search","query":{"exact":"Acme"}}}});
+    let offered = propose(&context, &json!({"change":change})).unwrap();
+    std::fs::write(&config, "schema_version: [\n").unwrap();
+    // Propose and approve results render through `view::public`, as here.
+    let state = store(&context).unwrap().read_checkpoint().unwrap();
+    let row = &state.session_grants.records[offered["proposal_id"].as_str().unwrap()];
+    let shown = view::public(row, &state, super::super::clock::now_ms().unwrap());
+    assert_eq!(shown["proposal_status"], "unavailable", "{shown}");
+    assert_eq!(shown["apply_arguments"], offered["apply_arguments"]);
+    let next = shown["next_action"].as_str().unwrap();
+    assert!(next.contains("could not read the policy files"), "{next}");
+    assert!(next.contains("session_grant_approve rechecks"), "{next}");
+}
+
 #[test]
 fn legacy_session_end_keeps_the_reference_for_resume() {
     let (root, context, reference) = fixture();
