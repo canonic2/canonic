@@ -793,15 +793,8 @@ fn approved_native_retry_history_keeps_policy_and_records_the_actual_allowance()
             shell(root, agent, command)["hookSpecificOutput"]["permissionDecision"],
             "deny"
         );
-        let history = review::mcp::call_with_confirmation(
-            &mcp(root, agent),
-            &review::mcp::Connection::new("native-approval-history".into()),
-            "history_list",
-            &json!({"limit":100}),
-            &|| Ok(()),
-            false,
-        );
-        let entries = history["data"]["entries"].as_array().unwrap();
+        let entries = review::mcp::shown_history(&mcp(root, agent), json!({}));
+        let history = json!(entries);
         if !history_enabled {
             assert!(entries.is_empty(), "{history}");
             continue;

@@ -706,7 +706,7 @@ fn claude_auto_hook_requires_one_time_review_for_an_unmatched_search() {
             .iter()
             .any(|entry| entry["code"] == "approval-required"
                 && entry["disposition"] == "blocked"
-                && entry["evaluation"]["decision"] == "ask"),
+                && entry["decision"] == "ask"),
         "{history}"
     );
     let granted: Vec<_> = entries
@@ -714,9 +714,14 @@ fn claude_auto_hook_requires_one_time_review_for_an_unmatched_search() {
         .filter(|entry| entry["approved"] == true)
         .collect();
     assert_eq!(granted.len(), 1, "{history}");
-    assert_eq!(granted[0]["evaluation"]["decision"], "ask", "{history}");
-    assert_eq!(granted[0]["approval"]["request_id"], request, "{history}");
+    assert_eq!(granted[0]["decision"], "ask", "{history}");
     assert_eq!(granted[0]["disposition"], "allowed", "{history}");
+    server.send(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call",
+        "params":{"name":"history_show","arguments":{"entry_id":granted[0]["entry_id"]}}}));
+    let shown = server.receive();
+    let entry = &shown["result"]["structuredContent"]["data"];
+    assert_eq!(entry["evaluation"]["decision"], "ask", "{shown}");
+    assert_eq!(entry["approval"]["request_id"], request, "{shown}");
 }
 
 #[test]
@@ -820,9 +825,7 @@ fn legacy_copilot_id_normalizes_at_runtime_callbacks_while_cli_uses_copilot_cli(
     let entries = history["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 2, "{history}");
     assert!(
-        entries
-            .iter()
-            .all(|entry| entry["provenance"]["agent"] == "copilot-cli"),
+        entries.iter().all(|entry| entry["agent"] == "copilot-cli"),
         "{history}"
     );
     for command in [

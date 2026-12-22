@@ -602,6 +602,16 @@ fn recent_scans_stop_when_visitors_break_and_ignore_records_beyond_the_tail() {
     };
     assert_eq!(matches(&store.read_history().unwrap().events), 5);
     assert_eq!(tail_matches(3), 0);
+    // An explicit review reads the whole retained window.
+    let mut reviewed = 0;
+    let complete = review_scan(&store, &store.read_checkpoint().unwrap(), |event| {
+        if event["details"]["operation"] == operation {
+            reviewed += 1;
+        }
+        ControlFlow::Continue(())
+    })
+    .unwrap();
+    assert_eq!((reviewed, complete), (5, true));
     // The next append seals that oversized segment; the tail spans both.
     decision(&context, "routine");
     assert_eq!(segments(&store, &state).unwrap().len(), 2);

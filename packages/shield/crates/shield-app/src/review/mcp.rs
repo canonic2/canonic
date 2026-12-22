@@ -323,6 +323,24 @@ pub(crate) fn deny_confirmation(context: &Context, args: &Value) -> Result<Strin
     Ok(message)
 }
 
+/// The history entries `history_list` selects with `filters`, each in full as
+/// `history_show` returns it.
+#[cfg(test)]
+pub(crate) fn shown_history(context: &Context, mut filters: Value) -> Vec<Value> {
+    let connection = Connection::new("shown-history".into());
+    filters["limit"] = json!(100);
+    let listed = call(context, &connection, "history_list", &filters, &|| Ok(()));
+    listed["data"]["entries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("history entries: {listed}"))
+        .iter()
+        .map(|row| {
+            let args = json!({"entry_id":row["entry_id"]});
+            call(context, &connection, "history_show", &args, &|| Ok(()))["data"].clone()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) fn initialize_fixture(
     root: &std::path::Path,
@@ -2305,6 +2323,7 @@ fn history_tool(context: &Context, name: &str, args: &Value) -> Result<Value, Er
             "denied",
             "approved",
             "agent",
+            "session_id",
             "authorization_kind",
             "grant_id",
             "cursor",
@@ -2326,7 +2345,7 @@ fn history_selection(context: &Context, args: &Value, mut data: Value) -> Value 
             route.insert("project".into(), json!(context.project_root));
         }
         for row in data["entries"].as_array_mut().into_iter().flatten() {
-            if let Some(route) = row["observations_list"].as_object_mut() {
+            if let Some(route) = row["details"].as_object_mut() {
                 route.insert("project".into(), json!(context.project_root));
             }
         }

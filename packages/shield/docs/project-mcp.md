@@ -919,7 +919,12 @@ shows the reason, count, any pack request for a project rule, and observed
 compound request appears separately. Command rows supply evidence for drafting rules.
 
 Check `coverage` before treating the list as complete. Disabled, unavailable,
-evicted or scan-limited history can leave missing evidence. Partial command
+evicted or item-limited history can leave missing evidence. The scan reads the
+whole retained history, so other sessions' newer requests don't hide the
+selected session. `coverage.oldest_scanned_at` gives the time of the oldest
+record read; a session that started earlier was not fully covered.
+`coverage.skipped_previous_policy` counts Asks recorded before the latest policy
+change that have no command to recheck. Partial command
 analysis appears as `review_status: unsupported`, with a history-inspection
 `next_action`; it does not produce an inferred argv or rule draft. Lists default
 to 16 rows. Copy `next_cursor` into `cursor` with the same `session_id` and

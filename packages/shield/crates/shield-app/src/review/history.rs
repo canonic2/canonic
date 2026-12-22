@@ -33,6 +33,7 @@ pub(super) struct Query<'a> {
     pub denied: bool,
     pub approved: bool,
     pub agent: Option<&'a str>,
+    pub session: Option<&'a str>,
 }
 
 #[cfg(test)]
@@ -70,6 +71,9 @@ fn inspect_rows(
             (!input.denied || row["denied"] == true)
                 && (!input.approved || row["approved"] == true)
                 && input.agent.is_none_or(|a| agent_matches(row, a))
+                && input
+                    .session
+                    .is_none_or(|s| row["provenance"]["session_id"] == s)
                 && authorization_kind.is_none_or(|k| row["authorization"]["kind"] == k)
                 && grant_id.is_none_or(|id| {
                     row["authorization"]["grants"]
@@ -128,6 +132,7 @@ pub(super) fn page(context: &Context, name: &str, args: &Value) -> Result<Value,
             denied: boolean(args, "denied")?,
             approved: boolean(args, "approved")?,
             agent: text(args, "agent")?,
+            session: text(args, "session_id")?,
         },
         text(args, "authorization_kind")?,
         text(args, "grant_id")?,
@@ -187,20 +192,108 @@ pub(super) fn page(context: &Context, name: &str, args: &Value) -> Result<Value,
     if text(args, "section")?.is_some() {
         return Err(Error::Invalid("history section requires entry_id"));
     }
-    let mut page = super::page::bounded_with(name, &query, data, "entries", |mut row| {
-        preview(&mut row);
-        row
-    })?;
-    let truncated = page["entries"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|row| row["truncated"] == true);
-    page["truncated"] = json!(truncated);
-    if truncated && let Some(missing) = page["missing"].as_array_mut() {
-        missing.push(json!("some_command_evidence"));
+    super::page::bounded_with(name, &query, data, "entries", |row| compact(&row))
+}
+
+/// Longest shell source or text a list row repeats; `history_show` has it whole.
+const SUMMARY_CHARS: usize = 512;
+/// Largest other request description a list row repeats.
+const SUMMARY_BYTES: usize = 1024;
+
+/// A list row: enough to choose an entry. `history_show` returns the full
+/// evaluation, request and observations.
+fn compact(row: &Value) -> Value {
+    let evaluation = &row["evaluation"];
+    let decision = if evaluation["decision"].is_null() {
+        &evaluation["evaluation"]["decision"]
+    } else {
+        &evaluation["decision"]
+    };
+    let (command, mut truncated) = summary(&row["command"]);
+    let mut compact = json!({"entry_id":row["entry_id"],"requested_at":row["requested_at"],
+        "agent":row["provenance"]["agent"],"session_id":row["provenance"]["session_id"],
+        "command":command,"decision":decision,"disposition":row["disposition"],"code":row["code"],
+        "approved":row["approved"],"denied":row["denied"],
+        "outcome":outcome_summary(&row["outcome"]),
+        "details":{"tool":"history_show","entry_id":row["entry_id"]}});
+    if let Some(rule) = deciding_rule(explanation(evaluation)) {
+        compact["rule"] = json!({"rule_id":rule["rule_id"],"rule_ref":rule["rule_ref"]});
     }
-    Ok(page)
+    // Native runs describe their argv in the request rather than the command.
+    let request = &row["request"];
+    if command.get("request").is_none() && request["executable"].is_string() {
+        let argv = json!({"executable":request["executable"],"arguments":request["arguments"]});
+        if crate::json::fits(&argv, SUMMARY_BYTES) {
+            compact["request"] = argv;
+        } else {
+            truncated = true;
+        }
+    }
+    if truncated {
+        compact["command_truncated"] = json!(true);
+    }
+    compact
+}
+
+/// An observed outcome's status, exit code and evidence kind, or `unobserved`.
+fn outcome_summary(outcome: &Value) -> Value {
+    match outcome {
+        Value::Object(fields) => ["status", "exit_code", "evidence"]
+            .into_iter()
+            .filter_map(|key| Some((key.to_owned(), fields.get(key)?.clone())))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        other => other.clone(),
+    }
+}
+
+/// The command a list row names, bounded, and whether it was shortened.
+fn summary(command: &Value) -> (Value, bool) {
+    let shorten = |text: &str| {
+        let short: String = text.chars().take(SUMMARY_CHARS).collect();
+        let truncated = short.len() < text.len();
+        (short, truncated)
+    };
+    match command {
+        Value::String(text) => {
+            let (short, truncated) = shorten(text);
+            (json!(short), truncated)
+        }
+        Value::Object(fields) if command["kind"] == "shell" && command["source"].is_string() => {
+            let (source, truncated) = shorten(command["source"].as_str().unwrap_or_default());
+            let mut bounded = fields.clone();
+            bounded.insert("source".into(), json!(source));
+            (Value::Object(bounded), truncated)
+        }
+        _ if crate::json::fits(command, SUMMARY_BYTES) => (command.clone(), false),
+        _ => (json!({"kind":command["kind"]}), true),
+    }
+}
+
+/// The explanation a decision recorded: hook entries keep an explanation,
+/// native runs their evaluation.
+pub(in crate::review) fn explanation(evaluation: &Value) -> &Value {
+    if evaluation["explanation"].is_object() {
+        &evaluation["explanation"]
+    } else if evaluation["evaluation"].is_object() {
+        &evaluation["evaluation"]
+    } else {
+        evaluation
+    }
+}
+
+/// The applied rule that produced the decision, or the first applied rule.
+pub(in crate::review) fn deciding_rule(explanation: &Value) -> Option<&Value> {
+    let applied = || {
+        explanation["matches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["applied"] == true)
+    };
+    applied()
+        .find(|m| m["decision"].is_null() || m["decision"] == explanation["decision"])
+        .or_else(|| applied().next())
 }
 
 fn preview(row: &mut Value) {
@@ -391,13 +484,7 @@ fn bound_entry(row: &mut Value) {
         mark_missing(row, "complete_input");
     }
     if !crate::json::fits(row, 8192) {
-        if let Some(outcome) = row["outcome"].as_object() {
-            row["outcome"] = ["status", "exit_code", "evidence"]
-                .into_iter()
-                .filter_map(|key| Some((key.to_owned(), outcome.get(key)?.clone())))
-                .collect::<serde_json::Map<_, _>>()
-                .into();
-        }
+        row["outcome"] = outcome_summary(&row["outcome"]);
         row["provenance"] = Value::Null;
         mark_missing(row, "outcome_and_attribution_details");
     }

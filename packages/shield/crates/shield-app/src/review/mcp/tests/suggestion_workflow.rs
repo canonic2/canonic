@@ -306,6 +306,38 @@ fn suggestions_partial_watcher_is_visible_without_an_invented_rule() {
 }
 
 #[test]
+fn suggestions_find_a_session_behind_other_sessions_newer_records() {
+    let (_root, context, connection) = fixture();
+    record(&context, Some("early"), false, false);
+    let mut busy = context.clone();
+    busy.surface = "hook".into();
+    busy.host_event_name = Some("PreToolUse".into());
+    busy.session_id = Some("acme-busy".into());
+    let source = "acme ".repeat(1200);
+    for n in 0..400 {
+        busy.tool_use_id = Some(format!("busy-{n}"));
+        review::observations::decision(
+            &busy,
+            json!({"decision":"allow","operation":{"kind":"shell","source":source}}),
+        )
+        .unwrap();
+    }
+    let root = Path::new(&context.project_root);
+    // The hook reply's bounded tail no longer reaches the session's Ask.
+    assert!(review::observations::asked_explanation(root, "acme-session", "early").is_none());
+    let result = listed(&context, &connection);
+    assert!(result["error"].is_null(), "{result}");
+    assert_eq!(
+        result["data"]["requests"][0]["command"],
+        "curl http://localhost:3000/health"
+    );
+    let coverage = &result["data"]["coverage"];
+    assert_eq!(coverage["complete"], true, "{coverage}");
+    assert!(coverage["oldest_scanned_at"].is_string());
+    assert_eq!(coverage["skipped_previous_policy"], 0);
+}
+
+#[test]
 fn suggestions_recurrence_excludes_duplicates_escalation_and_missing_identity() {
     let (_root, context, connection) = fixture();
     record(&context, Some("first"), false, false);

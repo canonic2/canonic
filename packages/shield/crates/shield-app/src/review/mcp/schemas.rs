@@ -899,11 +899,11 @@ fn rule_inventory() -> Vec<Definition> {
         ),
         (
             "history_list",
-            "List or show past requests and their decisions; optional project selects an exact enrolled root inside this connection's project for this read only",
+            "List past requests as compact rows with their decisions, or show one with entry_id; history_show returns full evaluations. Optional project selects an exact enrolled root inside this connection's project for this read only",
             || {
                 selectable(
                     "entry_id",
-                    json!({"project":string(),"denied":{"type":"boolean"},"approved":{"type":"boolean"},"agent":string(),"authorization_kind":{"enum":["session_grant"]},"grant_id":id()}),
+                    json!({"project":string(),"denied":{"type":"boolean"},"approved":{"type":"boolean"},"agent":string(),"session_id":id(),"authorization_kind":{"enum":["session_grant"]},"grant_id":id()}),
                     id(),
                 )
             },

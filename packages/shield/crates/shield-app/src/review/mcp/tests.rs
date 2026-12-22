@@ -205,7 +205,7 @@ fn explicit_history_project_is_read_only_and_does_not_rebind_the_connection() {
     assert!(result["error"].is_null(), "{result}");
     assert_eq!(result["project_id"], target.project_id);
     assert_eq!(result["data"]["entries"].as_array().unwrap().len(), 1);
-    let route = &result["data"]["entries"][0]["observations_list"];
+    let route = &result["data"]["entries"][0]["details"];
     assert_eq!(route["project"], target.project_root);
     let mut show = route.clone();
     show.as_object_mut().unwrap().remove("tool");
@@ -276,6 +276,70 @@ fn explicit_history_project_is_read_only_and_does_not_rebind_the_connection() {
 }
 
 #[test]
+fn history_list_filters_one_session_and_returns_compact_rows() {
+    let (root, context, connection) = fixture();
+    let store = Store::open(root.path()).unwrap();
+    for (session, id) in [
+        ("acme-one", "first"),
+        ("acme-two", "second"),
+        ("acme-one", "third"),
+    ] {
+        let mut agent = context.clone();
+        agent.session_id = Some(session.into());
+        store
+            .update(&agent, &|| Ok(()), |state| {
+                let event = state.event(
+                    "decision",
+                    &agent,
+                    json!({"request_id":id}),
+                    json!({}),
+                    json!({"operation":{"kind":"shell","source":"acme ".repeat(800)},
+                        "evaluation":{"decision":"deny","explanation":{"decision":"deny",
+                            "reason":"r".repeat(1024),
+                            "matches":[{"applied":true,"decision":"deny","rule_id":"acme-deny",
+                                "rule_ref":{"scope":"custom","rule_id":"acme-deny"}}]}}}),
+                );
+                state.record(event);
+                Ok(Value::Null)
+            })
+            .unwrap();
+    }
+    let mut args = json!({"session_id":"acme-one","denied":true,"limit":1});
+    let mut seen = Vec::new();
+    loop {
+        let page = invoke(&context, &connection, "history_list", args.clone());
+        assert!(page["error"].is_null(), "{page}");
+        let [row] = page["data"]["entries"].as_array().unwrap().as_slice() else {
+            panic!("one row per page: {page}");
+        };
+        assert_eq!(row["session_id"], "acme-one");
+        assert_eq!(row["decision"], "deny");
+        assert_eq!(row["rule"]["rule_id"], "acme-deny");
+        assert_eq!(row["command_truncated"], true);
+        assert_eq!(row["details"]["tool"], "history_show");
+        assert!(row.get("evaluation").is_none() && row.get("observations").is_none());
+        assert!(row.to_string().len() < 2048, "{row}");
+        seen.push(row["entry_id"].as_str().unwrap().to_owned());
+        if page["data"]["next_cursor"].is_null() {
+            break;
+        }
+        args["cursor"] = page["data"]["next_cursor"].clone();
+    }
+    seen.sort();
+    assert_eq!(seen, ["first", "third"]);
+    let shown = invoke(
+        &context,
+        &connection,
+        "history_show",
+        json!({"entry_id":"third"}),
+    );
+    assert_eq!(
+        shown["data"]["evaluation"]["explanation"]["matches"][0]["rule_id"],
+        "acme-deny"
+    );
+}
+
+#[test]
 fn history_previews_name_a_complete_stateless_observation_route() {
     let (root, context, connection) = fixture();
     Store::open(root.path()).unwrap().update(&context, &||Ok(()), |state| {
@@ -285,9 +349,14 @@ fn history_previews_name_a_complete_stateless_observation_route() {
         }
         Ok(Value::Null)
     }).unwrap();
-    let listed = invoke(&context, &connection, "history_list", json!({"limit":1}));
-    assert!(listed["error"].is_null(), "{listed}");
-    let entry = &listed["data"]["entries"][0];
+    let shown = invoke(
+        &context,
+        &connection,
+        "history_show",
+        json!({"entry_id":"acme-history"}),
+    );
+    assert!(shown["error"].is_null(), "{shown}");
+    let entry = &shown["data"];
     assert_eq!(entry["observations_total"], 20);
     assert!(entry["observations"].as_array().unwrap().len() <= 16);
     assert_eq!(entry["observations_list"]["section"], "observations");

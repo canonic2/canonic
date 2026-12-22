@@ -1003,14 +1003,8 @@ fn claude_accept_edits_leaves_unverified_mcp_allow_to_host_fixture() {
     let (configuration, original) = configure(root, "claude", "acme", "acme-connector");
     base["tool_use_id"] = json!("acme-after-edit");
     assert_eq!(reply(&base), json!({}));
-    let history = review::mcp::call(
-        &context,
-        &review::mcp::Connection::new("claude-accept-edits-history".into()),
-        "history_list",
-        &json!({}),
-        &|| Ok(()),
-    );
-    let entry = &history["data"]["entries"][0];
+    let history = review::mcp::shown_history(&context, json!({}));
+    let entry = &history[0];
     assert_eq!(entry["provenance"]["tool_use_id"], "acme-after-edit");
     assert_eq!(entry["code"], "policy-allow");
     let mut ask = base.clone();
@@ -1123,15 +1117,7 @@ fn automatic_mcp_matching_callbacks_fixture() {
                     "ask",
                 );
                 assert_eq!(fs::read_to_string(&path).unwrap(), before);
-                let history = review::mcp::call(
-                    &context,
-                    &review::mcp::Connection::new("history-check".into()),
-                    "history_list",
-                    &json!({}),
-                    &|| Ok(()),
-                );
-                assert!(history["error"].is_null(), "{history}");
-                let history = history.to_string();
+                let history = json!(review::mcp::shown_history(&context, json!({}))).to_string();
                 assert!(!history.contains("connection_digest"), "{history}");
                 assert!(!history.contains("_mcp_binding"), "{history}");
                 // The same name cannot authorize a different executable.
@@ -1182,10 +1168,6 @@ fn antigravity_call(root: &Path, workspaces: &[&Path], tool: &str, query: &str) 
 
 #[test]
 #[ignore = "run by parent with isolated agent configuration homes"]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one isolated home walks the configuration states in sequence"
-)]
 fn automatic_mcp_matching_antigravity_fixture() {
     let (_folder, context) = fixture();
     let root = Path::new(&context.project_root);
@@ -1211,14 +1193,8 @@ fn automatic_mcp_matching_antigravity_fixture() {
     keeps_host_prompt();
     write(&project, connector.clone());
     assert_eq!(decision("docs_search", "rename"), "auto_approve");
-    let history = review::mcp::call(
-        &context,
-        &review::mcp::Connection::new("antigravity-history".into()),
-        "history_list",
-        &json!({}),
-        &|| Ok(()),
-    );
-    let entry = &history["data"]["entries"][0];
+    let history = json!(review::mcp::shown_history(&context, json!({})));
+    let entry = &history[0];
     assert_eq!(entry["provenance"]["agent"], "agy", "{history}");
     assert_eq!(entry["code"], "policy-allow", "{history}");
     assert_eq!(decision("docs_search", "outside"), "deny");
@@ -1399,14 +1375,8 @@ fn automatic_mcp_explicit_policy_binding_drift_fixture() {
         );
 
         let connection = review::mcp::Connection::new("acme-handoff-history".into());
-        let listed = review::mcp::call(
-            &context,
-            &connection,
-            "history_list",
-            &json!({"denied":true,"agent":"codex"}),
-            &|| Ok(()),
-        );
-        let entries = listed["data"]["entries"].as_array().unwrap();
+        let entries = review::mcp::shown_history(&context, json!({"denied":true,"agent":"codex"}));
+        let listed = json!(entries);
         assert_eq!(
             entries.len(),
             if managed.is_some() { 2 } else { 1 },

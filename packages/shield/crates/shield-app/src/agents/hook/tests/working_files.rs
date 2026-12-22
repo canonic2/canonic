@@ -300,14 +300,7 @@ fn assert_replacement_decisions(
 
 #[cfg(unix)]
 fn assert_grant_history(context: &review::Context, grant_id: &Value) {
-    let audit = review::mcp::call(
-        context,
-        &review::mcp::Connection::new("temporary-policy-history".into()),
-        "history_list",
-        &json!({"grant_id":grant_id}),
-        &|| Ok(()),
-    );
-    let entries = audit["data"]["entries"].as_array().unwrap();
+    let entries = review::mcp::shown_history(context, json!({"grant_id":grant_id}));
     let allowed: Vec<_> = entries
         .iter()
         .filter(|entry| entry["disposition"] == "allowed")
