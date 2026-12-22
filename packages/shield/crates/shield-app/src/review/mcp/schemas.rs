@@ -198,7 +198,9 @@ fn rules_selection() -> Value {
     );
     let mut schema = selectable(
         "rule_ref",
-        json!({"candidate_id":id(),"section":{"enum":["shared","invocations","command_sets"]},"pack_selector":pack_selector}),
+        json!({"candidate_id":id(),"section":{"enum":["shared","invocations","command_sets"]},"pack_selector":pack_selector,
+            "scope":{"enum":["custom","pack"],"description":"List only project custom rules, or only pack rules"},
+            "query":{"type":"string","minLength":1,"maxLength":256,"description":"Case-insensitive text matched against each rule's ID, executable and reason"}}),
         rule_ref(),
     );
     schema["then"] = object(json!({"rule_ref":rule_ref(),"candidate_id":id()}), &[]);
@@ -658,7 +660,7 @@ fn policy_inventory() -> Vec<Definition> {
         ),
         (
             "rule_list",
-            "List project and pack rules, filter by installed pack, or show a single rule",
+            "List project and pack rules, filter by owner, installed pack or text, or show a single rule",
             rules_selection,
         ),
         policy_propose(),
@@ -920,7 +922,7 @@ fn rule_inventory() -> Vec<Definition> {
         ),
         (
             "policy_compare",
-            "Compare two policy snapshots without authorizing execution",
+            "Compare two policy snapshots without authorizing execution; sample results list each side's decision, deciding rules and unmet requirements",
             comparison,
         ),
     ]
@@ -1045,7 +1047,8 @@ fn pack_info() -> Definition {
 
 fn comparison() -> Value {
     let mut schema = object(
-        json!({"before_candidate_id":id(),"after_candidate_id":id(),"domain":{"enum":["sample","literal_argv","supported_semantic"]},"input":input(),"context":context()}),
+        json!({"before_candidate_id":id(),"after_candidate_id":id(),"domain":{"enum":["sample","literal_argv","supported_semantic"]},"input":input(),"context":context(),
+            "details":{"type":"boolean","description":"Return full sample evaluations, with pack inventory and shell analysis"}}),
         &["before_candidate_id", "after_candidate_id", "domain"],
     );
     schema["if"] = json!({"properties":{"domain":{"const":"sample"}}});

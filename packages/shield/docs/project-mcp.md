@@ -118,8 +118,13 @@ installed pack, pass its `pack:<uuid>` selector from `pack_list` as
 `pack_selector`. Follow `shared_list` to page shared definitions, or use
 `section: "shared"` with an optional `pack_selector`. The `invocations` and
 `command_sets` sections each require a `pack_selector`.
-CLI callers use `shield rule list --section shared` and
-`shield rule list --section invocations --pack-selector <SELECTOR>`.
+`scope: "custom"` lists only the project's custom rules and `scope: "pack"`
+only pack rules. `query` keeps rules whose ID, executable or reason contains
+its text, ignoring case; a filtered page omits `total`. Both combine with
+`pack_selector` and continue through `next_cursor`.
+CLI callers use `shield rule list --section shared`,
+`shield rule list --section invocations --pack-selector <SELECTOR>` and
+`shield rule list --scope custom --query node`.
 `policy_show` with a proposal ID previews its rules and authorization events;
 the event route uses `section: "authorization_events"`. CLI callers can also
 page suggestions with `shield suggestion list` and deferred intent with
@@ -1183,7 +1188,10 @@ literally.
 matching sample decisions cannot prove whole-policy equivalence. Unsupported
 normalized comparison regions explicitly return incomplete/unknown evidence.
 Sample reports keep the overall relation unknown and identify any decision change
-inside the request witness.
+inside the request witness. Each witness side lists its decision, reason,
+applied rules and unmet requirement checks, and for shell input each command's
+decision. Pass `details: true` (CLI `shield policy compare --details`) for
+the full evaluations, with their pack inventory and shell analysis.
 Diagnostic Allow has preview disposition and supplies no execution or grant.
 
 ## Responses and transport lifetime

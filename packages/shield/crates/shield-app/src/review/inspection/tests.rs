@@ -266,3 +266,96 @@ fn pack_filtered_rule_pages_keep_their_owner_and_cursor() {
         "invalid_input"
     );
 }
+
+#[test]
+fn rule_pages_filter_by_owner_and_text_and_keep_their_cursor() {
+    const OTHER_SELECTOR: &str = "pack:00000000-0000-0000-0000-000000000002";
+    let rule = |id: &str, executable: &str, reason: &str| {
+        json!({"id":id,"decision":"allow","reason":reason,
+            "conditions":{"domain":"argv","executable":executable,"arguments":{"kind":"any"}}})
+    };
+    let first = pack(json!([rule("acme-status", "acme", "Inspect Acme")]));
+    let mut other = pack(json!([rule("node-run", "node", "Run scripts")]));
+    other["id"] = json!("acme/other");
+    let custom = json!({"schema_version":1,"kind":"custom",
+        "capabilities":["structured-rules-v1","argument-rules-v1"],
+        "rules":[rule("deploy", "acme-deploy", "Deploy Acme"), rule("lint", "eslint", "Lint with Node")]});
+    let (_root, context) = enroll_sources(
+        &[
+            (SELECTOR, "acme/inspection", &first.to_string()),
+            (OTHER_SELECTOR, "acme/other", &other.to_string()),
+        ],
+        Some(&custom.to_string()),
+    );
+    let connection = mcp::Connection::new("rule-filter".into());
+    let list = |args| mcp::call(&context, &connection, "rule_list", &args, &|| Ok(()));
+    let ids = |page: &Value| -> Vec<String> {
+        page["data"]["rules"]
+            .as_array()
+            .unwrap_or_else(|| panic!("rules: {page}"))
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // The unfiltered list is unchanged; each scope selects one owner.
+    assert_eq!(list(json!({}))["data"]["total"], 4);
+    let custom = list(json!({"scope":"custom"}));
+    assert_eq!(ids(&custom), ["deploy", "lint"]);
+    assert_eq!(custom["data"]["total"], 2);
+    assert!(
+        custom["data"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["source"] == "custom")
+    );
+    let packs = list(json!({"scope":"pack"}));
+    assert_eq!(ids(&packs), ["acme-status", "node-run"]);
+    assert_eq!(packs["data"]["total"], 2);
+
+    // Text matches ID, executable or reason, case-insensitively, across owners.
+    assert_eq!(ids(&list(json!({"query":"NODE"}))), ["lint", "node-run"]);
+    assert_eq!(ids(&list(json!({"query":"acme-deploy"}))), ["deploy"]);
+    assert_eq!(
+        ids(&list(json!({"query":"node","scope":"custom"}))),
+        ["lint"]
+    );
+    assert_eq!(
+        ids(&list(json!({"query":"acme","pack_selector":SELECTOR}))),
+        ["acme-status"]
+    );
+    let none = list(json!({"query":"absent"}));
+    assert!(
+        ids(&none).is_empty() && none["data"]["next_cursor"].is_null(),
+        "{none}"
+    );
+    assert!(none["data"].get("total").is_none(), "{none}");
+
+    // Filtered pages continue with the same filters and refuse others.
+    let page = list(json!({"query":"node","limit":1}));
+    assert_eq!(ids(&page), ["lint"]);
+    let cursor = page["data"]["next_cursor"].clone();
+    assert!(cursor.is_string(), "{page}");
+    assert_eq!(
+        ids(&list(json!({"query":"node","limit":1,"cursor":cursor}))),
+        ["node-run"]
+    );
+    assert_eq!(
+        list(json!({"query":"acme","limit":1,"cursor":cursor}))["error"]["code"],
+        "invalid_cursor"
+    );
+
+    for refused in [
+        json!({"scope":"custom","pack_selector":SELECTOR}),
+        json!({"scope":"shared"}),
+        json!({"section":"shared","query":"node"}),
+        json!({"query":""}),
+    ] {
+        assert_eq!(
+            list(refused.clone())["error"]["code"],
+            "invalid_input",
+            "{refused}"
+        );
+    }
+}

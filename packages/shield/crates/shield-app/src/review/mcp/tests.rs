@@ -1390,13 +1390,65 @@ fn sample_comparison_reports_only_a_witness_and_never_a_whole_policy_proof() {
     args["domain"] = json!("sample");
     args["before_candidate_id"] = data["before_candidate_id"].clone();
     args["after_candidate_id"] = data["after_candidate_id"].clone();
-    let result = invoke(&context, &connection, "policy_compare", args);
+    let result = invoke(&context, &connection, "policy_compare", args.clone());
     assert_eq!(result["error"], Value::Null, "{result}");
     assert_eq!(result["data"]["relation"], "unknown");
     assert_eq!(result["data"]["complete"], false);
-    assert_eq!(result["data"]["witnesses"][0]["relation"], "expansive");
-    assert_eq!(result["data"]["witnesses"][0]["before"]["decision"], "ask");
-    assert_eq!(result["data"]["witnesses"][0]["after"]["decision"], "allow");
+    let witness = &result["data"]["witnesses"][0];
+    assert_eq!(witness["relation"], "expansive");
+    assert_eq!(witness["before"]["decision"], "ask");
+    assert_eq!(witness["after"]["decision"], "allow");
+    // The default result names the deciding rule without the full evaluation.
+    assert_eq!(
+        witness["after"]["rules"][0]["rule_id"], "sample",
+        "{witness}"
+    );
+    assert_eq!(witness["after"]["rules_total"], 1);
+    assert_eq!(witness["after"]["unmet_requirements"], json!([]));
+    assert!(witness["after"].get("explanation").is_none(), "{witness}");
+    assert_eq!(result["data"]["details_available"], true);
+
+    args["details"] = json!(true);
+    let full = invoke(&context, &connection, "policy_compare", args);
+    let witness = &full["data"]["witnesses"][0];
+    assert_eq!(witness["after"]["decision"], "allow");
+    assert!(
+        witness["after"]["explanation"]["packs"].is_array(),
+        "{full}"
+    );
+    assert!(full["data"].get("details_available").is_none());
+    assert!(result.to_string().len() < full.to_string().len());
+}
+
+#[test]
+fn compact_shell_comparison_lists_each_command_decision() {
+    let (_root, context, connection) = fixture();
+    let proposal = proposal(&context, &connection, "sample");
+    let data = &proposal["data"];
+    let mut args = json!({"domain":"sample",
+        "before_candidate_id":data["before_candidate_id"],"after_candidate_id":data["after_candidate_id"],
+        "input":{"kind":"shell","dialect":"bash","dialect_version":null,"source":"acme read && acme other","original_input":{}},
+        "context":{"cwd":context.project_root,"environment":{}}});
+    let result = invoke(&context, &connection, "policy_compare", args.clone());
+    assert_eq!(result["error"], Value::Null, "{result}");
+    let after = &result["data"]["witnesses"][0]["after"];
+    assert_eq!(after["commands_total"], 2, "{result}");
+    assert_eq!(
+        after["commands"][0]["request"]["executable"], "acme",
+        "{result}"
+    );
+    assert_eq!(after["commands"][0]["decision"], "allow", "{result}");
+    assert_eq!(
+        after["commands"][0]["rules"][0]["rule_id"], "sample",
+        "{result}"
+    );
+    assert!(after.get("analysis_coverage").is_none(), "{result}");
+    args["details"] = json!(true);
+    let full = invoke(&context, &connection, "policy_compare", args);
+    assert!(
+        full["data"]["witnesses"][0]["after"]["analysis_coverage"]["operations"].is_array(),
+        "{full}"
+    );
 }
 
 #[test]

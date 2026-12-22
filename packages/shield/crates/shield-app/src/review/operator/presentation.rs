@@ -329,13 +329,19 @@ fn next_command(command: &PublicCommand) -> Option<Vec<String>> {
                 page,
                 section,
                 pack_selector,
+                scope,
+                query,
             } => {
                 let mut words = vec!["shield".into(), "rule".into(), "list".into()];
-                if let Some(section) = section {
-                    words.extend(["--section".into(), section.clone()]);
-                }
-                if let Some(selector) = pack_selector {
-                    words.extend(["--pack-selector".into(), selector.clone()]);
+                for (flag, value) in [
+                    ("--section", section),
+                    ("--pack-selector", pack_selector),
+                    ("--scope", scope),
+                    ("--query", query),
+                ] {
+                    if let Some(value) = value {
+                        words.extend([flag.into(), value.clone()]);
+                    }
                 }
                 (words, page.limit)
             }
@@ -597,11 +603,24 @@ fn primary_result(command: &PublicCommand, value: &Value) -> String {
                 label(&value["decision"]),
                 short(&value["policy_revision"])
             ),
-            PolicyCommand::Compare { .. } => format!(
-                "Policy comparison: {}\n{}\nPreview only; no action authorized.",
-                label(&value["relation"]),
-                label(&value["coverage"])
-            ),
+            PolicyCommand::Compare { .. } => {
+                use std::fmt::Write as _;
+                let mut text = format!(
+                    "Policy comparison: {}\n{}\n",
+                    label(&value["relation"]),
+                    label(&value["coverage"])
+                );
+                for witness in value["witnesses"].as_array().into_iter().flatten() {
+                    let _ = writeln!(
+                        text,
+                        "This request: {} → {} ({})",
+                        label(&witness["before"]["decision"]),
+                        label(&witness["after"]["decision"]),
+                        label(&witness["relation"])
+                    );
+                }
+                text + "Preview only; no action authorized."
+            }
             PolicyCommand::Migrate { .. } if value["migration"] == "already_explicit" => {
                 "This project already uses explicit access policy.\n".into()
             }

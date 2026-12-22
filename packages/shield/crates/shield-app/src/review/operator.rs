@@ -394,13 +394,19 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 page,
                 section,
                 pack_selector,
+                scope,
+                query,
             } => {
                 let mut args = page.arguments();
-                if let Some(section) = section {
-                    args["section"] = json!(section);
-                }
-                if let Some(selector) = pack_selector {
-                    args["pack_selector"] = json!(selector);
+                for (field, value) in [
+                    ("section", section),
+                    ("pack_selector", pack_selector),
+                    ("scope", scope),
+                    ("query", query),
+                ] {
+                    if let Some(value) = value {
+                        args[field] = json!(value);
+                    }
                 }
                 super::mcp::operator_list(&context, "rule_list", &args)
             }

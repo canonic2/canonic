@@ -132,6 +132,28 @@ pub(super) fn rules(context: &Context, views: &mut Views, args: &Value) -> Resul
         None | Some("shared" | "invocations" | "command_sets") => {}
         Some(_) => return Err(Error::Invalid("invalid rule_list section")),
     }
+    let owner = text(args, "scope")?;
+    let filter = text(args, "query")?.map(str::to_lowercase);
+    if filter
+        .as_ref()
+        .is_some_and(|filter| filter.is_empty() || filter.chars().count() > 256)
+    {
+        return Err(Error::Invalid("rule_list query must be 1-256 characters"));
+    }
+    if section.is_some() && (owner.is_some() || filter.is_some()) {
+        return Err(Error::Invalid(
+            "scope and query filter rule rows; omit section to use them",
+        ));
+    }
+    match (owner, pack_selector) {
+        (Some("custom"), Some(_)) => {
+            return Err(Error::Invalid(
+                "scope custom lists project rules; omit pack_selector",
+            ));
+        }
+        (None | Some("custom" | "pack"), _) => {}
+        (Some(_), _) => return Err(Error::Invalid("rule_list scope must be custom or pack")),
+    }
     let candidate = text(args, "candidate_id")?;
     let id = candidate.map_or_else(|| views.active_readonly(context), |id| Ok(id.to_owned()))?;
     let captured = views.get(&id).map_err(|error| {
@@ -141,9 +163,11 @@ pub(super) fn rules(context: &Context, views: &mut Views, args: &Value) -> Resul
             error
         }
     })?;
-    let scope = match pack_selector {
-        Some(selector) => RuleScope::for_pack(&captured.metadata, selector)?,
-        None => RuleScope::All,
+    let scope = match (pack_selector, owner) {
+        (Some(selector), _) => RuleScope::for_pack(&captured.metadata, selector)?,
+        (None, Some("custom")) => RuleScope::Custom,
+        (None, Some(_)) => RuleScope::Packs,
+        (None, None) => RuleScope::All,
     };
     let source = source::scoped_rules(
         &captured.candidate,
@@ -162,6 +186,9 @@ pub(super) fn rules(context: &Context, views: &mut Views, args: &Value) -> Resul
     if let Some(selector) = pack_selector {
         result["pack_selector"] = json!(selector);
     }
+    if let Some(owner) = owner {
+        result["scope"] = json!(owner);
+    }
     if let (Some(field @ ("invocations" | "command_sets")), RuleScope::Pack(position)) =
         (section, scope)
     {
@@ -176,12 +203,24 @@ pub(super) fn rules(context: &Context, views: &mut Views, args: &Value) -> Resul
     rule_page(
         views,
         &id,
-        &source,
-        &captured.metadata,
+        (&source, &captured.metadata),
         &index,
+        filter.as_deref(),
         &query,
         result,
     )
+}
+
+/// Whether a rule's ID, executable or reason contains the lowercase `filter`.
+fn matches_text(rule: &Value, filter: &str) -> bool {
+    let contains = |value: &Value| match value {
+        Value::String(text) => text.to_lowercase().contains(filter),
+        Value::Null => false,
+        other => other.to_string().to_lowercase().contains(filter),
+    };
+    contains(&rule["id"])
+        || contains(&rule["reason"])
+        || contains(&rule["conditions"]["executable"])
 }
 
 fn shared_page(
@@ -228,9 +267,9 @@ fn shared_page(
 fn rule_page(
     views: &mut Views,
     id: &str,
-    source: &Value,
-    metadata: &Value,
+    (source, metadata): (&Value, &Value),
     index: &Index,
+    filter: Option<&str>,
     query: &Value,
     mut result: Value,
 ) -> Result<Value, Error> {
@@ -239,6 +278,7 @@ fn rule_page(
             .map_err(page::error)?;
     let after = page::after(&page::scope("rule_list", query), &request)?;
     let mut documents = BTreeMap::<usize, Value>::new();
+    let selected = |raw: &Value| filter.is_none_or(|filter| matches_text(raw, filter));
     let rows = index
         .rules
         .iter()
@@ -262,6 +302,9 @@ fn rule_page(
                     .flatten()
                     .find(|row| row["id"] == rule.id)
                     .ok_or(Error::Missing)?;
+                if !selected(raw) {
+                    return Ok(None);
+                }
                 let pack = &metadata["installed"][position];
                 let mut row = inspection::public_pack_rule(raw);
                 if rule.precondition {
@@ -281,6 +324,9 @@ fn rule_page(
                     .flatten()
                     .find(|row| row["id"] == rule.id)
                     .ok_or(Error::Missing)?;
+                if !selected(raw) {
+                    return Ok(None);
+                }
                 let mut row = raw.clone();
                 row["rule_ref"] = rule.reference.clone();
                 row["source"] = json!("custom");
@@ -289,12 +335,16 @@ fn rule_page(
                 row
             };
             row["rule_digest"] = json!(crate::policy::fingerprint(row.to_string().as_bytes()));
-            Ok((rule.key.clone(), row))
-        });
+            Ok(Some((rule.key.clone(), row)))
+        })
+        .filter_map(Result::transpose);
     let page = page::collect_results("rule_list", query, rows, "rule_list with rule_ref")?;
     result["rules"] = json!(page.items);
     result["next_cursor"] = json!(page.next_cursor);
-    result["total"] = json!(index.rules.len());
+    // A text filter's match count is unknown without reading every rule.
+    if filter.is_none() {
+        result["total"] = json!(index.rules.len());
+    }
     if !index.shared.is_empty() {
         result["shared"] = json!([]);
         result["shared_total"] = json!(index.shared.len());
