@@ -1103,7 +1103,9 @@ preserves the live owner. `hub manager stop` uses the manager's control
 endpoint to retire an idle manager and
 reports the manager stopped when none is running. Live work, workers and
 unsettled runtime cleanup keep the manager running. This includes cleanup
-inherited from a previous manager. The refusal names the retained work.
+inherited from a previous manager. The refusal names the retained work. When
+that work has already ended, as right after a completed `agent_run` turn, stop
+waits up to 10 seconds for it to settle before refusing.
 
 `hub manager drain` stops the manager's executions and their services, refuses
 new work, finishes admitted requests and exits once cleanup settles; it waits up
@@ -1155,8 +1157,10 @@ image from the same installation through its receipt and digest.
 `hub manager status` reports the current handover or the latest retained outcome,
 including the reason for a deferral. Terminal outcomes remain available across
 replacements within the bounded history. A deferral leaves the compatible
-manager serving. A command that encounters paused admission waits at most 75
-seconds for preparation, activation and readiness.
+manager serving, and status stops reporting it once the selected release or a
+later one is running. A command that encounters paused admission waits at most 75
+seconds for preparation, activation and readiness. Time spent waiting for
+another Hub process to release the project's state doesn't count toward it.
 If a mutation reply is lost, Hub inspects its stable operation ID when available
 and reports the observation with the uncertainty. It never automatically repeats
 that mutation or attaches a new foreground owner to it.

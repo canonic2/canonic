@@ -114,9 +114,47 @@ fn blockers(mut request: impl FnMut(&Control) -> Result<Value>) -> Result<Value>
     }
 }
 
-/// `hub manager stop`: retires an idle manager; with no manager running, or
-/// one exiting after its drain settled, it reports the manager stopped
-/// without starting one.
+/// How long `hub manager stop` waits for work that already ended to settle.
+const SETTLE_WAIT: Duration = Duration::from_secs(10);
+const SETTLE_BLOCKERS: usize = 128;
+
+/// What keeps a manager that refused to retire busy.
+enum Held {
+    /// Work that is still running, or cleanup that needs attention.
+    Active,
+    /// Only work that already ended, whose cleanup or bookkeeping remains.
+    Ending,
+    /// Nothing the manager lists: work that settled since the refusal, but
+    /// also a request in flight or a handover.
+    Unlisted,
+}
+
+/// Reads what holds incarnation `manager`. Right after an `agent_run` turn
+/// returns, its execution is `stopping` while its generation can still read
+/// `starting`, so the execution decides.
+fn held(root: &Path, manager: &str, deadline: Instant) -> Held {
+    let blockers = Control::Blockers {
+        cursor: None,
+        limit: SETTLE_BLOCKERS,
+    };
+    let Ok(page) = transport::observe_manager(root, manager, &blockers, deadline) else {
+        return Held::Unlisted;
+    };
+    let ended = |item: &Value| match item["kind"].as_str() {
+        Some("execution") => item["phase"] == "stopping",
+        Some("generation") => item["state"] != "recovery_required",
+        _ => false,
+    };
+    match page["items"].as_array() {
+        Some(items) if items.is_empty() => Held::Unlisted,
+        Some(items) if page["continuation"].is_null() && items.iter().all(ended) => Held::Ending,
+        _ => Held::Active,
+    }
+}
+
+/// `hub manager stop`: retires an idle manager, after a bounded wait for work
+/// that already ended to settle; with no manager running, or one exiting after
+/// its drain settled, it reports the manager stopped without starting one.
 pub(in crate::workspaces) fn shutdown(root: &Path) -> Result<Value> {
     let identity = match status(root) {
         Ok(identity) => identity,
@@ -126,18 +164,35 @@ pub(in crate::workspaces) fn shutdown(root: &Path) -> Result<Value> {
         Err(error) if outdated(&error) => return retire_older(root, error),
         Err(error) => return Err(error),
     };
-    match transport::control(
-        root,
-        &Control::RetireIfEmpty {
-            manager_id: manager_id(&identity)?.into(),
-        },
-        None,
-    ) {
-        Ok(_) => {}
-        Err(error) if exit_race(&error) => {
-            return Ok(json!({"shutdown":true,"running":false}));
+    let manager = manager_id(&identity)?;
+    let retire = Control::RetireIfEmpty {
+        manager_id: manager.into(),
+    };
+    let deadline = Instant::now() + SETTLE_WAIT;
+    let mut delay = Duration::from_millis(20);
+    // An unlisted hold gets one more attempt, or the whole wait once ended
+    // work was seen.
+    let (mut ending, mut retried) = (false, false);
+    loop {
+        let busy = match transport::control(root, &retire, None) {
+            Ok(_) => break,
+            Err(error) if exit_race(&error) => {
+                return Ok(json!({"shutdown":true,"running":false}));
+            }
+            Err(error) if error.code == "manager_busy" => error,
+            Err(error) => return Err(error),
+        };
+        match held(root, manager, deadline) {
+            Held::Ending => ending = true,
+            Held::Unlisted if ending || !retried => retried = true,
+            Held::Unlisted | Held::Active => return Err(busy),
         }
-        Err(error) => return Err(error),
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(busy);
+        }
+        std::thread::sleep(delay.min(remaining));
+        delay = (delay * 2).min(Duration::from_millis(500));
     }
     Ok(
         json!({"shutdown":true,"retained_workspaces":identity["retained_workspaces"],"retained_recovery":identity["retained_recovery"]}),
@@ -229,7 +284,7 @@ fn wait_for_drain(
     let manager = identity["manager_id"].as_str();
     let sample = |until| {
         manager.map_or(Ok(Value::Null), |manager| {
-            blockers(|action| transport::observe_drain(root, manager, action, until))
+            blockers(|action| transport::observe_manager(root, manager, action, until))
         })
     };
     let drained = || {

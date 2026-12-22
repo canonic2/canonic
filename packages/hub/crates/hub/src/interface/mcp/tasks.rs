@@ -111,6 +111,22 @@ pub(super) fn now() -> Result<Timestamp, RpcError> {
     Timestamp::from_unix_millis(u64::try_from(millis).map_err(|_| internal())?)
         .map_err(|_| internal())
 }
+
+/// The time to judge or revise `snapshot` at: `now`, or its last update when
+/// the system clock stepped back since. After a step longer than the retention
+/// period neither time can be trusted, so the clock is used as it is.
+pub(super) fn time_for<'a>(snapshot: &'a Snapshot, now: &'a Timestamp) -> &'a Timestamp {
+    let updated = snapshot.metadata().updated_at();
+    let stepped_back = updated
+        .elapsed_millis_since(now)
+        .is_ok_and(|ahead| ahead <= u128::from(SETTLED_TTL));
+    if stepped_back { updated } else { now }
+}
+
+pub(super) fn now_for(snapshot: &Snapshot) -> Result<Timestamp, RpcError> {
+    Ok(time_for(snapshot, &now()?).clone())
+}
+
 pub(super) fn root(cli: &Cli) -> Result<PathBuf, RpcError> {
     let location =
         workspaces::project::locate(&cli.root, cli.root_explicit).map_err(|_| internal())?;
@@ -216,8 +232,10 @@ fn create_with(
     let clock = now()?;
     let mut ledger = load(&root)?;
     ledger.records.retain(|_, record| {
-        Snapshot::restore(&record.snapshot)
-            .is_ok_and(|snapshot| snapshot.metadata().ensure_live(&clock).is_ok())
+        Snapshot::restore(&record.snapshot).is_ok_and(|snapshot| {
+            let now = time_for(&snapshot, &clock);
+            snapshot.metadata().ensure_live(now).is_ok()
+        })
     });
     make_room(cli, &mut ledger, &mut invoke)?;
     if serde_json::to_vec(arguments).map_err(|_| internal())?.len() > RECORD_BYTES / 2 {
@@ -329,12 +347,12 @@ fn settle(record: &mut Record, state: State) -> Result<(), RpcError> {
         return Ok(());
     }
     // Retention starts when the work settles, however long it ran.
-    let clock = now()?;
+    let clock = now_for(&previous)?;
     let ttl = settled_ttl(&record.snapshot, &clock).ok_or_else(internal)?;
     let metadata = previous
         .metadata()
         .clone()
-        .updated(clock, ttl)
+        .updated(clock.clone(), ttl)
         .map_err(|_| internal())?
         .without_message();
     let mut snapshot = Snapshot::new(metadata.clone(), state).unwrap_or_else(|_| {
@@ -344,7 +362,7 @@ fn settle(record: &mut Record, state: State) -> Result<(), RpcError> {
         snapshot = Snapshot::new(metadata, State::Failed(RpcError::new(-32603,"Operation result exceeds the Task budget; inspect operation_show for the retained outcome"))).map_err(|_| internal())?;
     }
     previous
-        .validate_successor(&snapshot, &now()?)
+        .validate_successor(&snapshot, &clock)
         .map_err(|_| internal())?;
     record.snapshot = json!(snapshot);
     restore(record)?;
@@ -404,10 +422,11 @@ fn describe(record: &mut Record, message: Option<String>) -> Result<(), RpcError
     if previous.metadata().status_message() == message.as_deref() {
         return Ok(());
     }
+    let clock = now_for(&previous)?;
     let mut metadata = previous
         .metadata()
         .clone()
-        .updated(now()?, RUNNING_TTL)
+        .updated(clock.clone(), RUNNING_TTL)
         .map_err(|_| internal())?
         .without_message();
     if let Some(message) = message {
@@ -416,7 +435,7 @@ fn describe(record: &mut Record, message: Option<String>) -> Result<(), RpcError
     }
     let snapshot = Snapshot::new(metadata, State::Working).map_err(|_| internal())?;
     previous
-        .validate_successor(&snapshot, &now()?)
+        .validate_successor(&snapshot, &clock)
         .map_err(|_| internal())?;
     record.snapshot = json!(snapshot);
     Ok(())
@@ -442,9 +461,10 @@ fn manage_with(
     let mut ledger = load(&root)?;
     let id = request.id().as_str();
     let record = ledger.records.get_mut(id).ok_or_else(task::not_found)?;
-    restore(record)?
+    let snapshot = restore(record)?;
+    snapshot
         .metadata()
-        .ensure_live(&now()?)
+        .ensure_live(&now_for(&snapshot)?)
         .map_err(|_| task::not_found())?;
     if matches!(request, TaskRequest::Update { .. }) {
         return Err(RpcError::new(
@@ -952,6 +972,74 @@ mod tests {
         };
         assert!(settled.ensure_live(&at(SETTLED_TTL - 1)).is_ok());
         assert!(settled.ensure_live(&at(SETTLED_TTL)).is_err());
+    }
+
+    #[test]
+    fn a_task_survives_the_system_clock_stepping_back_within_the_retention_period() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let cli = Cli {
+            root: root.clone(),
+            root_explicit: true,
+            ..super::super::tests::cli()
+        };
+        let millis = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let at = |millis| Timestamp::from_unix_millis(millis).unwrap();
+        let working = |id: &str, updated| {
+            Snapshot::new(
+                Metadata::new(TaskId::new(id).unwrap(), at(updated), RUNNING_TTL).unwrap(),
+                State::Working,
+            )
+            .unwrap()
+        };
+        let id = "a".repeat(32);
+        let updated = millis + 60_000;
+        let snapshot = working(&id, updated);
+        let furthest = at(updated - SETTLED_TTL);
+        assert_eq!(time_for(&snapshot, &furthest), &at(updated));
+        let further = at(updated - SETTLED_TTL - 1);
+        assert_eq!(time_for(&snapshot, &further), &further);
+
+        // Written before the clock went back a minute.
+        let mut record = record();
+        record.operation = Some("b".repeat(32));
+        record.snapshot = json!(snapshot);
+        let mut ledger = Ledger::default();
+        ledger.records.insert(id.clone(), record);
+        {
+            let _lease = mcp_project::lease(&root).unwrap();
+            save(&root, &ledger).unwrap();
+        }
+        let get = || {
+            let request = TaskRequest::Get {
+                task_id: TaskId::new(&id).unwrap(),
+            };
+            let view = envelopes::success(
+                2,
+                json!({"operation":{"id":"b".repeat(32),"phase":"succeeded"}}),
+            );
+            match manage_with(&cli, &request, |_| view.clone()).unwrap() {
+                TaskResult::Snapshot(snapshot) => snapshot.status().to_owned(),
+                _ => panic!("snapshot"),
+            }
+        };
+        assert_eq!(get(), "completed");
+        // Admitting another Task prunes expired records.
+        create_with(
+            &cli,
+            &cli,
+            "workspace_create",
+            &json!({"name":"feature"}),
+            |_| envelopes::failure(2, "fixture", "finished"),
+        )
+        .unwrap();
+        assert_eq!(get(), "completed");
     }
 
     #[test]

@@ -214,8 +214,17 @@ impl History {
             .map(|(progress, _)| progress)
     }
     #[cfg(unix)]
-    pub(crate) fn latest(&self) -> Option<&Progress> {
-        self.entries.back().map(|(progress, _)| progress)
+    /// The latest outcome, for status. Once `running` is the release a deferral
+    /// selected or a later one, that deferral would read as a pending handover
+    /// to an older build, so only `find` still returns it.
+    pub(crate) fn latest(&self, running: &str) -> Option<&Progress> {
+        let (progress, _) = self.entries.back()?;
+        let superseded = progress.phase == "deferred"
+            && progress
+                .selection
+                .as_ref()
+                .is_some_and(|selection| !super::newer_build(&selection.build, running));
+        (!superseded).then_some(progress)
     }
 
     #[cfg(unix)]
@@ -640,6 +649,32 @@ mod tests {
             third
         );
         deferred(&third);
+    }
+    #[test]
+    fn a_deferral_stops_being_reported_once_its_selected_build_is_running() {
+        let deferral = |build: Option<&str>| Progress {
+            id: "a".repeat(32),
+            phase: "deferred".into(),
+            error: None,
+            candidate: "/example/hub".into(),
+            selection: build.map(|build| Selection {
+                build: build.into(),
+                protocol: 1,
+                state: 1,
+            }),
+            retry: None,
+        };
+        for (build, reported) in [
+            (Some("0.85.0"), false),
+            (Some("0.90.0"), false),
+            (Some("0.91.0"), true),
+            (None, true),
+        ] {
+            let mut history = History::default();
+            history.retain(deferral(build)).unwrap();
+            assert_eq!(history.latest("0.90.0").is_some(), reported, "{build:?}");
+            assert!(history.find(&"a".repeat(32)).is_some());
+        }
     }
     #[test]
     fn handover_history_evicts_oldest_outcomes_within_count_and_byte_bounds() {

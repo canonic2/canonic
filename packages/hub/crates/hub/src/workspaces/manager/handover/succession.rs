@@ -367,7 +367,9 @@ pub(crate) fn status(engine: &Engine, retained: bool) -> Result<Value> {
     if let Some(progress) = lock(&engine.handover)?.as_ref() {
         return Ok(progress_view(progress, true));
     }
-    if retained && let Some(progress) = lock(&engine.handover_history)?.latest() {
+    if retained
+        && let Some(progress) = lock(&engine.handover_history)?.latest(env!("CARGO_PKG_VERSION"))
+    {
         return Ok(progress_view(progress, false));
     }
     Ok(lock(&engine.store)?.state.handover.as_ref().map_or(
@@ -579,7 +581,7 @@ fn collect_inventory(
     }
     // Every owned unsettled operation must belong to the transferred execution
     // graph. Provider, copy, removal and repair effects cannot disappear here.
-    if state.operations.values().any(|o| {
+    if let Some(operation) = state.operations.values().find(|o| {
         !o.phase.terminal()
             && !state.executions.instances.contains_key(&o.id)
             && !state
@@ -588,7 +590,10 @@ fn collect_inventory(
                 .values()
                 .any(|e| e.operation_id == o.id)
     }) {
-        return Err(failure("an unsettled operation has no transfer checkpoint"));
+        return Err(failure(&format!(
+            "operation {} is unsettled and has no transfer checkpoint; retry after it settles",
+            operation.id
+        )));
     }
     if selected.len() > 1024 {
         return Err(failure("guard inventory exceeds transfer capacity"));

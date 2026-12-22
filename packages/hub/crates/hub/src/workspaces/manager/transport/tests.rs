@@ -866,6 +866,125 @@ fn stop_and_drain_tolerate_an_exit_between_status_and_the_control_request() {
     }
 }
 
+/// Answers `manager stop`: status, then a refused retirement and the blockers
+/// for each of `refusals`, then an accepted retirement when `retires`.
+fn refuse_retirement(root: &Path, refusals: Vec<Value>, retires: bool) -> JoinHandle<()> {
+    use canonic_process_kit::frame::{DEFAULT_LIMIT, write_json};
+    let (_, listener) = control_listener(root);
+    let manager = id().unwrap();
+    let busy = json!({"retired":false,"blockers":{"message":"manager owns work"}});
+    let mut replies = vec![("details", json!({"manager_id":manager}))];
+    for items in refusals {
+        replies.push(("retire_if_empty", busy.clone()));
+        replies.push(("blockers", json!({"items":items,"continuation":null})));
+    }
+    if retires {
+        replies.push(("retire_if_empty", json!({"retired":true})));
+    }
+    std::thread::spawn(move || {
+        for (action, data) in replies {
+            let (mut stream, request) = receive_control(&listener);
+            assert_eq!(request.action, action);
+            let mut reply = Reply {
+                control_version: 1,
+                manager_id: manager.clone(),
+                request_id: request.request_id,
+                accepted: Some(true),
+                code: None,
+                data: Value::Null,
+            };
+            write_json(&mut stream, &reply, DEFAULT_LIMIT).unwrap();
+            reply.accepted = None;
+            reply.data = data;
+            write_json(&mut stream, &reply, DEFAULT_LIMIT).unwrap();
+        }
+    })
+}
+
+#[test]
+fn stop_waits_for_ended_work_to_settle_and_refuses_active_work_at_once() {
+    use crate::workspaces::client::controls;
+
+    // A finished turn: its execution is ending, its generation not yet updated.
+    let ended = json!([
+        {"kind":"execution","phase":"stopping"},
+        {"kind":"generation","state":"starting"},
+    ]);
+    let (_temp, root) = profile();
+    let refusals = vec![ended.clone(), json!([]), json!([])];
+    let manager = refuse_retirement(&root, refusals, true);
+    assert_eq!(controls::shutdown(&root).unwrap()["shutdown"], true);
+    manager.join().unwrap();
+
+    // The manager exits while stop waits.
+    let (_temp, root) = profile();
+    let manager = refuse_retirement(&root, vec![ended], false);
+    assert_eq!(controls::shutdown(&root).unwrap()["running"], false);
+    manager.join().unwrap();
+
+    // Work that settled before the first inspection lists nothing.
+    let (_temp, root) = profile();
+    let manager = refuse_retirement(&root, vec![json!([])], true);
+    assert_eq!(controls::shutdown(&root).unwrap()["shutdown"], true);
+    manager.join().unwrap();
+
+    for active in [
+        vec![
+            json!([{"kind":"execution","phase":"stopping"},{"kind":"execution","phase":"running"}]),
+        ],
+        vec![json!([{"kind":"operation","phase":"effect_pending"}])],
+        vec![json!([{"kind":"generation","state":"recovery_required"}])],
+        // A request in flight or a handover holds the manager unlisted.
+        vec![json!([]), json!([])],
+    ] {
+        let (_temp, root) = profile();
+        let manager = refuse_retirement(&root, active, false);
+        let error = controls::shutdown(&root).unwrap_err();
+        assert_eq!(error.code, "manager_busy");
+        manager.join().unwrap();
+    }
+}
+
+#[test]
+fn waiting_for_project_state_leaves_the_handover_budget_for_the_manager_that_serves() {
+    let (_temp, root) = profile();
+    let root = root.canonicalize().unwrap();
+    let runtime = runtime_root(&root).unwrap();
+    let lease = Lease::acquire(&runtime, Duration::ZERO).unwrap();
+    let requires = vec![state_requirement(&root).unwrap()];
+    let identity = Identity::new(env!("CARGO_PKG_VERSION").into(), VERSION, requires).unwrap();
+    let manager = identity.manager_id.clone();
+    let budget = Duration::from_secs(1);
+    // The holder keeps the state for longer than the whole budget.
+    let serving = std::thread::spawn(move || {
+        std::thread::sleep(budget * 2);
+        server::serve(
+            lease,
+            identity,
+            Admission::new(),
+            Arc::new(Fake {
+                details: Value::Null,
+                reply: |_, _| panic!("no request is sent"),
+            }),
+            &Explicit,
+            server::Options::default(),
+        )
+    });
+    let served = FakeManager {
+        runtime: runtime.clone(),
+        manager,
+        serving: Some(serving),
+    };
+    let selected = launch_manager(
+        &root,
+        &runtime,
+        &upgrade::Budget::until(Instant::now() + budget),
+        upgrade::SelectionMode::BatchExec,
+    )
+    .unwrap();
+    assert_eq!(selected.manager_id, served.manager);
+}
+
 #[test]
 fn stop_and_drain_never_retire_a_successor_after_a_stale_manager_refusal() {
     use crate::workspaces::client::controls;

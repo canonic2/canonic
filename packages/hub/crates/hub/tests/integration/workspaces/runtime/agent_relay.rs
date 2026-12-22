@@ -774,6 +774,17 @@ fn agent_relay_ordinary_needs_input_capability_only_when_the_child_asks() {
 }
 
 #[test]
+fn manager_stops_right_after_a_finished_agent_turn() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = connect(&runtime, &path);
+    let done = parent.call("agent_run", json!({"kind":"codex","prompt":"Nested child"}));
+    assert_eq!(done["data"]["outcome"], "completed", "{done}");
+    assert_eq!(runtime.call(&["manager", "stop"])["shutdown"], true);
+    assert!(parent.close().success());
+}
+
+#[test]
 fn agent_relay_task_routes_an_explicit_project_from_an_unbound_server() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = fixture_path(&runtime);
