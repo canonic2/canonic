@@ -75,6 +75,15 @@ impl Worker {
                         .await
                 }
             };
+            let result = match result {
+                Err(error) => {
+                    let probe = self.condition_probes.get(&id);
+                    let error = annotate_timeout(probe, error, command.deadline);
+                    let scope = probe.and_then(|probe| probe.scope.clone());
+                    Err(self.wait_explained(scope, request, error).await)
+                }
+                result => result,
+            };
             self.settle_wait(command, result).await;
         }
     }
@@ -110,7 +119,7 @@ impl Worker {
             self.event_wait_failure(
                 id,
                 command.request.as_ref().expect("Wait request"),
-                annotate_timeout(self.condition_probes.get(&id), error, command.deadline),
+                timed_out(error, command.deadline),
             )
         });
         match result {
@@ -243,7 +252,31 @@ impl Worker {
         self.condition_probes.insert(id, Probe::default());
         let result = self.wait_condition(id, &request, deadline).await;
         let probe = self.condition_probes.remove(&id);
-        result.map_err(|error| annotate_timeout(probe.as_ref(), error, deadline))
+        match result {
+            Err(error) => {
+                let error = annotate_timeout(probe.as_ref(), error, deadline);
+                let scope = probe.and_then(|probe| probe.scope);
+                Err(self.wait_explained(scope, &request, error).await)
+            }
+            result => result,
+        }
+    }
+    async fn wait_explained(
+        &mut self,
+        scope: Option<page::Scope>,
+        request: &Request,
+        error: Error,
+    ) -> Error {
+        if let Request::PageWait {
+            locator, condition, ..
+        } = request
+            && let Some(locator) =
+                crate::browser::reading::waited_locator(locator.as_ref(), condition, &error)
+            && let Some(scope) = scope
+        {
+            return self.explained(&scope, locator, None, error).await;
+        }
+        error
     }
     async fn wait_condition(
         &mut self,

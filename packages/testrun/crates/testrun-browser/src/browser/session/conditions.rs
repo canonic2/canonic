@@ -2,16 +2,31 @@
 use super::*;
 use crate::browser::{
     lifecycle::Resource,
-    page::{Condition, Locator},
+    page::{Action, Condition, Locator},
+    reading,
 };
 
 impl Host {
+    /// Waits until the locator's one element can receive the action. It only
+    /// reads, so its deadline is a timeout, never an unknown outcome.
     pub(super) async fn wait_actionable(
         &self,
         id: Option<Uuid>,
         scope: &Resource,
         locator: &Locator,
-        action: &crate::browser::page::Action,
+        action: &Action,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.poll_actionable(id, scope, locator, action, deadline)
+            .await
+            .map_err(|error| reading::before_input(wait_failure(error, deadline)))
+    }
+    async fn poll_actionable(
+        &self,
+        id: Option<Uuid>,
+        scope: &Resource,
+        locator: &Locator,
+        action: &Action,
         deadline: Instant,
     ) -> Result<(), Error> {
         let selector = locator.scoped_selector(scope.reference)?;
@@ -49,18 +64,89 @@ impl Host {
         // The wait's own read-only driver calls carry its deadline as the SDK
         // timeout. Reaching it undispatched, or the SDK replying TimeoutError
         // to it, is the wait timing out; neither changed anything.
-        let mut progress = crate::browser::reading::LocatorProgress::default();
-        self.wait_condition_loop(
-            id,
-            page,
-            frame,
-            locator.as_ref(),
-            &condition,
-            deadline,
-            &mut progress,
-        )
-        .await
-        .map_err(|error| progress.timeout(wait_failure(error, deadline)))
+        let mut progress = reading::LocatorProgress::default();
+        let result = self
+            .wait_condition_loop(
+                id,
+                page,
+                frame,
+                locator.as_ref(),
+                &condition,
+                deadline,
+                &mut progress,
+            )
+            .await;
+        let error = match result {
+            Ok(value) => return Ok(value),
+            Err(error) => progress.timeout(wait_failure(error, deadline)),
+        };
+        let waited = reading::waited_locator(locator.as_ref(), &condition, &error);
+        Err(self.explained(page, frame, waited, None, error).await)
+    }
+
+    /// Adds what the document shows about `locator` to the error it caused. The
+    /// operation has already failed, so this read keeps its own short deadline
+    /// and leaves the error as it was when the document cannot answer.
+    pub(super) async fn explained(
+        &self,
+        page: Reference,
+        frame: Option<Reference>,
+        locator: Option<&Locator>,
+        action: Option<&Action>,
+        error: Error,
+    ) -> Error {
+        if reading::locator_failed(&error) {
+            self.explain(page, frame, locator, action, error).await
+        } else {
+            error
+        }
+    }
+
+    /// `explained` for a read. The driver has no code of its own for a read
+    /// whose locator matched nothing, so these codes only suggest it.
+    pub(super) async fn explained_read(
+        &self,
+        page: Reference,
+        frame: Option<Reference>,
+        locator: Option<&Locator>,
+        error: Error,
+    ) -> Error {
+        if reading::locator_failed(&error)
+            || matches!(
+                error.code,
+                "BROWSER_METHOD_FAILED" | "MISSING_RESULT" | "MISSING_CHANNEL"
+            )
+        {
+            self.explain(page, frame, locator, None, error).await
+        } else {
+            error
+        }
+    }
+
+    async fn explain(
+        &self,
+        page: Reference,
+        frame: Option<Reference>,
+        locator: Option<&Locator>,
+        action: Option<&Action>,
+        error: Error,
+    ) -> Error {
+        let Some(options) = locator.and_then(|locator| reading::explanation(locator, action))
+        else {
+            return error;
+        };
+        let deadline = Instant::now() + reading::EXPLANATION_TIME;
+        let details = async {
+            let scope = self.page_scope(page, frame, deadline).await?;
+            let engine = self.state.lock().expect("Browser owner").engine;
+            let expression = reading::query_function(engine.name());
+            self.evaluate_internal(&scope.wire, &expression, options, deadline)
+                .await
+        };
+        match tokio::time::timeout_at(deadline, details).await {
+            Ok(Ok(details)) => reading::explained(error, details),
+            _ => error,
+        }
     }
     #[expect(
         clippy::too_many_arguments,

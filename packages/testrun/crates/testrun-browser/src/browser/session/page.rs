@@ -4,7 +4,7 @@ use crate::browser::{
     lifecycle::Resource,
     objects::ObjectRef,
     page::{Action, Condition, Locator, Navigation, Read},
-    values,
+    reading, values,
 };
 
 pub(super) const INITIALIZATION: &str = concat!(
@@ -183,7 +183,15 @@ impl Host {
                 } else {
                     crate::browser::reading::DOM.into()
                 };
-                let result=connection.retained_internal(&scope.wire,"evalOnSelector",json!({"selector":selector,"strict":true,"expression":expression,"isFunction":true,"arg":values::argument(&json!({"read":read,"maxBytes":max_bytes,"frame":scope.reference}))?}),deadline,false).await?.ok_or("MISSING_RESULT")?;
+                let result=connection.retained_internal(&scope.wire,"evalOnSelector",json!({"selector":selector,"strict":true,"expression":expression,"isFunction":true,"arg":values::argument(&json!({"read":read,"maxBytes":max_bytes,"frame":scope.reference}))?}),deadline,false).await;
+                let result = match result {
+                    Ok(result) => result.ok_or("MISSING_RESULT")?,
+                    Err(error) => {
+                        return Err(self
+                            .explained_read(page, frame, locator.as_ref(), error.into())
+                            .await);
+                    }
+                };
                 let text = values::result(&result["value"])?;
                 serde_json::from_str(text.as_str().ok_or("NON_JSON_RESULT")?)
                     .map_err(|_| Error::from("NON_JSON_RESULT"))?
@@ -283,8 +291,14 @@ impl Host {
                     | Action::Clear {}
             )
         {
-            self.wait_actionable(operation, &scope, &locator, action, deadline)
-                .await?;
+            let ready = self
+                .wait_actionable(operation, &scope, &locator, action, deadline)
+                .await;
+            if let Err(error) = ready {
+                return Err(self
+                    .explained(page, frame, Some(&locator), Some(action), error)
+                    .await);
+            }
         }
         let mut params = json!({"selector":selector,"strict":true});
         let method = match &action {
@@ -357,19 +371,39 @@ impl Host {
         if let Some(id) = operation {
             self.admissible(id, deadline)?;
         }
-        self.compound_input(page, &scope.wire, &annotated, method, params, deadline)
-            .await?;
+        let sent = self
+            .compound_input(page, &scope.wire, &annotated, method, params, deadline)
+            .await;
+        if let Err(mut error) = sent {
+            // One driver call resolves both ends of a drag; only the end that
+            // matches the error adds its evidence.
+            let target = match action {
+                Action::Drag { target } => Some(target),
+                _ => None,
+            };
+            for locator in [Some(&locator), target].into_iter().flatten() {
+                error = self
+                    .explained(page, frame, Some(locator), None, error)
+                    .await;
+            }
+            return Err(error);
+        }
         let observed = if let Some(condition) = postcondition {
             match self
                 .wait_condition(operation, page, frame, Some(locator), condition, deadline)
                 .await
             {
                 Ok(observed) => Some(observed),
-                Err(mut error) => {
-                    error.partial = Some(
-                        json!({"page":page,"dispatchCompleted":true,"postconditionSatisfied":false,"mode":if force{"forced"}else if matches!(action,Action::Dispatch{..}){"scripted"}else{"normal"}}),
-                    );
-                    return Err(error);
+                Err(error) => {
+                    // Keep what the wait observed about its locator.
+                    let mut partial = json!({"page":page,"dispatchCompleted":true,"postconditionSatisfied":false,"mode":if force{"forced"}else if matches!(action,Action::Dispatch{..}){"scripted"}else{"normal"}});
+                    let observed = error.partial.clone().unwrap_or_default();
+                    for field in reading::LOCATOR_EVIDENCE {
+                        if let Some(value) = observed.get(field) {
+                            partial[field] = value.clone();
+                        }
+                    }
+                    return Err(error.with_partial(partial));
                 }
             }
         } else {
@@ -473,7 +507,14 @@ impl Host {
         deadline: Instant,
     ) -> Result<Value, Error> {
         let scope = self.page_scope(page, frame, deadline).await?;
-        let element = self.element(&scope, &locator, deadline).await?;
+        let element = match self.element(&scope, &locator, deadline).await {
+            Ok(element) => element,
+            Err(error) => {
+                return Err(self
+                    .explained_read(page, frame, Some(&locator), error)
+                    .await);
+            }
+        };
         let result = self
             .connection()?
             .retained(&element, "contentFrame", json!({}), deadline, false)

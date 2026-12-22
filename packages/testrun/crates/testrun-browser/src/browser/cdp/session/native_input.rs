@@ -250,20 +250,16 @@ impl Worker {
         }
         Err("FRAME_DEPTH_BOUNDS".into())
     }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Drag owns source and target in the same exact document"
-    )]
-    pub(super) async fn drag_action(
+    /// Where a drag drops, in the same exact document as its source.
+    pub(super) async fn drag_target(
         &mut self,
         id: Uuid,
         page: Reference,
         scope: &page::Scope,
         target: &Locator,
-        from: (f64, f64),
         group: &str,
         deadline: Instant,
-    ) -> Result<(), Error> {
+    ) -> Result<(f64, f64), Error> {
         let expression = page::query_expression(
             json!({"selector":target.scoped_selector(scope.frame)?,"read":"frame"}),
         );
@@ -274,7 +270,17 @@ impl Worker {
         let object = value["result"]["objectId"]
             .as_str()
             .ok_or("ELEMENT_NOT_FOUND")?;
-        let to = self.action_point(id, page, scope, object, deadline).await?;
+        self.action_point(id, page, scope, object, deadline).await
+    }
+
+    pub(super) async fn drag_action(
+        &mut self,
+        id: Uuid,
+        page: Reference,
+        from: (f64, f64),
+        to: (f64, f64),
+        deadline: Instant,
+    ) -> Result<(), Error> {
         let session = self
             .index
             .route(page, Some(Kind::Page))

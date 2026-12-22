@@ -4006,6 +4006,42 @@ async fn page_waits_keep_reads_responsive_and_navigation_barriers_reject_old_fra
 }
 
 #[tokio::test]
+async fn a_read_whose_locator_matches_nothing_names_similar_elements() {
+    use crate::browser::page::{Locator, Read};
+    let (session, mut peer, _directory, _, page) = harness().await;
+    let read = Request::PageRead {
+        page,
+        frame: None,
+        locator: Some(Locator::Label {
+            text: "Person".into(),
+            exact: true,
+            regex: false,
+        }),
+        read: Read::Text,
+        max_bytes: 8192,
+    };
+    // The page can change before it is read again: a match it now shows does
+    // not explain why the read found none.
+    for (count, explained) in [(0, true), (1, false)] {
+        let reading = session.submit(Uuid::new_v4(), read.clone(), 5000).unwrap();
+        let wire = peer.request().await;
+        assert_eq!(wire["method"], "evalOnSelector");
+        peer.send(&method_error(wire["id"].clone())).await;
+        let explain = peer.request().await;
+        assert_eq!(explain["method"], "evaluateExpression");
+        let details = json!({"matchCount":count,"candidates":[{"name":"Person *"}]});
+        let value = crate::browser::values::argument(&details).unwrap()["value"].clone();
+        peer.send(&json!({"id":explain["id"],"result":{"value":value}}))
+            .await;
+        let failed = complete(&session, reading).await;
+        assert_eq!(failed.code.as_deref(), Some("BROWSER_METHOD_FAILED"));
+        let result = failed.result.unwrap_or_default();
+        assert_eq!(result["candidates"][0]["name"] == "Person *", explained);
+    }
+    close(&session).await;
+}
+
+#[tokio::test]
 async fn a_failed_chooser_resolve_can_be_retried() {
     let (session, mut peer, _directory, _, _) = harness().await;
     peer.send(&created(

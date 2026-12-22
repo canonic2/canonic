@@ -75,6 +75,75 @@ async fn locator_actions_and_reads_reuse_only_the_current_isolated_world() {
     action.await.unwrap();
 }
 
+/// Runs a click that never finds a usable target, answering its explanation
+/// query with `details`, and returns the error.
+async fn refused_click(lookup: Option<Value>, details: Value, expires: Instant) -> Error {
+    let (mut worker, mut peer, _root, _context, page) = owned_page().await;
+    let request = serde_json::from_value(json!({
+        "operation":"page_action","page":page,"action":{"kind":"click"},
+        "locator":{"kind":"within","parent":{"kind":"role","role":"dialog"},
+            "child":{"kind":"role","role":"button","name":"Create"}}
+    }))
+    .unwrap();
+    let action = tokio::spawn(async move {
+        worker
+            .execute_one(Uuid::new_v4(), request, expires)
+            .await
+            .unwrap_err()
+    });
+    isolated_scope(&mut peer, true).await;
+    let pending = command(&mut peer, "Runtime.evaluate").await;
+    if let Some(lookup) = lookup {
+        reply(&mut peer, &pending, lookup).await;
+    }
+    let explain = command(&mut peer, "Runtime.evaluate").await;
+    let expression = explain["params"]["expression"].as_str().unwrap();
+    for sent in [r#""read":"explain""#, r#""action":{"kind":"click"}"#] {
+        assert!(expression.contains(sent), "{sent}");
+    }
+    reply(
+        &mut peer,
+        &explain,
+        json!({"result":{"type":"object","value":details}}),
+    )
+    .await;
+    reply_to(
+        &mut peer,
+        "Runtime.evaluate",
+        json!({"result":{"type":"boolean","value":true}}),
+    )
+    .await;
+    reply_to(&mut peer, "Runtime.releaseObjectGroup", json!({})).await;
+    action.await.unwrap()
+}
+
+#[tokio::test]
+async fn ambiguous_locator_action_names_its_matches_and_sent_no_input() {
+    let thrown = json!({"result":{"type":"undefined"},"exceptionDetails":{
+        "exceptionId":1,"lineNumber":0,"columnNumber":0,"text":"Uncaught",
+        "exception":{"type":"object","subtype":"error","description":"Error: canonic:AMBIGUOUS_LOCATOR"}}});
+    let details = json!({"matchCount":2,"scopeMatchCount":1,"matches":[
+        {"role":"button","name":"Create"},{"role":"button","name":"Create and add another"}]});
+    let error = refused_click(Some(thrown), details, deadline()).await;
+    assert_eq!(error.code, "AMBIGUOUS_LOCATOR");
+    let partial = error.partial.unwrap();
+    assert_eq!(partial["matches"][1]["name"], "Create and add another");
+    assert_eq!(partial["scopeMatchCount"], 1);
+    assert_eq!(partial["dispatchCompleted"], false);
+}
+
+#[tokio::test]
+async fn action_timeout_before_input_reports_the_wait_instead_of_a_possible_dispatch() {
+    let details = json!({"matchCount":1,"waitingFor":"enabled"});
+    let expires = Instant::now() + Duration::from_millis(500);
+    let error = refused_click(None, details, expires).await;
+    assert_eq!(error.code, "CONDITION_TIMEOUT");
+    assert_eq!(
+        error.partial.unwrap(),
+        json!({"dispatchCompleted":false,"replayed":false,"matchCount":1,"waitingFor":"enabled"})
+    );
+}
+
 #[tokio::test]
 async fn locator_fill_inserts_text_without_raising_the_window() {
     let (mut worker, mut peer, _root, _context, page) = owned_page().await;

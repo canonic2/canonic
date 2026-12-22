@@ -178,6 +178,43 @@ impl Locator {
         Ok(result)
     }
 
+    /// The selector of the `within` parent this locator searches.
+    pub(super) fn scope(&self) -> Option<String> {
+        match self {
+            Self::Within { parent, .. } => parent.selector().ok(),
+            Self::Filter { locator, .. }
+            | Self::Visible { locator }
+            | Self::Nth { locator, .. } => locator.scope(),
+            _ => None,
+        }
+    }
+
+    /// Elements to suggest when nothing matched, and the text to rank them by.
+    pub(super) fn nearby(&self) -> Option<(String, &str)> {
+        match self {
+            Self::Role {
+                role,
+                name: Some(name),
+                ..
+            } => Some((role_selector(role, None, false, false).ok()?, name)),
+            Self::Label { text, .. } => Some(("css=label".into(), text)),
+            Self::Text {
+                text, exact: true, ..
+            } => Some((format!("internal:text={}i", json!(text)), text)),
+            Self::Within { parent, child } => {
+                let (selector, wanted) = child.nearby()?;
+                Some((format!("{} >> {selector}", parent.selector().ok()?), wanted))
+            }
+            Self::Filter {
+                locator, has_text, ..
+            } => Some((locator.selector().ok()?, has_text)),
+            Self::Visible { locator } | Self::Nth { locator, .. } => locator
+                .nearby()
+                .or_else(|| Some((locator.selector().ok()?, ""))),
+            _ => None,
+        }
+    }
+
     pub fn scoped_selector(
         &self,
         frame: super::contract::Reference,
@@ -947,6 +984,30 @@ mod tests {
             }
             .validate()
             .is_err()
+        );
+    }
+    #[test]
+    fn unmatched_locators_suggest_elements_from_their_own_scope() {
+        let locator = |value| serde_json::from_value::<Locator>(value).unwrap();
+        let button = locator(json!({"kind":"visible","locator":{"kind":"within",
+            "parent":{"kind":"role","role":"dialog"},
+            "child":{"kind":"role","role":"button","name":"Save","exact":true}}}));
+        assert_eq!(button.scope().as_deref(), Some("internal:role=dialog"));
+        assert_eq!(
+            button.nearby(),
+            Some((
+                "internal:role=dialog >> internal:role=button".into(),
+                "Save"
+            ))
+        );
+        let label = locator(json!({"kind":"label","text":"Person"}));
+        assert_eq!(label.scope(), None);
+        assert_eq!(label.nearby(), Some(("css=label".into(), "Person")));
+        let hidden = locator(json!({"kind":"visible","locator":{"kind":"css","selector":"#menu"}}));
+        assert_eq!(hidden.nearby(), Some(("css=#menu".into(), "")));
+        assert_eq!(
+            locator(json!({"kind":"css","selector":"#menu"})).nearby(),
+            None
         );
     }
     #[test]
