@@ -54,6 +54,7 @@ pub(crate) enum Diagnostic<'a> {
         after: &'a str,
         domain: &'a str,
         input: Option<&'a Path>,
+        details: bool,
     },
 }
 
@@ -73,12 +74,16 @@ pub(crate) fn diagnostic(context: &Context, command: Diagnostic<'_>) -> Result<V
             after,
             domain,
             input,
+            details,
         } => {
             let mut args = input.map_or_else(|| Ok(json!({})), read_json)?;
             super::fields(&args, &["input", "context"])?;
             args["before_candidate_id"] = json!(capture(context, &mut views, before)?);
             args["after_candidate_id"] = json!(capture(context, &mut views, after)?);
             args["domain"] = json!(domain);
+            if details {
+                args["details"] = json!(true);
+            }
             ("policy_compare", args)
         }
     };
@@ -175,6 +180,7 @@ mod tests {
                 after: "active",
                 domain: "sample",
                 input: Some(&path),
+                details: false,
             },
         )
         .unwrap();

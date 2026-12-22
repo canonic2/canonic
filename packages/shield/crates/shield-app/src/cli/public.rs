@@ -418,6 +418,9 @@ pub enum PolicyCommand {
         /// JSON input/context object, required for the sample domain.
         #[arg(long)]
         input: Option<PathBuf>,
+        /// Return full sample evaluations, with pack inventory and shell analysis.
+        #[arg(long)]
+        details: bool,
     },
 }
 
@@ -598,6 +601,12 @@ pub enum RuleCommand {
         /// Installed selector for invocation or command-set sections.
         #[arg(long)]
         pack_selector: Option<String>,
+        /// List only project custom rules, or only pack rules.
+        #[arg(long, value_parser = ["custom", "pack"])]
+        scope: Option<String>,
+        /// Show rules whose ID, executable or reason contains this text.
+        #[arg(long)]
+        query: Option<String>,
         #[command(flatten)]
         page: PageArgs,
     },

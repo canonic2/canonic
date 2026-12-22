@@ -2256,6 +2256,8 @@ fn rules_tool(context: &Context, views: &mut views::Views, args: &Value) -> Resu
             "candidate_id",
             "section",
             "pack_selector",
+            "scope",
+            "query",
             "cursor",
             "limit",
         ],

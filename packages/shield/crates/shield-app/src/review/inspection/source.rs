@@ -78,6 +78,8 @@ pub(in crate::review) fn rules(
 pub(in crate::review) enum RuleScope {
     All,
     Custom,
+    /// Every installed pack, without custom rules.
+    Packs,
     Pack(usize),
 }
 
@@ -94,7 +96,7 @@ impl RuleScope {
 
     pub(in crate::review) fn includes_pack(self, position: usize) -> bool {
         match self {
-            Self::All => true,
+            Self::All | Self::Packs => true,
             Self::Custom => false,
             Self::Pack(selected) => selected == position,
         }
@@ -111,7 +113,7 @@ pub(in crate::review) fn scoped_rules(
     let mut candidate = source.header()?;
     // Validate the canonical lock/revision before using any selected body.
     crate::configuration::recorded_effective(&candidate, revision)?;
-    if !matches!(scope, RuleScope::Pack(_)) {
+    if matches!(scope, RuleScope::All | RuleScope::Custom) {
         candidate["rules"] = source.field("rules", None)?;
         candidate["local_rules"] = source.field("local_rules", None)?;
     }

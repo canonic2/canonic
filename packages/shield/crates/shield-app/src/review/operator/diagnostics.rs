@@ -54,11 +54,13 @@ pub(super) fn diagnostic(context: &Context, command: &PolicyCommand) -> Result<V
                 after,
                 domain,
                 input,
+                details,
             } => mcp::Diagnostic::Compare {
                 before,
                 after,
                 domain,
                 input: input.as_deref(),
+                details: *details,
             },
             _ => return Err(Error::Invalid("expected policy evaluate or compare")),
         },

@@ -151,8 +151,10 @@ JSON input files are limited to 1 MiB.
 `shield policy compare --before active --after proposal:ID --json` compares
 the current policy files (`active`) with a retained candidate. `proposal:ID:before` selects that
 proposal's captured base. `--domain sample --input request.json` compares one
-request; `literal_argv` is the default domain and `supported_semantic` reports
-its supported coverage. Results never authorize or execute a request.
+request and lists each side's decision, deciding rules and unmet
+requirements; add `--details` for the full evaluations. `literal_argv` is the
+default domain and `supported_semantic` reports its supported coverage.
+Results never authorize or execute a request.
 
 `shield history configure --enabled false --limit 1000` reviews collection and
 retention changes; `--purge` clears retained history after confirmation.

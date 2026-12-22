@@ -1,6 +1,6 @@
 //! Non-authorizing normalized evaluations and immutable before/after comparisons.
 use super::{
-    Checkpoint, Context, Error, fields, required, text,
+    Checkpoint, Context, Error, boolean, fields, required, text,
     views::{Captured, Views},
 };
 use crate::{
@@ -141,8 +141,10 @@ pub(super) fn compare(
             "domain",
             "input",
             "context",
+            "details",
         ],
     )?;
+    let details = boolean(args, "details")?;
     let before_id = required(args, "before_candidate_id")?;
     let after_id = required(args, "after_candidate_id")?;
     let before = views.get(before_id)?;
@@ -154,7 +156,12 @@ pub(super) fn compare(
         return Err(Error::Invalid("only sample accepts input/context"));
     }
     let mut value = match required(args, "domain")? {
-        "sample" => sample_compare(context, views, args, before_id, after_id, checkpoint)?,
+        "sample" if details => {
+            sample_compare(context, views, args, before_id, after_id, checkpoint)?
+        }
+        "sample" => compact_sample(sample_compare(
+            context, views, args, before_id, after_id, checkpoint,
+        )?),
         "literal_argv" => {
             context
                 .progress
@@ -255,6 +262,93 @@ fn sample_compare(
         value["redacted"] = json!(true);
     }
     Ok(value)
+}
+
+/// Most rules, unmet requirements or shell commands a compact side repeats.
+const COMPACT_ROWS: usize = 8;
+
+/// A sample comparison reduced to what a reviewer compares: each side's
+/// decision, deciding rules and unmet requirements, without the pack inventory
+/// or shell analysis. `details: true` returns the full evaluations.
+fn compact_sample(mut value: Value) -> Value {
+    for witness in value["witnesses"].as_array_mut().into_iter().flatten() {
+        let compact = json!({"relation":witness["relation"],"input":witness["input"],
+            "before":compact_side(&witness["before"]),"after":compact_side(&witness["after"])});
+        *witness = compact;
+    }
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("context");
+    }
+    value["details_available"] = json!(true);
+    value
+}
+
+/// One side of a witness: its decision, why, and for shell sources each command's.
+fn compact_side(evaluation: &Value) -> Value {
+    let mut side = decision_summary(evaluation);
+    side["disposition"] = evaluation["disposition"].clone();
+    let commands = evaluation["analysis_coverage"]["operations"].as_array();
+    if let Some(commands) = commands.filter(|commands| !commands.is_empty()) {
+        side["commands"] = commands
+            .iter()
+            .take(COMPACT_ROWS)
+            .map(|command| {
+                let mut row = decision_summary(&command["evaluation"]);
+                row["request"] = json!({"executable":command["request"]["executable"],
+                    "arguments":command["request"]["arguments"]});
+                if row["decision"].is_null() {
+                    row["decision"] = command["decision"].clone();
+                }
+                row
+            })
+            .collect();
+        side["commands_total"] = json!(commands.len());
+    }
+    side
+}
+
+/// A decision with its reason, applied rules and unmet requirement checks.
+fn decision_summary(evaluation: &Value) -> Value {
+    // A normalized evaluation keeps the policy evaluation under `explanation`,
+    // a shell command's candidate evaluation under `evaluation`.
+    let explanation = [&evaluation["explanation"], &evaluation["evaluation"]]
+        .into_iter()
+        .find(|inner| inner.is_object())
+        .unwrap_or(evaluation);
+    let applied: Vec<&Value> = explanation["matches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|matched| matched["applied"] == true)
+        .collect();
+    let checks = explanation["requirement_checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(applied.iter().flat_map(|matched| {
+            matched["requirement_checks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        }));
+    let unmet: Vec<Value> = checks
+        .filter(|check| check["applied"] == true && check["status"] != "met")
+        .map(|check| {
+            json!({"rule_ref":check["rule_ref"],"predicate_path":check["predicate_path"],
+                "status":check["status"],"code":check["code"]})
+        })
+        .collect();
+    let decision = if evaluation["decision"].is_null() {
+        &explanation["decision"]
+    } else {
+        &evaluation["decision"]
+    };
+    json!({"decision":decision,"reason":explanation["reason"],
+        "rules":applied.iter().take(COMPACT_ROWS).map(|matched| json!({"rule_id":matched["rule_id"],
+            "rule_ref":matched["rule_ref"],"decision":matched["decision"],"reason":matched["reason"]})).collect::<Vec<_>>(),
+        "rules_total":applied.len(),
+        "unmet_requirements":unmet.iter().take(COMPACT_ROWS).collect::<Vec<_>>(),
+        "unmet_requirements_total":unmet.len()})
 }
 
 fn snapshots(captured: &Captured) -> Result<Vec<(policy::Scope, configuration::Snapshot)>, Error> {
