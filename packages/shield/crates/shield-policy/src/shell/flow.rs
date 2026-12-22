@@ -390,6 +390,21 @@ impl Analysis<'_> {
         self.complete = false;
         let expansions = self.expansions(values, state, depth)?;
         let resolved = positional_words(values, state, self.dialect, self.checkpoint)?;
+        // The shell lists a wildcard's files once, before the first pass. Bash
+        // and zsh, which agents may use for either, list different ones for `**/`.
+        if keyword == "for"
+            && self.wildcard_loops
+            && !resolved
+                .iter()
+                .any(|word| super::glob::pattern(word).is_some_and(|word| word.contains("**/")))
+            && let Some(files) = self.pathnames(&resolved, state)?
+            && files.iter().all(|word| word.literal.is_some())
+        {
+            let files = files.into_iter().map(|word| word.literal).collect();
+            if let Some(decision) = self.file_passes(variable, files, body, state, depth)? {
+                return Ok(decision.max(expansions));
+            }
+        }
         let mut candidates: Vec<_> = if *implicit_positionals {
             state.positionals.clone().unwrap_or_else(|| vec![None])
         } else {
@@ -426,6 +441,42 @@ impl Analysis<'_> {
             state.join(&branch);
         }
         Ok(decision.max(expansions))
+    }
+
+    /// Check `body` once per file and keep the result when it leaves at least
+    /// half of each budget to the rest of the request. Otherwise undo it, so a
+    /// loop over many files stays unresolved instead of refusing the request.
+    /// Later wildcard loops then stay unresolved too, which bounds the work.
+    fn file_passes(
+        &mut self,
+        variable: &str,
+        files: Vec<Option<String>>,
+        body: &Node,
+        state: &mut State,
+        depth: usize,
+    ) -> Result<Option<Decision>, Error> {
+        let before = Snapshot::take(self);
+        let limit = self.operation_limit;
+        self.operation_limit = half(before.operations, limit);
+        let mut after = state.clone();
+        let result = self.finite_loop(variable, files, body, &mut after, depth);
+        self.operation_limit = limit;
+        match result {
+            Ok(decision)
+                if self.nested_bytes <= half(before.nested_bytes, super::MAX_NESTED_BYTES)
+                    && self.evidence_bytes
+                        <= half(before.evidence_bytes, super::budget::MAX_EVIDENCE_BYTES) =>
+            {
+                *state = after;
+                Ok(Some(decision))
+            }
+            Ok(_) | Err(Error::Limit) => {
+                before.restore(self);
+                self.wildcard_loops = false;
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn finite_loop(
@@ -532,5 +583,67 @@ impl Analysis<'_> {
             fallthrough = matches!(arm.terminator.as_str(), ";&" | ";;&").then_some(branch);
         }
         Ok(decision)
+    }
+}
+
+/// The use of a budget that leaves half of what `used` left.
+fn half(used: usize, limit: usize) -> usize {
+    used + limit.saturating_sub(used) / 2
+}
+
+/// What one part of an analysis adds to it, so that part can be undone.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "copies the analysis's independent flags"
+)]
+struct Snapshot {
+    operations: usize,
+    source_units: usize,
+    source_unit: usize,
+    evidence_bytes: usize,
+    nested_bytes: usize,
+    exit_bytes: usize,
+    complete: bool,
+    unrecorded_ask: bool,
+    suppressed: bool,
+    trusted_launch_script: bool,
+    dialect: Dialect,
+    cwd: String,
+    frames: Vec<control::Frame>,
+}
+
+impl Snapshot {
+    fn take(analysis: &Analysis<'_>) -> Self {
+        Self {
+            operations: analysis.operations.len(),
+            source_units: analysis.source_units.len(),
+            source_unit: analysis.source_unit,
+            evidence_bytes: analysis.evidence_bytes,
+            nested_bytes: analysis.nested_bytes,
+            exit_bytes: analysis.exit_bytes,
+            complete: analysis.complete,
+            unrecorded_ask: analysis.unrecorded_ask,
+            suppressed: analysis.suppressed,
+            trusted_launch_script: analysis.trusted_launch_script,
+            dialect: analysis.dialect,
+            cwd: analysis.context.cwd.clone(),
+            frames: analysis.frames.clone(),
+        }
+    }
+
+    fn restore(self, analysis: &mut Analysis<'_>) {
+        analysis.operations.truncate(self.operations);
+        analysis.source_units.truncate(self.source_units);
+        analysis.source_unit = self.source_unit;
+        analysis.evidence_bytes = self.evidence_bytes;
+        analysis.nested_bytes = self.nested_bytes;
+        analysis.exit_bytes = self.exit_bytes;
+        analysis.complete = self.complete;
+        analysis.unrecorded_ask = self.unrecorded_ask;
+        analysis.suppressed = self.suppressed;
+        analysis.trusted_launch_script = self.trusted_launch_script;
+        analysis.dialect = self.dialect;
+        analysis.context.cwd = self.cwd;
+        analysis.frames = self.frames;
     }
 }

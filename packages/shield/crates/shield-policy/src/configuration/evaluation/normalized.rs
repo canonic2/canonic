@@ -460,6 +460,10 @@ fn reason(
                     &format!("uses the shell variable `${name}`, whose value Shield cannot determine before it runs"),
                     "If the value is known before the command runs, supply it as a quoted literal.",
                 ),
+                Some(ArgumentRewrite::QuoteVariable(name)) => rewrite(
+                    &format!("uses `${name}` without quotes, so the shell may split or expand its value"),
+                    &format!("If the value is one argument, use `\"${name}\"`. Otherwise write the arguments out."),
+                ),
                 _ => rewrite("has words or control flow that Shield cannot resolve before it runs","Use literal arguments and separate simple commands, without command substitution, computed names or shell functions."),
             }
         }

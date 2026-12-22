@@ -311,7 +311,10 @@ fn changes_files(node: &Node) -> bool {
             let only_reads = launched
                 .first()
                 .and_then(|word| word.literal.as_deref())
-                .is_some_and(|name| crate::location::inspects_only(name, None));
+                .is_some_and(|name| {
+                    matches!(name, ":" | "true" | "false" | "pwd" | "echo")
+                        || crate::location::inspects_only(name, None)
+                });
             redirections_change(redirections)
                 || runs_commands(words)
                 || !only_reads

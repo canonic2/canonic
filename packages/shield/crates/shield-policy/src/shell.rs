@@ -46,6 +46,11 @@ pub(crate) const LAUNCHERS: [&str; 12] = [
     "stdbuf", "time",
 ];
 
+/// Operations one request may record before its analysis is refused.
+const MAX_OPERATIONS: usize = 256;
+/// Bytes of source, nested source included, one request may hold.
+const MAX_NESTED_BYTES: usize = 65_536;
+
 /// One evaluated invocation and the normalized request it was decided as, if any.
 type Evaluated = (CandidateEvaluation, Option<PolicyRequest>);
 /// A launched program and its descendants under a trusting rule's Allow.
@@ -227,6 +232,8 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         directories: crate::location::directory::Directories::new(),
         clients: ClientEnvironment::reported(environment),
         operations: Vec::new(),
+        operation_limit: MAX_OPERATIONS,
+        wildcard_loops: true,
         evidence_bytes: 0,
         complete: true,
         unrecorded_ask: false,
@@ -371,6 +378,9 @@ struct Analysis<'a> {
     directories: crate::location::directory::Directories,
     clients: ClientEnvironment<'a>,
     operations: Vec<Operation>,
+    operation_limit: usize,
+    /// Whether loops over wildcards are still checked for each file.
+    wildcard_loops: bool,
     evidence_bytes: usize,
     complete: bool,
     unrecorded_ask: bool,
@@ -935,7 +945,7 @@ impl Analysis<'_> {
         depth: usize,
     ) -> Result<Decision, Error> {
         self.nested_bytes += source.len();
-        if self.nested_bytes > 65_536 {
+        if self.nested_bytes > MAX_NESTED_BYTES {
             return Err(Error::Limit);
         }
         let nested = structure::parse(source, self.dialect, self.checkpoint)?;
@@ -960,7 +970,7 @@ impl Analysis<'_> {
     }
 
     fn record(&mut self, mut operation: Operation) -> Result<(), Error> {
-        if self.operations.len() >= 256 {
+        if self.operations.len() >= self.operation_limit {
             return Err(Error::Limit);
         }
         operation.source_unit = self.source_unit;
@@ -1104,7 +1114,12 @@ impl Analysis<'_> {
                 {
                     return Ok(expansions.max(self.background_kill(span, words, state, &targets)?));
                 }
-                let decision = self.unknown_arguments(span, words, state)?;
+                let decision = self.unknown_arguments(
+                    span,
+                    words,
+                    state,
+                    context.operand_state.unwrap_or(state),
+                )?;
                 control::transfer(
                     &[name.into(), "unknown-control-operand".into()],
                     &mut self.frames,
@@ -1153,11 +1168,14 @@ impl Analysis<'_> {
             .max(expansions))
     }
 
+    /// `operands` is the state the words expanded in, before any assignment
+    /// prefix in `state`.
     fn unknown_arguments(
         &mut self,
         span: structure::Span,
         words: &[structure::Word],
         state: &State,
+        operands: &State,
     ) -> Result<Decision, Error> {
         self.complete = false;
         let request = Request {
@@ -1228,10 +1246,7 @@ impl Analysis<'_> {
                                     .find_map(glob::pattern)
                                     .map(|pattern| ArgumentRewrite::ListFiles(pattern.to_owned()))
                             })
-                            .or_else(|| {
-                                expansion::unresolved_quoted_variable(words)
-                                    .map(|name| ArgumentRewrite::ResolveVariable(name.to_owned()))
-                            }),
+                            .or_else(|| expansion::unresolved_variable(words, operands)),
                     }),
                 },
             )
@@ -1896,7 +1911,7 @@ impl Analysis<'_> {
         }
         let bytes =
             operands.iter().map(String::len).sum::<usize>() + operands.len().saturating_sub(1);
-        if bytes > 65_536usize.saturating_sub(self.nested_bytes) {
+        if bytes > MAX_NESTED_BYTES.saturating_sub(self.nested_bytes) {
             return Err(Error::Limit);
         }
         let source = operands.join(" ");
@@ -1992,7 +2007,12 @@ impl Analysis<'_> {
                     LiteralLaunch::default(),
                 )?
             } else {
-                let decision = self.unknown_arguments(span, words, &external)?;
+                let decision = self.unknown_arguments(
+                    span,
+                    words,
+                    &external,
+                    operand_state.unwrap_or(&external),
+                )?;
                 // As for a plain command, unknown operands can name links.
                 if words[0]
                     .literal
@@ -2408,7 +2428,7 @@ impl Analysis<'_> {
             return Ok(Decision::Ask);
         }
         self.nested_bytes += substitution.source.len();
-        if self.nested_bytes > 65_536 {
+        if self.nested_bytes > MAX_NESTED_BYTES {
             return Err(Error::Limit);
         }
         let nested = structure::parse(&substitution.source, self.dialect, self.checkpoint)?;

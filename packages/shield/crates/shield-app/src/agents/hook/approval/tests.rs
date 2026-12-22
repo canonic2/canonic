@@ -2274,14 +2274,18 @@ fn codex_prefix_commands_without_a_complete_allow_can_be_approved_once() {
     );
     assert_eq!(shell(root, "codex", container), json!({}));
     // Words Shield cannot resolve need a literal request before any approval.
-    for source in [
-        "just list $ACME_UNKNOWN",
-        "node $ACME_SCRIPT",
-        "echo ready && ACME_MODE=fast node $ACME_SCRIPT",
+    for (source, variable) in [
+        ("just list $ACME_UNKNOWN", "`$ACME_UNKNOWN`"),
+        ("node $ACME_SCRIPT", "`$ACME_SCRIPT`"),
+        (
+            "echo ready && ACME_MODE=fast node $ACME_SCRIPT",
+            "`$ACME_SCRIPT`",
+        ),
     ] {
         let refused = refuse(source);
+        let text = refused.to_string();
         assert!(
-            refused.to_string().contains("Use literal arguments"),
+            text.contains(variable) && text.contains("supply it as a quoted literal"),
             "{source}: {refused}"
         );
         assert!(offered_id(&refused).is_none(), "{source}: {refused}");

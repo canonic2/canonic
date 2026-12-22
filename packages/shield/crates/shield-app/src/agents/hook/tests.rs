@@ -2117,6 +2117,41 @@ fn native_docker_image_command_keeps_policy_deny_with_allow_asks_default_mode() 
 }
 
 #[test]
+fn a_refused_loop_read_names_its_variable() {
+    let (root, _) = fixture();
+    std::fs::write(root.path().join("acme.txt"), "acme").unwrap();
+    assert_permitted(
+        &call(root.path(), "claude", "for f in *.txt; do cat $f; done"),
+        "claude",
+    );
+    for (source, expected) in [
+        (
+            "for f in [a-z]*.txt; do cat $f; done",
+            "shell variable `$f`, whose value Shield cannot determine",
+        ),
+        (
+            "for f in [a-z]*; do cat \"src/${f}\"; done",
+            "shell variable `$f`, whose value Shield cannot determine",
+        ),
+        // The shell expands the operand before the assignment applies.
+        (
+            "f=acme cat $f",
+            "shell variable `$f`, whose value Shield cannot determine",
+        ),
+        (
+            "f=acme cat \"$f\"",
+            "shell variable `$f`, whose value Shield cannot determine",
+        ),
+        // Nothing matches, so Bash passes the pattern and may expand it again.
+        ("for f in *.none; do cat $f; done", "use `\"$f\"`"),
+    ] {
+        let reply = call(root.path(), "claude", source);
+        assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(reason(&reply).contains(expected), "{source}: {reply}");
+    }
+}
+
+#[test]
 fn native_loop_inequality_explains_the_unresolved_quoted_variable() {
     let (root, _) = fixture();
     for source in [
