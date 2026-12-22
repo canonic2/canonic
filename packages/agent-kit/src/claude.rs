@@ -6,6 +6,11 @@
 //! folder's path. Its trust dialog saves `hasTrustDialogAccepted: true` there,
 //! and it saves per-folder history and decisions beside it. This module edits
 //! only the selected record and keeps every other byte of the file.
+#[cfg(all(feature = "control", unix))]
+pub mod transcript;
+#[cfg(unix)]
+pub mod workspace;
+
 use crate::{Error, Format, Result, document, storage};
 use serde_json::{Map, Value};
 use std::{

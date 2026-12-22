@@ -1,13 +1,6 @@
 use super::*;
 use crate::{
     execution::process::terminal::{DATA, MAX_FRAME, read_frame, write_frame},
-    features::agents::relay::{
-        acp::{AcpConfig, AcpRelay, format_acp_response, parse_acp_request},
-        adapter::{MISMATCH, ProtocolStart, RelayProtocol, Source},
-        claude::{ClaudeRelay, format_claude_response, parse_claude_request},
-        codex::{CodexRelay, format_codex_response, parse_codex_request},
-        transport::Filter,
-    },
     workspaces::client::agent_terminal::ProtocolSession,
 };
 use std::os::unix::net::UnixStream;
@@ -60,251 +53,28 @@ fn outcome(kind: TestKind, frame: &Value) -> &Value {
     }
 }
 
-fn parse_for(
-    kind: TestKind,
-    frame: &Value,
-    session: &str,
-    turn: Option<&str>,
-) -> std::result::Result<(Source, canonic_mcp_kit::elicitation::Request), &'static str> {
-    match kind {
-        TestKind::Codex => {
-            let id = frame.get("id").unwrap().clone();
-            let (q, reply) = parse_codex_request(frame, session, turn, "execution", "parent-url")?;
-            Ok((Source { id, reply }, q))
-        }
-        TestKind::Claude => {
-            let id = frame.get("request_id").unwrap().clone();
-            let (q, reply) = parse_claude_request(frame, session, "execution", "parent-url")?;
-            Ok((Source { id, reply }, q))
-        }
+fn options() -> ProtocolStart {
+    ProtocolStart {
+        prompt: "Hello".into(),
+        model: None,
+        resume: None,
+        preceding: None,
+        checkout: "/workspace".into(),
+        measure: false,
     }
 }
-
-fn format_for(kind: TestKind, source: Source, answer: &Response) -> Value {
-    match kind {
-        TestKind::Codex => format_codex_response(&source, answer),
-        TestKind::Claude => format_claude_response(source, answer),
-    }
-}
-
-#[test]
-fn genuine_mcp_forms_and_urls_keep_typed_answers_on_both_hosts() {
-    for kind in [TestKind::Codex, TestKind::Claude] {
-        for url in [false, true] {
-            let frame = request_frame(kind, url);
-            let id = match kind {
-                TestKind::Codex => frame.get("id").unwrap(),
-                TestKind::Claude => frame.get("request_id").unwrap(),
-            };
-            for action in ["accept", "decline", "cancel"] {
-                let (source, question) = parse_for(kind, &frame, "session", Some("turn")).unwrap();
-                let mut answer = json!({"action":action});
-                if action == "accept" && !url {
-                    answer["content"] = json!({"text":"  exact  ","one":"a","many":["c","b"]});
-                }
-                let response = format_for(kind, source, &question.answer(&answer).unwrap());
-                assert_eq!(outcome(kind, &response), &answer);
-                assert_eq!(
-                    match kind {
-                        TestKind::Codex => &response["id"],
-                        TestKind::Claude => &response["response"]["request_id"],
-                    },
-                    id
-                );
-                if !url {
-                    assert!(
-                        question
-                            .answer(&json!({"action":"accept","content":{"text":"hello","one":"z","many":["b"]}}))
-                            .is_err()
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn native_approvals_apply_to_the_exact_operation_once() {
-    let codex = json!({"id":8,"method":"item/commandExecution/requestApproval","params":{
-        "threadId":"session","turnId":"turn","cwd":"/workspace","command":"printf Acme"}});
-    let claude = json!({"type":"control_request","request_id":"8","request":{
-        "subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"/workspace/example","content":"Acme"}}});
-    for (kind, frame, text) in [
-        (TestKind::Codex, codex, "printf Acme"),
-        (TestKind::Claude, claude, "/workspace/example"),
-    ] {
-        for action in ["accept", "decline", "cancel"] {
-            let (source, question) = parse_for(kind, &frame, "session", Some("turn")).unwrap();
-            assert!(
-                question.as_value()["params"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains(text)
-            );
-            let reply = format_for(
-                kind,
-                source,
-                &question.answer(&json!({"action":action})).unwrap(),
-            );
-            let reply = outcome(kind, &reply);
-            match kind {
-                TestKind::Codex => assert_eq!(reply, &json!({"decision":action})),
-                TestKind::Claude if action == "accept" => assert_eq!(
-                    reply,
-                    &json!({"behavior":"allow","updatedInput":frame["request"]["input"]})
-                ),
-                TestKind::Claude => {
-                    assert_eq!(reply["behavior"], "deny");
-                    assert_eq!(reply["interrupt"], action == "cancel");
-                    assert!(reply.get("updatedInput").is_none());
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn acp_permissions_are_once_only_and_bind_session_identity() {
-    let frame = json!({
-        "jsonrpc": "2.0",
-        "id": "perm-1",
-        "method": "session/request_permission",
-        "params": {
-            "sessionId": "session",
-            "toolCall": {
-                "toolCallId": "call_1",
-                "name": "run_command",
-                "title": "echo Acme",
-                "kind": "execute",
-                "rawInput": {"CommandLine": "echo Acme"}
-            },
-            "options": [
-                {"optionId": "always", "name": "Always", "kind": "allow_always"},
-                {"optionId": "once", "name": "Allow", "kind": "allow_once"},
-                {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
-            ]
-        }
-    });
-    assert!(matches!(
-        parse_acp_request("Antigravity CLI", &frame, "other", "exec", "url"),
-        Err(MISMATCH)
-    ));
-    for (action, expected) in [
-        (
-            "accept",
-            json!({"outcome":{"outcome":"selected","optionId":"once"}}),
-        ),
-        (
-            "decline",
-            json!({"outcome":{"outcome":"selected","optionId":"deny"}}),
-        ),
-        ("cancel", json!({"outcome":{"outcome":"cancelled"}})),
-    ] {
-        let (question, reply) =
-            parse_acp_request("Antigravity CLI", &frame, "session", "exec", "url").unwrap();
-        assert!(
-            question.as_value()["params"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("echo Acme")
-        );
-        let response = format_acp_response(
-            Source {
-                id: json!("perm-1"),
-                reply,
-            },
-            &question.answer(&json!({"action":action})).unwrap(),
-        );
-        assert_eq!(response["id"], "perm-1");
-        assert_eq!(response["result"], expected);
-    }
-    // Never fall back to allow_always when allow_once is absent.
-    let mut always_only = frame.clone();
-    always_only["params"]["options"] =
-        json!([{"optionId": "always", "name": "Always", "kind": "allow_always"}]);
-    assert!(parse_acp_request("Antigravity CLI", &always_only, "session", "exec", "url").is_err());
-
-    // Form elicitation (Copilot CLI ask_user) preserves typed answers.
-    let elicit = json!({
-        "jsonrpc": "2.0",
-        "id": 9,
-        "method": "elicitation/create",
-        "params": {
-            "sessionId": "session",
-            "mode": "form",
-            "message": "Choose settings",
-            "requestedSchema": form(),
-        }
-    });
-    let (question, reply) =
-        parse_acp_request("GitHub Copilot CLI", &elicit, "session", "exec", "url").unwrap();
-    let answer = json!({"action":"accept","content":{"text":"ok","one":"a","many":["b"]}});
-    let response = format_acp_response(
-        Source {
-            id: json!(9),
-            reply,
-        },
-        &question.answer(&answer).unwrap(),
-    );
-    assert_eq!(response["id"], 9);
-    assert_eq!(response["result"], answer);
-}
-
-#[test]
-fn native_session_and_turn_mismatches_do_not_publish_a_prompt() {
-    let codex = request_frame(TestKind::Codex, false);
-    let mut claude = request_frame(TestKind::Claude, false);
-    claude["session_id"] = json!("other");
-    let mut conflicting = claude.clone();
-    conflicting["session_id"] = json!("session");
-    conflicting["request"]["session_id"] = json!("other");
-    for (kind, frame, session, turn) in [
-        (TestKind::Codex, &codex, "other", "turn"),
-        (TestKind::Codex, &codex, "session", "other"),
-        (TestKind::Claude, &claude, "session", "turn"),
-        (TestKind::Claude, &conflicting, "session", "turn"),
-    ] {
-        assert!(matches!(
-            parse_for(kind, frame, session, Some(turn)),
-            Err(MISMATCH)
-        ));
-    }
-}
-
-fn run_protocol(
-    protocol: Box<dyn RelayProtocol>,
-    filter: Filter,
-    stop: StopCheck,
-) -> (Run, UnixStream, UnixStream) {
-    run_with(protocol, filter, stop, false)
-}
-
-fn run_with(
-    protocol: Box<dyn RelayProtocol>,
-    filter: Filter,
-    stop: StopCheck,
-    measure: bool,
-) -> (Run, UnixStream, UnixStream) {
+fn run_protocol(provider: Provider, start: ProtocolStart) -> (Run, UnixStream, UnixStream) {
     let (stream, peer) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     let (owner, parent) = UnixStream::pair().unwrap();
+    let session = ProtocolSession::fixture(stream, owner);
+    let (turn, reader, _) = Turn::start(provider, &CLIENT, session.execution.clone(), start);
     let run = Run {
-        io: Connection::new(
-            Path::new("/workspace"),
-            ProtocolSession::fixture(stream, owner),
-            filter,
-            measure,
-            stop,
-        )
-        .unwrap(),
-        protocol,
+        io: Connection::new(Path::new("/workspace"), session, reader, Arc::new(|| None)).unwrap(),
+        turn,
         root: "/workspace".into(),
         workspace: "workspace".into(),
         completed: None,
-        seen: std::collections::VecDeque::new(),
-        questions: Relay::default(),
-        declined: Vec::new(),
-        declined_total: 0,
-        text: String::new(),
         measurement: None,
         report_id: None,
         report_has_baseline: true,
@@ -315,24 +85,98 @@ fn run_with(
     };
     (run, peer, parent)
 }
-
-fn run(kind: TestKind) -> (Run, UnixStream, UnixStream) {
-    let (protocol, filter): (Box<dyn RelayProtocol>, Filter) = match kind {
-        TestKind::Codex => (Box::new(CodexRelay::fixture()), Filter::Codex),
-        TestKind::Claude => (Box::new(ClaudeRelay::fixture()), Filter::Claude),
-    };
-    run_protocol(protocol, filter, Arc::new(|| None))
+fn codex_thread(start: ProtocolStart) -> (Run, UnixStream, UnixStream) {
+    let (mut run, peer, parent) = run_protocol(Provider::Codex, start);
+    run.frame(&json!({"id":1,"result":{}}), Instant::now())
+        .unwrap();
+    assert_eq!(read_wire_frame(&peer)["method"], "initialized");
+    read_wire_frame(&peer);
+    (run, peer, parent)
 }
-
+fn active(provider: Provider, measure: bool) -> (Run, UnixStream, UnixStream) {
+    let start = ProtocolStart {
+        measure,
+        ..options()
+    };
+    if provider == Provider::Codex {
+        let (mut run, peer, parent) = codex_thread(start);
+        run.frame(
+            &json!({"id":2,"result":{"thread":{"id":"session"}}}),
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(read_wire_frame(&peer)["method"], "turn/start");
+        run.frame(
+            &json!({"id":3,"result":{"turn":{"id":"turn"}}}),
+            Instant::now(),
+        )
+        .unwrap();
+        return (run, peer, parent);
+    }
+    let (mut run, peer, parent) = run_protocol(provider, start);
+    if provider == Provider::Claude {
+        run.frame(&json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}}),Instant::now()).unwrap();
+        assert_eq!(read_wire_frame(&peer)["type"], "user");
+        run.frame(
+            &json!({"type":"system","subtype":"init","session_id":"session"}),
+            Instant::now(),
+        )
+        .unwrap();
+    } else {
+        run.frame(
+            &json!({"id":1,"result":{"protocolVersion":1}}),
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(read_wire_frame(&peer)["method"], "session/new");
+        run.frame(
+            &json!({"id":2,"result":{"sessionId":"session"}}),
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(read_wire_frame(&peer)["method"], "session/prompt");
+    }
+    (run, peer, parent)
+}
+fn run(kind: TestKind) -> (Run, UnixStream, UnixStream) {
+    active(
+        match kind {
+            TestKind::Claude => Provider::Claude,
+            TestKind::Codex => Provider::Codex,
+        },
+        false,
+    )
+}
+fn verifying() -> (Run, UnixStream, UnixStream) {
+    let (mut run, peer, parent) = codex_thread(ProtocolStart {
+        measure: true,
+        resume: Some("session".into()),
+        preceding: Some(PrecedingTurn {
+            id: "prior".into(),
+            counters: Tokens::default(),
+        }),
+        ..options()
+    });
+    for (id, result) in [
+        (2, json!({"thread":{"id":"session"}})),
+        (4, json!({"data":[{"id":"prior","status":"completed"}]})),
+        (3, json!({"turn":{"id":"turn"}})),
+    ] {
+        run.frame(&json!({"id":id,"result":result}), Instant::now())
+            .unwrap();
+        if id != 3 {
+            read_wire_frame(&peer);
+        }
+    }
+    run.frame(&json!({"method":"item/completed","params":{"threadId":"session","turnId":"turn","item":{"type":"agentMessage","text":"completed result"}}}),Instant::now()).unwrap();
+    run.frame(&json!({"method":"turn/completed","params":{"threadId":"session","turn":{"id":"turn","status":"completed"}}}),Instant::now()).unwrap();
+    assert_eq!(read_wire_frame(&peer)["method"], "thread/turns/list");
+    (run, peer, parent)
+}
 #[test]
 fn cancellation_at_native_handshake_prevents_prompt_delivery() {
-    let mut codex = CodexRelay::fixture();
-    codex.set_thread_phase(None);
-    let (mut run, peer, _) = run_protocol(
-        Box::new(codex),
-        Filter::Codex,
-        Arc::new(|| Some(Stop::Cancelled)),
-    );
+    let (mut run, peer, _) = codex_thread(options());
+    run.io.set_stop(Stop::Cancelled);
     let reply = json!({"id":2,"result":{"thread":{"id":"session"}}});
     assert_eq!(
         run.frame(&reply, Instant::now()).unwrap_err().code,
@@ -345,11 +189,8 @@ fn cancellation_at_native_handshake_prevents_prompt_delivery() {
 #[test]
 fn known_native_completion_wins_over_stop_while_verifying_usage() {
     for stop in [Stop::Cancelled, Stop::Interrupted] {
-        let mut codex = CodexRelay::fixture();
-        codex.set_verify_tail(Instant::now() + HISTORY_LIMIT);
-        let (mut run, _, _) =
-            run_protocol(Box::new(codex), Filter::Codex, Arc::new(move || Some(stop)));
-        run.text = "completed result".into();
+        let (mut run, _, _) = verifying();
+        run.io.set_stop(stop);
         let result = run.advance(Duration::ZERO).unwrap().unwrap();
         assert_eq!(result["outcome"], "completed");
         assert_eq!(result["text"], "completed result");
@@ -376,9 +217,9 @@ fn two_questions_from_one_child_resolve_by_request_id_and_ignore_late_answers() 
         };
         run.frame(&first, Instant::now()).unwrap();
         let (first, answer) = run
-            .questions
-            .first()
-            .map(|(key, _, question)| {
+            .turn
+            .first_question()
+            .map(|(key, question)| {
                 (
                     key.to_owned(),
                     question.answer(&json!({"action":"decline"})).unwrap(),
@@ -398,9 +239,9 @@ fn two_questions_from_one_child_resolve_by_request_id_and_ignore_late_answers() 
         run.frame(&cancel, Instant::now()).unwrap();
         run.settle(&first, &answer).unwrap();
         let (key, answer) = run
-            .questions
-            .first()
-            .map(|(key, _, question)| {
+            .turn
+            .first_question()
+            .map(|(key, question)| {
                 (
                     key.to_owned(),
                     question.answer(&json!({"action":"accept"})).unwrap(),
@@ -429,10 +270,10 @@ fn a_turn_may_ask_any_number_of_questions_but_never_reuse_a_recent_id() {
         question["id"] = json!(id);
         run.frame(&question, Instant::now())
     };
-    let last = 3 * RECENT_REQUESTS;
+    let last = 3 * relay::RECENT_REQUESTS;
     for id in 0..last {
         ask(&mut run, id).unwrap();
-        let (key, _, question) = run.questions.first().unwrap();
+        let (key, question) = run.turn.first_question().unwrap();
         let (key, answer) = (
             key.to_owned(),
             question.answer(&json!({"action":"accept"})).unwrap(),
@@ -455,24 +296,19 @@ fn send_wire_line(peer: &mut UnixStream, frame: &Value) {
 #[test]
 fn messages_over_the_limit_end_the_turn_only_when_it_needs_them() {
     let large = "x".repeat(1024 * 1024 + MAX_FRAME);
-    let codex = || -> Box<dyn RelayProtocol> { Box::new(CodexRelay::fixture()) };
-    let claude = || -> Box<dyn RelayProtocol> { Box::new(ClaudeRelay::fixture()) };
-    let acp = || -> Box<dyn RelayProtocol> { Box::new(AcpRelay::fixture(AcpConfig::agy())) };
     let codex_done = json!({"method":"turn/completed","params":{"threadId":"session",
         "turn":{"id":"turn","status":"completed"}}});
     let claude_done = json!({"type":"result","subtype":"success","is_error":false,
         "session_id":"session","result":"done"});
     let acp_done = json!({"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}});
-    for (protocol, filter, progress, done) in [
+    for (provider, progress, done) in [
         (
-            codex(),
-            Filter::Codex,
+            Provider::Codex,
             json!({"method":"turn/diff/updated","params":{"threadId":"session","diff":large}}),
             &codex_done,
         ),
         (
-            codex(),
-            Filter::Codex,
+            Provider::Codex,
             // The fields that identify the message can follow the large ones.
             serde_json::from_str(&format!(
                 r#"{{"params":{{"item":{{"changes":["{large}"],"type":"fileChange"}}}},"method":"item/completed"}}"#
@@ -481,20 +317,18 @@ fn messages_over_the_limit_end_the_turn_only_when_it_needs_them() {
             &codex_done,
         ),
         (
-            claude(),
-            Filter::Claude,
+            Provider::Claude,
             json!({"type":"user","message":{"content":large}}),
             &claude_done,
         ),
         (
-            acp(),
-            Filter::Acp,
+            Provider::Agy,
             json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session",
                 "update":{"sessionUpdate":"tool_call_update","content":large}}}),
             &acp_done,
         ),
     ] {
-        let (mut run, mut peer, _) = run_protocol(protocol, filter, Arc::new(|| None));
+        let (mut run, mut peer, _) = active(provider,false);
         send_wire_line(&mut peer, &progress);
         send_wire_frame(&mut peer, done);
         let result = run.advance(Duration::from_mins(1)).unwrap().unwrap();
@@ -503,21 +337,16 @@ fn messages_over_the_limit_end_the_turn_only_when_it_needs_them() {
 
     let mut question = request_frame(TestKind::Codex, false);
     question["params"]["message"] = json!(large);
-    for (protocol, filter, needed) in [
-        (codex(), Filter::Codex, question),
+    for (provider, needed) in [
+        (Provider::Codex, question),
         (
-            codex(),
-            Filter::Codex,
+            Provider::Codex,
             json!({"method":"item/completed","params":{"item":{"type":"agentMessage","text":large}}}),
         ),
-        (
-            claude(),
-            Filter::Claude,
-            json!({"type":"result","result":large}),
-        ),
-        (acp(), Filter::Acp, acp_chunk("session", &large)),
+        (Provider::Claude, json!({"type":"result","result":large})),
+        (Provider::Agy, acp_chunk("session", &large)),
     ] {
-        let (mut run, mut peer, _) = run_protocol(protocol, filter, Arc::new(|| None));
+        let (mut run, mut peer, _) = active(provider, false);
         // The reader stops at this message, so the rest may find a closed pipe.
         let writer = std::thread::spawn(move || {
             let mut line = serde_json::to_vec(&needed).unwrap();
@@ -534,18 +363,6 @@ fn messages_over_the_limit_end_the_turn_only_when_it_needs_them() {
         drop(run);
         writer.join().unwrap();
     }
-}
-
-#[test]
-fn a_slow_acp_start_says_what_can_hold_it_up_and_keeps_waiting() {
-    let mut acp = AcpRelay::fixture(AcpConfig::agy());
-    assert_eq!(acp.progress(), "Agent turn is running");
-    acp.set_starting_since(Instant::now());
-    assert_eq!(acp.progress(), "Starting the agent turn");
-    acp.set_starting_since(Instant::now().checked_sub(Duration::from_mins(2)).unwrap());
-    assert!(acp.progress().contains("folder trust"));
-    let (mut run, _peer, _) = run_protocol(Box::new(acp), Filter::Acp, Arc::new(|| None));
-    assert!(run.advance(Duration::ZERO).unwrap().is_none());
 }
 
 #[test]
@@ -566,9 +383,10 @@ fn codex_resume_refuses_missing_or_mismatched_identity_before_sending_a_prompt()
         json!({"id":2,"error":{"code":-32600,"message":"unknown thread"}}),
         json!({"id":2,"result":{"thread":{"id":"different"}}}),
     ] {
-        let mut codex = CodexRelay::fixture();
-        codex.set_thread_phase(Some("session".into()));
-        let (mut run, peer, _) = run_protocol(Box::new(codex), Filter::Codex, Arc::new(|| None));
+        let (mut run, peer, _) = codex_thread(ProtocolStart {
+            resume: Some("session".into()),
+            ..options()
+        });
         assert_eq!(
             run.frame(&reply, Instant::now()).unwrap_err().code,
             "agent_protocol"
@@ -602,13 +420,13 @@ fn acp_chunk(session: &str, text: &str) -> Value {
 #[test]
 fn acp_lifecycle_streams_chunks_ignores_load_replay_and_reports_usage() {
     let configs = [
-        AcpConfig::gemini(),
-        AcpConfig::agy(),
-        AcpConfig::copilot_cli(),
-        AcpConfig::opencode(),
+        Provider::Gemini,
+        Provider::Agy,
+        Provider::CopilotCli,
+        Provider::Opencode,
     ];
     for config in configs {
-        let protocol = AcpRelay::new(
+        let (mut run, mut peer, _) = run_protocol(
             config,
             ProtocolStart {
                 prompt: "Say hello".into(),
@@ -619,8 +437,6 @@ fn acp_lifecycle_streams_chunks_ignores_load_replay_and_reports_usage() {
                 measure: true,
             },
         );
-        let (mut run, mut peer, _) =
-            run_protocol(Box::new(protocol), Filter::Acp, Arc::new(|| None));
         peer.set_read_timeout(Some(Duration::from_millis(500)))
             .unwrap();
 
@@ -636,7 +452,7 @@ fn acp_lifecycle_streams_chunks_ignores_load_replay_and_reports_usage() {
 
         // Replayed chunks during session/load must NOT enter the new turn's text.
         send_wire_frame(&mut peer, &acp_chunk("ses_prev", "OLD HISTORY"));
-        let load_result = if config.id == "copilot-cli" {
+        let load_result = if config.id() == "copilot-cli" {
             json!({"models":{"currentModelId":"default-model"}})
         } else {
             json!({"sessionId":"ses_prev","models":{"currentModelId":"default-model"}})
@@ -674,11 +490,9 @@ fn acp_lifecycle_streams_chunks_ignores_load_replay_and_reports_usage() {
         assert_eq!(settled["outcome"], "completed");
         assert_eq!(settled["text"], "Hello!");
         let resumed = run.resumable().unwrap();
-        assert_eq!(resumed.kind, config.id);
+        assert_eq!(resumed.kind, config.id());
         assert_eq!(resumed.session, "ses_prev");
-        let (tokens, coverage, model) = run
-            .protocol
-            .finish_usage(Outcome::Completed, run.io.observation());
+        let (tokens, coverage, model) = run.turn.finish_usage(Outcome::Completed);
         assert_eq!(
             (
                 tokens.input,
@@ -711,12 +525,7 @@ fn claude_assistant(id: &str, session: &str, output: u64) -> Value {
 
 /// A measured Claude run whose peer has sent `init` and then `frames`.
 fn claude_turn(frames: &[Value]) -> (Run, UnixStream, UnixStream) {
-    let (run, mut peer, parent) = run_with(
-        Box::new(ClaudeRelay::fixture().measured()),
-        Filter::Claude,
-        Arc::new(|| None),
-        true,
-    );
+    let (run, mut peer, parent) = active(Provider::Claude, true);
     send_wire_frame(
         &mut peer,
         &json!({"type":"system","subtype":"init","session_id":"session"}),
@@ -752,9 +561,7 @@ fn claude_turns_without_a_result_keep_partial_usage_from_each_api_message_once()
         &json!({"type":"control_cancel_request","request_id":"absent"}),
     );
     assert!(drain(&mut turn).is_none());
-    let (tokens, coverage, model) = turn
-        .protocol
-        .finish_usage(Outcome::Interrupted, turn.io.observation());
+    let (tokens, coverage, model) = turn.turn.finish_usage(Outcome::Interrupted);
     assert_eq!(
         tokens,
         Tokens {
@@ -780,9 +587,7 @@ fn claude_turns_without_a_result_keep_partial_usage_from_each_api_message_once()
         &json!({"type":"control_cancel_request","request_id":"absent"}),
     );
     assert!(drain(&mut unmeasured).is_none());
-    let (_, coverage, _) = unmeasured
-        .protocol
-        .finish_usage(Outcome::Cancelled, unmeasured.io.observation());
+    let (_, coverage, _) = unmeasured.turn.finish_usage(Outcome::Cancelled);
     assert_eq!(coverage, Coverage::Unknown);
 }
 
@@ -797,9 +602,7 @@ fn a_claude_result_stays_authoritative_over_observed_messages() {
     );
     let settled = drain(&mut turn).expect("completed");
     assert_eq!(settled["outcome"], "completed");
-    let (tokens, coverage, _) = turn
-        .protocol
-        .finish_usage(Outcome::Completed, turn.io.observation());
+    let (tokens, coverage, _) = turn.turn.finish_usage(Outcome::Completed);
     assert_eq!((tokens.input, tokens.output), (Some(1), Some(2)));
     assert_eq!(coverage, Coverage::Complete);
 }
@@ -840,11 +643,7 @@ fn unsupported_native_inputs_are_declined_and_claude_mismatched_results_refuse()
         "agent_protocol"
     );
 
-    let (mut acp_run, acp_peer, _) = run_protocol(
-        Box::new(AcpRelay::fixture(AcpConfig::agy())),
-        Filter::Acp,
-        Arc::new(|| None),
-    );
+    let (mut acp_run, acp_peer, _) = active(Provider::Agy, false);
     let bad_acp = json!({"jsonrpc":"2.0","id":11,"method":"fs/write_text_file","params":{"sessionId":"session"}});
     acp_run.frame(&bad_acp, Instant::now()).unwrap();
     let (_, reply) = read_frame(acp_peer).unwrap().unwrap();
@@ -874,8 +673,8 @@ fn a_finished_turn_reports_the_permission_mode_hub_launched_claude_with() {
 
 #[test]
 fn acp_streaming_bursts_do_not_overflow_transport_channel() {
-    let protocol = AcpRelay::new(
-        AcpConfig::agy(),
+    let (mut run, mut peer, _) = run_protocol(
+        Provider::Agy,
         ProtocolStart {
             prompt: "Stream".into(),
             model: None,
@@ -885,7 +684,6 @@ fn acp_streaming_bursts_do_not_overflow_transport_channel() {
             measure: false,
         },
     );
-    let (mut run, mut peer, _) = run_protocol(Box::new(protocol), Filter::Acp, Arc::new(|| None));
     peer.set_read_timeout(Some(Duration::from_millis(500)))
         .unwrap();
     let send = |peer: &mut UnixStream, frame: Value| {
@@ -921,8 +719,6 @@ fn acp_streaming_bursts_do_not_overflow_transport_channel() {
         &mut peer,
         json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_prev"}}),
     );
-    // Give the reader thread time to ingest the burst before advance() drains.
-    std::thread::sleep(Duration::from_millis(50));
     assert!(run.advance(Duration::from_millis(50)).unwrap().is_none());
     assert_eq!(read_sent(&peer)["method"], "session/prompt");
 
@@ -950,7 +746,6 @@ fn acp_streaming_bursts_do_not_overflow_transport_channel() {
         &mut peer,
         json!({"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}),
     );
-    std::thread::sleep(Duration::from_millis(50));
     let result = run
         .advance(Duration::from_millis(200))
         .unwrap()
@@ -980,36 +775,13 @@ fn acp_oversized_permission_input_fails_instead_of_truncating() {
             }
         })
     };
-    // Inputs above 2 KiB and within the 64 KiB cap must keep their full tail.
-    let mut medium = "a".repeat(4 * 1024);
-    medium.push_str(" VISIBLE_TAIL");
-    let (question, _) = parse_acp_request(
-        "Antigravity CLI",
-        &permission(medium),
-        "session",
-        "exec",
-        "url",
-    )
-    .unwrap();
-    assert!(
-        question.as_value()["params"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("VISIBLE_TAIL")
-    );
-
-    // Inputs above the 64 KiB relay cap are declined instead of silently truncated.
+    // Inputs above the 64 KiB relay cap fail cleanly instead of silently truncating.
     let mut oversized = "a".repeat(65 * 1024);
     oversized.push_str(" HIDDEN_TAIL");
     let big_frame = permission(oversized);
-    assert!(parse_acp_request("Antigravity CLI", &big_frame, "session", "exec", "url").is_err());
-    let (mut acp_run, _peer, _) = run_protocol(
-        Box::new(AcpRelay::fixture(AcpConfig::agy())),
-        Filter::Acp,
-        Arc::new(|| None),
-    );
+    let (mut acp_run, _peer, _) = active(Provider::Agy, false);
     acp_run.frame(&big_frame, Instant::now()).unwrap();
-    assert_eq!(acp_run.declined_total, 1);
+    assert_eq!(acp_run.turn.declined_total(), 1);
     assert!(acp_run.questions().is_none());
 }
 
@@ -1022,7 +794,7 @@ fn a_request_that_ends_the_turn_is_named() {
     drop(peer);
     unreachable.frame(&request, Instant::now()).unwrap_err();
     assert_eq!(
-        unreachable.declined[0]["request"],
+        unreachable.turn.declined_requests()[0].request,
         "item/fileChange/requestApproval"
     );
 
@@ -1037,7 +809,9 @@ fn a_request_that_ends_the_turn_is_named() {
 }
 
 #[test]
-fn declined_requests_stay_bounded_and_name_the_claude_tool() {
+fn declined_requests_stay_bounded() {
+    const LISTED_DECLINES: usize = 16;
+    const NAME_BYTES: usize = 128;
     let (mut codex, _peer, _) = run(TestKind::Codex);
     for id in 0..LISTED_DECLINES + 4 {
         let request = json!({"id":id,"method":"é".repeat(NAME_BYTES),"params":{
@@ -1050,18 +824,11 @@ fn declined_requests_stay_bounded_and_name_the_claude_tool() {
     assert_eq!(listed.len(), LISTED_DECLINES);
     assert_eq!(result["declined_requests_total"], LISTED_DECLINES + 4);
     assert!(listed[0]["request"].as_str().unwrap().len() <= NAME_BYTES);
-
-    assert_eq!(
-        request_name(&json!({"request":{"subtype":"can_use_tool","tool_name":"Bash"}})),
-        "can_use_tool Bash"
-    );
 }
 
 #[test]
 fn codex_verify_tail_ignores_late_server_requests() {
-    let mut codex = CodexRelay::fixture();
-    codex.set_verify_tail(Instant::now() + HISTORY_LIMIT);
-    let (mut run, _, _) = run_protocol(Box::new(codex), Filter::Codex, Arc::new(|| None));
+    let (mut run, _, _) = verifying();
     run.frame(&request_frame(TestKind::Codex, false), Instant::now())
         .unwrap();
     assert!(run.questions().is_none());
@@ -1070,8 +837,8 @@ fn codex_verify_tail_ignores_late_server_requests() {
 #[test]
 fn acp_session_load_accepts_null_result_respects_load_capability_and_redacts_errors() {
     // 1. session/load may return result: null per ACP v1.
-    let loading = AcpRelay::new(
-        AcpConfig::copilot_cli(),
+    let (mut run, peer, _) = run_protocol(
+        Provider::CopilotCli,
         ProtocolStart {
             prompt: "Follow up".into(),
             model: None,
@@ -1081,7 +848,6 @@ fn acp_session_load_accepts_null_result_respects_load_capability_and_redacts_err
             measure: false,
         },
     );
-    let (mut run, peer, _) = run_protocol(Box::new(loading), Filter::Acp, Arc::new(|| None));
     peer.set_read_timeout(Some(Duration::from_millis(500)))
         .unwrap();
     let read_sent = |peer: &UnixStream| -> Value {
@@ -1104,8 +870,8 @@ fn acp_session_load_accepts_null_result_respects_load_capability_and_redacts_err
     assert_eq!(read_sent(&peer)["method"], "session/prompt");
 
     // 2. loadSession: false suppresses resume tokens on fresh turns.
-    let fresh = AcpRelay::new(
-        AcpConfig::opencode(),
+    let (mut run, peer, _) = run_protocol(
+        Provider::Opencode,
         ProtocolStart {
             prompt: "One shot".into(),
             model: None,
@@ -1115,7 +881,6 @@ fn acp_session_load_accepts_null_result_respects_load_capability_and_redacts_err
             measure: false,
         },
     );
-    let (mut run, peer, _) = run_protocol(Box::new(fresh), Filter::Acp, Arc::new(|| None));
     peer.set_read_timeout(Some(Duration::from_millis(500)))
         .unwrap();
     run.frame(

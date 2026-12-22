@@ -33,28 +33,10 @@ pub struct InvocationOverride {
     pub user: Option<bool>,
 }
 
+pub use canonic_agent_kit::skills::{Argument, ArgumentMode, Arguments, Extension, Invocation};
 fn yes() -> bool {
     true
 }
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Invocation {
-    #[serde(default = "yes")]
-    pub automatic: bool,
-    #[serde(default = "yes")]
-    pub user: bool,
-}
-
-impl Default for Invocation {
-    fn default() -> Self {
-        Self {
-            automatic: true,
-            user: true,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Variable {
@@ -85,40 +67,6 @@ impl Variable {
             _ => false,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum ArgumentMode {
-    #[default]
-    Native,
-    Context,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Arguments {
-    #[serde(default)]
-    pub mode: ArgumentMode,
-    #[serde(default)]
-    pub items: Vec<Argument>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Argument {
-    pub name: String,
-    pub description: String,
-    #[serde(default)]
-    pub required: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Extension {
-    #[serde(default = "yes")]
-    pub required: bool,
-    pub metadata: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

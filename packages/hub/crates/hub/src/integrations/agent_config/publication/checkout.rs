@@ -14,8 +14,6 @@ use crate::integrations::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-#[cfg(target_os = "macos")]
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -665,11 +663,7 @@ fn paused_grant(project: &Root, approved: &state::Receipts) -> bool {
 /// The project MCP servers Hub published in a checkout, split by whether the
 /// user still approves their connection.
 #[cfg(target_os = "macos")]
-#[derive(Debug, Default)]
-pub(crate) struct ClaudeServers {
-    pub(crate) approved: BTreeSet<String>,
-    pub(crate) withheld: BTreeSet<String>,
-}
+pub(crate) use canonic_agent_kit::claude::workspace::Servers as ClaudeServers;
 
 /// Connection approvals name aliases. Match each registration independently
 /// so a changed connection cannot inherit its old approval or take unrelated
@@ -950,12 +944,7 @@ pub(crate) fn shield_publication(checkout: &Path, kind: &str) -> Result<ShieldPu
 /// Native Codex hook identities, keyed by the published receipt ID.
 /// Each identity names the actual slot in the current native file.
 #[cfg(target_os = "macos")]
-#[derive(Default)]
-pub(crate) struct CodexHookSlots {
-    pub(crate) published: BTreeMap<String, String>,
-    pub(crate) corresponding: BTreeMap<String, String>,
-}
-
+pub(crate) use canonic_agent_kit::control::hooks::CodexHookSlots;
 #[cfg(target_os = "macos")]
 pub(crate) fn codex_hook_slots(project: &Path, checkout: &Path) -> Result<CodexHookSlots> {
     let Some(checkout) = discovery::classify(checkout)?.project_root(checkout) else {
@@ -1002,22 +991,7 @@ fn native_codex_hook_slots(
             return None;
         };
         let group: serde_json::Value = serde_json::from_str(&receipt.alias).ok()?;
-        let mut matches = document[container][event]
-            .as_array()?
-            .iter()
-            .enumerate()
-            .filter(|(_, value)| **value == group);
-        let (index, _) = matches.next().filter(|_| matches.next().is_none())?;
-        // Codex indexes command handlers within each native event's matcher list.
-        // Hub publishes one handler per matcher group.
-        let mut key = String::new();
-        for (index, letter) in event.chars().enumerate() {
-            if index != 0 && letter.is_ascii_uppercase() {
-                key.push('_');
-            }
-            key.push(letter.to_ascii_lowercase());
-        }
-        Some(format!("{}:{key}:{index}:0", source.display()))
+        canonic_agent_kit::hooks::codex_slot(&source, &document, container, event, &group)
     };
     let mut slots = BTreeMap::new();
     for (id, receipt) in owned {

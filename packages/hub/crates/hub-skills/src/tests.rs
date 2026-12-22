@@ -1,5 +1,6 @@
 use super::render::{Budget, Segment, Variables};
 use super::*;
+use canonic_agent_kit::skills::{Output, insert};
 use std::sync::atomic::AtomicBool;
 
 fn skill(files: &[(&str, &str)]) -> Skill {
@@ -89,7 +90,7 @@ fn markdown_folder_links_require_selected_descendants() {
         ]);
         let result = plan::bundle(
             &skill,
-            adapters::Adapter::get("codex").unwrap(),
+            Adapter::get("codex").unwrap(),
             "codex",
             &Variables::new(),
             &mut Budget::new(&AtomicBool::new(false)),
@@ -122,7 +123,7 @@ fn empty_entry_bodies_refuse_before_metadata_or_input_contracts_can_fill_them() 
             let skill = skill(&sources);
             let result = plan::bundle(
                 &skill,
-                adapters::Adapter::get("codex").unwrap(),
+                Adapter::get("codex").unwrap(),
                 "codex",
                 &Variables::new(),
                 &mut Budget::new(&AtomicBool::new(false)),
@@ -149,7 +150,7 @@ fn empty_entry_bodies_refuse_before_metadata_or_input_contracts_can_fill_them() 
         ]);
         let result = plan::bundle(
             &skill,
-            adapters::Adapter::get("codex").unwrap(),
+            Adapter::get("codex").unwrap(),
             "codex",
             &Variables::new(),
             &mut Budget::new(&AtomicBool::new(false)),
@@ -171,7 +172,7 @@ fn nonempty_entries_can_publish_empty_rendered_supporting_files() {
     ]);
     let (files, _) = plan::bundle(
         &skill,
-        adapters::Adapter::get("codex").unwrap(),
+        Adapter::get("codex").unwrap(),
         "codex",
         &Variables::new(),
         &mut Budget::new(&AtomicBool::new(false)),
@@ -241,7 +242,7 @@ fn reserved_sidecar_case_variants_cannot_be_supplied_by_skill_files() {
             let skill = skill(&sources);
             let result = plan::bundle(
                 &skill,
-                adapters::Adapter::get("codex").unwrap(),
+                Adapter::get("codex").unwrap(),
                 "codex",
                 &Variables::new(),
                 &mut Budget::new(&AtomicBool::new(false)),
@@ -263,9 +264,9 @@ fn reserved_authoring_output_paths_use_the_same_normalized_identity() {
         "references/agents.MD",
         "references/claude.Md",
     ] {
-        let mut output = plan::Output::default();
+        let mut output = Output::default();
         assert!(
-            plan::insert(
+            insert(
                 &mut output,
                 path,
                 File {
@@ -279,8 +280,8 @@ fn reserved_authoring_output_paths_use_the_same_normalized_identity() {
         );
     }
     // An example away from the native control location remains a resource.
-    let mut output = plan::Output::default();
-    plan::insert(
+    let mut output = Output::default();
+    insert(
         &mut output,
         "references/openai.yaml",
         File {
@@ -377,13 +378,13 @@ fn runtime_references_never_enter_value_expressions() {
 
 #[test]
 fn unicode_output_collisions_and_encoded_markdown_targets_are_checked() {
-    let mut output = plan::Output::default();
+    let mut output = Output::default();
     let file = File {
         bytes: b"ok".to_vec(),
         execute_bits: 0,
     };
-    plan::insert(&mut output, "references/café.md", file.clone(), "review").unwrap();
-    assert!(plan::insert(&mut output, "references/cafe\u{301}.md", file, "review").is_err());
+    insert(&mut output, "references/café.md", file.clone(), "review").unwrap();
+    assert!(insert(&mut output, "references/cafe\u{301}.md", file, "review").is_err());
     assert_eq!(path_key("Café"), path_key("cafe\u{301}"));
 }
 
@@ -394,13 +395,13 @@ fn indexed_output_paths_refuse_ancestors_and_descendants_in_either_order() {
         execute_bits: 0,
     };
     for paths in [["Dir/child", "dir"], ["dir", "Dir/child"]] {
-        let mut output = plan::Output::default();
-        plan::insert(&mut output, paths[0], file.clone(), "review").unwrap();
-        assert!(plan::insert(&mut output, paths[1], file.clone(), "review").is_err());
+        let mut output = Output::default();
+        insert(&mut output, paths[0], file.clone(), "review").unwrap();
+        assert!(insert(&mut output, paths[1], file.clone(), "review").is_err());
     }
-    let mut output = plan::Output::default();
+    let mut output = Output::default();
     for n in 0..1024 {
-        plan::insert(
+        insert(
             &mut output,
             &format!("references/{n}.txt"),
             file.clone(),
@@ -408,7 +409,7 @@ fn indexed_output_paths_refuse_ancestors_and_descendants_in_either_order() {
         )
         .unwrap();
     }
-    plan::insert(&mut output, "reference", file, "review").unwrap();
+    insert(&mut output, "reference", file, "review").unwrap();
     assert_eq!(output.files.len(), 1025);
 }
 
@@ -508,10 +509,10 @@ fn core_six_and_cursor_adapters_enforce_invocation_and_argument_capabilities() {
         "opencode",
         "cursor",
     ] {
-        assert!(adapters::Adapter::get(host).is_ok(), "{host}");
+        assert!(Adapter::get(host).is_ok(), "{host}");
     }
     assert!(matches!(
-        adapters::Adapter::get("qwen"),
+        Adapter::get("qwen"),
         Err(Error::CapabilityUnavailable(_))
     ));
 
@@ -528,7 +529,7 @@ fn core_six_and_cursor_adapters_enforce_invocation_and_argument_capabilities() {
         ("agy", false),
         ("opencode", false),
     ] {
-        let adapter = adapters::Adapter::get(host).unwrap();
+        let adapter = Adapter::get(host).unwrap();
         assert_eq!(
             adapter.capabilities()["automatic_invocation"],
             json!(allowed)
@@ -565,7 +566,7 @@ fn core_six_and_cursor_adapters_enforce_invocation_and_argument_capabilities() {
         ("opencode", false),
         ("cursor", false),
     ] {
-        let adapter = adapters::Adapter::get(host).unwrap();
+        let adapter = Adapter::get(host).unwrap();
         assert_eq!(adapter.capabilities()["user_invocation"], json!(allowed));
         let result = plan::bundle(
             &disable_user,
@@ -595,7 +596,7 @@ fn non_claude_adapters_refuse_native_argument_mode() {
         "opencode",
         "cursor",
     ] {
-        let adapter = adapters::Adapter::get(host).unwrap();
+        let adapter = Adapter::get(host).unwrap();
         let err = plan::bundle(
             &native_args,
             adapter,
@@ -623,7 +624,7 @@ fn copilot_cli_and_cursor_skill_extensions_validate_and_emit_frontmatter() {
     validate(&extended, &[], &["copilot-cli".into(), "cursor".into()]).unwrap();
     let (copilot_files, copilot_notes) = plan::bundle(
         &extended,
-        adapters::Adapter::get("copilot-cli").unwrap(),
+        Adapter::get("copilot-cli").unwrap(),
         "copilot-cli",
         &Variables::new(),
         &mut Budget::new(&AtomicBool::new(false)),
@@ -648,7 +649,7 @@ fn copilot_cli_and_cursor_skill_extensions_validate_and_emit_frontmatter() {
     validate(&required_tools, &[], &["copilot-cli".into()]).unwrap();
     let err = plan::bundle(
         &required_tools,
-        adapters::Adapter::get("copilot-cli").unwrap(),
+        Adapter::get("copilot-cli").unwrap(),
         "copilot-cli",
         &Variables::new(),
         &mut Budget::new(&AtomicBool::new(false)),
@@ -658,7 +659,7 @@ fn copilot_cli_and_cursor_skill_extensions_validate_and_emit_frontmatter() {
 
     let (cursor_files, _) = plan::bundle(
         &extended,
-        adapters::Adapter::get("cursor").unwrap(),
+        Adapter::get("cursor").unwrap(),
         "cursor",
         &Variables::new(),
         &mut Budget::new(&AtomicBool::new(false)),

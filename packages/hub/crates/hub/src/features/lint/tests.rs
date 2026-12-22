@@ -778,7 +778,7 @@ fn linked_workspace_lints_workspace_checkout_not_main() {
     assert_eq!(response["data"]["passed"], false, "{response}");
     assert_eq!(
         response["data"]["root"],
-        super::discover::normalize_path(&ws_canon)
+        canonic_agent_kit::lint::normalize_path(&ws_canon)
     );
     let findings = response["data"]["findings"].as_array().unwrap();
     assert!(

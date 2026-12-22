@@ -3,34 +3,14 @@
 //! transcript discovery, prompt matching, payload storage or model call occurs.
 
 use super::{
-    Coverage, Granularity, Kind, Measurement, MeasurementSource, Outcome, Span, Tokens, derived_id,
-    model_id,
+    Coverage, Granularity, Kind, Measurement, MeasurementSource, Span, Tokens, derived_id,
     native_hooks::{child, observation_id, store_event},
     storage::Store,
 };
 use crate::workspaces::{Error, Result};
-use serde::{Deserialize, Serialize};
+use canonic_agent_kit::claude::transcript::{self, CallKind, Cursor};
 use serde_json::Value;
-use std::{
-    fs::OpenOptions,
-    io::{Read, Seek, SeekFrom},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::Path,
-};
-
-const MAX_READ: u64 = 8 * 1024 * 1024;
-const MAX_LINE: usize = 2 * 1024 * 1024;
-
-#[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Cursor {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    owner: Option<String>,
-    device: u64,
-    inode: u64,
-    offset: u64,
-    skipping: bool,
-}
+use std::path::Path;
 
 pub(super) fn capture(
     root: &Path,
@@ -40,24 +20,6 @@ pub(super) fn capture(
     main: &Path,
     path: &Path,
 ) -> Result<()> {
-    if !path.is_absolute() || path.extension().is_none_or(|ext| ext != "jsonl") {
-        return Err(invalid());
-    }
-    let expected = agent.map_or_else(|| session.to_owned(), |agent| format!("agent-{agent}"));
-    if path.file_stem().and_then(|name| name.to_str()) != Some(&expected) {
-        return Err(invalid());
-    }
-    if agent.is_some() {
-        let base = main
-            .parent()
-            .ok_or_else(invalid)?
-            .join(session)
-            .join("subagents")
-            .canonicalize()?;
-        if !path.canonicalize()?.starts_with(base) {
-            return Err(invalid());
-        }
-    }
     let key = derived_id(&format!(
         "claude-cursor\0{execution}\0{session}\0{}",
         agent.unwrap_or("")
@@ -67,36 +29,14 @@ pub(super) fn capture(
     };
     let before: Option<Cursor> = store.index("claude-cursor", &key)?;
     drop(store);
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
+    let Some(batch) = transcript::read(execution, session, agent, main, path, before.as_ref())
+        .map_err(|error| match error {
+            transcript::Error::Identity => invalid(),
+            transcript::Error::Io(error) => Error::from(error),
+        })?
+    else {
+        return Ok(());
     };
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.uid() != nix::unistd::getuid().as_raw() {
-        return Err(invalid());
-    }
-    let mut cursor = before
-        .clone()
-        .filter(|cursor| {
-            cursor.device == metadata.dev()
-                && cursor.inode == metadata.ino()
-                && cursor.offset <= metadata.len()
-        })
-        .unwrap_or(Cursor {
-            owner: Some(execution.to_owned()),
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            ..Cursor::default()
-        });
-    cursor.owner = Some(execution.to_owned());
-    file.seek(SeekFrom::Start(cursor.offset))?;
-    let mut bytes = Vec::new();
-    file.take(MAX_READ).read_to_end(&mut bytes)?;
     let Some(store) = Store::open(root, false)? else {
         return Ok(());
     };
@@ -109,32 +49,8 @@ pub(super) fn capture(
     if owner.agent != "claude" {
         return Ok(());
     }
-    let mut start = 0;
-    for end in memchr::memchr_iter(b'\n', &bytes) {
-        let line = &bytes[start..end];
-        start = end + 1;
-        if cursor.skipping {
-            cursor.skipping = false;
-            continue;
-        }
-        if line.len() > MAX_LINE {
-            owner.dropped_observations = owner.dropped_observations.saturating_add(1);
-            continue;
-        }
-        let Ok(row) = serde_json::from_slice::<Value>(line) else {
-            owner.dropped_observations = owner.dropped_observations.saturating_add(1);
-            continue;
-        };
-        project(&store, &owner, session, agent, &row)?;
-    }
-    // Incomplete asynchronous writes are read again. An overlong line is
-    // explicitly lost once and skipped through its eventual newline.
-    if bytes.len() as u64 == MAX_READ && bytes.len() - start > MAX_LINE {
-        start = bytes.len();
-        cursor.skipping = true;
-        owner.dropped_observations = owner.dropped_observations.saturating_add(1);
-    }
-    cursor.offset += start as u64;
+    let (cursor, dropped) = batch.visit(|row| project(&store, &owner, session, agent, row))?;
+    owner.dropped_observations = owner.dropped_observations.saturating_add(dropped);
     if let Some(agent) = agent {
         parent_from_sidecar(&store, &owner, session, agent, path)?;
     }
@@ -149,18 +65,10 @@ fn project(
     agent: Option<&str>,
     row: &Value,
 ) -> Result<()> {
-    if row["type"] != "assistant" || row["sessionId"].as_str() != Some(session) {
-        return Ok(());
-    }
-    if let (Some(expected), Some(actual)) = (agent, row["agentId"].as_str())
-        && expected != actual
-    {
-        return Ok(());
-    }
-    let message = &row["message"];
-    let Some(native) = model_id(message["id"].as_str()) else {
+    let Some(message) = transcript::response(row, session, agent) else {
         return Ok(());
     };
+    let native = message.id;
     // API response identity is project-wide: replayed blocks and copied fork
     // history cannot create a second token measurement in another session.
     let id = derived_id(&format!("claude-response\0{}\0{native}", owner.project_id));
@@ -175,60 +83,33 @@ fn project(
         |agent| observation_id(&owner.id, session, "subagent", agent),
     );
     let mut response = child(owner, id.clone(), Some(parent), Kind::Request);
-    response.observed_model = model_id(message["model"].as_str());
-    let usage = &message["usage"];
-    response.tokens = Tokens {
-        input: usage["input_tokens"].as_u64(),
-        output: usage["output_tokens"].as_u64(),
-        cache_read_input: usage["cache_read_input_tokens"].as_u64(),
-        cache_write_input: usage["cache_creation_input_tokens"].as_u64(),
-        reasoning_output: usage["output_tokens_details"]["thinking_tokens"].as_u64(),
-    };
+    response.observed_model = message.model.map(str::to_owned);
+    response.tokens = message.tokens;
     if response.tokens != Tokens::default() {
         response.token_coverage = Coverage::Partial;
         response.measurement = Some(Measurement {
             source: MeasurementSource::ClaudeMessageUsage,
             granularity: Granularity::Request,
             estimated: false,
-            producer: model_id(row["version"].as_str()),
+            producer: message.version.map(str::to_owned),
         });
     }
-    response.outcome = if message["stop_reason"].is_string() {
-        Outcome::Completed
-    } else {
-        Outcome::Incomplete
-    };
+    response.outcome = message.outcome;
     store_event(store, response)?;
-    let Some(blocks) = message["content"]
-        .as_array()
-        .filter(|blocks| blocks.len() <= 1024)
-    else {
-        return Ok(());
-    };
-    for block in blocks {
-        if block["type"] != "tool_use" {
-            continue;
-        }
-        let (Some(call), Some(name)) = (
-            model_id(block["id"].as_str()),
-            model_id(block["name"].as_str()),
-        ) else {
-            continue;
-        };
-        let tool_id = observation_id(&owner.id, session, "tool", &call);
+    for call in message.tools {
+        let tool_id = observation_id(&owner.id, session, "tool", call.id);
         let mut tool = child(owner, tool_id.clone(), Some(id.clone()), Kind::Request);
-        if name == "Skill" {
-            tool.kind = Kind::Skill;
-            tool.skill = model_id(block["input"]["skill"].as_str());
-        } else if let Some((server, name)) = name
-            .strip_prefix("mcp__")
-            .and_then(|name| name.split_once("__"))
-        {
-            tool.kind = Kind::McpTool;
-            tool.server = model_id(Some(server));
-            tool.tool = model_id(Some(name));
-        } else {
-            tool.tool = Some(name);
+        match call.kind {
+            CallKind::Skill(skill) => {
+                tool.kind = Kind::Skill;
+                tool.skill = skill.map(str::to_owned);
+            }
+            CallKind::Mcp { server, tool: name } => {
+                tool.kind = Kind::McpTool;
+                tool.server = server.map(str::to_owned);
+                tool.tool = name.map(str::to_owned);
+            }
+            CallKind::Native(name) => tool.tool = Some(name.into()),
         }
         store_event(store, tool)?;
         if let Some(mut existing) = store.read(&tool_id)?
@@ -248,32 +129,7 @@ fn parent_from_sidecar(
     agent: &str,
     path: &Path,
 ) -> Result<()> {
-    // Same exact-file metadata convention exposed by get_subagent_messages.
-    // An absent optional sidecar leaves the hook's coarser parent intact.
-    let path = path.with_extension("meta.json");
-    let Ok(file) = OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(path)
-    else {
-        return Ok(());
-    };
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.uid() != nix::unistd::getuid().as_raw()
-        || metadata.len() > 16 * 1024
-    {
-        return Ok(());
-    }
-    let mut bytes = Vec::new();
-    file.take(16 * 1024 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > 16 * 1024 {
-        return Ok(());
-    }
-    let Ok(meta) = serde_json::from_slice::<Value>(&bytes) else {
-        return Ok(());
-    };
-    let Some(call) = model_id(meta["toolUseId"].as_str()) else {
+    let Some(call) = transcript::parent_tool(path)? else {
         return Ok(());
     };
     let id = observation_id(&owner.id, session, "subagent", agent);
@@ -293,6 +149,7 @@ fn invalid() -> Error {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Outcome;
     use super::*;
     use serde_json::json;
 

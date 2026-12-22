@@ -72,10 +72,7 @@ fn sign_in<'a>(switch: Switch, entries: impl Iterator<Item = (Client, &'a str)>)
 
 fn login(agent: Client, key: &str) -> String {
     let key = crate::interface::output::shell_quote(key);
-    match agent {
-        Client::Codex => format!("codex mcp login {key}"),
-        Client::Claude => format!("/mcp in Claude Code, then authenticate {key}"),
-    }
+    agent.login_hint(&key)
 }
 
 fn print_sign_in(plan: &Value) {
@@ -347,10 +344,12 @@ fn plan_with(
         if location.scope == Scope::User {
             refuse_link(&location.path(agent))?;
         }
-        let after = match agent {
-            Client::Claude => edit_claude(before.as_deref(), &mine)?,
-            Client::Codex => edit_codex(before.as_deref(), &mine)?,
-        };
+        let after = canonic_agent_kit::native_mcp::edit(
+            agent,
+            before.as_deref(),
+            mine.iter()
+                .map(|change| (change.key.as_str(), &change.after)),
+        )?;
         edits.push(FileEdit {
             agent,
             before,
@@ -397,7 +396,7 @@ fn move_entry(
             agent.name()
         );
     };
-    let target = remote.target(project_id);
+    let target = entry::into_target(remote, project_id);
     target.validate()?;
     Ok(Some(Step::new(
         Action::Move,
@@ -455,104 +454,6 @@ fn managed(location: &Location) -> Result<Vec<String>> {
         location.dir.clone(),
         scope,
     ))?)
-}
-
-fn edit_claude(bytes: Option<&[u8]>, changes: &[&Change]) -> Result<Vec<u8>> {
-    let mut config: Value = bytes
-        .map_or_else(|| Ok(json!({})), serde_json::from_slice)
-        .context("Invalid Claude Code configuration")?;
-    ensure!(config.is_object(), "Invalid Claude Code configuration");
-    if config.get("mcpServers").is_none() {
-        config["mcpServers"] = json!({});
-    }
-    let servers = config["mcpServers"]
-        .as_object_mut()
-        .context("Invalid mcpServers map")?;
-    for change in changes {
-        servers.insert(change.key.clone(), change.after.clone());
-    }
-    let mut bytes = serde_json::to_vec_pretty(&config)?;
-    bytes.push(b'\n');
-    Ok(bytes)
-}
-
-fn edit_codex(bytes: Option<&[u8]>, changes: &[&Change]) -> Result<Vec<u8>> {
-    let text = std::str::from_utf8(bytes.unwrap_or_default())
-        .context("Invalid Codex configuration encoding")?;
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|_| anyhow::anyhow!("Invalid Codex configuration"))?;
-    if doc.get("mcp_servers").is_none() {
-        let mut servers = toml_edit::Table::new();
-        servers.set_implicit(true);
-        doc["mcp_servers"] = toml_edit::Item::Table(servers);
-    }
-    let servers = doc["mcp_servers"]
-        .as_table_mut()
-        .context("Expected a Codex mcp_servers table")?;
-    for change in changes {
-        let desired = change.after.as_object().context("Invalid entry")?;
-        if servers.get(&change.key).is_none_or(|item| !item.is_table()) {
-            servers.insert(&change.key, toml_edit::Item::Table(toml_edit::Table::new()));
-        }
-        let table = servers[change.key.as_str()]
-            .as_table_mut()
-            .context("Expected a Codex server table")?;
-        // Touch only keys whose value changes, so comments on the rest survive.
-        let stale: Vec<String> = table
-            .iter()
-            .map(|(name, _)| name.to_owned())
-            .filter(|name| !desired.contains_key(name))
-            .collect();
-        for name in stale {
-            table.remove(&name);
-        }
-        for (name, value) in desired {
-            if table.get(name).map(bridge::toml_value).as_ref() != Some(value) {
-                table.insert(name, toml_item(value)?);
-            }
-        }
-    }
-    Ok(doc.to_string().into_bytes())
-}
-
-fn toml_item(value: &Value) -> Result<toml_edit::Item> {
-    Ok(match value {
-        Value::Object(object) => {
-            let mut table = toml_edit::Table::new();
-            for (name, value) in object {
-                table.insert(name, toml_item(value)?);
-            }
-            toml_edit::Item::Table(table)
-        }
-        other => toml_edit::Item::Value(toml_scalar(other)?),
-    })
-}
-
-fn toml_scalar(value: &Value) -> Result<toml_edit::Value> {
-    Ok(match value {
-        Value::String(text) => text.as_str().into(),
-        Value::Bool(flag) => (*flag).into(),
-        Value::Number(number) => match number.as_i64() {
-            Some(integer) => integer.into(),
-            None => number.as_f64().context("Invalid number")?.into(),
-        },
-        Value::Array(items) => {
-            let mut array = toml_edit::Array::new();
-            for item in items {
-                array.push(toml_scalar(item)?);
-            }
-            array.into()
-        }
-        Value::Object(object) => {
-            let mut table = toml_edit::InlineTable::new();
-            for (name, value) in object {
-                table.insert(name, toml_scalar(value)?);
-            }
-            table.into()
-        }
-        Value::Null => bail!("Codex configuration cannot hold null"),
-    })
 }
 
 impl Plan {

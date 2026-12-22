@@ -1,71 +1,14 @@
 //! Exact native file plans, resource closure and output admission.
 use super::{
-    File, Skill,
-    adapters::Adapter,
-    invalid,
+    Adapter, File, Skill, invalid,
     model::{ArgumentMode, Copy},
     render::{self, Budget, Variables},
     safe_path,
 };
 use crate::Result;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt::Write,
-};
+use std::{collections::BTreeMap, fmt::Write};
 
-#[derive(Default)]
-pub(super) struct Output {
-    pub(super) files: BTreeMap<String, File>,
-    paths: BTreeSet<String>,
-}
-
-impl Output {
-    pub(super) fn remove(&mut self, path: &str) {
-        self.files.remove(path);
-        self.paths.remove(&super::path_key(path));
-    }
-}
-
-pub(super) fn insert(output: &mut Output, path: &str, file: File, id: &str) -> Result<()> {
-    safe_path(path)?;
-    let normalized = super::path_key(path);
-    if normalized
-        .rsplit_once('.')
-        .is_some_and(|(_, ext)| ext == "TFTPL")
-        || normalized == "SKILL.YML"
-        || normalized.starts_with("CUSTOM/")
-        || normalized
-            .split('/')
-            .any(|p| p.starts_with('.') || p == "AGENTS.MD" || p == "CLAUDE.MD")
-    {
-        return Err(invalid(id, path, "reserved native output path"));
-    }
-    let prefix = format!("{normalized}/");
-    let mut parent = normalized.as_str();
-    let mut ancestor = false;
-    while let Some((path, _)) = parent.rsplit_once('/') {
-        ancestor |= output.paths.contains(path);
-        parent = path;
-    }
-    if ancestor
-        || output.paths.contains(&normalized)
-        || output
-            .paths
-            .range(prefix.clone()..)
-            .next()
-            .is_some_and(|path| path.starts_with(&prefix))
-    {
-        return Err(invalid(
-            id,
-            path,
-            "duplicate, nonportable or overlapping native output path",
-        ));
-    }
-    output.paths.insert(normalized);
-    output.files.insert(path.to_owned(), file);
-    Ok(())
-}
-
+use canonic_agent_kit::skills::{Output, insert};
 fn selected_path(skill: &Skill, path: &str) -> Result<()> {
     safe_path(path)?;
     if path.split('/').any(|p| p.starts_with('.')) {
@@ -104,7 +47,7 @@ pub(super) fn bundle(
     }
     let mut output = Output::default();
     if !skill.templated {
-        let body = adapter.literal(&skill.body, skill, true, "SKILL.md")?;
+        let body = adapter.literal(&skill.body, &skill.native(), true, "SKILL.md")?;
         insert(
             &mut output,
             "SKILL.md",
@@ -128,8 +71,13 @@ pub(super) fn bundle(
         ));
     }
     let mut notes = Vec::new();
-    let header = adapter.metadata(skill, host, &mut output, &mut notes)?;
-    let contract = adapter.literal(&input_contract(skill), skill, true, "input contract")?;
+    let header = adapter.metadata(&skill.native(), host, &mut output, &mut notes)?;
+    let contract = adapter.literal(
+        &input_contract(skill),
+        &skill.native(),
+        true,
+        "input contract",
+    )?;
     let entry = output.files.get_mut("SKILL.md").expect("entry validated");
     let header = serde_saphyr::to_string(&header)
         .map_err(|_| invalid(id, "metadata", "cannot serialize native metadata"))?;
@@ -279,7 +227,7 @@ fn render_files(
             continue;
         }
         let segments = render::render_parsed(skill, &template, vars, budget, &plan.source)?;
-        let text = adapter.segments(skill, segments, entry, &plan.source)?;
+        let text = adapter.segments(&skill.native(), segments, entry, &plan.source)?;
         insert(
             output,
             destination,

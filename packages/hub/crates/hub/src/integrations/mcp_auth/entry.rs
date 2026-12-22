@@ -11,13 +11,16 @@
 //! `~/.codex/config.toml` under the account's home directory.
 
 use super::key::Target;
-use crate::integrations::mcp_config::bridge;
 use crate::integrations::mcp_config::bridge::BridgeArgs;
 use crate::integrations::mcp_options::{AuthSelection, Scope};
 use crate::integrations::mcp_project;
 use crate::integrations::native_client::Client;
 use anyhow::{Context, Result, bail, ensure};
-use serde_json::{Map, Value, json};
+use canonic_agent_kit::native_mcp;
+pub(crate) use canonic_agent_kit::native_mcp::{Remote, entries};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::{
     fs,
     io::Read,
@@ -115,11 +118,7 @@ impl Location {
 
     /// The configuration file path relative to `dir`.
     pub(crate) fn relative(&self, client: Client) -> &'static Path {
-        Path::new(match (self.scope, client) {
-            (Scope::Project, Client::Claude) => ".mcp.json",
-            (Scope::User, Client::Claude) => ".claude.json",
-            (_, Client::Codex) => ".codex/config.toml",
-        })
+        client.relative(self.scope == Scope::User)
     }
 
     pub(crate) fn path(&self, client: Client) -> PathBuf {
@@ -206,29 +205,6 @@ fn read_user(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// The MCP server entries in one agent's configuration file, as JSON values.
-pub(crate) fn entries(client: Client, bytes: Option<&[u8]>) -> Result<Vec<(String, Value)>> {
-    let Some(bytes) = bytes else {
-        return Ok(Vec::new());
-    };
-    match client {
-        Client::Claude => {
-            let config: Value =
-                serde_json::from_slice(bytes).context("Invalid Claude Code configuration")?;
-            Ok(config
-                .get("mcpServers")
-                .and_then(Value::as_object)
-                .map_or_default(|servers| {
-                    servers
-                        .iter()
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect()
-                }))
-        }
-        Client::Codex => bridge::codex_entries(bytes),
-    }
-}
-
 /// Find the passthrough entry named `server` in the selected scope's agent
 /// configuration (Claude Code first, then Codex).
 pub(crate) fn locate(selection: &AuthSelection, server: &str) -> Result<Located> {
@@ -267,29 +243,7 @@ pub(crate) fn locate_in(location: &Location, server: &str) -> Result<Located> {
     })
 }
 
-/// Settings a native remote entry carries, read for moving it to the
-/// passthrough: its URL and the agent's own OAuth client settings.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Remote {
-    pub(crate) url: String,
-    pub(crate) client_id: Option<String>,
-    pub(crate) callback_url: Option<String>,
-    pub(crate) callback_port: Option<u16>,
-}
-
-/// Keys that carry fixed credentials in either agent's configuration.
-const STATIC_CREDENTIALS: [&str; 5] = [
-    "headers",
-    "headersHelper",
-    "http_headers",
-    "env_http_headers",
-    "bearer_token_env_var",
-];
-
-/// Read a native remote entry that authenticates with OAuth, or an earlier
-/// bridge entry. `Ok(None)` for entries that are neither, including servers
-/// that send a static API key or token, which stay as the agent configures
-/// them; an error for one that cannot move.
+/// Include earlier Hub bridges in the native configuration migration.
 pub(crate) fn remote(client: Client, key: &str, entry: &Value) -> Result<Option<Remote>> {
     if let Some((legacy, static_secret)) = legacy_target(entry) {
         ensure!(
@@ -303,92 +257,25 @@ pub(crate) fn remote(client: Client, key: &str, entry: &Value) -> Result<Option<
             callback_port: legacy.callback_port,
         }));
     }
-    let Some(object) = entry.as_object() else {
-        return Ok(None);
-    };
-    let Some(url) = object.get("url").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    let kind = object.get("type").and_then(Value::as_str);
-    if client == Client::Claude && kind.is_some_and(|kind| !matches!(kind, "http" | "sse")) {
-        return Ok(None);
-    }
-    // The passthrough speaks Streamable HTTP; a legacy SSE server would
-    // neither work through it nor come back as SSE from `--remove`.
-    let legacy = || -> Result<()> {
-        ensure!(
-            !(client == Client::Claude && kind == Some("sse")),
-            "{key} uses the legacy SSE transport; Hub's passthrough speaks Streamable HTTP only, so setup cannot move it"
-        );
-        Ok(())
-    };
-    let Some(oauth) = object.get("oauth").and_then(Value::as_object) else {
-        // A server sending a static credential keeps it: Hub holds no API keys.
-        if STATIC_CREDENTIALS
-            .iter()
-            .any(|field| object.contains_key(*field))
-        {
-            return Ok(None);
-        }
-        legacy()?;
-        return Ok(Some(Remote {
-            url: url.to_owned(),
-            client_id: None,
-            callback_url: None,
-            callback_port: None,
-        }));
-    };
-    if let Some(field) = STATIC_CREDENTIALS
-        .iter()
-        .find(|field| object.contains_key(**field))
-    {
-        bail!(
-            "{key} sets both OAuth settings and {field}; an agent runs one headers helper and Hub's passthrough sends one credential, so remove {field} before moving it"
-        );
-    }
-    legacy()?;
-    let names = match client {
-        Client::Claude => ["clientId", "callbackUrl", "callbackPort"],
-        Client::Codex => ["client_id", "callback_url", "callback_port"],
-    };
-    // Hub's login applies only these; any other setting would be ignored
-    // while moved and lost by `--remove`.
-    if let Some(other) = oauth.keys().find(|name| !names.contains(&name.as_str())) {
-        bail!(
-            "{key} sets the OAuth setting {other}, which Hub's login does not apply, so setup cannot move it"
-        );
-    }
-    let text = |name: &str| {
-        oauth
-            .get(name)
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-    };
-    let callback_port = match oauth.get(names[2]) {
-        None => None,
-        Some(port) => Some(
-            port.as_u64()
-                .and_then(|port| u16::try_from(port).ok())
-                .with_context(|| format!("{key} has an invalid OAuth callback port"))?,
-        ),
-    };
-    Ok(Some(Remote {
-        url: url.to_owned(),
-        client_id: text(names[0]),
-        callback_url: text(names[1]),
-        callback_port,
-    }))
+    native_mcp::remote(client, key, entry)
 }
 
-impl Remote {
-    pub(crate) fn target(&self, project_id: Option<String>) -> Target {
-        Target {
-            url: self.url.clone(),
-            client_id: self.client_id.clone(),
-            callback_url: self.callback_url.clone(),
-            callback_port: self.callback_port,
-            project_id,
-        }
+pub(crate) fn into_target(remote: Remote, project_id: Option<String>) -> Target {
+    Target {
+        url: remote.url,
+        client_id: remote.client_id,
+        callback_url: remote.callback_url,
+        callback_port: remote.callback_port,
+        project_id,
+    }
+}
+
+fn as_remote(target: &Target) -> Remote {
+    Remote {
+        url: target.url.clone(),
+        client_id: target.client_id.clone(),
+        callback_url: target.callback_url.clone(),
+        callback_port: target.callback_port,
     }
 }
 
@@ -401,87 +288,20 @@ pub(crate) fn to_passthrough_entry(
     target: &Target,
     command: &str,
 ) -> Value {
-    let mut drop = vec![
-        "type",
-        "url",
-        "oauth",
-        "command",
-        "args",
-        "http_headers_helper",
-    ];
-    drop.extend(STATIC_CREDENTIALS);
-    let mut object = keep(existing, &drop);
-    let entry = to_args(target).entry_running(client, command);
-    for (key, value) in entry.as_object().into_iter().flatten() {
-        object.insert(key.clone(), value.clone());
-    }
-    let names = match client {
-        Client::Claude => ["callbackUrl", "callbackPort"],
-        Client::Codex => ["callback_url", "callback_port"],
-    };
-    let mut oauth = Map::new();
-    if let Some(url) = &target.callback_url {
-        oauth.insert(names[0].into(), json!(url));
-    }
-    if let Some(port) = target.callback_port {
-        oauth.insert(names[1].into(), json!(port));
-    }
-    if !oauth.is_empty() {
-        object.insert("oauth".into(), Value::Object(oauth));
-    }
-    Value::Object(object)
+    let args = to_args(target);
+    native_mcp::to_passthrough_entry(
+        client,
+        existing,
+        &as_remote(target),
+        &args.passthrough_url(),
+        &BridgeArgs::helper(command),
+    )
 }
 
 /// The native remote entry rebuilt from a passthrough or earlier bridge
 /// target, keeping unrelated settings.
 pub(crate) fn to_native_entry(client: Client, existing: Option<&Value>, target: &Target) -> Value {
-    let mut object = keep(
-        existing,
-        &[
-            "type",
-            "url",
-            "oauth",
-            "command",
-            "args",
-            "env",
-            "headersHelper",
-            "http_headers_helper",
-        ],
-    );
-    let mut oauth = Map::new();
-    let names = match client {
-        Client::Claude => {
-            object.insert("type".into(), json!("http"));
-            ["clientId", "callbackUrl", "callbackPort"]
-        }
-        Client::Codex => ["client_id", "callback_url", "callback_port"],
-    };
-    object.insert("url".into(), json!(target.url));
-    if let Some(id) = &target.client_id {
-        oauth.insert(names[0].into(), json!(id));
-    }
-    if let Some(url) = &target.callback_url {
-        oauth.insert(names[1].into(), json!(url));
-    }
-    if let Some(port) = target.callback_port {
-        oauth.insert(names[2].into(), json!(port));
-    }
-    if !oauth.is_empty() {
-        object.insert("oauth".into(), Value::Object(oauth));
-    }
-    Value::Object(object)
-}
-
-fn keep(existing: Option<&Value>, drop: &[&str]) -> Map<String, Value> {
-    existing
-        .and_then(Value::as_object)
-        .map_or_default(|object| {
-            object
-                .iter()
-                .filter(|(key, _)| !drop.contains(&key.as_str()))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect()
-        })
+    native_mcp::to_native_entry(client, existing, &as_remote(target))
 }
 
 #[cfg(test)]
@@ -507,7 +327,7 @@ mod tests {
         let bridged = to_passthrough_entry(
             Client::Claude,
             Some(&native),
-            &remote.target(Some(ID.into())),
+            &into_target(remote, Some(ID.into())),
             "hub",
         );
         assert_eq!(bridged["timeout"], 30);

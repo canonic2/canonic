@@ -11,6 +11,9 @@ library reviews, writes, repairs and removes only the entries it owns.
 
 ## Guides
 
+- [Integrate coding agents](coding-agents.md) covers CLI turns, tool approvals,
+  workspace settings and subagent tracking.
+
 - [Model sessions](sessions.md) covers direct Messages destinations and
   native Claude Code turns with client-owned tools.
 

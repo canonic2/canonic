@@ -13,7 +13,11 @@ use super::super::{
 };
 use crate::integrations::hosts;
 use crate::integrations::hosts::{Feature, Format, NativeConnection, NativeEnv};
+use crate::integrations::native_client::Client;
 use crate::integrations::workspace_mcp;
+use canonic_agent_kit::hooks::{
+    EnvelopeFormat, encode_named_object, envelope_format, trace_hook_events, validate_metadata,
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -551,7 +555,7 @@ fn trace_hook_entries(
     if !cfg!(target_os = "macos")
         || root.scope != Scope::Project
         || server.id != "hub"
-        || !matches!(host, "claude" | "codex")
+        || Client::from_id(host).is_none()
     {
         return Ok(Vec::new());
     }
@@ -578,23 +582,6 @@ fn trace_hook_entries(
             )
         })
         .collect())
-}
-
-fn trace_hook_events(host: &str) -> Vec<&'static str> {
-    let mut events = vec![
-        "SessionStart",
-        "SessionEnd",
-        "UserPromptSubmit",
-        "PostToolUse",
-        "SubagentStart",
-        "SubagentStop",
-        "Stop",
-        "Interrupt",
-    ];
-    if host == "claude" {
-        events.extend(["PostToolUseFailure", "PostModelSwitch"]);
-    }
-    events
 }
 
 fn trace_hook_group(host: &str) -> Result<Value> {
@@ -845,29 +832,26 @@ pub(super) fn hook_entries(
                 "plugin hooks are only supported for OpenCode".into(),
             ));
         };
-        if !matches!(host, "gemini" | "agy") && (hook.name.is_some() || hook.description.is_some())
-        {
-            return Err(refuse(
-                "named hook metadata is unsupported for this host".into(),
-            ));
-        }
-        if host == "agy" && (hook.status_message.is_some() || hook.description.is_some()) {
-            return Err(refuse(
-                "hook status messages and descriptions are unsupported for this host".into(),
-            ));
-        }
+        validate_metadata(
+            host,
+            hook.name.is_some(),
+            hook.description.is_some(),
+            hook.status_message.is_some(),
+        )
+        .map_err(|e| refuse(e.to_string()))?;
         let name = hook
             .name
             .clone()
             .unwrap_or_else(|| format!("hub-{}", server.id));
-        let mut definition = json!({"enabled":true});
+        let named = envelope_format(host) == Some(EnvelopeFormat::NamedObject);
+        let mut groups = Vec::new();
         for event in &hook.events {
             let native = native_event(host, *event)
                 .ok_or_else(|| refuse(format!("has no {event:?} hook event")))?;
             let expanded = hook_command(root, server, host, native, command)?;
             let group = hook_group(hook, host, &name, &expanded).map_err(refuse)?;
-            if host == "agy" {
-                definition[native] = json!([group]);
+            if named {
+                groups.push((native, group));
                 continue;
             }
             items.push(hook_item(
@@ -880,7 +864,8 @@ pub(super) fn hook_entries(
                 identity,
             ));
         }
-        if host == "agy" {
+        if named {
+            let definition = encode_named_object(&groups);
             items.extend(agy_hook_entries(
                 &destination,
                 &name,
@@ -1071,9 +1056,7 @@ fn stdio_entry(
 }
 
 fn workspace_support(root: &Root, server: &Server, host: &str) -> Result<()> {
-    if root.scope != Scope::Project
-        || !matches!(host, "claude" | "codex")
-        || !cfg!(target_os = "macos")
+    if root.scope != Scope::Project || Client::from_id(host).is_none() || !cfg!(target_os = "macos")
     {
         return Err(Error::CapabilityUnavailable(format!(
             "{} on {host}: workspace MCP connections need project scope and Claude Code or Codex on macOS. Select a supported agent on macOS or disable this server in .hub/local/config.yml for this checkout",
@@ -1127,22 +1110,17 @@ fn hub_login_entry(
     alias: &str,
     hub: &str,
 ) -> HostOutcome<Value> {
-    use crate::integrations::native_client::Client;
-    let client = match host {
-        "claude" => Client::Claude,
-        "codex" => Client::Codex,
-        _ => {
-            return HostOutcome::from_entry(hosts::entry(
-                host,
-                alias,
-                &NativeConnection::Stdio {
-                    command: hub,
-                    args: &bridge.relay_args(),
-                    cwd: None,
-                    env: &BTreeMap::new(),
-                },
-            ));
-        }
+    let Some(client) = Client::from_id(host) else {
+        return HostOutcome::from_entry(hosts::entry(
+            host,
+            alias,
+            &NativeConnection::Stdio {
+                command: hub,
+                args: &bridge.relay_args(),
+                cwd: None,
+                env: &BTreeMap::new(),
+            },
+        ));
     };
     HostOutcome::Supported(bridge.entry_running(client, hub))
 }
@@ -1185,11 +1163,9 @@ fn native(
                         },
                     )
                     .map_err(refusal(server))?;
-                    let helper = if host == "claude" {
-                        "headersHelper"
-                    } else {
-                        "http_headers_helper"
-                    };
+                    let helper = Client::from_id(host)
+                        .expect("workspace_support checked the host")
+                        .helper_key();
                     let catalog = if route.catalog { " --catalog" } else { "" };
                     entry[helper] = if port == crate::integrations::mcp_config::bridge::PORT {
                         json!(format!("hub mcp workspace-headers{catalog}"))

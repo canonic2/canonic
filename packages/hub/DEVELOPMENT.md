@@ -15,7 +15,7 @@ shared package settings, shared dependencies, lints and profiles.
 | `canonic-hub-execution` | `crates/hub-execution/` | Execution graph, references and scheduling, native launch inputs and checked command construction, process identity and observation, readiness probes and sandbox effects |
 | `canonic-hub-foundation` | `crates/hub-foundation/` | Shared error and filesystem identity contracts, indexed persistent record families, lexical path joining, SHA-256 identifiers and the process-wide trace recorder |
 | `canonic-hub-configuration` | `crates/hub-configuration/` | Project configuration parsing, overlays, legacy conversion, provenance, schemas, static graph selection, hook/secret declarations and bounded tag/path/token values |
-| `canonic-hub-skills` | `crates/hub-skills/` | Skill manifests, resolution, bounded HCL evaluation, native metadata/argument encoding and bundle-relative file admission |
+| `canonic-hub-skills` | `crates/hub-skills/` | Skill manifests, resolution, bounded HCL evaluation, Agent Kit skill rendering and bundle-relative file admission |
 | `canonic-hub-proxy-protocol` | `crates/hub-proxy-protocol/` | The connector wire format |
 | `xtask` | `xtask/` | Development tasks listed by `cargo xtask --help` |
 
@@ -497,15 +497,18 @@ discovery, source capture (`sources.rs`), resolution with provenance
 (`resolve.rs`), privacy, connection identity and credential references
 (`identity.rs`), conversion, initialization, catalog probes (`probe.rs`),
 publication with receipts and journals (`publication/`) and the CLI frontend
-(`commands.rs`). `src/integrations/hosts.rs` and `hosts/` are the one host catalog and
-native entry encoder; `agent_setup` reads it too.
+(`commands.rs`). `src/integrations/hosts.rs` exposes Agent Kit's shared host
+catalog and native entry encoder to both the publisher and `agent_setup`.
+Agent Kit also supplies the native skill renderers, tool permission formats,
+CLI adapters, terminal observers and relay protocols. Hub owns the workspace
+and process lifecycle, review decisions, and durable receipts.
 `src/integrations/mcp_auth.rs` and `mcp_auth/` own credential storage, OAuth, refresh, the
 loopback HTTP passthrough (`integrations/mcp_auth/passthrough/`: the local authorization
 server agents log in to, request forwarding and the same-user peer check),
 local grants, the `hub mcp auth headers` helper and the per-user credential
 manager on Process Kit. `src/integrations/mcp_config.rs` and `mcp_config/` own passthrough
-entries, including reading earlier stdio bridge entries, and native-login
-helpers. `src/integrations/mcp_project.rs` owns bounded project file publication, flushes
+entries, including reading earlier stdio bridge entries. They use Agent Kit's
+native configuration and login helpers. `src/integrations/mcp_project.rs` owns bounded project file publication, flushes
 and writer leases. `src/integrations/native_client.rs` names the clients app provisioning
 supports; `src/interface/console.rs` owns guided prompts. `src/integrations/app_creation.rs` and
 `app_creation/` coordinate Slack review, checkpoints, HTTP requests and native

@@ -230,12 +230,12 @@ mod tests {
         })).unwrap();
         storage::atomic(&path, &storage::encode(&waiting).unwrap()).unwrap();
         let publisher_path = path.clone();
-        let mut published = waiting;
-        published.phase = "running".into();
-        published.application = Some(own);
+        let mut running_report = waiting;
+        running_report.phase = "running".into();
+        running_report.application = Some(own);
         let publisher = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(40));
-            storage::atomic(&publisher_path, &storage::encode(&published).unwrap()).unwrap();
+            storage::atomic(&publisher_path, &storage::encode(&running_report).unwrap()).unwrap();
         });
         super::await_receipt(&path).unwrap();
         publisher.join().unwrap();

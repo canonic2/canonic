@@ -1,12 +1,10 @@
 //! The agents working in a workspace: capability adapters, durable records and
 //! requests. Agent records reference Hub workspaces; they never own their lifecycle.
 
-mod acp;
 pub(crate) mod api;
 pub(crate) mod capabilities;
 pub(crate) mod claude;
 pub(crate) mod codex;
-mod generic;
 pub(crate) mod messages;
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) mod milestones;
@@ -33,116 +31,112 @@ mod tests;
 use crate::workspaces::{Error, Result};
 use std::path::Path;
 
-/// Why an observable interactive terminal cannot take a new turn now.
-#[cfg(any(test, target_os = "macos"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TerminalBusy {
-    /// A permission, confirmation or choice prompt is on screen.
-    Prompt,
-    /// The latest screen update shows a running turn.
-    Working,
-    /// The latest screen update shows no marker, while the terminal's
-    /// progress report says a turn runs. This cannot show that a prompt
-    /// drawn earlier in the turn was answered.
-    Running,
-    /// The latest screen update shows no recognizable input prompt.
-    Unknown,
-}
-
+use canonic_agent_kit::terminal::Provider;
 #[cfg(target_os = "macos")]
-impl TerminalBusy {
-    pub(crate) fn state(self) -> &'static str {
-        match self {
-            Self::Prompt => "waiting_prompt",
-            Self::Working | Self::Running => "working",
-            Self::Unknown => "unknown",
-        }
+pub(crate) use canonic_agent_kit::terminal::{TerminalBusy, TerminalScreen};
+
+/// Hub policy for a known provider or a shell-only handoff.
+#[derive(Clone, Copy)]
+pub(crate) struct AgentAdapter(Option<Provider>);
+
+impl AgentAdapter {
+    #[cfg(test)]
+    pub(crate) fn id(self) -> &'static str {
+        self.0.map_or("generic", Provider::id)
     }
-
-    pub(crate) fn message(self) -> &'static str {
-        match self {
-            Self::Prompt => "the agent is waiting on a prompt that only its user answers",
-            Self::Working | Self::Running => "the agent is running a turn",
-            Self::Unknown => "the terminal output does not show the agent waiting for input",
+    pub(crate) fn capabilities(self, connected: bool) -> model::Capabilities {
+        use model::Capability;
+        if let Some(provider) = self.0 {
+            return provider.capabilities(connected);
         }
+        let mut capabilities = capabilities::unsupported();
+        capabilities.insert(
+            "terminal_launch",
+            Capability {
+                status: "available",
+                reason: "A Hub shell in the checkout, without invented agent syntax.",
+            },
+        );
+        capabilities
     }
-}
-
-/// Interactive terminal screen classification for an adapter whose TUI Hub can
-/// positively observe.
-#[cfg(target_os = "macos")]
-pub(crate) trait TerminalScreen: Sync {
-    fn progress_report_max(&self) -> usize;
-    fn progress(&self, bytes: &[u8]) -> Option<bool>;
-    fn frame_start(&self, output: &[u8]) -> usize;
-    fn input_ready(&self, output: &[u8], running: bool) -> std::result::Result<(), TerminalBusy>;
-    fn prompt_kind(&self, output: &[u8]) -> &'static str;
-    fn excerpt(&self, output: &[u8]) -> String;
-    fn interrupted(&self, output: &[u8]) -> bool;
-}
-
-/// Vendor syntax, capabilities, terminal launch and relay contract for one kind of agent.
-pub(crate) trait AgentAdapter: Sync {
-    fn id(&self) -> &'static str;
-    fn capabilities(&self, connected: bool) -> model::Capabilities;
     #[cfg(unix)]
-    fn connect(&self, _host: &str) -> Result<Box<dyn protocol::Backend>> {
+    fn connect(self, host: &str) -> Result<Box<dyn protocol::Backend>> {
+        if self.0 == Some(Provider::Codex) {
+            return Ok(Box::new(codex::bridge::CodexHost::connect(host)?));
+        }
         Err(Error::new(
             "agent_capability",
             "this adapter connects to no host; use its terminal launch command",
         ))
     }
-    /// Exact MCP client names this adapter recognizes; no executable discovery.
-    fn client_names(&self) -> &'static [&'static str];
-    fn workspace_handoff_instructions(&self, selection: ProjectSelection) -> String;
-    /// Whether this adapter uses Hub's native publication and directory grants.
-    fn uses_published_config(&self) -> bool {
-        false
+    pub(crate) fn workspace_handoff_instructions(self, selection: ProjectSelection) -> String {
+        match self.0 {
+            None => {
+                format!(
+                    "`{} -w PROJECT#WORKSPACE` opens a shell in the selected checkout. This adapter supplies no agent-specific launch or resume syntax. {}.",
+                    selection.command(),
+                    selection.condition()
+                )
+            }
+            Some(Provider::Codex) => {
+                let command = selection.command();
+                format!(
+                    "`{command} -w PROJECT#WORKSPACE -- codex` opens a new Codex session in the selected checkout. `{command} -w PROJECT#WORKSPACE -- codex resume -C CHECKOUT SESSION_ID` resumes the identified Codex session with CHECKOUT as its working root. MCP supplies no caller session ID. codex_tui.create_thread, codex_tui.fork_thread and codex_tui.create_worktree do not register Hub workspaces. {}.",
+                    selection.condition()
+                )
+            }
+            Some(Provider::Claude) => {
+                format!(
+                    "`{} -w PROJECT#WORKSPACE -- claude` opens a new Claude Code session in the selected checkout. Hub receives no Claude Code session ID. {}.",
+                    selection.command(),
+                    selection.condition()
+                )
+            }
+            Some(provider) => {
+                format!(
+                    "`{} -w PROJECT#WORKSPACE -- {}` opens a new {} session in the selected checkout. Hub receives no {} thread ID. {}.",
+                    selection.command(),
+                    provider.program(),
+                    provider.display_name(),
+                    provider.display_name(),
+                    selection.condition(),
+                )
+            }
+        }
     }
-    /// Whether `hub agent start` admits a detached macOS PTY terminal.
-    #[cfg_attr(
-        not(any(target_os = "macos", all(unix, test))),
-        expect(dead_code, reason = "detached agent terminals run on macOS")
-    )]
-    fn supports_detached_terminal(&self) -> bool {
-        false
+    fn uses_published_config(self) -> bool {
+        self.0.is_some()
     }
-    /// Whether executions for this agent need a workspace-owned non-symlink TMPDIR.
-    #[cfg_attr(
-        not(unix),
-        expect(dead_code, reason = "workspace command execution runs on Unix")
-    )]
-    fn use_storage_temp(&self) -> bool {
-        false
-    }
-    /// Explicit CLI executable for local terminal launches; `None` defers to
-    /// the host catalog's executable list.
-    fn terminal_program(&self) -> Option<&'static str> {
-        None
-    }
-    /// Model flag prefix (such as `--model=`) accepted by the interactive CLI.
-    fn terminal_model_flag(&self) -> Option<&'static str> {
-        None
-    }
-    /// How an initial prompt is passed to the interactive CLI.
     #[cfg(all(unix, any(test, target_os = "macos")))]
-    fn terminal_prompt_syntax(&self) -> capabilities::PromptSyntax {
-        capabilities::PromptSyntax::Manual
+    pub(crate) fn supports_detached_terminal(self) -> bool {
+        self.0.is_some()
     }
-    /// Extra arguments added after the program for a checkout launch.
-    fn checkout_arguments(&self, _root: &Path, _checkout: &Path) -> Vec<String> {
-        Vec::new()
+    #[cfg(unix)]
+    pub(crate) fn use_storage_temp(self) -> bool {
+        self.0 == Some(Provider::Codex)
     }
-    /// Quoted terminal handoff command for this adapter, never containing a prompt.
+    fn checkout_arguments(self, root: &Path, checkout: &Path) -> Vec<String> {
+        let project = crate::workspaces::project::root_of(root);
+        match self.0 {
+            Some(Provider::Codex) => codex::trust::launch_arguments(project, checkout),
+            Some(provider) => provider.folder_trust().map_or_else(Vec::new, |trust| {
+                trust.arguments(checkout, || {
+                    crate::workspaces::checkouts::listed(project, checkout)
+                })
+            }),
+            None => Vec::new(),
+        }
+    }
     fn terminal_command(
-        &self,
+        self,
         prefix: &str,
         root: &Path,
         checkout: &Path,
-        _agent: Option<&model::Agent>,
+        agent: Option<&model::Agent>,
         model: Option<&str>,
     ) -> Result<String> {
-        let Some(program) = self.terminal_program() else {
+        use capabilities::shell;
+        let Some(provider) = self.0 else {
             if model.is_some() {
                 return Err(Error::new(
                     "agent_capability",
@@ -151,81 +145,93 @@ pub(crate) trait AgentAdapter: Sync {
             }
             return Ok(prefix.to_owned());
         };
-        let mut command = format!("{prefix} -- {program}");
+        let mut command = format!("{prefix} -- {}", provider.program());
         for argument in self.checkout_arguments(root, checkout) {
             command.push(' ');
-            command.push_str(&capabilities::shell(&argument));
+            command.push_str(&shell(&argument));
+        }
+        if let Some(record) = agent.filter(|a| a.verification == model::Verification::Verified)
+            && let Some([verb, flag]) = provider.resume_prefix()
+        {
+            command = format!(
+                "{command} {verb} {flag} {} {}",
+                shell(&record.checkout.path.to_string_lossy()),
+                shell(&record.thread_id)
+            );
         }
         if let Some(model) = model {
-            if self.terminal_model_flag().is_none() {
-                return Err(Error::new(
-                    "agent_capability",
-                    "this adapter cannot select a model",
-                ));
-            }
             command.push_str(" --model ");
-            command.push_str(&capabilities::shell(model));
+            command.push_str(&shell(model));
         }
         Ok(command)
     }
-    /// Adapter-specific launch preparation for a macOS managed terminal or relay.
     #[cfg(target_os = "macos")]
-    fn prepare_terminal(
-        &self,
+    pub(crate) fn prepare_terminal(
+        self,
         root: &Path,
-        _state: &crate::workspaces::model::Registry,
+        state: &crate::workspaces::model::Registry,
         workspace: &crate::workspaces::model::Workspace,
         program: String,
     ) -> Result<crate::workspaces::client::agent_terminal::TerminalSetup> {
-        Ok(crate::workspaces::client::agent_terminal::TerminalSetup {
+        use crate::integrations::agent_config::publication::checkout::codex_hook_slots;
+        use crate::workspaces::client::agent_terminal::TerminalSetup;
+        let checkout = &workspace.checkout.path;
+        if self.0 == Some(Provider::Claude)
+            && let Some(setup) = claude::profile::prepare(root, state, workspace, &program)?
+        {
+            return Ok(setup);
+        }
+        // Older managers refuse hook checks for attached folders without published hooks.
+        let project = crate::workspaces::project::root_of(root);
+        let codex_hook_review = self.0 == Some(Provider::Codex)
+            && (matches!(workspace.provider.as_str(), "gate" | "git")
+                || codex_hook_slots(project, checkout)
+                    .map_or(true, |slots| !slots.published.is_empty()));
+        let mut arguments = if codex_hook_review {
+            Vec::new()
+        } else {
+            self.checkout_arguments(root, checkout)
+        };
+        let program = if let Some(assignment) =
+            self.0.and_then(Provider::folder_trust).and_then(|trust| {
+                trust.environment(root, checkout, || {
+                    crate::workspaces::checkouts::listed(project, checkout)
+                })
+            }) {
+            arguments.splice(0..0, [assignment.to_owned(), program]);
+            "/usr/bin/env".into()
+        } else {
+            program
+        };
+        Ok(TerminalSetup {
             program,
-            arguments: self.checkout_arguments(root, &workspace.checkout.path),
-            codex_hook_review: false,
+            arguments,
+            codex_hook_review,
             launch_files: None,
             fallback: None,
         })
     }
-    /// Launch arguments to add when Shield enforces the checkout's tool calls.
     #[cfg(target_os = "macos")]
-    fn shield_permission_mode_arguments(&self) -> Option<&'static [&'static str]> {
-        None
+    fn shield_permission_mode_arguments(self) -> Option<&'static [&'static str]> {
+        self.0.and_then(Provider::automatic_mode)
     }
-    /// Whether Hub can observe turn state from this agent's interactive screen.
-    fn terminal_turn_observable(&self) -> bool {
-        false
+    fn terminal_turn_observable(self) -> bool {
+        self.0.is_some_and(Provider::observable)
     }
-    /// Screen observer and message encoder for interactive terminals.
     #[cfg(target_os = "macos")]
-    fn terminal_screen(&self) -> Option<&'static dyn TerminalScreen> {
-        None
+    pub(crate) fn terminal_screen(self) -> Option<&'static dyn TerminalScreen> {
+        self.0.and_then(Provider::screen)
     }
-    /// Whether `agent_run` supports foreground native relay turns for this kind.
-    fn supports_relay(&self) -> bool {
-        false
-    }
-    /// Whether `agent_run` supports single-use `resume` continuation tokens.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        expect(dead_code, reason = "foreground relay runs on macOS")
-    )]
-    fn supports_relay_resume(&self) -> bool {
-        false
-    }
-    /// Run-report agent facet for foreground relay executions.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        expect(dead_code, reason = "foreground relay measurement runs on macOS")
-    )]
-    fn reporting_agent(&self) -> Option<crate::features::reporting::Agent> {
-        None
-    }
-    /// Native foreground relay protocol configuration.
     #[cfg(target_os = "macos")]
-    fn relay_config(&self) -> Option<relay::AdapterConfig> {
-        None
+    pub(crate) fn supports_relay_resume(self) -> bool {
+        self.0.is_some_and(Provider::supports_resume)
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn reporting_agent(self) -> Option<crate::features::reporting::Agent> {
+        self.0
+            .and_then(|p| crate::features::reporting::Agent::from_id(p.id()))
     }
 }
-
 /// How a handoff command selects its project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectSelection {
@@ -266,27 +272,9 @@ impl ProjectSelection {
     }
 }
 
-static ADAPTERS: &[&dyn AgentAdapter] = &[
-    &codex::Codex,
-    &claude::Claude,
-    &acp::GEMINI,
-    &acp::AGY,
-    &acp::COPILOT_CLI,
-    &acp::OPENCODE,
-];
-
-/// The adapter serving `kind`: a first-class adapter or the generic adapter for
-/// another CLI agent of Hub's host catalog.
-pub(crate) fn adapter(kind: &str) -> Result<&'static dyn AgentAdapter> {
-    if let Some(adapter) = ADAPTERS
-        .iter()
-        .copied()
-        .find(|adapter| adapter.id() == kind)
-    {
-        return Ok(adapter);
-    }
+pub(crate) fn adapter(kind: &str) -> Result<AgentAdapter> {
     if crate::integrations::hosts::get(kind).is_some() {
-        return Ok(&generic::Generic);
+        return Ok(AgentAdapter(Provider::from_id(kind)));
     }
     let mut error = Error::new(
         "agent_capability",
@@ -298,16 +286,9 @@ pub(crate) fn adapter(kind: &str) -> Result<&'static dyn AgentAdapter> {
     Err(error)
 }
 
-/// Every adapter ID that supports foreground `agent_run` relays, in adapter order.
 pub(crate) fn relay_kinds() -> Vec<&'static str> {
-    ADAPTERS
-        .iter()
-        .copied()
-        .filter(|adapter| adapter.supports_relay())
-        .map(AgentAdapter::id)
-        .collect()
+    Provider::ALL.into_iter().map(Provider::id).collect()
 }
-
 /// The command that attaches a terminal to the agent terminal `execution` of
 /// the project holding state `root`.
 pub(crate) fn attach_command(root: &Path, execution: &str) -> String {
@@ -369,29 +350,10 @@ pub(crate) fn prepare_publication(
     }
 }
 
-/// The bytes that enter `prompt` as one pasted turn and submit it. Only
-/// newlines and tabs are allowed as controls, so a message can never send a
-/// key press that answers a prompt.
 #[cfg(any(test, target_os = "macos"))]
-pub(crate) fn submission(prompt: &str) -> Option<Vec<u8>> {
-    if prompt.trim().is_empty()
-        || prompt
-            .chars()
-            .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
-    {
-        return None;
-    }
-    let mut bytes = b"\x1b[200~".to_vec();
-    bytes.extend_from_slice(prompt.as_bytes());
-    bytes.extend_from_slice(b"\x1b[201~\r");
-    Some(bytes)
-}
+pub(crate) use canonic_agent_kit::terminal::submission;
 
 /// Client identity is self-reported and selects presentation, never authority.
-pub(crate) fn resolve(client_name: &str) -> &'static dyn AgentAdapter {
-    ADAPTERS
-        .iter()
-        .copied()
-        .find(|adapter| adapter.client_names().contains(&client_name))
-        .unwrap_or(&generic::Generic)
+pub(crate) fn resolve(client_name: &str) -> AgentAdapter {
+    AgentAdapter(Provider::from_client(client_name))
 }

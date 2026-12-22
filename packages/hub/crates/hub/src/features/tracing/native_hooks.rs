@@ -4,59 +4,15 @@ use super::{Coverage, Kind, Outcome, Source, Span, derived_id, model_id, storage
 use crate::workspaces::Result;
 #[cfg(target_os = "macos")]
 use crate::workspaces::{self, Error};
+#[cfg(target_os = "macos")]
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::Path;
 
-#[derive(Deserialize)]
-struct Event {
-    session_id: String,
-    prompt_id: Option<String>,
-    turn_id: Option<String>,
-    hook_event_name: String,
-    agent_id: Option<String>,
-    agent_type: Option<String>,
-    tool_use_id: Option<String>,
-    tool_name: Option<String>,
-    // Tool schemas vary. Only the matching tool's metadata is projected.
-    #[serde(default)]
-    tool_input: Value,
-    #[serde(default)]
-    tool_response: Value,
-    model: Option<String>,
-    to_model: Option<String>,
-    duration_ms: Option<u64>,
-    is_interrupt: Option<bool>,
-    #[cfg(target_os = "macos")]
-    transcript_path: Option<std::path::PathBuf>,
-    #[cfg(target_os = "macos")]
-    agent_transcript_path: Option<std::path::PathBuf>,
-}
-
+pub(crate) use canonic_agent_kit::events::Client as Host;
+use canonic_agent_kit::events::{Event, Tool, identifier};
 #[cfg(target_os = "macos")]
-#[derive(Clone, Copy, Debug, clap::ValueEnum)]
-pub enum Host {
-    Claude,
-    Codex,
-}
-
-// Only the macOS CLI exposes the host; other platforms exercise the private
-// native-event projection without publishing a hook command.
-#[cfg(not(target_os = "macos"))]
-#[derive(Clone, Copy)]
-enum Host {
-    Claude,
-    Codex,
-}
-
-impl Host {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-        }
-    }
-}
+use canonic_agent_kit::events::{Spawn, codex_mcp, codex_spawn};
 
 /// How long a native hook waits for the trace store before losing its event.
 /// Hosts stop a command hook after a few seconds; Hub publishes 5 s.
@@ -358,62 +314,38 @@ fn codex_evidence(
 fn codex_items(store: &Store, owner: &Span, event: &Event, items: Vec<Value>) -> Result<()> {
     let execution = &owner.id;
     for row in items {
-        let item = &row["item"];
-        if item["type"] == "mcpToolCall"
-            && item["server"] == "hub"
-            && matches!(item["tool"].as_str(), Some("agent_start" | "agent_run"))
-            && let (Some(call), Some(turn)) = (
-                item["id"].as_str().and_then(identifier),
-                row["turnId"].as_str().and_then(identifier),
-            )
+        if let Some(call) = codex_mcp(&row)
+            && call.server == "hub"
+            && matches!(call.tool, "agent_start" | "agent_run")
         {
-            let id = observation_id(execution, &event.session_id, "tool", call);
-            let parent = observation_id(execution, &event.session_id, "turn", turn);
+            let id = observation_id(execution, &event.session_id, "tool", call.call);
+            let parent = observation_id(execution, &event.session_id, "turn", call.turn);
             let mut span = child(owner, id.clone(), Some(parent), Kind::McpTool);
             span.server = Some("hub".into());
-            span.tool = model_id(item["tool"].as_str());
-            span.outcome = match item["status"].as_str() {
-                Some("completed") => Outcome::Completed,
-                Some("failed") => Outcome::Failed,
-                _ => Outcome::Incomplete,
-            };
+            span.tool = Some(call.tool.into());
+            span.outcome = call.outcome;
             store_event(store, span)?;
-            if item["status"] == "completed" {
-                link_hub_result(store, owner, &id, &item["result"])?;
+            if call.outcome == Outcome::Completed {
+                link_hub_result(store, owner, &id, call.result)?;
             }
             continue;
         }
-        if item["type"] != "collabAgentToolCall"
-            || item["tool"] != "spawnAgent"
-            || item["senderThreadId"].as_str() != Some(&event.session_id)
-        {
-            continue;
-        }
-        let (Some(call), Some(turn), Some(receivers)) = (
-            item["id"].as_str().and_then(identifier),
-            row["turnId"].as_str().and_then(identifier),
-            item["receiverThreadIds"]
-                .as_array()
-                .filter(|ids| ids.len() <= 32),
-        ) else {
+        let Some(Spawn {
+            turn,
+            call,
+            outcome,
+            receivers,
+        }) = codex_spawn(&row, &event.session_id)
+        else {
             continue;
         };
         let parent = observation_id(execution, &event.session_id, "turn", turn);
         let id = observation_id(execution, &event.session_id, "tool", call);
         let mut launch = child(owner, id.clone(), Some(parent), Kind::Request);
         launch.tool = Some("spawnAgent".into());
-        launch.outcome = match item["status"].as_str() {
-            Some("completed") => Outcome::Completed,
-            Some("failed") => Outcome::Failed,
-            Some("interrupted") => Outcome::Interrupted,
-            _ => Outcome::Incomplete,
-        };
+        launch.outcome = outcome;
         store_event(store, launch)?;
-        for receiver in receivers
-            .iter()
-            .filter_map(Value::as_str)
-            .filter_map(identifier)
-        {
+        for receiver in receivers {
             let child_id = observation_id(execution, &event.session_id, "subagent", receiver);
             // A native call's explicit receiver identity is stronger than a
             // session/turn-only hook parent. No prompt comparison is involved.
@@ -466,11 +398,7 @@ fn record(root: &Path, execution: &str, event: &Event, host: Host) -> Result<()>
         owner.ended_at = Some(crate::workspaces::model::now());
         return store.write(&owner);
     }
-    let prompt = match host {
-        Host::Claude => event.prompt_id.as_deref(),
-        Host::Codex => event.turn_id.as_deref(),
-    }
-    .and_then(identifier);
+    let prompt = event.prompt(host);
     if matches!(
         event.hook_event_name.as_str(),
         "SessionStart" | "PostModelSwitch"
@@ -539,45 +467,28 @@ fn record(root: &Path, execution: &str, event: &Event, host: Host) -> Result<()>
 
 fn tool_span(owner: &Span, event: &Event, host: Host, parent: Option<String>) -> Option<Span> {
     let id = event.tool_use_id.as_deref().and_then(identifier)?;
-    let name = event.tool_name.as_deref()?;
     let id = observation_id(&owner.id, &event.session_id, "tool", id);
-    let mut span = if matches!(host, Host::Claude) && name == "Skill" {
-        let skill = model_id(event.tool_input["skill"].as_str())?;
-        let mut span = child(owner, id, parent, Kind::Skill);
-        span.skill = Some(skill);
-        span
-    } else {
-        let (server, tool) = name
-            .strip_prefix("mcp__")
-            .and_then(|name| name.split_once("__"))?;
-        let (server, tool) = (model_id(Some(server))?, model_id(Some(tool))?);
-        let mut span = child(owner, id, parent, Kind::McpTool);
-        span.server = Some(server);
-        span.tool = Some(tool);
-        span
+    let mut span = match event.tool(host)? {
+        Tool::Skill(skill) => {
+            let mut span = child(owner, id, parent, Kind::Skill);
+            span.skill = Some(skill.into());
+            span
+        }
+        Tool::Mcp { server, tool } => {
+            let mut span = child(owner, id, parent, Kind::McpTool);
+            span.server = Some(server.into());
+            span.tool = Some(tool.into());
+            span
+        }
     };
     span.observed_model = model_id(event.model.as_deref());
-    let codex_mcp_error = matches!(host, Host::Codex)
-        && span.kind == Kind::McpTool
-        && event.tool_response["isError"].as_bool() == Some(true);
-    let failed = event.hook_event_name == "PostToolUseFailure" || codex_mcp_error;
-    span.outcome = if failed && event.is_interrupt == Some(true) {
-        Outcome::Interrupted
-    } else if failed {
-        Outcome::Failed
-    } else {
-        Outcome::Completed
-    };
+    span.outcome = event.tool_outcome(host);
     if let Some(duration) = event.duration_ms {
         span.elapsed_ms = Some(duration);
         span.ended_at = Some(span.started_at);
         span.started_at = span.started_at.saturating_sub(duration / 1000);
     }
     Some(span)
-}
-
-fn identifier(value: &str) -> Option<&str> {
-    crate::features::reporting::model_label(value).then_some(value)
 }
 
 pub(super) fn observation_id(execution: &str, session: &str, kind: &str, id: &str) -> String {

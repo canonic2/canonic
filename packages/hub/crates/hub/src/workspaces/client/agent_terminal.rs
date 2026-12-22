@@ -17,12 +17,15 @@ use crate::{
     features::agents::{
         AgentAdapter, TerminalBusy, TerminalScreen,
         api::{TERMINAL_PAGE_LIMITS, TERMINAL_PAGE_MIN},
-        codex,
         milestones::{Event, Journal, Screen, ScreenWatch, Source, TaskWatch},
         permission_mode::Selection,
         terminal_turn_observable,
     },
     workspaces::{manager, project, storage},
+};
+use canonic_agent_kit::terminal::{
+    Provider,
+    stream::{NOT_OBSERVABLE, Tracker},
 };
 use canonic_mcp_kit::page::{self, Position, Scope};
 use nix::{
@@ -32,7 +35,7 @@ use nix::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     io::{self, IsTerminal},
     net::Shutdown,
     os::fd::AsFd,
@@ -69,9 +72,6 @@ const CLOSED_GRACE: Duration = Duration::from_secs(5);
 const DETACH_KEY: u8 = 0x1d; // Ctrl+]
 /// Output this recent means the screen may still be changing.
 const QUIET: Duration = Duration::from_secs(1);
-/// Maximum queued Codex OSC 7501 transitions kept between `track` ticks.
-const CODEX_PENDING_MAX: usize = 64;
-const NOT_OBSERVABLE: &str = "not_observable";
 const DELIVERING: &str = "a message is still being delivered";
 /// The largest message written into a terminal, as one pasted turn.
 const MESSAGE_BYTES: usize = 32 * 1024;
@@ -362,7 +362,7 @@ impl<'a> Launch<'a> {
                 attached_size: Some(resize(initial_size.rows, initial_size.cols)),
                 // Give Codex a bounded startup window to emit its first OSC 7501
                 // report without resetting on non-OSC redraws.
-                codex_grace_until: (self.kind == "codex").then(|| Instant::now() + QUIET),
+                tracker: Tracker::new((self.kind == "codex").then(|| Instant::now() + QUIET)),
                 ..State::default()
             }),
             stream,
@@ -706,31 +706,7 @@ struct State {
     /// The first retained byte written after the last private attachment;
     /// earlier bytes no longer show the current screen.
     observed_from: u64,
-    /// Whether the latest observed terminal progress report shows a running
-    /// turn; it outlives the retained bytes during a long turn.
-    running: bool,
-    /// Whether a Claude screen update since the last `track()` poll positively
-    /// showed a running turn (`Busy::Working`), so fast spinner ticks never
-    /// hide a transition that resolves a pending prompt or marks a turn.
-    claude_worked: bool,
-    /// Latest Codex OSC 7501 status report; outlives the retained bytes during
-    /// a long turn and clears on private attachment or `state=clear`.
-    codex_status: Option<codex::terminal::Status>,
-    /// Exclude output belonging to a previous turn or a completed prompt.
-    codex_frame: u64,
-    /// Newly arrived Codex OSC 7501 transitions waiting for `track()` to feed
-    /// into `ScreenWatch`, so fast turns and back-to-back prompts within one
-    /// chunk or poll interval are never dropped.
-    codex_pending: VecDeque<Screen>,
-    /// Absolute byte offset after the last Codex OSC 7501 report already
-    /// processed, preventing duplicate handling across chunk rescans.
-    codex_scanned_to: u64,
-    /// Deadline until which a Codex terminal with no OSC 7501 report yet stays
-    /// in startup grace (`output_active`) instead of emitting `not_observable`.
-    codex_grace_until: Option<Instant>,
-    /// When a message was entered that no Codex report has followed yet. The
-    /// status still describes the prompt before that message.
-    codex_submitted: Option<Instant>,
+    tracker: Tracker,
 }
 
 impl State {
@@ -739,92 +715,23 @@ impl State {
         let observed = self.observed_offset();
         let before = self.output.len();
         self.output.extend_from_slice(bytes);
-        // Rescan the observed bytes that could start a report split across
-        // the chunk boundary.
-        if let Some(observer) = crate::features::agents::adapter(kind)
-            .ok()
-            .and_then(AgentAdapter::terminal_screen)
-        {
-            let start = before
-                .saturating_sub(observer.progress_report_max())
-                .max(observed);
-            if let Some(running) = observer.progress(&self.output[start..]) {
-                self.running = running;
-            }
-            // Once a poll interval has seen a working frame, later chunks
-            // cannot unset it, so skip reparsing the frame on every chunk.
-            if !self.claude_worked
-                && matches!(
-                    observer.input_ready(&self.output[observed..], self.running),
-                    Err(TerminalBusy::Working)
-                )
-            {
-                self.claude_worked = true;
-            }
-        } else if kind == "codex" {
-            let start = before
-                .saturating_sub(codex::terminal::STATUS_REPORT_MAX)
-                .max(observed);
-            for (end, report) in codex::terminal::reports(&self.output[start..]) {
-                let abs_end = self.start + (start + end) as u64;
-                if abs_end <= self.codex_scanned_to {
-                    continue;
-                }
-                let previous = self.codex_scanned_to;
-                self.codex_scanned_to = abs_end;
-                self.codex_grace_until = None;
-                self.codex_submitted = None;
-                let screen = match report {
-                    codex::terminal::Report::Status(status) => {
-                        if !matches!(status, codex::terminal::Status::Blocked { .. }) {
-                            self.codex_frame = abs_end;
-                        } else if matches!(
-                            self.codex_status,
-                            Some(codex::terminal::Status::Blocked { .. })
-                        ) && self.codex_status.as_ref() != Some(&status)
-                        {
-                            self.codex_frame = previous;
-                        }
-                        let screen = codex_status_screen(
-                            &status,
-                            &self.output[self.codex_offset()..start + end],
-                        );
-                        self.codex_status = Some(status);
-                        screen
-                    }
-                    codex::terminal::Report::Clear => {
-                        self.codex_frame = abs_end;
-                        self.codex_status = None;
-                        Screen::Unknown(NOT_OBSERVABLE)
-                    }
-                };
-                if self.codex_pending.len() >= CODEX_PENDING_MAX {
-                    self.codex_pending.pop_front();
-                }
-                self.codex_pending.push_back(screen);
-            }
+        if let Some(provider) = Provider::from_id(kind) {
+            self.tracker.observe(
+                provider,
+                &self.output[observed..],
+                self.start + observed as u64,
+                before.saturating_sub(observed),
+            );
         }
         let discard = self.output.len().saturating_sub(RETAINED_BYTES);
         self.output.drain(..discard);
         self.start += discard as u64;
     }
 
-    fn codex_offset(&self) -> usize {
-        self.observed_offset()
-            .max(usize::try_from(self.codex_frame.saturating_sub(self.start)).unwrap_or(usize::MAX))
-    }
-
-    /// Advances the observation watermark past all retained bytes and clears
-    /// stale Codex state so post-attachment rescans never resurrect pre-attachment
-    /// reports or leak pre-attachment screen text into excerpts.
-    fn reset_codex_observation(&mut self, grace: bool) {
-        let end = self.start + self.output.len() as u64;
-        self.observed_from = end;
-        self.claude_worked = false;
-        self.codex_scanned_to = end;
-        self.codex_status = None;
-        self.codex_pending.clear();
-        self.codex_grace_until = grace.then(|| Instant::now() + QUIET);
+    fn reset_observation(&mut self, grace: bool) {
+        self.observed_from = self.start + self.output.len() as u64;
+        self.tracker
+            .reset(self.observed_from, grace.then(|| Instant::now() + QUIET));
     }
 
     /// The retained bytes written since the last private attachment.
@@ -841,12 +748,6 @@ impl State {
     fn is_changing(&self, now: Instant) -> bool {
         self.changed
             .is_some_and(|changed| now.duration_since(changed) < QUIET)
-    }
-
-    /// Whether a message was just entered and Codex has yet to report on it.
-    fn codex_submission_pending(&self, now: Instant) -> bool {
-        self.codex_submitted
-            .is_some_and(|sent| now.duration_since(sent) < QUIET)
     }
 
     fn capture_unavailable(&self) -> Option<NotReady> {
@@ -958,7 +859,14 @@ impl Terminal {
     /// it is still changing. Other terminals are unknown.
     fn read_screen(&self, state: &State, now: Instant) -> Option<Screen> {
         if self.kind == "codex" {
-            return codex_screen(state, now);
+            if let Some(reason) = state.capture_unavailable() {
+                return Some(Screen::Unknown(reason.state()));
+            }
+            return state.tracker.codex_screen(
+                state.observed(),
+                state.start + state.observed_offset() as u64,
+                now,
+            );
         }
         let Some(codec) = self.screen_observer() else {
             return Some(Screen::Unknown(NOT_OBSERVABLE));
@@ -990,10 +898,11 @@ impl Terminal {
         let observed = state.observed();
         let frame_offset = self.screen_observer().map_or_else(
             || {
-                observed
-                    .len()
-                    .saturating_sub(4096)
-                    .max(state.codex_offset().saturating_sub(state.observed_offset()))
+                observed.len().saturating_sub(4096).max(
+                    state
+                        .tracker
+                        .frame_offset(state.start + state.observed_offset() as u64),
+                )
             },
             |observer| observer.frame_start(observed),
         );
@@ -1052,7 +961,7 @@ impl Terminal {
                 observation["pending"] = pending.clone();
                 // OSC may precede the actual question by several redraws.
                 // Refresh only this live prompt, retaining its id and cursor.
-                if screen == Some("attention") && state.codex_pending.is_empty() {
+                if screen == Some("attention") && !state.tracker.has_pending() {
                     observation["pending"]["excerpt"] = observation["excerpt"].clone();
                 }
             }
@@ -1121,7 +1030,9 @@ impl Terminal {
                 error
             })?;
             state.delivering = true;
-            state.codex_submitted = Some(now);
+            if self.kind == "codex" {
+                state.tracker.codex_submitted(now + QUIET);
+            }
         }
         let sent = self.send(DATA, &bytes);
         {
@@ -1389,68 +1300,21 @@ impl NotReady {
     }
 }
 
-fn codex_status_screen(status: &codex::terminal::Status, observed: &[u8]) -> Screen {
-    match status {
-        codex::terminal::Status::Working => Screen::Working,
-        codex::terminal::Status::Idle => Screen::Idle { interrupted: false },
-        codex::terminal::Status::Blocked { kind, id } => Screen::Attention {
-            kind,
-            id: id.clone(),
-            excerpt: {
-                let text = codex::terminal::excerpt(observed, id.as_deref());
-                if *kind == "approval"
-                    && (text.is_empty()
-                        || Some(text.as_str()) == id.as_deref()
-                        || !text.lines().any(|line| {
-                            line.contains('?')
-                                || line.trim_start().starts_with("1.")
-                                || line.trim_start().starts_with('$')
-                        }))
-                {
-                    "Approval prompt unknown. Attach to the terminal to inspect and answer it."
-                        .into()
-                } else {
-                    text
-                }
-            },
-        },
-    }
-}
-
-/// Judges a live Codex terminal from its latest observed OSC 7501 report.
-fn codex_screen(state: &State, now: Instant) -> Option<Screen> {
-    if let Some(reason) = state.capture_unavailable() {
-        return Some(Screen::Unknown(reason.state()));
-    }
-    match &state.codex_status {
-        Some(codex::terminal::Status::Idle) if state.codex_submission_pending(now) => None,
-        Some(status) => Some(codex_status_screen(
-            status,
-            &state.output[state.codex_offset()..],
-        )),
-        None if state.codex_grace_until.is_some_and(|until| now < until) => None,
-        None => Some(Screen::Unknown(NOT_OBSERVABLE)),
-    }
-}
-
 /// Whether Codex's latest report shows it waiting for a new turn.
 fn codex_ready(state: &State, now: Instant) -> std::result::Result<(), NotReady> {
-    use codex::terminal::Status;
     if let Some(reason) = state.capture_unavailable() {
         return Err(reason);
     }
     if state.delivering {
         return Err(NotReady::Changing(DELIVERING));
     }
-    match &state.codex_status {
-        Some(Status::Idle) if state.codex_submission_pending(now) => Err(NotReady::Changing(
+    state
+        .tracker
+        .codex_input_ready(now)
+        .ok_or(NotReady::Changing(
             "Codex has not reported on the last message yet",
-        )),
-        Some(Status::Idle) => Ok(()),
-        Some(Status::Working) => Err(NotReady::Screen(TerminalBusy::Working)),
-        Some(Status::Blocked { .. }) => Err(NotReady::Screen(TerminalBusy::Prompt)),
-        None => Err(NotReady::Screen(TerminalBusy::Unknown)),
-    }
+        ))?
+        .map_err(NotReady::Screen)
 }
 
 /// Judges a live observable terminal's latest screen.
@@ -1465,7 +1329,7 @@ fn screen(
     if state.delivering {
         return Err(NotReady::Changing(DELIVERING));
     }
-    let ready = observer.input_ready(state.observed(), state.running);
+    let ready = observer.input_ready(state.observed(), state.tracker.running());
     // An interactive spinner redraws continuously while a turn runs, so
     // the screen rarely settles then; its running turn is enough.
     if !matches!(ready, Err(TerminalBusy::Working | TerminalBusy::Running))
@@ -1668,40 +1532,13 @@ fn capture(terminal: &Terminal) {
 /// Screens to feed into `ScreenWatch` on one `track()` poll, preserving fast
 /// transitions that arrived between polls.
 fn collect_screens(terminal: &Terminal, state: &mut State, now: Instant) -> Vec<Screen> {
-    let mut screens_to_apply = Vec::new();
-    if terminal.kind == "codex" && state.capture_unavailable().is_none() {
-        screens_to_apply.extend(state.codex_pending.drain(..));
-        if let Some(last @ Screen::Attention { .. }) = screens_to_apply.last_mut()
-            && let Some(live @ Screen::Attention { .. }) = terminal.read_screen(state, now)
-        {
-            *last = live;
-        }
-    } else if terminal.screen_observer().is_some()
-        && state.capture_unavailable().is_none()
-        && !state.closed
+    let current = terminal.read_screen(state, now);
+    if state.capture_unavailable().is_none()
+        && let Some(provider) = Provider::from_id(&terminal.kind)
     {
-        let saw_working = std::mem::take(&mut state.claude_worked);
-        let current = terminal.read_screen(state, now);
-        // Preserve any observed Working frame before Idle, Attention, or
-        // Unknown so prompt resolution and turn start are never lost if a
-        // later redraw arrives before the poll.
-        if saw_working {
-            screens_to_apply.push(Screen::Working);
-        }
-        if let Some(screen) = current
-            && !(saw_working && matches!(screen, Screen::Working | Screen::Running))
-        {
-            screens_to_apply.push(screen);
-        }
-        return screens_to_apply;
+        return state.tracker.collect(provider, current, state.closed);
     }
-    if screens_to_apply.is_empty()
-        && !state.closed
-        && let Some(screen) = terminal.read_screen(state, now)
-    {
-        screens_to_apply.push(screen);
-    }
-    screens_to_apply
+    current.filter(|_| !state.closed).into_iter().collect()
 }
 
 /// Journals the terminal's screen and workspace task milestones every poll
@@ -2024,7 +1861,7 @@ fn handshake(
     if mode == RESUME_CAPTURE {
         if state.capture_paused {
             state.capture_paused = false;
-            state.reset_codex_observation(true);
+            state.reset_observation(true);
             let size = state.attached_size;
             drop(state);
             refresh_screen(terminal, size)?;
@@ -2042,8 +1879,7 @@ fn handshake(
     // Reports the attachment receives are not observed; advance observed_from
     // too so CLI terminals (which resume capture automatically on detach)
     // cannot rescan pre-attachment reports or leak pre-attachment excerpts.
-    state.running = false;
-    state.reset_codex_observation(false);
+    state.reset_observation(false);
     state.operator = Some(Arc::clone(&stream));
     Ok(Some(Admitted::Operator(stream)))
 }
@@ -2098,7 +1934,7 @@ fn end_attachment(terminal: &Terminal, stream: &UnixStream) {
         drop(state);
         let _ = refresh_screen(terminal, size);
     } else if !state.capture_paused && terminal.kind == "codex" {
-        state.codex_grace_until = Some(Instant::now() + QUIET);
+        state.tracker.codex_grace_until = Some(Instant::now() + QUIET);
     }
 }
 
@@ -2786,11 +2622,11 @@ mod tests {
         report("done");
         assert!(terminal.message(root, "agent", "Continue").is_ok());
         // Input that starts no turn leaves Codex at its prompt.
-        terminal.state().codex_submitted = Instant::now().checked_sub(QUIET);
+        terminal.state().tracker.codex_submitted(Instant::now());
         assert!(terminal.message(root, "agent", "Continue").is_ok());
         // Output during a private attachment is not observed.
         report("idle");
-        terminal.state().reset_codex_observation(false);
+        terminal.state().reset_observation(false);
         refusal("unknown");
     }
 
@@ -3061,7 +2897,7 @@ mod tests {
         let (stream, _peer) = UnixStream::pair().unwrap();
         let terminal = Terminal {
             state: Mutex::new(State {
-                codex_grace_until: Some(Instant::now() + QUIET),
+                tracker: Tracker::new(Some(Instant::now() + QUIET)),
                 ..State::default()
             }),
             stream,
@@ -3077,15 +2913,15 @@ mod tests {
         // Slow startup before any output waits during the bounded grace window.
         assert_eq!(terminal.read_screen(&state, Instant::now()), None);
         // Sustained non-OSC redraws do not extend codex_grace_until.
-        let grace = state.codex_grace_until;
+        let grace = state.tracker.codex_grace_until;
         state.append("codex", b"loading");
-        assert_eq!(state.codex_grace_until, grace);
+        assert_eq!(state.tracker.codex_grace_until, grace);
         assert_eq!(terminal.read_screen(&state, Instant::now()), None);
         // Once the grace deadline passes, sustained redraws settle to not_observable.
         let expired = Instant::now().checked_sub(Duration::from_millis(1));
-        state.codex_grace_until = expired;
+        state.tracker.codex_grace_until = expired;
         state.append("codex", b"\rredrawing");
-        assert_eq!(state.codex_grace_until, expired);
+        assert_eq!(state.tracker.codex_grace_until, expired);
         assert_eq!(
             terminal.read_screen(&state, Instant::now()),
             Some(Screen::Unknown(NOT_OBSERVABLE))
@@ -3093,7 +2929,7 @@ mod tests {
         // A split OSC 7501 report updates immediately once its terminator arrives.
         state.append("codex", b"\x1b]7501;state=work");
         state.append("codex", b"ing:app=codex\x1b\\");
-        assert_eq!(state.codex_grace_until, None);
+        assert_eq!(state.tracker.codex_grace_until, None);
         assert_eq!(
             terminal.read_screen(&state, Instant::now()),
             Some(Screen::Working)
@@ -3192,7 +3028,8 @@ mod tests {
             // Ordinary post-detach output must not resurrect the pre-attachment blocked report.
             {
                 let mut state = terminal.state();
-                state.codex_grace_until = Instant::now().checked_sub(Duration::from_millis(1));
+                state.tracker.codex_grace_until =
+                    Instant::now().checked_sub(Duration::from_millis(1));
                 state.append("codex", b"ordinary redraw after detach");
                 assert_eq!(
                     terminal.read_screen(&state, Instant::now()),
@@ -3232,8 +3069,8 @@ mod tests {
             b"Second?\x1b]7501;state=blocked:kind=permission:id=two\x07",
         );
         let events: Vec<_> = state
-            .codex_pending
-            .drain(..)
+            .tracker
+            .drain_pending()
             .flat_map(|screen| watch.update(screen))
             .collect();
         assert_eq!(
@@ -3258,8 +3095,8 @@ mod tests {
             b"\x1b]7501;state=working:app=codex\x1b\\\x1b]7501;state=done:app=codex\x1b\\",
         );
         let events: Vec<_> = state
-            .codex_pending
-            .drain(..)
+            .tracker
+            .drain_pending()
             .flat_map(|screen| watch.update(screen))
             .collect();
         assert_eq!(events.len(), 1, "{events:?}");
@@ -3273,8 +3110,8 @@ mod tests {
               \nSecond prompt\x1b]7501;state=blocked:app=codex:kind=question\x1b\\",
         );
         let events: Vec<_> = state
-            .codex_pending
-            .drain(..)
+            .tracker
+            .drain_pending()
             .flat_map(|screen| watch.update(screen))
             .collect();
         let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();

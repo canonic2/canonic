@@ -338,28 +338,7 @@ impl TaskWatch {
     }
 }
 
-/// What Hub read on an interactive terminal's settled screen.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Screen {
-    /// The idle input prompt; `interrupted` when the last turn shows
-    /// Claude Code's interrupt notice.
-    Idle { interrupted: bool },
-    /// A prompt only the user answers: `kind` is `approval`, `question` or
-    /// `unknown`, with the visible text around it.
-    Attention {
-        kind: &'static str,
-        id: Option<String>,
-        excerpt: String,
-    },
-    /// A turn is running or the screen is still changing.
-    Working,
-    /// A turn is running by the terminal's progress report alone. It shows
-    /// nothing about a prompt drawn earlier in the turn, so a pending prompt
-    /// stays pending.
-    Running,
-    /// Hub cannot read the screen; the reason says why.
-    Unknown(&'static str),
-}
+pub(crate) use canonic_agent_kit::terminal::stream::Screen;
 
 /// Turns successive screens into milestones, so one prompt or one turn
 /// yields one milestone however often it redraws.
