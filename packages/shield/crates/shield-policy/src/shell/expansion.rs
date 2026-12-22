@@ -1,24 +1,47 @@
 //! Pure scalar double-quote expansion with known bindings; no splitting or execution.
 
-use super::{Dialect, Error, State, structure::Word};
+use super::{Dialect, Error, State, report::ArgumentRewrite, structure::Word};
 use shield_shell_syntax::Fragment;
 
 pub(super) const DEFAULT_IFS: &str = " \t\n";
 const GLOB: [char; 3] = ['*', '?', '['];
 
-/// Name a simple quoted variable when it is the only unresolved word.
-pub(super) fn unresolved_quoted_variable(words: &[Word]) -> Option<&str> {
+/// The variable to blame when it alone keeps words unresolved. A known value
+/// only needs quotes, unless other text in the word is the cause.
+pub(super) fn unresolved_variable(words: &[Word], state: &State) -> Option<ArgumentRewrite> {
     let mut unresolved = words.iter().filter(|word| word.literal.is_none());
     let word = unresolved.next()?;
-    if unresolved.next().is_some() {
+    let name = only_variable(&word.raw)?;
+    if !unresolved.all(|word| only_variable(&word.raw) == Some(name)) {
         return None;
     }
-    let reference = word.raw.strip_prefix("\"$")?.strip_suffix('"')?;
-    let name = reference
-        .strip_prefix('{')
-        .and_then(|name| name.strip_suffix('}'))
-        .unwrap_or(reference);
-    (name.len() <= 128 && super::words::identifier(name)).then_some(name)
+    let known = state
+        .variables
+        .get(name)
+        .is_some_and(|value| value.literal().is_some());
+    if !known {
+        return Some(ArgumentRewrite::ResolveVariable(name.to_owned()));
+    }
+    (word.raw.strip_prefix('$') == Some(name) || word.raw == format!("${{{name}}}"))
+        .then(|| ArgumentRewrite::QuoteVariable(name.to_owned()))
+}
+
+/// The name in a word whose only expansion is `$name` or `${name}`.
+fn only_variable(raw: &str) -> Option<&str> {
+    let (before, reference) = raw.split_once('$')?;
+    let (name, after) = if let Some(braced) = reference.strip_prefix('{') {
+        braced.split_once('}')?
+    } else {
+        reference.split_at(
+            reference
+                .bytes()
+                .take_while(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
+                .count(),
+        )
+    };
+    let plain = |text: &str| !text.contains(['$', '`', '\\', '\'']);
+    (name.len() <= 128 && super::words::identifier(name) && plain(before) && plain(after))
+        .then_some(name)
 }
 
 /// Suggest literal quoting when grep filters are the only unresolved arguments.

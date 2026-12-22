@@ -403,6 +403,119 @@ fn loop_reads_see_files_that_a_later_step_of_the_loop_changes() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn loops_over_wildcards_check_each_file_they_name() {
+    use crate::configuration::Candidate;
+    use crate::policy::Scope;
+    use std::{fs, os::unix::fs::symlink};
+
+    let root = assert_fs::TempDir::new().unwrap();
+    let outside = assert_fs::TempDir::new().unwrap();
+    let cwd = root.path().to_str().unwrap();
+    for folder in ["src/a/utils", "many"] {
+        fs::create_dir_all(root.path().join(folder)).unwrap();
+    }
+    for file in ["one.service.ts", "two.service.ts", "utils/util.ts"] {
+        fs::write(root.path().join("src/a").join(file), "acme").unwrap();
+    }
+    for index in 0..200 {
+        fs::write(root.path().join(format!("many/{index}.ts")), "acme").unwrap();
+    }
+    let rules = [
+        json!({"id":"reader","decision":"allow","conditions":{"domain":"argv",
+            "executable":"cat","arguments":{"kind":"any"}},
+            "requirements":{"targets":{"action":"read","all":{"within":{"root":"project"}}}},
+            "on_unmet":{"decision":"deny"}}),
+        json!({"id":"other","decision":"allow","conditions":{"domain":"argv",
+            "executable":{"one_of":["cd","echo","ln"]},"arguments":{"kind":"any"}}}),
+    ];
+    let document = crate::policy::rules::document(&rules).unwrap().to_string();
+    let candidate = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+        .unwrap()
+        .capture(&[], Some(&document))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, candidate)]).unwrap();
+    let preview =
+        |source: &str| super::analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
+    let reads = |report: &Value| -> Vec<Value> {
+        report["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|operation| operation["request"]["executable"] == "cat")
+            .map(|operation| operation["request"]["arguments"].clone())
+            .collect()
+    };
+
+    let report = preview(
+        "cd src && for f in a/*.service.ts a/utils/*util.ts; do echo \"=== $f\"; cat $f; done",
+    );
+    assert_eq!(report["decision"], "allow", "{report}");
+    assert_eq!(
+        reads(&report),
+        [
+            json!(["a/one.service.ts"]),
+            json!(["a/two.service.ts"]),
+            json!(["a/utils/util.ts"])
+        ]
+    );
+    // The files are listed once, before a pass can add another.
+    let report = preview("for f in src/a/*.ts; do cat $f; ln -s /acme/secret src/a/z.ts; done");
+    assert_eq!(reads(&report).len(), 2, "{report}");
+    // The loop resolves the same way when its output is filtered.
+    let report = preview("for f in src/a/*.ts; do echo \"=== $f\"; cat $f; done | cat");
+    assert_eq!(
+        reads(&report)[..2],
+        [
+            json!(["src/a/one.service.ts"]),
+            json!(["src/a/two.service.ts"])
+        ],
+        "{report}"
+    );
+    // An earlier change, a folder outside the project, and a pattern whose
+    // matches depend on the locale or shell leave the variable unknown.
+    for source in [
+        "ln -s /acme/secret src/a/z.ts; for f in src/a/*.ts; do cat $f; done".to_owned(),
+        format!("for f in {}/*; do cat $f; done", outside.path().display()),
+        "for f in src/a/[a-z]*; do cat $f; done".to_owned(),
+        "for f in src/**/*.ts; do cat $f; done".to_owned(),
+    ] {
+        let report = preview(&source);
+        assert_eq!(report["decision"], "deny", "{source}: {report}");
+        assert_eq!(reads(&report), [json!([])], "{source}: {report}");
+    }
+    // Too many files to check one by one stay unresolved instead of
+    // exceeding the operation limit, also when loops are nested.
+    let script = format!(
+        "for f in many/1*; do bash -c 'echo {}'; done",
+        "a".repeat(700)
+    );
+    for source in [
+        "for f in many/*; do echo $f; echo $f; done",
+        "for f in many/*; do for n in 1 2; do echo $f; done; done",
+        "for f in src/a/*; do for g in many/*; do echo $f $g; done; done",
+        "show() { echo $1; echo $1; }; for f in many/*; do show $f; done",
+        "for f in many/*; do show() { echo $1; echo $1; }; show $f; done",
+        "for f in many/1*; do echo \"$(echo $f 2>/dev/null | cat)\"; done",
+        "for f in src/a/*; do echo \"$(for g in many/*; do echo $g; echo $g; done)\"; done",
+        &script,
+    ] {
+        let report = preview(source);
+        assert_ne!(report["decision"], "allow", "{source}");
+        // The undone passes leave nothing behind.
+        assert!(
+            report["operations"].as_array().unwrap().len() < 128,
+            "{source}"
+        );
+    }
+    // A match that leads outside is decided by where it leads.
+    symlink(outside.path(), root.path().join("src/a/z.ts")).unwrap();
+    let report = preview("for f in src/a/*.ts; do cat $f; done");
+    assert_eq!(report["decision"], "deny", "{report}");
+    assert_eq!(reads(&report).len(), 3, "{report}");
+}
+
 fn analyze(
     source: &str,
     dialect: Dialect,
@@ -1355,6 +1468,8 @@ fn curl_launched_fetch_uses_web_policy() {
         directories: crate::location::directory::Directories::new(),
         clients: ClientEnvironment::reported(None),
         operations: Vec::new(),
+        operation_limit: super::MAX_OPERATIONS,
+        wildcard_loops: true,
         evidence_bytes: 0,
         complete: true,
         unrecorded_ask: false,

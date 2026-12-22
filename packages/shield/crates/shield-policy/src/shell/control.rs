@@ -31,6 +31,7 @@ pub(super) enum Kind {
     Process,
 }
 
+#[derive(Clone)]
 pub(super) struct Frame {
     kind: Kind,
     exits: Vec<(bool, State)>,

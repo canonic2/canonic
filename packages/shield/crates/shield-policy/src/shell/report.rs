@@ -685,6 +685,7 @@ pub(crate) enum ArgumentRewrite {
     QuoteGrepGlob(String),
     ListFiles(String),
     ResolveVariable(String),
+    QuoteVariable(String),
 }
 
 /// Why shell analysis withheld execution trust and the reported environment
