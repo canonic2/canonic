@@ -9,10 +9,27 @@ description = "Owned native agent registration and configuration editing"
 repository = "https://github.com/canonic2/canonic"
 include = ["/src", "/examples", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
+[features]
+native-mcp = ["dep:anyhow", "nix/process", "nix/signal", "serde_json/preserve_order"]
+terminal = ["dep:memchr"]
+control = ["terminal", "nix/user", "nix/process", "nix/signal", "nix/poll"]
+lint = ["dep:memchr", "dep:percent-encoding", "dep:pulldown-cmark", "dep:unicode-normalization"]
+skills = ["dep:unicode-normalization", "serde-saphyr/serialize"]
+relay = ["terminal", "dep:canonic-mcp-kit", "dep:getrandom"]
+sessions = ["dep:tokio", "dep:getrandom"]
+
 [dependencies]
+anyhow = { version = "1", optional = true }
+percent-encoding = { version = "2.3", optional = true }
+pulldown-cmark = { version = "0.13.6", default-features = false, optional = true }
+unicode-normalization = { version = "0.1", optional = true }
+canonic-mcp-kit = { path = "../mcp-kit", version = "0.34.0", optional = true }
+getrandom = { version = "0.4", optional = true }
+tokio = { version = "1", optional = true, features = ["io-util", "process", "time", "rt"] }
 canonic-tui-kit = { path = "../tui-kit", version = "0.6.0" }
 clap = { version = "4.6", features = ["derive"] }
 dirs = "7.0"
+memchr = { version = "2", optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde-saphyr = { version = "3.0", default-features = false, features = ["deserialize"] }

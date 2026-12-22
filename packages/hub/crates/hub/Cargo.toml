@@ -22,11 +22,8 @@ canonic-hub-checkout = { path = "../hub-checkout" }
 canonic-hub-execution = { path = "../hub-execution" }
 canonic-hub-configuration = { path = "../hub-configuration" }
 canonic-hub-skills = { path = "../hub-skills" }
-canonic-agent-kit = { path = "../../../agent-kit", version = "0.13.0" }
-pulldown-cmark = { version = "0.13.6", default-features = false }
+canonic-agent-kit = { path = "../../../agent-kit", version = "0.13.0", features = ["relay", "skills", "lint", "control", "native-mcp"] }
 regex.workspace = true
-unicode-normalization = "0.1"
-percent-encoding = "2.3"
 serde_path_to_error = "0.1"
 dirs = "7.0"
 toml_edit.workspace = true
@@ -79,6 +76,7 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Networ
 dbus-secret-service = { version = "4.1", features = ["crypto-rust", "vendored"] }
 
 [dev-dependencies]
+pulldown-cmark = { version = "0.13.6", default-features = false }
 canonic-hub-foundation = { path = "../hub-foundation", features = ["test-support"] }
 canonic-hub-execution = { path = "../hub-execution", features = ["test-support"] }
 canonic-hub-checkout = { path = "../hub-checkout", features = ["test-support"] }

@@ -7,7 +7,8 @@ mod storage;
 #[cfg(test)]
 mod tests;
 pub(crate) mod time;
-mod tokens;
+use canonic_agent_kit::usage as tokens;
+pub(crate) use tokens::{Agent, Coverage, Outcome, Tokens, model_label};
 
 use crate::{
     features::{
@@ -67,159 +68,12 @@ pub struct Filters {
     pub(crate) coverage: Option<Coverage>,
 }
 
-/// Canonical agent identifier backed by `canonic_agent_kit::SURFACES`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Agent(&'static str);
-
-impl Agent {
-    pub(crate) const CODEX: Self = Self::known("codex");
-    pub(crate) const CLAUDE: Self = Self::known("claude");
-    pub(crate) const GEMINI: Self = Self::known("gemini");
-    pub(crate) const AGY: Self = Self::known("agy");
-    pub(crate) const COPILOT_CLI: Self = Self::known("copilot-cli");
-    pub(crate) const OPENCODE: Self = Self::known("opencode");
-
-    const fn known(id: &'static str) -> Self {
-        let mut index = 0;
-        while index < canonic_agent_kit::SURFACES.len() {
-            let candidate = canonic_agent_kit::SURFACES[index].id;
-            if candidate.len() == id.len() {
-                let mut byte = 0;
-                let mut same = true;
-                while byte < candidate.len() {
-                    if candidate.as_bytes()[byte] != id.as_bytes()[byte] {
-                        same = false;
-                        break;
-                    }
-                    byte += 1;
-                }
-                if same {
-                    return Self(candidate);
-                }
-            }
-            index += 1;
-        }
-        panic!("unknown reporting agent ID")
-    }
-
-    pub(crate) fn from_id(value: &str) -> Option<Self> {
-        canonic_agent_kit::surface(value).map(|surface| Self(surface.id))
-    }
-
-    pub(crate) fn ids() -> impl Iterator<Item = &'static str> {
-        canonic_agent_kit::SURFACES.iter().map(|surface| surface.id)
-    }
-}
-
-impl std::fmt::Display for Agent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
-    }
-}
-
-impl std::str::FromStr for Agent {
-    type Err = String;
-
-    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
-        Self::from_id(value).ok_or_else(|| {
-            format!(
-                "unknown agent '{value}'; expected one of {}",
-                canonic_agent_kit::SURFACES
-                    .iter()
-                    .map(|surface| surface.id)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        })
-    }
-}
-
-impl Serialize for Agent {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for Agent {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        Self::from_id(&raw)
-            .ok_or_else(|| serde::de::Error::custom(format!("unknown reporting agent '{raw}'")))
-    }
-}
-
 fn agent_parser() -> clap::builder::ValueParser {
     use clap::builder::{PossibleValuesParser, TypedValueParser as _};
     clap::builder::ValueParser::new(
         PossibleValuesParser::new(Agent::ids())
             .map(|value| Agent::from_id(&value).expect("surface parser only yields known IDs")),
     )
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Outcome {
-    Incomplete,
-    Completed,
-    Failed,
-    Interrupted,
-    Cancelled,
-}
-
-impl Outcome {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Incomplete => "incomplete",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Interrupted => "interrupted",
-            Self::Cancelled => "cancelled",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Coverage {
-    Unknown,
-    Partial,
-    Complete,
-}
-
-impl Coverage {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Unknown => "unknown",
-            Self::Partial => "partial",
-            Self::Complete => "complete",
-        }
-    }
-
-    /// The coverage of several executions together: complete only when every
-    /// one is complete and none was omitted, unknown only when none is measured.
-    fn combined(rows: impl Iterator<Item = Self>, omitted: u64) -> Self {
-        let (mut complete, mut unknown, mut total) = (0, 0, 0);
-        for row in rows {
-            total += 1;
-            match row {
-                Self::Complete => complete += 1,
-                Self::Unknown => unknown += 1,
-                Self::Partial => {}
-            }
-        }
-        if unknown == total {
-            Self::Unknown
-        } else if complete == total && omitted == 0 {
-            Self::Complete
-        } else {
-            Self::Partial
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,16 +96,6 @@ impl Evidence {
             .flatten()
             .all(|value| label(value))
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Tokens {
-    pub(crate) input: Option<u64>,
-    pub(crate) output: Option<u64>,
-    pub(crate) cache_read_input: Option<u64>,
-    pub(crate) cache_write_input: Option<u64>,
-    pub(crate) reasoning_output: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,17 +261,6 @@ pub(crate) fn label(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-}
-
-/// Observed model IDs may include a provider prefix such as `provider/model`.
-pub(crate) fn model_label(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && !value.contains("..")
-        && value.as_bytes()[0].is_ascii_alphanumeric()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._:/-".contains(&byte))
 }
 
 fn id(value: &str) -> Result<()> {

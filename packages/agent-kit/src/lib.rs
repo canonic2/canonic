@@ -1,15 +1,33 @@
-//! Owned native MCP registration, review, discovery and configuration codecs.
+//! Native MCP registration, configuration codecs, coding agents and model sessions.
 pub mod access;
 mod agents;
 pub mod claude;
 pub mod codex;
+#[cfg(feature = "control")]
+pub mod control;
 mod detection;
 pub mod document;
 pub mod entries;
+pub mod events;
 pub mod hooks;
+pub mod hosts;
 mod inputs;
+#[cfg(feature = "lint")]
+pub mod lint;
+#[cfg(feature = "native-mcp")]
+pub mod native_mcp;
+pub mod permissions;
 mod preflight;
+#[cfg(feature = "relay")]
+pub mod relay;
+#[cfg(feature = "sessions")]
+pub mod sessions;
+#[cfg(feature = "skills")]
+pub mod skills;
 pub mod storage;
+#[cfg(feature = "terminal")]
+pub mod terminal;
+pub mod usage;
 mod workflow;
 
 use clap::{Args, ValueEnum};

@@ -332,6 +332,74 @@ pub fn same_group_header(actual: &Value, expected: &Value) -> bool {
         })
 }
 
+/// Events that carry session, subagent or tool observations on each supported host.
+#[must_use]
+pub fn trace_hook_events(host: &str) -> Vec<&'static str> {
+    if !matches!(host, "claude" | "codex") {
+        return Vec::new();
+    }
+    let mut events = vec![
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PostToolUse",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+        "Interrupt",
+    ];
+    if host == "claude" {
+        events.extend(["PostToolUseFailure", "PostModelSwitch"]);
+    }
+    events
+}
+
+/// Locate the only matching Codex group. The last coordinate selects its first handler.
+/// Resolve the real file path before looking up the corresponding app-server approval.
+#[must_use]
+pub fn codex_slot(
+    source: &Path,
+    document: &Value,
+    container: &str,
+    event: &str,
+    group: &Value,
+) -> Option<String> {
+    let mut matches = document[container][event]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| *value == group);
+    let (index, _) = matches.next().filter(|_| matches.next().is_none())?;
+    // Codex indexes command handlers within each native event's matcher list.
+    let mut key = String::new();
+    for (index, letter) in event.chars().enumerate() {
+        if index != 0 && letter.is_ascii_uppercase() {
+            key.push('_');
+        }
+        key.push(letter.to_ascii_lowercase());
+    }
+    Some(format!("{}:{key}:{index}:0", source.display()))
+}
+
+/// Validate metadata before expanding command templates. The native encoder
+/// independently checks fields of the expanded command.
+///
+/// # Errors
+/// Returns an error for named fields, descriptions or status messages unsupported by the host.
+pub fn validate_metadata(host: &str, named: bool, description: bool, status: bool) -> Result<()> {
+    if !matches!(host, "gemini" | "agy") && (named || description) {
+        return Err(Error::invalid(
+            "named hook metadata is unsupported for this host",
+        ));
+    }
+    if host == "agy" && (status || description) {
+        return Err(Error::invalid(
+            "hook status messages and descriptions are unsupported for this host",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

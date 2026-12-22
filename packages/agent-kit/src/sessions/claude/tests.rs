@@ -1,0 +1,80 @@
+use super::*;
+use serde_json::json;
+
+#[test]
+fn only_client_tools_and_validated_results_leave_the_turn() {
+    let tools=Tools::parse(&json!({"tools":[{"name":"read"},{"name":"write"}],"tool_choice":{"type":"tool","name":"read"}})).unwrap();
+    let mut record = json!({"type":"result","subtype":"success","is_error":false,"session_id":"local","usage":{"input_tokens":4,"private":"value"},"structured_output":{"kind":"tool","name":"read","arguments":"{\"file\":\"a\"}"}});
+    let Event::Done {
+        block: Some(block),
+        usage,
+    } = tools.result(&record, false).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        block,
+        json!({"type":"tool_use","name":"read","input":{"file":"a"}})
+    );
+    assert_eq!(usage["input_tokens"], 4);
+    assert!(usage.get("private").is_none());
+    record["structured_output"]["name"] = "write".into();
+    assert!(tools.result(&record, false).is_err());
+    record["structured_output"]["name"] = "read".into();
+    record["structured_output"]["arguments"] = "[]".into();
+    assert!(tools.result(&record, false).is_err());
+    record["structured_output"] = json!({"kind":"text","text":"answer"});
+    assert!(tools.result(&record, false).is_err());
+    record["is_error"] = true.into();
+    assert!(
+        Tools::parse(&json!({}))
+            .unwrap()
+            .result(&record, false)
+            .is_err()
+    );
+}
+
+#[test]
+fn cloud_modes_use_only_the_selected_environment() {
+    for (connection, flag) in [
+        (Connection::Bedrock, "CLAUDE_CODE_USE_BEDROCK"),
+        (Connection::Vertex, "CLAUDE_CODE_USE_VERTEX"),
+        (Connection::Foundry, "CLAUDE_CODE_USE_FOUNDRY"),
+    ] {
+        assert!(connection.endpoint().is_none());
+        assert!(!connection.accepts_key("sk-ant-api-fake-key-for-connection-checks"));
+        let profile =
+            ClaudeCode::from_environment(connection, Path::new("acme"), |_| Some("acme".into()))
+                .unwrap();
+        {
+            let cmd = profile.command(Path::new("."));
+            let names: Vec<_> = cmd
+                .as_std()
+                .get_envs()
+                .map(|(k, _)| k.to_str().unwrap())
+                .collect();
+            assert!(names.contains(&flag));
+            assert_eq!(
+                names
+                    .iter()
+                    .filter(|k| k.starts_with("CLAUDE_CODE_USE_"))
+                    .count(),
+                1
+            );
+            assert!(!names.contains(&"ANTHROPIC_API_KEY"));
+            assert!(!names.contains(&"HTTPS_PROXY"));
+            assert_eq!(
+                names.contains(&"AWS_SECRET_ACCESS_KEY"),
+                connection == Connection::Bedrock
+            );
+            assert_eq!(
+                names.contains(&"GOOGLE_APPLICATION_CREDENTIALS"),
+                connection == Connection::Vertex
+            );
+            assert_eq!(
+                names.contains(&"ANTHROPIC_FOUNDRY_API_KEY"),
+                connection == Connection::Foundry
+            );
+        }
+    }
+}

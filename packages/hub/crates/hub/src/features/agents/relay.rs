@@ -1,55 +1,39 @@
-//! One foreground native turn and the pending input on its private protocol pipe.
-
-mod acp;
-mod adapter;
-mod claude;
-mod codex;
+//! Foreground execution lifetime, reporting, cancellation and relay I/O.
 #[cfg(test)]
 mod tests;
 mod transport;
-mod usage;
-
-pub(crate) use acp::AcpConfig;
-pub(crate) use adapter::AdapterConfig;
-
 use crate::features::agents::permission_mode::Selection;
 use crate::features::reporting::{Coverage, Measurement, Outcome, Tokens};
 use crate::features::tracing::{Capture, Launch, Tags};
 use crate::workspaces::{self, Error, Result, client::agent_terminal::Start};
-use adapter::{Context, ProtocolStart, RelayProtocol, Source};
-use canonic_mcp_kit::elicitation::{Relay, Requests, Response};
+use canonic_agent_kit::{
+    relay::{self, Client, PrecedingTurn, ProtocolStart, Turn},
+    terminal::Provider,
+};
+
+use canonic_mcp_kit::elicitation::{Requests, Response};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 use transport::Connection;
 
-/// How long Codex usage history may take to answer before the turn goes on
-/// without a usage baseline. It bounds that optional read, never the turn.
-const HISTORY_LIMIT: Duration = Duration::from_secs(2);
-/// The latest native request IDs kept to refuse a repeated one. A turn may ask
-/// any number of questions.
-const RECENT_REQUESTS: usize = 128;
-/// The declined requests a result lists; the total counts the rest.
-const LISTED_DECLINES: usize = 16;
-/// The longest request name a result repeats from the agent.
-const NAME_BYTES: usize = 128;
+fn protocol_error(cause: relay::Error) -> Error {
+    Error::new(&cause.code, cause.message)
+}
+const CLIENT: Client<'static> = Client {
+    name: "canonic-hub",
+    version: env!("CARGO_PKG_VERSION"),
+};
 
 pub(crate) struct Run {
     io: Connection,
-    protocol: Box<dyn RelayProtocol>,
+    turn: Turn,
     root: PathBuf,
     workspace: String,
     completed: Option<Outcome>,
-    seen: VecDeque<Value>,
-    questions: Relay<Source>,
-    /// Requests Hub answered with a refusal because it could not relay them.
-    declined: Vec<Value>,
-    declined_total: usize,
-    text: String,
     measurement: Option<Measurement>,
     report_id: Option<String>,
     report_has_baseline: bool,
@@ -58,11 +42,6 @@ pub(crate) struct Run {
     trace_fields: serde_json::Map<String, Value>,
     /// The permission mode Hub selected for a launch whose adapter supports one.
     permission_mode: Option<Selection>,
-}
-
-pub(super) struct PrecedingTurn {
-    pub(super) id: String,
-    pub(super) counters: Tokens,
 }
 
 pub(crate) struct Resume {
@@ -162,35 +141,48 @@ impl Run {
         tags: Tags,
         stop: &StopCheck,
     ) -> Result<Self> {
-        let config = super::adapter(&input.kind)
-            .ok()
-            .and_then(super::AgentAdapter::relay_config)
-            .ok_or_else(|| {
-                error(
-                    "agent_capability",
-                    "Input relay is not available for this agent kind",
-                )
-            })?;
+        let provider = Provider::from_id(&input.kind).ok_or_else(|| {
+            error(
+                "agent_capability",
+                "Input relay is not available for this agent kind",
+            )
+        })?;
         let mut trace_fields = serde_json::Map::new();
         let trace = begin_trace(root, input, resume.as_ref(), tags, &mut trace_fields);
         let trace_session = trace.as_ref().map(|trace| trace.session_id().to_owned());
         let measure = measurement.is_some() || trace.is_some();
         let report_id = measurement.as_ref().map(|capture| capture.id().to_owned());
-        let report_has_baseline =
-            input.kind != "codex" || resume.as_ref().is_none_or(|resume| resume.report_measured);
+        let report_has_baseline = provider != Provider::Codex
+            || resume.as_ref().is_none_or(|resume| resume.report_measured);
         let connection = workspaces::client::agent_terminal::open_protocol(
             root,
             input,
-            config.launch_arguments(input.model.as_deref()),
+            relay::launch_arguments(provider, input.model.as_deref()),
             &|| stop().is_some(),
         )
         .and_then(|session| {
             let permission_mode = session.permission_mode.clone();
             let checkout = session.checkout.clone();
-            Connection::new(root, session, config.filter(), measure, Arc::clone(stop))
-                .map(|io| (io, permission_mode, checkout))
+            let (resume, preceding) = resume.map_or((None, None), |resume| {
+                (Some(resume.session), resume.preceding)
+            });
+            let (turn, reader, init) = Turn::start(
+                provider,
+                &CLIENT,
+                session.execution.clone(),
+                ProtocolStart {
+                    prompt,
+                    model: input.model.clone(),
+                    resume,
+                    preceding,
+                    checkout,
+                    measure,
+                },
+            );
+            Connection::new(root, session, reader, Arc::clone(stop))
+                .map(|io| (io, permission_mode, turn, init))
         });
-        let (io, permission_mode, checkout) = match connection {
+        let (io, permission_mode, turn, init) = match connection {
             Ok(connection) => connection,
             Err(mut cause) => {
                 if cause.code == "request_cancelled"
@@ -213,29 +205,12 @@ impl Run {
                 return Err(cause);
             }
         };
-        let (resume, preceding) = resume.map_or((None, None), |resume| {
-            (Some(resume.session), resume.preceding)
-        });
-        let mut protocol = config.build(ProtocolStart {
-            prompt,
-            model: input.model.clone(),
-            resume,
-            preceding,
-            checkout,
-            measure,
-        });
-        let init = protocol.initialize();
         let mut run = Self {
             io,
-            protocol,
+            turn,
             root: root.to_owned(),
             workspace: input.workspace.clone(),
             completed: None,
-            seen: VecDeque::new(),
-            questions: Relay::default(),
-            declined: Vec::new(),
-            declined_total: 0,
-            text: String::new(),
             measurement,
             report_id,
             report_has_baseline,
@@ -254,13 +229,15 @@ impl Run {
         if self.completed != Some(Outcome::Completed) {
             return None;
         }
-        self.protocol
-            .resumable(&self.root, &self.workspace, self.io.observation())
-            .map(|mut resume| {
-                resume.trace_session.clone_from(&self.trace_session);
-                resume.report_measured = self.report_id.is_some();
-                resume
-            })
+        self.turn.resumable().map(|resume| Resume {
+            root: self.root.clone(),
+            workspace: self.workspace.clone(),
+            kind: resume.kind,
+            session: resume.session,
+            preceding: resume.preceding,
+            trace_session: self.trace_session.clone(),
+            report_measured: self.report_id.is_some(),
+        })
     }
 
     /// Drain already observable resolutions and replies before publishing or settling input.
@@ -289,29 +266,20 @@ impl Run {
                 return Ok(Some(result));
             }
             if let Some(stop) = self.io.stop() {
-                if let Some(outcome) = self.protocol.finish_on_stop() {
+                if let Some(outcome) = self.turn.finish_on_stop() {
                     self.completed = Some(outcome);
                     continue;
                 }
                 return Err(stop.error());
             }
-            let tick = {
-                let mut ctx = Context {
-                    io: &mut self.io,
-                    questions: &mut self.questions,
-                    text: &mut self.text,
-                    measurement: &mut self.measurement,
-                };
-                self.protocol.on_tick(Instant::now(), &mut ctx)?
-            };
-            if let Some(outcome) = tick {
+            if let Some(outcome) = self.step(None, Instant::now())? {
                 self.completed = Some(outcome);
                 continue;
             }
             let frame = match self.io.receive(std::mem::take(&mut wait)) {
                 Ok(frame) => frame,
                 Err(err) => {
-                    if let Some(outcome) = self.protocol.on_disconnect() {
+                    if let Some(outcome) = self.turn.on_disconnect() {
                         self.completed = Some(outcome);
                         continue;
                     }
@@ -335,7 +303,7 @@ impl Run {
     /// The finished turn's result, before its measurement settles.
     fn result(&self, outcome: Outcome) -> Value {
         let mut result = json!({"execution":self.io.execution(),"workspace_id":self.workspace,
-            "outcome":outcome,"text":self.text});
+            "outcome":outcome,"text":self.turn.text()});
         if let Some(report_id) = &self.report_id {
             result["report_id"] = json!(report_id);
         }
@@ -352,17 +320,22 @@ impl Run {
     /// The requests Hub declined during the turn, when there were any.
     fn declines(&self) -> serde_json::Map<String, Value> {
         let mut fields = serde_json::Map::new();
-        if self.declined_total > 0 {
-            fields.insert("declined_requests".into(), json!(self.declined));
-            fields.insert("declined_requests_total".into(), json!(self.declined_total));
+        if self.turn.declined_total() > 0 {
+            fields.insert(
+                "declined_requests".into(),
+                json!(self.turn.declined_requests()),
+            );
+            fields.insert(
+                "declined_requests_total".into(),
+                json!(self.turn.declined_total()),
+            );
         }
         fields
     }
 
     pub(crate) fn settle(&mut self, key: &str, response: &Response) -> Result<()> {
-        if let Some(source) = self.questions.settle(key) {
+        if let Some(reply) = self.turn.settle(key, response) {
             self.observe_wait(Instant::now());
-            let reply = self.protocol.format_response(source, response);
             if let Err(error) = self.io.send(&reply) {
                 return Err(self.fail(error));
             }
@@ -374,12 +347,12 @@ impl Run {
         if self.completed.is_some() {
             "Finalizing the agent result"
         } else {
-            self.protocol.progress()
+            self.turn.progress()
         }
     }
 
     pub(crate) fn questions(&self) -> Option<Requests> {
-        self.questions.requests()
+        self.turn.questions()
     }
 
     pub(crate) fn reject_input(&mut self, message: &str) -> Error {
@@ -390,70 +363,33 @@ impl Run {
         self.fail(cause)
     }
 
-    fn frame(&mut self, frame: &Value, at: Instant) -> Result<()> {
-        if let Some(id) = self.protocol.request_id(frame).cloned() {
-            self.offer(frame, &id)?;
-        } else {
-            let outcome = {
-                let mut ctx = Context {
-                    io: &mut self.io,
-                    questions: &mut self.questions,
-                    text: &mut self.text,
-                    measurement: &mut self.measurement,
-                };
-                self.protocol.handle_frame(frame, at, &mut ctx)?
-            };
-            if let Some(outcome) = outcome {
-                self.completed = Some(outcome);
-            }
+    fn step(&mut self, frame: Option<&Value>, at: Instant) -> Result<Option<Outcome>> {
+        let outcome = self
+            .turn
+            .advance(frame, at, |value| {
+                self.io.send(value).map_err(|err| relay::Error {
+                    code: err.code,
+                    message: err.message,
+                })
+            })
+            .map_err(protocol_error)?;
+        if let Some(measurement) = &mut self.measurement
+            && let Some(end) = self.turn.ended_at()
+        {
+            measurement.end_at(end);
         }
+        Ok(outcome)
+    }
+    fn frame(&mut self, frame: &Value, at: Instant) -> Result<()> {
+        self.completed = self.step(Some(frame), at)?;
         self.observe_wait(at);
         Ok(())
     }
-
     fn observe_wait(&mut self, at: Instant) {
         if let Some(measurement) = &mut self.measurement {
-            measurement.wait_at(self.questions.first().is_some(), at);
+            measurement.wait_at(self.turn.first_question().is_some(), at);
         }
     }
-
-    fn offer(&mut self, frame: &Value, id: &Value) -> Result<()> {
-        if self.seen.contains(id) {
-            return Err(error(
-                "agent_protocol",
-                &format!("Native request ID repeated by {}", request_name(frame)),
-            ));
-        }
-        if self.seen.len() == RECENT_REQUESTS {
-            self.seen.pop_front();
-        }
-        self.seen.push_back(id.clone());
-        let question = workspaces::model::id()
-            .map_err(|_| "Cannot create input identity")
-            .and_then(|url_id| {
-                self.protocol
-                    .parse_request(frame, id, self.io.execution(), &url_id)
-            });
-        let result = question.and_then(|(source, question)| {
-            self.questions
-                .offer(source, question)
-                .map_err(|_| "Hub relay input capacity is exhausted")
-        });
-        if let Err(reason) = result {
-            // A refusal approves nothing, so the agent can carry on without
-            // what it asked for. The result says what was declined, and so does
-            // the error if this reply can't be sent.
-            self.declined_total += 1;
-            if self.declined.len() < LISTED_DECLINES {
-                self.declined
-                    .push(json!({"request":request_name(frame),"reason":reason}));
-            }
-            let reply = self.protocol.format_error(id, reason);
-            self.io.send(&reply)?;
-        }
-        Ok(())
-    }
-
     fn finish_measurement(&mut self, outcome: Outcome, wait: bool) -> Result<()> {
         let measurement = self.measurement.take();
         let trace = self.trace.take();
@@ -461,7 +397,7 @@ impl Run {
             return Ok(());
         }
         self.io.shutdown();
-        let (tokens, coverage, model) = self.protocol.finish_usage(outcome, self.io.observation());
+        let (tokens, coverage, model) = self.turn.finish_usage(outcome);
         if let Some(trace) = trace
             && let Err(error) = trace.finish(outcome, coverage, tokens, model.as_deref())
         {
@@ -502,21 +438,6 @@ impl Run {
     }
 }
 
-/// What the agent asked for, in its own protocol's terms.
-fn request_name(frame: &Value) -> String {
-    let request = &frame["request"];
-    let name = frame["method"]
-        .as_str()
-        .or_else(|| request["subtype"].as_str())
-        .unwrap_or("unknown");
-    let mut name = match request["tool_name"].as_str() {
-        Some(tool) => format!("{name} {tool}"),
-        None => name.to_owned(),
-    };
-    name.truncate(name.floor_char_boundary(NAME_BYTES));
-    name
-}
-
 fn error_outcome(cause: &Error) -> Outcome {
     match cause.code.as_str() {
         "request_cancelled" | "agent_stopped" => Outcome::Cancelled,
@@ -534,7 +455,7 @@ impl Drop for Run {
         // this best-effort settlement itself is interrupted.
         let outcome = self
             .completed
-            .or_else(|| self.protocol.on_disconnect())
+            .or_else(|| self.turn.on_disconnect())
             .unwrap_or(Outcome::Interrupted);
         let _ = self.finish_measurement(outcome, false);
     }

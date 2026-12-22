@@ -2,7 +2,18 @@
 //! checkout's tool calls and Claude Code will run its hooks. Required
 //! enforcement must be ready before launch.
 
-mod claude_hooks;
+use canonic_agent_kit::terminal::claude_hooks;
+use std::path::PathBuf;
+/// The folder standing in for `/` when locating managed settings: a fixture
+/// folder from `HUB_TEST_CLAUDE_MANAGED_ROOT` in debug builds only.
+fn managed_root() -> PathBuf {
+    if cfg!(debug_assertions)
+        && let Some(root) = std::env::var_os("HUB_TEST_CLAUDE_MANAGED_ROOT")
+    {
+        return root.into();
+    }
+    PathBuf::from("/")
+}
 
 use crate::integrations::{
     agent_config::publication::checkout::{
@@ -79,7 +90,9 @@ impl Selection {
         let user_settings = claude_user_config_dir()
             .ok()
             .map(|profile| profile.settings_dir().join("settings.json"));
-        if let Some(found) = claude_hooks::suppression(checkout, user_settings.as_deref()) {
+        if let Some(found) =
+            claude_hooks::suppression(&managed_root(), checkout, user_settings.as_deref())
+        {
             return Ok(Some(Self::HostDefault(Reason::HooksSuppressed(found))));
         }
         Ok(Some(Self::Auto(arguments)))

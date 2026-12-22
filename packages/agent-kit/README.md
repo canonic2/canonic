@@ -1,6 +1,6 @@
 # Agent Kit
 
-Register your application's MCP server in coding agents' native configuration.
+Register MCP servers, launch coding agents and handle their tool requests.
 
 `canonic-agent-kit` gives Rust applications a shared setup flow: choose agents,
 review configuration changes, and install, repair or remove the entries your
@@ -44,6 +44,20 @@ configuration is written; publication alone does not establish a live connection
   your application's authorization flow.
 - **Configuration primitives:** use the document codecs and storage APIs when
   your application owns the complete workflow.
+
+## Work with a coding agent
+
+[Integrate coding agents](docs/coding-agents.md) covers terminal launches,
+foreground turns, workspace trust, MCP approvals and subagent observations.
+You can enable relay, connected control, native MCP editing, skill rendering
+and linting independently.
+
+## Connect to a model
+
+The optional `sessions` feature supports Claude Code turns and direct Messages
+API destinations for Anthropic, Kimi Code and Kimi Platform. See
+[Model sessions](docs/sessions.md) for choosing an account, receiving output
+and handling client tools. Registration alone requires no model credentials.
 
 ## Documentation
 

@@ -16,32 +16,7 @@ pub(crate) enum Verification {
     Unavailable,
 }
 
-/// Normalized host status of an agent's thread.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Status {
-    #[default]
-    Unknown,
-    Idle,
-    Working,
-    WaitingUser,
-    WaitingApproval,
-    Interrupted,
-    Failed,
-    Archived,
-    Missing,
-}
-
-impl Status {
-    /// Whether a message to this agent goes to its active turn.
-    pub(crate) fn active(self) -> bool {
-        matches!(
-            self,
-            Self::Working | Self::WaitingUser | Self::WaitingApproval
-        )
-    }
-}
-
+pub(crate) use canonic_agent_kit::control::Status;
 /// Hub's own state of an agent record.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -197,12 +172,7 @@ pub(crate) struct Input {
     pub(crate) project: Option<std::path::PathBuf>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub(crate) struct Capability {
-    pub(crate) status: &'static str,
-    pub(crate) reason: &'static str,
-}
-pub(crate) type Capabilities = BTreeMap<&'static str, Capability>;
+pub(crate) use canonic_agent_kit::terminal::{Capabilities, Capability};
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct HostInfo {

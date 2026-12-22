@@ -1,15 +1,12 @@
 //! Skill source resolution and native bundle preparation. Publication and
 //! durable ownership remain with the shared agent-configuration publisher.
 
-mod adapters;
-mod error;
 pub mod model;
 mod plan;
 mod render;
 mod yaml;
 
-pub use adapters::Adapter;
-pub use error::{Error, Result};
+pub use canonic_agent_kit::skills::{Adapter, Error, File, Result, invalid, path_key, safe_path};
 pub use render::Budget;
 pub use yaml::{MAX_FILE as MAX_SOURCE_BYTES, value as yaml_value};
 
@@ -18,17 +15,7 @@ const FILE_LIMIT: usize = 16 * 1024 * 1024;
 
 use crate::model::{Manifest, Settings, Values};
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::{Component, Path},
-};
-use unicode_normalization::UnicodeNormalization;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct File {
-    pub bytes: Vec<u8>,
-    pub execute_bits: u32,
-}
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bundle {
@@ -49,6 +36,19 @@ pub struct Skill {
 }
 
 impl Skill {
+    fn native(&self) -> canonic_agent_kit::skills::Metadata<'_> {
+        let m = &self.manifest;
+        canonic_agent_kit::skills::Metadata {
+            name: &m.name,
+            description: &m.description,
+            license: m.license.as_deref(),
+            compatibility: m.compatibility.as_deref(),
+            metadata: &m.metadata,
+            invocation: &m.invocation,
+            arguments: &m.arguments,
+            extensions: &m.extensions,
+        }
+    }
     #[must_use]
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
@@ -63,11 +63,6 @@ impl Skill {
     pub fn private(&self) -> bool {
         self.private
     }
-}
-
-#[must_use]
-pub fn invalid(id: &str, field: &str, message: &str) -> Error {
-    Error::invalid(format!("skill {id}"), field, message)
 }
 
 #[must_use]
@@ -87,50 +82,6 @@ fn identifier(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-}
-
-pub fn safe_path(path: &str) -> Result<()> {
-    if path.is_empty()
-        || path.contains('\\')
-        || path.contains(':')
-        || path.contains(['<', '>', '"', '|', '?', '*'])
-        || path.chars().any(char::is_control)
-        || path
-            .split('/')
-            .any(|p| p.is_empty() || p.ends_with('.') || p.ends_with(' '))
-        || !Path::new(path)
-            .components()
-            .all(|p| matches!(p, Component::Normal(_)))
-    {
-        return Err(invalid(
-            "bundle",
-            "path",
-            "expected a normalized bundle-relative path",
-        ));
-    }
-    for part in path.split('/') {
-        let stem = part
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_uppercase();
-        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4
-                && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && matches!(stem.as_bytes()[3], b'1'..=b'9'))
-        {
-            return Err(invalid("bundle", "path", "reserved native path"));
-        }
-    }
-    Ok(())
-}
-
-pub fn path_key(path: &str) -> String {
-    path.nfc()
-        .flat_map(char::to_uppercase)
-        .collect::<String>()
-        .nfc()
-        .collect()
 }
 
 fn frontmatter<'a>(text: &'a str, id: &str) -> Result<(Option<Value>, &'a str)> {
@@ -322,7 +273,7 @@ fn validate(skill: &Skill, packages: &[String], known_hosts: &[String]) -> Resul
             "description must contain 1–1024 bytes",
         ));
     }
-    adapters::validate_extensions(skill)?;
+    canonic_agent_kit::skills::validate_extensions(&skill.native())?;
     let extension_hosts: Vec<_> = m.extensions.keys().cloned().collect();
     for hosts in m.agents.iter().chain(std::iter::once(&extension_hosts)) {
         let mut seen = BTreeSet::new();

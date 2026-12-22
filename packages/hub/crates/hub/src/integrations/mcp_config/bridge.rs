@@ -9,7 +9,9 @@ use super::Client;
 use crate::integrations::mcp_auth::passthrough::Address;
 use crate::integrations::mcp_project;
 use anyhow::{Context, Result};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::{fmt::Write, path::Path};
 
 /// The port committed passthrough entries use.
@@ -56,6 +58,10 @@ impl BridgeArgs {
     /// entry carries no OAuth client settings; the agent registers with Hub.
     pub(crate) fn entry_running(&self, client: Client, command: &str) -> Value {
         let url = self.passthrough_url();
+        client.header_entry(&url, &Self::helper(command))
+    }
+
+    pub(crate) fn helper(command: &str) -> String {
         // The helper is one command line, and agents differ in how they split
         // it, so a path that needs quoting falls back to `hub` from `PATH`.
         let plain = |c: char| c.is_alphanumeric() || r"/\:._-+@~".contains(c);
@@ -64,14 +70,10 @@ impl BridgeArgs {
         } else {
             "hub"
         };
-        let helper = format!("{command} {HELPER}");
-        match client {
-            Client::Claude => json!({"type": "http", "url": url, "headersHelper": helper}),
-            Client::Codex => json!({"url": url, "http_headers_helper": helper}),
-        }
+        format!("{command} {HELPER}")
     }
 
-    fn passthrough_url(&self) -> String {
+    pub(crate) fn passthrough_url(&self) -> String {
         self.address()
             .map_or_else(|_| self.url.clone(), |address| address.url(PORT))
     }
@@ -295,60 +297,7 @@ pub(crate) fn project_ids_matching(
     Ok(ids)
 }
 
-/// Codex `mcp_servers` tables as JSON values with their keys.
-pub(crate) fn codex_entries(bytes: &[u8]) -> Result<Vec<(String, Value)>> {
-    let text = std::str::from_utf8(bytes).context("Invalid Codex configuration encoding")?;
-    let doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|_| anyhow::anyhow!("Invalid Codex configuration"))?;
-    let Some(servers) = doc
-        .get("mcp_servers")
-        .and_then(toml_edit::Item::as_table_like)
-    else {
-        return Ok(Vec::new());
-    };
-    Ok(servers
-        .iter()
-        .map(|(key, item)| (key.to_owned(), toml_value(item)))
-        .collect())
-}
-
-/// A TOML item as JSON, for comparing entries independently of their encoding.
-pub(crate) fn toml_value(item: &toml_edit::Item) -> Value {
-    match item {
-        toml_edit::Item::None => Value::Null,
-        toml_edit::Item::Value(value) => toml_scalar(value),
-        toml_edit::Item::Table(table) => Value::Object(
-            table
-                .iter()
-                .map(|(key, item)| (key.to_owned(), toml_value(item)))
-                .collect(),
-        ),
-        toml_edit::Item::ArrayOfTables(tables) => Value::Array(
-            tables
-                .iter()
-                .map(|table| toml_value(&toml_edit::Item::Table(table.clone())))
-                .collect(),
-        ),
-    }
-}
-
-fn toml_scalar(value: &toml_edit::Value) -> Value {
-    match value {
-        toml_edit::Value::String(text) => json!(text.value()),
-        toml_edit::Value::Integer(number) => json!(number.value()),
-        toml_edit::Value::Float(number) => json!(number.value()),
-        toml_edit::Value::Boolean(flag) => json!(flag.value()),
-        toml_edit::Value::Datetime(time) => json!(time.value().to_string()),
-        toml_edit::Value::Array(items) => Value::Array(items.iter().map(toml_scalar).collect()),
-        toml_edit::Value::InlineTable(table) => Value::Object(
-            table
-                .iter()
-                .map(|(key, value)| (key.to_owned(), toml_scalar(value)))
-                .collect(),
-        ),
-    }
-}
+pub(crate) use canonic_agent_kit::native_mcp::codex_entries;
 
 /// A new random (version 4) UUID.
 pub(crate) fn new_project_id() -> Result<String> {

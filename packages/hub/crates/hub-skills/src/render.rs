@@ -17,12 +17,7 @@ use std::{
 mod admission;
 mod functions;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Segment {
-    Text(String),
-    Argument(String),
-}
-
+pub(crate) use canonic_agent_kit::skills::Segment;
 pub(crate) type Variables = BTreeMap<String, Value>;
 
 fn weight(value: &Value) -> usize {

@@ -790,6 +790,8 @@ fn process_run_identity_query_failure_reports_safe_retry() {
                     Err(error) => panic!("{error}"),
                 }
             };
+            // On macOS the accepted socket inherits the listener's nonblocking mode.
+            stream.set_nonblocking(false).unwrap();
             stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
             let request: Control =
                 canonic_process_kit::frame::read_json(&mut stream, 4096).unwrap();

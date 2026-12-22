@@ -2102,13 +2102,13 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
     // Claude Code settings that skip project hooks leave the mode to the host,
     // naming the setting and the file that holds it.
     set_shield(shield("enabled", false));
-    let managed = home.join("managed/Library/Application Support/ClaudeCode");
-    fs::create_dir_all(&managed).unwrap();
-    let managed = managed.join("managed-settings.json");
+    let settings_dir = home.join("managed/Library/Application Support/ClaudeCode");
+    fs::create_dir_all(&settings_dir).unwrap();
+    let policy_settings = settings_dir.join("managed-settings.json");
     let user = home.join(".claude/settings.json");
     for (file, settings, launch, layer) in [
         (
-            &managed,
+            &policy_settings,
             json!({"allowManagedHooksOnly": true}),
             3,
             "managed",
