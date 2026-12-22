@@ -67,9 +67,10 @@ fn base() -> Value {
         object(json!({"glob":string(4096)}), &["glob"]),
         object(json!({"regex":string(4096)}), &["regex"]),
         object(json!({"not":reference("text")}), &["not"]),
+        object(json!({"ignore_case":reference("text")}), &["ignore_case"]),
     ]);
     text["description"] = json!(
-        "Text matcher: a literal string or an exact, prefix, one_of, glob, regex or not object. not matches a present value that its inner matcher does not match. This is not a filesystem path predicate."
+        "Text matcher: a literal string or an exact, prefix, one_of, glob, regex, not or ignore_case object. not matches a present value that its inner matcher does not match. ignore_case compares a literal string, exact, prefix or one_of without regard to ASCII letter case. This is not a filesystem path predicate."
     );
     let mut path_ref = one_of(vec![
         object(

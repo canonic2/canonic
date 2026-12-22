@@ -41,6 +41,8 @@ pub(crate) const UNKNOWN_OPTIONS: &str = "unknown-options-v1";
 pub(crate) const OPTION_ABBREVIATIONS: &str = "option-abbreviations-v1";
 /// Text selectors of the form `{not: SELECTOR}`.
 pub(crate) const NEGATED_SELECTORS: &str = "negated-selectors-v1";
+/// Text selectors of the form `{ignore_case: SELECTOR}`.
+pub(crate) const IGNORE_CASE_SELECTORS: &str = "ignore-case-selectors-v1";
 /// Leading option phases also parsed between prefix words.
 pub(crate) const INTERLEAVED_LEADING: &str = "interleaved-leading-v1";
 pub(crate) const FIELD_NEGATION: &str = "field-negation-v1";
@@ -826,6 +828,7 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                     "glob" => Some("glob-v1"),
                     "regex" => Some("regex-v1"),
                     "not" => Some(NEGATED_SELECTORS),
+                    "ignore_case" => Some(IGNORE_CASE_SELECTORS),
                     "reaches" => Some("path-reaches-v1"),
                     "root" | "cwd" | "sources" | "destination" | "targets" | "within"
                     | "outside" => Some("location-v1"),

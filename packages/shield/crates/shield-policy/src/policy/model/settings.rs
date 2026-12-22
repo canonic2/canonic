@@ -601,6 +601,9 @@ impl Declaration {
             if inner.is_some() {
                 result.insert(crate::policy::rules::NEGATED_SELECTORS.into());
             }
+            if inner.unwrap_or(selector).get("ignore_case").is_some() {
+                result.insert(crate::policy::rules::IGNORE_CASE_SELECTORS.into());
+            }
             for (kind, capability) in [("regex", "regex-v1"), ("glob", "glob-v1")] {
                 if selector.get(kind).or_else(|| inner?.get(kind)).is_some() {
                     result.insert(capability.into());
@@ -999,7 +1002,7 @@ pub(crate) fn substitute(
 ) -> Result<Usage, Error> {
     if optional_reference(value).is_some() {
         return Err(Error::Contract(
-            "unset: any applies only to an option value's match",
+            "unset: any must be an option value's whole match",
         ));
     }
     if let Some(usage) = substitute_joined(value, domain, resolve, unset, sample)? {

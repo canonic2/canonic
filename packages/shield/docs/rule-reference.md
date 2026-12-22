@@ -74,12 +74,18 @@ Rule order does not determine precedence. See
 | `{glob: '*.txt'}` | A glob against one field; `*` does not cross a path separator. |
 | `{regex: 'get|describe'}` | A regex against the entire field, not a substring search. |
 | `{not: {one_of: [prod, admin]}}` | A present value the inner selector does not match. |
+| `{ignore_case: acme/web}` | The inner literal, `exact`, `prefix` or `one_of` in any mix of upper and lower case, such as `Acme/Web`. |
 
 Selectors do not expand an argument into additional arguments. The shell command
 `acme-check "two words"` has one argument containing a space, not two arguments.
 Glob and regex selectors require their respective capabilities; `not` requires
 `negated-selectors-v1`. A `not` selector never matches a missing value, so pair
 it with `require_all` when the option must be present.
+
+Matching is case-sensitive. Use `ignore_case`, which requires
+`ignore-case-selectors-v1`, only for names that the service itself compares
+without case, such as a GitHub `OWNER/REPO`. It covers the letters A to Z and
+doesn't accept a glob or regex; start a regex with `(?i)` instead.
 
 ## Argument selectors
 
@@ -646,6 +652,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `unknown-options-v1` | `unknown_options: skip` in an options grammar. |
 | `option-abbreviations-v1` | `long_abbreviations: true` in an option phase. |
 | `negated-selectors-v1` | `not` text selectors. |
+| `ignore-case-selectors-v1` | `ignore_case` text selectors. |
 
 An argv rule with an argument selector needs `structured-rules-v1` and
 `argument-rules-v1`. Add `location-v1` for a cwd predicate and `requirements-v1`

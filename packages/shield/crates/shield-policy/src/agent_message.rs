@@ -56,6 +56,7 @@ pub fn failure(explanation: &Value) -> Option<String> {
             return Some(format!("Missing required field: {pointer}."));
         }
         let expected = &field["expected"]["text"];
+        let expected = expected.get("ignore_case").unwrap_or(expected);
         if let Some(value) = expected
             .as_str()
             .or_else(|| expected.get("exact").and_then(Value::as_str))
@@ -557,6 +558,23 @@ mod tests {
         explanation["requirement_checks"][0]["evidence"]["resource"]["path"] = json!(".agents");
         explanation["requirement_checks"][0]["code"] = json!("location_outside");
         assert!(resource_failure(&explanation).is_none());
+    }
+
+    #[test]
+    fn field_mismatches_name_the_expected_text() {
+        for expected in [
+            json!("acme"),
+            json!({"exact":"acme"}),
+            json!({"ignore_case":"acme"}),
+            json!({"ignore_case":{"exact":"acme"}}),
+        ] {
+            let explanation = json!({"requirement_checks":[{
+                "code":"field_mismatch", "status":"unmet",
+                "evidence":{"fields":[{"code":"field_mismatch", "pointer":"/owner",
+                    "expected":{"text":expected}}]}
+            }]});
+            assert_eq!(failure(&explanation).unwrap(), "/owner must be acme.");
+        }
     }
 
     #[test]
