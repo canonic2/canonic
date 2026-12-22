@@ -45,6 +45,13 @@ configuration is written; publication alone does not establish a live connection
 - **Configuration primitives:** use the document codecs and storage APIs when
   your application owns the complete workflow.
 
+## Connect to a model
+
+The optional `sessions` feature supports Claude Code turns and direct Messages
+API destinations for Anthropic, Kimi Code and Kimi Platform. See
+[Model sessions](docs/sessions.md) for choosing an account, receiving output
+and handling client tools. Registration alone requires no model credentials.
+
 ## Documentation
 
 - [Quick start](docs/getting-started.md) prints a proposed registration.

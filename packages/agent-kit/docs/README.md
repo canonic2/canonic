@@ -11,6 +11,9 @@ library reviews, writes, repairs and removes only the entries it owns.
 
 ## Guides
 
+- [Model sessions](sessions.md) covers direct Messages destinations and
+  native Claude Code turns with client-owned tools.
+
 - <a id="integrate-your-server"></a>[Set up your server](server-setup.md) shows
   how to add guided setup to your application, choose tool approvals, publish a
   prompt hook, and review or apply a plan yourself.

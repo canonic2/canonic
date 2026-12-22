@@ -1,4 +1,4 @@
-//! Owned native MCP registration, review, discovery and configuration codecs.
+//! Owned native MCP registration, discovery, configuration codecs and optional model sessions.
 pub mod access;
 mod agents;
 pub mod claude;
@@ -9,6 +9,8 @@ pub mod entries;
 pub mod hooks;
 mod inputs;
 mod preflight;
+#[cfg(feature = "sessions")]
+pub mod sessions;
 pub mod storage;
 mod workflow;
 

@@ -9,7 +9,12 @@ description = "Owned native agent registration and configuration editing"
 repository = "https://github.com/canonic2/canonic"
 include = ["/src", "/examples", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
+[features]
+sessions = ["dep:tokio", "dep:getrandom"]
+
 [dependencies]
+getrandom = { version = "0.4", optional = true }
+tokio = { version = "1", optional = true, features = ["io-util", "process", "time", "rt"] }
 canonic-tui-kit = { path = "../tui-kit", version = "0.6.0" }
 clap = { version = "4.6", features = ["derive"] }
 dirs = "7.0"
