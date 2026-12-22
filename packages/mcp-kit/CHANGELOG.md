@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.34.0
+
+- **Breaking:** `ElicitationPolicy::max_rounds` is an `Option<u8>`. Pass `Some(n)` to keep a limit within 1–64, or `None` for no limit, such as when a handler relays another program's questions. The default stays at eight rounds.
+- Argument errors for a tagged union, such as an object selected by its `action` field, describe the variant the tag selects instead of a general mismatch.
+- When an object only lacks fields that its union variants require, the error names them, such as `arguments.options requires width and scale, or device`.
+
 ## 0.33.0
 
 - **Breaking:** `Tool` has a new public `approval` field. Code that builds `Tool` with a struct literal must set it, or use `Tool::new` and `Tool::with_approval`.
