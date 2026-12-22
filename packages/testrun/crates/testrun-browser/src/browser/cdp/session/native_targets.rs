@@ -527,6 +527,7 @@ async fn native_page_reads_preserve_semantic_locators_and_document_fences() {
             assert_eq!(shadow["result"]["value"],"Shadow action");
             let duplicate = worker.execute_one(id,read(Some(Locator::Role {role:"button".into(),name:Some("Duplicate".into()),exact:true,regex:false}),Read::Text),Instant::now()+Duration::from_secs(10)).await.unwrap_err();
             assert_eq!(duplicate.code,"AMBIGUOUS_LOCATOR");
+            assert_eq!(duplicate.partial.unwrap()["matches"][1]["name"],"Duplicate");
             let count = worker.execute_one(id,read(Some(Locator::Css {selector:"button".into()}),Read::Count),Instant::now()+Duration::from_secs(10)).await.unwrap();
             assert_eq!(count["result"]["value"],3);
             read_frames_and_waits(&mut worker,id,page).await;

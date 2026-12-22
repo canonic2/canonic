@@ -278,8 +278,8 @@ Standalone condition waits keep status, cancellation and ordinary operations
 responsive. A batch keeps its steps in order and can be inspected with an
 independent `page_read` while it waits. Chrome geometry reads stay in ordinary
 order because they produce an input observation. A locator wait that times
-out after observing zero matches reports `locatorMatched: false` and suggests
-checking the locator and frame. Dialogs and chooser responses use a reserved
+out after observing zero matches reports `locatorMatched: false` with similar
+elements in `candidates`. Dialogs and chooser responses use a reserved
 lane. Visible/hidden conditions account for iframe ancestors, including
 cross-site frames.
 
@@ -657,6 +657,34 @@ navigation. It doesn't need the acted-on element to still exist.
 Use a postcondition when you need to verify the effect. A batch stopped by
 `AMBIGUOUS_LOCATOR` returns the earlier results and the zero-based `failedIndex`.
 Narrow that step before continuing from it.
+
+`name` on `role` and `text` on the text-based kinds match any part of the text,
+ignoring case, so `Create` also matches **Create and add another**. Set
+`exact: true` to match the whole text. For a `label`, that includes a required
+marker or help text inside the `<label>`. A `label` locator finds the field a
+label belongs to, so it matches nothing when the `<label>` has no associated
+field.
+
+When a locator doesn't lead to one usable element, the failure's `result` says
+what the page showed (`result.partial` for a batch step):
+
+| Field | Meaning |
+| --- | --- |
+| `matchCount` | How many elements matched |
+| `scopeMatchCount` | How many elements the `within` parent matched |
+| `matches` | Up to five matches of an ambiguous locator, each with `tag`, `role`, `name` and `visible` |
+| `candidates` | When nothing matched, up to five similar elements. A label also has `hasControl` |
+| `waitingFor` | What the one match lacked for the action: `attached`, `visible`, `stable`, `enabled`, `editable`, `in_viewport` or `uncovered` |
+| `coveredBy` | The element over the match, for `uncovered` |
+| `hint` | How to change the locator |
+
+The page is read again just after the failure, so it can have changed since. The
+fields are missing when it can't be read within a second or no longer shows the
+failure. Names come from the page and leave out what its fields contain.
+`dispatchCompleted: false` means the action ended before sending any input, so
+you can correct it and send it again. Firefox and WebKit find a drag's target
+after the drag starts, so an ambiguous target there ends as `OUTCOME_UNKNOWN`
+with `matches`.
 
 Set `capture.outputPath` on `page_screenshot` to save the image directly
 in an existing evidence directory. For example, use

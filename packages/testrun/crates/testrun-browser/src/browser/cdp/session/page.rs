@@ -1,6 +1,7 @@
 //! Document-scoped browser execution and bounded semantic reads.
 use super::*;
-use crate::browser::page::{Locator, Read};
+use crate::browser::page::{Action, Locator, Read};
+use crate::browser::reading;
 
 pub(super) const WORLD: &str = "canonic.testrun.page.v1";
 pub(super) const INITIALIZATION: &str = concat!(
@@ -255,6 +256,43 @@ impl Worker {
         query_result(result)
     }
 
+    /// Adds what the document shows about `locator` to the error it caused. The
+    /// operation has already failed, so this read keeps its own short deadline
+    /// and leaves the error as it was when the document cannot answer.
+    pub(super) async fn explained(
+        &mut self,
+        scope: &Scope,
+        locator: &Locator,
+        action: Option<&Action>,
+        error: Error,
+    ) -> Error {
+        if !reading::locator_failed(&error) {
+            return error;
+        }
+        let Some(options) = reading::explanation(locator, action) else {
+            return error;
+        };
+        // A pending dialog blocks script in the document until it is answered.
+        if self.index.route(scope.world, Some(Kind::World)).is_err()
+            || self.dialog_on(&scope.session).is_some()
+        {
+            return error;
+        }
+        let reply = self
+            .responsive_call(
+                Some(&scope.session),
+                "Runtime.evaluate",
+                json!({"expression":query_expression(options),"uniqueContextId":scope.unique,"returnByValue":true,"awaitPromise":true}),
+                Lane::Ordinary,
+                Instant::now() + reading::EXPLANATION_TIME,
+            )
+            .await;
+        match reply {
+            Ok(mut reply) => reading::explained(error, reply["result"]["value"].take()),
+            Err(_) => error,
+        }
+    }
+
     pub(super) async fn frame_enter(
         &mut self,
         id: Uuid,
@@ -277,7 +315,10 @@ impl Worker {
                 deadline.max(Instant::now() + Duration::from_secs(1)),
             )
             .await;
-        let result = result?;
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => return Err(self.explained(&scope, &locator, None, error).await),
+        };
         cleanup?;
         Ok(result)
     }
@@ -355,8 +396,14 @@ impl Worker {
                 json!({"selector":selector,"read":read,"maxBytes":max_bytes,"frame":scope.frame}),
                 deadline,
             )
-            .await?;
-        let result = crate::browser::reading::with_narrowing_hint(result);
+            .await;
+        let result = match (result, &locator) {
+            (Err(error), Some(locator)) => {
+                return Err(self.explained(&scope, locator, None, error).await);
+            }
+            (result, _) => result?,
+        };
+        let result = reading::with_narrowing_hint(result);
         let observation = if matches!(read, Read::Geometry) && frame.is_none() {
             Some(self.inputs.observe(
                 page,

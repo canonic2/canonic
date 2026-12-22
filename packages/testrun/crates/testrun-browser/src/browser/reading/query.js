@@ -1,5 +1,20 @@
 // Shared pinned locator/condition semantics; Rust owns document routing and bounds.
-async (injected, read, options, bound, geometry) => {
+async (injected, read, options, bound, geometry, explain) => {
+  // What keeps an element from receiving the action, or null when it is ready.
+  const blocked = async (element, action) => {
+    const pointer=['click','double_click','hover','check','drag'].includes(action.kind);
+    const states=pointer?['visible','stable',...(action.kind==='hover'?[]:['enabled'])]:['fill','clear'].includes(action.kind)?['visible','enabled','editable']:[];
+    if(pointer)element.scrollIntoView({block:'center',inline:'center'});
+    const missing=await injected.checkElementStates(element,states,true);
+    if(missing)return {waitingFor:missing.missingState||'attached'};
+    if(!pointer)return null;
+    // An inline element can wrap: the union's center may hit another control.
+    const box=Array.from(element.getClientRects(),rect=>({left:Math.max(0,rect.left),right:Math.min(innerWidth,rect.right),top:Math.max(0,rect.top),bottom:Math.min(innerHeight,rect.bottom)})).find(rect=>rect.right>rect.left&&rect.bottom>rect.top);
+    if(!box)return {waitingFor:'in_viewport'};
+    const point={x:(box.left+box.right)/2,y:(box.top+box.bottom)/2};
+    if(injected.expectHitTarget(point,element)==='done')return null;
+    return {waitingFor:'uncovered',coveredBy:document.elementFromPoint?.(point.x,point.y)};
+  };
   let elements;
   try { elements = injected.querySelectorAll(injected.parseSelector(options.selector), document); }
   catch (error) {
@@ -12,20 +27,11 @@ async (injected, read, options, bound, geometry) => {
   }
   if (options.read === 'frame' && elements.length !== 1)
     throw new Error(elements.length ? 'canonic:AMBIGUOUS_LOCATOR':'canonic:ELEMENT_NOT_FOUND');
+  if (options.read === 'explain') return explain(injected,options,elements,blocked);
   if(options.actionability) {
     if(elements.length>1)return {error:'AMBIGUOUS_LOCATOR'};
     if(!elements.length||options.frameVisible===false)return {satisfied:false};
-    const element=elements[0];
-    const pointer=['click','double_click','hover','check','drag'].includes(options.actionability.kind);
-    const states=pointer?['visible','stable',...(options.actionability.kind==='hover'?[]:['enabled'])]:['fill','clear'].includes(options.actionability.kind)?['visible','enabled','editable']:[];
-    if(pointer)element.scrollIntoView({block:'center',inline:'center'});
-    if(await injected.checkElementStates(element,states,true))return {satisfied:false};
-    if(pointer){
-      // An inline element can wrap: the union's center may hit another control.
-      const box=Array.from(element.getClientRects(),rect=>({left:Math.max(0,rect.left),right:Math.min(innerWidth,rect.right),top:Math.max(0,rect.top),bottom:Math.min(innerHeight,rect.bottom)})).find(rect=>rect.right>rect.left&&rect.bottom>rect.top);
-      if(!box||injected.expectHitTarget({x:(box.left+box.right)/2,y:(box.top+box.bottom)/2},element)!=='done')return {satisfied:false};
-    }
-    return {satisfied:true};
+    return {satisfied:!await blocked(elements[0],options.actionability)};
   }
   if (options.condition) {
     const condition = options.condition;

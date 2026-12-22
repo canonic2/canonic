@@ -1173,17 +1173,29 @@ test('browser helper extraction refuses changed declarations, escapes and traili
 
 test('bounded ARIA output retains valid Unicode at every truncation boundary', async () => {
   const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/truncate.js',import.meta.url),'utf8');
-  const bound=runInNewContext(`(${source})`);
+  const bound=runInNewContext(`(${source})`,{TextEncoder});
   const text='Acme 🙂 東京';
-  for(let bytes=4;bytes<=64;bytes+=4) {
+  const wrapper=Buffer.byteLength(JSON.stringify({value:'',truncated:true}));
+  for(let bytes=wrapper;bytes<=wrapper+24;bytes++) {
     const result=bound(text,bytes);
-    assert.equal(JSON.parse(JSON.stringify(result)).value,result.value);
+    assert.ok(Buffer.byteLength(JSON.stringify(result))<=bytes);
     assert.equal(result.value,Buffer.from(result.value).toString('utf8'));
     assert.ok(text.startsWith(result.value));
     assert.equal(result.truncated,result.value.length<text.length);
   }
-  assert.equal(bound(text,24).value,'Acme ');
-  assert.equal(bound(text,28).value,'Acme 🙂');
+  assert.equal(bound(text,wrapper+5).value,'Acme ');
+  assert.equal(bound(text,wrapper+9).value,'Acme 🙂');
+});
+
+test('an ARIA snapshot uses its whole byte limit and still counts escaped text', async () => {
+  const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/truncate.js',import.meta.url),'utf8');
+  const bound=runInNewContext(`(${source})`,{TextEncoder});
+  const form='- textbox "Acme field"\n'.repeat(200);
+  assert.equal(bound(form,8192).truncated,false);
+  const cut=bound('"\n'.repeat(8192),8192);
+  const size=Buffer.byteLength(JSON.stringify(cut));
+  assert.equal(cut.truncated,true);
+  assert.ok(size<=8192&&size>8180);
 });
 
 test('DOM reads retain complete Unicode code points at text boundaries', async () => {
@@ -1198,12 +1210,14 @@ test('DOM reads retain complete Unicode code points at text boundaries', async (
 
 test('direct readable content bounds Unicode metadata as well as article text',async()=>{
   const source=await readFile(new URL('../crates/testrun-browser/src/browser/reading/content.js',import.meta.url),'utf8');
-  const bound=runInNewContext(`(${await readFile(new URL('../crates/testrun-browser/src/browser/reading/truncate.js',import.meta.url),'utf8')})`);
+  const bound=runInNewContext(`(${await readFile(new URL('../crates/testrun-browser/src/browser/reading/truncate.js',import.meta.url),'utf8')})`,{TextEncoder});
   const content={querySelector:selector=>selector==='title'?{textContent:'東'.repeat(200)}:null,querySelectorAll:()=>[]};
-  const document={createElement:()=>({content}),createTreeWalker:()=>({nextNode:()=>null})};
+  const nodes=[{textContent:'東京 "Acme" '.repeat(100)}];
+  const document={createElement:()=>({content}),createTreeWalker:()=>({nextNode:()=>nodes.shift()})};
   const read=runInNewContext(`(${source})`,{document,NodeFilter:{SHOW_TEXT:4},TextEncoder});
   const result=read('<main>Acme</main>',{url:'https://example.com/'+'a'.repeat(100),maxBytes:256},bound);
   assert.ok(Buffer.byteLength(JSON.stringify(result))<=256);
+  assert.ok(result.title.startsWith('東'));assert.ok(result.value.startsWith('東京 "Acme"'));
   assert.equal(result.truncated,true);
 });
 
@@ -1231,6 +1245,58 @@ test('actionability waits refuse missing, ambiguous, hidden and covered controls
   missing=null;options.frameVisible=false;assert.equal((await run()).satisfied,false);
   options.frameVisible=true;elements=[];assert.equal((await run()).satisfied,false);
   elements=[element,element];assert.equal((await run()).error,'AMBIGUOUS_LOCATOR');
+});
+
+test('a failed locator reports its matches, its candidates or what it waits for',async()=>{
+  const [querySource,explainSource]=await Promise.all(['query','explain'].map(name=>
+    readFile(new URL(`../crates/testrun-browser/src/browser/reading/${name}.js`,import.meta.url),'utf8')));
+  const element=(nodeName,name,more={})=>({nodeName,nodeType:1,name,childNodes:[{nodeType:3,data:name}],matches:()=>false,getAttribute:()=>null,
+    getClientRects:()=>[{left:10,top:10,right:30,bottom:30}],scrollIntoView(){},...more});
+  const overlay=element('DIV','Cookie banner');
+  const document={elementFromPoint:()=>overlay};
+  const globals={document,innerWidth:100,innerHeight:100};
+  const query=runInNewContext(`(${querySource})`,globals);
+  const explain=runInNewContext(`(${explainSource})`,globals);
+  const found={};
+  let missing,hit='done';
+  const injected={parseSelector:x=>x,querySelectorAll:(selector,root)=>root===document?found[selector]??[]:root.fields??[],
+    async checkElementStates(){return missing},expectHitTarget:()=>hit,
+    utils:{builtins:{setTimeout:callback=>setTimeout(callback,20)},normalizeWhiteSpace:text=>text.trim().replace(/\s+/g,' '),getAriaRole:({nodeName})=>nodeName==='BUTTON'?'button':null,
+      getElementAccessibleNameText:({name})=>name,isElementVisible:()=>true}};
+  const run=async options=>JSON.parse(JSON.stringify(await query(injected,()=>{}, {read:'explain',selector:'target',...options},()=>{},()=>{},explain)));
+
+  found.target=[element('BUTTON','Create'),element('BUTTON','Create and add another')];found.dialog=[{}];
+  const ambiguous=await run({scope:'dialog'});
+  assert.equal(ambiguous.matchCount,2);assert.equal(ambiguous.scopeMatchCount,1);
+  assert.deepEqual(ambiguous.matches[1],{tag:'button',role:'button',name:'Create and add another',visible:true});
+  found.target=Array(40).fill(element('BUTTON','a'.repeat(500)));
+  const many=await run({});
+  assert.equal(many.matchCount,40);assert.equal(many.matches.length,5);assert.equal(many.matches[0].name.length,80);
+
+  found.target=[];found.labels=[element('LABEL','Team',{control:{}}),element('LABEL','Person *',{control:null})];
+  const label=await run({nearby:'labels',wanted:'Person'});
+  assert.equal(label.matchCount,0);
+  assert.deepEqual(label.candidates.map(({name,hasControl})=>[name,hasControl]),[['Person *',false],['Team',true]]);
+  assert.match(label.hint,/no associated control/);
+  assert.match((await run({scope:'absent',nearby:'labels',wanted:'Person'})).hint,/parent matched no element/);
+
+  found.target=[element('BUTTON','Save')];missing={missingState:'enabled'};
+  assert.equal((await run({action:{kind:'click'}})).waitingFor,'enabled');
+  missing=undefined;hit={hitTargetDescription:'overlay'};
+  const covered=await run({action:{kind:'click'}});
+  assert.equal(covered.waitingFor,'uncovered');assert.equal(covered.coveredBy.name,'Cookie banner');
+
+  // A page that isn't drawn never settles the stability check.
+  const {checkElementStates}=injected;
+  injected.checkElementStates=()=>new Promise(()=>{});
+  assert.deepEqual(await run({action:{kind:'click'}}),{matchCount:1,waitingFor:'stable'});
+  injected.checkElementStates=checkElementStates;
+
+  // An accessible name can embed the value of a field it draws on.
+  const field=element('INPUT','Acme-value',{matches:()=>true});
+  const button=element('BUTTON','Notify Acme-value',{fields:[field],childNodes:[{nodeType:3,data:'Notify'},field]});
+  found.target=[button,button];
+  assert.equal((await run({})).matches[0].name,'Notify');
 });
 
 test('wrapped inline actions hit a visible fragment and still refuse an overlay',async()=>{

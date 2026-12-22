@@ -22,7 +22,10 @@ impl Worker {
         else {
             unreachable!()
         };
-        let scope = self.action_scope(id, page, frame, deadline).await?;
+        let scope = self
+            .action_scope(id, page, frame, deadline)
+            .await
+            .map_err(reading::before_input)?;
         if self.inputs.held.values().any(|held| !held.empty()) {
             return Err("INPUT_HELD".into());
         }
@@ -44,7 +47,7 @@ impl Worker {
             for scope in &ancestors {
                 let _ = self.release_action_group(scope, &group).await;
             }
-            return Err(error);
+            return Err(reading::before_input(error));
         }
         let result = self
             .locator_action(id, page, &scope, &locator, &action, force, &group, deadline)
@@ -109,30 +112,23 @@ impl Worker {
         )
     }
 
+    /// Waits until the locator's one element can receive the action, and
+    /// returns it, or none when a checkbox already has the wanted state.
     #[expect(
         clippy::too_many_arguments,
         reason = "One owned action transaction carries its exact scope and cleanup group"
     )]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "The locator-action interpreter retains balanced native input across its typed action variants"
-    )]
-    async fn locator_action(
+    async fn action_target(
         &mut self,
         id: Uuid,
-        page: Reference,
         scope: &page::Scope,
         locator: &Locator,
         action: &Action,
         force: bool,
         group: &str,
         deadline: Instant,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<String>, Error> {
         let selector = locator.scoped_selector(scope.frame)?;
-        let native_frame = self
-            .index
-            .native(scope.frame, Kind::Frame)
-            .map_err(resource_error)?;
         let query = reading::query_with_selector(CACHED_SELECTOR);
         let options = json!({"selector":selector,"read":"frame"});
         let editing = matches!(action, Action::Fill { .. } | Action::Clear {});
@@ -145,7 +141,7 @@ impl Worker {
         } else {
             format!("({query})({options})")
         };
-        let object = loop {
+        loop {
             self.observation_ready(id, deadline)?;
             let value=self.call_read(id,Some(&scope.session),"Runtime.evaluate",json!({"expression":expression,"uniqueContextId":scope.unique,"objectGroup":group,"returnByValue":false,"awaitPromise":true}),deadline).await?;
             if value.get("exceptionDetails").is_some() {
@@ -164,7 +160,7 @@ impl Worker {
                     continue;
                 }
                 if let Some(error) = result["value"].as_str() {
-                    return page::query_result(json!({"error":error})).map(|_| ());
+                    return page::query_result(json!({"error":error})).map(|_| None);
                 }
             }
             let object = value["result"]["objectId"]
@@ -172,7 +168,7 @@ impl Worker {
                 .ok_or("ELEMENT_NOT_FOUND")?
                 .to_owned();
             if editing {
-                break object;
+                return Ok(Some(object));
             }
             let pointer = matches!(
                 action,
@@ -211,7 +207,7 @@ impl Worker {
                 )
                 .await?;
             if prepared["done"] == true {
-                return Ok(());
+                return Ok(None);
             }
             if prepared["retry"] == true {
                 self.call_read(
@@ -225,7 +221,45 @@ impl Worker {
                 self.observation_tick(deadline).await?;
                 continue;
             }
-            break object;
+            return Ok(Some(object));
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "One owned action transaction carries its exact scope and cleanup group"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The locator-action interpreter retains balanced native input across its typed action variants"
+    )]
+    async fn locator_action(
+        &mut self,
+        id: Uuid,
+        page: Reference,
+        scope: &page::Scope,
+        locator: &Locator,
+        action: &Action,
+        force: bool,
+        group: &str,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let native_frame = self
+            .index
+            .native(scope.frame, Kind::Frame)
+            .map_err(resource_error)?;
+        let editing = matches!(action, Action::Fill { .. } | Action::Clear {});
+        let target = self
+            .action_target(id, scope, locator, action, force, group, deadline)
+            .await;
+        let object = match target {
+            Ok(Some(object)) => object,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                let error = reading::before_input(error);
+                let checked = (!force).then_some(action);
+                return Err(self.explained(scope, locator, checked, error).await);
+            }
         };
         // Navigation the page requests from here on follows from this input.
         self.drain()?;
@@ -234,16 +268,27 @@ impl Worker {
             Action::Click {} | Action::DoubleClick {} | Action::Hover {} | Action::Check { .. } => {
                 let point = self
                     .action_point(id, page, scope, &object, deadline)
-                    .await?;
+                    .await
+                    .map_err(reading::before_input)?;
                 self.pointer_action(id, page, point, action, deadline)
                     .await?;
             }
             Action::Drag { target } => {
                 let from = self
                     .action_point(id, page, scope, &object, deadline)
-                    .await?;
-                self.drag_action(id, page, scope, target, from, group, deadline)
-                    .await?;
+                    .await
+                    .map_err(reading::before_input)?;
+                let to = self
+                    .drag_target(id, page, scope, target, group, deadline)
+                    .await;
+                let to = match to {
+                    Ok(to) => to,
+                    Err(error) => {
+                        let error = reading::before_input(error);
+                        return Err(self.explained(scope, target, None, error).await);
+                    }
+                };
+                self.drag_action(id, page, from, to, deadline).await?;
             }
             _ => {
                 let result = self
