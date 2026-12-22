@@ -1,8 +1,8 @@
 //! Git commands that move the working tree to other committed content:
 //! branch switches, hard resets, merges, rebases, cherry-picks, reverts,
 //! stashes and cleans. Their writes follow ordinary policy unless they change
-//! the policy files; each plan names the read-only Git queries that tell, and
-//! commands whose result no query can predict ask.
+//! the policy files; each plan names the read-only Git queries that tell, or
+//! says that none can.
 use super::{Target, has, operands, widens};
 use std::path::PathBuf;
 
@@ -10,7 +10,10 @@ use std::path::PathBuf;
 pub(super) enum Plan {
     /// Leaves them as they are.
     Leaves,
-    /// May change them in a way no query predicts; the user decides.
+    /// A routine command, recognized as such, whose result no query predicts.
+    Unpredictable,
+    /// Runs a command given as text, can remove protected files, or has a form
+    /// not recognized here; the user decides.
     Asks,
     /// Changes them when any query finds a difference.
     Queries(Vec<Query>),
@@ -84,19 +87,22 @@ pub(super) fn plan(target: &Target, subcommand: &str, rest: &[&str]) -> Plan {
             _ => stash_options(rest).map_or(Plan::Leaves, |options| stash(target, options)),
         },
         "clean" => clean(target, rest),
-        // Bisection and sparse patterns check out content no query names.
+        // Bisection checks out commits no query names.
         "bisect" => match rest.first().copied() {
             None | Some("log" | "view" | "visualize" | "visualise" | "terms" | "help") => {
                 Plan::Leaves
             }
-            Some(_) => Plan::Asks,
+            Some("run") => Plan::Asks,
+            Some(_) => Plan::Unpredictable,
         },
+        // Narrowing the patterns removes files, ignored ones included.
         "sparse-checkout" => match rest.first().copied() {
             None | Some("list" | "check-rules") => Plan::Leaves,
             Some(_) => Plan::Asks,
         },
         // A pull merges what it fetches, which is unknown until it runs.
-        "pull" | "filter-branch" => Plan::Asks,
+        "pull" => Plan::Unpredictable,
+        "filter-branch" => Plan::Asks,
         _ => Plan::Leaves,
     }
 }
@@ -247,8 +253,10 @@ fn merge(target: &Target, rest: &[&str]) -> Plan {
 /// `git rebase [<upstream>]` replays local commits on what the upstream
 /// changed since the merge base. Continuing a rebase applies the commits its
 /// todo list still names, skipping first resets the tree to `HEAD`, and
-/// aborting returns it to the original tip. Interactive, scripted and `--onto`
-/// rebases produce trees no query names: an editor writes the todo list.
+/// aborting returns it to the original tip. With `--onto` the tree moves to the
+/// new base first. An interactive rebase produces a tree no query names, since
+/// an editor writes the todo list, and so does rebasing another branch, whose
+/// edits a rename in the new base can carry into the policy files.
 fn rebase(target: &Target, rest: &[&str]) -> Plan {
     const VALUED: &[&str] = &[
         "-s",
@@ -257,7 +265,7 @@ fn rebase(target: &Target, rest: &[&str]) -> Plan {
         "--strategy",
         "--strategy-option",
         "--exec",
-        "--onto",
+        "--empty",
     ];
     let state = |step| Query::Rebase {
         step,
@@ -281,28 +289,60 @@ fn rebase(target: &Target, rest: &[&str]) -> Plan {
     ) {
         return Plan::Leaves;
     }
+    let (onto, rest) = split_onto(rest);
+    // An abbreviated or repeated `--onto` is still in `rest`.
     if widens(
-        rest,
-        &[
-            "--abort",
-            "--continue",
-            "--skip",
-            "-i",
-            "--interactive",
-            "-x",
-            "--exec",
-            "--onto",
-            "--root",
-        ],
+        &rest,
+        &["--abort", "--continue", "--skip", "-x", "--exec", "--onto"],
         VALUED,
     ) {
         return Plan::Asks;
     }
-    match operands(rest, VALUED).0.as_slice() {
-        [] => incoming(target, &["@{upstream}"]),
-        [upstream] => incoming(target, &[upstream]),
+    if widens(&rest, &["-i", "--interactive", "--root"], VALUED) {
+        return Plan::Unpredictable;
+    }
+    let words = operands(&rest, VALUED).0;
+    match (onto, words.as_slice()) {
+        (None, []) => incoming(target, &["@{upstream}"]),
+        (None, [upstream]) => incoming(target, &[upstream]),
+        (Some(onto), []) => replay(target, onto, "@{upstream}"),
+        (Some(onto), [upstream]) => replay(target, onto, upstream),
+        (_, [_, _]) => Plan::Unpredictable,
         _ => Plan::Asks,
     }
+}
+
+/// The value of a rebase's `--onto` and the words without it.
+fn split_onto<'a>(rest: &[&'a str]) -> (Option<&'a str>, Vec<&'a str>) {
+    let mut words = Vec::new();
+    let mut iter = rest.iter().copied();
+    while let Some(word) = iter.next() {
+        let onto = if word == "--onto" {
+            iter.next()
+        } else {
+            word.strip_prefix("--onto=")
+        };
+        if onto.is_some() {
+            words.extend(iter);
+            return (onto, words);
+        }
+        words.push(word);
+    }
+    (None, words)
+}
+
+/// Moves the tree to `onto`, then applies what the local commits changed since
+/// the merge base with `upstream`.
+fn replay(target: &Target, onto: &str, upstream: &str) -> Plan {
+    // `A...B` names a merge base here but a comparison to `git diff`.
+    let name = |word| revision(word).filter(|name| !name.contains(".."));
+    let (Some(onto), Some(upstream)) = (name(onto), name(upstream)) else {
+        return Plan::Asks;
+    };
+    Plan::Queries(vec![
+        target.diff(vec![onto]),
+        target.diff(vec![format!("{upstream}...HEAD")]),
+    ])
 }
 
 /// `git cherry-pick` and `git revert` apply what each named commit changed.
@@ -336,14 +376,7 @@ fn pick(target: &Target, rest: &[&str]) -> Plan {
     }
     if widens(
         rest,
-        &[
-            "--abort",
-            "--continue",
-            "--skip",
-            "-m",
-            "--mainline",
-            "--stdin",
-        ],
+        &["--abort", "--continue", "--skip", "--stdin"],
         VALUED,
     ) {
         return Plan::Asks;
@@ -352,12 +385,13 @@ fn pick(target: &Target, rest: &[&str]) -> Plan {
     if words.is_empty() {
         return Plan::Asks;
     }
+    let range = |word: &&str| word.contains("..") || word.starts_with('^');
+    if widens(rest, &["-m", "--mainline"], VALUED) || words.iter().any(range) {
+        return Plan::Unpredictable;
+    }
     words
         .iter()
         .map(|word| {
-            if word.contains("..") || word.starts_with('^') {
-                return None;
-            }
             revision(word).map(|revision| target.diff(vec![format!("{revision}^"), revision]))
         })
         .collect::<Option<Vec<_>>>()

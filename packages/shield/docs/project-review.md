@@ -243,9 +243,13 @@ for agents:
   folders. Reads there ask first, because it can hold credentials. Verified
   session-output reads keep their separate scope.
 
-Git merges, branch switches and other tree-changing commands check the same
-protected files. A tree change that may replace the policy files needs review;
-a session grant does not override that check.
+Git merges, rebases, branch switches and other commands that change the working
+tree check the same protected files. A change to one of them needs review, and a
+session grant does not override that check. Some results can't be known in
+advance, such as those of `git pull` or `git rebase -i`. In explicit access
+policy your rules decide those commands. In legacy policy they need review.
+Commands that apply patches or run other commands, such as `git am` and
+`git rebase --exec`, need review in both.
 
 Shield ignores a `protection` key in `config.yml` or `config.local.yml`;
 `status` reports it until you remove it.

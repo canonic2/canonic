@@ -53,10 +53,10 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
             format!("Access to `{path}` is restricted because {why}.")
         }
         "sensitive-read" if receipt["_session_mode"] == "deny-asks" => "These settings may contain credentials, and this session's deny-asks mode refuses Asks instead of prompting.".into(),
-        "policy-file-unknown" if receipt["_session_mode"] == "deny-asks" => "This Git command can change Shield's policy files, or Shield cannot tell whether it would, and this session's deny-asks mode refuses Asks instead of prompting.".into(),
+        "policy-file-unknown" if receipt["_session_mode"] == "deny-asks" => "This Git command can change Shield's policy files or private state, or Shield cannot tell whether it would, and this session's deny-asks mode refuses Asks instead of prompting.".into(),
         "unsupported-operation" if receipt["_session_mode"] == "deny-asks" => "This tool or request form is not supported, and this session's deny-asks mode refuses Asks instead of prompting.".into(),
         "sensitive-read" => "These settings may contain credentials. This host cannot request permission to read them here.".into(),
-        "policy-file-unknown" => "This Git command can change Shield's policy files, or Shield cannot tell whether it would, and this host cannot ask you here.".into(),
+        "policy-file-unknown" => "This Git command can change Shield's policy files or private state, or Shield cannot tell whether it would, and this host cannot ask you here.".into(),
         "unsupported-operation" => "This tool or request form is not supported.".into(),
         "hub-shield-confirmation" | "operator-cli" if code == "hub-shield-confirmation" || receipt["operator_route"] == "hub-shield-confirmation" => "Run this Hub launch in your own terminal to confirm the Shield mode.".into(),
         "operator-cli" if receipt["operator_route"] == "registration" => "Registration changes use Shield's reviewed MCP setup, or Hub's publication review for Hub-managed hooks. The command was not executed.".into(),

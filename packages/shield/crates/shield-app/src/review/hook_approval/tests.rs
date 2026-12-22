@@ -114,7 +114,7 @@ fn git_policy_changes_are_explicit_in_single_and_group_reviews() {
     assert!(!single.contains("does not change your policy"), "{single}");
     let group = confirmation(&context, &json!({"request_ids":[id,other]})).unwrap();
     assert!(
-        group.contains("1 of them may replace Shield's policy files."),
+        group.contains("1 of them may replace Shield's policy files or private state."),
         "{group}"
     );
     assert!(group.contains("turn off Shield's protection"), "{group}");

@@ -12,7 +12,9 @@
 //! move the tree to committed content, which an agent can commit itself.
 //! They follow ordinary policy while a read-only Git query finds that the
 //! tracked policy files stay as they are; when they would change, or the
-//! query cannot tell, the user decides.
+//! query cannot tell, the user decides. Under explicit access only Shield's
+//! private state is protected, so policy decides the routine commands whose
+//! result no query predicts, such as a pull.
 use super::{Access, Invocation, Reach, classify, resolve_existing};
 #[cfg(test)]
 use crate::enforcement::protocol::native_gate::paths::Guard;
@@ -258,35 +260,35 @@ fn stash_literal(spec: &str) -> bool {
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
-/// The plan's answer: ordinary policy when every query finds the policy
+/// The plan's answer: ordinary policy when every query finds the protected
 /// files unchanged, else the user decides. Queries run only where Git runs
-/// in a known folder with no settings that could change what it reads.
+/// in a known folder with no settings that could change what it reads. A result
+/// no query predicts is the user's too, except under explicit access, where
+/// policy decides it.
 fn settle(plan: Plan, target: &Target, ordinary: bool, ask: Ask<'_>) -> Finding {
-    let unresolved = || {
-        if target.reach.guard.explicit_access() {
-            (Protection::Blocked, None)
-        } else {
-            undetermined()
-        }
-    };
+    let explicit = target.reach.guard.explicit_access();
     let queries = match plan {
         Plan::Leaves => return none(),
-        Plan::Asks => return unresolved(),
+        Plan::Unpredictable if explicit => return none(),
+        Plan::Unpredictable | Plan::Asks => return undetermined(),
         Plan::Queries(queries) => queries,
     };
     if !target.known || !ordinary {
-        return unresolved();
+        return undetermined();
     }
     for query in &queries {
         match ask(target, query) {
             Some(false) => {}
+            // Under explicit access the paths are separate private entries,
+            // and the answer does not tell which of them changed.
+            Some(true) if explicit => return undetermined(),
             Some(true) => {
                 return (
-                    unresolved().0,
+                    Protection::Undetermined,
                     query.path().map(|path| path.to_string_lossy().into_owned()),
                 );
             }
-            None => return unresolved(),
+            None => return undetermined(),
         }
     }
     none()

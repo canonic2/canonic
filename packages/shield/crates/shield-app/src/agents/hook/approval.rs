@@ -354,7 +354,7 @@ fn reason(refusal: &Value) -> String {
             "the active policy requires your approval".into()
         }
         ("policy-file-unknown", _) => {
-            "this Git command can replace Shield's policy files, or its writes to them cannot be determined".into()
+            "this Git command can replace Shield's policy files or private state, or its writes to them cannot be determined".into()
         }
         ("policy-files-invalid", _) => "the current policy files are invalid".into(),
         ("protected-access", Some(path)) if refusal["protected_group"] == "policy" => {

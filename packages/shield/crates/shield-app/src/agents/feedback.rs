@@ -101,7 +101,7 @@ fn raw_deny(code: &str) -> Reply {
         "git-stash-paths-unverified" => "Shield cannot bind the path list Git will read from a file or stdin. Use `git stash push --all -- <literal paths>` with the same selected paths. For worktree-root paths from a Git entry folder, use `:(top,literal)` pathspecs with shell quoting. Keep each command within the host's input limits and preserve the requested snapshot scope.".to_owned(),
         "git-stash-index-unverified" => "Git records the full index even with literal stash paths. Shield could not verify that protected entries are unchanged. Preserve the user's staging; this request was not authorized.".to_owned(),
         "sensitive-read" => "Shield: settings may contain credentials; this callback cannot request read approval.".to_owned(),
-        "policy-file-unknown" => "Shield: this Git command can replace Shield's policy files or its policy writes cannot be determined. Use the exact in-session approval route when offered, or name paths that leave policy files out. Direct policy-file edits require policy_propose.".to_owned(),
+        "policy-file-unknown" => "Shield: this Git command can replace Shield's policy files or private state, or its writes to them cannot be determined. Use the exact in-session approval route when offered, or name paths that leave policy files out. Direct policy-file edits require policy_propose.".to_owned(),
         "invalid-host-input" | "invalid-host-event" | "invalid-input" => "Shield: invalid request. Correct the tool input before retrying.".to_owned(),
         "invalid-context" => "Shield: the working directory is unavailable or outside this project's permitted context. Use an existing project directory or an external directory approved for this tool. An external shell working directory requires write access. Additional folder access requires policy_propose and the user's policy_apply confirmation.".to_owned(),
         "runtime-busy" => "Shield: project state is briefly locked (runtime-busy), so retry the request.".to_owned(),
@@ -438,7 +438,7 @@ fn refused_approval(receipt: &Value, operation: &Value, path: &str) -> String {
             format!("This reads .mcp.json or agent hook settings{path}, which may hold credentials; this request has no read approval.")
         })
     } else {
-        "This Git command can replace Shield's policy files, or its policy writes cannot be determined. Explicit paths excluding policy files avoid that replacement.".to_owned()
+        "This Git command can replace Shield's policy files or private state, or its writes to them cannot be determined. Explicit paths excluding policy files avoid that replacement.".to_owned()
     };
     format!("{REFUSED_PREFIX} {next}")
 }
@@ -951,7 +951,7 @@ fn sensitive_prompt(
             decision: Decision::Ask,
             agent_context: None,
             reason: format!(
-                "Shield: approval required. This Git command can replace Shield's policy files or its policy writes cannot be determined.{settings}{target} {}",
+                "Shield: approval required. This Git command can replace Shield's policy files or private state, or its writes to them cannot be determined.{settings}{target} {}",
                 adapter.spec().approval_action
             ),
         });
