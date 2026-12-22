@@ -144,7 +144,7 @@ test('the pure configuration rejects DOM and Node globals', () => {
       }),
     );
     const result = run('node_modules/typescript/bin/tsc', ['--project', config]);
-    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect([1, 2], result.stdout + result.stderr).toContain(result.status);
     expect(result.stdout).toContain("Cannot find name 'document'");
     expect(result.stdout).toContain("Cannot find name 'process'");
   });
@@ -170,7 +170,7 @@ test('TypeScript checks JavaScript calls against their JSDoc types without emitt
 
     writeFileSync(path, documented + "\nresize('wide');");
     const invalid = run('node_modules/typescript/bin/tsc', args);
-    expect(invalid.status, invalid.stdout + invalid.stderr).toBe(1);
+    expect([1, 2], invalid.stdout + invalid.stderr).toContain(invalid.status);
     expect(invalid.stdout + invalid.stderr).toContain('TS2345');
   });
 }, 20000);

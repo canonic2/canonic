@@ -13,11 +13,11 @@ server definition.
 ## Add the library
 
 Consumers require Rust 1.102 or newer. Add the crates.io dependency with
-`cargo add canonic-agent-kit@0.11`.
+`cargo add canonic-agent-kit`.
 
 ## Set up your server
 
-Start with the [quick start](docs/getting-started.md) to
+Start with the [quick start](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/getting-started.md) to
 print a proposed Codex registration without changing configuration. For an
 existing server, connect its launch arguments and tool defaults to the setup flow:
 
@@ -47,35 +47,37 @@ configuration is written; publication alone does not establish a live connection
 
 ## Work with a coding agent
 
-[Integrate coding agents](docs/coding-agents.md) covers terminal launches,
+[Integrate coding agents](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/coding-agents.md) covers terminal launches,
 foreground turns, workspace trust, MCP approvals and subagent observations.
 You can enable relay, connected control, native MCP editing, skill rendering
-and linting independently.
+and linting independently. Enable `full` for every integration or select only
+the components you use, for example `sessions`, `skills` and `lint`.
+Each is available through the same `canonic_agent_kit` import.
 
 ## Connect to a model
 
 The optional `sessions` feature supports Claude Code turns and direct Messages
 API destinations for Anthropic, Kimi Code and Kimi Platform. See
-[Model sessions](docs/sessions.md) for choosing an account, receiving output
+[Model sessions](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/sessions.md) for choosing an account, receiving output
 and handling client tools. Registration alone requires no model credentials.
 
 ## Documentation
 
-- [Quick start](docs/getting-started.md) prints a proposed registration.
-- [Set up your server](docs/server-setup.md) covers guided setup, tool
+- [Quick start](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/getting-started.md) prints a proposed registration.
+- [Set up your server](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/server-setup.md) covers guided setup, tool
   approvals, prompt hooks, and the supported agents and scopes.
-- [Read and write agent files](docs/agent-files.md) covers encoders, formatting
+- [Read and write agent files](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/agent-files.md) covers encoders, formatting
   behavior, and storage for your own workflow.
 
-The [full guide index](docs/README.md) groups all the guides.
+The [full guide index](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/README.md) groups all the guides.
 
 ## Development
 
 Development uses Cargo from `packages/agent-kit/`.
-[Development and checks](DEVELOPMENT.md) lists the commands and explains
+[Development and checks](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/DEVELOPMENT.md) lists the commands and explains
 focused verification and temporary configuration fixtures.
 
 ## License
 
-Agent Kit is subject to the [Canonic Proprietary License](LICENSE).
+Agent Kit is subject to the [Canonic Proprietary License](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/LICENSE).
 Third-party components retain their own licenses and notices.

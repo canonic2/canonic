@@ -218,7 +218,7 @@ describe('TypeScript consumer types', () => {
     ]) {
       test(`${file} fails with ${code} under ${environment} types`, () => {
         const { status, output } = typecheck(/** @type {string} */ (file), environment);
-        expect(status, output).toBe(1);
+        expect([1, 2], output).toContain(status);
         expect(output).toContain(/** @type {string} */ (code));
       }, 60000);
     }

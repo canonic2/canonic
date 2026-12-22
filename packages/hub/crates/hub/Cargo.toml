@@ -22,7 +22,7 @@ canonic-hub-checkout = { path = "../hub-checkout" }
 canonic-hub-execution = { path = "../hub-execution" }
 canonic-hub-configuration = { path = "../hub-configuration" }
 canonic-hub-skills = { path = "../hub-skills" }
-canonic-agent-kit = { path = "../../../agent-kit", version = "0.13.0", features = ["relay", "skills", "lint", "control", "native-mcp"] }
+canonic-agent-kit = { path = "../../../agent-kit/crates/agent-kit", version = "0.13.0", features = ["relay", "skills", "lint", "control", "native-mcp"] }
 regex.workspace = true
 serde_path_to_error = "0.1"
 dirs = "7.0"

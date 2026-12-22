@@ -39,6 +39,8 @@ jobs:
 
   check:
     name: Check package
+    outputs:
+      crates: ${{ steps.version.outputs.crates }}
     needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -63,6 +65,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Verify the package version
+        id: version
         run: |
           if [[ "$PACKAGE" == lattice ]]; then
             npm pkg get name version private publishConfig |
@@ -71,8 +74,15 @@ jobs:
                 and .publishConfig.access == "public"
                 and .publishConfig.registry == "https://registry.npmjs.org/"'
           else
+            crates=("canonic-$PACKAGE")
+            if [[ "$PACKAGE" == agent-kit ]]; then
+              crates+=(canonic-agent-kit-{core,sessions,skills,lint})
+            fi
             cargo metadata --locked --format-version 1 --no-deps |
-              jq -e --arg name "canonic-$PACKAGE" --arg version "$RELEASE_VERSION" 'any(.packages[]; .name == $name and .version == $version)'
+              jq -e --arg names "${crates[*]}" --arg version "$RELEASE_VERSION" '
+                [.packages[] | select(.version == $version) | .name] as $available |
+                (($names | split(" ")) - $available) == []'
+            printf 'crates=%s\n' "${crates[*]}" >> "$GITHUB_OUTPUT"
           fi
       - name: Verify the changelog entry
         run: python3 -B ../../.github/scripts/release_notes.py CHANGELOG.md "$RELEASE_VERSION" > /dev/null
@@ -116,6 +126,7 @@ jobs:
       PACKAGE: ${{ inputs.package }}
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_COMMIT: ${{ inputs.commit }}
+      RELEASE_CRATES: ${{ needs.check.outputs.crates }}
     steps:
       - *checkout
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -130,39 +141,52 @@ jobs:
       - name: Check the registry for this version
         id: registry
         run: |
+          verify_source() {
+            if [[ "$2" != "$RELEASE_COMMIT" ]]; then
+              echo "::error::$1 $RELEASE_VERSION was published from ${2:-an unrecorded commit}. Expected $RELEASE_COMMIT. Release a new version."
+              exit 1
+            fi
+            echo "::notice::$1 $RELEASE_VERSION already exists at $RELEASE_COMMIT."
+          }
           if [[ "$PACKAGE" == lattice ]]; then
             versions=$(npm view @canonic2/lattice versions --json --prefer-online)
             published=$(jq --arg version "$RELEASE_VERSION" '[.] | flatten | index($version) != null' <<< "$versions")
-          else
+            printf 'published=%s\n' "$published" >> "$GITHUB_OUTPUT"
+            [[ "$published" == true ]] || exit 0
+            source=$(npm view "@canonic2/lattice@$RELEASE_VERSION" gitHead --prefer-online)
+            verify_source "$PACKAGE" "$source"
+            exit 0
+          fi
+
+          # A workspace upload can stop after publishing only some dependencies.
+          read -r -a crates <<< "${RELEASE_CRATES:?missing package list}"
+          pending=()
+          for name in "${crates[@]}"; do
             index="$RUNNER_TEMP/index.jsonl"
             # --retry backs off on timeouts and 408, 429 and 5xx answers, not on 404.
             status=$(curl -sS --retry 5 -H 'Cache-Control: no-cache' -o "$index" -w '%{http_code}' \
-              "https://index.crates.io/ca/no/canonic-$PACKAGE")
+              "https://index.crates.io/ca/no/$name")
             case "$status" in
               200) ;;
               404)
-                echo "::error::canonic-$PACKAGE is not on crates.io. Publish its first version by hand, then add cd-$PACKAGE.yml with the package-release environment as its trusted publisher."
+                echo "::error::$name is not on crates.io. Publish its first version by hand, then add cd-$PACKAGE.yml with the package-release environment as its trusted publisher."
                 exit 1 ;;
               *) echo "::error::The crates.io index answered HTTP $status. Rerun this job."; exit 1 ;;
             esac
             published=$(jq -s --arg version "$RELEASE_VERSION" 'any(.[]; .vers == $version)' "$index")
-          fi
-          printf 'published=%s\n' "$published" >> "$GITHUB_OUTPUT"
-          [[ "$published" == true ]] || exit 0
-
-          if [[ "$PACKAGE" == lattice ]]; then
-            source=$(npm view "@canonic2/lattice@$RELEASE_VERSION" gitHead --prefer-online)
-          else
-            crate="canonic-$PACKAGE-$RELEASE_VERSION"
-            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$crate.crate" "https://static.crates.io/crates/canonic-$PACKAGE/$crate.crate"
+            if [[ "$published" != true ]]; then
+              pending+=("$name")
+              continue
+            fi
+            crate="$name-$RELEASE_VERSION"
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$crate.crate" "https://static.crates.io/crates/$name/$crate.crate"
             source=$(tar -xzOf "$RUNNER_TEMP/$crate.crate" "$crate/.cargo_vcs_info.json" 2>/dev/null |
               jq -r '.git.sha1 // empty' || true)
+            verify_source "$name" "$source"
+          done
+          if [[ ${#pending[@]} -gt 0 ]]; then
+            printf 'pending=%s\n' "${pending[*]}" >> "$GITHUB_OUTPUT"
           fi
-          if [[ "$source" != "$RELEASE_COMMIT" ]]; then
-            echo "::error::$PACKAGE $RELEASE_VERSION is already published from ${source:-an unrecorded commit}, not $RELEASE_COMMIT. Release a new version."
-            exit 1
-          fi
-          echo "::notice::$PACKAGE $RELEASE_VERSION is already published from $RELEASE_COMMIT; verifying it."
       - name: Publish Lattice to npm
         if: inputs.package == 'lattice' && steps.registry.outputs.published != 'true'
         run: |
@@ -171,14 +195,21 @@ jobs:
             *) npm publish --tag latest ;;
           esac
       - name: Authenticate with crates.io
-        if: inputs.package != 'lattice' && steps.registry.outputs.published != 'true'
+        if: inputs.package != 'lattice' && steps.registry.outputs.pending != ''
         id: crates-io
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Publish the kit to crates.io
-        if: inputs.package != 'lattice' && steps.registry.outputs.published != 'true'
+        if: inputs.package != 'lattice' && steps.registry.outputs.pending != ''
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-io.outputs.token }}
-        run: cargo publish --locked --all-features --registry crates-io
+          PENDING: ${{ steps.registry.outputs.pending }}
+        run: |
+          read -r -a crates <<< "$PENDING"
+          args=()
+          for name in "${crates[@]}"; do
+            args+=(-p "$name")
+          done
+          cargo publish --locked --all-features --registry crates-io "${args[@]}"
       - name: Verify the published version
         working-directory: .
         run: |
@@ -186,7 +217,10 @@ jobs:
             npm view "@canonic2/lattice@$RELEASE_VERSION" version --json --prefer-online |
               jq -e --arg version "$RELEASE_VERSION" '. == $version'
           else
-            cargo info "canonic-$PACKAGE@$RELEASE_VERSION" --registry crates-io
+            read -r -a crates <<< "$RELEASE_CRATES"
+            for name in "${crates[@]}"; do
+              cargo info "$name@$RELEASE_VERSION" --registry crates-io
+            done
           fi
 
   github-release:

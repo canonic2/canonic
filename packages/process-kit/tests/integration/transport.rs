@@ -1018,6 +1018,7 @@ fn a_submitted_request_returns_its_result_after_admission() {
     let mut stream = acknowledge_submission(&endpoint);
     let admitted = caller.join().unwrap().unwrap();
     assert_eq!(admitted.acknowledgement().manager_id, "acme-manager");
+    let abandon = admitted.abandon_handle().unwrap();
     frame::write_json(
         &mut stream,
         &json!({"control_version":1,"manager_id":"acme-manager","request_id":"acme-request","accepted":null,"code":null,"data":"done"}),
@@ -1025,6 +1026,12 @@ fn a_submitted_request_returns_its_result_after_admission() {
     )
     .unwrap();
     assert_eq!(admitted.result().unwrap().data, json!("done"));
+
+    // A caller may retain its cancellation handle after collecting the result.
+    // The manager must still see the one-shot connection close.
+    let mut byte = [0_u8; 1];
+    assert_eq!(std::io::Read::read(&mut stream, &mut byte).unwrap(), 0);
+    abandon.abandon();
 }
 
 #[test]
@@ -1038,16 +1045,16 @@ fn an_abandoned_submission_closes_its_connection_without_replay() {
             std::thread::spawn(move || client::submit(&path, &request(json!("acme")), &options()));
         let mut stream = acknowledge_submission(&endpoint);
         let admitted = caller.join().unwrap().unwrap();
+        // Darwin can reject a timeout change once the peer has closed.
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
         let abandon = admitted.abandon_handle().unwrap();
         let waiting = std::thread::spawn(move || admitted.result_with_timeout(result_timeout));
         abandon.abandon();
         assert!(
             matches!(waiting.join().unwrap(), Err(Error::OutcomeUnknown(id)) if id == "acme-request")
         );
-        // The manager side observes the client's departure.
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
         let mut byte = [0_u8; 1];
         assert_eq!(std::io::Read::read(&mut stream, &mut byte).unwrap(), 0);
     }

@@ -1,55 +1,56 @@
-[package]
-name = "canonic-agent-kit"
+[workspace]
+members = [
+    "crates/agent-kit",
+    "crates/agent-kit-core",
+    "crates/agent-kit-sessions",
+    "crates/agent-kit-skills",
+    "crates/agent-kit-lint",
+]
+resolver = "3"
+
+[workspace.package]
 version = "0.13.0"
 edition = "2024"
 rust-version = "1.102"
 publish = ["crates-io"]
 license-file = "LICENSE"
-description = "Owned native agent registration and configuration editing"
 repository = "https://github.com/canonic2/canonic"
-include = ["/src", "/examples", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
-[features]
-native-mcp = ["dep:anyhow", "nix/process", "nix/signal", "serde_json/preserve_order"]
-terminal = ["dep:memchr"]
-control = ["terminal", "nix/user", "nix/process", "nix/signal", "nix/poll"]
-lint = ["dep:memchr", "dep:percent-encoding", "dep:pulldown-cmark", "dep:unicode-normalization"]
-skills = ["dep:unicode-normalization", "serde-saphyr/serialize"]
-relay = ["terminal", "dep:canonic-mcp-kit", "dep:getrandom"]
-sessions = ["dep:tokio", "dep:getrandom"]
+[workspace.dependencies]
+canonic-agent-kit-core = { path = "crates/agent-kit-core", version = "=0.13.0" }
+canonic-agent-kit-sessions = { path = "crates/agent-kit-sessions", version = "=0.13.0" }
+canonic-agent-kit-skills = { path = "crates/agent-kit-skills", version = "=0.13.0" }
+canonic-agent-kit-lint = { path = "crates/agent-kit-lint", version = "=0.13.0" }
 
-[dependencies]
-anyhow = { version = "1", optional = true }
-percent-encoding = { version = "2.3", optional = true }
-pulldown-cmark = { version = "0.13.6", default-features = false, optional = true }
-unicode-normalization = { version = "0.1", optional = true }
-canonic-mcp-kit = { path = "../mcp-kit", version = "0.34.0", optional = true }
-getrandom = { version = "0.4", optional = true }
-tokio = { version = "1", optional = true, features = ["io-util", "process", "time", "rt"] }
+anyhow = "1"
+canonic-mcp-kit = { path = "../mcp-kit", version = "0.34.0" }
 canonic-tui-kit = { path = "../tui-kit", version = "0.6.0" }
 clap = { version = "4.6", features = ["derive"] }
 dirs = "7.0"
-memchr = { version = "2", optional = true }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-serde-saphyr = { version = "3.0", default-features = false, features = ["deserialize"] }
-toml_edit = "0.25"
-sha2 = "0.11"
-thiserror = "2.0"
-tempfile = "3.27"
-
-[target.'cfg(unix)'.dependencies]
+getrandom = "0.4"
+memchr = "2"
 nix = { version = "0.32", features = ["fs"] }
+percent-encoding = "2.3"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+serde-saphyr = { version = "3.0", default-features = false, features = ["deserialize"] }
+serde_json = "1.0"
+sha2 = "0.11"
+tempfile = "3.27"
+thiserror = "2.0"
+tokio = { version = "1", features = ["io-util", "process", "time", "rt"] }
+toml_edit = "0.25"
+unicode-normalization = "0.1"
 
-[lints.rust]
+[workspace.lints.rust]
 unsafe_code = "forbid"
 unreachable_pub = "warn"
 
-[lints.rustdoc]
+[workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 mod_module_files = "warn"

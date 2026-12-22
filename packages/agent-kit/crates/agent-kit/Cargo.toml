@@ -1,0 +1,46 @@
+[package]
+name = "canonic-agent-kit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+description = "Owned native agent registration and configuration editing"
+
+[features]
+full = ["native-mcp", "terminal", "control", "lint", "skills", "relay", "sessions"]
+native-mcp = ["dep:anyhow", "nix/process", "nix/signal", "serde_json/preserve_order"]
+terminal = ["dep:memchr"]
+control = ["terminal", "nix/user", "nix/process", "nix/signal", "nix/poll"]
+lint = ["dep:canonic-agent-kit-lint"]
+skills = ["dep:canonic-agent-kit-skills"]
+relay = ["terminal", "dep:canonic-mcp-kit", "dep:getrandom"]
+sessions = ["dep:canonic-agent-kit-sessions"]
+
+[dependencies]
+anyhow = { workspace = true, optional = true }
+canonic-agent-kit-core = { workspace = true, features = ["cli"] }
+canonic-agent-kit-lint = { workspace = true, optional = true }
+canonic-agent-kit-sessions = { workspace = true, optional = true }
+canonic-agent-kit-skills = { workspace = true, optional = true }
+canonic-mcp-kit = { workspace = true, optional = true }
+canonic-tui-kit.workspace = true
+clap.workspace = true
+dirs.workspace = true
+getrandom = { workspace = true, optional = true }
+memchr = { workspace = true, optional = true }
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+toml_edit.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+[lints]
+workspace = true

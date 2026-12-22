@@ -14,6 +14,9 @@ use crate::{Result, cargo};
 
 const FIRST_PARTY: &[&str] = &[
     "canonic-agent-kit",
+    "canonic-agent-kit-core",
+    "canonic-agent-kit-lint",
+    "canonic-agent-kit-skills",
     "canonic-hub",
     "canonic-hub-checkout",
     "canonic-hub-configuration",

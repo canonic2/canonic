@@ -465,6 +465,9 @@ name = "canonic-agent-kit"
 version = "0.13.0"
 dependencies = [
  "anyhow",
+ "canonic-agent-kit-core",
+ "canonic-agent-kit-lint",
+ "canonic-agent-kit-skills",
  "canonic-mcp-kit",
  "canonic-tui-kit",
  "clap",
@@ -472,8 +475,6 @@ dependencies = [
  "getrandom 0.4.4",
  "memchr",
  "nix 0.32.0",
- "percent-encoding",
- "pulldown-cmark",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -481,6 +482,40 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml_edit",
+]
+
+[[package]]
+name = "canonic-agent-kit-core"
+version = "0.13.0"
+dependencies = [
+ "clap",
+ "serde",
+]
+
+[[package]]
+name = "canonic-agent-kit-lint"
+version = "0.13.0"
+dependencies = [
+ "canonic-agent-kit-core",
+ "memchr",
+ "percent-encoding",
+ "pulldown-cmark",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "toml_edit",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "canonic-agent-kit-skills"
+version = "0.13.0"
+dependencies = [
+ "canonic-agent-kit-core",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "thiserror 2.0.21",
  "unicode-normalization",
 ]
 
