@@ -1182,12 +1182,16 @@ fn agent_wait(root: &std::path::Path, arguments: &Value, context: &Context) -> V
     match result {
         Ok((mut data, _)) => {
             if data["outcome"] == "timeout" {
-                // The same request, continuing after the returned cursor.
-                let mut again = json!({"execution": execution, "since": data["cursor"]});
-                for name in ["states", "events", "timeout_ms"] {
+                // The same request, continuing after the returned cursor. An
+                // owner that never answered leaves none.
+                let mut again = json!({"execution": execution});
+                for name in ["states", "events", "since", "timeout_ms"] {
                     if !arguments[name].is_null() {
                         again[name] = arguments[name].clone();
                     }
+                }
+                if data["cursor"].is_string() {
+                    again["since"] = data["cursor"].clone();
                 }
                 data["next"] = json!({
                     "tool": "agent_wait",

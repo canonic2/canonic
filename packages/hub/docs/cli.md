@@ -16,6 +16,9 @@ Use `hub --help` to see the commands in your installed version and
 | Run a command across the project | `hub process exec --all-workspaces -- /bin/pwd` | [Exec across one project](commands.md#exec-across-one-project) |
 | Open a workspace terminal | `hub shell -w feature` | [Shells](commands.md#shells) |
 | Check a workspace’s services | `hub process list --running -w feature` · `hub process url -w feature` | [Inspect a run](processes.md#inspect-without-keeping-a-manager-alive) |
+| Read an agent's screen | `hub agent read EXECUTION_ID --rendered` | [Read an agent's terminal](agents.md#read-an-agents-terminal) |
+| Follow an agent | `hub agent watch EXECUTION_ID` | [Follow an agent](agents.md#follow-an-agent) |
+| Answer an agent in its terminal | `hub agent attach EXECUTION_ID` | [Start an agent](agents.md#from-an-mcp-client) |
 | Stop one execution | `hub process stop --execution EXECUTION_ID` | [Stop services and commands](processes.md#stop-services-and-commands) |
 | Validate the project configuration | `hub config check` | [Project configuration](configuration.md) |
 | Connect the project’s agents | `hub setup` | [Set up Hub and your agents](agent-configuration.md) |

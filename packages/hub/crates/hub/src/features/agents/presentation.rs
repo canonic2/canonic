@@ -131,6 +131,39 @@ pub(crate) fn operation(data: &Value) -> String {
     out
 }
 
+/// A terminal read: its text, with control characters escaped so a raw page
+/// cannot act on the reader's terminal, then what limits or follows it.
+pub(crate) fn terminal_read(data: &Value) -> String {
+    let mut out = crate::escape_lines(text(&data["output"]));
+    let mut note = |line: &str| {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(line);
+    };
+    if data["truncated"] == true {
+        note("Earlier output is not included.");
+    }
+    if data["operator_attached"] == true {
+        note("Someone is attached; output since then is not shown.");
+    } else if let Some(resume) = data["resume_capture_command"].as_str() {
+        note(&format!(
+            "Capture is paused after a private attachment. Resume it with: {resume}"
+        ));
+    }
+    if data["closed"] == true {
+        let mut ended = String::from("The terminal is closed");
+        if let Some(state) = data["execution_state"].as_str() {
+            let _ = write!(ended, "; its execution is {state}");
+        }
+        if let Some(status) = data["exit_status"].as_u64() {
+            let _ = write!(ended, " with exit status {status}");
+        }
+        note(&format!("{ended}."));
+    }
+    out
+}
+
 pub(crate) fn render(data: &Value) -> String {
     let mut out = String::new();
     match data["outcome"].as_str() {

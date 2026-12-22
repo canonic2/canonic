@@ -7,7 +7,11 @@ use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
 };
-use std::{fs::File, io::Read, sync::mpsc};
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Read},
+    sync::mpsc,
+};
 
 #[test]
 fn agent_starts_in_a_shield_checkout_without_preset_authority() {
@@ -661,7 +665,6 @@ fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
                 "    printf 'detached reply queued\\n'\n",
                 "    while [ ! -f release-detached-reply ]; do /bin/sleep 0.02; done\n",
                 "    printf 'detached reply arrived\\n'\n",
-                "    /usr/bin/touch detached-reply-arrived\n",
                 "    continue\n",
                 "  fi\n",
                 "  if [ \"$line\" = private-delayed ]; then\n",
@@ -757,6 +760,27 @@ fn assert_agent_terminal_start(runtime: &Runtime, client: &mut Client) -> (Strin
         json!({"execution":execution,"cursor":cursor,"limit":4}),
     );
     assert_eq!(next["data"]["output"], "ram:", "{next}");
+    // Another process reads the same pages without attaching.
+    for (arguments, options) in [
+        (
+            json!({"cursor":cursor,"limit":4}),
+            &["--cursor", cursor, "--limit", "4"][..],
+        ),
+        (json!({"rendered":true}), &["--rendered"]),
+        (json!({"tail":1}), &["--tail", "1"]),
+    ] {
+        let mut request = arguments;
+        request["execution"] = json!(execution);
+        let owned = client.call("agent_terminal_read", request);
+        let read = agent_read(runtime, execution, options);
+        assert_eq!(read["data"], owned["data"], "{read}");
+        assert_eq!(read["data"]["operator_attached"], false, "{read}");
+    }
+    let tail = agent_read(runtime, execution, &["--tail", "1"]);
+    assert_eq!(
+        tail["data"]["output"], "argument: --help; touch escaped",
+        "{tail}"
+    );
     let malformed = client.call(
         "agent_terminal_read",
         json!({"execution":execution,"cursor":"bad cursor"}),
@@ -853,21 +877,26 @@ fn cli_agent_terminal_survives_the_start_command_and_detaches_without_stopping()
         assert_eq!(operator.wait(), Some(0));
 
         let release = runtime.manager.checkout.join("release-detached-reply");
-        let arrived = runtime.manager.checkout.join("detached-reply-arrived");
         fs::write(&release, []).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !arrived.exists() {
-            assert!(
-                Instant::now() < deadline,
-                "fixture did not write its detached output"
-            );
+        let screen = loop {
+            let screen = agent_read(&runtime, id, &["--rendered"]);
+            if screen["data"]["output"] != "" {
+                break screen;
+            }
+            assert!(Instant::now() < deadline, "{screen}");
             std::thread::sleep(Duration::from_millis(20));
-        }
+        };
+        // Text from the attachment never reaches a reader.
+        assert_eq!(
+            screen["data"]["output"], "detached reply arrived",
+            "{screen}"
+        );
+        assert_eq!(screen["data"]["truncated"], true, "{screen}");
         let mut operator =
             Terminal::spawn(&runtime, &["agent", "attach", id], runtime.manager.temp());
         operator.expect_bytes("detached reply arrived");
         fs::remove_file(release).unwrap();
-        fs::remove_file(arrived).unwrap();
         operator.send("reattached\n");
         operator.expect_bytes("reply: reattached");
         if kind == "claude" {
@@ -882,6 +911,23 @@ fn cli_agent_terminal_survives_the_start_command_and_detaches_without_stopping()
         let mut ended = Terminal::spawn(&runtime, &["agent", "attach", id], runtime.manager.temp());
         ended.expect_bytes("the agent terminal is unavailable");
         assert_ne!(ended.wait(), Some(0));
+        // The owner answers readers briefly after the terminal closes. Then
+        // the refusal still says how the execution ended.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let gone = loop {
+            let read = agent_read(&runtime, id, &["--rendered"]);
+            if read["ok"] == false {
+                break read;
+            }
+            assert_eq!(read["data"]["closed"], true, "{read}");
+            assert!(Instant::now() < deadline, "{read}");
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        assert_eq!(gone["error"]["code"], "terminal_missing", "{gone}");
+        assert!(
+            gone["error"]["context"]["execution_state"].is_string(),
+            "{gone}"
+        );
         let replay = start();
         assert_eq!(replay["error"]["code"], "terminal_missing", "{replay}");
     }
@@ -1641,6 +1687,36 @@ fn spawn_agent_wait(runtime: &Runtime, execution: &str, arguments: &[&str]) -> s
     spawn_agent_follow(runtime, "wait", execution, arguments)
 }
 
+/// The envelope `hub agent read --json` prints.
+fn agent_read(runtime: &Runtime, execution: &str, arguments: &[&str]) -> Value {
+    let output = spawn_agent_follow(runtime, "read", execution, arguments)
+        .wait_with_output()
+        .unwrap();
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+}
+
+/// Runs a returned `resume` command and gives its JSON lines.
+fn run_resume(runtime: &Runtime, resume: &Value) -> Vec<Value> {
+    let words: Vec<&str> = resume
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|word| word.as_str().unwrap())
+        .collect();
+    assert_eq!(words[0], "hub", "{resume}");
+    let output = Command::new(env!("CARGO_BIN_EXE_hub"))
+        .envs(scope_env(&runtime.manager.root))
+        .args(&words[1..])
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 /// The wait's exit status and result data.
 fn agent_wait_result(child: std::process::Child) -> (i32, Value) {
     let output = child.wait_with_output().unwrap();
@@ -2075,6 +2151,23 @@ fn agent_wait_and_watch_follow_prompts_turns_reports_and_exit_from_another_proce
     );
     let asked_id = asked["id"].as_str().unwrap().to_owned();
 
+    // A watch that begins with the prompt open shows it, then where it starts.
+    // Killed there, it continues below from that cursor.
+    let mut killed = spawn_agent_follow(&runtime, "watch", &execution, &[]);
+    let mut shown = BufReader::new(killed.stdout.take().unwrap()).lines();
+    let mut next = || serde_json::from_str::<Value>(&shown.next().unwrap().unwrap()).unwrap();
+    let (replayed, opened) = (next(), next());
+    assert_eq!(replayed["id"], asked_id, "{replayed}");
+    assert_eq!(opened["type"], "watch.started", "{opened}");
+    assert_eq!(opened["cursor"], replayed["cursor"], "{opened}");
+    kill(
+        Pid::from_raw(killed.id().try_into().unwrap()),
+        Signal::SIGTERM,
+    )
+    .unwrap();
+    killed.wait().unwrap();
+    let killed_at = opened["cursor"].as_str().unwrap().to_owned();
+
     // A timeout is not an error, and reports the current state.
     let (status, timeout) = agent_wait_result(spawn_agent_wait(
         &runtime,
@@ -2184,6 +2277,39 @@ fn agent_wait_and_watch_follow_prompts_turns_reports_and_exit_from_another_proce
         (&ended["reason"], &ended["exit_code"]),
         (&json!("done"), &json!(0))
     );
+
+    // The killed watch continues with what followed the prompt it had shown.
+    let since_killed = |options: &[&str]| -> Vec<Value> {
+        let output = spawn_agent_follow(
+            &runtime,
+            "watch",
+            &execution,
+            &[&["--since", &killed_at][..], options].concat(),
+        )
+        .wait_with_output()
+        .unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let continued = since_killed(&[]);
+    assert_eq!(continued[0]["cursor"], killed_at, "{continued:?}");
+    assert_eq!(
+        continued[1]["type"], "agent.input_resolved",
+        "{continued:?}"
+    );
+
+    // The command an ended watch returns keeps its filter and repeats nothing.
+    let shown = since_killed(&["--events", "agent.report", "--timeout-ms", "300"]);
+    assert_eq!(shown[1]["text"], "tests pass", "{shown:?}");
+    let resumed = run_resume(&runtime, &shown.last().unwrap()["resume"]);
+    let kinds: Vec<_> = resumed.iter().map(|line| &line["type"]).collect();
+    assert_eq!(kinds, ["watch.started", "watch.ended"], "{resumed:?}");
+    assert_eq!(resumed[1]["reason"], "timeout", "{resumed:?}");
+    let again = run_resume(&runtime, &repeated["resume"]);
+    assert_eq!(again[0]["data"]["outcome"], "timeout", "{again:?}");
 
     // After the terminal ends, MCP agent_wait reports it exited.
     let stopped = client.call("process_stop", json!({"execution":execution}));

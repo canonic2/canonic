@@ -1,6 +1,7 @@
 //! Live agent terminals and local operator attachment.
 
 pub(crate) mod detached;
+mod display;
 mod permission_observation;
 pub(crate) mod wait;
 
@@ -16,7 +17,7 @@ use crate::{
     },
     features::agents::{
         AgentAdapter, TerminalBusy, TerminalScreen,
-        api::{TERMINAL_PAGE_LIMITS, TERMINAL_PAGE_MIN},
+        api::{TERMINAL_PAGE_LIMITS, TERMINAL_PAGE_MIN, TERMINAL_TAIL_MAX},
         milestones::{Event, Journal, Screen, ScreenWatch, Source, TaskWatch},
         permission_mode::Selection,
         terminal_turn_observable,
@@ -64,6 +65,8 @@ const OBSERVE: u8 = 20;
 const ATTACH_STARTED: u8 = 21;
 /// A new turn for a CLI-started terminal, answered with one JSON frame.
 const MESSAGE: u8 = 22;
+/// A reader's request for output, answered with one JSON frame.
+const READ: u8 = 23;
 /// How long a sender waits for the owner to deliver and record its message.
 const MESSAGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a closed terminal's owner still answers followers, so the last
@@ -356,10 +359,12 @@ impl<'a> Launch<'a> {
             ));
         }
         let initial_size = window();
+        let attached_size = Some(resize(initial_size.rows, initial_size.cols));
         let terminal = Arc::new(Terminal {
             state: Mutex::new(State {
                 journal,
-                attached_size: Some(resize(initial_size.rows, initial_size.cols)),
+                attached_size,
+                display: display::Display::new(attached_size),
                 // Give Codex a bounded startup window to emit its first OSC 7501
                 // report without resetting on non-OSC redraws.
                 tracker: Tracker::new((self.kind == "codex").then(|| Instant::now() + QUIET)),
@@ -696,6 +701,8 @@ struct State {
     /// Bytes shown to the user during attachment never enter this buffer.
     output: Vec<u8>,
     start: u64,
+    /// The same observed bytes as a screen, for plain-text reads.
+    display: display::Display,
     closed: bool,
     operator: Option<Arc<UnixStream>>,
     capture_paused: bool,
@@ -712,6 +719,7 @@ struct State {
 impl State {
     fn append(&mut self, kind: &str, bytes: &[u8]) {
         self.changed = Some(Instant::now());
+        self.display.process(bytes);
         let observed = self.observed_offset();
         let before = self.output.len();
         self.output.extend_from_slice(bytes);
@@ -812,15 +820,23 @@ impl State {
         }
         let position = (next < available || !self.closed).then_some(self.start + next as u64);
         Ok((
-            json!({
-                "output": String::from_utf8_lossy(&self.output[offset..next]),
-                "truncated": cursor < self.start,
-                "operator_attached": self.operator.is_some(),
-                "capture_paused": self.capture_paused,
-                "closed": self.closed,
-            }),
+            self.report(
+                &String::from_utf8_lossy(&self.output[offset..next]),
+                cursor < self.start,
+            ),
             position,
         ))
+    }
+
+    /// One read's text with the terminal's capture state.
+    fn report(&self, output: &str, truncated: bool) -> Value {
+        json!({
+            "output": output,
+            "truncated": truncated,
+            "operator_attached": self.operator.is_some(),
+            "capture_paused": self.capture_paused,
+            "closed": self.closed,
+        })
     }
 }
 
@@ -853,6 +869,66 @@ impl Terminal {
         Ok(self
             .output_scope
             .encode(&Position::Keyset(offset.to_be_bytes().to_vec()))?)
+    }
+
+    /// Reads the observed output: a raw page, or plain text when `arguments`
+    /// ask for `rendered` or `tail`. Writes nothing to the terminal.
+    fn read(&self, arguments: &Value) -> Result<Value> {
+        let tail = match &arguments["tail"] {
+            Value::Null => None,
+            lines => Some(
+                lines
+                    .as_u64()
+                    .and_then(|lines| usize::try_from(lines).ok())
+                    .filter(|lines| (1..=TERMINAL_TAIL_MAX).contains(lines))
+                    .ok_or_else(|| {
+                        Error::new(
+                            "invalid_arguments",
+                            format!("tail must be from 1 to {TERMINAL_TAIL_MAX} lines"),
+                        )
+                    })?,
+            ),
+        };
+        if tail.is_some() || arguments["rendered"] == true {
+            if !arguments["cursor"].is_null() || !arguments["limit"].is_null() {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    "cursor and limit page raw output; leave them out with rendered or tail",
+                ));
+            }
+            let mut state = self.state();
+            let (text, truncated) = state.display.text(tail);
+            let mut page = state.report(&text, truncated);
+            page["next_cursor"] = Value::Null;
+            return Ok(page);
+        }
+        let request = page::Request::from_mcp_units(arguments, TERMINAL_PAGE_LIMITS)?;
+        let limit = request.limit.get();
+        if limit < TERMINAL_PAGE_MIN {
+            return Err(Error::new(
+                "invalid_arguments",
+                "terminal read limit must be at least four bytes",
+            ));
+        }
+        let cursor = match request
+            .cursor
+            .as_deref()
+            .map(|cursor| self.output_scope.decode(cursor))
+            .transpose()?
+        {
+            Some(Position::Keyset(bytes)) => Some(u64::from_be_bytes(
+                bytes.try_into().map_err(|_| page::Error::InvalidCursor)?,
+            )),
+            None => None,
+            Some(_) => return Err(page::Error::InvalidCursor.into()),
+        };
+        let (mut page, position) = self.state().page(
+            cursor,
+            usize::try_from(limit).expect("bounded terminal page limit"),
+        )?;
+        let cursor = position.map(|offset| self.cursor(offset)).transpose()?;
+        page["next_cursor"] = json!(cursor);
+        Ok(page)
     }
 
     /// Hub's reading of a live interactive terminal's state, or `None` while
@@ -1195,43 +1271,67 @@ impl Sessions {
             }
             error
         })?;
-        let request = page::Request::from_mcp_units(arguments, TERMINAL_PAGE_LIMITS)?;
-        let limit = request.limit.get();
-        if limit < TERMINAL_PAGE_MIN {
-            return Err(Error::new(
-                "invalid_arguments",
-                "terminal read limit must be at least four bytes",
-            ));
-        }
-        let cursor = match request
-            .cursor
-            .as_deref()
-            .map(|cursor| terminal.output_scope.decode(cursor))
-            .transpose()?
-        {
-            Some(Position::Keyset(bytes)) => Some(u64::from_be_bytes(
-                bytes.try_into().map_err(|_| page::Error::InvalidCursor)?,
-            )),
-            None => None,
-            Some(_) => return Err(page::Error::InvalidCursor.into()),
-        };
-        let (mut page, position) = terminal.state().page(
-            cursor,
-            usize::try_from(limit).expect("bounded terminal page limit"),
-        )?;
-        let cursor = position.map(|offset| terminal.cursor(offset)).transpose()?;
-        page["next_cursor"] = json!(cursor);
-        if page["closed"] == false {
-            let attach = crate::features::agents::attach_command(root, id);
-            if page["capture_paused"] == true && page["operator_attached"] == false {
-                page["resume_capture_command"] = json!(format!("{attach} --resume-capture"));
-            }
-            page["attach_command"] = json!(attach);
-        } else if let Ok(view) = owned::execution(root, id) {
-            closed_state(root, id, &view, &mut page);
-        }
-        Ok(page)
+        Ok(with_next_steps(root, id, terminal.read(arguments)?))
     }
+}
+
+/// Reads the terminal `id` through its owner's local endpoint, with the same
+/// arguments and result as the owning connection's `agent_terminal_read`. It
+/// never attaches and writes nothing to the terminal.
+pub(crate) fn read(root: &Path, id: &str, arguments: &Value) -> Result<Value> {
+    let page = ask(
+        &socket_path(root, id)?,
+        READ,
+        arguments,
+        HANDSHAKE_TIMEOUT,
+        "this agent terminal's owner predates agent read; attach to it, or restart the agent with this Hub version",
+    )
+    .map_err(|mut error| {
+        if !matches!(error.code.as_str(), "terminal_missing" | "agent_capability") {
+            return error;
+        }
+        if crate::features::agents::read::is_relayed_execution_at(root, id) {
+            return Error::new(
+                "agent_capability",
+                crate::features::agents::RELAY_OBSERVATION_HINT,
+            );
+        }
+        if error.code == "agent_capability" {
+            error.context.insert(
+                "attach_command".into(),
+                json!(crate::features::agents::attach_command(root, id)),
+            );
+        } else if let Ok(view) = owned::execution(root, id) {
+            let mut state = json!({});
+            closed_state(root, id, &view, &mut state);
+            if let Value::Object(state) = state {
+                // An unfinished execution keeps the missing endpoint's error.
+                if let Some(status) = state.get("exit_status") {
+                    error.message = format!(
+                        "Hub holds no terminal output for this execution, which ended with exit status {status}. An agent terminal's output is dropped soon after it closes"
+                    );
+                }
+                error.context.extend(state);
+            }
+        }
+        error
+    })?;
+    Ok(with_next_steps(root, id, page))
+}
+
+/// Adds what the reader can do next: attach to an open terminal or resume its
+/// capture, or how a closed one's process ended.
+fn with_next_steps(root: &Path, id: &str, mut page: Value) -> Value {
+    if page["closed"] == false {
+        let attach = crate::features::agents::attach_command(root, id);
+        if page["capture_paused"] == true && page["operator_attached"] == false {
+            page["resume_capture_command"] = json!(format!("{attach} --resume-capture"));
+        }
+        page["attach_command"] = json!(attach);
+    } else if let Ok(view) = owned::execution(root, id) {
+        closed_state(root, id, &view, &mut page);
+    }
+    page
 }
 
 /// The ended execution's exit status, once the manager records it.
@@ -1820,8 +1920,9 @@ fn handshake(
         answer_message(&stream, &Err(refusal))?;
         return Ok(None);
     }
-    // After exit, only followers and the first CLI attachment can drain it.
-    if !matches!(mode, OBSERVE | ATTACH_STARTED) && terminal.state().closed {
+    // After exit, only followers, readers and the first CLI attachment can
+    // drain it.
+    if !matches!(mode, OBSERVE | READ | ATTACH_STARTED) && terminal.state().closed {
         return Ok(None);
     }
     if mode == REPLAY {
@@ -1829,15 +1930,21 @@ fn handshake(
         write_frame(&stream, REPLAY, if same { b"same" } else { b"different" })?;
         return Ok(None);
     }
-    if mode == OBSERVE {
-        // An empty request asks for the state alone.
+    if matches!(mode, OBSERVE | READ) {
+        // An empty request asks for the state alone, or for the first page.
         let request = if payload.is_empty() {
             Ok(json!({}))
         } else {
             serde_json::from_slice::<Value>(&payload).map_err(Error::from)
         };
-        let reply = request.and_then(|request| terminal.observation(&request, Instant::now()));
-        write_frame(&stream, OBSERVE, &serde_json::to_vec(&reply)?)?;
+        let reply = request.and_then(|request| {
+            if mode == READ {
+                terminal.read(&request)
+            } else {
+                terminal.observation(&request, Instant::now())
+            }
+        });
+        write_frame(&stream, mode, &serde_json::to_vec(&reply)?)?;
         return Ok(None);
     }
     if !payload.is_empty() || !matches!(mode, ATTACH | ATTACH_STARTED | RESUME_CAPTURE) {
@@ -1863,6 +1970,7 @@ fn handshake(
             state.capture_paused = false;
             state.reset_observation(true);
             let size = state.attached_size;
+            state.display.restart(size);
             drop(state);
             refresh_screen(terminal, size)?;
         }
@@ -1901,13 +2009,11 @@ fn relay_input(terminal: &Terminal, stream: &UnixStream) {
     end_attachment(terminal, stream);
 }
 
-// Trigger a fresh Claude frame without typing into an unknown prompt. Wait
+// Trigger a fresh frame without typing into an unknown prompt. Wait
 // briefly for the child to observe the first SIGWINCH before restoring the
 // operator's size so the kernel or TUI does not coalesce both into a no-op.
 fn refresh_screen(terminal: &Terminal, size: Option<[u8; 4]>) -> Result<()> {
-    if terminal.kind == "claude"
-        && let Some([a, b, c, d]) = size
-    {
+    if let Some([a, b, c, d]) = size {
         let rows = u16::from_be_bytes([a, b]);
         let cols = u16::from_be_bytes([c, d]);
         let alternate = if rows > 1 { rows - 1 } else { 2 };
@@ -1929,13 +2035,16 @@ fn end_attachment(terminal: &Terminal, stream: &UnixStream) {
     let _ = stream.shutdown(Shutdown::Both);
     let mut state = terminal.state();
     state.operator = None;
-    if !state.capture_paused && terminal.kind == "claude" {
-        let size = state.attached_size;
-        drop(state);
-        let _ = refresh_screen(terminal, size);
-    } else if !state.capture_paused && terminal.kind == "codex" {
+    if state.capture_paused {
+        return;
+    }
+    let size = state.attached_size;
+    state.display.restart(size);
+    if terminal.kind == "codex" {
         state.tracker.codex_grace_until = Some(Instant::now() + QUIET);
     }
+    drop(state);
+    let _ = refresh_screen(terminal, size);
 }
 
 /// Observes the terminal `id` through its owner's local endpoint, the one
@@ -1967,22 +2076,33 @@ pub(crate) fn report_owner_state(root: &Path, id: &str, report: &mut Value) {
 }
 
 fn observe_at(path: &Path, request: &Value, window: Duration) -> Result<Value> {
+    ask(
+        path,
+        OBSERVE,
+        request,
+        window,
+        "this agent terminal's owner predates agent wait; restart the agent with this Hub version to wait on it",
+    )
+}
+
+/// Asks a terminal owner one question and returns its JSON answer. `outdated`
+/// explains an owner that does not know the question.
+fn ask(path: &Path, frame: u8, request: &Value, window: Duration, outdated: &str) -> Result<Value> {
     let missing = || Error::new("terminal_missing", "the agent terminal is unavailable");
     let stream = connect_operator(path, "the agent terminal is unavailable")?;
     stream.set_read_timeout(Some(
         window.clamp(Duration::from_millis(1), HANDSHAKE_TIMEOUT),
     ))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    let reply = write_frame(&stream, OBSERVE, &serde_json::to_vec(request)?)
+    let reply = write_frame(&stream, frame, &serde_json::to_vec(request)?)
         .and_then(|()| read_frame(&stream));
     match reply {
-        Ok(Some((OBSERVE, observation))) => serde_json::from_slice::<Result<Value>>(&observation)?,
+        Ok(Some((kind, answer))) if kind == frame => {
+            serde_json::from_slice::<Result<Value>>(&answer)?
+        }
         Ok(_) if !path.exists() => Err(missing()),
         // An owner from an earlier Hub closes requests it does not know.
-        Ok(_) => Err(Error::new(
-            "agent_capability",
-            "this agent terminal's owner predates agent wait; restart the agent with this Hub version to wait on it",
-        )),
+        Ok(_) => Err(Error::new("agent_capability", outdated)),
         Err(error)
             if matches!(
                 error.kind(),
@@ -3014,11 +3134,23 @@ mod tests {
                     terminal.read_screen(&terminal.state(), Instant::now()),
                     Some(Screen::Unknown("capture_paused"))
                 );
+                // Plain text still shows what was public before the attachment.
+                let paused = terminal.read(&json!({"rendered": true})).unwrap();
+                assert_eq!(
+                    (&paused["output"], &paused["capture_paused"]),
+                    (&json!("Secret prompt"), &json!(true))
+                );
                 let (client, server) = UnixStream::pair().unwrap();
                 write_frame(&client, RESUME_CAPTURE, &[]).unwrap();
                 assert!(handshake(&terminal, server, None).unwrap().is_none());
                 assert_eq!(read_frame(&client).unwrap(), Some((ATTACHED, Vec::new())));
             }
+            // Resumed plain text starts empty and reports the gap.
+            let resumed = terminal.read(&json!({"rendered": true})).unwrap();
+            assert_eq!(
+                (&resumed["output"], &resumed["truncated"]),
+                (&json!(""), &json!(true))
+            );
 
             // Ordinary post-detach output must not resurrect the pre-attachment blocked report.
             {
@@ -3161,6 +3293,47 @@ mod tests {
         drop(wake);
         wait.recv_timeout(HANDSHAKE_TIMEOUT).unwrap();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn readers_page_raw_output_or_ask_for_plain_text() {
+        let (terminal, _peer) = codex_terminal();
+        terminal
+            .state()
+            .append("codex", b"\x1b[1mfirst\x1b[0m\r\nsecond\r\nthird");
+        let raw = terminal.read(&json!({"limit": 9})).unwrap();
+        assert_eq!(raw["output"], "\u{1b}[1mfirst", "{raw}");
+        let next = terminal
+            .read(&json!({"cursor": raw["next_cursor"]}))
+            .unwrap();
+        assert_eq!(next["output"], "\u{1b}[0m\r\nsecond\r\nthird", "{next}");
+        for (arguments, text, truncated) in [
+            (json!({"rendered": true}), "first\nsecond\nthird", false),
+            (json!({"tail": 2}), "second\nthird", true),
+            (
+                json!({"tail": 500, "rendered": false}),
+                "first\nsecond\nthird",
+                false,
+            ),
+        ] {
+            let page = terminal.read(&arguments).unwrap();
+            assert_eq!(
+                (&page["output"], &page["truncated"]),
+                (&json!(text), &json!(truncated)),
+                "{arguments}"
+            );
+            assert!(page["next_cursor"].is_null(), "{page}");
+        }
+        for arguments in [
+            json!({"tail": 0}),
+            json!({"tail": 501}),
+            json!({"tail": "2"}),
+            json!({"tail": 2, "limit": 4}),
+            json!({"rendered": true, "cursor": raw["next_cursor"]}),
+        ] {
+            let error = terminal.read(&arguments).unwrap_err();
+            assert_eq!(error.code, "invalid_arguments", "{arguments}");
+        }
     }
 
     #[test]

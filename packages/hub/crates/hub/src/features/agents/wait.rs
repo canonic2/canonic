@@ -7,6 +7,8 @@
 use crate::workspaces::{Error, Result};
 #[cfg(any(test, target_os = "macos"))]
 use serde_json::{Map, Value, json};
+#[cfg(any(test, target_os = "macos"))]
+use std::path::Path;
 use std::time::Duration;
 #[cfg(any(test, target_os = "macos"))]
 use std::{collections::BTreeMap, time::Instant};
@@ -53,12 +55,33 @@ pub(crate) enum Since {
     Id(String),
 }
 
+#[cfg(any(test, target_os = "macos"))]
+impl Since {
+    /// The `--since` value that asks for this start, or `None` for now.
+    pub(crate) fn text(&self) -> Option<&str> {
+        match self {
+            Self::Now => None,
+            Self::Cursor(text) | Self::Id(text) => Some(text),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     /// One result at the first selected milestone.
     Wait,
     /// Every selected milestone until the agent finishes.
     Watch,
+}
+
+impl Mode {
+    /// The default and longest timeout, in milliseconds.
+    fn timeouts(self) -> (u64, u64) {
+        match self {
+            Self::Wait => (DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS),
+            Self::Watch => (WATCH_DEFAULT_TIMEOUT_MS, WATCH_MAX_TIMEOUT_MS),
+        }
+    }
 }
 
 /// One validated wait or watch.
@@ -109,10 +132,7 @@ impl Request {
             Some(text) if text.contains('.') => Since::Cursor(text.to_owned()),
             Some(_) => return Err(invalid("since is a cursor or milestone ID from this feed")),
         };
-        let (default, maximum) = match mode {
-            Mode::Wait => (DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS),
-            Mode::Watch => (WATCH_DEFAULT_TIMEOUT_MS, WATCH_MAX_TIMEOUT_MS),
-        };
+        let (default, maximum) = mode.timeouts();
         let timeout_ms = timeout_ms.unwrap_or(default);
         if !(1..=maximum).contains(&timeout_ms) {
             return Err(invalid(format!(
@@ -132,6 +152,42 @@ impl Request {
             since,
             timeout: Duration::from_millis(timeout_ms),
         })
+    }
+
+    /// The arguments that run this same follow again in `project` after
+    /// `cursor`, or from its own start when the owner never gave one.
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn resume(&self, project: &Path, json: bool, cursor: Option<&str>) -> Vec<String> {
+        let mut words: Vec<String> = vec![
+            "hub".into(),
+            "--project".into(),
+            project.to_string_lossy().into_owned(),
+            "agent".into(),
+            match self.mode {
+                Mode::Wait => "wait",
+                Mode::Watch => "watch",
+            }
+            .into(),
+            self.execution.clone(),
+        ];
+        let mut option = |name: &str, value: &str| words.extend([name.into(), value.into()]);
+        for state in &self.states {
+            option("--state", state);
+        }
+        if !self.events.is_empty() {
+            option("--events", &self.events.join(","));
+        }
+        let timeout = self.timeout.as_millis();
+        if timeout != u128::from(self.mode.timeouts().0) {
+            option("--timeout-ms", &timeout.to_string());
+        }
+        if let Some(since) = cursor.or(self.since.text()) {
+            option("--since", since);
+        }
+        if json {
+            words.push("--json".into());
+        }
+        words
     }
 
     /// Whether `milestone` is shown by a watch or ends a wait.
@@ -267,6 +323,13 @@ pub(crate) fn result(
         }
     }
     result
+}
+
+/// The line that opens a watch. Its cursor continues a watch that is killed
+/// before it prints a milestone.
+#[cfg(target_os = "macos")]
+pub(crate) fn started(cursor: Option<&str>) -> Value {
+    json!({"type": "watch.started", "cursor": cursor})
 }
 
 /// The line that ends a watch.
@@ -500,6 +563,43 @@ mod tests {
         assert_eq!(
             exit_code(&milestone("agent.exited", json!({"exit_status":null}))),
             0
+        );
+    }
+
+    #[test]
+    fn a_resumed_follow_keeps_its_selection_and_continues_after_the_cursor() {
+        let project = Path::new("/work/acme shop");
+        let watch = Request::new(
+            Mode::Watch,
+            EXECUTION,
+            &[],
+            &strings(&["agent.report", "agent.needs_input"]),
+            Some("e.4"),
+            Some(1_800_000),
+        )
+        .unwrap();
+        let start = ["hub", "--project", "/work/acme shop", "agent"];
+        let expected = |rest: &[&str]| strings(&[&start[..], rest].concat());
+        assert_eq!(
+            watch.resume(project, true, Some("e.9")),
+            expected(&[
+                "watch",
+                EXECUTION,
+                "--events",
+                "agent.report,agent.needs_input",
+                "--timeout-ms",
+                "1800000",
+                "--since",
+                "e.9",
+                "--json",
+            ])
+        );
+        // An owner that never answered leaves the original start.
+        let resumed = watch.resume(project, false, None);
+        assert_eq!(resumed[resumed.len() - 2..], ["--since", "e.4"]);
+        assert_eq!(
+            wait(&["idle"], &[]).resume(project, false, Some("e.9")),
+            expected(&["wait", EXECUTION, "--state", "idle", "--since", "e.9"])
         );
     }
 
