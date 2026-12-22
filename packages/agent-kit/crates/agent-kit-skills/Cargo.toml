@@ -1,0 +1,20 @@
+[package]
+name = "canonic-agent-kit-skills"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Native skill rendering, validation and installation paths for Canonic Agent Kit"
+
+[dependencies]
+canonic-agent-kit-core.workspace = true
+serde.workspace = true
+serde-saphyr = { workspace = true, features = ["serialize"] }
+serde_json.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+
+[lints]
+workspace = true

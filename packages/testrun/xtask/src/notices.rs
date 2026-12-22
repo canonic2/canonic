@@ -15,6 +15,7 @@ use crate::process::output;
 // Keep exact names so unrelated local and Git dependencies still fail admission.
 const FIRST_PARTY: &[&str] = &[
     "canonic-agent-kit",
+    "canonic-agent-kit-core",
     "canonic-mcp-kit",
     "canonic-process-kit",
     "canonic-testrun",

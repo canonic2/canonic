@@ -8,11 +8,11 @@ Select verification categories individually.
 | --- | --- |
 | Incremental build | `cargo build --locked --all-features` |
 | Release build | `cargo build --release --locked --all-features` |
-| Apply formatting | `cargo fmt` |
-| Check formatting | `cargo fmt --check` |
+| Apply formatting | `cargo fmt --all` |
+| Check formatting | `cargo fmt --all --check` |
 | Strict Clippy and type checking | `cargo clippy --locked --all-targets --all-features` |
 | Tests | `cargo nextest run --locked --all-features` |
-| Focused tests | `cargo nextest run --locked --all-features --lib ownership_conflicts` |
+| Focused tests | `cargo nextest run --locked -p canonic-agent-kit --all-features --lib ownership_conflicts` |
 | Documentation examples | `cargo test --doc --locked --all-features` |
 | API reference HTML | `cargo doc --locked --all-features --no-deps --document-private-items` |
 | Dependency audit | `cargo deny check` |
@@ -35,8 +35,7 @@ coverage to `target/llvm-cov/`.
 
 Tests run under nextest, one process per test, with fail-fast disabled and a
 bounded slow-test timeout in `.config/nextest.toml`. A focused run takes a
-test-name substring; `--lib` selects library tests, and `--test <name>` would
-select a future integration target. No additional test framework is needed for the
+test-name substring; `--lib` selects library tests and `--test <name>` selects an integration target. No additional test framework is needed for the
 current fixtures.
 
 Use the package's unoptimized development profile for routine tests. Cargo's
@@ -46,7 +45,7 @@ test run. When investigating a slow test, compare its time in the full suite
 with a focused run before profiling it. Assess any profile change using
 warm test runs, incremental rebuilds and fresh-target builds.
 
-`src/tests.rs` exercises registration, discovery, host encodings, formatting
+`crates/agent-kit/src/tests.rs` exercises registration, discovery, host encodings, formatting
 preservation, tool approvals, ownership conflicts, repair/removal, and partial
 publication. `storage.rs` has a kernel-lock lifetime regression. Fixtures own
 temporary project, home and state roots. Unix cases exercise permissions,
@@ -63,3 +62,71 @@ foldhash (Zlib), option-ext 0.2.0
 (MPL-2.0), and encoding_rs (BSD-3-Clause), matching existing consumer policies.
 
 [Agent Kit documentation](docs/README.md) covers using the library.
+
+## Workspace boundaries
+
+The workspace root holds the lockfile, shared dependency versions, profiles
+and lint settings. Each member lives under `crates/`. Local consumers point to
+`packages/agent-kit/crates/agent-kit` for the facade.
+
+| Crate | Owns |
+| --- | --- |
+| [canonic-agent-kit](crates/agent-kit/src/lib.rs) | Registration, configuration, publication, terminals, relays, control and the public feature exports |
+| [canonic-agent-kit-core](crates/agent-kit-core/src/lib.rs) | `Scope` and host IDs and names used in more than one crate |
+| [canonic-agent-kit-sessions](crates/agent-kit-sessions/src/lib.rs) | Model connections, conversation state and child process lifetime |
+| [canonic-agent-kit-skills](crates/agent-kit-skills/src/lib.rs) | Rendering and selecting native skill files and readers |
+| [canonic-agent-kit-lint](crates/agent-kit-lint/src/lib.rs) | Discovery, parsing, diagnostics and limits for agent files |
+
+Keep Sessions independent. Skills and Lint share only Core within this
+workspace. The facade enables Core's `cli` feature and selects each optional
+component by its feature name. Keep new dependencies in the member that uses
+them. A host ID shared by multiple members belongs in `HostIdentity`. Each
+component decides independently which hosts it supports.
+
+Use the public integration target to test the facade. Select individual
+members to test them without features contributed by other members.
+
+```sh
+cargo nextest run --locked -p canonic-agent-kit --test components
+cargo nextest run --locked -p canonic-agent-kit --features full --test components
+cargo nextest run --locked -p canonic-agent-kit-skills --test rendering
+cargo nextest run --locked -p canonic-agent-kit-lint --test diagnostics
+cargo nextest run --locked -p canonic-agent-kit-sessions --lib claude::tests
+```
+
+## Add a host adapter
+
+Start with [Cursor](crates/agent-kit/src/agents/cursor.rs) for MCP configuration,
+[Qwen](crates/agent-kit/src/agents/qwen.rs) for an interactive CLI or
+[Antigravity](crates/agent-kit/src/agents/agy.rs) for a CLI with an ACP relay.
+
+1. Create `crates/agent-kit/src/agents/<name>.rs`. Define `SURFACE` with the canonical ID,
+   display name, unambiguous discovery programs, files and scope restrictions.
+   Give an explicit refusal reason for each unsupported scope. Declare shared
+   project files on both hosts.
+2. Define `HOST` over `&SURFACE`. List only capabilities with reviewed
+   evidence. Select the wire formats from [entries.rs](crates/agent-kit/src/entries.rs).
+   A schema describes how to write a setting. Only the capability evidence
+   allows the checked API to use it. Keep unusual path precedence or tool
+   rules in the adapter. Leave `tool_rules` and `launch` empty unless supported.
+3. Declare the module and add it to `catalog!` in [agents.rs](crates/agent-kit/src/agents.rs).
+   This sets the order of both public catalogs. Update `hosts::REVISION`
+   when destinations, encodings or capability claims change.
+4. For interactive launches, declare the program, arguments, model flag and
+   prompt syntax in `Launch`. For a foreground provider, define `PROVIDER`,
+   reuse `PROVIDER.launch` in `HOST` and add the variant to `providers!` in
+   [terminal/provider.rs](crates/agent-kit/src/terminal/provider.rs). Specify client names,
+   trust, resume, observation and relay protocol explicitly. Keep authorization
+   and process lifetime in the caller.
+5. Add a native entry fixture and a refusal case in
+   [hosts/tests.rs](crates/agent-kit/src/hosts/tests.rs). For CLI and relay adapters, check
+   exact arguments, client identity and supported interactions in
+   [terminal/tests.rs](crates/agent-kit/src/terminal/tests.rs) and [relay/tests.rs](crates/agent-kit/src/relay/tests.rs).
+
+Check the registration path without optional features. Include the relevant
+feature tests for adapters that also launch a CLI or relay a turn.
+
+```sh
+cargo nextest run --locked -p canonic-agent-kit --lib -E 'test(/^(hosts|entries|permissions)::/)'
+cargo nextest run --locked --all-features --lib -E 'test(/^(terminal|relay)::/)'
+```

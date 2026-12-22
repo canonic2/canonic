@@ -25,8 +25,9 @@ RELEASE_WORKFLOWS = {
 
 def without_packaging_metadata(text):
     manifest = tomllib.loads(text)
+    package = manifest.get("package", manifest.get("workspace", {}).get("package", {}))
     for field in ("include", "publish", "repository"):
-        manifest["package"].pop(field, None)
+        package.pop(field, None)
     return manifest
 
 

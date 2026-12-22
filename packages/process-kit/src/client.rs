@@ -9,7 +9,11 @@ use crate::{
     protocol::{Code, Control, Identity, Reply, Request},
     version::Version,
 };
-use std::time::{Duration, Instant};
+use std::{
+    net::Shutdown,
+    sync::{Arc, Weak},
+    time::{Duration, Instant},
+};
 
 /// Longest pause between readiness probes during a wait's first second.
 const STARTUP_POLL: Duration = Duration::from_millis(10);
@@ -452,13 +456,13 @@ pub fn open_cancellable(
         connection: request,
     };
     let reply = if let Some(cancelled) = cancelled {
-        let owner = Abandon(stream.try_clone()?);
+        let owner = stream.try_clone()?;
         std::thread::scope(|scope| {
             let (done, pending) = std::sync::mpsc::channel::<()>();
             std::thread::Builder::new().spawn_scoped(scope, move || {
                 loop {
                     if cancelled() {
-                        owner.abandon();
+                        let _ = owner.shutdown(Shutdown::Both);
                         return;
                     }
                     if pending.recv_timeout(Duration::from_millis(25))
@@ -515,7 +519,7 @@ pub fn submit_verified(
         return Err(Error::Refused(Box::new(refusal(ack)?)));
     }
     Ok(Admitted {
-        stream,
+        stream: Arc::new(stream),
         ack,
         id: request.request_id.clone(),
         io: options.io,
@@ -525,7 +529,7 @@ pub fn submit_verified(
 
 /// An acknowledged one-shot request whose result is still outstanding.
 pub struct Admitted {
-    stream: Stream,
+    stream: Arc<Stream>,
     ack: Reply,
     id: String,
     io: Duration,
@@ -533,14 +537,17 @@ pub struct Admitted {
 }
 
 /// Closes an [`Admitted`] request's connection from another thread.
-pub struct Abandon(Stream);
+/// Holding this handle does not keep a completed request's connection open.
+pub struct Abandon(Weak<Stream>);
 
 impl Abandon {
     /// Close the connection in both directions. A pending [`Admitted::result`]
     /// returns `OutcomeUnknown`; the manager observes the client's departure.
     /// Abandoning does not cancel work the manager already dispatched.
     pub fn abandon(&self) {
-        let _ = self.0.shutdown(std::net::Shutdown::Both);
+        if let Some(stream) = self.0.upgrade() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
     }
 }
 
@@ -554,9 +561,9 @@ impl Admitted {
     /// A handle that abandons this request when the caller no longer wants it.
     ///
     /// # Errors
-    /// Returns an I/O error if the connection cannot be shared.
+    /// Creating the handle is infallible. The result type preserves the public API.
     pub fn abandon_handle(&self) -> Result<Abandon> {
-        Ok(Abandon(self.stream.try_clone()?))
+        Ok(Abandon(Arc::downgrade(&self.stream)))
     }
 
     /// Wait for the result within the options' per-frame budget.
@@ -576,18 +583,19 @@ impl Admitted {
     /// # Errors
     /// Returns `OutcomeUnknown` for a lost, late or abandoned result,
     /// or `Envelope` for a result that does not match the acknowledgement.
-    pub fn result_with_timeout(mut self, timeout: Option<Duration>) -> Result<Reply> {
+    pub fn result_with_timeout(self, timeout: Option<Duration>) -> Result<Reply> {
         let reply = if let Some(io) = timeout {
             let options = Options {
                 io,
                 frame_limit: self.frame_limit,
                 ..Options::default()
             };
-            read_reply(&mut self.stream, &self.id, &options, None)?
+            read_reply(&self.stream, &self.id, &options, None)?
         } else {
             crate::connection::clear_deadlines(&self.stream)
                 .map_err(|_| Error::OutcomeUnknown(self.id.clone()))?;
-            decode_reply(&mut self.stream, &self.id, self.frame_limit)?
+            let mut stream = self.stream.as_ref();
+            decode_reply(&mut stream, &self.id, self.frame_limit)?
         };
         validate_result(reply, &self.ack, &self.id)
     }
@@ -626,7 +634,7 @@ fn exchange(
 }
 
 fn read_reply(
-    stream: &mut Stream,
+    stream: &Stream,
     id: &str,
     options: &Options,
     deadline: Option<Instant>,
@@ -791,7 +799,7 @@ mod tests {
         };
         frame::write_json(&mut peer, &reply, frame::DEFAULT_LIMIT).unwrap();
         let admitted = Admitted {
-            stream,
+            stream: Arc::new(stream),
             ack,
             id: "acme-request".into(),
             io: Duration::ZERO,

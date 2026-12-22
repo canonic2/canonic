@@ -21,6 +21,7 @@ const FIRST_PARTY: &[&str] = &[
     "shield-shell-syntax",
     "shield-trace",
     "canonic-agent-kit",
+    "canonic-agent-kit-core",
     "canonic-mcp-kit",
     "canonic-process-kit",
     "canonic-registry-kit",

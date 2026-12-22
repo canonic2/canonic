@@ -5,6 +5,34 @@ permission question or observe a subagent. Your application chooses the
 account, workspace, allowed tools and lifetime of each process. For a model
 conversation with a client-owned tool loop, see [Model sessions](sessions.md).
 
+## Select a host
+
+Use `hosts::get` with a registration ID such as `"copilot-cli"`. An executable
+name such as `"copilot"` may differ from that ID. If you already have a
+`terminal::Provider` or `events::Client`, call its `host()` method to get the
+same registration details. A `skills::Adapter` exposes its ID and label
+through `host()`. Use `hosts::get(adapter.id())` to look up its MCP settings.
+
+```rust
+use canonic_agent_kit::hosts::{self, NativeConnection};
+use std::collections::BTreeMap;
+
+let host = hosts::get("claude").expect("known host");
+let connection = NativeConnection::Stdio {
+    command: "acme",
+    args: &[],
+    cwd: None,
+    env: &BTreeMap::new(),
+};
+let entry = host.entry("acme", &connection).expect("supported settings");
+assert_eq!(entry["command"], "acme");
+```
+
+`host.entry` checks each requested setting against the host's capabilities.
+Use `host.destination_file(root, home, agent_homes, scope)` to resolve the
+path, server key and format, including existing alternate files. Neither call
+writes configuration. Check terminal, relay and skill support separately.
+
 ## Prepare a terminal launch
 
 Enable the `terminal` feature to build an argument vector. This example
@@ -14,6 +42,7 @@ starts no process.
 use canonic_agent_kit::terminal::{Provider, terminal_invocation};
 
 let provider = Provider::from_id("claude").expect("known CLI");
+assert_eq!(provider.host().id, "claude");
 let launch = terminal_invocation(provider.id(), None, None, 32 * 1024)
     .expect("valid invocation");
 assert_eq!(launch.argv[0], "claude");
@@ -43,9 +72,13 @@ An attention screen tells you when to ask the operator for help.
 | `skills` | Host-specific skill paths, metadata, argument handling and companion files |
 | `lint` | Discovery and diagnostics for agent instructions and skill files |
 | `sessions` | Model sessions, including direct Messages endpoints and Claude Code |
+| `full` | All optional integrations |
 
 Enable the features you use on the `canonic-agent-kit` dependency. `relay` and
 `control` each include `terminal`. The model session API is independent.
+The facade exposes `core` without a feature flag and keeps `Scope` at the crate
+root. Enabling `sessions`, `skills` or `lint` makes that component available
+under its existing module name, for example `canonic_agent_kit::skills::Adapter`.
 
 ## Drive one foreground turn
 
