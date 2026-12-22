@@ -8,7 +8,7 @@ use crate::{
         TERMINAL_OBSERVATION_HINT, attach_command, milestones,
         wait::{self, Budget, Mode, POLL, Request, Since},
     },
-    workspaces::model::now,
+    workspaces::{model::now, project},
 };
 use serde_json::{Value, json};
 use std::{
@@ -71,14 +71,26 @@ pub(crate) fn follow(
                 && position.is_none()
             {
                 position = Some((epoch.clone(), observed["next"].as_u64().unwrap_or(0)));
+                let start = cursor(position.as_ref());
                 if let Some(pending) = observed
                     .get("pending")
                     .filter(|pending| pending.is_object())
                 {
-                    handle(pending);
-                    if request.ends(pending) {
-                        return Ok(end(Some(pending.clone()), observed, position.as_ref()));
+                    let mut pending = pending.clone();
+                    if request.mode == Mode::Watch {
+                        // It was asked before this watch began, which
+                        // continues from its start, not from the prompt.
+                        pending["cursor"] = json!(start);
                     }
+                    handle(&pending);
+                    if request.ends(&pending) {
+                        return Ok(end(Some(pending), observed, position.as_ref()));
+                    }
+                }
+                // After the prompt: a watch killed between the two lines must
+                // not have printed a cursor that skips it.
+                if request.mode == Mode::Watch {
+                    handle(&wait::started(request.since.text().or(start.as_deref())));
                 }
             }
             if observed["dropped"]
@@ -286,10 +298,12 @@ pub(crate) fn wait(
 }
 
 /// `hub agent watch`: each selected milestone as one line through `line`,
-/// within the output budget, then `watch.ended`. Returns the exit status.
+/// within the output budget, between `watch.started` and `watch.ended`.
+/// Returns the exit status. `json` is part of the command that resumes it.
 pub(crate) fn watch(
     root: &Path,
     request: &Request,
+    json: bool,
     mut line: impl FnMut(&Value),
     cancelled: impl Fn() -> bool,
 ) -> Result<u8> {
@@ -305,7 +319,10 @@ pub(crate) fn watch(
             if milestone["type"] == "agent.turn_settled" {
                 failed = milestone["outcome"] == "failed";
             }
-            if milestone["type"] == "watch.dropped" {
+            if matches!(
+                milestone["type"].as_str(),
+                Some("watch.started" | "watch.dropped")
+            ) {
                 line(milestone);
                 return;
             }
@@ -340,7 +357,13 @@ pub(crate) fn watch(
         Some(_) => ("done", 0),
         None => ("timeout", wait::TIMEOUT_EXIT),
     };
-    line(&wait::ended(reason, code, end.cursor.as_deref()));
+    let cursor = end.cursor.as_deref();
+    let mut ended = wait::ended(reason, code, cursor);
+    // An exited terminal has nothing left to follow.
+    if reason != "exited" {
+        ended["resume"] = json!(request.resume(project::root_of(root), json, cursor));
+    }
+    line(&ended);
     Ok(code)
 }
 

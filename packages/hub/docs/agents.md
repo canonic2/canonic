@@ -54,14 +54,9 @@ or blocker, ask the child to record it in the [task messages](#hear-from-an-agen
 Keep the originating MCP connection open while you need the terminal. Closing
 it stops the execution. The starting connection can call `agent_stop` with the execution ID.
 
-Use `agent_terminal_read` with the execution ID to check whether the agent got
-past startup or to diagnose raw output. Reuse its opaque `next_cursor` to read
-another page.
-`limit` counts source bytes and accepts 4 through 8192, with a default of
-8192. A live terminal retains a cursor at the current end. A closed terminal
-returns null after its final page. This is raw PTY output, which may contain
-ANSI control sequences or only redraws such as spinner frames. Use the
-returned `attach_command` to inspect the full screen or to answer a prompt.
+To check whether the agent got past startup or what it is doing,
+[read its terminal](#read-an-agents-terminal). Use the returned
+`attach_command` to answer a prompt.
 
 Agent terminals inherit Hub's reviewed workspace inputs. When a CLI needs
 additional environment variables, declare them under the top-level `env` of
@@ -162,7 +157,7 @@ run `hub agent attach EXECUTION --resume-capture` in an interactive terminal to
 share new output. A paused `agent_terminal_read` includes `resume_capture_command`
 after detach. To detach and share future output in one step, press Ctrl+^
 (Ctrl+Shift+6 on a US keyboard). Resume only when the screen is safe to share.
-Hub requests a fresh Claude Code redraw, which can include text still on screen.
+Hub asks the agent to redraw, which can include text still on screen.
 Hub never replays bytes received during the private interaction to MCP. The
 agent's own permissions and prompts apply throughout.
 
@@ -844,6 +839,53 @@ native prompts by default; the agent host interprets the submitted text under
 its own permissions. The project's `agent_input.block_on_prompt` setting can
 require prompt answers through terminal attachment.
 
+## Read an agent's terminal
+
+On macOS, see what an agent terminal shows without attaching to it. Reading
+sends the agent nothing and works while someone else is attached.
+
+```sh
+hub agent read EXECUTION --rendered
+hub agent read EXECUTION --tail 100
+```
+
+`--rendered` prints the current screen as plain text. `--tail N` prints the
+last N lines, from 1 to 500, including lines that scrolled off the screen. A
+line is one row of the terminal, so long text wraps at its width. Agents that
+draw a full-screen interface keep no scrolled lines, so `--tail` gives at most
+their screen. One read returns at most 24 KiB of text and keeps the latest
+lines. `truncated: true` in `--json` output means that earlier output may be
+missing.
+
+Without either option, the command returns raw terminal output in pages, with
+the control sequences and redraws the agent wrote. Use it to diagnose the
+output itself:
+
+```sh
+hub agent read EXECUTION --json --limit 4096
+hub agent read EXECUTION --json --cursor CURSOR
+```
+
+`--limit` counts source bytes, from 4 to 8192, and defaults to 8192. Pass
+`next_cursor` as `CURSOR` to continue. A live terminal keeps returning a cursor
+at its current end; a closed one returns null after its final page.
+
+The MCP tool `agent_terminal_read` takes the same `rendered`, `tail`, `cursor`
+and `limit`, and reads the terminals its own connection started. `hub agent
+read` works from any process of the same user, including for terminals an MCP
+client started. It can read a terminal for about five seconds after it closes.
+Then Hub drops the output, and the command fails with `terminal_missing` and
+says how the execution ended. A terminal started by an older Hub refuses with
+`agent_capability`; attach to it instead.
+
+Reads leave out what the terminal shows while someone is attached. For a
+terminal an MCP client started, reading stays paused after they detach until
+they [resume capture](#from-an-mcp-client); a plain-text read then shows the
+screen from before the attachment. A terminal from `hub agent start` is
+readable again as soon as they detach. In both cases Hub asks the agent to
+redraw when reading resumes, so text still on its screen can be read. Clear
+anything private before you detach or resume.
+
 ## Follow an agent
 
 On macOS, Hub keeps a feed of milestones for each agent terminal it starts:
@@ -893,9 +935,10 @@ hub agent watch EXECUTION --json
 ```
 
 ```text
+{"type":"watch.started","cursor":"9c….11"}
 {"type":"agent.report","id":"agent.report:3f…","kind":"progress","text":"Phase: review — started","source":"report","cursor":"9c….12",…}
 {"type":"agent.needs_input","kind":"approval","excerpt":"Do you want to proceed?\n ❯ 1. Yes","source":"terminal","cursor":"9c….13",…}
-{"type":"watch.ended","reason":"done","exit_code":0,"cursor":"9c….20"}
+{"type":"watch.ended","reason":"done","exit_code":0,"cursor":"9c….20","resume":["hub","--project","/work/acme","agent","watch","EXECUTION","--since","9c….20","--json"]}
 ```
 
 The watch ends when the agent reports `done`, when its terminal exits, or at
@@ -903,9 +946,17 @@ The watch ends when the agent reports `done`, when its terminal exits, or at
 `watch.ended` line; an error such as a stale cursor prints the error instead. `--events TYPE,…` shows only those milestones. When one
 agent is noisy, the watch prints at most a burst of 20 lines, then 5 a second,
 and folds the rest into one `watch.dropped` line with counts per type; prompts,
-`done` reports, settled turns and the exit are never folded. If Monitor expires
-while the agent is still working, restart it with the last `cursor` the watch
-printed in place of `CURSOR`.
+`done` reports, settled turns and the exit are never folded.
+
+After `done` or a timeout, `watch.ended` has a `resume` command as a list of
+arguments. Run it to continue with the same filters and timeout, without
+repeating or missing a milestone. If the watch is killed before `watch.ended`,
+for example when Monitor expires, run it again with your other options and the
+last `cursor` it printed in place of `CURSOR`. `watch.started` prints one right
+away, so this works even if nothing else happened. Milestones can be read
+until about five seconds after the terminal closes. A later watch reports only
+that the agent exited; its reports stay in the
+[task messages](#hear-from-an-agent).
 
 ```sh
 hub agent watch EXECUTION --json --since CURSOR
@@ -928,7 +979,7 @@ always ends the wait. The JSON result has the `outcome` (`reached` or
 next `--since`. When the agent needs input at its screen, `attach_command`
 says how to answer it yourself. The timeout is 5 minutes by default, at most
 one hour, and a timeout is not an error: the result reports the agent's
-current state. When the interactive terminal's turn state is unknown with
+current state, with a `resume` command that keeps waiting. When the interactive terminal's turn state is unknown with
 reason `not_observable`, the result includes `observation_hint` and
 `attach_command`. Attach for a live inspection and use reports or task
 changes for progress.

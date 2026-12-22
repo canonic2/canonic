@@ -82,10 +82,16 @@ fn collection_tools_declare_pagination_and_cli_parity() {
         Cli::try_parse_from(format!("hub {line} --cursor opaque --limit 2").split_whitespace())
             .unwrap_or_else(|error| panic!("{name}: {error}"));
     }
-    // The owning MCP connection reads pages. The operator attaches to the PTY.
+    // The owning MCP connection and `hub agent read` take the same reads.
     let properties = &catalog.get("agent_terminal_read").unwrap().input_schema["properties"];
     assert_eq!(properties["cursor"]["type"], "string");
     assert_eq!(properties["limit"]["type"], "integer");
+    for options in ["--cursor opaque --limit 4", "--rendered", "--tail 20"] {
+        Cli::try_parse_from(format!("hub agent read id {options}").split_whitespace()).unwrap();
+    }
+    assert!(
+        Cli::try_parse_from("hub agent read id --tail 20 --limit 4".split_whitespace()).is_err()
+    );
     Cli::try_parse_from("hub mcp auth list --cursor opaque --limit 2".split_whitespace()).unwrap();
 }
 
@@ -729,7 +735,6 @@ fn every_tool_has_a_corresponding_cli_workflow() {
             canonic_mcp_kit::tool::preview::source(catalog::PREVIEWS, &tool.name)
                 .unwrap_or(&tool.name)
         };
-        // The naming rule exempts Hub's connection-owned terminal reader.
         if matches!(name, "proxy_connector_revoke" | "proxy_disconnect") {
             let workflow = if name == "proxy_disconnect" {
                 "connect"
@@ -744,11 +749,12 @@ fn every_tool_has_a_corresponding_cli_workflow() {
             );
             continue;
         }
+        // The naming rule exempts Hub's terminal reader, `hub agent read`.
         if name == "agent_terminal_read" {
             assert!(
                 cli.find_subcommand("agent")
                     .unwrap()
-                    .find_subcommand("attach")
+                    .find_subcommand("read")
                     .is_some()
             );
             continue;

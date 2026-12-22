@@ -80,8 +80,8 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         "agent_terminal_read",
-        "Read a bounded page of raw PTY output, including redraws, from a terminal started by this connection, with its cursor, capture status, attach command while open and execution state once closed.",
-        &["execution", "cursor", "limit"],
+        "Read a terminal started by this connection without sending input: its current screen or last lines as plain text with rendered or tail, otherwise a page of raw PTY output, with capture status, attach command while open and execution state once closed.",
+        &["execution", "rendered", "tail", "cursor", "limit"],
         &["execution"],
     ),
     (
@@ -172,9 +172,14 @@ fn schema(tool: &str, field: &str) -> Value {
                 crate::features::agents::api::TERMINAL_PAGE_LIMITS.properties()[field].take();
             limit["minimum"] = json!(crate::features::agents::api::TERMINAL_PAGE_MIN);
             limit["description"] =
-                json!("Maximum source bytes to read, from 4 to 8192, default 8192.");
+                json!("Maximum raw source bytes to read, from 4 to 8192, default 8192.");
             limit
         }
+        "rendered" => json!({"type":"boolean",
+            "description":"Return the current screen as plain text; excludes cursor and limit."}),
+        "tail" => json!({"type":"integer","minimum":1,
+            "maximum":crate::features::agents::api::TERMINAL_TAIL_MAX,
+            "description":"Return this many of the last lines as plain text, including lines that scrolled off the screen; excludes cursor and limit."}),
         "prompt" if tool == "agent_message" => text(
             "The exact prompt, up to 128 KiB, or 32 KiB with no control characters other than newlines and tabs for a terminal; it is never passed through a shell.",
         ),

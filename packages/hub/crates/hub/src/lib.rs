@@ -287,6 +287,32 @@ fn execute_cli(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
         )?;
         return Ok((result, None));
     }
+    #[cfg(target_os = "macos")]
+    if let Command::Agent {
+        command:
+            features::agents::api::Command::Read {
+                execution,
+                cursor,
+                limit,
+                rendered,
+                tail,
+            },
+    } = &cli.command
+    {
+        let mut request = json!({"rendered": rendered});
+        if let Some(cursor) = cursor {
+            request["cursor"] = json!(cursor);
+        }
+        if let Some(limit) = limit {
+            request["limit"] = json!(limit);
+        }
+        if let Some(tail) = tail {
+            request["tail"] = json!(tail);
+        }
+        let root = workspaces::state_root(cli)?;
+        let page = workspaces::client::agent_terminal::read(&root, execution, &request)?;
+        return Ok((page, None));
+    }
     execute(cli)
 }
 
@@ -394,7 +420,14 @@ fn follow_agent(cli: &Cli, request: &features::agents::wait::Request) -> workspa
     use workspaces::client::agent_terminal::wait;
     let root = workspaces::state_root(cli)?;
     if request.mode == Mode::Wait {
-        let (data, code) = wait::wait(&root, request, |_| {}, || false)?;
+        let (mut data, code) = wait::wait(&root, request, |_| {}, || false)?;
+        if data["outcome"] == "timeout" {
+            data["resume"] = json!(request.resume(
+                workspaces::project::root_of(&root),
+                cli.json,
+                data["cursor"].as_str(),
+            ));
+        }
         let output = if cli.json {
             json!({"version":2,"ok":true,"data":data}).to_string()
         } else {
@@ -412,6 +445,7 @@ fn follow_agent(cli: &Cli, request: &features::agents::wait::Request) -> workspa
     let code = wait::watch(
         &root,
         request,
+        cli.json,
         |milestone| {
             let line = if cli.json {
                 milestone.to_string()
@@ -454,10 +488,26 @@ fn milestone_text(milestone: &Value) -> String {
         "task.note_added" => text("text"),
         "agent.exited" => format!("exit status {}", milestone["exit_status"]),
         "watch.dropped" => format!("{} milestones collapsed", milestone["total"]),
-        "watch.ended" => format!("{} (exit {})", text("reason"), milestone["exit_code"]),
+        "watch.started" => format!("(continue with --since {})", text("cursor")),
+        "watch.ended" => {
+            let ended = format!("{} (exit {})", text("reason"), milestone["exit_code"]);
+            resume_text(milestone).map_or(ended.clone(), |resume| format!("{ended}\n{resume}"))
+        }
         _ => String::new(),
     };
     format!("{kind} {detail}").trim_end().to_owned()
+}
+
+/// The command that continues a follow that can go on.
+#[cfg(target_os = "macos")]
+fn resume_text(data: &Value) -> Option<String> {
+    let words = data["resume"].as_array()?;
+    let command: Vec<_> = words
+        .iter()
+        .filter_map(Value::as_str)
+        .map(output::shell_quote)
+        .collect();
+    Some(format!("Continue with: {}", command.join(" ")))
 }
 
 /// A wait result for a person: the state, the milestone and what to run next.
@@ -481,7 +531,9 @@ fn wait_text(data: &Value) -> String {
     if let Some(command) = data["attach_command"].as_str() {
         lines.push(format!("Attach command: {}", escape_controls(command)));
     }
-    if let Some(cursor) = data["cursor"].as_str() {
+    if let Some(resume) = resume_text(data) {
+        lines.push(resume);
+    } else if let Some(cursor) = data["cursor"].as_str() {
         lines.push(format!("Stream continuation: --since {cursor}"));
     }
     lines.join("\n")
@@ -544,7 +596,7 @@ pub(crate) fn escape_controls(text: &str) -> String {
 }
 
 /// Escapes controls within each line while keeping the line breaks.
-fn escape_lines(text: &str) -> String {
+pub(crate) fn escape_lines(text: &str) -> String {
     text.lines()
         .map(escape_controls)
         .collect::<Vec<_>>()

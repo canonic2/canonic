@@ -100,7 +100,7 @@ If it is still starting, follow the same execution.
 
 `agent_start`, `agent_run` and `agent_message` act on explicit user requests.
 On macOS, Hub can start supported local CLI agents in a terminal. Use
-`agent_terminal_read` for startup checks and raw output diagnosis. For login,
+`agent_terminal_read` with `rendered: true` to see an agent's screen. For login,
 trust, approval or a returned `pending_prompt`, give the user the returned
 attach command. Terminal capture stays paused after the user detaches until
 they resume it locally. If Hub returns
@@ -674,9 +674,11 @@ present for `host_default`. For `shield_hooks_suppressed`,
 setting that skip Shield's hook. Other agent kinds omit these fields. A terminal started through a
 project manager from an earlier Hub release isn't listed; see
 [See the agents in a workspace](agents.md#see-the-agents-in-a-workspace). Read a terminal's output with
-`agent_terminal_read` from the connection that started it. The output is
-raw terminal capture and can include only redraws. If a different connection
-asks for a known live terminal, the refusal includes its `attach_command`.
+`agent_terminal_read` from the connection that started it: `rendered: true`
+returns the current screen as plain text, `tail` the last lines, and neither
+returns raw output in pages. If a different connection
+asks for a known live terminal, the refusal includes its `attach_command`;
+[`hub agent read`](agents.md#read-an-agents-terminal) reads it from any process.
 Interactive Claude Code and Codex terminals report live turn state (`OSC 7501`
 for Codex); older Codex releases and other interactive CLI kinds fall back to
 `not_observable` with an attach command while `agent_wait` still carries

@@ -13,6 +13,9 @@ pub(crate) const TERMINAL_PAGE_LIMITS: canonic_mcp_kit::page::Limits =
         ..canonic_mcp_kit::page::Limits::STANDARD
     };
 pub(crate) const TERMINAL_PAGE_MIN: u64 = 4;
+/// The most lines a plain-text terminal read can ask for, which is also the
+/// scrollback a terminal's owner keeps.
+pub(crate) const TERMINAL_TAIL_MAX: usize = 500;
 
 /// The workspace an agent command acts in.
 #[derive(Debug, Clone, Default, Args)]
@@ -167,6 +170,23 @@ pub enum Command {
         #[arg(long, value_name = "MS")]
         timeout_ms: Option<u64>,
     },
+    /// Read an agent terminal's output without attaching or sending it anything: raw pages by default, or plain text with --rendered or --tail.
+    Read {
+        /// Execution ID from `agent start` or `agent_start`.
+        execution: String,
+        /// Raw output only: continue after this cursor from an earlier page.
+        #[arg(long)]
+        cursor: Option<String>,
+        /// Raw output only: most source bytes to read, from 4 to 8192; 8192 by default.
+        #[arg(long, value_name = "N")]
+        limit: Option<u64>,
+        /// Show the current screen as plain text.
+        #[arg(long, conflicts_with_all = ["cursor", "limit"])]
+        rendered: bool,
+        /// Show the last N lines as plain text, from 1 to 500, including lines that scrolled off the screen.
+        #[arg(long, value_name = "N", conflicts_with_all = ["cursor", "limit"])]
+        tail: Option<u64>,
+    },
     /// Interact with a live agent terminal started by Hub.
     Attach {
         /// Execution ID from `agent_start`.
@@ -189,6 +209,7 @@ impl Command {
     /// The tool name and request this command stands for.
     pub(crate) fn input(&self) -> Result<(&'static str, Input)> {
         let workspace = |selection: &Selection| selection.workspace.clone().unwrap_or_default();
+        let refuse = |code, message| Err(crate::workspaces::Error::new(code, message));
         match self {
             Self::Start {
                 kind,
@@ -273,18 +294,19 @@ impl Command {
                     ..Input::default()
                 },
             )),
-            Self::Report { .. } => Err(crate::workspaces::Error::new(
-                "invocation",
-                "agent report is a task message request",
-            )),
-            Self::Attach { .. } => Err(crate::workspaces::Error::new(
+            Self::Report { .. } => refuse("invocation", "agent report is a task message request"),
+            Self::Attach { .. } => refuse(
                 "terminal_required",
                 "agent attach requires an interactive terminal",
-            )),
-            Self::Wait { .. } | Self::Watch { .. } => Err(crate::workspaces::Error::new(
+            ),
+            // On macOS the terminal's owner answers before this mapping.
+            Self::Read { .. } => {
+                refuse("unsupported_platform", "live agent terminals require macOS")
+            }
+            Self::Wait { .. } | Self::Watch { .. } => refuse(
                 "invocation",
                 "agent wait and agent watch run in their own process",
-            )),
+            ),
         }
     }
 }

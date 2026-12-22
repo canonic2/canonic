@@ -297,6 +297,12 @@ fn render_body(command: &Command, data: &Value, style: Style) -> (String, u8) {
         | Command::Agent {
             command: crate::features::agents::api::Command::Report { .. },
         } => (crate::features::task::presentation::render(data), 0),
+        Command::Agent {
+            command: crate::features::agents::api::Command::Read { .. },
+        } => (
+            crate::features::agents::presentation::terminal_read(data),
+            0,
+        ),
         Command::Agent { .. } => (crate::features::agents::presentation::render(data), 0),
         Command::Operation { .. } if data["operation"]["agent_id"].is_string() => {
             (crate::features::agents::presentation::operation(data), 0)
