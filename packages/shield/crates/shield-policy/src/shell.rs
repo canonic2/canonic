@@ -244,7 +244,8 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         suppressed: false,
         exit_bytes: 0,
     };
-    let mut state = State::for_request(cwd, environment, dialect);
+    let host_home = working_files.and_then(|files| files.shell_home.as_ref());
+    let mut state = State::for_request(cwd, environment, host_home, dialect);
     let decision = analysis.visit(&tree, &mut state, 0)?;
     checkpoint()?;
     let result = Report::new(

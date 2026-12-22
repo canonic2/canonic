@@ -1132,7 +1132,15 @@ fn assert_home_relative_cargo_previews(
             json!({"HOME":home}),
             "allow",
         ),
-        ("~/.cargo/bin/cargo", "install", package, Value::Null, "ask"),
+        // Like the hook, a preview without an environment uses the host's HOME.
+        (
+            "~/.cargo/bin/cargo",
+            "install",
+            package,
+            Value::Null,
+            "allow",
+        ),
+        ("~/.cargo/bin/cargo", "install", package, json!({}), "ask"),
         (
             "~/.cargo/bin/cargo",
             "install",

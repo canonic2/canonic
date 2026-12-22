@@ -48,6 +48,7 @@ impl State {
     pub(super) fn for_request(
         cwd: &str,
         environment: Option<&BTreeMap<String, String>>,
+        host_home: Option<&String>,
         dialect: Dialect,
     ) -> Self {
         let mut state = Self::default();
@@ -63,11 +64,11 @@ impl State {
         state
             .variables
             .insert("IFS".into(), super::expansion::DEFAULT_IFS.into());
-        // A request can establish its shell's HOME independently of Shield's own
-        // process environment.
+        // A reported environment is complete, so it settles HOME by itself. The
+        // host's own HOME stands in only when a request reports none.
         if matches!(dialect, Dialect::Posix | Dialect::Bash)
             && let Some(home) = environment
-                .and_then(|environment| environment.get("HOME"))
+                .map_or(host_home, |environment| environment.get("HOME"))
                 .filter(|home| home.starts_with('/') && home.len() <= 4096 && !home.contains('\0'))
         {
             state.variables.insert("HOME".into(), home.clone().into());

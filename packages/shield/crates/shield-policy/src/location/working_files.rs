@@ -31,6 +31,9 @@ pub struct WorkingFiles {
     pub protected: Vec<PathBuf>,
     /// The user's home folder, where HTTP clients read their configuration.
     pub home: Option<PathBuf>,
+    /// `HOME` as the agent host exports it to its hooks and shells. Tilde and
+    /// `$HOME` expansion keep this spelling, unlike the resolved `home`.
+    pub shell_home: Option<String>,
     /// The native HTTP environment, which can change a literal fetch.
     /// Previews have no native observation, even when they have path scope.
     pub http_environment: Option<crate::http_client::Environment>,

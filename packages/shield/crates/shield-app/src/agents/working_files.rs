@@ -55,6 +55,7 @@ pub(crate) fn temporary_candidates() -> Vec<PathBuf> {
 
 pub(super) fn temporary(config: Option<&Path>) -> WorkingFiles {
     let mut scope = temporary_in(temporary_candidates(), std::env::home_dir().as_deref());
+    scope.shell_home = std::env::var("HOME").ok();
     scope.http_environment = Some(crate::http_client::Environment::from_entries(
         std::env::vars_os()
             .filter_map(|(name, value)| Some((name.into_string().ok()?, !value.is_empty()))),

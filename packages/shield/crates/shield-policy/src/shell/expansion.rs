@@ -209,7 +209,8 @@ fn unquoted_word(
             return Ok(None);
         };
         let suffix = &raw[1..];
-        if suffix.contains(['$', '`', '*', '?', '[', '\\', '"', '\'']) {
+        // Agents may run source submitted as POSIX in a shell that expands braces.
+        if suffix.contains(['$', '`', '*', '?', '[', '{', '}', '\\', '"', '\'']) {
             return Ok(None);
         }
         let value = format!("{home}{suffix}");

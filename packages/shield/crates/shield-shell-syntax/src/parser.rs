@@ -3,7 +3,9 @@ use super::lexer::{fragments, substitutions};
 use super::{
     CaseArm, Control, Dialect, Error, Node, Redirection, Span, Token, Word, validate_depth,
 };
-use crate::words::{identifier as shell_identifier, literal_words};
+use crate::words::{
+    assignment, identifier as shell_identifier, literal_assignment, literal_words, single,
+};
 
 pub(super) fn parse(
     tokens: Vec<Token>,
@@ -306,9 +308,14 @@ impl Parser<'_> {
             {
                 break;
             }
-            let literal = literal_words(&token.raw, self.dialect)?.and_then(|mut words| {
-                if words.len() == 1 { words.pop() } else { None }
-            });
+            // Only leading assignments set variables; later ones are arguments.
+            let sets_variable =
+                assignment(&token.raw) && words.iter().all(|word: &Word| assignment(&word.raw));
+            let literal = if sets_variable {
+                literal_assignment(&token.raw, self.dialect)?
+            } else {
+                literal_words(&token.raw, self.dialect)?.and_then(single)
+            };
             words.push(Word {
                 span: token.span,
                 raw: token.raw.clone(),
@@ -397,8 +404,7 @@ impl Parser<'_> {
         if !token.word {
             return Err(Error::Contract("expected shell word"));
         }
-        let literal = literal_words(&token.raw, self.dialect)?
-            .and_then(|mut words| if words.len() == 1 { words.pop() } else { None });
+        let literal = literal_words(&token.raw, self.dialect)?.and_then(single);
         let word = Word {
             span: token.span,
             raw: token.raw.clone(),
