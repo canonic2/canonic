@@ -180,10 +180,10 @@ whose scope leaves that content out.
 
 ### `policy-file-unknown`
 
-Shield could not establish what the Git operation would change in the policy
-files. Check the named paths and the intended operation. Use the exact approval
-form if Shield offers it, or use the [policy review workflow](project-review.md)
-for a policy edit.
+The Git operation would change a file Shield protects, or Shield could not
+establish whether it would. Check the named paths and the
+intended operation. Use the exact approval form if Shield offers it, or use the
+[policy review workflow](project-review.md) for a policy edit.
 
 ### `git-stash-paths-unverified`
 

@@ -290,9 +290,7 @@ fn rebase_and_pick_steps_that_leave_policy_files_follow_ordinary_policy() {
             git(root, &["commit", "-qam", text]);
         }
         let pick = git(root, &["rev-parse", "HEAD"]);
-        // An editor writes an interactive rebase's todo list, so it still asks.
-        let receipt = project.shell(root, "git rebase -i main");
-        assert_ne!(receipt["decision"], "allow", "{receipt}");
+        project.assert_allowed(root, ["git rebase --onto main HEAD~1"]);
         // A cherry-pick stopped on a conflict, resolved and staged.
         git(root, &["switch", "-q", "main"]);
         fs::write(root.join("src/main.rs"), "// main\n").unwrap();
@@ -350,6 +348,90 @@ fn restoring_a_policy_file_in_a_hub_checkout_asks_for_review() {
     let receipt = project.shell(&checkout, source);
     assert_eq!(receipt["decision"], "ask", "{receipt}");
     assert_ne!(receipt["code"], "protected-access", "{receipt}");
+}
+
+/// #831: no query predicts these results. Where only Shield's private state is
+/// protected, policy decides them; where the policy files are too, the user does.
+#[test]
+fn unpredictable_tree_moves_follow_policy_under_explicit_access() {
+    for schema in [1, 2] {
+        let project = Project::new(schema);
+        project.commit_all();
+        for source in [
+            "git rebase -i main",
+            "git rebase --root",
+            "git rebase main acme-topic",
+            "git pull --rebase origin main",
+            "git cherry-pick main~3..main",
+            "git cherry-pick -m 1 main",
+            "git bisect start",
+        ] {
+            let receipt = project.shell(&project.root, source);
+            let expected = if schema == 1 { "ask" } else { "allow" };
+            assert_eq!(receipt["decision"], expected, "{source}: {receipt}");
+        }
+    }
+}
+
+/// #831: a tree move that changes a protected file, or whose check cannot run,
+/// asks, so the user can approve it. So does one that runs a command Shield
+/// does not read or that can remove protected files.
+#[test]
+fn tree_moves_that_can_change_protected_files_ask() {
+    for schema in [1, 2] {
+        let project = Project::new(schema);
+        project.commit_all();
+        let root = &project.root;
+        git(root, &["switch", "-qc", "feature"]);
+        fs::create_dir_all(root.join(".shield/state")).unwrap();
+        fs::write(root.join(".shield/state/acme.json"), "{}").unwrap();
+        git(root, &["add", "-f", ".shield/state/acme.json"]);
+        git(root, &["commit", "-qm", "private state"]);
+        git(root, &["switch", "-q", "main"]);
+        for source in [
+            "git rebase --onto feature main",
+            "git rebase feature",
+            "git switch feature",
+            "git -c color.ui=never reset --hard feature",
+            "git -c color.ui=never stash push -u",
+            "git rebase --onto acme-missing main",
+            "git rebase --exec 'touch .shield/state/acme.json' main",
+            "git filter-branch --tree-filter true",
+            "git bisect run true",
+            "git sparse-checkout set src",
+            "git switch --orphan acme-empty",
+            "git stash apply 0",
+            // Spellings Shield does not recognize.
+            "git rebase --ont feature main",
+            "git rebase --cont",
+            "git switch --cre new feature",
+            "git cherry-pick --stdin",
+        ] {
+            let receipt = project.shell(root, source);
+            assert_eq!(receipt["decision"], "ask", "{source}: {receipt}");
+            assert_eq!(
+                receipt["code"], "policy-file-unknown",
+                "{source}: {receipt}"
+            );
+        }
+    }
+}
+
+/// Force staging and index edits of private state stay refused.
+#[test]
+fn private_state_cannot_be_staged_by_path_under_explicit_access() {
+    let project = Project::new(2);
+    git(&project.root, &["init", "-q", "-b", "main"]);
+    fs::create_dir_all(project.root.join(".shield/state")).unwrap();
+    fs::write(project.root.join(".shield/state/acme.json"), "{}").unwrap();
+    for source in [
+        "git add -f .shield/state/acme.json",
+        "git add -f .",
+        "git update-index --add .shield/state/acme.json",
+    ] {
+        let receipt = project.shell(&project.root, source);
+        assert_eq!(receipt["code"], "protected-access", "{source}: {receipt}");
+    }
 }
 
 /// A pick or rebase that brings in a policy change still asks.

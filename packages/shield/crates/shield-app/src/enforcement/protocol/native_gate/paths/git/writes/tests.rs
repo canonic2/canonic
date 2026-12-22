@@ -1,4 +1,5 @@
 use super::*;
+use crate::enforcement::protocol::native_gate::paths::ProjectReads;
 use std::cell::RefCell;
 
 fn guard() -> Guard<'static> {
@@ -247,9 +248,14 @@ fn commands_that_keep_the_tree_ask_nothing_and_unpredictable_ones_ask() {
         &["switch", "--orphan", "acme-empty"],
         &["rebase", "-i", "HEAD~3"],
         &["rebase", "--interactive", "--autosquash"],
-        &["rebase", "--onto", "main", "acme-a"],
-        &["rebase", "--continue", "--no-verify"],
+        &["rebase", "--onto", "main...acme-a", "acme-a"],
+        &["rebase", "--ont", "main", "acme-a"],
+        &["rebase", "--onto", "main", "--onto", "acme-b", "acme-a"],
+        &["rebase", "--onto"],
+        &["rebase", "-i", "--onto", "main", "acme-a"],
+        &["rebase", "--onto", "main", "acme-a", "acme-topic"],
         &["rebase", "main", "acme-topic"],
+        &["rebase", "--continue", "--no-verify"],
         &["cherry-pick", "main~3..main"],
         &["cherry-pick", "--continue", "--no-verify"],
         &["cherry-pick", "-m", "1", "1a2b3c4d"],
@@ -353,6 +359,50 @@ fn a_changed_or_unknown_answer_asks_and_names_the_policy_folder() {
         &unexpected,
     );
     assert_eq!(finding.0, Protection::Undetermined);
+}
+
+/// A rebase onto another base compares the working tree with that base, then
+/// what the local commits changed.
+#[test]
+fn a_rebase_onto_another_base_checks_the_base_and_the_local_commits() {
+    let (_folder, root) = project();
+    for (arguments, expected) in [
+        (
+            &["rebase", "--onto", "main", "acme-a"][..],
+            &["main", "acme-a...HEAD"][..],
+        ),
+        (&["rebase", "--onto=main"], &["main", "@{upstream}...HEAD"]),
+        (&["rebase", "--empty", "drop", "main"], &["HEAD...main"]),
+    ] {
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|word| vec![(*word).to_owned()])
+            .collect();
+        assert_eq!(asked(&root, arguments), Ok(expected), "{arguments:?}");
+    }
+}
+
+/// Under explicit access policy decides only results no query predicts. A query
+/// that finds a change or cannot run still asks, naming no path: the answer
+/// does not tell which private entry changed.
+#[test]
+fn explicit_access_leaves_only_unpredictable_results_to_policy() {
+    let (_folder, root) = project();
+    let reads = ProjectReads::new(&root, &[]).with_explicit_access(true);
+    let guard = Guard {
+        project_reads: Some(&reads),
+        ..guard()
+    };
+    let check = |arguments: &[&str], known, answer| {
+        policy_files_with(arguments, &root, &root, known, guard, &|_, _| answer)
+    };
+    let rebase = &["rebase", "--onto", "main", "acme-a"][..];
+    assert_eq!(check(rebase, true, Some(false)).0, Protection::None);
+    for (known, answer) in [(true, Some(true)), (true, None), (false, Some(false))] {
+        let expected = (Protection::Undetermined, None);
+        assert_eq!(check(rebase, known, answer), expected, "{known} {answer:?}");
+    }
+    assert_eq!(check(&["pull"], true, None).0, Protection::None);
 }
 
 /// `path` as Git takes it: Git for Windows reads no `\\?\` paths.

@@ -958,8 +958,8 @@ fn group_message(rows: &[&HookRequest]) -> String {
     of_them(
         &mut text,
         count(|s| s.policy_change),
-        "may replace Shield's policy files.",
-        "may replace Shield's policy files.",
+        "may replace Shield's policy files or private state.",
+        "may replace Shield's policy files or private state.",
     );
     for (n, row) in rows.iter().enumerate() {
         text.push_str("\n\nRequest ");
@@ -1008,7 +1008,7 @@ fn describe(text: &mut String, summary: &Summary, cwd: &str) {
     }
     if summary.policy_change {
         text.push_str(
-            "\nThis command may replace Shield's policy files, change your permissions or turn off Shield's protection. Approval covers the submitted command, not a frozen Git revision or a previewed policy edit.",
+            "\nThis command may replace Shield's policy files or private state, change your permissions or turn off Shield's protection. Approval covers the submitted command, not a frozen Git revision or a previewed policy edit.",
         );
     }
     // Folders inside the project are stored relative to it.
