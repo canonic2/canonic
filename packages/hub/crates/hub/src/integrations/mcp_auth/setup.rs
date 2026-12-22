@@ -207,11 +207,32 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-/// The command a passthrough entry's headers helper runs. Project files are
-/// shared, so they run `hub` from `PATH`. A user's own files name the
-/// installed executable, because agents started from the desktop often lack
-/// the shell's `PATH`.
-fn helper_command(scope: Scope, found: Option<&Path>) -> String {
+/// The installed `hub`: the one on `PATH`, else the one this process came from,
+/// so setup run by a desktop agent without the shell's `PATH` still finds it.
+pub(crate) fn installed_hub() -> Option<PathBuf> {
+    hub_on_path(std::env::var_os("PATH").as_deref())
+        .or_else(|| installation(&std::env::current_exe().ok()?))
+}
+
+/// The installed `hub` that `running` belongs to. The MCP server runs from an
+/// image at `<bin>/.hub-mcp/<digest>/hub`, which a later install removes.
+fn installation(running: &Path) -> Option<PathBuf> {
+    let name = running
+        .file_name()
+        .filter(|_| running.file_stem().is_some_and(|stem| stem == "hub"))?;
+    let store = running.ancestors().nth(2)?;
+    let installed = if store.ends_with(".hub-mcp") {
+        store.with_file_name(name)
+    } else {
+        running.to_owned()
+    };
+    executable(&installed).then_some(installed)
+}
+
+/// The command a login entry runs. Project files are shared, so they run `hub`
+/// from `PATH`. A user's own files name the installed executable, because
+/// agents started from the desktop often lack the shell's `PATH`.
+pub(crate) fn helper_command(scope: Scope, found: Option<&Path>) -> String {
     match (scope, found.and_then(Path::to_str)) {
         (Scope::User, Some(path)) => path.to_owned(),
         _ => "hub".to_owned(),

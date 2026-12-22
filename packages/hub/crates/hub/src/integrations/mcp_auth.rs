@@ -30,6 +30,7 @@ pub(super) mod store;
 mod transport;
 
 pub(crate) use crate::integrations::mcp_auth::home::{Home, Overrides, account_home};
+pub(crate) use crate::integrations::mcp_auth::setup::{helper_command, installed_hub};
 use crate::integrations::mcp_options::{AuthCommand, ManagerCommand};
 use anyhow::Result;
 

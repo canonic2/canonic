@@ -56,6 +56,14 @@ impl BridgeArgs {
     /// entry carries no OAuth client settings; the agent registers with Hub.
     pub(crate) fn entry_running(&self, client: Client, command: &str) -> Value {
         let url = self.passthrough_url();
+        // The helper is one command line, and agents differ in how they split
+        // it, so a path that needs quoting falls back to `hub` from `PATH`.
+        let plain = |c: char| c.is_alphanumeric() || r"/\:._-+@~".contains(c);
+        let command = if command.chars().all(plain) {
+            command
+        } else {
+            "hub"
+        };
         let helper = format!("{command} {HELPER}");
         match client {
             Client::Claude => json!({"type": "http", "url": url, "headersHelper": helper}),
@@ -487,6 +495,8 @@ mod tests {
             "/opt/acme/bin/hub mcp auth headers"
         );
         assert!(codex.get("oauth").is_none());
+        let spaced = args().entry_running(Client::Claude, "/opt/acme tools/hub");
+        assert_eq!(spaced["headersHelper"], "hub mcp auth headers");
         for entry in [claude, codex] {
             assert_eq!(BridgeArgs::from_entry(&entry), Some(expected.clone()));
         }

@@ -310,7 +310,10 @@ in addition to JSON Schema validation.
 Workspace tests include real private Unix sockets, concurrent CLI processes and
 manager termination/restart in owned temporary projects. Debug builds read
 `HUB_TEST_USER_DIR` in place of `~/.hub/`, so manager endpoints of test projects
-stay in a test-owned folder; release builds ignore it. Run them with native
+stay in a test-owned folder; release builds ignore it. On Unix,
+`hub setup --scope user` then uses `HOME` as the home folder and refuses the
+account's real one, so set both variables. It also refuses `CODEX_HOME` and
+similar variables that point into the real home. Run these tests with native
 host access. Nextest runs four tests concurrently; acceptance tests create their
 own concurrent clients to exercise actual registration races.
 

@@ -66,6 +66,7 @@ impl Project {
             lock_dir: path.join("locks"),
             agent_homes: BTreeMap::new(),
             auth_settings: None,
+            installed_hub: None,
         };
         let project = Self {
             temp,
@@ -830,6 +831,7 @@ impl Fresh {
                 lock_dir: path.join("locks"),
                 agent_homes: BTreeMap::new(),
                 auth_settings: None,
+                installed_hub: None,
             },
             root: Root::new(path.clone(), Scope::Project),
             cli: Cli {
@@ -1478,6 +1480,7 @@ fn a_workspace_checkout_takes_its_projects_agents() {
         lock_dir: base_path.join("locks"),
         agent_homes: BTreeMap::new(),
         auth_settings: None,
+        installed_hub: None,
     };
     let setup =
         || match commands::prepare(&cli, &SetupArgs::default(), &environment, codex_only, None)

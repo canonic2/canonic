@@ -116,6 +116,7 @@ fn resume_publishes_a_created_app_after_local_drift_without_recreating_it() {
             lock_dir: root.path().canonicalize().unwrap().join("locks"),
             agent_homes: BTreeMap::new(),
             auth_settings: None,
+            installed_hub: None,
         })
     };
     let prepared = prepare_with(&request, false, false, environment).unwrap();

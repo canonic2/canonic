@@ -620,6 +620,14 @@ fn hub_is_found_on_path_as_listed_and_only_when_executable() {
     // The relative entry, the missing directory and the non-executable file are skipped.
     assert_eq!(hub_on_path(Some(&search)), Some(bin.join("hub")));
     assert_eq!(hub_on_path(None), None);
+
+    // An MCP server's image stands for the installation it came from.
+    let image = bin.join(".hub-mcp").join("a".repeat(64)).join("hub");
+    assert_eq!(installation(&image), Some(bin.join("hub")));
+    assert_eq!(installation(&bin.join("hub")), Some(bin.join("hub")));
+    assert_eq!(installation(&bin.join("hub-1a2b")), None);
+    fs::remove_file(bin.join("hub")).unwrap();
+    assert_eq!(installation(&image), None);
 }
 
 #[test]

@@ -372,17 +372,19 @@ fn refusal(
         agents: vec![host.to_owned()],
         servers: servers.to_vec(),
     };
-    let stand_in = "00000000-0000-4000-8000-000000000000";
-    let outcome =
-        publication::projection::project(effective, &selection, Some(stand_in), homes, None)
-            .and_then(|projected| {
-                let skills = if servers.is_empty() {
-                    super::skills::project_host(effective, host, homes)?
-                } else {
-                    Vec::new()
-                };
-                Ok((projected, skills))
-            });
+    let login = publication::projection::Login {
+        project: Some("00000000-0000-4000-8000-000000000000"),
+        hub: "hub",
+    };
+    let outcome = publication::projection::project(effective, &selection, login, homes, None)
+        .and_then(|projected| {
+            let skills = if servers.is_empty() {
+                super::skills::project_host(effective, host, homes)?
+            } else {
+                Vec::new()
+            };
+            Ok((projected, skills))
+        });
     match outcome {
         Ok((projected, skills))
             if projected.desired.is_empty()

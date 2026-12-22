@@ -156,6 +156,7 @@ impl Project {
             lock_dir: self.locks.path().canonicalize().unwrap(),
             agent_homes: self.agent_homes.clone(),
             auth_settings: None,
+            installed_hub: Some("/opt/acme/bin/hub".into()),
         }
     }
 
@@ -6091,6 +6092,116 @@ fn a_change_after_review_is_stale() {
         plan.apply(&project.environment()).unwrap_err().code(),
         "candidate_stale"
     );
+}
+
+#[test]
+fn only_the_user_settings_setup_reads_make_a_review_stale() {
+    const CODEX: &str = "[mcp_servers.acme]\nenabled = true\n";
+    const CLAUDE: &str =
+        r#"{"permissions":{"allow":["Bash(ls)"]},"disabledMcpjsonServers":["other"]}"#;
+    let user = TempDir::new().unwrap();
+    let home = user.path().canonicalize().unwrap();
+    let mut project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", STDIO_SERVER)]);
+    project.agent_homes.insert("codex".into(), home.clone());
+    project.agent_homes.insert("claude".into(), home.clone());
+    let edited = |file: &str, text: &str| {
+        write(&home, &[("config.toml", CODEX), ("settings.json", CLAUDE)]);
+        let plan = project.plan(&Selection::default(), false).unwrap();
+        write(&home, &[(file, text)]);
+        plan.apply(&project.environment())
+    };
+
+    for (file, text) in [
+        (
+            "config.toml",
+            "[mcp_servers.acme]\nenabled = true\ndisabled_tools = ['delete']\n".to_owned(),
+        ),
+        ("config.toml", "not toml".to_owned()),
+        ("settings.json", CLAUDE.replace("Bash(ls)", "mcp__acme")),
+        ("settings.json", CLAUDE.replace("other", "acme")),
+        ("settings.json", CLAUDE.replace(r#"["other"]"#, "null")),
+        ("settings.json", "not json".to_owned()),
+    ] {
+        let error = edited(file, &text).unwrap_err();
+        assert_eq!(error.code(), "candidate_stale", "{file}: {text}");
+        assert!(!project.temp.path().join(".mcp.json").exists());
+    }
+
+    // Codex records a trusted folder, and Claude Code a shell approval.
+    let trusted = format!("{CODEX}\n[projects.\"/acme\"]\ntrust_level = \"trusted\"\n");
+    edited("config.toml", &trusted).unwrap();
+    assert!(project.read(".mcp.json").contains("acme-mcp"));
+    project.edit(
+        ".hub/mcp/acme.yml",
+        &STDIO_SERVER.replace("acme-mcp", "acme-next"),
+    );
+    let approved = CLAUDE.replace("Bash(ls)", "Bash(pwd)");
+    edited("settings.json", &approved).unwrap();
+    assert!(project.read(".mcp.json").contains("acme-next"));
+}
+
+#[test]
+fn adoption_accepts_the_server_rule_hub_publishes_for_default_allow() {
+    let source = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions: {default: allow}\n";
+    let existing = r#"{"permissions":{"allow":["mcp__acme"]}}"#;
+    let project = Project::new(&[
+        CONFIG,
+        (".hub/mcp/acme.yml", source),
+        (CLAUDE_LOCAL, existing),
+    ])
+    .choosing(&["claude"]);
+    let review = project
+        .plan(&Selection::default(), true)
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert!(
+        actions(&review).contains(&("adopt".into(), format!("{CLAUDE_LOCAL}:mcp__acme"))),
+        "{review}"
+    );
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)["permissions"]["allow"],
+        json!(["mcp__acme"])
+    );
+
+    // The same rule still defeats the default Ask, and the refusal says what
+    // to change.
+    for (rule, setting) in [
+        ("mcp__acme", "permissions.default: allow"),
+        ("mcp__acme__search", "permissions.tools.search: allow"),
+        ("mcp__acme__get_*", "permissions.tools.<tool>: allow"),
+    ] {
+        let asks = Project::new(&[
+            CONFIG,
+            (".hub/mcp/acme.yml", STDIO_SERVER),
+            (CLAUDE_LOCAL, &existing.replace("mcp__acme", rule)),
+        ])
+        .choosing(&["claude"]);
+        let error = asks.plan(&Selection::default(), true).err().unwrap();
+        assert_eq!(error.code(), "capability_unavailable");
+        assert!(error.to_string().contains(setting), "{error}");
+    }
+}
+
+#[test]
+fn user_scope_login_entries_run_the_installed_hub() {
+    let source = "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n  auth: {owner: hub, method: oauth}\n";
+    let mut home = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)])
+        .choosing(&["claude", "codex", "gemini"]);
+    home.scope = Scope::User;
+    home.sync().unwrap();
+    assert_eq!(
+        home.json(".claude.json")["mcpServers"]["acme"]["headersHelper"],
+        "/opt/acme/bin/hub mcp auth headers"
+    );
+    let codex: toml_edit::DocumentMut = home.read(".codex/config.toml").parse().unwrap();
+    assert_eq!(
+        codex["mcp_servers"]["acme"]["http_headers_helper"].as_str(),
+        Some("/opt/acme/bin/hub mcp auth headers")
+    );
+    let relay = &home.json(".gemini/settings.json")["mcpServers"]["acme"];
+    assert_eq!(relay["command"], "/opt/acme/bin/hub");
+    assert!(BridgeArgs::is_relay_entry(relay));
 }
 
 /// Journal `plan` as accepted without writing, as if the process stopped.

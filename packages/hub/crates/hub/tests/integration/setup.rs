@@ -122,6 +122,58 @@ fn setup_missing_home_reports_the_exact_path() {
     assert!(!missing.exists(), "a dry-run must not create the home");
 }
 
+#[cfg(unix)]
+#[test]
+fn isolated_user_scope_setup_stays_in_the_test_home() {
+    let root = TestProject::new();
+    let home = &root.home;
+    fs::create_dir_all(home.join(".hub/mcp")).unwrap();
+    fs::write(home.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+    fs::write(home.join(".hub/mcp/acme.yml"), SOURCE).unwrap();
+    let setup = |mode: &str| {
+        let mut command = Command::new(assert_cmd::cargo::cargo_bin!("hub"));
+        command
+            .args([
+                "setup", "--scope", "user", "--agent", "codex", "--json", mode,
+            ])
+            .current_dir(root.path())
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env("PATH", root.path().join("no-agents"))
+            .env("HUB_TEST_USER_DIR", root.path().join("user"))
+            .env("HUB_TEST_CREDENTIAL_STORE", "memory");
+        command
+    };
+    // Check the selected folder before anything can be written.
+    let preview = json(setup("--dry-run").assert().success().get_output());
+    assert_eq!(preview["data"]["root"], json!(home), "{preview}");
+    setup("--yes").assert().success();
+    let codex = fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+    assert!(codex.contains("[mcp_servers.acme]"), "{codex}");
+    // Without `hub` on PATH, the entry names the running executable.
+    assert!(codex.contains("/hub mcp auth headers"), "{codex}");
+    assert!(home.join(".hub/agent-config/receipts.json").exists());
+
+    // Isolation refuses a missing test home, and an agent home in the real one.
+    let refused = |mut command: Command| {
+        let output = command.assert().failure().get_output().clone();
+        json(&output)["error"].to_string()
+    };
+    let mut homeless = setup("--dry-run");
+    homeless.env_remove("HOME");
+    let error = refused(homeless);
+    assert!(error.contains("set HOME"), "{error}");
+    let account = nix::unistd::User::from_uid(nix::unistd::getuid())
+        .unwrap()
+        .unwrap();
+    let mut outside = setup("--dry-run");
+    outside.env("CODEX_HOME", account.dir.join(".codex"));
+    let error = refused(outside);
+    assert!(error.contains("agent home variable"), "{error}");
+}
+
 #[test]
 fn setup_dry_run_tolerates_missing_optional_configuration_directories() {
     for variable in ["XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "HUB_TEST_USER_DIR"] {
