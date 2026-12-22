@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.91.0
+
+- Breaking change: naming an unknown workspace returns `workspace_not_found`, and naming a removed one returns `workspace_removed` with its ID. Both used to return `workspace_selection`, which still covers ambiguous names and now lists every matching ID.
+- Breaking change: when `workspace` is omitted, MCP tools act on the workspace whose checkout is passed as `project`, instead of the one containing the server's folder. `process_exec` follows the same rule and no longer returns `workspace_required`.
+- Breaking change: MCP `workspace_create`, `workspace_attach` and `workspace_prepare` wait up to 100 seconds instead of ten minutes. A pending reply names the current step; follow it with `operation_show`.
+- Project state moves to a newer format on first use. MCP sessions still running an older Hub need to reconnect.
+- Create, prepare, show, remove or reset several workspaces in one command, such as `hub workspace create a b c`. `process stop`, `operation show` and `operation cancel` also take several items, and the MCP tools accept lists such as `names`, `workspaces` and `ids`. Independent items run in parallel, each reports its own result, and a removal or reset asks for one combined confirmation.
+- Message Codex terminals with `agent_message` or `hub agent message` while Codex reports that it is idle. Terminals started with `hub agent start` take messages from any process of the same user; those started over MCP take them only from the session that started them.
+- `hub agent show` finds a terminal by its execution ID from anywhere in the project, and shows how and why an ended one stopped. If the session that owns a running agent ends, Hub adds a `blocked` report to the task that says why the agent stopped.
+- `agent_run` relays any number of questions in one turn, reports stopped runs as `cancelled`, skips progress messages over 1 MiB, and says when an agent is slow to open its session.
+- On macOS, Hub trusts the checkouts it creates when it launches Antigravity CLI or Gemini CLI, so they don't stop at a folder trust question. A saved Gemini refusal still applies. Read the hooks and MCP servers on a branch you don't trust before starting these agents on it.
+- Refuse `attach`, `watch` and `wait` on `agent_run` turns, which have no terminal, and improve how Hub recognizes Claude Code's working, idle and question screens.
+- Workspace removal also deletes the checked-out branch when Git's reflog shows it was created or renamed in the workspace and its commits are kept elsewhere. Reviews name each branch that will be deleted or kept.
+- Removing several Gate workspaces at once queues them instead of failing with `gate_source_busy`, and a queued removal can be cancelled before deletion starts. Confirmed MCP removals and data resets return within 100 seconds with the operation to follow, and unfinished removals show as `removing`.
+- Compose restart, stop and cleanup honor each container's stop grace period. `--wait-ready` restarts return the new healthy state, and errors name refused mounts, missing variables and an unwritable `/tmp`.
+- A busy service that answers its readiness check late keeps its gateway route until its readiness timeout. `process list --running` includes work that is still starting.
+- Fix process runs that failed because a service was stopping or had just created volumes, and cancelled Compose commands that kept running.
+- Agent setup reviews stay valid when an agent rewrites unrelated user settings. User-scope login entries name the installed `hub` path, so agents started from the desktop can run it.
+- `hub lint` skips ordinary directories ignored by `.gitignore`, and counts catch-all glob rules and parent instructions toward Antigravity's rules budget.
+- Errors name the missing file, folder, program or terminal. A deleted working directory returns `working_directory_unavailable`, and `agent_start` reports why an agent failed to launch.
+
 ## 0.90.0
 
 - Breaking change: `hub workspace remove` and `workspace_remove` also delete the removed-workspace record (goal, plan, notes, results and agents) once the checkout and data are gone, including with `--no-wait`. Add `--keep record`, or `keep: ["record"]` over MCP, to keep it. Keeping the checkout or data, a partial removal and a removal from inside the workspace still keep the record.
