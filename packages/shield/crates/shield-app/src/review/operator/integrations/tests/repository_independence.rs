@@ -85,10 +85,35 @@ fn mcp_connections_manual_alias_conflicts_name_only_the_entry() {
         .err()
         .unwrap();
         assert!(
-            matches!(&error, Error::McpAliasConflict { alias, path: file } if alias == "acme" && *file == path),
+            matches!(&error, Error::McpAliasConflict { alias, path: file, .. } if alias == "acme" && *file == path),
             "{error}"
         );
-        assert!(!error.to_string().contains("private-server"));
+        // Both sides are named, by setting name and declaring file only.
+        let message = error.to_string();
+        // The reviewed entry is the private launcher, which sets no environment.
+        assert!(message.contains("(different command, args)"), "{message}");
+        assert!(message.contains(".shield/config.local.yml"), "{message}");
+        for private in ["private-server", "acme-personal", "acme-private-region"] {
+            assert!(!message.contains(private), "{message}");
+        }
+
+        // Doctor names the conflict before setup is attempted.
+        crate::review::files::load(root.path()).unwrap();
+        let doctor = crate::review::project::doctor(&context).unwrap();
+        let row = doctor["coverage"]["mcp_connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["agent"] == agent && row["alias"] == "acme")
+            .unwrap();
+        assert_eq!(row["configuration"], "conflicting entry", "{doctor}");
+        let summary = doctor["summary"].as_str().unwrap();
+        assert!(
+            summary.contains("'acme'") && summary.contains(path),
+            "{doctor}"
+        );
+        assert!(doctor["next"].is_null(), "{doctor}");
+        assert!(!doctor.to_string().contains("private-server"), "{doctor}");
         assert_eq!(fs::read_to_string(root.path().join(path)).unwrap(), source);
     }
 }

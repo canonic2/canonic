@@ -1,5 +1,8 @@
 //! Shared status and doctor outcomes with project-bound recovery.
-use crate::review::integrations::host_definition::{self, BOX, HUB};
+use crate::review::integrations::{
+    connection_next_action,
+    host_definition::{self, BOX, HUB},
+};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -171,11 +174,77 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
             Value::Null,
         )
     };
+    let (summary, guidance, next) = match blocking_conflict(value, doctor, pending, &next) {
+        Some((summary, guidance)) => {
+            let next = if doctor {
+                Value::Null
+            } else {
+                action("doctor", &["doctor"])
+            };
+            (summary, guidance, next)
+        }
+        None => (summary, guidance, next),
+    };
     value["next_action"] = json!(guidance);
     value["summary"] = json!(summary);
     value["next"] = next;
     value["enforcement_evidence"] = enforcement_evidence(value, unwritable);
     value["state"] = json!(state(value, unwritable, pending));
+}
+
+/// A conflict that would make the setup this outcome leads to refuse. Setup
+/// refuses until a person resolves an entry of an agent it sets up, so naming
+/// it as the next step would only return the same refusal.
+fn blocking_conflict(
+    value: &Value,
+    doctor: bool,
+    pending: bool,
+    next: &Value,
+) -> Option<(String, &'static str)> {
+    // Its own next step, or for status the repair doctor names.
+    let setup = if !doctor && next["tool"] == "doctor" && value["repair_needed"] == true {
+        &native_repair_action(value)
+    } else {
+        next
+    };
+    // Removal writes no connection entries, so no entry can block it.
+    let blocked = !pending
+        && setup["server"] == "shield"
+        && setup["tool"] == "mcp_setup"
+        && setup["arguments"]["remove"] != true;
+    blocked
+        .then(|| connection_conflict(value, &setup["arguments"]["agents"]))
+        .flatten()
+}
+
+/// The first MCP entry setup of `targets` would refuse to replace, with how
+/// many more `coverage.mcp_connections` lists, and its owner's next step.
+/// Setup without named agents, or of Hub, covers every agent's entries.
+fn connection_conflict(value: &Value, targets: &Value) -> Option<(String, &'static str)> {
+    let targets = targets
+        .as_array()
+        .filter(|targets| !targets.iter().any(|target| target == HUB.id));
+    let mut conflicts = value["coverage"]["mcp_connections"]
+        .as_array()?
+        .iter()
+        .filter(|row| row["conflict"] == true)
+        .filter(|row| targets.is_none_or(|targets| targets.contains(&row["agent"])))
+        .filter_map(|row| {
+            Some((
+                row["agent"].as_str()?,
+                row["diagnostic"].as_str()?,
+                row["configuration"].as_str()?,
+            ))
+        });
+    let (agent, detail, configuration) = conflicts.next()?;
+    let more = match conflicts.count() {
+        0 => String::new(),
+        more => format!(" {more} more in coverage.mcp_connections."),
+    };
+    Some((
+        format!("Shield setup is blocked for {agent}. {detail}.{more}"),
+        connection_next_action(configuration),
+    ))
 }
 
 fn enforcement_evidence(value: &Value, unwritable: bool) -> Value {
@@ -434,6 +503,21 @@ pub(in crate::review) fn hub_publication(project: &Value, summary: &str) -> Noti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_conflicts_block_only_setup_of_their_agent() {
+        let value = json!({"coverage":{"mcp_connections":[
+            {"agent":"codex","configuration":"edited","conflict":true,
+             "diagnostic":"MCP alias 'acme' in .codex/config.toml is not the reviewed connection"},
+            {"agent":"claude","configuration":"missing"},
+        ]}});
+        assert!(connection_conflict(&value, &json!(["claude"])).is_none());
+        for targets in [json!(["claude", "codex"]), json!(["hub"]), Value::Null] {
+            let (summary, action) = connection_conflict(&value, &targets).unwrap();
+            assert!(summary.starts_with("Shield setup is blocked for codex. MCP alias 'acme'"));
+            assert_eq!(action, connection_next_action("edited"));
+        }
+    }
 
     #[test]
     fn source_only_status_keeps_registration_unverified() {

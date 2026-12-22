@@ -1,6 +1,7 @@
 //! Active project connection diagnostics, separate from native hook ownership.
 use super::{Path, Registration, Value, agents, json, review, verify_mcp_connection};
 use crate::mcp_connections::{Connection, Transport, launcher::Binding};
+use crate::review::mcp_binding::Problem;
 
 #[cfg(test)]
 mod tests;
@@ -167,6 +168,162 @@ pub(crate) fn resolve_mcp_token(
     Err(super::Error::Invalid("private MCP token is not registered"))
 }
 
+const MATCHES: &str = "matches reviewed settings";
+const HOOKS_MISSING: &str = "hooks missing";
+const SHADOWED: &str = "shadowed by another scope";
+const UNREADABLE: &str = "unreadable entry";
+
+/// The step for a row's `configuration`. Setup refuses the conflicting states,
+/// so only the entry's owner can resolve them.
+pub(in crate::review) fn next_action(configuration: &str) -> &'static str {
+    match configuration {
+        "edited" | "conflicting entry" => {
+            "Restore the reviewed entry, rename the other server, or remove an obsolete entry, then run Shield setup."
+        }
+        SHADOWED => "Rename or remove the definition in the named scope, then run Shield setup.",
+        UNREADABLE => "Fix or restore the named file so its entry parses, then run Shield setup.",
+        _ => {
+            "Review Shield setup to update this entry. To withdraw the connection instead, remove it from the policy files first."
+        }
+    }
+}
+
+/// Whether setup would refuse until a person resolves the entry.
+fn conflicts(configuration: &str) -> bool {
+    matches!(
+        configuration,
+        "edited" | "conflicting entry" | SHADOWED | UNREADABLE
+    )
+}
+
+/// One declared connection's entry in an agent's configuration.
+struct EntryState {
+    configuration: &'static str,
+    detail: Option<String>,
+}
+
+impl EntryState {
+    fn of(configuration: &'static str) -> Self {
+        Self {
+            configuration,
+            detail: None,
+        }
+    }
+
+    fn explained(configuration: &'static str, error: &super::Error) -> Self {
+        Self {
+            configuration,
+            detail: Some(error.to_string()),
+        }
+    }
+}
+
+/// Compare an installed agent's entry with the reviewed connection. An entry
+/// Shield wrote and nobody changed is only behind the policy files; any other
+/// difference is one setup refuses to overwrite.
+fn installed_binding(
+    root: &Path,
+    registration: &Registration,
+    agent: &str,
+    id: &str,
+    alias: &str,
+    connection: &Connection,
+) -> EntryState {
+    let transport = match projected(root, registration, agent, id, connection) {
+        Ok(transport) => transport,
+        // A connection setup has not projected yet, such as a new private
+        // one: report an entry setup would refuse, else the projection.
+        Err(error) => {
+            let planned = planned_binding(root, agent, alias, connection);
+            return if conflicts(planned.configuration) {
+                planned
+            } else {
+                EntryState::explained("needs reviewed setup", &error)
+            };
+        }
+    };
+    let Err(error) = verify_mcp_connection(root, agent, alias, &transport) else {
+        return EntryState::of(MATCHES);
+    };
+    let super::Error::McpBinding { problem, .. } = &error else {
+        return EntryState::explained("needs reviewed setup", &error);
+    };
+    let state = match problem {
+        Problem::Missing { .. } => "missing",
+        Problem::Shadowed { .. } => SHADOWED,
+        Problem::Unreadable { .. } => UNREADABLE,
+        Problem::Differs { .. } => {
+            let owned =
+                &registration.connections.get(agent).unwrap_or(&Value::Null)["entries"][alias];
+            if owned.is_null() {
+                "conflicting entry"
+            } else if entry_unchanged(root, agent, alias, owned) {
+                "outdated"
+            } else {
+                "edited"
+            }
+        }
+    };
+    EntryState::explained(state, &error)
+}
+
+/// Before setup, report only an entry setup would refuse. Setup replaces a
+/// private launcher that Claude or Codex copied from another checkout.
+fn planned_binding(root: &Path, agent: &str, alias: &str, connection: &Connection) -> EntryState {
+    let Err(error) = verify_mcp_connection(root, agent, alias, &connection.transport) else {
+        return EntryState::of(HOOKS_MISSING);
+    };
+    let super::Error::McpBinding { problem, .. } = &error else {
+        return EntryState::of(HOOKS_MISSING);
+    };
+    match problem {
+        Problem::Shadowed { .. } => EntryState::explained(SHADOWED, &error),
+        Problem::Unreadable { .. } => EntryState::explained(UNREADABLE, &error),
+        Problem::Differs { .. } if !(connection.local && copied_launcher(root, agent, alias)) => {
+            EntryState::explained("conflicting entry", &error)
+        }
+        _ => EntryState::of(HOOKS_MISSING),
+    }
+}
+
+/// An adapter and the project file holding its MCP entries.
+fn mcp_file(root: &Path, agent: &str) -> Option<(&'static dyn agents::AgentAdapter, String)> {
+    let adapter = agents::find(agent)?;
+    Some((adapter, super::mcp_source(root, adapter).ok()??))
+}
+
+fn copied_launcher(root: &Path, agent: &str, alias: &str) -> bool {
+    matches!(agent, "claude" | "codex")
+        && mcp_file(root, agent).is_some_and(|(adapter, source)| {
+            adapter
+                .connection(&source, alias)
+                .ok()
+                .flatten()
+                .is_some_and(|transport| super::setup::is_launcher(&transport))
+        })
+}
+
+/// Whether the file still holds exactly the entry Shield recorded, by the
+/// adapter's own ownership comparison.
+fn entry_unchanged(root: &Path, agent: &str, alias: &str, owned: &Value) -> bool {
+    mcp_file(root, agent).is_some_and(|(adapter, source)| {
+        adapter
+            .merge_connections(
+                &source,
+                &json!({alias:owned}),
+                &std::collections::BTreeMap::new(),
+            )
+            .is_ok()
+    })
+}
+
+/// Whether a declared connection's row needs setup or its owner's attention.
+/// Automatically discovered servers have their own diagnostics.
+pub(super) fn drifted(row: &Value) -> bool {
+    row["mode"] != "automatic"
+        && !matches!(row["configuration"].as_str(), Some("disabled" | MATCHES))
+}
+
 pub(super) fn diagnose(
     root: &Path,
     snapshot: Option<&review::cache::Inspection>,
@@ -192,26 +349,30 @@ pub(super) fn diagnose(
         }
         for (id, connection) in snapshot.mcp_connections() {
             for (agent, alias) in &connection.agents {
-                let installed = registered.as_ref().is_some_and(|r| r.covers(agent));
-                let matches = registered
-                    .as_ref()
-                    .and_then(|r| projected(root, r, agent, id, connection).ok())
-                    .is_some_and(|transport| {
-                        verify_mcp_connection(root, agent, alias, &transport).is_ok()
-                    });
-                let configured = if !connection.enabled {
-                    "disabled"
-                } else if !installed {
-                    "hooks missing"
-                } else if matches {
-                    "matches reviewed settings"
+                let binding = if !connection.enabled {
+                    EntryState::of("disabled")
+                } else if let Some(registration) = registered.filter(|r| r.covers(agent)) {
+                    installed_binding(root, registration, agent, id, alias, connection)
                 } else {
-                    "missing or changed"
+                    planned_binding(root, agent, alias, connection)
                 };
-                if connection.enabled && (!installed || !matches) {
+                let conflict = conflicts(binding.configuration);
+                if conflict {
+                    diagnostics.push(
+                        "project MCP alias conflicts with another entry; resolve it before setup",
+                    );
+                } else if !matches!(binding.configuration, "disabled" | MATCHES) {
                     diagnostics.push("project MCP binding needs reviewed setup");
                 }
-                rows.push(json!({"id":id,"agent":agent,"alias":alias,"configuration":configured,"source":if connection.local {"local"}else{"project"},"packs":connection.packs,"credential_readiness":"unverified","host_loading":"unverified","effective_connection_identity":"unverified"}));
+                let mut row = json!({"id":id,"agent":agent,"alias":alias,"configuration":binding.configuration,"source":if connection.local {"local"}else{"project"},"packs":connection.packs,"credential_readiness":"unverified","host_loading":"unverified","effective_connection_identity":"unverified"});
+                if let Some(detail) = binding.detail {
+                    row["diagnostic"] = json!(detail);
+                    row["configuration_next_action"] = json!(next_action(binding.configuration));
+                }
+                if conflict {
+                    row["conflict"] = json!(true);
+                }
+                rows.push(row);
             }
         }
         if snapshot.has_mcp_integrations() {

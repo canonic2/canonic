@@ -243,12 +243,12 @@ fn hub_servers(
         .collect()
 }
 
-fn servers(value: &Value, alias: &str) -> Result<(), Error> {
+fn servers(value: &Value, scope: &'static str, alias: &str) -> Result<(), Error> {
     if let Some(servers) = value.get("mcpServers") {
         let servers = servers
             .as_object()
             .ok_or(Error::Invalid("invalid Claude MCP scope"))?;
-        mcp_scopes::no_alias("claude", alias, servers.keys().map(String::as_str))?;
+        mcp_scopes::no_alias("claude", alias, scope, servers.keys().map(String::as_str))?;
     }
     Ok(())
 }
@@ -283,7 +283,7 @@ pub(super) fn check(root: &Path, cwd: &Path, alias: &str) -> Result<(), Error> {
     if let Some(value) = document(&path)? {
         // User scope is normally below project scope, but can win in Desktop.
         // Refuse duplicates consistently rather than guessing the host surface.
-        servers(&value, alias)?;
+        servers(&value, "the user scope of Claude's .claude.json", alias)?;
         if let Some(projects) = value.get("projects") {
             let projects = projects
                 .as_object()
@@ -294,7 +294,11 @@ pub(super) fn check(root: &Path, cwd: &Path, alias: &str) -> Result<(), Error> {
                         .canonicalize()
                         .is_ok_and(|project| project == root)
                 {
-                    servers(settings, alias)?;
+                    servers(
+                        settings,
+                        "this project's local scope in Claude's .claude.json",
+                        alias,
+                    )?;
                 }
             }
         }

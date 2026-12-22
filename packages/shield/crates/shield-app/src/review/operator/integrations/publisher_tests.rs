@@ -1694,8 +1694,8 @@ fn repeated_hub_setup_is_unchanged_when_agent_json_uses_another_key_order() {
     fs::write(&paths[0], format!("{}\n", reversed(&config, 0))).unwrap();
     let edited = crate::review::admin::prepare(&context, "setup", &json!({}), &|| Ok(()));
     assert!(
-        matches!(&edited, Err(Error::McpAliasConflict { alias, path })
-            if alias == "acme_cloud" && *path == ".mcp.json"),
+        matches!(&edited, Err(Error::McpAliasConflict { alias, path, fields, .. })
+            if alias == "acme_cloud" && *path == ".mcp.json" && *fields == ["command"]),
         "{:?}",
         edited.err()
     );

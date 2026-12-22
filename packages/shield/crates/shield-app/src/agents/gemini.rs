@@ -70,14 +70,23 @@ impl AgentAdapter for Gemini {
     fn check_mcp_scopes(&self, root: &Path, cwd: &Path, alias: &str) -> Result<(), Error> {
         super::json_mcp::check_scope(
             &system_settings_path(std::env::var_os("GEMINI_CLI_SYSTEM_SETTINGS_PATH"))?,
+            "the Gemini system settings",
             alias,
         )?;
         let base = super::working_files::configuration("GEMINI_CLI_HOME", "")
             .filter(|p| p.is_absolute())
             .ok_or(Error::Invalid("cannot resolve Gemini configuration scope"))?;
-        super::json_mcp::check_scope(&base.join(".gemini/settings.json"), alias)?;
+        super::json_mcp::check_scope(
+            &base.join(".gemini/settings.json"),
+            "the user's Gemini settings",
+            alias,
+        )?;
         for layer in super::mcp_scopes::project_layers(root, cwd)?.iter().skip(1) {
-            super::json_mcp::check_scope(&layer.join(".gemini/settings.json"), alias)?;
+            super::json_mcp::check_scope(
+                &layer.join(".gemini/settings.json"),
+                "a nested .gemini/settings.json",
+                alias,
+            )?;
         }
         Ok(())
     }

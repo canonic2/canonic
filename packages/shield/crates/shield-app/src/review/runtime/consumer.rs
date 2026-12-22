@@ -92,6 +92,7 @@ impl From<Error> for RuntimeError {
             Error::McpAliasConflict { .. } => {
                 Self::Invalid("MCP alias conflict. Run shield setup to identify the entry")
             }
+            Error::McpBinding { problem, .. } => Self::Invalid(problem.reason()),
             Error::Superseded { .. } => Self::Invalid("a newer proposal replaced this one"),
             Error::ApprovalFormTooLong { .. } => Self::Invalid("approval form is too long"),
             Error::StateFormat { .. } => {

@@ -91,7 +91,7 @@ pub(in crate::review) fn report(context: &Context) -> Result<Value, Error> {
             &state::agent_setup_route(&value["coverage"]),
         );
     }
-    if let Some(issue) = context.mcp_worker_issue {
+    if let Some(issue) = &context.mcp_worker_issue {
         checks.push(mcp_worker_check(issue));
     }
 
@@ -115,21 +115,24 @@ pub(in crate::review) fn report(context: &Context) -> Result<Value, Error> {
     Ok(value)
 }
 
-fn mcp_worker_check(issue: McpWorkerIssue) -> Value {
+fn mcp_worker_check(issue: &McpWorkerIssue) -> Value {
     let (check, detail, repair) = match issue {
         McpWorkerIssue::Installation(detail) => (
             "mcp_installation",
-            detail,
+            (*detail).to_owned(),
             "Finish or repeat the Shield installation, then reconnect the Shield MCP session.",
         ),
-        McpWorkerIssue::Startup => (
+        // Hooks never use this worker, and the server answers without it.
+        McpWorkerIssue::Startup(cause) => (
             "mcp_worker_startup",
-            "The Shield MCP inspection worker could not start for this connection.",
-            "Check the agent's MCP server log for the startup error. After resolving it, reconnect the Shield MCP session.",
+            format!(
+                "The Shield MCP inspection worker could not start for this connection: {cause}. This connection's tools still work without it, and hook enforcement does not depend on it."
+            ),
+            "Continue working, or reconnect the Shield MCP session to try again. If it repeats, repeat the Shield installation; the agent's MCP server log has the full error.",
         ),
         McpWorkerIssue::PackUpdateFallback => (
             "mcp_pack_update_worker",
-            "Pack update preparation is using the resident Shield server after a worker exchange failed.",
+            "Pack update preparation is using the resident Shield server after a worker exchange failed.".to_owned(),
             "Retry pack_update in this connection. Reconnect the Shield MCP session to use the worker again.",
         ),
     };

@@ -12,10 +12,11 @@ fn nullable<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     Option::<T>::deserialize(input)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum McpWorkerIssue {
     Installation(&'static str),
-    Startup,
+    /// The step that failed and its reason, without paths.
+    Startup(String),
     PackUpdateFallback,
 }
 

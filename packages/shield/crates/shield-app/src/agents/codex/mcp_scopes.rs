@@ -172,7 +172,7 @@ fn value_json(value: &toml_edit::Value) -> Option<serde_json::Value> {
     })
 }
 
-fn check_file(path: &Path, alias: &str) -> Result<(), Error> {
+fn check_file(path: &Path, scope: &'static str, alias: &str) -> Result<(), Error> {
     if let Some(source) = mcp_scopes::read(path)? {
         let document: toml_edit::DocumentMut = source
             .parse()
@@ -181,7 +181,7 @@ fn check_file(path: &Path, alias: &str) -> Result<(), Error> {
             let servers = servers
                 .as_table_like()
                 .ok_or(Error::Invalid("invalid Codex MCP scope table"))?;
-            mcp_scopes::no_alias("codex", alias, servers.iter().map(|(name, _)| name))?;
+            mcp_scopes::no_alias("codex", alias, scope, servers.iter().map(|(name, _)| name))?;
         }
     }
     Ok(())
@@ -190,10 +190,15 @@ fn check_file(path: &Path, alias: &str) -> Result<(), Error> {
 pub(super) fn check(root: &Path, cwd: &Path, alias: &str) -> Result<(), Error> {
     check_file(
         &mcp_scopes::configuration("CODEX_HOME", ".codex")?.join("config.toml"),
+        "the user's Codex config.toml",
         alias,
     )?;
     for directory in mcp_scopes::project_layers(root, cwd)?.iter().skip(1) {
-        check_file(&directory.join(".codex/config.toml"), alias)?;
+        check_file(
+            &directory.join(".codex/config.toml"),
+            "a nested .codex/config.toml",
+            alias,
+        )?;
     }
     Ok(())
 }

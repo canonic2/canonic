@@ -101,9 +101,20 @@ retrying.
 
 ### `mcp-binding-changed`
 
-Shield could not verify the configuration of a bound MCP server. Use the
-`doctor` MCP tool to inspect the connection, then follow its repair guidance
-before retrying.
+Shield could not verify the configuration of a bound MCP server. The refusal
+names the alias and what it found:
+
+- **Missing from a project file**, such as `.mcp.json`: review Shield setup to
+  restore it.
+- **Not the reviewed connection**, with the names of the settings that
+  differ, such as `url` or `args`: use the `doctor` MCP tool. It says whether
+  setup can update the entry or someone must resolve it first.
+- **Also defined in another scope the agent reads**, such as the user scope of
+  Claude Code's `.claude.json` or the user's Codex `config.toml`: the agent may
+  use that server instead, so rename or remove that definition.
+
+Calls to other MCP servers that still match their reviewed settings keep
+working.
 
 Claude Code loads MCP servers from the folder the session started in, so a
 `cd` elsewhere, such as into one of the project's Hub workspaces, doesn't

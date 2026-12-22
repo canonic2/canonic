@@ -13,7 +13,7 @@ use std::path::Path;
 mod connections;
 mod scope;
 use connections::prepare_connections;
-pub(super) use connections::{Projection, prepare_configured};
+pub(super) use connections::{Projection, is_launcher, prepare_configured};
 
 /// Continue already confirmed work without asking the person to repeat setup.
 /// Conflicting owned edits remain pending for a new, exact human review.

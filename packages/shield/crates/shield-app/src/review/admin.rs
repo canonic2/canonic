@@ -684,6 +684,51 @@ fn project_setup(
     ))
 }
 
+/// The Hub choice when a repair of Hub-managed agents has drift in the files
+/// Shield owns. Those files are Shield's to repair even though Hub publishes
+/// the hooks; Hub is named only when Shield has nothing left to change, so the
+/// two never refer a caller to each other for the same problem.
+fn repairs_hub_outputs(
+    root: &Path,
+    state: &super::model::State,
+    metadata: &Value,
+    agents: &[String],
+) -> Result<Option<IntegrationChoice>, Error> {
+    let hub = &integrations::host_definition::HUB;
+    let registration = integrations::registration(metadata)?;
+    let Some((registration, definition)) = registration
+        .as_ref()
+        .and_then(|registration| Some((registration, registration.definition.as_ref()?)))
+    else {
+        return if agents.iter().any(|agent| agent == hub.id) {
+            Err(Error::Invalid(
+                "Hub does not manage this project's Shield hooks; repair Claude or Codex, or use Shield setup to connect Hub",
+            ))
+        } else {
+            Ok(None)
+        };
+    };
+    if agents
+        .iter()
+        .all(|agent| registration.agents.contains_key(agent))
+    {
+        return Ok(None);
+    }
+    if definition.host() != hub {
+        return Err(Error::Invalid(integrations::host_definition::RETIRED_SETUP));
+    }
+    let managed = |agent: &String| {
+        agent == hub.id || definition.covers(agent) && !registration.agents.contains_key(agent)
+    };
+    let choice = IntegrationChoice::Agents(IntegrationChoice::bits(&[hub.id])?);
+    if agents.iter().all(managed) && !integrations::setup::current(root, state, choice)? {
+        return Ok(Some(choice));
+    }
+    Err(Error::Invalid(
+        "Hub manages these hooks. Use Hub setup with the same project, explicit agents and repair_hooks: true for a reviewed reconciliation that preserves Hub ownership",
+    ))
+}
+
 fn setup(
     context: &Context,
     agents: &[String],
@@ -716,33 +761,23 @@ fn setup(
             || agents.is_empty()
             || agents
                 .iter()
-                .any(|agent| !matches!(agent.as_str(), "claude" | "codex")))
+                .any(|agent| !matches!(agent.as_str(), "claude" | "codex" | "hub")))
     {
         return Err(Error::Invalid(
-            "repair requires explicit Claude or Codex installation targets",
-        ));
-    }
-    let state = project::checkpoint(context)?;
-    let metadata = project::metadata(&state);
-    if repair_hooks
-        && let Some(definition) = integrations::registration(&metadata)?.and_then(|registration| {
-            registration.definition.clone().filter(|_| {
-                agents
-                    .iter()
-                    .any(|agent| !registration.agents.contains_key(agent))
-            })
-        })
-    {
-        return Err(Error::Invalid(
-            if definition.host() == &integrations::host_definition::HUB {
-                "Hub manages these hooks. Use Hub setup with the same project, explicit agents and repair_hooks: true for a reviewed reconciliation that preserves Hub ownership"
-            } else {
-                integrations::host_definition::RETIRED_SETUP
-            },
+            "repair requires explicit Claude, Codex or Hub installation targets",
         ));
     }
     let root = Path::new(&context.project_root);
-    let choice = if agents.is_empty() {
+    let state = project::checkpoint(context)?;
+    let metadata = project::metadata(&state);
+    let hub = if repair_hooks {
+        repairs_hub_outputs(root, &state, &metadata, agents)?
+    } else {
+        None
+    };
+    let choice = if let Some(hub) = hub {
+        hub
+    } else if agents.is_empty() {
         if remove {
             return Err(Error::Invalid("choose agents to remove"));
         }
@@ -763,7 +798,8 @@ fn setup(
         false,
         None,
         true,
-        repair_hooks,
+        // Hub publishes the native hooks, so Shield reconciles only its own files.
+        repair_hooks && hub.is_none(),
     )?;
     integrations::setup::with_default_modes(root, &state.settings, choice, plan.as_mut());
     let mut review = integrations::setup::setup_preview(root, plan.as_mut())?;

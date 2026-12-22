@@ -102,12 +102,24 @@ impl AgentAdapter for Antigravity {
         mcp_scopes::discover(root, cwd).map(Some)
     }
     fn check_mcp_scopes(&self, root: &Path, cwd: &Path, alias: &str) -> Result<(), Error> {
-        super::json_mcp::check_scope(&mcp_scopes::user_file()?, alias)?;
+        super::json_mcp::check_scope(
+            &mcp_scopes::user_file()?,
+            "the user's Antigravity MCP settings",
+            alias,
+        )?;
         for parent in mcp_scopes::repository_parents(root) {
-            super::json_mcp::check_scope(&parent.join(MCP_FILE), alias)?;
+            super::json_mcp::check_scope(
+                &parent.join(MCP_FILE),
+                "a parent folder's Antigravity MCP settings",
+                alias,
+            )?;
         }
         for layer in super::mcp_scopes::project_layers(root, cwd)?.iter().skip(1) {
-            super::json_mcp::check_scope(&layer.join(MCP_FILE), alias)?;
+            super::json_mcp::check_scope(
+                &layer.join(MCP_FILE),
+                "a nested folder's Antigravity MCP settings",
+                alias,
+            )?;
         }
         Ok(())
     }

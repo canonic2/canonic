@@ -1453,6 +1453,7 @@ fn invalid_input_message(error: &Error) -> String {
         Error::McpAliasConflict { .. } => format!(
             "{error}. Ask the user to restore an edited Shield entry, rename a different server, or remove only an obsolete entry. Then retry setup."
         ),
+        Error::McpBinding { problem, .. } => format!("{error}. {}", problem.recovery()),
         // A Shield-issued proposal ID and a fixed next step.
         Error::Superseded { .. } => format!("Invalid input: {error}"),
         Error::CommandCoverage { .. } | Error::StateFormat { .. } | Error::StateCorrupt { .. } | Error::RuleLayer { .. } => {

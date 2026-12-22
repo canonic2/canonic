@@ -233,7 +233,7 @@ fn registered_status_and_doctor_profile() {
                 for row in rows {
                     let conflict = row["agent"] == "claude" && row["alias"] == "acme-0";
                     let expected = if conflict {
-                        "missing or changed"
+                        "shadowed by another scope"
                     } else {
                         "matches reviewed settings"
                     };

@@ -1381,6 +1381,15 @@ fn automatic_mcp_explicit_policy_binding_drift_fixture() {
             let early = call(root, "codex", "acme", "docs_search", "rename");
             assert_decision(&early, "codex", "deny");
             assert!(early.to_string().contains("mcp-binding-changed"), "{early}");
+            // The refusal names the alias, file and differing setting names,
+            // never their values or the project's folder.
+            let message = early.to_string();
+            for named in ["MCP alias 'acme'", ".codex/config.toml", "(different "] {
+                assert!(message.contains(named), "{named}: {early}");
+            }
+            for hidden in ["another-connector", root.to_str().unwrap()] {
+                assert!(!message.contains(hidden), "{hidden}: {early}");
+            }
         }
         configure(root, "codex", "acme", "acme-connector");
         assert_decision(

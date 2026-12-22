@@ -39,18 +39,38 @@ pub(crate) fn verify_mcp_connection_at(
         adapter.check_mcp_scopes(root, cwd, alias)?;
     }
     let _trace = crate::diagnostics::trace::span("integration.mcp_entry");
-    let source = match adapter.spec().mcp_path {
-        Some(path) => files::read(root, path)?,
-        None => read_file(root)?,
+    let path = adapter.spec().mcp_file();
+    let actual = match mcp_source(root, adapter)? {
+        Some(source) => {
+            crate::diagnostics::trace::count("integration.mcp_entry_bytes", source.len() as u64);
+            adapter.connection(&source, alias)
+        }
+        None => Ok(None),
+    };
+    let problem = match actual {
+        // Setup reads the same entry, so it refuses until a person fixes it.
+        Err(_) => review::mcp_binding::Problem::Unreadable { path },
+        Ok(actual) => match actual {
+            Some(actual) if &actual == expected => return Ok(()),
+            Some(actual) => review::mcp_binding::Problem::Differs {
+                path,
+                fields: actual.differing_fields(expected),
+            },
+            None => review::mcp_binding::Problem::Missing { path },
+        },
+    };
+    Err(Error::McpBinding {
+        alias: alias.to_owned(),
+        problem,
+    })
+}
+
+/// The project file holding an agent's MCP entries, when it exists.
+fn mcp_source(root: &Path, adapter: &dyn agents::AgentAdapter) -> Result<Option<String>, Error> {
+    match adapter.spec().mcp_path {
+        Some(path) => files::read(root, path),
+        None => read_file(root),
     }
-    .ok_or(Error::Invalid("bound MCP configuration is missing"))?;
-    crate::diagnostics::trace::count("integration.mcp_entry_bytes", source.len() as u64);
-    if adapter.connection(&source, alias)?.as_ref() != Some(expected) {
-        return Err(Error::Invalid(
-            "bound MCP connection changed; review setup in a terminal",
-        ));
-    }
-    Ok(())
 }
 
 /// The policy bundle folders agents never change directly. Agent settings
@@ -77,6 +97,7 @@ pub(crate) fn integration_ids() -> impl Iterator<Item = &'static str> {
 }
 pub(in crate::review) mod project_sources;
 pub(in crate::review) mod setup;
+pub(in crate::review) use connections::next_action as connection_next_action;
 pub(crate) use connections::{mcp_projection, resolve_mcp_token};
 mod agent_outputs;
 pub(super) mod files;
@@ -960,13 +981,9 @@ fn agent_output_drift(
     });
     prefix_drift
         || stale_projection
-        || connections.iter().any(|row| {
-            row["agent"] == agent
-                && matches!(
-                    row["configuration"].as_str(),
-                    Some("missing or changed" | "hooks missing")
-                )
-        })
+        || connections
+            .iter()
+            .any(|row| row["agent"] == agent && connections::drifted(row))
 }
 
 fn agent_discovery_issue(connections: &[Value], agent: &str) -> bool {

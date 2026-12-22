@@ -1,6 +1,8 @@
 //! Stable Shield MCP authority with a replaceable inspection worker.
 pub(super) mod installation;
+mod startup;
 mod worker;
+pub(crate) use startup::explain as explain_startup;
 #[cfg(all(test, unix))]
 pub(crate) use worker::test_update_exchange;
 
@@ -237,22 +239,36 @@ struct Launch {
     config: Option<PathBuf>,
 }
 
+const MISMATCH: &str = "the installed worker does not match the running Shield server";
+
+/// A new private folder with a held manager root inside it.
+fn private_lease(prefix: &str, name: &str) -> Result<(tempfile::TempDir, Root, Lease)> {
+    let directory = tempfile::Builder::new().prefix(prefix).tempdir()?;
+    let root = Root::explicit(directory.path().join(name))?;
+    let lease = Lease::acquire(&root, Duration::ZERO)?;
+    Ok((directory, root, lease))
+}
+
 impl Launch {
     fn generation(
         &self,
         image: &canonic_mcp_kit::worker::installation::Image,
         until: Instant,
     ) -> Result<Arc<Generation>> {
-        let image_lease = hold_image(image)?;
-        verify(image, until)?;
+        let unverified = "the installed worker image could not be verified";
+        let image_lease = hold_image(image).map_err(startup::during(unverified))?;
+        verify(image, until).map_err(startup::during(unverified))?;
         if image.resident != RESIDENT || image.wire != WIRE {
-            return Err("resident contract changed".into());
+            return Err(startup::during(MISMATCH)("resident contract changed"));
         }
-        let directory = tempfile::Builder::new().prefix("sm-").tempdir()?;
-        let root = Root::explicit(directory.path().join("w"))?;
-        let lease = Lease::acquire(&root, Duration::ZERO)?;
-        let endpoint = lease.bind(false)?;
-        endpoint.listener().set_nonblocking(true)?;
+        let no_socket = "the worker's private folder or socket could not be created";
+        let (directory, root, lease) =
+            private_lease("sm-", "w").map_err(startup::during(no_socket))?;
+        let endpoint = lease.bind(false).map_err(startup::during(no_socket))?;
+        endpoint
+            .listener()
+            .set_nonblocking(true)
+            .map_err(startup::during(no_socket))?;
         let identity = Identity::new(image.build.clone(), WIRE, vec![CAPABILITY.into()])?;
         let engine = semver::Version::parse(&image.build)?;
         let review = self.server.review();
@@ -264,7 +280,8 @@ impl Launch {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()?;
+            .spawn()
+            .map_err(startup::during("the worker process could not be started"))?;
         let pid = child.id();
         let generation = Arc::new(Generation {
             identity,
@@ -280,17 +297,27 @@ impl Launch {
             _image: image_lease,
         });
         let stream = loop {
-            if Instant::now() >= until || generation.exited()? {
-                return Err("worker did not become ready".into());
+            if generation.exited()? {
+                return Err(startup::during(
+                    "the worker process exited before it was ready",
+                )("worker did not become ready"));
+            }
+            if Instant::now() >= until {
+                return Err(startup::during("the worker did not become ready in time")(
+                    "worker did not become ready",
+                ));
             }
             match endpoint.listener().accept() {
                 Ok((stream, _)) => break stream,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::sleep(POLL),
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(startup::during(no_socket)(error)),
             }
         };
-        if endpoint::peer_pid(&stream)? != pid {
-            return Err("worker peer differs from owned child".into());
+        let handshake = "the worker did not complete its startup handshake";
+        if endpoint::peer_pid(&stream).map_err(startup::during(handshake))? != pid {
+            return Err(startup::during(handshake)(
+                "worker peer differs from owned child",
+            ));
         }
         let mut channel = Channel::new(stream, FRAME)?;
         let boot = Bootstrap {
@@ -305,8 +332,8 @@ impl Launch {
             session_id: review.session_id.clone(),
             tool_use_id: review.tool_use_id.clone(),
         };
-        send(&mut channel, &Message::Start(boot), until)?;
-        match wire::receive(&mut channel, FRAME, until)? {
+        send(&mut channel, &Message::Start(boot), until).map_err(startup::during(handshake))?;
+        match wire::receive(&mut channel, FRAME, until).map_err(startup::during(handshake))? {
             Message::Ready {
                 build,
                 resident,
@@ -316,9 +343,13 @@ impl Launch {
                 && resident == RESIDENT
                 && wire == WIRE
                 && catalog == self.catalog => {}
-            _ => return Err("worker readiness contract differs".into()),
+            _ => {
+                return Err(startup::during(MISMATCH)(
+                    "worker readiness contract differs",
+                ));
+            }
         }
-        verify(image, until)?;
+        verify(image, until).map_err(startup::during(unverified))?;
         *generation
             .channel
             .lock()
@@ -597,8 +628,9 @@ impl Runtime {
         else {
             return Ok(None);
         };
-        let directory = tempfile::Builder::new().prefix("sf-").tempdir()?;
-        let lease = Lease::acquire(&Root::explicit(directory.path().join("f"))?, Duration::ZERO)?;
+        let (directory, _, lease) = private_lease("sf-", "f").map_err(startup::during(
+            "the server's private folder could not be created",
+        ))?;
         let review = server.review();
         let project = Path::new(&review.project_root);
         let args = crate::layout::launch_args(project)?;
@@ -620,7 +652,9 @@ impl Runtime {
         };
         // Receipt validation and native readiness each have their own budget.
         let active = launch.generation(&image, Instant::now() + BUDGET)?;
-        active.control(&Message::Activate, Instant::now() + BUDGET)?;
+        active
+            .control(&Message::Activate, Instant::now() + BUDGET)
+            .map_err(startup::during("the worker did not activate"))?;
         let frontend = mcp_worker::Frontend::new(
             lease,
             launch.frontend.clone(),

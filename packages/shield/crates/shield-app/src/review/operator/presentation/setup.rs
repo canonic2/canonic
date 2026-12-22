@@ -529,7 +529,7 @@ fn file_change(output: &mut String, file: &Value, width: usize) {
                 let spec = a.spec();
                 if path == spec.hooks_path {
                     Some(format!("{} hooks", spec.label))
-                } else if spec.mcp_path.unwrap_or(".mcp.json") == path {
+                } else if spec.mcp_file() == path {
                     Some(format!("{} MCP server", spec.label))
                 } else if spec.prefix_rules_path == Some(path) {
                     Some(format!("{} prefix rules", spec.label))
