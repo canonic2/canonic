@@ -338,6 +338,15 @@ fn gate_provider_arguments_preserve_revisions_without_repository_tools() {
         )
         .is_some()
     );
+    let alternative = commands::conflict(
+        "workspace_create",
+        &json!({"name":"review","repo_from":{"a":"HEAD"},"existing_branch":"review"}),
+    )
+    .unwrap();
+    assert!(
+        alternative.contains("pass branch with repo_from"),
+        "{alternative}"
+    );
     assert!(
         catalog
             .tools()

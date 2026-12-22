@@ -185,6 +185,15 @@ selection:
 hub --project /path/to/acme workspace prepare -w review --repo-from a=origin/review
 ```
 
+When Gate reports that files several repositories share differ at the selected
+commits, the same selection fails again. Choose a commit for every repository
+at which those files match, and pass them all:
+
+```sh
+hub --project /path/to/acme workspace prepare -w review \
+  --repo-from a=origin/review --repo-from b=origin/review
+```
+
 Gate uses a complete replacement
 `--repo-from` selection; omitted repositories use its normal fresh-selection
 defaults. An ordinary Git new-branch attempt uses `--from REV` instead.
@@ -578,7 +587,9 @@ untouched. A failed preparation retains its evidence; resolve the reported issue
 and run the `retry_command` from `hub workspace show -w WORKSPACE` to
 [retry the recorded creation](#retry-a-blocked-creation). Ordinary retries reuse
 their pinned commits without fetching. An explicit revised selection can fetch.
-`--repo-from` conflicts with `--from` and `--existing-branch`.
+`--repo-from` conflicts with `--from` and `--existing-branch`. Pass `--branch`
+with it instead: Gate uses that branch where it already exists and creates it in
+the other repositories.
 
 To place new workspaces inside the main worktree, add `location: gate` under `checkout`.
 This selects a direct child of the real `.gate/worktrees` directory. Other

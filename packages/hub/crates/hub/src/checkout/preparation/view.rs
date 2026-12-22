@@ -117,6 +117,12 @@ pub(crate) fn decorate(
                 "Identify compatible committed revisions explicitly from the reported source repository set, base_oids and policy_candidates; repository IDs cannot be remapped automatically."
             );
         }
+        let commits_conflict = super::commits_conflict(operation);
+        if commits_conflict {
+            blocker["required_choice"] = json!(
+                "The repositories' files conflict at the selected commits, so preparing the same selection fails again. Select a commit for every repository at which the reported paths agree."
+            );
+        }
         if category == Some("remote_branch_unselected")
             && operation
                 .failure_context
@@ -160,12 +166,8 @@ pub(crate) fn decorate(
                     next.push(action(root, "workspace_prepare", input, &command, "user_choice", "Each branch-source alternative is a separate choice; preparation rechecks provider authority and absence before accepting it.", false));
                 }
             }
-        } else if super::retryable(workspace, operation) {
-            let command = format!(
-                "workspace prepare -w {} --operation {} --generation {}",
-                workspace.id, operation.id, operation.generation_id
-            );
-            next.push(action(root, "workspace_prepare", json!({"workspace":workspace.id,"operation":operation.id,"generation":operation.generation_id}), &command, "agent", "This retries the same recorded selection and requires the reported prerequisite to be available.", false));
+        } else if commits_conflict || super::retryable(workspace, operation) {
+            next.push(prepare_action(root, workspace, operation, commits_conflict));
         }
         next.push(abandon_action(root, &workspace.id));
     }
@@ -174,6 +176,42 @@ pub(crate) fn decorate(
     if outcome == "pending" {
         value["preparation"]["step"] = json!(step(workspace, operation));
     }
+}
+
+/// The call that repeats a blocked preparation: as recorded, or with new
+/// commits when the recorded ones conflict.
+fn prepare_action(
+    root: &Path,
+    workspace: &Workspace,
+    operation: &Operation,
+    commits_conflict: bool,
+) -> Value {
+    // Hub has not identified compatible commits, so the caller adds
+    // them; without them the call refuses and starts nothing.
+    let (actor, prerequisites) = if commits_conflict {
+        (
+            "user_choice",
+            "Add repo_from (CLI: --repo-from REPOSITORY=REVISION for each) with a commit for every repository at which the reported paths agree; an omitted repository uses its latest integration commit.",
+        )
+    } else {
+        (
+            "agent",
+            "This retries the same recorded selection and requires the reported prerequisite to be available.",
+        )
+    };
+    let command = format!(
+        "workspace prepare -w {} --operation {} --generation {}",
+        workspace.id, operation.id, operation.generation_id
+    );
+    action(
+        root,
+        "workspace_prepare",
+        json!({"workspace":workspace.id,"operation":operation.id,"generation":operation.generation_id}),
+        &command,
+        actor,
+        prerequisites,
+        false,
+    )
 }
 
 /// The user-confirmed removal that abandons an unfinished preparation.
@@ -257,6 +295,9 @@ pub(crate) fn summary(value: &Value) -> Option<String> {
     if let Some(message) = preparation["blocker"]["message"].as_str() {
         text.push(' ');
         text.push_str(message);
+    }
+    if let Some(choice) = preparation["blocker"]["required_choice"].as_str() {
+        write!(text, "\n{choice}").expect("writing to a string");
     }
     let setup = value
         .get("agent_setup")

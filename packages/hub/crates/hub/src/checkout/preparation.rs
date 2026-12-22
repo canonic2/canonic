@@ -405,20 +405,30 @@ pub(crate) fn superseded(
             .is_some_and(|workspace| workspace.operation_id != operation.id)
 }
 
+/// Whether the pinned commits hold files that cannot share one checkout. Gate
+/// reports the commits only for this conflict; its other composition refusals
+/// can be resolved without selecting different ones.
+pub(crate) fn commits_conflict(operation: &Operation) -> bool {
+    let context = &operation.failure_context;
+    context.get("category").and_then(Value::as_str) == Some("composition_conflict")
+        && context.get("base_oids").is_some_and(Value::is_object)
+}
+
 pub(crate) fn selection_required(operation: &Operation) -> bool {
-    matches!(
-        operation
-            .failure_context
-            .get("category")
-            .and_then(Value::as_str),
-        Some(
-            "remote_branch_unselected"
-                | "worktree_repository_set_mismatch"
-                | "worktree_policy_conflict"
-                | "worktree_policy_missing"
-                | "worktree_policy_invalid"
-                | "revision_unavailable"
-                | "invalid_selector"
+    commits_conflict(operation)
+        || matches!(
+            operation
+                .failure_context
+                .get("category")
+                .and_then(Value::as_str),
+            Some(
+                "remote_branch_unselected"
+                    | "worktree_repository_set_mismatch"
+                    | "worktree_policy_conflict"
+                    | "worktree_policy_missing"
+                    | "worktree_policy_invalid"
+                    | "revision_unavailable"
+                    | "invalid_selector"
+            )
         )
-    )
 }

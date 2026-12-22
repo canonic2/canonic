@@ -343,10 +343,12 @@ pub enum WorkspaceCommand {
         #[arg(long, conflicts_with = "existing_branch")]
         branch: Option<String>,
         /// Use an unoccupied local branch at its tip; with gate it is created in
-        /// repositories where absent, with git it must exist.
+        /// repositories where absent, with git it must exist. To combine it with
+        /// --repo-from, use --branch, which also reuses an unoccupied branch with gate.
         #[arg(long, conflicts_with = "from")]
         existing_branch: Option<String>,
         /// Starting revision; defaults to the fetched integration or remote default branch.
+        /// With gate, use --repo-from.
         #[arg(long)]
         from: Option<String>,
         /// Resolve explicit revisions in this registered workspace; default: caller checkout.

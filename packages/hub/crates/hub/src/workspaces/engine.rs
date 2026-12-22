@@ -782,7 +782,7 @@ impl Engine {
                     if revision.is_some() {
                         return Err(invalid_selector(Error::new(
                             "gate_branch",
-                            "use --repo-from REPOSITORY=REVISION instead of --from for a combined Gate checkout",
+                            "a combined Gate checkout takes a revision per repository; use --repo-from REPOSITORY=REVISION instead of --from (MCP: repo_from instead of from)",
                         )));
                     }
                     self.reserve_gate_selected(

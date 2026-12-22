@@ -624,7 +624,8 @@ pub fn prepare(intent: &Intent) -> Result<Receipt> {
             &args,
             None,
             process::DEADLINE,
-        )?
+        )
+        .map_err(process::without_recovery)?
     } else {
         attach_observation(intent)?
     };
@@ -659,7 +660,7 @@ pub fn reselect(intent: &Intent, selectors: BTreeMap<String, String>) -> Result<
     {
         return Err(Error::new(
             "gate_capability",
-            "Gate cannot verify preparation absence; use a Gate build with public preparation diagnostics, then inspect this workspace again",
+            "Gate cannot verify that no preparation remains; resolve the entries `gate worktree list` cannot verify, or update Gate if it reports no preparation observation, then retry",
         ));
     }
     let entries = inventory["worktrees"]

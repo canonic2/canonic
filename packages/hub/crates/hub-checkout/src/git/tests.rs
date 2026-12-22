@@ -313,6 +313,13 @@ fn a_remote_only_branch_name_needs_an_explicit_source() {
         refused.context["remote_branches"],
         serde_json::json!(["origin/review", "upstream/review"])
     );
+    let gate = require_source_choice(&Git::installed().unwrap(), &f.source, "review", Some("a"))
+        .unwrap_err();
+    assert!(
+        gate.message.contains("--repo-from a=origin/review") && !gate.message.contains("--from "),
+        "{gate}"
+    );
+    assert_eq!(gate.context["repository"], "a");
     for from in ["origin/review", "upstream/review", "HEAD"] {
         let intent = discover(
             &f.source,

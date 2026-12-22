@@ -217,7 +217,8 @@ collect overridable findings. It requires its own tool permission and maps to
 captured output on failure.
 
 For Gate worktrees, `workspace_create` accepts `provider: "gate"` and a `repo_from` map,
-for example `{"a":"origin/review"}`. `workspace_attach` also accepts `provider: "gate"`
+for example `{"a":"origin/review"}`. Combine it with `branch`; `from` and
+`existing_branch` cannot be used with it. `workspace_attach` also accepts `provider: "gate"`
 for a ready Gate worktree. Hub owns their workspace and runtime lifecycle; repository commands
 remain in Gate. See [Gate worktrees](checkouts.md#gate-worktrees).
 
