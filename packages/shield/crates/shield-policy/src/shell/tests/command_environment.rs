@@ -536,6 +536,20 @@ fn packs(tool: bool) -> Evaluator {
 const NEXTEST: &str = "cargo nextest run --locked --lib 'checkout::'";
 
 #[test]
+fn a_literal_exit_yields_the_catch_all_refusal() {
+    let evaluator = packs(false);
+    for (source, expected) in [
+        (format!("{NEXTEST} || exit 1"), "allow"),
+        (format!("if {NEXTEST}; then exit; else exit 1; fi"), "allow"),
+        ("exit soon".into(), "deny"),
+        ("acme unknown || exit 1".into(), "deny"),
+    ] {
+        let result = analyze(&source, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap();
+        assert_eq!(result["decision"], expected, "{source}: {result}");
+    }
+}
+
+#[test]
 fn literal_environment_is_decided_on_the_launched_command() {
     let evaluator = packs(false);
     let decide = |source: &str| {

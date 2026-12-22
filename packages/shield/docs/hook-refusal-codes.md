@@ -37,7 +37,14 @@ access through [project policy](project-review.md).
 ### `invalid-input`
 
 Shield could not parse or validate the tool input. Check the tool's argument
-names and types and correct the request before retrying.
+names and types and correct the request before retrying. For a shell command
+Shield can't parse, the refusal names the mistake. For example:
+
+> Shield: refused. Shield could not check this command: unfinished backtick
+> substitution (invalid-input).
+
+A backtick inside double quotes starts a command substitution. Put a pattern
+that contains one in single quotes.
 
 ### `invalid-host-input`
 

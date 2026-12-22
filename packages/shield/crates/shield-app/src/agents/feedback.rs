@@ -28,13 +28,16 @@ pub(super) fn failure(code: &str, detail: Option<&str>) -> Reply {
     };
     let detail = detail.trim_end_matches('.');
     let display_code = presentation::display_code(code);
+    let recovery = if code == "invalid-input" {
+        "Correct the command before retrying."
+    } else {
+        // The diagnostic does not authorize changes to protected state.
+        "Authorization could not be verified. The user must resolve this problem before a retry; do not change the .shield folder or delete files yourself."
+    };
     Reply {
         decision: Decision::Deny,
         reason: format!("Shield: refused. {detail} ({display_code})."),
-        // The diagnostic does not authorize changes to protected state.
-        agent_context: Some(format!(
-            "Shield: {detail} ({code}). Authorization could not be verified. The user must resolve this problem before a retry; do not change the .shield folder or delete files yourself."
-        )),
+        agent_context: Some(format!("Shield: {detail} ({code}). {recovery}")),
     }
 }
 

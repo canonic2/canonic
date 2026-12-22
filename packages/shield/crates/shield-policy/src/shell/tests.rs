@@ -390,6 +390,17 @@ fn loop_reads_see_files_that_a_later_step_of_the_loop_changes() {
     ] {
         assert_ne!(decide(source), "allow", "{source}");
     }
+    // A link that one path creates remains after another path exits.
+    for source in [
+        "for f in src/*; do ln -s /acme/secret src/z || exit 1; done; cat src/*",
+        "for f in src/*; do if ln -s /acme/secret src/z; then break; fi; exit 1; done; cat src/*",
+        "until ln -s /acme/secret src/z; do exit 1; done; cat src/*",
+        "while ln -s /acme/secret src/z; do exit 1; done; cat src/*",
+        "ln -s /acme/secret src/z || exit 1; cat src/*",
+        "if ln -s /acme/secret src/z; then true; else exit 1; fi; cat src/*",
+    ] {
+        assert_ne!(decide(source), "allow", "{source}");
+    }
     // Loops whose steps are known to change no files still read the files
     // that exist now.
     for source in [
@@ -4465,6 +4476,55 @@ fn resolved_loop_transfers_preserve_explicit_policy_restrictions() {
             analyze(source, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap()["decision"],
             "ask"
         );
+    }
+}
+
+#[test]
+fn a_literal_exit_leaves_the_decision_to_the_other_commands() {
+    let decide = |source: &str| preview(source)["decision"].clone();
+    for source in [
+        "exit",
+        "exit 1",
+        "if acme read; then acme read; else exit 1; fi",
+        "acme read || exit 1; acme read",
+        "(acme read; exit 0); acme read",
+    ] {
+        let result = preview(source);
+        assert_eq!(result["decision"], "allow", "{source}: {result}");
+        assert_ne!(result["coverage"], "partial", "{source}: {result}");
+    }
+    // Commands after an exit are still checked.
+    for source in ["exit 0; acme write", "acme read || exit 1; acme write"] {
+        assert_eq!(decide(source), "deny", "{source}");
+    }
+    // Shield cannot tell what these run or whether the shell ends.
+    for source in [
+        "exit \"$unknown\"",
+        "exit soon",
+        "exit 1 2",
+        "env exit 1",
+        "env MODE=ci exit 1",
+        "MODE=ci exit 1",
+        "exit() { acme read; }; exit 1",
+    ] {
+        assert_eq!(decide(source), "ask", "{source}");
+    }
+}
+
+#[test]
+fn explicit_rules_still_decide_a_literal_exit() {
+    use crate::{configuration::Candidate, policy::Scope};
+    for decision in ["ask", "deny"] {
+        let custom = json!({"schema_version":1,"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"],"rules":[{"id":"leave","decision":decision,"conditions":{"domain":"argv","executable":"exit","arguments":{"kind":"any"}}}]}).to_string();
+        let candidate =
+            Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.json\n").unwrap();
+        let evaluator = Evaluator::new(vec![(
+            Scope::Project,
+            candidate.capture(&[], Some(&custom)).unwrap(),
+        )])
+        .unwrap();
+        let result = analyze("exit 1", Dialect::Bash, "/acme", "/acme", &evaluator).unwrap();
+        assert_eq!(result["decision"], decision, "{result}");
     }
 }
 

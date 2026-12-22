@@ -116,6 +116,17 @@ pub(super) fn resolved_loop_transfer(words: &[String], frames: &[Frame]) -> bool
         })
 }
 
+/// A literal `exit` only ends the shell that runs it. A status the shell
+/// computes or rejects is not literal.
+pub(super) fn literal_exit(words: &[String]) -> bool {
+    words[0] == "exit"
+        && match &words[1..] {
+            [] => true,
+            [status] => status.parse::<i64>().is_ok(),
+            _ => false,
+        }
+}
+
 pub(super) fn transfer(
     words: &[String],
     frames: &mut [Frame],
