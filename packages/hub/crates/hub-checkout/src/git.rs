@@ -367,6 +367,17 @@ pub fn validate_mode(intent: &Intent) -> Result<()> {
     validate_tree(intent)
 }
 
+/// A repository Hub cannot create a checkout for. A worktree the user adds and
+/// attaches still keeps the work out of the source checkout.
+fn unsupported(reason: &str) -> Error {
+    Error::new(
+        "git_mode",
+        format!(
+            "Hub cannot create a checkout of {reason}; add a worktree with `git worktree add`, then register it with `hub workspace attach NAME PATH` (MCP: workspace_attach)"
+        ),
+    )
+}
+
 fn validate_source(intent: &Intent) -> Result<()> {
     let git = Git::for_intent(intent);
     storage::verify(&intent.source)?;
@@ -384,10 +395,7 @@ fn validate_source(intent: &Intent) -> Result<()> {
     )? != "false"
         || git.text(&intent.source.path, &["rev-parse", "--show-object-format"])? != "sha1"
     {
-        return Err(Error::new(
-            "git_mode",
-            "shallow and non-SHA-1 repositories require compatibility acceptance",
-        ));
+        return Err(unsupported("a shallow or non-SHA-1 repository"));
     }
     let config = git.text(&intent.source.path, &["config", "--local", "--list"])?;
     let effective = git.text(&intent.source.path, &["config", "--list"])?;
@@ -398,9 +406,8 @@ fn validate_source(intent: &Intent) -> Result<()> {
             || key == "core.sparsecheckout"
             || key == "core.sparsecheckoutcone"
     }) {
-        return Err(Error::new(
-            "git_mode",
-            "filters, partial clones and sparse checkouts require compatibility acceptance",
+        return Err(unsupported(
+            "a repository configured with filters, a partial clone or a sparse checkout",
         ));
     }
     Ok(())
@@ -433,17 +440,49 @@ fn validate_tree(intent: &Intent) -> Result<()> {
             );
             error
         })?;
-    if tree.split(|byte| *byte == 0).any(|line| {
-        line.starts_with(b"160000 ")
-            || line.ends_with(b"\t.gitattributes")
-            || line.ends_with(b"/.gitattributes")
-    }) {
-        return Err(Error::new(
-            "git_mode",
-            "submodules and committed attributes require compatibility acceptance",
+    let entries = || tree.split(|byte| *byte == 0);
+    if entries().any(|line| line.starts_with(b"160000 ")) {
+        return Err(unsupported("a repository with submodules"));
+    }
+    // `<mode> blob <object>\t<path>`
+    let objects: Vec<_> = entries()
+        .filter(|line| line.ends_with(b"\t.gitattributes") || line.ends_with(b"/.gitattributes"))
+        .filter_map(|line| {
+            line.split(|byte| *byte == b'\t')
+                .next()?
+                .rsplit(|byte| *byte == b' ')
+                .next()
+        })
+        .collect();
+    if objects.is_empty() {
+        return Ok(());
+    }
+    let attributes = git.run_with_input(
+        &intent.source.path,
+        &["cat-file", "--batch"],
+        objects.join(&b'\n'),
+    )?;
+    if selects_filter(&attributes) {
+        return Err(unsupported(
+            "a repository whose .gitattributes select a filter, such as Git LFS",
         ));
     }
     Ok(())
+}
+
+/// Whether any attribute line assigns a filter driver. Hub runs Git without
+/// the user's configuration, so the driver would be undefined and the checkout
+/// would silently hold unfiltered content. Other attributes need no driver to
+/// check files out.
+fn selects_filter(attributes: &[u8]) -> bool {
+    attributes.split(|byte| *byte == b'\n').any(|line| {
+        let mut words = line
+            .split(u8::is_ascii_whitespace)
+            .filter(|word| !word.is_empty());
+        // The first word is the pattern, or `#` in a comment.
+        words.next().is_some_and(|first| !first.starts_with(b"#"))
+            && words.any(|word| word.starts_with(b"filter="))
+    })
 }
 
 fn branch_available(intent: &Intent) -> Result<()> {

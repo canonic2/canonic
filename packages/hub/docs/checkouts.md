@@ -454,9 +454,21 @@ Hub requires Git 2.31 or newer and checks that the installed Git supports the
 options it uses. Managed checkouts are verified on macOS. Source repositories
 must have a committed revision and use ordinary SHA-1 repositories or their linked
 worktrees. Bare, unborn, shallow, partial/promisor, sparse-configured and non-SHA-1
-repositories refuse. Submodule gitlinks, committed `.gitattributes` and local
-filter configuration (including LFS) aren't supported and
-also refuse. These checks happen before creating the destination.
+repositories refuse. So do repositories with submodules, and repositories that use
+filters such as Git LFS, whether local configuration defines the filter or a committed
+`.gitattributes` selects one. Other `.gitattributes` settings, such as line endings
+or `linguist-generated`, work. These checks happen before creating the destination.
+
+To work on a repository Hub refuses without using your own checkout, add a
+worktree yourself and attach it:
+
+```sh
+git -C /path/to/acme worktree add -b review ../acme-review
+hub --project /path/to/acme workspace attach review /path/to/acme-review
+```
+
+Prepare its submodules or filtered files with your usual Git commands. Hub never
+deletes an attached worktree; remove it with `git worktree remove` when you finish.
 
 Git comes from the manager's PATH, with its executable path/version recorded in
 the intent. Git-specific inherited environment overrides and global/system Git
