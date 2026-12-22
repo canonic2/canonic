@@ -216,10 +216,22 @@ is retained returns that Task. A turn has no time limit and its Task does not
 expire while it runs. After the turn settles, the Task is retained for one hour.
 If a server starts outside a project, its first explicit `project` gives it
 the Task's tracking scope. Reconnect from that project to poll a retained
-handle. If the starting
-connection closes during the turn, Hub releases its child and an unfinished
-Task settles as failed. Inspect the workspace before starting another turn
-because effects may have occurred.
+handle. If the starting connection closes or its Hub server ends during the
+turn, Hub releases its child and an unfinished Task settles as failed. The
+error's `reason` says which happened: `client_disconnected`, `task_unsaved` when
+Hub couldn't save the Task, or `owner_lost` when the server ended or couldn't
+save how the turn settled. Inspect the workspace before
+starting another turn because effects may have occurred.
+
+A project runs up to four `agent_run` turns at a time and keeps up to 32 of
+their Tasks. A call over either limit starts nothing and says which one it
+reached:
+
+- `agent_turns_full`: four turns are running. `holders` lists the ones Hub can
+  identify, with their workspace and execution. Retry when one finishes, or end
+  one you no longer need with `process_stop`.
+- `agent_tasks_full`: the project keeps 32 Tasks. `retryAfterMs` says when the
+  next finished result expires.
 
 For a resumable follow-up (`codex`, `gemini`, `agy`, `copilot-cli` or `opencode`), call
 `agent_run` on the same MCP connection with the
@@ -248,8 +260,13 @@ else until you answer. `agy` and `gemini` follow their own permission settings
 and can ask before many tool calls, so stay available to answer them.
 
 If you stop a turn with `process_stop` or remove its workspace, its `outcome`
-is `cancelled`, even when the agent reports that it finished while stopping. A
-turn that returned its answer is `succeeded` in `operation_show`.
+is `cancelled`, even when the agent reports that it finished while stopping. The
+result's `reason` and `reason_detail` say how it was stopped. If Hub was still
+connecting to the agent, or was sending it something, the call can return the
+error `agent_stopped` with the same `reason` instead. The agent may already have
+made changes. A turn that returned its answer is `succeeded` in
+`operation_show`. When Hub itself has to end a turn, the execution's reason is
+`relay_failed`, or `terminal_unopened` if it never connected to the agent.
 
 Use `agent_start` when you need live milestones or an interactive terminal
 that stays open across turns, including for a Claude Code conversation that
@@ -270,9 +287,13 @@ form prompts for `copilot-cli`.
 A turn can ask any number of questions.
 Each acceptance applies to the displayed request
 once. Codex file-change approvals and permission grants, and Claude Code's
-`AskUserQuestion`, require an attended terminal. An unsupported native request
-ends the relayed turn. The same limit applies if a question or set of pending
-questions exceeds 64 KiB, including the input shown in a tool approval. Hub
+`AskUserQuestion`, require an attended terminal. Hub declines a request it
+can't relay, and the agent continues without it. Hub also declines a question
+when it or the set of pending questions exceeds 64 KiB, including the input
+shown in a tool approval. The result lists up to 16 of them in
+`declined_requests`, each with its `request` and `reason`, and counts them all
+in `declined_requests_total`. Check that list when an agent reports that it
+could not do something. Hub
 skips progress messages over 1 MiB, such as a large diff. A longer answer,
 question or result ends the turn with an error that names the limit. A
 parent client might support only some MCP revisions, modes or form schemas.

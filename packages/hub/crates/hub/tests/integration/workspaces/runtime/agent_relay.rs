@@ -539,6 +539,8 @@ fn agent_relay_and_its_execution_agree_on_how_the_run_ended() {
         let stopped = parent.agent_result(&id)["data"].clone();
         assert_eq!(&stopped["execution"], execution, "{prompt}: {stopped}");
         assert_eq!(stopped["outcome"], "cancelled", "{prompt}: {stopped}");
+        assert_eq!(stopped["reason"], "user_stop", "{prompt}: {stopped}");
+        assert!(stopped["reason_detail"].is_string(), "{prompt}: {stopped}");
         assert!(
             stopped.get("resume").is_none_or(Value::is_null),
             "{prompt}: {stopped}"
@@ -628,6 +630,122 @@ fn agent_relay_ordinary_legacy_withdraws_questions_without_a_user_answer() {
 }
 
 #[test]
+fn agent_relay_ordinary_declines_an_unsupported_request_and_finishes_the_turn() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = Client::start_with_env_and_capabilities(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &path)],
+        json!({"elicitation":{"form":{}}}),
+    );
+    let id = parent.request(
+        "agent_run",
+        json!({"kind":"codex","prompt":"Request a file change first"}),
+    );
+    let question = parent.recv();
+    assert_eq!(question["method"], "elicitation/create", "{question}");
+    parent.send(&json!({"jsonrpc":"2.0","id":question["id"],"result":{
+        "action":"accept","content":{"label":"carried on"}}}));
+    let done = parent.result(id);
+    assert_eq!(done["data"]["outcome"], "completed", "{done}");
+    assert_eq!(done["data"]["text"], "carried on", "{done}");
+    assert_eq!(done["data"]["declined_requests_total"], 1, "{done}");
+    assert_eq!(
+        done["data"]["declined_requests"][0]["request"], "item/fileChange/requestApproval",
+        "{done}"
+    );
+    assert!(parent.close().success());
+}
+
+fn wait_for_execution_reason(runtime: &Runtime, reason: &str) {
+    runtime.wait(|status| {
+        status["executions"]
+            .as_array()
+            .is_some_and(|records| records.iter().any(|record| record["reason"] == reason))
+    });
+}
+
+#[test]
+fn agent_relay_records_that_hub_ended_a_turn_it_could_not_continue() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = connect(&runtime, &path);
+    let id = parent.agent_task(json!({"kind":"codex","prompt":"Repeat a request ID"}));
+    let failed = parent.agent_result(&id);
+    assert_eq!(failed["error"]["code"], "agent_protocol", "{failed}");
+    wait_for_execution_reason(&runtime, "relay_failed");
+    assert!(parent.close().success());
+}
+
+#[test]
+fn agent_relay_records_that_hub_ended_a_turn_whose_task_it_could_not_save() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = connect(&runtime, &path);
+    let (id, _) = park_fixture(
+        &mut parent,
+        json!({"kind":"codex","prompt":"Withdraw first"}),
+    );
+    let ledger = project_of(&runtime.manager.root).join(".hub/local/mcp-agent-tasks-v1.json");
+    let saved = fs::read(&ledger).unwrap();
+    fs::write(&ledger, "not a ledger").unwrap();
+    fs::write(
+        runtime.manager.checkout.join("relay-fixture-codex"),
+        "release\n",
+    )
+    .unwrap();
+    // The caller is still connected, so its session is not the reason.
+    wait_for_execution_reason(&runtime, "relay_failed");
+    // The worker settles the Task if the ledger is back in time. Otherwise the
+    // next read finds that nothing did.
+    fs::write(&ledger, saved).unwrap();
+    let failed = parent.wait_agent_task(&id, |task| task["status"] == "failed");
+    let data = &failed["error"]["data"];
+    assert!(
+        ["task_unsaved", "owner_lost"].contains(&data["reason"].as_str().unwrap()),
+        "{failed}"
+    );
+    assert_eq!(data["next"]["tool"], "process_list", "{failed}");
+    assert!(parent.close().success());
+}
+
+#[test]
+fn agent_relay_names_the_running_turns_when_every_slot_is_taken() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut first = connect(&runtime, &path);
+    let mut second = connect(&runtime, &path);
+    for _ in 0..2 {
+        for caller in [&mut first, &mut second] {
+            park_fixture(caller, json!({"kind":"codex","prompt":"Hold a slot"}));
+        }
+    }
+    let refused = second.tasks(
+        "tools/call",
+        json!({"name":"agent_run","arguments":{"kind":"codex","prompt":"One too many"}}),
+    );
+    let data = &refused["error"]["data"];
+    assert_eq!(data["code"], "agent_turns_full", "{refused}");
+    assert_eq!(data["count"], 4, "{refused}");
+    // Turns another session started are listed too, and each can be stopped.
+    let holders = data["holders"].as_array().unwrap();
+    assert_eq!(holders.len(), 4, "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    for holder in holders {
+        assert!(
+            message.contains(holder["execution"].as_str().unwrap()),
+            "{refused}"
+        );
+        assert!(holder["workspace"].is_string(), "{refused}");
+    }
+    let stop = second.call("process_stop", json!({"execution":holders[0]["execution"]}));
+    assert_eq!(stop["ok"], true, "{stop}");
+    assert!(first.close().success());
+    assert!(second.close().success());
+}
+
+#[test]
 fn agent_relay_ordinary_needs_input_capability_only_when_the_child_asks() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = fixture_path(&runtime);
@@ -681,6 +799,7 @@ fn agent_relay_task_cancel_stops_only_the_owned_turn_and_decline_reaches_the_oth
     assert_eq!(reply["result"]["resultType"], "complete", "{reply}");
     let terminal = parent.wait_agent_task(&cancelled, |task| task["status"] == "cancelled");
     assert!(terminal.get("inputRequests").is_none(), "{terminal}");
+    wait_for_execution_reason(&runtime, "interrupt");
     let stale = parent.tasks(
         "tasks/update",
         answer(&cancelled, input_key(&first), "late approval"),

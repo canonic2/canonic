@@ -33,6 +33,10 @@ const HISTORY_LIMIT: Duration = Duration::from_secs(2);
 /// The latest native request IDs kept to refuse a repeated one. A turn may ask
 /// any number of questions.
 const RECENT_REQUESTS: usize = 128;
+/// The declined requests a result lists; the total counts the rest.
+const LISTED_DECLINES: usize = 16;
+/// The longest request name a result repeats from the agent.
+const NAME_BYTES: usize = 128;
 
 pub(crate) struct Run {
     io: Connection,
@@ -42,6 +46,9 @@ pub(crate) struct Run {
     completed: Option<Outcome>,
     seen: VecDeque<Value>,
     questions: Relay<Source>,
+    /// Requests Hub answered with a refusal because it could not relay them.
+    declined: Vec<Value>,
+    declined_total: usize,
     text: String,
     measurement: Option<Measurement>,
     report_id: Option<String>,
@@ -76,10 +83,25 @@ fn request_cancelled() -> Error {
     error("request_cancelled", "The agent Task stopped")
 }
 
+/// The agent ended because someone stopped its execution.
+pub(crate) fn agent_stopped(execution: &str, reason: &str) -> Error {
+    let detail = super::read::end_reason(Some(reason)).unwrap_or("It was stopped.");
+    let mut cause = error(
+        "agent_stopped",
+        &format!("The agent did not finish its turn. {detail}"),
+    );
+    cause.context.insert("execution".into(), json!(execution));
+    cause.context.insert("reason".into(), json!(reason));
+    cause
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Stop {
     Cancelled,
+    /// The MCP connection that started the turn closed.
     Interrupted,
+    /// The turn's Task could not be saved.
+    Unsaved,
 }
 
 pub(crate) type StopCheck = Arc<dyn Fn() -> Option<Stop> + Send + Sync>;
@@ -92,6 +114,7 @@ impl Stop {
                 "agent_relay_interrupted",
                 "The originating MCP connection closed",
             ),
+            Self::Unsaved => error("agent_task_unsaved", "Hub could not save the agent Task"),
         }
     }
 }
@@ -164,7 +187,7 @@ impl Run {
         .and_then(|session| {
             let permission_mode = session.permission_mode.clone();
             let checkout = session.checkout.clone();
-            Connection::new(session, config.filter(), measure, Arc::clone(stop))
+            Connection::new(root, session, config.filter(), measure, Arc::clone(stop))
                 .map(|io| (io, permission_mode, checkout))
         });
         let (io, permission_mode, checkout) = match connection {
@@ -210,6 +233,8 @@ impl Run {
             completed: None,
             seen: VecDeque::new(),
             questions: Relay::default(),
+            declined: Vec::new(),
+            declined_total: 0,
             text: String::new(),
             measurement,
             report_id,
@@ -220,7 +245,6 @@ impl Run {
             permission_mode,
         };
         if let Err(cause) = run.io.send(&init) {
-            let cause = run.io.execution_error(root, &|| stop().is_some(), cause);
             return Err(run.fail(cause));
         }
         Ok(run)
@@ -241,20 +265,19 @@ impl Run {
 
     /// Drain already observable resolutions and replies before publishing or settling input.
     pub(crate) fn advance(&mut self, wait: Duration) -> Result<Option<Value>> {
-        self.advance_frames(wait).map_err(|cause| {
-            let cause = self
-                .io
-                .execution_error(&self.root, &|| self.io.stop().is_some(), cause);
-            self.fail(cause)
-        })
+        self.advance_frames(wait).map_err(|cause| self.fail(cause))
     }
 
     fn advance_frames(&mut self, mut wait: Duration) -> Result<Option<Value>> {
         loop {
             if let Some(outcome) = self.completed {
-                let outcome = self.io.settle(&self.root, outcome);
+                let (outcome, reason) = self.io.settle(&self.root, outcome);
                 self.completed = Some(outcome);
                 let mut result = self.result(outcome);
+                if let Some(reason) = reason {
+                    result["reason_detail"] = json!(super::read::end_reason(Some(&reason)));
+                    result["reason"] = json!(reason);
+                }
                 if let Err(error) = self.finish_measurement(outcome, true) {
                     result["report_status"] = json!("incomplete");
                     result["report_error"] = json!(error.code);
@@ -293,7 +316,7 @@ impl Run {
                         continue;
                     }
                     // A stopped agent usually exits without a final message.
-                    if self.io.stopped(&self.root) {
+                    if self.io.stop_reason(&self.root).is_some() {
                         self.completed = Some(Outcome::Cancelled);
                         continue;
                     }
@@ -320,6 +343,20 @@ impl Run {
             mode.extend(&mut result);
         }
         result
+            .as_object_mut()
+            .expect("agent result object")
+            .extend(self.declines());
+        result
+    }
+
+    /// The requests Hub declined during the turn, when there were any.
+    fn declines(&self) -> serde_json::Map<String, Value> {
+        let mut fields = serde_json::Map::new();
+        if self.declined_total > 0 {
+            fields.insert("declined_requests".into(), json!(self.declined));
+            fields.insert("declined_requests_total".into(), json!(self.declined_total));
+        }
+        fields
     }
 
     pub(crate) fn settle(&mut self, key: &str, response: &Response) -> Result<()> {
@@ -382,7 +419,10 @@ impl Run {
 
     fn offer(&mut self, frame: &Value, id: &Value) -> Result<()> {
         if self.seen.contains(id) {
-            return Err(error("agent_protocol", "Native request ID repeated"));
+            return Err(error(
+                "agent_protocol",
+                &format!("Native request ID repeated by {}", request_name(frame)),
+            ));
         }
         if self.seen.len() == RECENT_REQUESTS {
             self.seen.pop_front();
@@ -400,9 +440,16 @@ impl Run {
                 .map_err(|_| "Hub relay input capacity is exhausted")
         });
         if let Err(reason) = result {
+            // A refusal approves nothing, so the agent can carry on without
+            // what it asked for. The result says what was declined, and so does
+            // the error if this reply can't be sent.
+            self.declined_total += 1;
+            if self.declined.len() < LISTED_DECLINES {
+                self.declined
+                    .push(json!({"request":request_name(frame),"reason":reason}));
+            }
             let reply = self.protocol.format_error(id, reason);
             self.io.send(&reply)?;
-            return Err(error("agent_relay_input", reason));
         }
         Ok(())
     }
@@ -435,8 +482,19 @@ impl Run {
         }
     }
 
-    fn fail(&mut self, mut cause: Error) -> Error {
+    /// Ends the turn for `cause`, or for what the execution shows behind it.
+    fn fail(&mut self, cause: Error) -> Error {
+        let mut cause = self.io.execution_error(&self.root, cause);
         let status = error_outcome(&cause);
+        // Settling the measurement closes the owner channel, which the manager
+        // records as a lost client. Name the real reason first.
+        match cause.code.as_str() {
+            // The execution already has its reason, or the client did leave.
+            "agent_execution_failed" | "agent_stopped" | "agent_relay_interrupted" => {}
+            "request_cancelled" => self.io.end(&self.root, "interrupt"),
+            _ => self.io.end(&self.root, "relay_failed"),
+        }
+        cause.context.extend(self.declines());
         let saved = self.finish_measurement(status, status == Outcome::Failed);
         attach_report_error(&mut cause, self.report_id.as_deref(), saved);
         cause.context.extend(self.trace_fields.clone());
@@ -444,10 +502,27 @@ impl Run {
     }
 }
 
+/// What the agent asked for, in its own protocol's terms.
+fn request_name(frame: &Value) -> String {
+    let request = &frame["request"];
+    let name = frame["method"]
+        .as_str()
+        .or_else(|| request["subtype"].as_str())
+        .unwrap_or("unknown");
+    let mut name = match request["tool_name"].as_str() {
+        Some(tool) => format!("{name} {tool}"),
+        None => name.to_owned(),
+    };
+    name.truncate(name.floor_char_boundary(NAME_BYTES));
+    name
+}
+
 fn error_outcome(cause: &Error) -> Outcome {
     match cause.code.as_str() {
-        "request_cancelled" => Outcome::Cancelled,
-        "agent_disconnected" | "agent_relay_interrupted" => Outcome::Interrupted,
+        "request_cancelled" | "agent_stopped" => Outcome::Cancelled,
+        "agent_disconnected" | "agent_relay_interrupted" | "agent_task_unsaved" => {
+            Outcome::Interrupted
+        }
         _ => Outcome::Failed,
     }
 }

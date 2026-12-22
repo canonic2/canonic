@@ -3,14 +3,19 @@
 
 use super::super::{
     catalog::AGENT_RUN,
-    tasks::{self, RUNNING_TTL},
+    tasks::{self, RUNNING_TTL, SETTLED_TTL},
 };
-use crate::{integrations::mcp_project, workspaces::model};
+use crate::{
+    features::agents::read,
+    integrations::mcp_project,
+    workspaces::{model, project::Location},
+};
 use canonic_mcp_kit::{
     RequestContext, RpcError,
     elicitation::{Action, Requests, Response},
     task::{
-        self, InputHistory, Metadata, Snapshot, State, TaskId, TaskOptions, TaskRequest, TaskResult,
+        self, InputHistory, Metadata, Snapshot, State, TaskId, TaskOptions, TaskRequest,
+        TaskResult, Timestamp,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -123,11 +128,105 @@ pub(super) fn unavailable() -> RpcError {
     )
 }
 
-pub(super) fn interrupted() -> State {
-    State::Failed(RpcError::new(
-        -32603,
-        "The agent Task owner was interrupted. Effects may have occurred; inspect the workspace before starting another turn",
-    ))
+/// Why a turn lost the Hub process or connection that drove it.
+#[derive(Clone, Copy)]
+pub(super) enum Interruption {
+    /// The MCP connection that started the turn closed.
+    Disconnected,
+    /// Hub could not save the Task, so it stopped the turn.
+    Unsaved,
+    /// Nothing drives the turn any more, and nothing settled its Task.
+    OwnerLost,
+}
+
+/// `workspace` is the turn's workspace, when the caller still knows it.
+pub(super) fn interrupted(cause: Interruption, workspace: Option<&str>) -> State {
+    let (reason, message) = match cause {
+        Interruption::Disconnected => (
+            "client_disconnected",
+            "The MCP connection that started this agent turn closed, so Hub stopped the agent",
+        ),
+        Interruption::Unsaved => (
+            "task_unsaved",
+            "Hub could not save this agent Task, so it stopped the agent",
+        ),
+        Interruption::OwnerLost => (
+            "owner_lost",
+            "The Hub MCP server running this agent turn ended or could not save how the turn settled",
+        ),
+    };
+    let mut data = json!({"reason":reason,"next":{"tool":"process_list"}});
+    if let Some(workspace) = workspace {
+        data["next"]["arguments"] = json!({"workspace":workspace});
+    }
+    State::Failed(
+        RpcError::new(
+            -32603,
+            format!(
+                "{message}. The agent may already have made changes. Check the workspace's files, and process_list for how the execution ended, before starting another turn"
+            ),
+        )
+        .with_data(data),
+    )
+}
+
+/// Every turn slot is held. The slots don't name their turns, so the holders
+/// come from the project's executions; a turn still launching isn't listed.
+fn turns_full(holders: &[Value]) -> RpcError {
+    let mut message = format!("This project already runs {SLOTS} agent_run turns, the most it can");
+    let names: Vec<_> = holders
+        .iter()
+        .filter_map(|holder| {
+            Some(format!(
+                "{} in {} (execution {})",
+                holder["kind"].as_str()?,
+                holder["workspace"].as_str()?,
+                holder["execution"].as_str()?
+            ))
+        })
+        .collect();
+    if !names.is_empty() {
+        message = format!("{message}: {}", names.join(", "));
+    }
+    RpcError::new(
+        -32000,
+        format!(
+            "{message}. Retry when one finishes. Stop one with process_stop and its execution only if the user wants it ended"
+        ),
+    )
+    .with_data(json!({
+        "code":"agent_turns_full","count":SLOTS,"maximum":SLOTS,"holders":holders,
+    }))
+}
+
+/// The project keeps as many Tasks as it can. Settled ones leave on a timer.
+fn records_full(ledger: &Ledger, now: &Timestamp) -> RpcError {
+    let mut finished = 0;
+    let mut next = SETTLED_TTL;
+    for snapshot in ledger.values().filter_map(|record| record.restore().ok()) {
+        if snapshot.terminal() {
+            finished += 1;
+            let age = now
+                .elapsed_millis_since(snapshot.metadata().updated_at())
+                .ok()
+                .and_then(|age| u64::try_from(age).ok())
+                .unwrap_or(0);
+            next = next.min(SETTLED_TTL.saturating_sub(age));
+        }
+    }
+    RpcError::new(
+        -32000,
+        format!(
+            "This project keeps {} agent_run Tasks, the most it can, and {} of them are finished results. The next result expires in {} minutes; retry then",
+            ledger.len(),
+            finished,
+            next.div_ceil(60_000)
+        ),
+    )
+    .with_data(json!({
+        "code":"agent_tasks_full","count":ledger.len(),"maximum":MAX_RECORDS,
+        "finished":finished,"retryable":true,"retryAfterMs":next,
+    }))
 }
 
 fn lock(root: &Path, retry: bool) -> Result<mcp_project::Lease, RpcError> {
@@ -275,7 +374,7 @@ impl Record {
 
     fn abandon(&mut self, current: &Snapshot) -> Result<Snapshot, RpcError> {
         self.answers.clear();
-        self.apply(current, interrupted(), None)
+        self.apply(current, interrupted(Interruption::OwnerLost, None), None)
     }
 }
 
@@ -296,7 +395,7 @@ pub(super) fn reserve(
     client: &str,
     fingerprint: String,
 ) -> Result<(Snapshot, Option<mcp_project::Lease>), RpcError> {
-    let _lock = lock(root, false)?;
+    let writer = lock(root, false)?;
     let mut ledger = load(root)?;
     // Inspect an explicit retry before pruning, so an expired, still-retained
     // request cannot silently turn into a fresh admission.
@@ -322,15 +421,9 @@ pub(super) fn reserve(
             .restore()
             .is_ok_and(|snapshot| snapshot.ensure_live(&clock).is_ok())
     });
-    let full = || {
-        RpcError::new(
-            -32000,
-            "Agent Task capacity is full; wait for an existing turn or result to retire",
-        )
-    };
     policy()
         .admit(ledger.len() + 1, (ledger.len() + 1) * RECORD_BYTES, 1)
-        .map_err(|_| full())?;
+        .map_err(|_| records_full(&ledger, &clock))?;
     for index in 0..SLOTS {
         let Some(lease) = slot(root, index)? else {
             continue;
@@ -367,7 +460,10 @@ pub(super) fn reserve(
         save(root, &ledger)?;
         return Ok((snapshot, Some(lease)));
     }
-    Err(full())
+    // Running turns publish through this lock; don't hold it to read state.
+    drop(writer);
+    let state = Location::at(root.to_owned()).state;
+    Err(turns_full(&read::relayed_turns(&state)))
 }
 
 fn remaining(questions: Value, answered: &BTreeMap<String, Answer>) -> Result<State, RpcError> {
@@ -585,8 +681,75 @@ impl Job {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::super::tasks::SETTLED_TTL, *};
+    use super::*;
     use canonic_mcp_kit::elicitation::Request;
+
+    #[test]
+    fn agent_task_turn_limit_and_retained_result_limit_are_told_apart() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let admit = |index: usize| {
+            super::reserve(
+                root,
+                &task_id(&format!("{index:032x}")),
+                &"b".repeat(32),
+                "client",
+                "turn".into(),
+            )
+        };
+        let mut leases: Vec<_> = (0..SLOTS).map(|index| admit(index).unwrap().1).collect();
+        let error = admit(SLOTS).err().unwrap();
+        let data = error.data.unwrap();
+        assert_eq!(data["code"], "agent_turns_full", "{data}");
+        assert_eq!((&data["count"], &data["maximum"]), (&json!(4), &json!(4)));
+
+        // One turn keeps running while the others leave their results behind.
+        leases.truncate(1);
+        let now = now_millis();
+        let mut ledger = load(root).unwrap();
+        for index in 1..MAX_RECORDS {
+            let id = task_id(&format!("{index:032x}"));
+            // The first result settled 50 minutes ago, so it expires next.
+            let settled = if index == 1 { now - 3_000_000 } else { now };
+            ledger.insert(
+                id.clone(),
+                Record {
+                    fingerprint: "settled".into(),
+                    generation: "e".repeat(32),
+                    owner: "b".repeat(32),
+                    client: "client".into(),
+                    slot: 1,
+                    issued: Vec::new(),
+                    answers: BTreeMap::new(),
+                    cancel: false,
+                    snapshot: stored(&id, settled, None, SETTLED_TTL, State::Cancelled),
+                },
+            );
+        }
+        save(root, &ledger).unwrap();
+        let error = admit(MAX_RECORDS).err().unwrap();
+        let data = error.data.unwrap();
+        assert_eq!(data["code"], "agent_tasks_full", "{data}");
+        assert_eq!((&data["count"], &data["maximum"]), (&json!(32), &json!(32)));
+        assert_eq!(data["finished"], 31, "{data}");
+        let retry = data["retryAfterMs"].as_u64().unwrap();
+        assert!((1..=600_000).contains(&retry), "{data}");
+        assert!(error.message.contains("10 minutes"), "{}", error.message);
+    }
+
+    #[test]
+    fn full_turn_slots_name_each_holder_and_its_execution() {
+        let holder = json!({"kind":"codex","workspace":"acme#review","execution":"e1"});
+        let error = turns_full(std::slice::from_ref(&holder));
+        assert!(
+            error
+                .message
+                .contains("codex in acme#review (execution e1)"),
+            "{}",
+            error.message
+        );
+        assert_eq!(error.data.unwrap()["holders"], json!([holder]));
+    }
 
     #[test]
     fn agent_task_reopen_reconciles_a_lost_owner_without_reserving_again() {
@@ -604,6 +767,7 @@ mod tests {
         let (interrupted, duplicate) = reserve();
         assert!(duplicate.is_none());
         assert_eq!(interrupted.status(), "failed");
+        assert_eq!(json!(interrupted)["error"]["data"]["reason"], "owner_lost");
         assert_eq!(reserve().0, interrupted);
     }
 
