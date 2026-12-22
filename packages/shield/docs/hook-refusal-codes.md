@@ -34,6 +34,11 @@ context. Check that the directory exists and that the project's access settings
 cover it. An external shell working directory needs write access. Review new
 access through [project policy](project-review.md).
 
+If the message says the working directory no longer exists, the session's folder
+was deleted, for example with the worktree it was in. Start the command with
+`cd` to an existing absolute folder, such as `cd /work/acme && git status`. File
+tools, web tools and MCP tools still work in that state.
+
 ### `invalid-input`
 
 Shield could not parse or validate the tool input. Check the tool's argument

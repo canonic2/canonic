@@ -350,7 +350,9 @@ exclusions still fail policy. A missing recursive search directory is also
 checked against excluded subtrees it could cover. A path is treated as absent
 only when nothing earlier in the same command could create it; otherwise the
 refusal names the path, and running the read as its own command lets Shield
-check it.
+check it. When the refusal says an earlier `cd` can fail, the path exists in only
+some of the folders the read may run in: join the two with `&&`, or use an
+absolute path.
 
 `grep` without `-r` and `nl` on a directory read none of the files inside it,
 so Shield decides them like other permitted reads and the command reports the

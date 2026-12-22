@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::{io::Read, path::Path, process::ExitCode, sync::Arc};
 
 mod approval;
+mod missing_folder;
 pub(super) use approval::OFFER;
 #[cfg(test)]
 mod tests;
@@ -269,7 +270,10 @@ fn translate_hook(
         return adapter.abstain(event);
     }
     if !request.event.post() {
-        request.working_files = Some(adapter.working_files(&host, root));
+        request.working_files = Some(crate::location::WorkingFiles {
+            shell_folder: crate::location::WorkingFiles::linked_folder(&request.cwd),
+            ..adapter.working_files(&host, root)
+        });
     }
     let token = (!request.event.post())
         .then(|| env(crate::review::session_modes::TOKEN_ENV))
@@ -320,6 +324,7 @@ fn handle(
         }
     };
     log.event("hook_stage", || json!({"stage":"project_open_ready"}));
+    missing_folder::settle(&context.project_root, request);
     // Disabled enforcement applies neither policy nor the session's mode,
     // only the protection floor.
     if let Some(disabled) = disabled {
@@ -656,6 +661,9 @@ fn disabled_reply(
         });
     match result {
         Ok(()) => adapter.abstain(request.event),
+        Err("invalid-context") if missing_folder::is_gone(&request.cwd) => {
+            adapter.reply(request.event, &feedback::missing_folder(&disabled.root))
+        }
         Err(code) => adapter.reply(request.event, &feedback::deny(code)),
     }
 }
@@ -850,6 +858,9 @@ fn decide(
         let code = receipt["code"].as_str().unwrap_or("protection-failure");
         let detail = receipt["diagnostics"]["message"].as_str();
         let reply = match code {
+            "invalid-context" if missing_folder::is_gone(&request.cwd) => {
+                feedback::missing_folder(root)
+            }
             "policy-files-invalid" if decided["kind"] == "mcp" => {
                 feedback::invalid_policy_mcp(detail.unwrap_or_default())
             }

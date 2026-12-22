@@ -1350,6 +1350,7 @@ fn curl_launched_fetch_uses_web_policy() {
         direct_node: None,
         root_argv: None,
         trusted_launch_script: false,
+        other_folders: Vec::new(),
         checkpoint: &|| Ok(()),
         context: request.clone(),
         directories: crate::location::directory::Directories::new(),

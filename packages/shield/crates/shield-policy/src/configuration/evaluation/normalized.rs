@@ -438,6 +438,12 @@ fn reason(
             "requires shell analysis review because Shield cannot inspect the code the interpreter runs. The arguments match an Allow rule".into(),
             vec!["For recurring trusted commands, use the pack's execution setting if available or review a bounded rule with trust_execution. For a one-off, request one-time approval.".into()],
         ),
+        // Guidance for a later command cannot explain why its folder is unknown.
+        C::Partial if operation.request().is_some_and(|request| request.executable == "cd") => (
+            2,
+            "changes to a folder Shield could not resolve, so the user decides where the commands after it run".into(),
+            vec!["Check that the folder exists, then use its absolute path. If an earlier command in this request may create, move or link folders, run that command separately first.".into()],
+        ),
         _ if authored && !denied && operation.coverage != C::LiteralArgv => return None,
         C::IndirectExecution if operation.has_unresolved_docker_entrypoint() => (
             0,

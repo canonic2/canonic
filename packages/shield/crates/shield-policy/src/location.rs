@@ -1359,6 +1359,31 @@ impl Observer {
             .is_some_and(|scope| scope.filesystem_unknown)
     }
 
+    /// Whether a relative operand missing here exists in another folder the
+    /// command may run in, so the uncertain folder explains the absence.
+    fn in_other_folder(&self, path: &Path) -> bool {
+        let Input::Argv { arguments, .. } = &self.input else {
+            return false;
+        };
+        let Ok(relative) = path.strip_prefix(&self.cwd) else {
+            return false;
+        };
+        // An option can carry the path in the same word, as in `--file=/path`.
+        let absolute = path.to_str().is_none_or(|path| {
+            arguments.iter().any(|argument| {
+                argument == path || argument.starts_with('-') && argument.ends_with(path)
+            })
+        });
+        // This only explains a decision, so it spends none of its observations.
+        !absolute
+            && self.working_files.as_ref().is_some_and(|scope| {
+                scope
+                    .other_folders
+                    .iter()
+                    .any(|folder| folder.join(relative).exists())
+            })
+    }
+
     fn collect(&self) -> Targets {
         let alone = self
             .working_files
@@ -1486,7 +1511,11 @@ impl crate::policy::rules::resources::Resources for Observer {
                     "unresolved"
                 }
                 "not_found" if !targets.complete && self.filesystem_unknown() => {
-                    "absence_unverified"
+                    if self.in_other_folder(path) {
+                        "folder_uncertain"
+                    } else {
+                        "absence_unverified"
+                    }
                 }
                 "not_found" => return None,
                 code => code,
@@ -2159,6 +2188,34 @@ mod tests {
             request.predicate_evidence("sources").unwrap(),
             serde_json::json!({"resource":{"path":"docs/missing.md","code":"absence_unverified"}})
         );
+        // The same operand in another folder the command may run in is the cause.
+        let other = assert_fs::TempDir::new().unwrap();
+        let other = other.path().canonicalize().unwrap();
+        let elsewhere = WorkingFiles {
+            filesystem_unknown: true,
+            other_folders: vec![other.clone()],
+            ..WorkingFiles::default()
+        };
+        let code = |input: &Input| {
+            Observer::new(input, cwd_text, cwd_text, None)
+                .with_working_files(Some(&elsewhere))
+                .predicate_evidence("sources")
+                .unwrap()["resource"]["code"]
+                .clone()
+        };
+        assert_eq!(code(&input), "absence_unverified");
+        fs::create_dir(other.join("docs")).unwrap();
+        fs::write(other.join("docs/missing.md"), "Acme").unwrap();
+        assert_eq!(code(&input), "folder_uncertain");
+        let absolute = cwd.join("docs/missing.md");
+        let absolute = absolute.to_str().unwrap();
+        let attached = format!("--file={absolute}");
+        for input in [
+            argv("grep", &["-n", "Acme", absolute]),
+            argv("rg", &[&attached, "."]),
+        ] {
+            assert_eq!(code(&input), "absence_unverified");
+        }
         fs::create_dir(cwd.join("docs")).unwrap();
         for (input, code) in [
             (argv("nl", &["-ba", "docs"]), None),

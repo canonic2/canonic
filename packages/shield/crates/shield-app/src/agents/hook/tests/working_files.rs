@@ -772,6 +772,128 @@ fn approved_external_workdirs_keep_launch_policy_and_path_permissions() {
 
 #[cfg(unix)]
 #[test]
+fn a_deleted_working_folder_blocks_only_requests_that_depend_on_it() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    scoped_project(&root);
+    fs::create_dir(root.join("app")).unwrap();
+    fs::write(root.join("app/note.txt"), "Acme note").unwrap();
+    let gone = root.join("worktree/deleted");
+    let decide = |tool: &str, input: Value| {
+        let mut host = native_host(&root, "claude", "PreToolUse", tool, &input);
+        host["cwd"] = json!(gone);
+        translate(&root, "claude", &serde_json::to_vec(&host).unwrap())
+    };
+    let shell = |command: String| decide("Bash", json!({"command":command}));
+    let app = root.join("app");
+    let app = app.to_str().unwrap();
+    for command in [
+        format!("cd '{app}' && cat note.txt"),
+        format!("cd '{app}'; cat '{app}/note.txt'"),
+        format!("cd '{app}'"),
+    ] {
+        assert_permitted(&shell(command), "claude");
+    }
+    let read = json!({"file_path":root.join("app/note.txt")});
+    assert_permitted(&decide("Read", read), "claude");
+    for command in [
+        "cat note.txt".to_owned(),
+        format!("cat '{app}/note.txt'"),
+        "cd .. && cat note.txt".into(),
+        format!("cd '{app}/missing' && cat note.txt"),
+    ] {
+        let reply = shell(command.clone());
+        assert_eq!(denial_decision(&reply), "deny", "{command}: {reply}");
+        let text = reply.to_string();
+        assert!(text.contains("no longer exists"), "{command}: {reply}");
+        assert!(text.contains(root.to_str().unwrap()), "{command}: {reply}");
+        assert!(!text.contains("policy_propose"), "{command}: {reply}");
+    }
+    // A search without a path would run in the deleted folder.
+    let search = |input: Value| decide("Grep", input);
+    let reply = search(json!({"pattern":"Acme"}));
+    assert!(reply.to_string().contains("no longer exists"), "{reply}");
+    assert_permitted(&search(json!({"pattern":"Acme","path":app})), "claude");
+    // The rest of the command keeps its own checks.
+    let reply = shell(format!("cd '{app}' && acme-denied"));
+    assert_eq!(denial_decision(&reply), "deny", "{reply}");
+    assert!(!reply.to_string().contains("no longer exists"), "{reply}");
+    let outside = json!({"file_path":"/acme-outside/note.txt","content":"x"});
+    assert_eq!(denial_decision(&decide("Write", outside)), "deny");
+}
+
+#[cfg(unix)]
+#[test]
+fn working_folder_changes_keep_allowed_commands_allowed() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    scoped_project(&root);
+    fs::create_dir_all(root.join("packages/app")).unwrap();
+    fs::write(root.join("note.txt"), "Acme note").unwrap();
+    fs::write(root.join("packages/app/item.txt"), "Acme item").unwrap();
+    let decide = |cwd: &Path, command: &str| {
+        let mut host = native_host(
+            &root,
+            "claude",
+            "PreToolUse",
+            "Bash",
+            &json!({"command":command}),
+        );
+        host["cwd"] = json!(cwd);
+        translate(&root, "claude", &serde_json::to_vec(&host).unwrap())
+    };
+    let app = root.join("packages/app");
+    assert_permitted(&decide(&app, "cd ../.. && cat note.txt"), "claude");
+    assert_permitted(
+        &decide(
+            &root,
+            "printf x > new.txt && cd packages/app && cat item.txt",
+        ),
+        "claude",
+    );
+    // The host's spelling of a linked folder has another parent.
+    std::os::unix::fs::symlink(&app, root.join("alias")).unwrap();
+    let reply = decide(&root.join("alias"), "cd .. && cat note.txt");
+    assert_ne!(denial_decision(&reply), "allow", "{reply}");
+    // The folder is uncertain, not the file.
+    let search = "cd packages/app && rg -n Acme item.txt";
+    assert_permitted(
+        &decide(&root, &format!("printf x > new.txt; {search}")),
+        "claude",
+    );
+    let search = search.replace(" &&", ";");
+    let reply = decide(&root, &format!("printf x > new.txt; {search}"));
+    assert_eq!(denial_decision(&reply), "deny", "{reply}");
+    let text = reply.to_string();
+    assert!(text.contains("`item.txt`"), "{reply}");
+    assert!(text.contains("earlier `cd`"), "{reply}");
+    assert!(!text.contains("could create it"), "{reply}");
+    // An unresolved `cd` is described as a folder, not as a program.
+    let reply = decide(&root, "cd ./missing");
+    let text = reply.to_string();
+    assert!(text.contains("folder Shield could not resolve"), "{reply}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unresolved_cd_is_explained_beside_a_later_rules_own_guidance() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let rules = crate::policy::rules::document(&[json!({"id":"cat","decision":"allow",
+        "conditions":{"domain":"argv","executable":"cat","arguments":{"kind":"any"}},
+        "requirements":{"targets":{"action":"read","all":{"within":{"root":"read"}}}},
+        "on_unmet":{"decision":"ask","message":"Acme read guidance."}})])
+    .unwrap()
+    .to_string();
+    let config = "schema_version: 1\npacks: []\nrules: rules.yml\n";
+    let bundle = Bundle::capture(config, &[], Some(&rules)).unwrap();
+    review::mcp::initialize_fixture(&root, &bundle);
+    let text = shell_tool(&root, "claude", "cd ./missing && cat note.txt").to_string();
+    assert!(text.contains("folder Shield could not resolve"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
 fn approved_nested_workdirs_keep_launch_policy_and_path_permissions() {
     let fixture = assert_fs::TempDir::new().unwrap();
     let root = fixture.path().canonicalize().unwrap();

@@ -1,5 +1,5 @@
 //! Finite success/failure directory alternatives, separate from policy decisions.
-use super::State;
+use super::{State, structure::Node};
 use crate::policy::Error;
 use std::{
     borrow::Cow,
@@ -17,6 +17,28 @@ pub(super) struct Directory {
     pub(super) logical: Option<String>,
     /// Only established shell bookkeeping, never ambient OLDPWD.
     pub(super) previous: Option<String>,
+    /// The folder was entered through a link and `logical` does not say which
+    /// spelling the shell kept, so `..` could name either parent.
+    pub(super) aliased: bool,
+}
+
+impl Directory {
+    /// Whether the shell names this folder through a link.
+    fn linked(&self) -> bool {
+        self.logical
+            .as_deref()
+            .is_some_and(|logical| Path::new(logical) != Path::new(&self.physical))
+    }
+
+    fn may_be_linked(&self) -> bool {
+        self.aliased || self.linked()
+    }
+
+    /// Drop the recorded spelling, keeping whether a link was involved.
+    fn forget_logical(&mut self) {
+        self.aliased = self.may_be_linked();
+        self.logical = None;
+    }
 }
 
 #[derive(Clone, Default)]
@@ -42,16 +64,16 @@ impl Set {
                     .paths
                     .iter()
                     .position(|existing| existing.physical == path.physical);
+                let mut merged = path.clone();
+                merged.forget_logical();
+                merged.previous = None;
+                merged.aliased |= self
+                    .paths
+                    .iter()
+                    .any(|existing| existing.physical == path.physical && existing.may_be_linked());
                 self.paths
                     .retain(|existing| existing.physical != path.physical);
-                self.paths.insert(
-                    first.unwrap_or(self.paths.len()),
-                    Directory {
-                        physical: path.physical.clone(),
-                        logical: None,
-                        previous: None,
-                    },
-                );
+                self.paths.insert(first.unwrap_or(self.paths.len()), merged);
             } else if !self.paths.contains(path) {
                 self.paths.push(path.clone());
             }
@@ -136,7 +158,7 @@ impl State {
     /// starting directory.
     pub(super) fn filesystem_mutation(&mut self) {
         self.filesystem_unknown = true;
-        self.directories_only = false;
+        self.links_changed = true;
         self.edits_only = false;
     }
 
@@ -151,18 +173,32 @@ impl State {
     /// A literal `mkdir`: later `cd` targets may exist only once it runs, but
     /// no existing path component can have become a link.
     pub(super) fn directory_creation(&mut self) {
-        let only = !self.filesystem_unknown || self.directories_only;
-        self.filesystem_mutation();
-        self.directories_only = only;
+        self.output_opening();
+        self.directories_created = true;
     }
 
-    /// Opening an output can create a name, but it does not rename the shell's
-    /// already observed directory, and it creates no link, so a preceding
-    /// `mkdir` alone keeps `directories_only`.
+    /// Opening an output can create a file, but it creates no link and renames
+    /// nothing, so an existing `cd` target still names the same folder.
     pub(super) fn output_opening(&mut self) {
         self.filesystem_unknown = true;
         self.edits_only = false;
     }
+
+    /// What a finished subshell, started from this state, did to the filesystem.
+    pub(super) fn subshell_effects(&mut self, subshell: &Self) {
+        if subshell.links_changed {
+            self.filesystem_mutation();
+        } else if subshell.filesystem_unknown {
+            self.output_opening();
+        }
+        self.directories_created |= subshell.directories_created;
+    }
+}
+
+pub(super) fn has_parent(path: &str) -> bool {
+    Path::new(path)
+        .components()
+        .any(|part| part == Component::ParentDir)
 }
 
 fn logical(path: &Path) -> Option<PathBuf> {
@@ -229,6 +265,19 @@ fn target_folder<'a>(
     }
 }
 
+/// The explicit mode and the one operand of a `cd` command.
+fn operand<'a>(arguments: &[&'a str]) -> Option<(Option<&'a str>, &'a str)> {
+    let (mode, arguments) = match arguments {
+        [mode @ ("-L" | "-P"), rest @ ..] => (Some(*mode), rest),
+        _ => (None, arguments),
+    };
+    match arguments {
+        ["--", target] => Some((mode, target)),
+        [target] if *target != "--" => Some((mode, target)),
+        _ => None,
+    }
+}
+
 pub(super) fn resolve(
     words: &[String],
     state: &State,
@@ -236,32 +285,18 @@ pub(super) fn resolve(
     observer: &crate::location::directory::Directories,
     checkpoint: &dyn Fn() -> Result<(), Error>,
 ) -> Result<Option<Directory>, Error> {
-    if state.cwd_unknown
-        || state.filesystem_unknown && !state.directories_only
-        || words.first().is_none_or(|name| name != "cd")
-    {
+    if state.cwd_unknown || state.links_changed || words.first().is_none_or(|name| name != "cd") {
         return Ok(None);
     }
     let [current] = state.cwd_paths.as_slice() else {
         return Ok(None);
     };
-    let mut arguments = &words[1..];
-    let mut physical = false;
-    let mut explicit = false;
-    if let Some(mode) = arguments
-        .first()
-        .filter(|mode| matches!(mode.as_str(), "-L" | "-P"))
-    {
-        physical = mode == "-P";
-        explicit = true;
-        arguments = &arguments[1..];
-    }
-    if arguments.first().is_some_and(|argument| argument == "--") {
-        arguments = &arguments[1..];
-    }
-    let [submitted] = arguments else {
+    let arguments: Vec<_> = words[1..].iter().map(String::as_str).collect();
+    let Some((mode, submitted)) = operand(&arguments) else {
         return Ok(None);
     };
+    let explicit = mode.is_some();
+    let physical = mode == Some("-P");
     let Some(target) = target_folder(submitted, current, state.environment_unknown) else {
         return Ok(None);
     };
@@ -280,15 +315,10 @@ pub(super) fn resolve(
     {
         return Ok(None);
     }
-    let parent = path.components().any(|part| part == Component::ParentDir);
-    // The host may have inherited `set -P`; reported variables do not prove
-    // its shell option state. Parent traversal needs an explicit mode.
-    if parent && !explicit {
-        return Ok(None);
-    }
+    let parent = has_parent(target);
     // Windows applies `..` by name, before following a link it comes after.
     if cfg!(windows)
-        && physical
+        && (physical || !explicit)
         && path
             .components()
             .skip_while(|part| matches!(part, Component::ParentDir | Component::CurDir))
@@ -306,13 +336,17 @@ pub(super) fn resolve(
             return Ok(None);
         };
         path
-    } else if let Some(base) = current_logical {
+    } else if current_logical.is_some() || parent {
+        // Without a recorded spelling the shell can only be using the physical
+        // one, unless a link was involved.
+        if current_logical.is_none() && (current.aliased || state.environment_unknown) {
+            return Ok(None);
+        }
+        let base = current_logical.unwrap_or(&current.physical);
         let Some(path) = logical(&Path::new(base).join(path)) else {
             return Ok(None);
         };
         path
-    } else if parent {
-        return Ok(None);
     } else {
         Path::new(&current.physical).join(path)
     };
@@ -321,10 +355,19 @@ pub(super) fn resolve(
     // command is then checked against that folder like any other. Not with
     // `..`: when the cleaned logical folder is missing, Bash retries the
     // submitted spelling, which can land in a different physical folder.
-    let missing = state.filesystem_unknown && !parent;
+    let missing = state.directories_created && !parent;
     let Some(destination) = observer.observe(&candidate, missing, checkpoint)? else {
         return Ok(None);
     };
+    // The host may have inherited `set -P`; reported variables do not prove
+    // its shell option state. Without an explicit mode, `..` resolves only
+    // where the logical and physical readings name the same folder.
+    if parent && !explicit {
+        let submitted = Path::new(&current.physical).join(path);
+        if observer.observe(&submitted, false, checkpoint)?.as_ref() != Some(&destination) {
+            return Ok(None);
+        }
+    }
     let logical = if physical {
         Some(destination.clone())
     } else if (path.is_absolute() || current_logical.is_some())
@@ -334,11 +377,43 @@ pub(super) fn resolve(
     } else {
         None
     };
+    let aliased = logical.is_none()
+        && (candidate != Path::new(&destination) || !path.is_absolute() && current.aliased);
     Ok(Some(Directory {
         physical: destination,
         logical,
         previous: current_logical.cloned(),
+        aliased,
     }))
+}
+
+/// The literal absolute target of the `cd` that `tree` runs first.
+pub(super) fn leading_folder(tree: &Node) -> Option<PathBuf> {
+    match tree {
+        Node::Sequence { children } => leading_folder(children.first()?),
+        Node::Binary { operator, left, .. } if operator == "&&" => leading_folder(left),
+        Node::Command {
+            words,
+            redirections,
+            ..
+        } if redirections.is_empty() => {
+            let words = words
+                .iter()
+                .map(|word| word.literal.as_deref())
+                .collect::<Option<Vec<_>>>()?;
+            let ["cd", arguments @ ..] = words.as_slice() else {
+                return None;
+            };
+            let (_, target) = operand(arguments)?;
+            let target = if cfg!(windows) {
+                windows_target(target)?
+            } else {
+                Cow::Borrowed(target)
+            };
+            Some(PathBuf::from(target.as_ref())).filter(|target| target.is_absolute())
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn change(state: &mut State, target: Option<Directory>) {
@@ -360,7 +435,7 @@ pub(super) fn change(state: &mut State, target: Option<Directory>) {
     let mut changed_failure = success.clone();
     for directory in &mut changed_failure.paths {
         // chdir may have succeeded before updating readonly PWD/OLDPWD failed.
-        directory.logical = None;
+        directory.forget_logical();
         directory.previous = None;
     }
     failure.join(&changed_failure);
@@ -380,7 +455,7 @@ pub(super) fn unchanged(state: &mut State) {
         directory.previous = (!state.environment_unknown)
             .then(|| directory.logical.clone())
             .flatten();
-        directory.logical = None;
+        directory.forget_logical();
     }
     let mut failure = success.clone();
     for directory in &mut failure.paths {

@@ -372,6 +372,7 @@ pub(in crate::review) fn request(
     if !cwd.is_dir() {
         return Err(cwd_outside());
     }
+    let shell_folder = crate::location::WorkingFiles::linked_folder(&ctx.cwd);
     ctx.cwd = cwd.to_string_lossy().into_owned();
     if let Some(adapter) = context.agent.as_deref().and_then(crate::agents::find) {
         // No native tool envelope is available. Reuse the adapter's verified
@@ -390,6 +391,12 @@ pub(in crate::review) fn request(
             write: scope.write,
             protected: scope.protected,
             shell_home: scope.shell_home,
+            shell_folder,
+            ..Default::default()
+        });
+    } else if shell_folder.is_some() {
+        ctx.working_files = Some(crate::location::WorkingFiles {
+            shell_folder,
             ..Default::default()
         });
     }

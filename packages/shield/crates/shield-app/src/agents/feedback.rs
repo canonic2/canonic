@@ -120,6 +120,18 @@ fn raw_deny(code: &str) -> Reply {
     }
 }
 
+/// The session's working folder was deleted, and this request depends on it.
+pub(super) fn missing_folder(root: &Path) -> Reply {
+    let root = root.display();
+    Reply {
+        decision: Decision::Deny,
+        reason: "Shield: refused. The session's working directory no longer exists.".into(),
+        agent_context: Some(format!(
+            "Shield: the session's working directory no longer exists. Start the command with `cd` to an existing absolute folder, such as the project root {root}, and join the rest with `&&`. File tools with absolute paths, web tools and MCP tools still work."
+        )),
+    }
+}
+
 /// No policy decision is available. Only structurally checked requests can
 /// receive exact approval; this message alone never opens a protected path.
 pub(super) fn invalid_policy_files(_adapter: &dyn AgentAdapter, message: &str) -> Reply {
