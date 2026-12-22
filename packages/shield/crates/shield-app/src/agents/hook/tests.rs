@@ -324,6 +324,8 @@ fn disabled_enforcement_leaves_partly_analyzed_commands_to_the_host() {
         let powershell = cfg!(windows) && ["codex", "gemini"].contains(&agent);
         for (source, powershell_reads) in [
             ("node tools/report.mjs --body-file notes.txt", true),
+            ("ACME_MODE=ci node tools/report.mjs", false),
+            ("docker compose run --rm acme", false),
             ("python3 tools/report.py", false),
             ("ls \"$ACME_FOLDER\"", false),
             ("git log $(git merge-base HEAD main)", false),
@@ -2184,6 +2186,54 @@ fn native_rewrite_refusal_history_matches_the_delivered_block() {
     assert_eq!(decision["code"], "request-rewrite");
     assert_eq!(entry["outcome"], "unobserved");
     assert_eq!(entry["denied"], false); // A rewrite refusal is not a policy Deny.
+}
+
+#[test]
+fn malformed_shell_refusals_name_the_mistake_and_reach_denied_history() {
+    let (root, context) = fixture();
+    // Codex submits PowerShell on Windows, which has its own grammar.
+    let agents: &[&str] = if cfg!(windows) {
+        &["claude"]
+    } else {
+        &["claude", "codex"]
+    };
+    for agent in agents {
+        for (source, mistake) in [
+            (
+                "grep -n -E \"acme`\" notes.txt",
+                "unfinished backtick substitution",
+            ),
+            ("acme read 'notes.txt", "unfinished shell word"),
+        ] {
+            let reply = call(root.path(), agent, source);
+            assert_eq!(denial_decision(&reply), "deny", "{agent}: {reply}");
+            let output = &reply["hookSpecificOutput"];
+            for channel in ["permissionDecisionReason", "additionalContext"] {
+                let text = output[channel].as_str().unwrap_or_default();
+                assert!(text.contains(mistake), "{agent}: {channel}: {reply}");
+                assert!(!text.contains("notes.txt"), "{agent}: {channel}: {reply}");
+            }
+            assert!(
+                !reply.to_string().contains(".shield folder"),
+                "the agent corrects its own command: {reply}"
+            );
+            let entries =
+                review::mcp::shown_history(&context, json!({"denied":true,"agent":agent}));
+            // History doesn't promise an order for requests this close together.
+            let entry = entries
+                .iter()
+                .find(|entry| entry["command"]["source"] == source)
+                .unwrap_or_else(|| panic!("{agent}: {source}: {entries:?}"));
+            assert_eq!(entry["code"], "invalid-input", "{agent}: {entry}");
+            assert_eq!(entry["denied"], true, "{agent}: {entry}");
+            assert!(
+                entry["refusal"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(mistake)),
+                "{agent}: {entry}"
+            );
+        }
+    }
 }
 
 #[test]

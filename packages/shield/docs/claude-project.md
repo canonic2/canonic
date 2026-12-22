@@ -446,6 +446,8 @@ A loop over project files, such as `for f in src/*.ts; do cat "$f"; done`, is
 checked for each file the wildcard matches. When it matches too many files to
 check one by one, Shield treats `$f` as unknown; narrow the wildcard or pass it
 to the command directly, as in `cat src/*.ts`.
+An `exit` without a status or with a number, as in `cargo test || exit 1`,
+needs no approval of its own unless a rule names it.
 A variable joined to other text, such as `logs/$name`, resolves without quotes
 when its value has no spaces or wildcards and the script leaves `IFS` unchanged.
 Quote the word, as in `"logs/$name"`, when the value can contain them. Put

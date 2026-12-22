@@ -1153,14 +1153,15 @@ fn evaluate_shell(
     dialect_version: Option<&str>,
     original: Option<&Value>,
 ) -> (Value, u8) {
-    let Ok(analysis) = snapshot.analyze_shell(
+    let analysis = match snapshot.analyze_shell(
         source,
         dialect,
         dialect_version,
         cwd.to_str().expect("validated cwd"),
         original,
-    ) else {
-        return (failure(Some(&input.request_id), "invalid-input"), 2);
+    ) {
+        Ok(analysis) => analysis,
+        Err(error) => return invalid_shell_failure(&input.request_id, &error),
     };
     // Decide the submitted command; revalidate the active generation before
     // handing the result to the host. The evidence carries the shell source as
@@ -1191,8 +1192,9 @@ fn evaluate_shell(
             working_files: None,
         },
     };
-    let Ok(evidence) = snapshot.evaluate_resource(request, resource) else {
-        return (failure(Some(&input.request_id), "invalid-input"), 2);
+    let evidence = match snapshot.evaluate_resource(request, resource) {
+        Ok(evidence) => evidence,
+        Err(error) => return invalid_shell_failure(&input.request_id, &error),
     };
     let handed = project.with_current(&evidence, |_, _| {
         if snapshot.time_sensitive() {
@@ -1737,6 +1739,20 @@ fn runtime_failure(code: &'static str, stage: Stage, error: &RuntimeError) -> Re
             detail: Some(message.clone()),
         },
     }
+}
+
+/// Shell source the analyzer rejected. The parser's reason is fixed text, so
+/// it can name the mistake without repeating the source.
+fn invalid_shell_failure(request_id: &str, error: &RuntimeError) -> (Value, u8) {
+    let reason = match error {
+        RuntimeError::Policy(policy::Error::Contract(reason)) => (*reason).to_owned(),
+        error => error.to_string(),
+    };
+    let refusal = Refusal {
+        code: "invalid-input",
+        detail: Some(format!("Shield could not check this command: {reason}")),
+    };
+    (refusal.receipt(Some(request_id)), 2)
 }
 
 pub(crate) fn native_authority_failure(error: ReviewError) -> Refusal {

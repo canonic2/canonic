@@ -315,12 +315,16 @@ impl Analysis<'_> {
         taint(condition, &mut branch);
         taint(body, &mut branch);
         let a = self.visit(condition, &mut branch, depth + 1)?;
+        // The condition can end the loop before the body runs. Its effects
+        // remain even when every path through the body exits.
+        let condition_exit = branch.clone();
         let b = self.visit(body, &mut branch, depth + 1)?;
         let frame = self
             .frames
             .pop()
             .ok_or(Error::Contract("loop frame missing"))?;
         frame.merge(&mut branch);
+        state.join(&condition_exit);
         state.join(&branch);
         Ok(a.max(b))
     }

@@ -1328,6 +1328,8 @@ impl Analysis<'_> {
             return self.find_exec(span, request, state);
         }
         let loop_transfer = control::resolved_loop_transfer(words, &self.frames);
+        let literal_exit = control::literal_exit(words);
+        let resolved_transfer = loop_transfer || literal_exit;
         // The plain PATH `mkdir` only adds directories; any other command, or
         // one launched with a changed environment, may link or rename paths.
         let creates_directories =
@@ -1366,7 +1368,7 @@ impl Analysis<'_> {
             && !syntax_check
             && !same_directory
             && !resolved_directory
-            && !loop_transfer)
+            && !resolved_transfer)
             || bindings::printf_mutates(words);
         let executable_name = words[0].rsplit('/').next().unwrap_or_default();
         let interpreter = bindings::script_interpreter(executable_name);
@@ -1439,7 +1441,8 @@ impl Analysis<'_> {
         if loop_transfer && evaluation.unmatched_ask() {
             decision = Decision::Allow;
         }
-        if (same_directory || resolved_directory) && evaluation.unmatched_fallback() {
+        if (same_directory || resolved_directory || literal_exit) && evaluation.unmatched_fallback()
+        {
             decision = Decision::Allow;
         }
         if needs_review || unknown_context {
@@ -1457,7 +1460,7 @@ impl Analysis<'_> {
             Coverage::UnchangedWorkingDirectory
         } else if resolved_directory {
             Coverage::ObservedWorkingDirectoryChange
-        } else if loop_transfer && decision == Decision::Allow {
+        } else if resolved_transfer && decision == Decision::Allow {
             Coverage::ResolvedControlTransfer
         } else if needs_review || unknown_context {
             Coverage::Partial
@@ -1527,7 +1530,7 @@ impl Analysis<'_> {
             state,
             self.suppressed,
             &mut self.exit_bytes,
-        )? && !loop_transfer
+        )? && !resolved_transfer
         {
             self.complete = false;
             self.record(
