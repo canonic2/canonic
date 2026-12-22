@@ -977,7 +977,7 @@ fn an_option_after_an_operand_that_names_a_path_is_not_read_as_an_option() {
 }
 
 #[test]
-fn absence_of_an_excluded_descendant_counts_only_before_other_shell_effects() {
+fn only_an_existing_excluded_descendant_blocks_a_walk_after_other_shell_effects() {
     let (_dir, project, evaluator) = excluding_reader("ls", &["src"], "src/.secret");
     let project_text = project.to_str().unwrap();
     let input = crate::policy::resolution::normalized::Input::Argv {
@@ -986,7 +986,15 @@ fn absence_of_an_excluded_descendant_counts_only_before_other_shell_effects() {
         original_input: json!({}),
     };
     let now = crate::evidence::now();
-    for (filesystem_unknown, decision) in [(false, "allow"), (true, "deny")] {
+    for (exists, filesystem_unknown, decision) in [
+        (false, false, "allow"),
+        (false, true, "allow"),
+        (true, false, "deny"),
+        (true, true, "deny"),
+    ] {
+        if exists {
+            std::fs::create_dir_all(project.join("src/.secret")).unwrap();
+        }
         let context = Context {
             cwd: project_text.into(),
             environment: None,
@@ -1000,7 +1008,7 @@ fn absence_of_an_excluded_descendant_counts_only_before_other_shell_effects() {
             .unwrap();
         assert_eq!(
             result["decision"], decision,
-            "filesystem_unknown={filesystem_unknown}"
+            "exists={exists} filesystem_unknown={filesystem_unknown}"
         );
     }
 }
