@@ -324,11 +324,23 @@ fn unchanged_updates_tell_current_packs_from_releases_they_cannot_select() {
     let parent = update(json!({"reference":"acme/parent"}));
     assert_eq!(parent["pack_updates"]["direct_total"], 1);
     assert_eq!(parent["pack_updates"]["total"], 0);
+    // The last refresh may land a second later than `held`.
     let status = invoke(&context, &connection, "status", json!({}));
-    assert_eq!(
-        status["data"]["pack_updates"]["items"],
-        held["pack_updates"]["items"]
-    );
+    let observed = |items: &Value| {
+        let mut items = items.clone();
+        let mut times = Vec::new();
+        for item in items.as_array_mut().unwrap() {
+            let time = item.as_object_mut().unwrap().remove("observed_at");
+            times.push(time.unwrap().as_str().unwrap().to_owned());
+        }
+        (items, times)
+    };
+    let (latest, latest_times) = observed(&status["data"]["pack_updates"]["items"]);
+    let (shown, shown_times) = observed(&held["pack_updates"]["items"]);
+    assert_eq!(latest, shown);
+    for (later, earlier) in latest_times.iter().zip(&shown_times) {
+        assert!(later >= earlier, "{later} < {earlier}");
+    }
 }
 
 #[test]

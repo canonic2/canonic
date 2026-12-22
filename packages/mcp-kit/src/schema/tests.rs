@@ -110,6 +110,130 @@ fn unions_keep_unique_nested_errors_and_refuse_ambiguous_matches() {
 }
 
 #[test]
+fn unions_follow_the_variant_that_knows_every_supplied_field() {
+    // An older variant that doesn't know `cwd.exact` describes a different
+    // object, so its deeper unknown-field error must not hide the real one.
+    let current = json!({"type":"object","properties":{
+        "arguments":{"type":"object"},
+        "cwd":{"type":"object","properties":{"exact":{"type":"object"}},"additionalProperties":false}},
+        "additionalProperties":false});
+    let older = json!({"type":"object","properties":{
+        "arguments":{"type":"object"},
+        "cwd":{"oneOf":[{"type":"null"},{"type":"object","properties":{"kind":{"type":"string"},"path":{"type":"string"}},"additionalProperties":false}]}},
+        "additionalProperties":false});
+    for union in ["oneOf", "anyOf"] {
+        for variants in [json!([current, older]), json!([older, current])] {
+            let mut schema = json!({});
+            schema[union] = variants;
+            let value = json!({"arguments":"verify","cwd":{"exact":{"root":"project"}}});
+            let error = validate(&schema, &value).unwrap_err();
+            assert_eq!(error.path, "arguments.arguments", "{union}");
+            assert_eq!(error.message, "arguments.arguments must be object");
+            // A misspelled field beside it is the one to fix.
+            assert_eq!(
+                message(
+                    &schema,
+                    &json!({"argments":{},"cwd":{"exact":{"root":"project"}}})
+                ),
+                "arguments.argments is not a supported field"
+            );
+            // A field no variant knows is still reported.
+            assert_eq!(
+                message(&schema, &json!({"arguments":{},"cwd":{"exat":{}}})),
+                "arguments.cwd.exat is not a supported field"
+            );
+        }
+        // The same holds when the older variant is itself a union.
+        let mut nested = json!({});
+        nested[union] = json!([current, {"anyOf":[older, {"type":"null"}]}]);
+        assert_eq!(
+            message(
+                &nested,
+                &json!({"arguments":"verify","cwd":{"exact":{"root":"project"}}})
+            ),
+            "arguments.arguments must be object"
+        );
+        // Or a union tagged by `domain` whose other variants refuse `cwd`
+        // itself rather than `cwd.exact`.
+        let mut current = current.clone();
+        current["properties"]["domain"] = json!({"const":"argv"});
+        let mut older = older.clone();
+        older["properties"]["domain"] = json!({"const":"argv"});
+        let shell = json!({"type":"object","properties":{"domain":{"const":"shell"},"source":{"type":"string"}},"additionalProperties":false});
+        let mut tagged = json!({});
+        tagged[union] = json!([current, {"oneOf":[older, shell]}]);
+        assert_eq!(
+            message(
+                &tagged,
+                &json!({"domain":"argv","arguments":"verify","cwd":{"exact":{"root":"project"}}})
+            ),
+            "arguments.arguments must be object"
+        );
+        // A missing or wrong tag does not hand the error to the older shape.
+        for value in [
+            json!({"arguments":"verify","cwd":{"exact":{"root":"project"}}}),
+            json!({"domain":"argvv","arguments":{},"cwd":{"exact":{"root":"project"}}}),
+        ] {
+            let error = message(&tagged, &value);
+            assert!(!error.contains("cwd"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn deep_unions_report_the_nested_mistake_promptly() {
+    let schema = json!({"$defs":{"node":{"anyOf":[
+        {"type":"null"},
+        {"type":"object","properties":{"child":{"$ref":"#/$defs/node"},"v":{"type":"integer"}},"additionalProperties":false}
+    ]}},"$ref":"#/$defs/node"});
+    let mut value = json!({"v":"bad"});
+    for _ in 0..40 {
+        value = json!({"child":value,"v":1});
+    }
+    let started = std::time::Instant::now();
+    let error = message(&schema, &value);
+    assert!(
+        error.ends_with(".v must be integer") && error.matches("child").count() == 40,
+        "{error}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn unions_with_other_types_report_the_object_variant() {
+    let closed = json!({"type":"object","properties":{"site":{"type":"string"}},"additionalProperties":false});
+    let typo = json!({"site":"https://example.com","typo":true});
+    for union in ["oneOf", "anyOf"] {
+        for variants in [
+            json!([{"type":"null"}, closed]),
+            json!([closed, {"type":"null"}]),
+            json!([{"type":"array"}, closed, {"type":"null"}]),
+            json!([{"enum":["read","write"]}, closed]),
+            json!([{"const":"read"}, closed]),
+            json!([closed, {"oneOf":[{"type":"string"},{"type":"null"}]}]),
+        ] {
+            let mut schema = json!({});
+            schema[union] = variants;
+            assert_eq!(
+                message(&schema, &typo),
+                "arguments.typo is not a supported field",
+                "{schema}"
+            );
+        }
+        let mut tagged = json!({});
+        tagged[union] = json!([
+            {"type":"null"},
+            {"type":"object","properties":{"kind":{"const":"text"},"text":{"type":"string"}},"required":["kind","text"],"additionalProperties":false},
+            {"type":"object","properties":{"kind":{"const":"file"},"path":{"type":"string"}},"required":["kind","path"],"additionalProperties":false}
+        ]);
+        assert_eq!(
+            message(&tagged, &json!({"kind":"text","text":"x","extra":1})),
+            "arguments.extra is not a supported field"
+        );
+    }
+}
+
+#[test]
 fn tagged_unions_report_the_selected_variant_and_name_missing_fields() {
     for union in ["oneOf", "anyOf"] {
         let mut options = json!({"type":"object","properties":{"width":{"type":"integer"},"scale":{"type":"integer"},"device":{"type":"string"},"script":{"type":"boolean"}},"additionalProperties":false});

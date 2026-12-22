@@ -6,6 +6,7 @@ use jsonschema::{
     error::{TypeKind, ValidationErrorKind},
 };
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 pub(super) fn argument(
     schema: &Value,
@@ -73,13 +74,17 @@ pub(super) fn argument(
         ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
             let union = error.instance_path().to_string();
             if let Some(variant) = selected_variant(context, &union) {
-                return union_argument(schema, instance, std::slice::from_ref(variant), root)
+                return union_argument(schema, instance, &[variant], root)
                     .unwrap_or_else(|| argument(schema, instance, &variant[0], root));
             }
-            if let Some(error) = union_argument(schema, instance, context, root) {
+            let fitting: Vec<_> = fitting_variants(context, &union)
+                .into_iter()
+                .map(|(variant, _)| variant)
+                .collect();
+            if let Some(error) = union_argument(schema, instance, &fitting, root) {
                 return error;
             }
-            if let Some(error) = missing_fields(context, &union, &path) {
+            if let Some(error) = missing_fields(&fitting, &union, &path) {
                 return error;
             }
             return mismatch();
@@ -106,14 +111,22 @@ fn selected_variant<'a, 'i>(
             .map(|field| field.replace("~1", "/").replace("~0", "~"))
     };
     let tags: Vec<String> = context.iter().flatten().filter_map(refused_tag).collect();
-    let mut open = context
-        .iter()
-        .filter(|errors| !errors.iter().any(|error| refused_tag(error).is_some()));
+    let mut open = context.iter().filter(|errors| {
+        !errors
+            .iter()
+            .any(|error| refused_tag(error).is_some() || wrong_type(error, union))
+    });
     let variant = open.next()?;
-    // A variant that does not know the tag was not selected by it.
-    let unknown_tag = variant.iter().any(|error| {
-        matches!(error.kind(), ValidationErrorKind::AdditionalProperties { unexpected }
-            if unexpected.iter().any(|field| tags.contains(field)))
+    // A variant that does not know the tag was not selected by it, nor was
+    // a union at the same place, whose own variants may refuse the tag.
+    let unknown_tag = variant.iter().any(|error| match error.kind() {
+        ValidationErrorKind::AdditionalProperties { unexpected } => {
+            unexpected.iter().any(|field| tags.contains(field))
+        }
+        ValidationErrorKind::AnyOf { .. } | ValidationErrorKind::OneOfNotValid { .. } => {
+            error.instance_path().to_string() == union
+        }
+        _ => false,
     });
     if tags.is_empty() || unknown_tag || variant.is_empty() || open.next().is_some() {
         return None;
@@ -124,7 +137,7 @@ fn selected_variant<'a, 'i>(
 /// Names the fields the value lacks when that is every variant's only problem:
 /// the one they all require, or each variant's own set.
 fn missing_fields(
-    context: &[Vec<ValidationError<'_>>],
+    context: &[&Vec<ValidationError<'_>>],
     union: &str,
     path: &str,
 ) -> Option<ArgumentError> {
@@ -160,7 +173,7 @@ fn missing_fields(
 fn union_argument(
     schema: &Value,
     instance: &Value,
-    context: &[Vec<ValidationError<'_>>],
+    context: &[&Vec<ValidationError<'_>>],
     root: &str,
 ) -> Option<ArgumentError> {
     let depth = |error: &ArgumentError| {
@@ -172,7 +185,7 @@ fn union_argument(
     };
     let failures: Vec<_> = context
         .iter()
-        .flatten()
+        .flat_map(|errors| errors.iter())
         .map(|error| {
             (
                 argument(schema, instance, error, root),
@@ -202,6 +215,127 @@ fn union_argument(
         .iter()
         .all(|(error, _)| error == first)
         .then(|| first.clone())
+}
+
+/// Supplied fields a variant refuses as unknown, as instance pointers.
+/// Refusing a field also refuses everything inside it.
+type Refused = BTreeSet<String>;
+
+/// The variants whose errors describe the value, each with the fields it
+/// refuses: of those that accept the value's type, the ones that refuse no
+/// supplied field another such variant knows. An older or unrelated shape
+/// would otherwise blame a field the value uses correctly. Every variant, with
+/// no fields, when none accepts the type.
+fn fitting_variants<'a, 'i>(
+    context: &'a [Vec<ValidationError<'i>>],
+    union: &str,
+) -> Vec<(&'a Vec<ValidationError<'i>>, Option<Refused>)> {
+    let variants: Vec<_> = context
+        .iter()
+        .map(|errors| (errors, unknown_fields(errors, union)))
+        .collect();
+    let typed: Vec<&Refused> = variants
+        .iter()
+        .filter_map(|(_, refused)| refused.as_ref())
+        .collect();
+    if typed.is_empty() {
+        return variants;
+    }
+    let fewer = |other: &Refused, fields: &Refused| {
+        refuses_all(fields, other) && !refuses_all(other, fields)
+    };
+    let keep: Vec<bool> = variants
+        .iter()
+        .map(|(_, refused)| {
+            refused
+                .as_ref()
+                .is_some_and(|fields| !typed.iter().any(|other| fewer(other, fields)))
+        })
+        .collect();
+    variants
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(variant, keep)| keep.then_some(variant))
+        .collect()
+}
+
+/// The fields a variant refuses, or `None` when it refuses the value's type
+/// at `union`. A nested union refuses what the variant its tag selects
+/// refuses, or else what all of its fitting variants refuse.
+fn unknown_fields(errors: &[ValidationError<'_>], union: &str) -> Option<Refused> {
+    let mut fields = Refused::new();
+    for error in errors {
+        if wrong_type(error, union) {
+            return None;
+        }
+        let at = error.instance_path().to_string();
+        match error.kind() {
+            ValidationErrorKind::AdditionalProperties { unexpected } => {
+                fields.extend(
+                    unexpected.iter().map(|field| {
+                        format!("{at}/{}", field.replace('~', "~0").replace('/', "~1"))
+                    }),
+                );
+            }
+            ValidationErrorKind::AnyOf { context }
+            | ValidationErrorKind::OneOfNotValid { context } => {
+                let nested: Vec<Refused> = match selected_variant(context, &at) {
+                    Some(variant) => unknown_fields(variant, &at).into_iter().collect(),
+                    None => fitting_variants(context, &at)
+                        .into_iter()
+                        .filter_map(|(_, refused)| refused)
+                        .collect(),
+                };
+                // A union at the same place whose every variant refuses the
+                // type refuses it for this variant too.
+                if nested.is_empty() && at == union {
+                    return None;
+                }
+                fields.extend(
+                    nested
+                        .iter()
+                        .flatten()
+                        .filter(|field| nested.iter().all(|set| refuses(set, field)))
+                        .cloned(),
+                );
+            }
+            _ => {}
+        }
+    }
+    Some(fields)
+}
+
+/// Whether `fields` refuses `field`, itself or a field that contains it.
+fn refuses(fields: &Refused, field: &str) -> bool {
+    fields.iter().any(|refused| {
+        field
+            .strip_prefix(refused.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
+}
+
+/// Whether `fields` refuses every field in `other`.
+fn refuses_all(fields: &Refused, other: &Refused) -> bool {
+    other.iter().all(|field| refuses(fields, field))
+}
+
+/// Whether `error` refuses the type of the value at `union` itself: a type
+/// error, or a constant or enum none of whose values has that type.
+fn wrong_type(error: &ValidationError<'_>, union: &str) -> bool {
+    if error.instance_path().to_string() != union {
+        return false;
+    }
+    let same_type = |value: &Value| {
+        std::mem::discriminant(value) == std::mem::discriminant(error.instance().as_ref())
+    };
+    match error.kind() {
+        ValidationErrorKind::Type { .. } => true,
+        ValidationErrorKind::Constant { expected_value } => !same_type(expected_value),
+        ValidationErrorKind::Enum { options } => !options
+            .as_array()
+            .is_some_and(|options| options.iter().any(same_type)),
+        _ => false,
+    }
 }
 
 fn location<'a>(instance: &'a Value, pointer: &str, root: &str) -> (String, &'a Value) {

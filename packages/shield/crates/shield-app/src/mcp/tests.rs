@@ -740,6 +740,45 @@ fn proposal_examples(transport: &Transport) -> Vec<Value> {
 }
 
 #[test]
+fn rules_with_a_supported_cwd_exact_name_the_field_that_is_wrong() {
+    let (server, project) = fixture(Some("codex"));
+    let transport = Transport::start(server);
+    let [start, ready] = initialize(&json!({}), "codex");
+    transport.request(&start);
+    transport.send(&ready);
+    let revision = project.revision();
+    let rule = |conditions: Value| {
+        json!({"change":{"kind":"rule_add","rule":{
+            "id":"verify-at-root","decision":"allow","conditions":conditions}}})
+    };
+    for (id, conditions, expected) in [
+        (
+            2,
+            json!({"domain":"argv","executable":"acme-check","arguments":"verify",
+                "cwd":{"exact":{"root":"project"}}}),
+            "arguments.change.rule.conditions.arguments must be object",
+        ),
+        (
+            3,
+            json!({"domain":"argv","executabel":"acme-check",
+                "arguments":{"kind":"exact","values":["verify"]},
+                "cwd":{"exact":{"root":"project"}}}),
+            "arguments.change.rule.conditions.executabel is not a supported field",
+        ),
+    ] {
+        let rejected = transport.call(json!(id), "policy_propose", &rule(conditions));
+        assert_eq!(rejected["result"]["isError"], true);
+        let message = rejected["result"]["structuredContent"]["error"]["message"]
+            .as_str()
+            .unwrap();
+        assert!(message.contains(expected), "{rejected}");
+        assert!(!message.contains("cwd.exact"), "{rejected}");
+    }
+    assert_eq!(project.revision(), revision);
+    transport.close().1.unwrap();
+}
+
+#[test]
 fn published_rule_examples_keep_command_scope_and_report_invalid_paths() {
     let (server, project) = fixture(Some("codex"));
     let transport = Transport::start(server);
