@@ -646,11 +646,12 @@ enum Owner {
     Manager,
 }
 
-fn project_busy() -> Error {
+fn project_busy(root: &Path) -> Error {
+    let doctor = crate::workspaces::project::command(root, "doctor");
     let mut error = Error::new(
         "project_busy",
         format!(
-            "another hub command kept this project's state busy for {} seconds; no request was sent. Retry when it finishes",
+            "another Hub process held this project's state for {} seconds and no manager was serving; no request was sent. It is a manager still starting or a hub command working in this project. Retry when it finishes; if this persists, run {doctor}",
             STATE_WAIT.as_secs()
         ),
     );
@@ -727,7 +728,7 @@ fn open_local(root: &Path, runtime: &Root, reconcile: bool) -> Result<Owner> {
                     return Ok(Owner::Manager);
                 }
                 if Instant::now() >= deadline {
-                    return Err(project_busy());
+                    return Err(project_busy(root));
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -868,21 +869,21 @@ fn send_request(
         }
         return local_dispatch(&engine, action);
     }
-    let upgrade_deadline = upgrade::deadline();
+    let budget = upgrade::Budget::new();
     let admission = upgrade::SelectionMode::for_action(&action, image);
     let select = upgrade::eligible(&action, launch);
     if select && admission.before_execution() {
         return RunSelection {
             root: &root,
             runtime: &runtime,
-            deadline: upgrade_deadline,
+            budget,
             admission,
         }
         .request(&action);
     }
     let offer = launch && mutation(&action);
     let mut manager = if select {
-        upgrade::ensure(&root, &runtime, upgrade_deadline, admission)?
+        upgrade::ensure(&root, &runtime, budget.deadline(), admission)?
     } else {
         None
     };
@@ -947,7 +948,7 @@ fn send_request(
     if matches!(&first, Err(RuntimeError::Draining)) && select {
         // Refused before admission: a transfer that began after preflight can
         // be joined without replaying an uncertain user mutation.
-        manager = upgrade::ensure(&root, &runtime, upgrade_deadline, admission)?;
+        manager = upgrade::ensure(&root, &runtime, budget.deadline(), admission)?;
         envelope.requires[0] = state_requirement(&root)?;
         still_waited()?;
         first = deliver(&envelope);
@@ -982,20 +983,17 @@ fn send_request(
             }
             if local && in_process(&action) {
                 let reconcile = !matches!(action, Action::ForgetExecution { .. });
+                let waiting = Instant::now();
                 if let Owner::Local(engine) = open_local(&root, &runtime, reconcile)? {
                     return local_dispatch(&engine, action);
                 }
+                budget.exclude(waiting.elapsed());
                 // The successor that served meanwhile may be an older release.
                 if select {
-                    manager = upgrade::ensure(&root, &runtime, upgrade_deadline, admission)?;
+                    manager = upgrade::ensure(&root, &runtime, budget.deadline(), admission)?;
                 }
             } else {
-                manager = Some(launch_manager(
-                    &root,
-                    &runtime,
-                    upgrade_deadline,
-                    admission,
-                )?);
+                manager = Some(launch_manager(&root, &runtime, &budget, admission)?);
             }
             // A fresh manager creates format.json before it announces readiness.
             envelope.requires[0] = state_requirement(&root)?;
@@ -1140,26 +1138,27 @@ type ManagerDelivery<T> = (Identity, std::result::Result<T, RuntimeError>);
 struct RunSelection<'a> {
     root: &'a Path,
     runtime: &'a Root,
-    deadline: Instant,
+    budget: upgrade::Budget,
     admission: upgrade::SelectionMode<'a>,
 }
 
 impl RunSelection<'_> {
     fn select(&self, launch: bool) -> Result<Option<(Identity, String)>> {
         loop {
-            let manager =
-                match upgrade::ensure(self.root, self.runtime, self.deadline, self.admission)? {
-                    Some(manager) if manager.protocol == VERSION => Some(manager),
-                    Some(older) => {
-                        hand_over(self.root, self.runtime, &older)?;
-                        None
-                    }
-                    None => None,
-                };
+            let deadline = self.budget.deadline();
+            let manager = match upgrade::ensure(self.root, self.runtime, deadline, self.admission)?
+            {
+                Some(manager) if manager.protocol == VERSION => Some(manager),
+                Some(older) => {
+                    hand_over(self.root, self.runtime, &older)?;
+                    None
+                }
+                None => None,
+            };
             let manager = match manager {
                 Some(manager) => manager,
                 None if launch => {
-                    launch_manager(self.root, self.runtime, self.deadline, self.admission)?
+                    launch_manager(self.root, self.runtime, &self.budget, self.admission)?
                 }
                 None => return Ok(None),
             };
@@ -1557,11 +1556,12 @@ fn start_failure(root: &Path, detail: &str) -> Error {
 
 /// Starts or reaches the project's manager. A manager on another IPC protocol
 /// is refused rather than replaced. While another command's in-process owner
-/// holds the lease, keep waiting until a manager serves, bounded.
+/// holds the lease, keep waiting until a manager serves, bounded. That wait
+/// leaves `budget` for selecting the manager that then serves.
 fn launch_manager(
     root: &Path,
     runtime: &Root,
-    upgrade_deadline: Instant,
+    budget: &upgrade::Budget,
     admission: upgrade::SelectionMode<'_>,
 ) -> Result<Identity> {
     let root = storage::prepare(root)?;
@@ -1575,17 +1575,23 @@ fn launch_manager(
     let deadline = Instant::now() + STATE_WAIT;
     let mut replaced = false;
     loop {
+        let waiting = Instant::now();
         let observed = {
             let _traced = crate::interface::trace::span("manager.readiness");
             client::connect_observed(runtime, Some(&helper), &options(IO_TIMEOUT))
         };
+        budget.exclude(waiting.elapsed());
         match observed {
             Ok(observed) if observed.identity.protocol == VERSION => {
+                let selection = budget.deadline();
                 if let Some(identity) =
-                    upgrade::select(&root, runtime, upgrade_deadline, admission, Some(observed))?
+                    upgrade::select(&root, runtime, selection, admission, Some(observed))?
                     && identity.protocol == VERSION
                 {
                     return Ok(identity);
+                }
+                if Instant::now() >= deadline {
+                    return Err(project_busy(&root));
                 }
                 // A retiring manager keeps answering until it exits.
                 std::thread::sleep(Duration::from_millis(50));
@@ -1600,7 +1606,7 @@ fn launch_manager(
             Ok(observed) => return Err(newer_manager(&observed.identity)),
             Err(RuntimeError::Starting) if runtime.leased().unwrap_or(false) => {
                 if Instant::now() >= deadline {
-                    return Err(project_busy());
+                    return Err(project_busy(&root));
                 }
             }
             Err(RuntimeError::Starting) => {
@@ -1742,8 +1748,8 @@ pub(crate) fn control(
     Ok(data)
 }
 
-/// Best-effort inspection during drain, scoped to its answering incarnation.
-pub(crate) fn observe_drain(
+/// Best-effort inspection of incarnation `manager` while a stop or drain waits.
+pub(crate) fn observe_manager(
     root: &Path,
     manager: &str,
     action: &super::control::Action,
@@ -1759,7 +1765,7 @@ pub(crate) fn observe_drain(
     let reply = client::control_before(&runtime, &request, &options(IO_TIMEOUT), deadline)
         .map_err(|error| exchange_error(&error))?;
     if reply.manager_id != manager {
-        return Err(Error::new("stale_manager", "the drained manager exited"));
+        return Err(Error::new("stale_manager", "the observed manager exited"));
     }
     control_reply(reply)
 }
@@ -1932,7 +1938,7 @@ fn begin_foreground(
     }
     let root = std::path::absolute(root)?;
     let runtime = runtime_root(&root)?;
-    let upgrade_deadline = upgrade::deadline();
+    let budget = upgrade::Budget::new();
     let admission = upgrade::SelectionMode::for_action(&action, image);
     let request_id = request_identity(&action).map(str::to_owned);
     let requires = exact_workspace_requirement(&action);
@@ -1948,13 +1954,13 @@ fn begin_foreground(
         RunSelection {
             root: &root,
             runtime: &runtime,
-            deadline: upgrade_deadline,
+            budget,
             admission,
         }
         .deliver(&mut envelope, true, true, deliver)?
         .ok_or_else(|| start_failure(&root, "no manager passed release selection"))?
     } else {
-        begin_compatible_execution(&root, &runtime, upgrade_deadline, &mut envelope, deliver)?
+        begin_compatible_execution(&root, &runtime, &budget, &mut envelope, deliver)?
     };
     let (reply, stream) = opened.map_err(|error| {
         let failure = bound_error(&error, &root, &runtime, &envelope.requires[0]);
@@ -1974,19 +1980,19 @@ fn begin_foreground(
 fn begin_compatible_execution(
     root: &Path,
     runtime: &Root,
-    upgrade_deadline: Instant,
+    budget: &upgrade::Budget,
     envelope: &mut Request,
     deliver: impl Fn(&Request) -> std::result::Result<(Reply, UnixStream), RuntimeError>,
 ) -> Result<ManagerDelivery<(Reply, UnixStream)>> {
     let admission = upgrade::SelectionMode::Compatible;
     let requirements = || {
-        let identity = match upgrade::ensure(root, runtime, upgrade_deadline, admission)? {
+        let identity = match upgrade::ensure(root, runtime, budget.deadline(), admission)? {
             Some(identity) if identity.protocol == VERSION => identity,
             Some(older) => {
                 hand_over(root, runtime, &older)?;
-                launch_manager(root, runtime, upgrade_deadline, admission)?
+                launch_manager(root, runtime, budget, admission)?
             }
-            None => launch_manager(root, runtime, upgrade_deadline, admission)?,
+            None => launch_manager(root, runtime, budget, admission)?,
         };
         let mut requires = vec![state_requirement(root)?];
         if identity.capabilities.iter().any(|c| c == OWNER_HANDOVER) {

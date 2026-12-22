@@ -202,18 +202,23 @@ fn turns_full(holders: &[Value]) -> RpcError {
 /// The project keeps as many Tasks as it can. Settled ones leave on a timer.
 fn records_full(ledger: &Ledger, now: &Timestamp) -> RpcError {
     let mut finished = 0;
-    let mut next = SETTLED_TTL;
+    let mut next = None;
+    let elapsed = |from: &Timestamp, to: &Timestamp| {
+        to.elapsed_millis_since(from)
+            .ok()
+            .and_then(|millis| u64::try_from(millis).ok())
+            .unwrap_or(0)
+    };
     for snapshot in ledger.values().filter_map(|record| record.restore().ok()) {
         if snapshot.terminal() {
             finished += 1;
-            let age = now
-                .elapsed_millis_since(snapshot.metadata().updated_at())
-                .ok()
-                .and_then(|age| u64::try_from(age).ok())
-                .unwrap_or(0);
-            next = next.min(SETTLED_TTL.saturating_sub(age));
+            let updated = snapshot.metadata().updated_at();
+            // A result settled before the clock stepped back expires later.
+            let left = (SETTLED_TTL + elapsed(now, updated)).saturating_sub(elapsed(updated, now));
+            next = Some(next.map_or(left, |next: u64| next.min(left)));
         }
     }
+    let next = next.unwrap_or(SETTLED_TTL);
     RpcError::new(
         -32000,
         format!(
@@ -300,7 +305,7 @@ impl Record {
         state: State,
         message: Option<&str>,
     ) -> Result<Snapshot, RpcError> {
-        let clock = tasks::now()?;
+        let clock = tasks::now_for(before)?;
         // Retention starts when the turn settles, however long it ran.
         let ttl = tasks::settled_ttl(&self.snapshot, &clock).ok_or_else(unavailable)?;
         let settle = |metadata: Metadata| {
@@ -364,7 +369,7 @@ impl Record {
     fn recover(&mut self, root: &Path) -> Result<(Snapshot, bool), RpcError> {
         let current = self.restore()?;
         if current.terminal()
-            || current.ensure_live(&tasks::now()?).is_err()
+            || current.ensure_live(&tasks::now_for(&current)?).is_err()
             || slot(root, self.slot)?.is_none()
         {
             return Ok((current, false));
@@ -381,7 +386,7 @@ impl Record {
 fn retire_slot(ledger: &mut Ledger, index: usize) -> Result<(), RpcError> {
     for record in ledger.values_mut().filter(|record| record.slot == index) {
         let snapshot = record.restore()?;
-        if !snapshot.terminal() && snapshot.ensure_live(&tasks::now()?).is_ok() {
+        if !snapshot.terminal() && snapshot.ensure_live(&tasks::now_for(&snapshot)?).is_ok() {
             record.abandon(&snapshot)?;
         }
     }
@@ -405,7 +410,7 @@ pub(super) fn reserve(
         }
         let (snapshot, changed) = record.recover(root)?;
         snapshot
-            .ensure_live(&tasks::now()?)
+            .ensure_live(&tasks::now_for(&snapshot)?)
             .map_err(|_| task::not_found())?;
         if changed {
             save(root, &ledger)?;
@@ -417,9 +422,10 @@ pub(super) fn reserve(
     }
     let clock = tasks::now()?;
     ledger.retain(|_, record| {
-        record
-            .restore()
-            .is_ok_and(|snapshot| snapshot.ensure_live(&clock).is_ok())
+        record.restore().is_ok_and(|snapshot| {
+            let now = tasks::time_for(&snapshot, &clock);
+            snapshot.ensure_live(now).is_ok()
+        })
     });
     policy()
         .admit(ledger.len() + 1, (ledger.len() + 1) * RECORD_BYTES, 1)
@@ -496,7 +502,7 @@ pub(super) fn manage(
         return Err(task::not_found());
     }
     let (snapshot, mut changed) = record.recover(root)?;
-    let clock = tasks::now()?;
+    let clock = tasks::now_for(&snapshot)?;
     snapshot
         .ensure_live(&clock)
         .map_err(|_| task::not_found())?;
@@ -571,7 +577,7 @@ pub(super) fn ordinary(
     }
     let (mut snapshot, mut changed) = record.recover(root)?;
     snapshot
-        .ensure_live(&tasks::now()?)
+        .ensure_live(&tasks::now_for(&snapshot)?)
         .map_err(|_| task::not_found())?;
     if let Some(responses) = responses
         && !snapshot.terminal()
@@ -735,6 +741,17 @@ mod tests {
         let retry = data["retryAfterMs"].as_u64().unwrap();
         assert!((1..=600_000).contains(&retry), "{data}");
         assert!(error.message.contains("10 minutes"), "{}", error.message);
+
+        // Every result settled just before the clock went back half an hour.
+        for (id, record) in &mut ledger {
+            if record.restore().unwrap().terminal() {
+                record.snapshot = stored(id, now + 1_800_000, None, SETTLED_TTL, State::Cancelled);
+            }
+        }
+        save(root, &ledger).unwrap();
+        let data = admit(MAX_RECORDS).err().unwrap().data.unwrap();
+        let retry = data["retryAfterMs"].as_u64().unwrap();
+        assert!((5_000_000..=5_400_000).contains(&retry), "{data}");
     }
 
     #[test]
@@ -984,6 +1001,56 @@ mod tests {
         let ledger = load(root).unwrap();
         assert_eq!(ledger[&id].restore().unwrap().status(), "working");
         assert!(!ledger.contains_key(&settled));
+    }
+
+    #[test]
+    fn agent_task_survives_the_system_clock_stepping_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let owner = "b".repeat(32);
+        let [settled, running, distant] = ["a", "c", "d"].map(|digit| task_id(&digit.repeat(32)));
+        let job = Job {
+            root: root.into(),
+            id: running.clone(),
+            _lease: reserve(root, &running, &owner, "client", "turn".into())
+                .unwrap()
+                .1
+                .unwrap(),
+        };
+        // Records written before the clock went back a minute, or by a clock
+        // that was days ahead.
+        let ahead = now_millis() + 60_000;
+        let wrong = now_millis() + 100 * SETTLED_TTL;
+        let mut ledger = load(root).unwrap();
+        ledger.get_mut(&running).unwrap().snapshot =
+            stored(&running, ahead, None, RUNNING_TTL, State::Working);
+        for (id, at) in [(&settled, ahead), (&distant, wrong)] {
+            ledger.insert(
+                id.clone(),
+                Record {
+                    fingerprint: "turn".into(),
+                    generation: "e".repeat(32),
+                    owner: owner.clone(),
+                    client: "client".into(),
+                    slot: 3,
+                    issued: Vec::new(),
+                    answers: BTreeMap::new(),
+                    cancel: false,
+                    snapshot: stored(id, at, None, SETTLED_TTL, State::Cancelled),
+                },
+            );
+        }
+        save(root, &ledger).unwrap();
+
+        let read = |id: &str| ordinary(root, id, &owner, None, || ());
+        assert_eq!(read(&settled).unwrap().status(), "cancelled");
+        // Admitting another turn prunes expired records.
+        let next = task_id(&"f".repeat(32));
+        reserve(root, &next, &owner, "client", "next".into()).unwrap();
+        assert_eq!(read(&settled).unwrap().status(), "cancelled");
+        assert!(read(&distant).is_err());
+        job.finish(State::Cancelled).unwrap();
+        assert_eq!(read(&running).unwrap().status(), "cancelled");
     }
 
     fn now_millis() -> u64 {

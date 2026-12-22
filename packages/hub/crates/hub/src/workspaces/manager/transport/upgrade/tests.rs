@@ -599,7 +599,7 @@ fn process_run_reselects_after_a_replacement_refuses_the_selected_capability() {
         let selection = RunSelection {
             root: &fixture.root,
             runtime: &fixture.runtime,
-            deadline: deadline(),
+            budget: Budget::new(),
             admission: SelectionMode::ProcessRun(None),
         };
         let action = Action::RunTargets {

@@ -22,8 +22,32 @@ const WAIT: Duration = Duration::from_secs(75);
 /// exchange independently of manager readiness and handover preparation.
 const OFFER: Duration = Duration::from_millis(150);
 
-pub(super) fn deadline() -> Instant {
+fn deadline() -> Instant {
     Instant::now() + WAIT
+}
+
+/// One request's selection budget. Waiting for another owner to release the
+/// project's state, or for a manager to start, has its own bound and does not
+/// spend it.
+pub(super) struct Budget(std::cell::Cell<Instant>);
+
+impl Budget {
+    pub(super) fn new() -> Self {
+        Self::until(deadline())
+    }
+
+    pub(super) fn until(deadline: Instant) -> Self {
+        Self(std::cell::Cell::new(deadline))
+    }
+
+    pub(super) fn deadline(&self) -> Instant {
+        self.0.get()
+    }
+
+    /// Gives back time spent waiting for the project's state.
+    pub(super) fn exclude(&self, waited: Duration) {
+        self.0.set(self.0.get() + waited);
+    }
 }
 
 pub(super) fn eligible(action: &Action, launch: bool) -> bool {
