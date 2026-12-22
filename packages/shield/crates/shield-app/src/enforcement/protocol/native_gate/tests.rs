@@ -584,6 +584,74 @@ fn unreadable_native_source_stays_refused_at_the_protection_floor() {
 }
 
 #[test]
+fn disabled_floor_admits_folders_approved_while_disabled_and_names_causes() {
+    let project = NativeProject::new();
+    let outside = assert_fs::TempDir::new().unwrap();
+    let sibling = outside.path().canonicalize().unwrap();
+    let state = crate::review::mode::Disabled {
+        root: project.root.clone(),
+        cache: None,
+    };
+    let script = shell("posix", "node report.mjs");
+    // Ordinary commands in the project pass the floor.
+    assert_eq!(project.disabled(&script), Ok(()));
+    // A folder outside the project needs its approval, as with enforcement on.
+    assert_eq!(
+        disabled(&sibling, &script, &state, None),
+        Err("invalid-context")
+    );
+    std::fs::write(
+        project.root.join(".shield/config.local.yml"),
+        json!({"schema_version":1,"access_paths":{"write":[sibling]}}).to_string(),
+    )
+    .unwrap();
+    // Confirmed while disabled, the approval applies to the next request.
+    assert_eq!(disabled(&sibling, &script, &state, None), Ok(()));
+    // The floor still holds there, unchanged by the approval.
+    assert_eq!(
+        disabled(&sibling, &shell("posix", "shield enable"), &state, None),
+        Err("operator-cli")
+    );
+    let protected = project.root.join(".shield/config.yml");
+    let write = json!({"kind":"file","action":"write","path":protected});
+    assert_eq!(
+        disabled(&sibling, &write, &state, None),
+        Err("protected-access")
+    );
+    // A batch from the folder is admitted once and checked part by part.
+    let batch = json!({"kind":"batch","operations":[script.clone(), write.clone()]});
+    assert_eq!(
+        disabled(&sibling, &batch, &state, None),
+        Err("protected-access")
+    );
+    // A read approval admits file reads, not shell commands.
+    std::fs::write(
+        project.root.join(".shield/config.local.yml"),
+        json!({"schema_version":1,"access_paths":{"read":[sibling]}}).to_string(),
+    )
+    .unwrap();
+    let read = json!({"kind":"file","action":"read","path":sibling.join("notes.txt")});
+    assert_eq!(disabled(&sibling, &read, &state, None), Ok(()));
+    assert_eq!(
+        disabled(&sibling, &script, &state, None),
+        Err("invalid-context")
+    );
+    // Approvals that can't be read are not reported as missing ones.
+    std::fs::write(project.root.join(".shield/config.local.yml"), "{").unwrap();
+    assert_eq!(
+        disabled(&sibling, &read, &state, None),
+        Err("protection-failure")
+    );
+    // Inside the project, the floor needs no policy at all.
+    assert_eq!(project.disabled(&script), Ok(()));
+    // A request the host described wrongly is not called an unsupported shell.
+    assert_eq!(
+        project.disabled(&shell("acme-shell", "node report.mjs")),
+        Err("invalid-host-input")
+    );
+}
+
+#[test]
 fn allow_all_native_scripts_keep_read_exclusions_and_policy_recovery() {
     let project = NativeProject::new();
     let local = project.root.join(".shield/config.local.yml");

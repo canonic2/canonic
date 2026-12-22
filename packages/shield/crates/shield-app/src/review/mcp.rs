@@ -912,10 +912,17 @@ fn result_envelope_data(context: &Context, name: &str, result: Result<ToolData, 
                     "project":context.project_root,"command":"shield",
                     "argv":["--project",context.project_root,"doctor"]});
                 data["next_action"] = json!(if data["restart_required"] == true {
-                    "Reload the affected agents, then use Shield doctor."
+                    "Native hooks already apply this setting. Reload the affected agents to refresh their cached permission rules, then use Shield doctor."
                 } else {
                     "Use Shield doctor to check the affected integration."
                 });
+            } else if name == "disable"
+                && data["enforcement"] == "disabled"
+                && data["restart_required"] == true
+            {
+                data["next_action"] = json!(
+                    "Native hooks already apply this setting. Reload the affected agents only to refresh their cached permission rules."
+                );
             }
             super::reports::attach(context, name, &mut data);
             // Bundled public docs contain no runtime input. Redacting example
