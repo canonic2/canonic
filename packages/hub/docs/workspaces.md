@@ -201,13 +201,19 @@ workspace checkout outside the project folder, and each one in `.gate/worktrees`
 holds a link, `.hub/local/workspace.json`, naming its project, so running
 `hub status` inside it reaches the same project. Outside every project, commands
 refuse with `project_required`; run `hub init` in the project, or name it with
-`--project PATH`. `--project` names the project folder, or a linked checkout,
-whose link Hub follows.
+`--project PATH`. `--project` starts the same walk from `PATH`, so it can name the
+project folder, a linked checkout or a folder inside either. `hub setup`,
+`hub init`, `workspace create` and `workspace attach` can turn a folder into a
+project, so for them `PATH` is the project folder itself, or a linked checkout.
+`hub config`, `hub lint`, `hub doctor` and `hub mcp catalog` read configuration
+and agent files from `PATH` itself, so give them the folder that holds the files.
 
 Each project is independent: its own workspaces, limits and on-demand manager.
 Two clones of one repository are two projects. Hub creates project state with
 the first command that writes it, such as `workspace create` or `workspace attach`;
-inspection creates none.
+inspection creates none. In a project with no workspaces yet, `process run` and
+`process exec` refuse with `workspace_not_found` and name both commands;
+`process exec --all-workspaces` reports an empty selection.
 
 You can inspect a workspace while another call in the same Hub MCP connection
 prepares it. Inspection reports the live preparation state and does not wait for

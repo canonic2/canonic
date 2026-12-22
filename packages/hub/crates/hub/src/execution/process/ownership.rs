@@ -113,12 +113,7 @@ pub(super) fn guard(
         "{}-{:x}-{:x}.sock",
         owner.pid, owner.birth_seconds, owner.birth_micros
     ));
-    if path.as_os_str().len() > 100 {
-        return Err(Error::new(
-            "socket_path",
-            "ownership socket exceeds the portable Unix bound",
-        ));
-    }
+    crate::workspaces::project::check_socket(&path)?;
     let transfers = Transfers::open(&path)?;
     command
         .environment

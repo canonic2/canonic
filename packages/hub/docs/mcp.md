@@ -193,8 +193,8 @@ Tools take the CLI's options as snake_case arguments, such as `workspace`,
 intended project. Documentation tools take only the arguments below.
 
 A tool that acts on a workspace uses the one you name in `workspace`. Without
-it, the tool uses the workspace whose checkout folder you pass as `project`,
-then the workspace that contains the server's working directory. The project's
+it, the tool uses the workspace whose checkout folder, or a folder inside it, you
+pass as `project`, then the workspace that contains the server's working directory. The project's
 main folder selects only the project. A folder whose workspace link doesn't
 match its registration returns `workspace_link`. `process_stop` always needs an
 explicit target.
@@ -919,7 +919,7 @@ its built-in approvals.
 | `invalid_arguments` | A required argument is missing, or an argument has the wrong type, an out-of-range value or an unknown name; nothing ran. |
 | `invocation` | The arguments combine options the CLI refuses together, or one needs another, as the message names; nothing ran. |
 | `workspace_selection` | No registered checkout contains the server's folder, so pass `workspace`; or the name matches several workspaces, so pass one of the IDs in the message. |
-| `workspace_not_found` | No workspace in the project has that ID, name or address. Call `workspace_list` to find it. |
+| `workspace_not_found` | No workspace in the project has that ID, name or address. Call `workspace_list` to find it. In a project with no workspaces yet, call `workspace_create` or `workspace_attach` first. |
 | `workspace_removed` | The name or ID belongs to a removed workspace. The message gives its ID, which `workspace_show` and `workspace_remove` still accept. |
 | `workspace_link` | The folder given as `project` links to a workspace registered at another path. Pass `workspace`. |
 | `working_directory_unavailable` | The server's folder was deleted or replaced. Pass `project` and `workspace`, or restart the agent session from an existing folder. |

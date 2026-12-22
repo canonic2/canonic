@@ -20,7 +20,14 @@ struct TestProject {
 
 impl TestProject {
     fn new() -> Self {
-        let temp = TempDir::new().expect("create setup fixture");
+        // Setup registers the folder through a manager, whose socket path under
+        // the Hub directory must fit; a platform temporary folder can be too long.
+        let temp = if cfg!(unix) {
+            TempDir::new_in("/tmp")
+        } else {
+            TempDir::new()
+        }
+        .expect("create setup fixture");
         let directory = temp.path().canonicalize().unwrap();
         let project = directory.join("project");
         let home = directory.join("home");
@@ -973,6 +980,33 @@ fn setup_creates_a_missing_marker_in_the_reviewed_publication() {
         "agent_setup_confirmation_required"
     );
     assert!(!root.path().join(".hub").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_refuses_a_hub_directory_too_long_for_a_manager_before_writing() {
+    let root = unchosen();
+    let long = root.path().join("u".repeat(80));
+    let files = || {
+        let mut names: Vec<_> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = files();
+    for apply in ["--dry-run", "--yes"] {
+        let refused = command(&root, &["setup", "--agent", "codex", apply, "--json"])
+            .env("HUB_TEST_USER_DIR", &long)
+            .assert()
+            .code(1);
+        let refused = json(refused.get_output());
+        let message = refused["error"]["context"]["message"].as_str().unwrap();
+        assert!(message.starts_with("socket_path: "), "{refused}");
+        assert!(message.contains(long.to_str().unwrap()), "{refused}");
+        assert_eq!(files(), before, "{apply}");
+    }
 }
 
 #[test]

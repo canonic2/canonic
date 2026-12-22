@@ -15,13 +15,16 @@ pub(in crate::workspaces) fn status(root: &Path) -> Result<Value> {
     transport::control(root, &Control::Identity, None)
 }
 
+/// No manager runs: none answers, or the Hub directory is too long for one to
+/// have ever bound its socket.
+fn absent(error: &Error) -> bool {
+    matches!(error.code.as_str(), "manager_unavailable" | "socket_path")
+}
+
 /// A manager refuses controls once its drain has settled: it owns no work
 /// and is exiting, so callers treat it like an absent one.
 fn not_serving(error: &Error) -> bool {
-    matches!(
-        error.code.as_str(),
-        "manager_unavailable" | "manager_draining"
-    )
+    absent(error) || error.code == "manager_draining"
 }
 
 /// The observed incarnation stopped accepting controls or was replaced after
@@ -239,7 +242,7 @@ pub(in crate::workspaces) fn drain(
             }
             identity
         }
-        Err(error) if error.code == "manager_unavailable" => {
+        Err(error) if absent(&error) => {
             return Ok(json!({"drained":true,"running":false}));
         }
         // The runtime's own drain stops an older Hub build's work the same way.

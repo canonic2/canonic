@@ -380,7 +380,7 @@ pub(crate) fn command_waiting(
     ) {
         project::for_creation(&cli.root, cli.root_explicit)?
     } else {
-        project::locate(&cli.root, cli.root_explicit)?
+        location(cli)?
     };
     let root = project.state.clone();
     let queue = RemovalQueue::new(cli.json, wait);
@@ -1653,6 +1653,20 @@ pub(crate) fn interactive(cli: &crate::interface::cli::Cli) -> Result<(serde_jso
     #[cfg(unix)]
     {
         use crate::interface::cli::{Command, ProcessCommand};
+        // A batch over every workspace reports an empty selection itself.
+        if matches!(
+            cli.command,
+            Command::Shell { .. }
+                | Command::Process {
+                    command: ProcessCommand::Run { .. }
+                        | ProcessCommand::Exec {
+                            all_workspaces: false,
+                            ..
+                        }
+                }
+        ) {
+            storage::require_workspaces(&root)?;
+        }
         if let Command::Shell {
             workspace,
             execution,
@@ -2182,9 +2196,26 @@ pub(crate) fn select_registered(state: &model::Registry, here: &Path) -> Result<
     }
 }
 
+/// The project `cli` selects or discovers. Creating or attaching a workspace
+/// can establish a project, so an explicit folder names it exactly.
+pub(crate) fn location(cli: &crate::interface::cli::Cli) -> Result<project::Location> {
+    use crate::interface::cli::{Command, WorkspaceCommand};
+    let establishes = matches!(
+        cli.command,
+        Command::Workspace {
+            command: WorkspaceCommand::Create { .. } | WorkspaceCommand::Attach { .. }
+        }
+    );
+    if cli.root_explicit && establishes {
+        project::exact(&cli.root)
+    } else {
+        project::locate(&cli.root, cli.root_explicit)
+    }
+}
+
 /// The project state of the project `cli` selects or discovers.
 pub(crate) fn state_root(cli: &crate::interface::cli::Cli) -> Result<PathBuf> {
-    Ok(project::locate(&cli.root, cli.root_explicit)?.state)
+    Ok(location(cli)?.state)
 }
 
 pub(crate) fn request(root: &Path, action: Action, launch: bool) -> Result<serde_json::Value> {

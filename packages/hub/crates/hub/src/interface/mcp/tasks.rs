@@ -128,8 +128,7 @@ pub(super) fn now_for(snapshot: &Snapshot) -> Result<Timestamp, RpcError> {
 }
 
 pub(super) fn root(cli: &Cli) -> Result<PathBuf, RpcError> {
-    let location =
-        workspaces::project::locate(&cli.root, cli.root_explicit).map_err(|_| internal())?;
+    let location = workspaces::location(cli).map_err(|_| internal())?;
     workspaces::project::root_of(&location.state)
         .canonicalize()
         .map_err(|_| internal())
@@ -685,6 +684,46 @@ mod tests {
             TaskResult::Created(_)
         ));
         assert_eq!(load(&root).unwrap().records.len(), 2);
+    }
+
+    #[test]
+    fn deferred_work_refuses_a_folder_inside_the_servers_project() {
+        use crate::interface::cli::{Command, WorkspaceCommand};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::write(root.join("hub.yml"), "version: 2\n").unwrap();
+        let inside = root.join("packages/web");
+        std::fs::create_dir_all(&inside).unwrap();
+        let base = Cli {
+            root: root.clone(),
+            root_explicit: true,
+            ..super::super::tests::cli()
+        };
+        // Attaching takes the folder as a project of its own, not this one.
+        let cli = Cli {
+            root: inside.clone(),
+            command: Command::Workspace {
+                command: WorkspaceCommand::Attach {
+                    initial: crate::features::task::initial::Initial::default(),
+                    name: "feature".into(),
+                    path: inside,
+                    request_id: None,
+                    no_wait: true,
+                    provider: "directory".into(),
+                },
+            },
+            ..base.clone()
+        };
+        let error = create_with(
+            &base,
+            &cli,
+            "workspace_attach",
+            &json!({"name":"feature"}),
+            |_| panic!("another project must refuse before admission"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, -32602);
+        assert!(!root.join(FILE).exists());
     }
 
     #[test]
