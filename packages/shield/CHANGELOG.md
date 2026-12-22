@@ -1,5 +1,41 @@
 # Shield changelog
 
+## 0.91.0
+
+### MCP server
+
+- **Breaking:** `history_list` returns compact rows with the entry ID, time, agent, session, command, decision, approval state, outcome and deciding rule. Each row's `details` names the `history_show` call that returns the full evaluation, request and observations. See [project review](docs/project-review.md).
+- **Breaking:** `policy_compare` lists each side's decision, reason, applied rules and unmet requirement checks instead of the full evaluations. Pass `details: true`, or `--details` in the CLI, for those.
+- Tools that show or act on packs, rules, requests, registries and history entries accept several items in one call, and so do the matching CLI commands, such as `shield pack add` and `shield request approve`. Changes still need your confirmation.
+- `rule_list` and `shield rule list` accept `scope` to list only custom or pack rules, and `query` to find rules by ID, executable or reason.
+- `history_list` and `shield history list` filter by agent session with `session_id` or `--session-id`.
+- `suggestion_list` scans the whole retained history, so newer records from other sessions no longer hide the selected session's requests.
+- `policy_evaluate` and proposal command checks accept commands in the agent's temporary folder and reads of Claude Code session output, as the live hook does. The result warns when the folder belongs to another project or an environment requirement couldn't be checked.
+- Repeating a `policy_propose` call that a policy change made stale prepares a fresh review, unless the call set an `idempotency_key`. Command checks without enough samples are refused before preparation starts, and a proposal whose Allow rules are all exact needs only one allowed sample, unless it adds, updates or configures a pack.
+- A cancelled approval form is reported as cancelled instead of declined, so an agent can offer the change again if you still want it.
+- Errors in rules and other arguments that accept several shapes name the actual mistake instead of an unrelated unsupported field.
+
+### Agent hooks
+
+- More read-only commands are decided without a prompt or rewrite: chains and pipelines whose commands only read, unquoted `grep` filters such as `--include=*.rs` in a pipeline, wildcards in folder names and temporary folders, and `rg -g !node_modules`.
+- A known variable joined to other text, such as `logs/$name`, resolves without quotes when its value has no spaces or wildcards. A variable followed by a colon and a letter, as in `$image:latest`, needs braces, `"${image}:latest"`, because zsh would change the value.
+- On Windows, commands after `cd` in Bash are decided in the folder they run in.
+- Codex receives the conversation reference it needs for session modes and session grants.
+- When a refused request belongs to another project, such as a sibling checkout, the message names that project and the terminal command that approves it.
+- MCP refusals name the server alias and say whether its entry is missing, different from the reviewed connection, unreadable or also defined in another scope. See [refusal codes](docs/hook-refusal-codes.md).
+
+### Permission packs
+
+- Packs from local folder registries update when their lock entry omits the location. `status` lists every available update, and an update that changes nothing says why, naming the requirement that holds a release back.
+- A pack's own Ask rule decides the form it names, even when the pack also has an Allow fallback with requirements.
+- A pack that can't be saved is reported as a cache folder problem, with [steps to fix it](docs/troubleshooting.md#shield-could-not-save-a-pack-in-your-user-cache-folder).
+
+### Setup and diagnostics
+
+- Repairing setup through `mcp_setup` also repairs Shield's own files for Hub, and names Hub setup only once those files are current.
+- `status` and `doctor` tell apart missing, outdated, edited, conflicting, unreadable and shadowed MCP connections, and name the entry to fix when it would block setup. See [troubleshooting](docs/troubleshooting.md).
+- Policy errors in setup and doctor name the file, rule and capability to correct. A configuration without a `packs` key counts as having no packs.
+
 ## 0.90.0
 
 ### MCP server
