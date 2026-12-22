@@ -308,11 +308,12 @@ impl Runs {
     ) -> State {
         let connection = Arc::clone(self);
         let state = Arc::clone(signals);
+        let workspace = input.workspace.clone();
         let stop: StopCheck = Arc::new(move || {
-            if connection.disconnected.load(Ordering::Acquire)
-                || state.interrupted.load(Ordering::Acquire)
-            {
+            if connection.disconnected.load(Ordering::Acquire) {
                 Some(Stop::Interrupted)
+            } else if state.interrupted.load(Ordering::Acquire) {
+                Some(Stop::Unsaved)
             } else {
                 state
                     .cancelled
@@ -334,12 +335,14 @@ impl Runs {
             self.drive(job, signals, input, capabilities, &stop)
                 .map(Some)
         });
-        match result {
-            Ok(Some(state)) => state,
-            _ if matches!(stop(), Some(Stop::Interrupted)) => store::interrupted(),
-            Ok(None) => State::Cancelled,
-            Err(_) if signals.cancelled.load(Ordering::Acquire) => State::Cancelled,
-            Err(error) => State::Failed(error),
+        let interrupted = |cause| store::interrupted(cause, Some(&workspace));
+        match (result, stop()) {
+            (Ok(Some(state)), _) => state,
+            (_, Some(Stop::Interrupted)) => interrupted(store::Interruption::Disconnected),
+            (_, Some(Stop::Unsaved)) => interrupted(store::Interruption::Unsaved),
+            (Ok(None), _) => State::Cancelled,
+            (Err(_), _) if signals.cancelled.load(Ordering::Acquire) => State::Cancelled,
+            (Err(error), _) => State::Failed(error),
         }
     }
 
@@ -391,7 +394,12 @@ impl Runs {
                         previous = Some(observation);
                         continue;
                     }
-                    Err(error) => return Err(error),
+                    Err(_) => {
+                        // The next advance sees this stop and ends the child
+                        // with it, unless the turn has already finished.
+                        signals.interrupted.store(true, Ordering::Release);
+                        continue;
+                    }
                 };
                 for (key, answer) in answers {
                     // Drain withdrawals and completion again after committing
@@ -475,7 +483,7 @@ impl RunInput {
         )? {
             let outcome = match stop {
                 Stop::Cancelled => TraceOutcome::Cancelled,
-                Stop::Interrupted => TraceOutcome::Interrupted,
+                Stop::Interrupted | Stop::Unsaved => TraceOutcome::Interrupted,
             };
             capture.settle(outcome)?;
         }

@@ -279,6 +279,35 @@ pub(crate) fn is_relayed_execution_at(root: &Path, id: &str) -> bool {
     })
 }
 
+/// The live `agent_run` turns in project state `root`, whichever session
+/// started them.
+#[cfg(target_os = "macos")]
+pub(crate) fn relayed_turns(root: &Path) -> Vec<Value> {
+    let Ok(state) = Store::snapshot(root) else {
+        return Vec::new();
+    };
+    state
+        .executions
+        .executions
+        .live()
+        .map(|(_, execution)| execution)
+        .filter(|execution| is_live_terminal(execution) && is_relayed_execution(&state, execution))
+        .take(16)
+        .map(|execution| {
+            let address = state
+                .workspaces
+                .get(&execution.workspace_id)
+                .map(|workspace| state.address(workspace));
+            json!({
+                "kind": execution.agent_kind,
+                "workspace": address,
+                "workspace_id": execution.workspace_id,
+                "execution": execution.id,
+            })
+        })
+        .collect()
+}
+
 /// A live agent terminal as `agent list` and `agent show` report it.
 pub(in crate::features::agents) fn terminal_view(
     root: &Path,
@@ -364,8 +393,8 @@ pub(crate) fn is_ended(state: &Registry, id: &str) -> bool {
     }
 }
 
-/// How an ended agent terminal ended, as `agent show` and
-/// `agent_terminal_read` report it.
+/// How an ended agent ended, as `agent show`, `agent_terminal_read` and a
+/// stopped `agent_run` turn report it.
 pub(crate) fn end_reason(reason: Option<&str>) -> Option<&'static str> {
     Some(match reason? {
         "client_disconnected" => "The session or process that started this agent ended.",
@@ -373,6 +402,8 @@ pub(crate) fn end_reason(reason: Option<&str>) -> Option<&'static str> {
         "interrupt" => "It was interrupted.",
         "output_closed" => "The reader of its output closed.",
         "completed" => "Its turn finished.",
+        "terminal_unopened" => "Hub could not connect to it after starting it.",
+        "relay_failed" => "Hub could not continue its turn.",
         "workspace_closing" => "Its workspace was closing.",
         _ => return None,
     })

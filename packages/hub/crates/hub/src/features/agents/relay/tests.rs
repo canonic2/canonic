@@ -289,6 +289,7 @@ fn run_with(
     let (owner, parent) = UnixStream::pair().unwrap();
     let run = Run {
         io: Connection::new(
+            Path::new("/workspace"),
             ProtocolSession::fixture(stream, owner),
             filter,
             measure,
@@ -301,6 +302,8 @@ fn run_with(
         completed: None,
         seen: std::collections::VecDeque::new(),
         questions: Relay::default(),
+        declined: Vec::new(),
+        declined_total: 0,
         text: String::new(),
         measurement: None,
         report_id: None,
@@ -802,20 +805,31 @@ fn a_claude_result_stays_authoritative_over_observed_messages() {
 }
 
 #[test]
-fn unsupported_native_inputs_fail_the_turn_and_claude_mismatched_results_refuse() {
+fn unsupported_native_inputs_are_declined_and_claude_mismatched_results_refuse() {
     let (mut codex, peer, _) = run(TestKind::Codex);
     let request = json!({"id":7,"method":"item/fileChange/requestApproval","params":{
         "threadId":"session","turnId":"turn"
     }});
-    assert_eq!(
-        codex.frame(&request, Instant::now()).unwrap_err().code,
-        "agent_relay_input"
-    );
+    codex.frame(&request, Instant::now()).unwrap();
     let (_, reply) = read_frame(peer).unwrap().unwrap();
     let reply: Value = serde_json::from_slice(&reply).unwrap();
     assert_eq!(reply["id"], request["id"]);
     assert_eq!(reply["error"]["code"], -32000);
     assert!(codex.questions().is_none());
+    // The turn goes on, and both its result and a later error name the request.
+    assert!(codex.completed.is_none());
+    let result = codex.result(Outcome::Completed);
+    assert_eq!(result["declined_requests_total"], 1, "{result}");
+    assert_eq!(
+        result["declined_requests"][0]["request"], "item/fileChange/requestApproval",
+        "{result}"
+    );
+    assert!(
+        result["declined_requests"][0]["reason"].is_string(),
+        "{result}"
+    );
+    let failed = codex.fail(error("agent_protocol", "broken"));
+    assert_eq!(failed.context["declined_requests_total"], 1);
     codex.completed = Some(Outcome::Interrupted);
     assert!(codex.resumable().is_none());
 
@@ -832,10 +846,7 @@ fn unsupported_native_inputs_fail_the_turn_and_claude_mismatched_results_refuse(
         Arc::new(|| None),
     );
     let bad_acp = json!({"jsonrpc":"2.0","id":11,"method":"fs/write_text_file","params":{"sessionId":"session"}});
-    assert_eq!(
-        acp_run.frame(&bad_acp, Instant::now()).unwrap_err().code,
-        "agent_relay_input"
-    );
+    acp_run.frame(&bad_acp, Instant::now()).unwrap();
     let (_, reply) = read_frame(acp_peer).unwrap().unwrap();
     let reply: Value = serde_json::from_slice(&reply).unwrap();
     assert_eq!(reply["id"], 11);
@@ -987,7 +998,7 @@ fn acp_oversized_permission_input_fails_instead_of_truncating() {
             .contains("VISIBLE_TAIL")
     );
 
-    // Inputs above the 64 KiB relay cap fail cleanly instead of silently truncating.
+    // Inputs above the 64 KiB relay cap are declined instead of silently truncated.
     let mut oversized = "a".repeat(65 * 1024);
     oversized.push_str(" HIDDEN_TAIL");
     let big_frame = permission(oversized);
@@ -997,11 +1008,53 @@ fn acp_oversized_permission_input_fails_instead_of_truncating() {
         Filter::Acp,
         Arc::new(|| None),
     );
-    assert_eq!(
-        acp_run.frame(&big_frame, Instant::now()).unwrap_err().code,
-        "agent_relay_input"
-    );
+    acp_run.frame(&big_frame, Instant::now()).unwrap();
+    assert_eq!(acp_run.declined_total, 1);
     assert!(acp_run.questions().is_none());
+}
+
+#[test]
+fn a_request_that_ends_the_turn_is_named() {
+    let request = json!({"id":7,"method":"item/fileChange/requestApproval","params":{
+        "threadId":"session","turnId":"turn"
+    }});
+    let (mut unreachable, peer, _) = run(TestKind::Codex);
+    drop(peer);
+    unreachable.frame(&request, Instant::now()).unwrap_err();
+    assert_eq!(
+        unreachable.declined[0]["request"],
+        "item/fileChange/requestApproval"
+    );
+
+    let (mut repeated, _peer, _) = run(TestKind::Codex);
+    repeated.frame(&request, Instant::now()).unwrap();
+    let error = repeated.frame(&request, Instant::now()).unwrap_err();
+    assert_eq!(error.code, "agent_protocol");
+    assert!(
+        error.message.contains("item/fileChange/requestApproval"),
+        "{error}"
+    );
+}
+
+#[test]
+fn declined_requests_stay_bounded_and_name_the_claude_tool() {
+    let (mut codex, _peer, _) = run(TestKind::Codex);
+    for id in 0..LISTED_DECLINES + 4 {
+        let request = json!({"id":id,"method":"é".repeat(NAME_BYTES),"params":{
+            "threadId":"session","turnId":"turn"
+        }});
+        codex.frame(&request, Instant::now()).unwrap();
+    }
+    let result = codex.result(Outcome::Completed);
+    let listed = result["declined_requests"].as_array().unwrap();
+    assert_eq!(listed.len(), LISTED_DECLINES);
+    assert_eq!(result["declined_requests_total"], LISTED_DECLINES + 4);
+    assert!(listed[0]["request"].as_str().unwrap().len() <= NAME_BYTES);
+
+    assert_eq!(
+        request_name(&json!({"request":{"subtype":"can_use_tool","tool_name":"Bash"}})),
+        "can_use_tool Bash"
+    );
 }
 
 #[test]

@@ -292,10 +292,9 @@ impl<'a> Launch<'a> {
         if let Err(error) = &result
             && let Some(trace) = trace
         {
-            let outcome = if error.code == "request_cancelled" {
-                Outcome::Cancelled
-            } else {
-                Outcome::Failed
+            let outcome = match error.code.as_str() {
+                "request_cancelled" | "agent_stopped" => Outcome::Cancelled,
+                _ => Outcome::Failed,
             };
             let _ = trace.settle(outcome);
         }
@@ -419,78 +418,104 @@ pub(crate) struct ProtocolSession {
 }
 
 impl ProtocolSession {
-    /// Ends the agent of a finished turn as completed. A stop recorded earlier
-    /// keeps its own reason. Without a manager that accepts this, closing the
-    /// owner channel ends the agent.
-    pub(crate) fn complete(&self, root: &Path) {
-        let _ = super::request(
-            root,
-            super::Action::StopExecution {
-                execution: self.execution.clone(),
-                reason: Some("completed".into()),
-            },
-            false,
-        );
+    /// Ends the agent and records why. The reason `completed` settles the
+    /// execution as succeeded.
+    pub(crate) fn end(&self, root: &Path, reason: &str) {
+        super::end_execution(root, &self.execution, reason);
     }
 
-    /// Whether someone stopped this execution or removed its workspace. An agent
-    /// told to stop can still report that its turn finished.
-    pub(crate) fn stopped(&self, root: &Path) -> bool {
-        storage::Store::snapshot(root).is_ok_and(|state| {
-            state
-                .executions
-                .executions
-                .get(&self.execution)
-                .is_some_and(|execution| {
-                    matches!(
-                        execution.reason.as_deref(),
-                        Some("user_stop" | "interrupt" | "workspace_closing")
-                    )
-                })
-        })
+    /// Why someone stopped this execution, if they did or removed its
+    /// workspace. An agent told to stop can still report that its turn finished.
+    pub(crate) fn stop_reason(&self, root: &Path) -> Option<String> {
+        let state = storage::Store::snapshot(root).ok()?;
+        let execution = state.executions.executions.get(&self.execution)?;
+        stop_reason(execution).map(str::to_owned)
     }
 
     /// A private pipe can close before the manager commits the guard's failure.
     /// Keep the owner while briefly waiting for this execution's committed outcome.
     pub(crate) fn failure(&self, root: &Path, cancelled: impl Fn() -> bool) -> Option<Error> {
-        let started = Instant::now();
-        let mut deadline = started + Duration::from_secs(1);
-        let mut awaiting_exit_commit = false;
-        let mut readable = false;
-        while !cancelled() {
-            let state = storage::Store::snapshot(root).ok()?;
-            let execution = state.executions.executions.get(&self.execution)?;
+        committed_failure(&self.owner, cancelled, |check_exit| {
+            let Ok(state) = storage::Store::snapshot(root) else {
+                return Observed::Unreadable;
+            };
+            let Some(execution) = state.executions.executions.get(&self.execution) else {
+                return Observed::Settled;
+            };
             if let Some(error) = protocol_failure(&state, execution) {
-                return Some(error);
+                Observed::Failed(error)
+            } else if execution.phase.terminal() {
+                Observed::Settled
+            } else if check_exit && protocol_application_exited(&state, execution) {
+                Observed::Exited
+            } else {
+                Observed::Pending
             }
-            if execution.phase.terminal()
-                || (awaiting_exit_commit && !owned::connected(&self.owner))
-            {
-                break;
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                // Closing stdout and stderr need not end the agent. Give an
-                // observed exit the full owner window through a manager pause.
-                if awaiting_exit_commit
-                    || !owned::connected(&self.owner)
-                    || !protocol_application_exited(&state, execution)
-                {
-                    break;
-                }
+        })
+    }
+}
+
+/// The recorded reason of an execution that someone stopped.
+pub(super) fn stop_reason(execution: &Execution) -> Option<&str> {
+    execution
+        .reason
+        .as_deref()
+        .filter(|reason| matches!(*reason, "user_stop" | "interrupt" | "workspace_closing"))
+}
+
+/// What the saved state shows about an execution whose pipe closed.
+enum Observed {
+    Failed(Error),
+    /// It ended without a failure, or its record is gone.
+    Settled,
+    /// The agent exited, but the manager has not committed the outcome.
+    Exited,
+    Pending,
+    /// The read failed, which says nothing about the outcome.
+    Unreadable,
+}
+
+/// How long reads can keep failing before Hub gives up on an outcome.
+const UNREADABLE_LIMIT: Duration = Duration::from_secs(10);
+
+fn committed_failure(
+    owner: &UnixStream,
+    cancelled: impl Fn() -> bool,
+    mut observe: impl FnMut(bool) -> Observed,
+) -> Option<Error> {
+    let started = Instant::now();
+    let mut deadline = started + Duration::from_secs(1);
+    let mut awaiting_exit_commit = false;
+    let mut readable = false;
+    let mut last_read = started;
+    while !cancelled() {
+        // The manager commits an outcome before it closes the owner. Look at
+        // the channel first, so a closed one means this read is conclusive.
+        let connected = owned::connected(owner);
+        let now = Instant::now();
+        let due = now >= deadline;
+        let observed = observe(due && !awaiting_exit_commit);
+        if !matches!(observed, Observed::Unreadable) {
+            last_read = now;
+        }
+        match observed {
+            Observed::Failed(error) => return Some(error),
+            // Read again, even when the wait is over or the owner has closed.
+            Observed::Unreadable if now < last_read + UNREADABLE_LIMIT => {}
+            Observed::Settled | Observed::Unreadable => break,
+            _ if awaiting_exit_commit && (due || !connected) => break,
+            // Closing stdout and stderr need not end the agent. Give an
+            // observed exit the full owner window through a manager pause.
+            Observed::Exited if connected => {
                 awaiting_exit_commit = true;
                 deadline = started + owned::OUTCOME_LIMIT;
             }
-            owned::wait_for_outcome(
-                &self.owner,
-                deadline
-                    .saturating_duration_since(now)
-                    .min(Duration::from_millis(50)),
-                &mut readable,
-            );
+            _ if due => break,
+            _ => {}
         }
-        None
+        owned::wait_for_outcome(owner, Duration::from_millis(50), &mut readable);
     }
+    None
 }
 
 pub(super) fn protocol_failure(state: &model::Registry, execution: &Execution) -> Option<Error> {
@@ -2342,6 +2367,61 @@ mod tests {
     use super::*;
     use nix::sys::socket::{setsockopt, sockopt::SndBuf};
     use std::io::Read;
+
+    #[test]
+    fn a_failure_committed_as_the_owner_closes_is_not_lost() {
+        let (owner, manager) = UnixStream::pair().unwrap();
+        let mut manager = Some(manager);
+        let mut reads = 0;
+        // The manager commits and closes the owner right after the first read.
+        let failure = committed_failure(
+            &owner,
+            || false,
+            |_| {
+                reads += 1;
+                if manager.take().is_some() {
+                    Observed::Exited
+                } else {
+                    Observed::Failed(Error::new("agent_execution_failed", "guard refused"))
+                }
+            },
+        );
+        assert_eq!(failure.unwrap().code, "agent_execution_failed");
+        assert_eq!(reads, 2);
+    }
+
+    #[test]
+    fn a_failed_read_after_the_owner_closes_does_not_lose_the_failure() {
+        let (owner, manager) = UnixStream::pair().unwrap();
+        let mut manager = Some(manager);
+        let mut reads = 0;
+        let failure = committed_failure(
+            &owner,
+            || false,
+            |_| {
+                reads += 1;
+                match reads {
+                    1 => {
+                        manager.take();
+                        Observed::Exited
+                    }
+                    2 => Observed::Unreadable,
+                    _ => Observed::Failed(Error::new("agent_execution_failed", "guard refused")),
+                }
+            },
+        );
+        assert_eq!(failure.unwrap().code, "agent_execution_failed");
+        assert_eq!(reads, 3);
+    }
+
+    #[test]
+    fn an_agent_that_closed_its_pipe_without_exiting_has_no_failure_to_wait_for() {
+        let (owner, _manager) = UnixStream::pair().unwrap();
+        let started = Instant::now();
+        assert!(committed_failure(&owner, || false, |_| Observed::Pending).is_none());
+        assert!(started.elapsed() < owned::OUTCOME_LIMIT / 2);
+        assert!(committed_failure(&owner, || true, |_| Observed::Pending).is_none());
+    }
 
     #[test]
     fn first_cli_attachment_accepts_an_older_owners_protocol() {

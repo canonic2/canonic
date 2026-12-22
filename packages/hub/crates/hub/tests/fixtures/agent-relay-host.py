@@ -274,6 +274,16 @@ elif kind == "codex":
              "turn": {"id": turn_id, "status": "completed"}}})
         while True:
             signal.pause()
+    if prompt in ("Request a file change first", "Repeat a request ID"):
+        unsupported = {"id": "unsupported", "method": "item/fileChange/requestApproval",
+                       "params": {"threadId": "fixture-thread", "turnId": turn_id}}
+        send(unsupported)
+        reply = receive()
+        assert reply["id"] == "unsupported" and "error" in reply, reply
+        if prompt == "Repeat a request ID":
+            send(unsupported)
+            while True:
+                signal.pause()
     question = {"id": "source-question", "method": "mcpServer/elicitation/request", "params": {
         "threadId": "fixture-thread", "turnId": turn_id, "serverName": "fixture-server",
         "message": message, "mode": "form", "requestedSchema": schema,

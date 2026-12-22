@@ -143,6 +143,20 @@ struct AgentTerminal<'a> {
     codex_hook_review: bool,
 }
 
+/// Asks the manager to end an execution this client owns and to record why. A
+/// stop recorded earlier keeps its own reason. Without a manager that accepts
+/// `reason`, closing the owner channel still ends the execution.
+fn end_execution(root: &Path, execution: &str, reason: &str) {
+    let _ = request(
+        root,
+        Action::StopExecution {
+            execution: execution.to_owned(),
+            reason: Some(reason.into()),
+        },
+        false,
+    );
+}
+
 /// Admits a shell command and attaches to its terminal socket with the token.
 #[expect(
     clippy::too_many_arguments,
@@ -215,36 +229,52 @@ fn admit_shell(
         None,
         cancelled,
     );
-    check_terminal_cancellation(cancelled)?;
-    let (admitted, owner) = admitted?;
+    let (admitted, owner) = match admitted {
+        Ok(admitted) => admitted,
+        Err(error) => {
+            check_terminal_cancellation(cancelled)?;
+            return Err(error);
+        }
+    };
     drop(owner_admit);
-    let socket = admitted["terminal_socket"]
-        .as_str()
-        .ok_or_else(|| Error::new("protocol_frame", "terminal socket missing"))?;
-    let token = admitted["terminal_token"]
-        .as_str()
-        .ok_or_else(|| Error::new("protocol_frame", "terminal token missing"))?;
     #[cfg(target_os = "macos")]
     let failure = || {
         // A shell session reports its own outcome once it ends.
         agent?;
         let state = super::storage::Store::snapshot(root).ok()?;
         let execution = state.executions.executions.get(&request_id)?;
-        agent_terminal::protocol_failure(&state, execution)
+        agent_terminal::protocol_failure(&state, execution).or_else(|| {
+            agent_terminal::stop_reason(execution)
+                .map(|reason| crate::features::agents::relay::agent_stopped(&request_id, reason))
+        })
     };
     #[cfg(not(target_os = "macos"))]
     let failure = || None;
-    let stream =
-        connect_terminal(Path::new(socket), token, cancelled, failure).map_err(|mut error| {
-            if error.code == "terminal_unopened" {
+    let opened = check_terminal_cancellation(cancelled).and_then(|()| {
+        let field = |name: &str| {
+            admitted[name]
+                .as_str()
+                .ok_or_else(|| Error::new("protocol_frame", format!("{name} missing")))
+        };
+        let (socket, token) = (field("terminal_socket")?, field("terminal_token")?);
+        connect_terminal(Path::new(socket), token, cancelled, failure)
+    });
+    let stream = opened.map_err(|mut error| {
+        // Dropping the owner records a lost client, so give the real reason first.
+        match error.code.as_str() {
+            "agent_execution_failed" | "agent_stopped" => {}
+            "request_cancelled" => end_execution(root, &request_id, "interrupt"),
+            _ => {
+                end_execution(root, &request_id, "terminal_unopened");
                 error.context.insert("execution".into(), json!(request_id));
                 error.context.insert(
                     "next".into(),
                     json!({"tool":"process_list", "arguments":{"workspace":workspace}}),
                 );
             }
-            error
-        })?;
+        }
+        error
+    })?;
     Ok((request_id, stream, owner))
 }
 

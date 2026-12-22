@@ -3,7 +3,7 @@
 use super::{
     Stop, StopCheck, acp,
     adapter::MAX_TEXT_BYTES,
-    claude, codex, error, request_cancelled,
+    agent_stopped, claude, codex, error,
     usage::{ClaudeMessages, CodexSnapshots},
 };
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
     workspaces::{Error, Result, client::agent_terminal::ProtocolSession},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, Read},
     net::Shutdown,
@@ -223,15 +223,12 @@ impl Observation {
 
 impl Connection {
     pub(super) fn new(
+        root: &Path,
         session: ProtocolSession,
         filter: Filter,
         measure: bool,
         stop: StopCheck,
     ) -> Result<Self> {
-        session
-            .stream
-            .set_write_timeout(Some(Duration::from_millis(500)))?;
-        let stream = session.stream.try_clone()?;
         let (send, frames) = mpsc::sync_channel(16);
         let observation = Observation::default();
         if measure && filter == Filter::Claude {
@@ -239,9 +236,27 @@ impl Connection {
             *observation.capture() = Some(Capture::Claude(ClaudeMessages::default()));
         }
         let source = observation.clone();
-        let reader = thread::Builder::new().spawn(move || {
-            read(&stream, &send, &source, filter, measure);
-        })?;
+        let reader = session
+            .stream
+            .set_write_timeout(Some(Duration::from_millis(500)))
+            .and_then(|()| session.stream.try_clone())
+            .and_then(|stream| {
+                thread::Builder::new().spawn(move || {
+                    read(&stream, &send, &source, filter, measure);
+                })
+            })
+            .map_err(|cause| {
+                // Returning drops the owner, so record the reason first.
+                session.end(root, "relay_failed");
+                let mut error = error(
+                    "agent_relay_setup",
+                    &format!("Hub started the agent but could not set up its relay: {cause}"),
+                );
+                error
+                    .context
+                    .insert("execution".into(), json!(session.execution));
+                error
+            })?;
         Ok(Self {
             session,
             frames: Some(frames),
@@ -255,38 +270,41 @@ impl Connection {
         &self.session.execution
     }
 
-    pub(super) fn execution_error(
-        &self,
-        root: &Path,
-        stopped: &impl Fn() -> bool,
-        cause: Error,
-    ) -> Error {
+    pub(super) fn execution_error(&self, root: &Path, cause: Error) -> Error {
         if !matches!(cause.code.as_str(), "agent_disconnected" | "io_error") {
             return cause;
         }
         self.session
-            .failure(root, stopped)
-            .or_else(|| stopped().then(request_cancelled))
+            .failure(root, || self.stop().is_some())
+            .or_else(|| self.stop().map(Stop::error))
+            .or_else(|| {
+                self.stop_reason(root)
+                    .map(|reason| agent_stopped(self.execution(), &reason))
+            })
             .unwrap_or(cause)
+    }
+
+    /// Ends the agent of a turn Hub cannot continue, and records why.
+    pub(super) fn end(&self, root: &Path, reason: &str) {
+        self.session.end(root, reason);
     }
 
     /// The outcome of a turn the agent reported as ended, after ending its
     /// process to match. A recorded stop makes the turn cancelled, whatever
-    /// the agent reported.
-    pub(super) fn settle(&self, root: &Path, outcome: Outcome) -> Outcome {
+    /// the agent reported, and its reason is returned too.
+    pub(super) fn settle(&self, root: &Path, outcome: Outcome) -> (Outcome, Option<String>) {
         if outcome == Outcome::Completed {
-            self.session.complete(root);
+            self.session.end(root, "completed");
         }
-        if self.stopped(root) {
-            Outcome::Cancelled
-        } else {
-            outcome
+        match self.stop_reason(root) {
+            Some(reason) => (Outcome::Cancelled, Some(reason)),
+            None => (outcome, None),
         }
     }
 
-    /// Whether someone stopped the agent's execution.
-    pub(super) fn stopped(&self, root: &Path) -> bool {
-        self.session.stopped(root)
+    /// Why someone stopped the agent's execution, if they did.
+    pub(super) fn stop_reason(&self, root: &Path) -> Option<String> {
+        self.session.stop_reason(root)
     }
 
     pub(super) fn observation(&self) -> &Observation {
