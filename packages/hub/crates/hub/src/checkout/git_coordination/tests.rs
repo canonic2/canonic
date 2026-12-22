@@ -101,7 +101,7 @@ fn workspace_base_replay_keeps_pin_and_copy_source_after_remote_disappears() {
     );
     let engine = Engine::open(&f.path("state")).unwrap();
     let request = id().unwrap();
-    std::fs::write(f.source.join(".gitattributes"), "tracked text=auto\n").unwrap();
+    std::fs::write(f.source.join(".gitattributes"), "*.psd filter=lfs\n").unwrap();
     git(&f.source, &["add", ".gitattributes"]);
     git(
         &f.source,

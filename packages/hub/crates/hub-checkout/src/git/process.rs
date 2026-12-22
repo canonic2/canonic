@@ -53,10 +53,20 @@ impl Git {
         args: &[&str],
         input: Vec<u8>,
     ) -> Result<String> {
-        let (_, bytes) = self.execute(root, args, Some(input), &[], &[])?;
-        String::from_utf8(bytes)
+        String::from_utf8(self.run_with_input(root, args, input)?)
             .map(|s| s.strip_suffix('\n').unwrap_or(&s).to_owned())
             .map_err(|_| Error::new("git_encoding", "Git output is not UTF-8"))
+    }
+
+    /// [`Git::run`] with `input` on standard input.
+    pub(super) fn run_with_input(
+        &self,
+        root: &Path,
+        args: &[&str],
+        input: Vec<u8>,
+    ) -> Result<Vec<u8>> {
+        self.execute(root, args, Some(input), &[], &[])
+            .map(|(_, stdout)| stdout)
     }
 
     /// Batch lookup reports a missing object explicitly, apart from Git errors.

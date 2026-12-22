@@ -393,7 +393,8 @@ fn unsupported_repository_modes_refuse_before_creating_paths() {
                 f.source.clone()
             }
             "attributes" => {
-                fs::write(f.source.join(".gitattributes"), "* filter=lfs\n").unwrap();
+                // Matches no fixture file: the host's own LFS setup would filter it.
+                fs::write(f.source.join(".gitattributes"), "*.psd filter=lfs\n").unwrap();
                 git(&f.source, &["add", ".gitattributes"]);
                 git(&f.source, &["commit", "-m", "attributes"]);
                 f.source.clone()
@@ -413,12 +414,53 @@ fn unsupported_repository_modes_refuse_before_creating_paths() {
             }
             _ => unreachable!(),
         };
-        assert!(
-            discover(&source, &f.path("destination"), "new".into(), true, None).is_err(),
-            "{mode}"
-        );
+        let error =
+            discover(&source, &f.path("destination"), "new".into(), true, None).expect_err(mode);
+        if !matches!(mode, "bare" | "unborn") {
+            assert_eq!(error.code, "git_mode", "{mode}");
+            assert!(
+                error.message.contains("hub workspace attach"),
+                "{mode}: {error}"
+            );
+        }
         assert!(!f.path("destination").exists());
     }
+}
+
+#[test]
+fn committed_attributes_without_a_filter_apply_in_the_checkout() {
+    let f = Fixture::new();
+    fs::create_dir(f.source.join("nested")).unwrap();
+    fs::write(
+        f.source.join(".gitattributes"),
+        "# filter=lfs is not used here\n*.txt text eol=crlf\n*.bin -filter binary\nfilter=name diff\n",
+    )
+    .unwrap();
+    fs::write(
+        f.source.join("nested/.gitattributes"),
+        b"*.gen linguist-generated\n# \xff",
+    )
+    .unwrap();
+    fs::write(f.source.join("note.txt"), "a\n").unwrap();
+    git(&f.source, &["add", "--all"]);
+    git(&f.source, &["commit", "-m", "attributes"]);
+    let (intent, receipt) = f.create("attributes");
+    assert_eq!(
+        fs::read(intent.destination.join("note.txt")).unwrap(),
+        b"a\r\n"
+    );
+    remove(&intent, &receipt).unwrap();
+    assert!(!intent.destination.exists());
+
+    // A macro in a nested file selects a filter just as a plain pattern does.
+    fs::write(
+        f.source.join("nested/.gitattributes"),
+        "[attr]large\tfilter=lfs -text\n",
+    )
+    .unwrap();
+    git(&f.source, &["commit", "-am", "filter"]);
+    let refused = discover(&f.source, &f.path("filtered"), "f".into(), true, None).unwrap_err();
+    assert!(refused.message.contains("filter"), "{refused}");
 }
 
 #[test]
