@@ -14,6 +14,7 @@ use std::fs;
 const CLAUDE: &str = claude_permissions::SETTINGS;
 const CODEX: &str = codex_permissions::CONFIG;
 const PREFIX_RULES: &str = ".codex/rules/shield.rules";
+const HOOKS: &str = ".codex/hooks.json";
 
 /// Run the calling test in a child process whose home this test owns.
 fn isolated(test: &str) -> bool {
@@ -347,10 +348,7 @@ fn a_fresh_worktree_gets_the_agent_outputs_of_its_main_checkout() {
 fn published_project(main: &Path) {
     trust(main);
     main_checkout(main, Policy::Explicit);
-    let context = crate::review::open(main).unwrap();
-    let setup = crate::review::admin::prepare(&context, "setup", &json!({}), &|| Ok(())).unwrap();
-    assert!(setup.needs_review());
-    setup.commit(&context, &|| Ok(())).unwrap();
+    review_setup(main);
     assert!(main.join(PREFIX_RULES).exists());
     let adapter = crate::agents::find("codex").unwrap();
     let binary = std::env::current_exe().unwrap().canonicalize().unwrap();
@@ -370,6 +368,62 @@ fn published_project(main: &Path) {
     )
     .unwrap();
     fs::write(main.join(".gitignore"), ".codex/\n").unwrap();
+}
+
+/// A folder beside `main` holding what a new Hub workspace of it carries.
+fn workspace(main: &Path, name: &str) -> std::path::PathBuf {
+    let path = main.with_file_name(name);
+    fs::create_dir(&path).unwrap();
+    fresh_worktree(main, &path);
+    path
+}
+
+/// Give the workspace at `path` the live Git binding Hub recorded for it.
+fn bind(main: &Path, path: &Path) {
+    let entry = fixtures::checkout(main, path);
+    let admin = main.join(".git/worktrees").join(path.file_name().unwrap());
+    fs::write(admin.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+    fixtures::register(&std::env::home_dir().unwrap(), main, &[&entry]);
+}
+
+fn git_init(root: &Path) {
+    assert!(
+        crate::test_support::git()
+            .current_dir(root)
+            .args(["init", "--quiet"])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn edit_config(root: &Path, edit: impl FnOnce(&mut Value)) {
+    let mut config = crate::policy::parse(&read(root, ".shield/config.yml")).unwrap();
+    edit(&mut config);
+    fs::write(root.join(".shield/config.yml"), config.to_string()).unwrap();
+}
+
+/// Add a custom rule whose Codex prefix the Acme pack doesn't have.
+fn add_prefix(root: &Path) {
+    edit_config(root, |config| config["rules"] = json!("rules.yml"));
+    fs::write(
+        root.join(".shield/rules.yml"),
+        json!({"schema_version":1,"kind":"custom",
+            "capabilities":["agent-outputs-v1","argument-rules-v1","structured-rules-v1"],
+            "rules":[{"id":"acme-deploy","decision":"allow",
+                "agents":{"codex":{"prefixes":[["acme-deploy","staging"]]}},
+                "conditions":{"domain":"argv","executable":"acme-deploy",
+                    "arguments":{"kind":"exact","values":["staging"]}}}]})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn review_setup(root: &Path) {
+    let context = crate::review::open(root).unwrap();
+    let setup = crate::review::admin::prepare(&context, "setup", &json!({}), &|| Ok(())).unwrap();
+    assert!(setup.needs_review());
+    setup.commit(&context, &|| Ok(())).unwrap();
 }
 
 fn stage_pending_setup(main: &Path) {
@@ -400,12 +454,7 @@ fn verified_workspace_reproduces_only_matching_published_codex_rules() {
     let main = base.join("main");
     fs::create_dir(&main).unwrap();
     published_project(&main);
-    let checkout = |name: &str| {
-        let path = base.join(name);
-        fs::create_dir(&path).unwrap();
-        fresh_worktree(&main, &path);
-        path
-    };
+    let checkout = |name: &str| workspace(&main, name);
     let worktree = checkout("same");
     let other = checkout("different");
     let no_hooks = checkout("no-hooks");
@@ -414,20 +463,9 @@ fn verified_workspace_reproduces_only_matching_published_codex_rules() {
     let edited = checkout("edited");
     let visible = checkout("visible");
     let pending = checkout("pending");
-    assert!(
-        crate::test_support::git()
-            .current_dir(&main)
-            .args(["init", "--quiet"])
-            .status()
-            .unwrap()
-            .success()
-    );
-    let bind = |path: &Path| {
-        let entry = fixtures::checkout(&main, path);
-        let admin = main.join(".git/worktrees").join(path.file_name().unwrap());
-        fs::write(admin.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
-        fixtures::register(&std::env::home_dir().unwrap(), &main, &[&entry]);
-    };
+    let unreviewed = checkout("unreviewed");
+    git_init(&main);
+    let bind = |path: &Path| bind(&main, path);
     let run = crate::review::operator::integrations::json_setup;
     bind(&worktree);
     let result = run(&worktree, &[]).unwrap();
@@ -445,16 +483,24 @@ fn verified_workspace_reproduces_only_matching_published_codex_rules() {
     run(&worktree, &[]).unwrap();
     assert!(!worktree.join(PREFIX_RULES).exists());
 
-    // An unrelated policy edit leaves exactly the same rendered rules.
-    let config = other.join(".shield/config.yml");
-    fs::write(config, format!("{}\n", read(&other, ".shield/config.yml"))).unwrap();
+    // Policy that differs elsewhere needs the same prefixes, so no new review.
+    edit_config(&other, |config| {
+        config["access_paths"]["read"] = json!(["/srv/acme"]);
+    });
     bind(&other);
     crate::review::open(&other).unwrap();
-    assert!(!other.join(PREFIX_RULES).exists());
+    assert_eq!(read(&other, PREFIX_RULES), read(&main, PREFIX_RULES));
+
+    // Restoring the hooks that decide the commands is enough.
     bind(&no_hooks);
-    fs::remove_file(no_hooks.join(".codex/hooks.json")).unwrap();
+    let hooks = read(&no_hooks, HOOKS);
+    fs::remove_file(no_hooks.join(HOOKS)).unwrap();
     crate::review::open(&no_hooks).unwrap();
     assert!(!no_hooks.join(PREFIX_RULES).exists());
+    fs::write(no_hooks.join(HOOKS), hooks).unwrap();
+    crate::review::open(&no_hooks).unwrap();
+    assert_eq!(read(&no_hooks, PREFIX_RULES), read(&main, PREFIX_RULES));
+
     crate::review::open(&unbound).unwrap();
     assert!(!unbound.join(PREFIX_RULES).exists());
 
@@ -471,12 +517,18 @@ fn verified_workspace_reproduces_only_matching_published_codex_rules() {
     assert!(!visible.join(PREFIX_RULES).exists());
     fs::write(main.join(".gitignore"), ".codex/\n").unwrap();
 
+    // Legacy policy writes its rules without a review to reuse.
+    bind(&unreviewed);
+    let config = read(&main, ".shield/config.yml");
+    edit_config(&main, |config| config["schema_version"] = json!(1));
+    crate::review::open(&unreviewed).unwrap();
+    assert!(!unreviewed.join(PREFIX_RULES).exists());
+    fs::write(main.join(".shield/config.yml"), config).unwrap();
+
     bind(&stale);
-    fs::write(
-        main.join(PREFIX_RULES),
-        format!("{}# edited\n", read(&main, PREFIX_RULES)),
-    )
-    .unwrap();
+    let rules = read(&main, PREFIX_RULES);
+    let (without_last, _) = rules.rsplit_once("\n# ").unwrap();
+    fs::write(main.join(PREFIX_RULES), without_last).unwrap();
     crate::review::open(&stale).unwrap();
     assert!(!stale.join(PREFIX_RULES).exists());
 
@@ -485,6 +537,174 @@ fn verified_workspace_reproduces_only_matching_published_codex_rules() {
     stage_pending_setup(&main);
     crate::review::open(&pending).unwrap();
     assert!(!pending.join(PREFIX_RULES).exists());
+}
+
+/// The project's review covers the prefixes it published, whichever policy a
+/// workspace's branch has and whenever the project published them.
+#[test]
+fn workspace_rules_follow_the_prefixes_its_project_published() {
+    if !isolated(concat!(
+        module_path!(),
+        "::workspace_rules_follow_the_prefixes_its_project_published"
+    )) {
+        return;
+    }
+    let folder = assert_fs::TempDir::new().unwrap();
+    let main = folder.canonicalize().unwrap().join("main");
+    fs::create_dir(&main).unwrap();
+    published_project(&main);
+    let skipped = workspace(&main, "skipped");
+    let upgraded = workspace(&main, "upgraded");
+    let wider = workspace(&main, "wider");
+    let narrower = workspace(&main, "narrower");
+    git_init(&main);
+    let run = crate::review::operator::integrations::json_setup;
+
+    // A workspace an earlier release left without rules gets them on its first
+    // request after the upgrade, which changes the recorded upkeep inputs.
+    bind(&main, &skipped);
+    let rules = read(&main, PREFIX_RULES);
+    fs::remove_file(main.join(PREFIX_RULES)).unwrap();
+    let context = crate::review::open(&skipped).unwrap();
+    assert!(!skipped.join(PREFIX_RULES).exists());
+    fs::write(main.join(PREFIX_RULES), &rules).unwrap();
+    crate::review::open(&skipped).unwrap();
+    assert!(!skipped.join(PREFIX_RULES).exists());
+    crate::review::update_operator_fixture(&context, |operator| {
+        operator[CHECKED] = json!("an earlier release");
+    })
+    .unwrap();
+    crate::review::open(&skipped).unwrap();
+    assert_eq!(read(&skipped, PREFIX_RULES), rules);
+
+    // Setup looks before it asks for a review, whatever release set it up.
+    bind(&main, &upgraded);
+    fs::remove_file(main.join(PREFIX_RULES)).unwrap();
+    let earlier = crate::review::open(&upgraded).unwrap();
+    crate::review::update_operator_fixture(&earlier, |operator| {
+        operator["integration"]["version"] = json!("0.1.0");
+        operator["integration"]["binary_digest"] = json!("0".repeat(64));
+    })
+    .unwrap();
+    crate::review::open(&upgraded).unwrap();
+    assert!(!upgraded.join(PREFIX_RULES).exists());
+    fs::write(main.join(PREFIX_RULES), &rules).unwrap();
+    let result = run(&upgraded, &[]).unwrap();
+    assert_eq!(result["setup_status"], "unchanged", "{result}");
+    assert_eq!(read(&upgraded, PREFIX_RULES), rules);
+
+    // A prefix the project never published still needs its own review.
+    add_prefix(&wider);
+    bind(&main, &wider);
+    let waiting = run(&wider, &[]).unwrap();
+    assert_eq!(waiting["setup_status"], "unchanged", "{waiting}");
+    assert_eq!(waiting["advisories"], json!([prefix_rules::UNPUBLISHED]));
+    assert!(!wider.join(PREFIX_RULES).exists());
+    // Adding it to the project's file by hand is no review either.
+    fs::write(main.join(PREFIX_RULES), expected_prefix_rules(&wider)).unwrap();
+    let waiting = run(&wider, &[]).unwrap();
+    assert_eq!(waiting["advisories"], json!([prefix_rules::UNPUBLISHED]));
+    assert!(!wider.join(PREFIX_RULES).exists());
+    fs::write(main.join(PREFIX_RULES), &rules).unwrap();
+
+    // Once the project publishes it, repeating setup is enough.
+    add_prefix(&main);
+    review_setup(&main);
+    assert!(read(&main, PREFIX_RULES).contains("acme-deploy"));
+    // Guided setup has nothing left to ask, so it needs no terminal.
+    let settled = crate::review::operator::integrations::guided_setup(&wider).unwrap();
+    assert_eq!(settled["setup_status"], "unchanged", "{settled}");
+    assert!(settled["advisories"].is_null(), "{settled}");
+    assert_eq!(read(&wider, PREFIX_RULES), expected_prefix_rules(&wider));
+
+    // A branch that needs fewer prefixes gets only its own.
+    bind(&main, &narrower);
+    crate::review::open(&narrower).unwrap();
+    assert_eq!(
+        read(&narrower, PREFIX_RULES),
+        expected_prefix_rules(&narrower)
+    );
+    assert!(!read(&narrower, PREFIX_RULES).contains("acme-deploy"));
+
+    // Its rules follow its policy when the branch takes in the change.
+    add_prefix(&narrower);
+    crate::review::open(&narrower).unwrap();
+    let followed = read(&narrower, PREFIX_RULES);
+    assert_eq!(followed, expected_prefix_rules(&narrower));
+    assert!(followed.contains("acme-deploy"));
+
+    // Rules a person changed stay as they are, a removed one included.
+    let (removed, _) = followed.rsplit_once("\n# ").unwrap();
+    for edited in [
+        followed.replace("acme-deploy", "acme-other"),
+        removed.to_owned(),
+        format!("{followed}# reviewed by Acme\n"),
+    ] {
+        fs::write(narrower.join(PREFIX_RULES), &edited).unwrap();
+        crate::review::open(&narrower).unwrap();
+        assert_eq!(read(&narrower, PREFIX_RULES), edited);
+    }
+
+    // One Shield can't read waits too, without repeating the upkeep.
+    fs::write(narrower.join(PREFIX_RULES), [0xff]).unwrap();
+    let context = crate::review::open(&narrower).unwrap();
+    super::recheck(&context).unwrap();
+}
+
+/// The rules let Codex skip its sandbox, so they wait until the workspace's
+/// own hooks can run Shield.
+#[test]
+fn workspace_rules_wait_for_a_launcher_that_can_run() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !isolated(concat!(
+        module_path!(),
+        "::workspace_rules_wait_for_a_launcher_that_can_run"
+    )) {
+        return;
+    }
+    let folder = assert_fs::TempDir::new().unwrap();
+    let base = folder.canonicalize().unwrap();
+    let main = base.join("main");
+    fs::create_dir(&main).unwrap();
+    published_project(&main);
+    let path = workspace(&main, "moved");
+    git_init(&main);
+    bind(&main, &path);
+    let hooks = read(&path, HOOKS);
+    fs::remove_file(path.join(HOOKS)).unwrap();
+    let context = crate::review::open(&path).unwrap();
+
+    // Another installation set the workspace up and was removed since.
+    let binary = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let removed = base.join("removed-shield");
+    let moved = |text: &str| text.replace(binary.to_str().unwrap(), removed.to_str().unwrap());
+    crate::review::update_operator_fixture(&context, |operator| {
+        let integration = moved(&operator["integration"].to_string());
+        operator["integration"] = serde_json::from_str(&integration).unwrap();
+        operator["integration"]["binary_digest"] = json!("0".repeat(64));
+    })
+    .unwrap();
+    let pin = path.join(HUB.local_path);
+    fs::write(&pin, moved(&read(&path, HUB.local_path))).unwrap();
+    fs::write(path.join(HOOKS), moved(&hooks)).unwrap();
+    let setup = || {
+        crate::review::mcp::resume_setup(&context, "setup", &json!({})).unwrap();
+        path.join(PREFIX_RULES).exists()
+    };
+    assert!(!setup());
+
+    // A file nobody can run decides nothing either.
+    fs::write(&removed, "").unwrap();
+    assert!(!setup());
+    fs::set_permissions(&removed, fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Hub refuses a private pin that other users can read.
+    fs::set_permissions(&pin, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!setup());
+    fs::set_permissions(&pin, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(setup());
+    assert_eq!(read(&path, PREFIX_RULES), read(&main, PREFIX_RULES));
 }
 
 /// Gate's repository entry is a link to a folder holding the gitfile.

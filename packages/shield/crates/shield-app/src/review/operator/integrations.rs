@@ -382,6 +382,18 @@ pub(crate) fn configure_fixture(root: &Path, choice: IntegrationChoice, setting:
 mod publisher_tests;
 #[cfg(test)]
 pub(in crate::review) fn json_setup(root: &Path, agents: &[String]) -> Result<Value, Error> {
+    setup_fixture(root, agents, true)
+}
+
+/// `shield setup` as a person runs it, without the terminal a review needs.
+/// The tests that call it don't build on Windows.
+#[cfg(all(test, not(windows)))]
+pub(in crate::review) fn guided_setup(root: &Path) -> Result<Value, Error> {
+    setup_fixture(root, &[], false)
+}
+
+#[cfg(test)]
+fn setup_fixture(root: &Path, agents: &[String], json_mode: bool) -> Result<Value, Error> {
     project_setup(
         root,
         ProjectSetup {
@@ -389,7 +401,7 @@ pub(in crate::review) fn json_setup(root: &Path, agents: &[String]) -> Result<Va
             baseline: false,
             remove: false,
             dry_run: false,
-            json_mode: true,
+            json_mode,
             cache_dir: None,
         },
     )

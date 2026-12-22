@@ -353,11 +353,17 @@ fn shield_settled(shield: &Value) -> bool {
     shield.is_null() || shield["status"] == "configured"
 }
 
+/// Whether Shield recommends a step in a folder it already enforces.
+fn shield_advises(shield: &Value) -> bool {
+    shield["advisories"].is_array()
+}
+
 pub(crate) fn quiet(value: &Value) -> bool {
     value["changed"] == false
         && value["state"] != "disabled"
         && value["reload_required"] != true
         && shield_settled(&value["shield"])
+        && !shield_advises(&value["shield"])
         && value["requires_confirmation"] != true
         && value["hook_reconciliation_required"] != true
         && value["removed_agents"].is_null()
@@ -394,6 +400,13 @@ fn shield_line(shield: &Value) -> Option<String> {
         return Some(format!("{status} Run `{command}` in a terminal."));
     }
     Some(match shield["status"].as_str() {
+        Some("configured") if shield_advises(shield) => format!(
+            "Shield set up. {}. Run `{}` in a terminal.",
+            shield["message"].as_str().unwrap_or_default(),
+            shield["next_action"]["command"]
+                .as_str()
+                .unwrap_or("shield setup")
+        ),
         Some("configured") => "Shield set up.".to_owned(),
         Some(_) => format!(
             "{}.{} Next: {}",
@@ -580,6 +593,14 @@ mod tests {
         assert_eq!(human(&report), "Already configured.");
         report["shield"] = json!({"status":"setup_required"});
         assert!(!quiet(&report));
+        report["shield"] = json!({"status":"configured",
+            "advisories":["Acme rules are not published."],
+            "message":"Acme rules are not published",
+            "next_action":{"command":"shield --project /acme setup"}});
+        assert!(!quiet(&report));
+        assert!(human(&report).contains(
+            "Shield set up. Acme rules are not published. Run `shield --project /acme setup` in a terminal."
+        ));
         report["shield"] = Value::Null;
         report["requires_confirmation"] = json!(true);
         assert!(!quiet(&report));

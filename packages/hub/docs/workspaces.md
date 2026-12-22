@@ -168,7 +168,9 @@ publishes the approved agent configuration, Hub runs
 [Shield's setup](agent-configuration.md#shield-setup) when the checkout uses
 Shield, and then the [`after_checkout` hooks](hooks.md) run. In a project set up
 with Hub and Shield, the first Claude Code session can use auto mode as soon
-as the hooks and policy are ready. A Shield refusal
+as the hooks and policy are ready. Codex gets the command rules the main
+checkout already publishes. If the workspace needs others, `shield` lists
+that under `advisories`. A Shield refusal
 doesn't stop creation. Creation, `hub operation show` for a creation you didn't
 wait for, and `hub workspace show` report `shield` beside `agent_setup`, with
 the same statuses as `hub setup` except `review_required`: Shield's status

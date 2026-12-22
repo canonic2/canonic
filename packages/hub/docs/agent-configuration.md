@@ -229,7 +229,7 @@ setup and checks its status again. The result reports it under
 
 | `shield.status` | Meaning | What to do |
 | --- | --- | --- |
-| `configured` | Shield reports enabled policy and configured hooks | Nothing |
+| `configured` | Shield reports enabled policy and configured hooks | Nothing, unless `advisories` lists something Shield recommends, such as reviewing Codex rules that aren't published here. Then run `next_action` when it suits you |
 | `review_required` | Shield is installed and its status reports enforcement working, but its setup stopped, usually because it has changes for you to review; `error` carries Shield's code and message | Run `next_action`: `shield setup` in a terminal, or Shield's MCP `setup` |
 | `setup_required` | Shield has not reported ready policy and hooks; `error` names the missing evidence or policy failure | Follow `next_action`, which preserves Shield's project-bound repair; when no repair is reported, inspect Shield doctor |
 | `disabled` | Shield is set up, but its enforcement is turned off in this folder | Run `next_action`: `shield enable` in a terminal, or Shield's MCP `enable` |

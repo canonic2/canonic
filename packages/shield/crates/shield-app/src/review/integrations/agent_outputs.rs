@@ -3,14 +3,16 @@
 //! what its active policy produces, such as a fresh worktree that just adopted
 //! its committed Hub definition, gets them published as policy activation
 //! would, from the same policy files: native MCP tool permissions through a
-//! staged plan. A new verified Hub checkout can reproduce the main project's
-//! exact Codex rules once. Ordinary upkeep never restores explicit rules.
+//! staged plan. A verified Hub workspace also gets its Codex rules once its
+//! main project publishes every prefix they hold. Upkeep never restores
+//! explicit rules that were published here and then removed.
 use super::{Context, Error, Plan, State, activation, claude_permissions, codex_permissions};
-use super::{files, json, pending, prefix_rules, registration};
+use super::{files, host_definition::HUB, json, pending, prefix_rules, registration};
 use crate::{
     configuration::Evaluator,
     review::{publication::ProjectionLease, storage::Store},
 };
+use serde_json::Value;
 use std::path::Path;
 
 #[cfg(test)]
@@ -56,7 +58,19 @@ fn key(root: &Path, state: &State) -> Result<Option<String>, Error> {
     }
     if codex {
         inputs.push(file(codex_permissions::CONFIG));
-        inputs.extend(prefix_rules::codex_path().map(file));
+        let rules = prefix_rules::codex_path().map(file);
+        // A workspace without rules can be waiting for the hooks and the
+        // definition that decide the commands they cover.
+        if rules.as_ref().is_some_and(Value::is_null) {
+            let hooks = crate::agents::find("codex").map(|adapter| adapter.spec().hooks_path);
+            inputs.extend(
+                hooks
+                    .into_iter()
+                    .chain([HUB.path, HUB.local_path])
+                    .map(file),
+            );
+        }
+        inputs.extend(rules);
     }
     let key = json!(inputs).to_string();
     Ok(Some(crate::policy::fingerprint(key.as_bytes())))
@@ -68,11 +82,14 @@ pub(super) fn resume(context: &Context, known: Option<&State>) -> Result<(), Err
     reconcile(context, known, false)
 }
 
-pub(super) fn after_adoption(context: &Context) -> Result<(), Error> {
+/// Repeat the upkeep even where its recorded inputs are unchanged. They leave
+/// out a Hub workspace's main project, which can publish its Codex rules
+/// after the workspace last looked.
+pub(super) fn recheck(context: &Context) -> Result<(), Error> {
     reconcile(context, None, true)
 }
 
-fn reconcile(context: &Context, known: Option<&State>, adopted: bool) -> Result<(), Error> {
+fn reconcile(context: &Context, known: Option<&State>, repeat: bool) -> Result<(), Error> {
     let root = Path::new(&context.project_root);
     let read;
     let initial = if let Some(state) = known {
@@ -84,7 +101,8 @@ fn reconcile(context: &Context, known: Option<&State>, adopted: bool) -> Result<
     let Some(key) = key(root, initial)? else {
         return Ok(());
     };
-    if initial.operator[CHECKED] == key.as_str() || pending(&initial.operator)?.is_some() {
+    if !repeat && initial.operator[CHECKED] == key.as_str() || pending(&initial.operator)?.is_some()
+    {
         return Ok(());
     }
     initial.check_operations()?;
@@ -101,10 +119,10 @@ fn reconcile(context: &Context, known: Option<&State>, adopted: bool) -> Result<
     if evaluator.revision() != state.policy_revision {
         return Err(Error::StaleSnapshot);
     }
-    let seed = adopted && evaluator.effective().explicit_access();
+    let explicit = evaluator.effective().explicit_access();
     match prepare(root, &state, &evaluator) {
         Ok(Some(plan)) => super::rebind::publish(context, &store, &state, &plan, &guard)?,
-        Err(Error::Invalid(_)) if seed => {
+        Err(Error::Invalid(_)) if explicit => {
             return record_checked(context, &store);
         }
         Ok(None) | Err(Error::Invalid(_)) => {}
@@ -117,8 +135,8 @@ fn reconcile(context: &Context, known: Option<&State>, adopted: bool) -> Result<
     if state.policy_revision != evaluator.revision() {
         return Err(Error::StaleSnapshot);
     }
-    let publication = if seed {
-        prefix_rules::seed_workspace(context, &state, &evaluator)
+    let publication = if explicit {
+        prefix_rules::follow_main_project(context, &state, &evaluator)
     } else {
         prefix_rules::maintain(root, &state.operator, &evaluator, state.settings.enabled())
     };
