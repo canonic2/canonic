@@ -176,11 +176,29 @@ pub(crate) struct SettingsUpdate {
 }
 
 impl AgentSpec {
-    fn alias_conflict(&self, alias: &str) -> crate::review::Error {
+    /// A conflict between the file's entry and the reviewed one; an entry that
+    /// is not a supported connection has no comparable settings.
+    fn alias_conflict(
+        &self,
+        alias: &str,
+        actual: Option<&crate::mcp_connections::Transport>,
+        reviewed: Option<&crate::mcp_connections::Transport>,
+    ) -> crate::review::Error {
         crate::review::Error::McpAliasConflict {
             alias: alias.to_owned(),
-            path: self.mcp_path.unwrap_or(".mcp.json"),
+            path: self.mcp_file(),
+            fields: actual
+                .zip(reviewed)
+                .map_or_else(Vec::new, |(actual, reviewed)| {
+                    actual.differing_fields(reviewed)
+                }),
+            declared: None,
         }
+    }
+
+    /// The project file holding this agent's MCP entries.
+    pub(crate) fn mcp_file(&self) -> &'static str {
+        self.mcp_path.unwrap_or(".mcp.json")
     }
 }
 

@@ -189,8 +189,12 @@ pub(super) fn connections_with(
         .as_object_mut()
         .expect("server map");
     for (alias, entry) in previous.as_object().into_iter().flatten() {
-        if servers.get(alias).is_some_and(|actual| actual != entry) {
-            return Err(spec.alias_conflict(alias));
+        if let Some(actual) = servers.get(alias).filter(|actual| *actual != entry) {
+            return Err(spec.alias_conflict(
+                alias,
+                decode(actual).ok().as_ref(),
+                decode(entry).ok().as_ref(),
+            ));
         }
         servers.remove(alias);
     }
@@ -198,8 +202,11 @@ pub(super) fn connections_with(
     for (alias, transport) in desired {
         check_alias(alias, servers)?;
         if let Some(existing) = servers.get(alias) {
-            if &decode(existing)? != transport {
-                return Err(spec.alias_conflict(alias));
+            // An entry Shield cannot decode is another server's, as far as
+            // setup knows.
+            let existing = decode(existing).ok();
+            if existing.as_ref() != Some(transport) {
+                return Err(spec.alias_conflict(alias, existing.as_ref(), Some(transport)));
             }
         } else {
             let entry = encode(transport)?;
@@ -217,13 +224,12 @@ pub(super) fn connections_with(
     })
 }
 
-pub(super) fn check_scope(path: &Path, alias: &str) -> Result<(), Error> {
+/// Refuse an alias that `scope`, the host settings at `path`, also defines.
+pub(super) fn check_scope(path: &Path, scope: &'static str, alias: &str) -> Result<(), Error> {
     if let Some(source) = super::mcp_scopes::read(path)?
         && servers(&source)?.contains_key(alias)
     {
-        return Err(Error::Invalid(
-            "bound MCP alias is shadowed by another host scope; resolve the conflict before setup",
-        ));
+        return Err(super::mcp_scopes::shadowed(alias, scope));
     }
     Ok(())
 }

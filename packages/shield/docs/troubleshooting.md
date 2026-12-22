@@ -155,7 +155,9 @@ When Shield names agents whose Hub-managed hooks need repair, follow the report'
 with `--agent` for each affected agent. The equivalent Hub `setup` call supplies
 `project`, `agents`, `servers: [shield]`, and `repair_hooks: true`. For a problem
 with Shield's own definition, registered binary, or agent settings, review
-`shield mcp setup --agent hub` in the project.
+`shield mcp setup --agent hub` in the project. An agent's `mcp_setup` call with
+`repair: true` and the agents Hub manages reviews the same repair of Shield's
+files. It names Hub `setup` only when Shield's own files are already current.
 
 These checks cover Shield's own hooks and registration. For a Codex approval
 prompt on another MCP server published by Hub, inspect that server's native
@@ -201,12 +203,42 @@ If you copied a project, run `shield setup` and review the changes. Shield
 can replace a copied Claude Code or Codex launcher when only its private
 token differs. It keeps unrelated servers and settings.
 
-If setup stops, the error names the alias and file. Find the alias
-under `mcpServers` in `.mcp.json` or `[mcp_servers.<alias>]` in
+If setup stops, the error names the alias, the file that holds the entry,
+the settings that differ (names only, never their values) and the policy file
+that declares Shield's connection, such as `.shield/config.local.yml`. For
+example:
+
+```text
+MCP alias 'acme' conflicts with an existing entry in .mcp.json (different command,
+args); Shield's connection for this alias is declared in .shield/config.local.yml
+```
+
+Find the alias under `mcpServers` in `.mcp.json` or `[mcp_servers.<alias>]` in
 `.codex/config.toml`. Restore a Shield entry you edited. If a different
 server uses that name, rename the server if you need both, or remove
-just that entry if it is obsolete. Keep the rest of the file and run
+just that entry if it is obsolete. If the declaration is the one to change,
+edit it in the named policy file instead. Keep the rest of the file and run
 `shield setup` again.
+
+`shield doctor` reports the same conflict before you run setup. Each row of
+`coverage.mcp_connections` gives the connection's `configuration`:
+
+| `configuration` | Meaning | Next step |
+| --- | --- | --- |
+| `matches reviewed settings` | The entry is current | None |
+| `hooks missing` | Shield isn't set up for this agent | Run `shield setup` |
+| `missing` | The entry Shield wrote is gone | Review setup to restore it, or remove the connection from the policy files first to withdraw it |
+| `outdated` | The entry is unchanged, but the policy files now declare different settings | Review setup to update it |
+| `edited` | The entry Shield wrote was changed | Restore it, or change the declaration to match, then run setup |
+| `conflicting entry` | Another server uses the alias | Rename or remove that server, then run setup |
+| `shadowed by another scope` | Another scope the agent reads also defines the alias | Rename or remove that definition |
+| `unreadable entry` | The file doesn't parse, or the entry uses settings Shield doesn't support | Fix or restore the file |
+| `needs reviewed setup` | Setup hasn't prepared the connection for this agent yet | Run `shield setup` |
+| `disabled` | The policy files turn the connection off | None |
+
+`edited`, `conflicting entry`, `shadowed by another scope` and `unreadable entry`
+block setup for that agent, so doctor names the entry rather than a setup
+command. Its `diagnostic` field says which file or scope holds it.
 
 ## MCP cannot prepare a pack update
 
@@ -218,9 +250,16 @@ worker has exited. The session's `doctor` tool reports this as
 If Shield cannot confirm cleanup or reports an installation problem, run
 `shield doctor` from the project. An `mcp_installation` check reports a problem
 with the executable or its MCP installation receipt. Follow its repair action,
-then reconnect the Shield MCP session. If the session's `doctor` tool reports
-`mcp_worker_startup`, check the agent's MCP server log for the specific startup
-error. The log also records worker replacement errors.
+then reconnect the Shield MCP session.
+
+If the session's `doctor` tool reports `mcp_worker_startup`, its detail names
+the step that failed, such as `the worker's private folder or socket could not
+be created: manager socket path is too long`. The worker only speeds up some
+read-only tools. The session's tools keep working without it, and hook
+enforcement doesn't depend on it, so you can continue. Reconnect the Shield MCP
+session to try again. If it keeps failing, repeat the Shield installation. The
+agent's MCP server log has the full error and also records worker replacement
+errors.
 
 ## Shield could not save a pack in its user cache folder
 

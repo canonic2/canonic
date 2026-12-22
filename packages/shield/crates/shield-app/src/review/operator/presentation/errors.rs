@@ -138,6 +138,11 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
                 "Restore an edited Shield entry, rename a different server, or remove only an obsolete entry. Then retry shield setup.",
             ],
         ),
+        Error::McpBinding { problem, .. } => Report::detailed(
+            "MCP server entry",
+            "Shield cannot use this MCP server's entry.",
+            &[problem.recovery()],
+        ),
         Error::CommandCoverage { .. } | Error::Superseded { .. } | Error::RuleLayer { .. } => {
             invalid(command, &error.to_string())
         }
@@ -772,6 +777,8 @@ mod tests {
         let error = Error::McpAliasConflict {
             alias: "acme".into(),
             path: ".mcp.json",
+            fields: Vec::new(),
+            declared: None,
         };
         let output = compact(&report(&init(), &error), false, false);
         assert!(output.contains("acme") && output.contains(".mcp.json"));

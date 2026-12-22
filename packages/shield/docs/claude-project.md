@@ -71,9 +71,10 @@ Call `mcp_setup` with the same selectors to request the exact host confirmation.
 For example: `{"project":"/projects/acme","agents":["claude","codex"],"repair":true}`.
 The review names the target project; ordinary tools remain bound to the original
 connection. Relative paths, unenrolled targets, removal and pending-plan actions
-cannot use this target selector. When Hub owns the selected hooks, review their
-repair through Hub setup with the same project, explicit agents and
-`repair_hooks: true`.
+cannot use this target selector. When Hub publishes the selected hooks, the same
+call reviews repairs of Shield's own files for Hub, and `agents: ["hub"]` selects
+them directly. Once those files are current, review the hooks' repair through Hub
+setup with the same project, explicit agents and `repair_hooks: true`.
 
 ## Set up through Hub
 

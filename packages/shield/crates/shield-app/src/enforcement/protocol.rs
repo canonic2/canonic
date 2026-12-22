@@ -1785,6 +1785,11 @@ fn review_failure_with_code(code: &'static str, stage: Stage, error: &ReviewErro
                 .message(),
             ),
         },
+        // Names the alias and its file or scope, never a setting value or path.
+        ReviewError::McpBinding { problem, .. } => Refusal {
+            code,
+            detail: Some(Cause::resolved(stage, &error.to_string(), problem.recovery()).message()),
+        },
         ReviewError::Invalid(reason) => Refusal::diagnosed(code, stage, reason),
         ReviewError::StateCorrupt { .. } => Refusal::diagnosed(
             code,

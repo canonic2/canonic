@@ -21,11 +21,19 @@ pub(super) fn merge(
     // Tool settings follow a reprojected table; their owners reconcile them.
     let mut carried = BTreeMap::new();
     for (alias, entry) in previous.as_object().into_iter().flatten() {
-        if servers
+        if let Some(actual) = servers
             .get(alias)
-            .is_some_and(|actual| entry.as_str() != Some(connection_text(actual).as_str()))
+            .filter(|actual| entry.as_str() != Some(connection_text(actual).as_str()))
         {
-            return Err(super::SPEC.alias_conflict(alias));
+            let reviewed = entry
+                .as_str()
+                .and_then(|text| text.parse::<DocumentMut>().ok())
+                .and_then(|table| super::setup::connection_entry(table.as_item()).ok());
+            return Err(super::SPEC.alias_conflict(
+                alias,
+                super::setup::connection_entry(actual).ok().as_ref(),
+                reviewed.as_ref(),
+            ));
         }
         if let Some(mut table) = servers.remove(alias) {
             carried.insert(alias.clone(), take_settings(&mut table));
@@ -77,8 +85,10 @@ pub(super) fn merge(
     let output = doc.to_string();
     // Existing manual aliases may be bound, but never silently adopted.
     for (alias, transport) in desired {
-        if super::setup::connection(&output, alias)?.as_ref() != Some(transport) {
-            return Err(super::SPEC.alias_conflict(alias));
+        // An entry Shield cannot decode is another server's, as far as setup knows.
+        let actual = super::setup::connection(&output, alias).ok().flatten();
+        if actual.as_ref() != Some(transport) {
+            return Err(super::SPEC.alias_conflict(alias, actual.as_ref(), Some(transport)));
         }
     }
     Ok(SettingsUpdate {

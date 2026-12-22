@@ -267,7 +267,7 @@ pub struct Setup {
     /// Start from current tool permission defaults instead of the saved selection.
     #[arg(long, conflicts_with = "remove")]
     pub reset_tool_permissions: bool,
-    /// Reconcile conflicting Shield entries for explicitly selected Claude or Codex agents.
+    /// Reconcile conflicting Shield entries for explicitly selected Claude, Codex or Hub agents.
     #[arg(long, requires = "agents", conflicts_with_all = ["remove", "reset_tool_permissions"])]
     pub repair: bool,
     /// Show the review without writing anything.

@@ -17,6 +17,7 @@ pub(crate) mod integrations;
 #[cfg(test)]
 mod layout_tests;
 pub(crate) mod mcp;
+pub(crate) mod mcp_binding;
 pub(crate) mod mode;
 mod model;
 pub(crate) mod observations;
@@ -99,8 +100,21 @@ pub(crate) enum Error {
     },
     #[error("{0}")]
     HookOwnership(&'static str),
-    #[error("MCP alias '{alias}' conflicts with an existing entry in {path}")]
-    McpAliasConflict { alias: String, path: &'static str },
+    #[error("MCP alias '{alias}' conflicts with an existing entry in {path}{}{}",
+        mcp_binding::differing(.fields), mcp_binding::declared_in(.declared.as_deref()))]
+    McpAliasConflict {
+        alias: String,
+        path: &'static str,
+        /// Setting names only; their values can be private.
+        fields: Vec<&'static str>,
+        /// The policy file that declares Shield's connection for the alias.
+        declared: Option<String>,
+    },
+    #[error("MCP alias '{alias}' {problem}")]
+    McpBinding {
+        alias: String,
+        problem: mcp_binding::Problem,
+    },
     #[error(
         "policy artifact {pack}@{version} from {source_identity} is known revoked; remove or update the affected pack"
     )]
@@ -275,6 +289,7 @@ impl Error {
             | Self::CommandCoverage { .. }
             | Self::HookOwnership(_)
             | Self::McpAliasConflict { .. }
+            | Self::McpBinding { .. }
             | Self::StateFormat { .. }
             | Self::StateCorrupt { .. }
             | Self::Ambiguous { .. }

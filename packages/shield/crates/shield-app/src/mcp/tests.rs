@@ -70,7 +70,9 @@ fn mcp_doctor_reports_a_recorded_worker_startup_failure() {
     assert!(
         server
             .worker_startup_issue
-            .set(crate::review::McpWorkerIssue::Startup)
+            .set(crate::review::McpWorkerIssue::Startup(
+                "the worker process exited before it was ready".into()
+            ))
             .is_ok()
     );
     let mut messages = initialize(&json!({}), "claude-code").to_vec();
@@ -78,10 +80,15 @@ fn mcp_doctor_reports_a_recorded_worker_startup_failure() {
     let outputs = exchange(server, &messages);
     let response = &reply(&outputs, &json!(2))["result"]["structuredContent"];
     let checks = response["data"]["checks"].as_array().unwrap();
+    let check = checks
+        .iter()
+        .find(|check| check["check"] == "mcp_worker_startup")
+        .unwrap_or_else(|| panic!("{response}"));
+    assert_eq!(check["blocking"], false, "{response}");
+    let detail = check["detail"].as_str().unwrap();
+    assert!(detail.contains("exited before it was ready"), "{response}");
     assert!(
-        checks
-            .iter()
-            .any(|check| check["check"] == "mcp_worker_startup" && check["blocking"] == false),
+        detail.contains("hook enforcement does not depend on it"),
         "{response}"
     );
 }

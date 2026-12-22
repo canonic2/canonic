@@ -391,6 +391,32 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 impl Transport {
+    /// The settings that differ between two transports, by name only: values
+    /// can hold private arguments, environment or endpoints.
+    #[must_use]
+    pub fn differing_fields(&self, other: &Self) -> Vec<&'static str> {
+        let named = match (self, other) {
+            (
+                Self::Stdio { command, args, env },
+                Self::Stdio {
+                    command: other_command,
+                    args: other_args,
+                    env: other_env,
+                },
+            ) => vec![
+                ("command", command != other_command),
+                ("args", args != other_args),
+                ("env", env != other_env),
+            ],
+            (Self::Http { url }, Self::Http { url: other_url }) => vec![("url", url != other_url)],
+            _ => vec![("type", self != other)],
+        };
+        named
+            .into_iter()
+            .filter_map(|(name, differs)| differs.then_some(name))
+            .collect()
+    }
+
     pub(crate) fn validate(&self) -> Result<(), Error> {
         let value = serde_json::to_value(self).map_err(|_| Error::Syntax)?;
         if crate::json::contains_nul(&value)

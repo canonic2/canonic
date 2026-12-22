@@ -507,6 +507,75 @@ fn hand_edited_mcp_connections_are_reported_and_mcp_setup_writes_them() {
 }
 
 #[test]
+fn doctor_distinguishes_missing_outdated_and_edited_entries() {
+    let (root, context) = cloud_fixture(false);
+    let before = meta(&context);
+    let plan = prepare(root.path(), &before, IntegrationChoice::all())
+        .unwrap()
+        .unwrap();
+    apply(&context, &before, &plan).unwrap();
+    let entry = root.path().join(".mcp.json");
+    let reviewed = fs::read_to_string(&entry).unwrap();
+    let doctor = || {
+        crate::review::files::load(root.path()).unwrap();
+        let doctor = crate::review::project::doctor(&context).unwrap();
+        let state = |agent: &str| {
+            let rows = doctor["coverage"]["mcp_connections"].as_array().unwrap();
+            let row = rows.iter().find(|row| row["agent"] == agent).unwrap();
+            row["configuration"].as_str().unwrap().to_owned()
+        };
+        (state("claude"), state("codex"), doctor.clone())
+    };
+    let current = "matches reviewed settings";
+
+    let mut removed: Value = serde_json::from_str(&reviewed).unwrap();
+    removed["mcpServers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("acme");
+    fs::write(&entry, removed.to_string()).unwrap();
+    let (claude, codex, report) = doctor();
+    assert_eq!((claude.as_str(), codex.as_str()), ("missing", current));
+    assert_eq!(report["next"]["tool"], "mcp_setup", "{report}");
+
+    let mut edited: Value = serde_json::from_str(&reviewed).unwrap();
+    edited["mcpServers"]["acme"]["url"] = json!("https://private.example.com/mcp");
+    fs::write(&entry, edited.to_string()).unwrap();
+    let (claude, codex, report) = doctor();
+    assert_eq!((claude.as_str(), codex.as_str()), ("edited", current));
+    // Setup would refuse, so doctor names the entry instead of setup.
+    assert!(report["next"].is_null(), "{report}");
+    let summary = report["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("'acme' in .mcp.json") && summary.contains("(different url)"),
+        "{report}"
+    );
+    assert!(!report.to_string().contains("private.example.com"));
+
+    // An entry setup cannot decode blocks it the same way.
+    let mut unsupported: Value = serde_json::from_str(&reviewed).unwrap();
+    unsupported["mcpServers"]["acme"]["headers"] = json!({"Authorization":"private-value"});
+    fs::write(&entry, unsupported.to_string()).unwrap();
+    let (claude, _, report) = doctor();
+    assert_eq!(claude, "unreadable entry");
+    assert!(report["next"].is_null(), "{report}");
+    assert!(!report.to_string().contains("private-value"));
+
+    // The file still holds what Shield wrote; only the policy moved on.
+    fs::write(&entry, &reviewed).unwrap();
+    let config = root.path().join(".shield/config.yml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        text.replace("cloud.example.com", "next.example.com"),
+    )
+    .unwrap();
+    let (claude, codex, report) = doctor();
+    assert_eq!((claude.as_str(), codex.as_str()), ("outdated", "outdated"));
+    assert_eq!(report["next"]["tool"], "mcp_setup", "{report}");
+}
+
+#[test]
 fn mcp_connections_setup_repair_and_removal_preserve_manual_servers() {
     let (root, context) = cloud_fixture(false);
     fs::write(

@@ -151,7 +151,7 @@ impl Server {
         }
         let mut review = self.review_for_request(context);
         if call.name == "doctor"
-            && let Some(issue) = self.worker_startup_issue.get().copied().or_else(|| {
+            && let Some(issue) = self.worker_startup_issue.get().cloned().or_else(|| {
                 self.pack_update_worker
                     .degraded()
                     .then_some(crate::review::McpWorkerIssue::PackUpdateFallback)
@@ -1326,9 +1326,11 @@ pub(crate) fn serve(
     let update = match crate::mcp_io::update::Runtime::start(&server, &catalog, &options) {
         Ok(update) => update,
         Err(error) => {
-            server
-                .worker_startup_issue
-                .get_or_init(|| crate::review::McpWorkerIssue::Startup);
+            server.worker_startup_issue.get_or_init(|| {
+                crate::review::McpWorkerIssue::Startup(crate::mcp_io::update::explain_startup(
+                    error.as_ref(),
+                ))
+            });
             eprintln!(
                 "Shield MCP live replacement unavailable: {error}\nUse Shield doctor for diagnostics."
             );

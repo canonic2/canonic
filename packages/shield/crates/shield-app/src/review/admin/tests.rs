@@ -639,6 +639,63 @@ fn parity_admin_hub_managed_hook_repair_preserves_publication_ownership() {
     assert!(!root.path().join(".claude/settings.local.json").exists());
 }
 
+/// Hub publishes the hooks, but the generated files are Shield's to repair: the
+/// same call an agent makes for a direct installation must not send it to Hub.
+#[cfg(unix)]
+#[test]
+fn hub_managed_repair_restores_drifted_shield_files_from_any_checkout() {
+    let (_source, caller) = enrolled();
+    for agents in [json!(["claude", "codex"]), json!(["hub"])] {
+        for cross_project in [false, true] {
+            let (root, context) = enrolled();
+            root.child(".hub/config.yml")
+                .write_str("schema_version: 1\n")
+                .unwrap();
+            prepare(
+                &context,
+                "mcp_setup",
+                &json!({"agents":["hub"]}),
+                &|| Ok(()),
+            )
+            .unwrap()
+            .commit(&context, &|| Ok(()))
+            .unwrap();
+            let owned = root.path().join(integrations::host_definition::HUB.path);
+            let expected = std::fs::read_to_string(&owned).unwrap();
+            std::fs::remove_file(&owned).unwrap();
+
+            let mut args = json!({"agents":agents,"repair":true});
+            let context = if cross_project {
+                args["project"] = json!(context.project_root);
+                &caller
+            } else {
+                &context
+            };
+            let plan = prepare(context, "mcp_setup", &args, &|| Ok(())).unwrap();
+            assert!(plan.needs_review());
+            assert!(!owned.exists(), "preparation must not publish");
+            plan.commit(context, &|| Ok(())).unwrap();
+            assert_eq!(std::fs::read_to_string(&owned).unwrap(), expected);
+            assert!(!root.path().join(".codex/hooks.json").exists());
+
+            // Once Shield's files are current, only Hub has work left.
+            let error = prepare(context, "mcp_setup", &args, &|| Ok(()))
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("Hub setup"), "{error}");
+        }
+    }
+    let error = prepare(
+        &caller,
+        "mcp_setup",
+        &json!({"agents":["hub"],"repair":true}),
+        &|| Ok(()),
+    )
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("does not manage"), "{error}");
+}
+
 #[test]
 fn parity_admin_mcp_setup_dry_run_does_not_disclose_protected_credentials() {
     let (root, context) = enrolled();

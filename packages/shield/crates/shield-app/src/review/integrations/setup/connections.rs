@@ -184,8 +184,10 @@ pub(in crate::review::integrations) fn prepare_configured(
             .cloned()
             .collect::<Vec<_>>();
         let review=configured.iter().filter(|_|retained).filter_map(|(id,c)|c.agents.get(agent).map(|alias|json!({"id":id,"alias":alias,"enabled":c.enabled,"source":if c.local {"local"}else{"project"},"settings":c.transport,"packs":c.packs,"projection":if native.contains(alias) {"existing native entry"} else if c.local {"private Shield launcher"}else{"native project entry"}}))).collect::<Vec<_>>();
-        let merge =
-            |source: &str| merge_launchers(*adapter, source, &old_entries, &entries, &repairable);
+        let merge = |source: &str| {
+            merge_launchers(*adapter, source, &old_entries, &entries, &repairable)
+                .map_err(|error| with_declaration(root, agent, configured, error))
+        };
         let ownership = if entries.is_empty()
             && old_entries
                 .as_object()
@@ -278,16 +280,48 @@ fn merge_launchers(
     adapter.merge_connections(source, &before, entries)
 }
 
-fn copied_launcher(actual: &Transport, expected: &Transport) -> bool {
-    let Transport::Stdio { args, .. } = actual else {
-        return false;
+/// Name the policy file declaring the connection an alias conflict is about,
+/// so both sides of the conflict can be found.
+fn with_declaration(root: &Path, agent: &str, configured: &Connections, mut error: Error) -> Error {
+    if let Error::McpAliasConflict {
+        alias, declared, ..
+    } = &mut error
+    {
+        *declared = configured
+            .values()
+            .find(|connection| connection.enabled && connection.agents.get(agent) == Some(alias))
+            .map(|connection| {
+                let name = if connection.local {
+                    "config.local.yml"
+                } else {
+                    "config.yml"
+                };
+                crate::layout::inside(root, &crate::layout::bundle_file(root, name))
+                    .unwrap_or_else(|| name.to_owned())
+            });
+    }
+    error
+}
+
+/// The locator of a private launcher entry, whichever checkout wrote it.
+fn launcher_token(transport: &Transport) -> Option<&String> {
+    let Transport::Stdio { args, .. } = transport else {
+        return None;
     };
     let [_, _, _, _, flag, token, ..] = args.as_slice() else {
+        return None;
+    };
+    (flag == "--token" && crate::mcp_connections::launcher::valid_token(token)).then_some(token)
+}
+
+pub(in crate::review::integrations) fn is_launcher(transport: &Transport) -> bool {
+    launcher_token(transport).is_some()
+}
+
+fn copied_launcher(actual: &Transport, expected: &Transport) -> bool {
+    let Some(token) = launcher_token(actual) else {
         return false;
     };
-    if flag != "--token" || !crate::mcp_connections::launcher::valid_token(token) {
-        return false;
-    }
     let mut candidate = expected.clone();
     if let Transport::Stdio { args, .. } = &mut candidate
         && let Some(locator) = args.get_mut(5)

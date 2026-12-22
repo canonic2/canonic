@@ -275,16 +275,22 @@ pub(super) fn project_layers(root: &Path, cwd: &Path) -> Result<Vec<PathBuf>, Er
     Ok(layers)
 }
 
+pub(super) fn shadowed(alias: &str, scope: &'static str) -> Error {
+    Error::McpBinding {
+        alias: alias.to_owned(),
+        problem: crate::review::mcp_binding::Problem::Shadowed { scope },
+    }
+}
+
 pub(super) fn no_alias<'a>(
     agent: &str,
     alias: &str,
+    scope: &'static str,
     aliases: impl Iterator<Item = &'a str>,
 ) -> Result<(), Error> {
     let aliases = aliases.collect::<Vec<_>>();
     if aliases.contains(&alias) {
-        return Err(Error::Invalid(
-            "bound MCP alias is shadowed by another host scope; resolve the conflict before setup",
-        ));
+        return Err(shadowed(alias, scope));
     }
     super::unambiguous_mcp_alias(agent, alias, aliases.into_iter())
 }
