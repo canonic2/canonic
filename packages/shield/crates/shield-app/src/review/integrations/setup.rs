@@ -16,7 +16,9 @@ use connections::prepare_connections;
 pub(super) use connections::{Projection, is_launcher, prepare_configured};
 
 /// Continue already confirmed work without asking the person to repeat setup.
-/// Conflicting owned edits remain pending for a new, exact human review.
+/// Conflicting owned edits remain pending for a new, exact human review. An
+/// explicit setup with nothing to continue looks again for upkeep that needs
+/// no review, so the setup that follows asks only about the rest.
 pub(in crate::review) fn resume_confirmed(context: &Context) -> Result<bool, Error> {
     resume_for(context, true)
 }
@@ -34,6 +36,10 @@ pub(in crate::review) fn resume_for(context: &Context, explicit: bool) -> Result
         }
         resume_plan(context, &meta, &plan)?;
         return Ok(true);
+    }
+    if explicit {
+        // A failure leaves its work to that setup, which reports the cause.
+        let _ = super::agent_outputs::recheck(context);
     }
     Ok(false)
 }

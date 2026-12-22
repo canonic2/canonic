@@ -1510,8 +1510,17 @@ contributes to `.codex/rules/shield.rules`. Ask, Deny and disabled rules
 contribute nothing. An ordinary Allow needs a prefix declaration to grant
 Codex host access. With explicit policy, a workspace without the file stays
 healthy and `shield status` points to `shield mcp setup` to review and publish
-the prefixes. A stale or edited file still needs repair. A position can list
-alternatives:
+the prefixes. A stale or edited file still needs repair.
+
+A Hub workspace gets the file, and later updates to it, without another review
+when the main checkout already publishes every prefix it needs. If the
+workspace needs a new prefix, publish it in the main checkout with
+`shield mcp setup`, then run `hub setup` in the workspace. You can also review
+it in the workspace itself. If you edited or deleted the workspace's file,
+Shield asks for a review there instead of replacing it. Restart Codex
+afterwards to load the rules.
+
+A position can list alternatives:
 
 ```yaml
     agents:

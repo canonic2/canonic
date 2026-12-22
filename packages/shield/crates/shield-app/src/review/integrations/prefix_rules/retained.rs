@@ -3,12 +3,20 @@
 use super::{Error, Plan, codex_path, files};
 use crate::review::{Context, storage::Store};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
 
 const KEY: &str = "retained_codex_prefixes";
 const VERSION: u32 = 2;
 const MAX_BYTES: usize = 128 * 1024;
+/// The digest of the rules file Shield last wrote, which tells it apart from
+/// one a person changed since.
+const WRITTEN: &str = "written_codex_rules";
+
+/// Whether `rules` is exactly the file Shield last wrote.
+pub(super) fn wrote(operator: &Value, rules: &str) -> bool {
+    operator[WRITTEN] == crate::policy::fingerprint(rules.as_bytes())
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -138,10 +146,19 @@ pub(in crate::review) fn retain(
             retained.patterns.clear();
         }
         let next = retained.encode();
-        if state.operator[KEY] == next {
+        let digest = |rules: &String| crate::policy::fingerprint(rules.as_bytes());
+        let written = change.map(|change| json!(change.after.as_ref().map(digest)));
+        if state.operator[KEY] == next
+            && written
+                .as_ref()
+                .is_none_or(|written| state.operator[WRITTEN] == *written)
+        {
             return Ok(false);
         }
         state.operator[KEY] = next;
+        if let Some(written) = written {
+            state.operator[WRITTEN] = written;
+        }
         Ok(true)
     })?;
     Ok(())
@@ -156,7 +173,7 @@ enum Position {
 
 /// Read only the literal Starlark subset Shield renders. Unknown content is
 /// a reason to keep guarding handoff after repair, never a source of permission.
-fn generated_patterns(source: &str) -> Option<BTreeSet<Vec<Vec<String>>>> {
+pub(super) fn generated_patterns(source: &str) -> Option<BTreeSet<Vec<Vec<String>>>> {
     let mut lines = source
         .lines()
         .filter(|line| !line.trim().is_empty() && !line.starts_with('#'));

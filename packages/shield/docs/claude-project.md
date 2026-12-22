@@ -42,7 +42,8 @@ active Allow rules, including selected permission packs and custom rules.
 Setup and reviewed policy changes reconcile the file in both policy schemas.
 If a project already migrated and the file is missing, review and confirm
 `shield mcp setup` for the installed integration, then restart Codex to load
-the generated rules. Until publication, the missing file grants no host access.
+the generated rules. Hub workspaces [follow what the main checkout
+publishes](policy-rules.md#codex-prefix-rules). Until publication, the missing file grants no host access.
 Shield still guards commands a running session may have cached permissions for.
 Use the [publication opt-out](policy-files.md#stop-publishing-codex-prefixes)
 to keep the projection absent.

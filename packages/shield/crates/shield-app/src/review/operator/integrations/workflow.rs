@@ -417,7 +417,16 @@ pub(super) fn resume_pending(
     json_mode: bool,
     metadata: &mut Value,
 ) -> Result<Option<Value>, Error> {
-    if json_mode || pending(metadata)?.is_none() {
+    if json_mode {
+        return Ok(None);
+    }
+    if pending(metadata)?.is_none() {
+        if selected.is_none() {
+            // Upkeep that needs no review comes before the questions.
+            crate::review::integrations::setup::resume_confirmed(context)?;
+            *metadata =
+                crate::review::project::metadata(&crate::review::project::checkpoint(context)?);
+        }
         return Ok(None);
     }
     let receipt = match crate::review::integrations::setup::resume_confirmed(context) {

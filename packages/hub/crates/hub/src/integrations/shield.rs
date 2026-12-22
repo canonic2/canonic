@@ -97,6 +97,12 @@ pub(crate) struct Report {
     /// asked for it.
     setup_error: Option<(String, String)>,
     recovery: Option<Value>,
+    /// What Shield's status recommends in a folder it already enforces, such
+    /// as reviewing Codex prefix rules nobody has published there.
+    advisories: Vec<String>,
+    /// Whether Shield had no compiled policy to look for advisories with, as
+    /// after an upgrade. Its setup compiles one.
+    unchecked: bool,
 }
 
 impl Report {
@@ -106,6 +112,8 @@ impl Report {
             error: None,
             setup_error: None,
             recovery: None,
+            advisories: Vec::new(),
+            unchecked: false,
         }
     }
 
@@ -116,7 +124,7 @@ impl Report {
     }
 
     /// The result fields for the folder `root`: the outcome and, unless
-    /// Shield is configured, the step that settles it.
+    /// Shield is configured with nothing to recommend, the step that settles it.
     pub(crate) fn view(&self, root: &Path) -> Value {
         let mut value = json!({"status": self.outcome});
         if let Some((code, message)) = &self.error {
@@ -125,8 +133,13 @@ impl Report {
         if let Some((code, message)) = &self.setup_error {
             value["setup_error"] = json!({"code": code, "message": message});
         }
+        if !self.advisories.is_empty() {
+            value["advisories"] = json!(self.advisories);
+        }
+        let advice = self.advisories.join(" ");
         let (message, tool) = match self.outcome {
-            Outcome::Configured => return value,
+            Outcome::Configured if advice.is_empty() => return value,
+            Outcome::Configured => (advice.trim_end_matches('.'), "setup"),
             Outcome::SetupRequired => (
                 "Shield has not reported ready agent enforcement in this folder; inspect the reported reason and next action",
                 "setup",
@@ -202,7 +215,8 @@ pub(crate) fn setup(root: &Path) -> Option<Report> {
 }
 
 /// A quiet repeat observes the same evidence as preview and agent startup.
-/// New publication still needs Shield to reconcile its own settings.
+/// New publication still needs Shield to reconcile its own settings, and
+/// Shield's setup can settle an advisory once the main project allows it.
 pub(crate) fn after_publication(root: &Path, changed: bool) -> Option<(Report, bool)> {
     reconcile(changed, || readiness(root), || setup(root))
 }
@@ -210,26 +224,31 @@ pub(crate) fn after_publication(root: &Path, changed: bool) -> Option<(Report, b
 /// The same decision for publication and launch. Only report a repair if
 /// the final observation verifies it, never on the strength of a setup exit.
 /// When setup can't repair the folder, the status that asked for it stays the
-/// reported cause: setup often refuses only because a person must run it.
+/// reported cause: setup often refuses only because a person must run it. A
+/// folder that worked before has no such cause, so there the refusal counts.
 fn reconcile(
     changed: bool,
     mut observe: impl FnMut() -> Option<Report>,
     apply: impl FnOnce() -> Option<Report>,
 ) -> Option<(Report, bool)> {
-    let mut failed = None;
+    let mut before = None;
     if !changed {
         let current = observe()?;
-        if current.applied() || current.outcome == Outcome::Unavailable {
+        if current.applied() && current.advisories.is_empty() && !current.unchecked
+            || current.outcome == Outcome::Unavailable
+        {
             return Some((current, false));
         }
-        failed = Some(current);
+        before = Some(current);
     }
     let report = apply()?;
     if matches!(
         report.outcome,
         Outcome::SetupRequired | Outcome::Unavailable
-    ) && let Some(mut status) = failed
-    {
+    ) {
+        let Some(mut status) = before.filter(|status| !status.applied()) else {
+            return Some((report, false));
+        };
         // Doctor only inspects. Where the status names no repair, the refused
         // setup is the one a person can run.
         if report.outcome == Outcome::SetupRequired
@@ -247,7 +266,13 @@ fn reconcile(
         return Some((report, false));
     }
     let verified = observe().unwrap_or_else(|| Report::new(Outcome::Unavailable));
-    let repaired = !changed && verified.outcome == Outcome::Configured;
+    let repaired = verified.outcome == Outcome::Configured
+        && before.is_some_and(|before| {
+            before.outcome != verified.outcome
+                || !before.unchecked
+                    && !verified.unchecked
+                    && before.advisories != verified.advisories
+        });
     Some((verified, repaired))
 }
 
@@ -266,12 +291,14 @@ pub(crate) fn setup_unreported(root: &Path) -> bool {
 fn run_reported_setup(program: &Path, root: &Path) -> Report {
     let mut report = run_setup(program, root);
     if report.error.is_some()
-        && run_status(program, root).is_ok_and(|status| {
-            status_report(&status, root).outcome == Outcome::Configured
-                && status["enforcement_evidence"]["published_hooks"] == "configured"
-        })
+        && let Ok(status) = run_status(program, root)
+        && status["enforcement_evidence"]["published_hooks"] == "configured"
     {
-        report.outcome = Outcome::ReviewRequired;
+        let observed = status_report(&status, root);
+        if observed.outcome == Outcome::Configured {
+            report.outcome = Outcome::ReviewRequired;
+            report.advisories = observed.advisories;
+        }
     }
     report
 }
@@ -293,10 +320,9 @@ fn run_setup(program: &Path, root: &Path) -> Report {
             Report::new(enforcement(&value, Outcome::Configured))
         }
         Ok((_, value)) => Report {
-            outcome: Outcome::SetupRequired,
-            setup_error: None,
             recovery: value.as_ref().and_then(|value| recovery(value, root)),
             error: value.as_ref().and_then(refusal),
+            ..Report::new(Outcome::SetupRequired)
         },
     }
 }
@@ -346,7 +372,15 @@ pub(crate) fn readiness(root: &Path) -> Option<Report> {
 /// Required policy never falls back to the host on missing evidence.
 #[cfg(target_os = "macos")]
 pub(crate) fn prepare_agent(checkout: &Path) -> crate::workspaces::Result<()> {
-    let report = after_publication(checkout, false)
+    // An advisory is for a person to settle later, so it never delays a launch.
+    let observe = || {
+        readiness(checkout).map(|report| Report {
+            advisories: Vec::new(),
+            unchecked: false,
+            ..report
+        })
+    };
+    let report = reconcile(false, observe, || setup(checkout))
         .map_or_else(|| Report::new(Outcome::Unavailable), |(report, _)| report);
     // A refused setup where Shield's status reports working enforcement
     // leaves a review for later, not an unprotected agent.
@@ -457,7 +491,16 @@ fn status_report(status: &Value, root: &Path) -> Report {
         return report;
     }
     if working(status) {
-        return Report::new(Outcome::Configured);
+        let advisories = status["coverage"]["advisories"].as_array();
+        return Report {
+            advisories: advisories
+                .into_iter()
+                .flatten()
+                .filter_map(|advisory| advisory.as_str().map(str::to_owned))
+                .collect(),
+            unchecked: status["coverage"]["policy_inspection"]["availability"] == "unchecked",
+            ..Report::new(Outcome::Configured)
+        };
     }
     let outcome = enforcement(status, Outcome::SetupRequired);
     let error = if let Some(message) = status["policy_files"]["error"].as_str() {
@@ -480,10 +523,9 @@ fn status_report(status: &Value, root: &Path) -> Report {
         })
     });
     Report {
-        outcome,
         error,
-        setup_error: None,
         recovery,
+        ..Report::new(outcome)
     }
 }
 
@@ -698,6 +740,94 @@ mod tests {
         .unwrap();
         assert_eq!(report.outcome, Outcome::ReviewRequired);
         assert!(!repaired);
+    }
+
+    /// Shield works without its optional Codex rules, so Hub keeps
+    /// `configured`, says what is missing and retries only as part of setup.
+    #[test]
+    fn an_advisory_is_reported_and_retried_without_claiming_a_repair() {
+        let root = Path::new("/acme");
+        let advisory = "Acme rules are not published. Review them with shield setup.";
+        let status = |advisories: Value| {
+            status_report(
+                &json!({"enforcement":"enabled","repair_needed":false,
+                    "policy_files":{"digest":"sha256:acme"},
+                    "coverage":{"advisories":advisories}}),
+                root,
+            )
+        };
+        let waiting = || status(json!([advisory]));
+        let view = waiting().view(root);
+        assert_eq!(view["status"], "configured");
+        assert_eq!(view["advisories"], json!([advisory]));
+        assert_eq!(
+            view["message"],
+            "Acme rules are not published. Review them with shield setup"
+        );
+        assert_eq!(
+            view["next_action"]["command"],
+            "shield --project /acme setup"
+        );
+        assert_eq!(view["next_action"]["actor"], "operator");
+
+        for (after, repaired) in [(waiting(), false), (status(Value::Null), true)] {
+            let mut reads = [waiting(), after.clone()].into_iter();
+            let mut setups = 0;
+            let result = reconcile(
+                false,
+                || reads.next(),
+                || {
+                    setups += 1;
+                    Some(Report::new(Outcome::Configured))
+                },
+            );
+            assert_eq!(result, Some((after, repaired)));
+            assert_eq!(setups, 1);
+        }
+
+        // A retry that finds the folder no longer working reports that.
+        let refused = Report {
+            error: Some(("invalid-review".into(), "Acme hooks changed".into())),
+            ..Report::new(Outcome::SetupRequired)
+        };
+        for newer in [refused, unavailable("shield setup took too long")] {
+            let result = reconcile(false, || Some(waiting()), || Some(newer.clone()));
+            assert_eq!(result, Some((newer, false)));
+        }
+    }
+
+    /// Shield can't look for advisories before it has compiled the policy, so
+    /// an unchecked folder isn't settled. Setup compiles it.
+    #[test]
+    fn unchecked_advisories_run_setup_without_claiming_a_repair() {
+        let status = |availability: &str| {
+            status_report(
+                &json!({"enforcement":"enabled","repair_needed":false,
+                    "policy_files":{"digest":"sha256:acme"},
+                    "coverage":{"policy_inspection":{"availability":availability}}}),
+                Path::new("/acme"),
+            )
+        };
+        let mut reads = [status("unchecked"), status("current")].into_iter();
+        let mut setups = 0;
+        let result = reconcile(
+            false,
+            || reads.next(),
+            || {
+                setups += 1;
+                Some(Report::new(Outcome::Configured))
+            },
+        );
+        assert_eq!(result, Some((status("current"), false)));
+        assert_eq!(setups, 1);
+
+        // Losing sight of an advisory doesn't settle it.
+        let mut waiting = status("current");
+        waiting.advisories = vec!["Acme rules are not published.".into()];
+        let mut reads = [waiting, status("unchecked")].into_iter();
+        let configured = || Some(Report::new(Outcome::Configured));
+        let result = reconcile(false, || reads.next(), configured);
+        assert_eq!(result, Some((status("unchecked"), false)));
     }
 
     #[test]

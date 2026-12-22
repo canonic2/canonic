@@ -10,7 +10,7 @@ mod workspace;
 pub(in crate::review) use index::{ignored, require_untracked};
 pub(crate) use retained::Retained;
 pub(in crate::review) use retained::retain;
-pub(super) use workspace::seed_workspace;
+pub(super) use workspace::follow_main_project;
 
 /// Shield never replaces a file it did not write; only moving it repairs this.
 const UNOWNED: &str =
