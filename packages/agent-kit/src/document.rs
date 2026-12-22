@@ -1283,15 +1283,21 @@ mod tests {
             let desired = serde_json::json!({"command":"acme", "args":["mcp", "serve"]});
             let (_, edited) =
                 edit(&source, Format::Json, "mcpServers", "acme", Some(&desired)).unwrap();
+            let entry = unit.repeat(2);
+            let field = unit.repeat(3);
             assert!(
-                edited.contains(&format!(
-                    "\n{unit}{unit}\"acme\": {{\n{unit}{unit}{unit}\"args\": ["
-                )),
+                edited.contains(&format!("\n{entry}\"acme\": {{\n")),
                 "{edited}"
             );
-            assert!(edited.contains(&format!(
-                "\n{unit}{unit}\"other\": {{\"command\":\"other\"}},"
-            )));
+            assert!(
+                edited.contains(&format!("\n{field}\"command\": \"acme\"")),
+                "{edited}"
+            );
+            assert!(
+                edited.contains(&format!("\n{field}\"args\": [\n{field}{unit}\"mcp\",")),
+                "{edited}"
+            );
+            assert!(edited.contains(&format!("\n{entry}\"other\": {{\"command\":\"other\"}},")));
             let parsed: Value = serde_json::from_str(&edited).unwrap();
             assert_eq!(parsed["mcpServers"]["acme"], desired);
             assert_eq!(parsed["keep"], true);

@@ -501,14 +501,24 @@ fn agent_relay_and_its_execution_agree_on_how_the_run_ended() {
     let path = fixture_path(&runtime);
     let mut parent = connect(&runtime, &path);
     let settled = |execution: &Value| {
-        let state = runtime.wait(|status| status["state"] == "stopped");
-        state["executions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|record| record["id"] == *execution)
-            .unwrap()
-            .clone()
+        let record = |status: &Value| {
+            status["executions"]
+                .as_array()?
+                .iter()
+                .find(|record| record["id"] == *execution)
+                .cloned()
+        };
+        // The workspace can stop while its last execution is still stopping.
+        let state = runtime.wait(|status| {
+            status["state"] == "stopped"
+                && record(status).is_some_and(|record| {
+                    matches!(
+                        record["phase"].as_str(),
+                        Some("succeeded" | "failed" | "cancelled" | "recovery_required")
+                    )
+                })
+        });
+        record(&state).unwrap()
     };
 
     // The agent keeps running after its turn, so Hub ends it.

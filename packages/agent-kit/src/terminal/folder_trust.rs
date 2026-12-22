@@ -129,7 +129,12 @@ mod tests {
     #[test]
     fn antigravity_trusts_one_checkout_for_one_launch() {
         let folder = tempfile::tempdir().unwrap();
-        let checkout = folder.path().join(r#"acme "api""#);
+        // Windows paths already exercise JSON escaping through their backslashes.
+        let checkout = folder.path().join(if cfg!(windows) {
+            "acme api"
+        } else {
+            r#"acme "api""#
+        });
         std::fs::create_dir(&checkout).unwrap();
         let arguments = antigravity_arguments(&checkout);
         assert_eq!(arguments[0], "--settings");
