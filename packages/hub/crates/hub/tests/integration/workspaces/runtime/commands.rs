@@ -40,6 +40,48 @@ fn recipe() -> Value {
     }})
 }
 
+/// The manager's own socket fits in this Hub directory, but the longer name of
+/// a guard's socket does not.
+#[test]
+#[cfg(debug_assertions)]
+fn a_guard_socket_too_long_for_the_hub_directory_reports_the_recovery() {
+    let mut runtime =
+        Runtime::new(json!({"version":2,"commands":{"greet":{"command":["/bin/echo","hello"]}}}));
+    runtime.manager.stop();
+    let mut long = runtime.manager.temp().join("l").into_os_string();
+    long.push("o".repeat(60 - long.len()));
+    let long = PathBuf::from(long);
+    let hub = |args: &[&str]| {
+        let output = command(&runtime.manager.root)
+            .env_remove("HUB_TEST_MANAGER_FIXTURE")
+            .env("HUB_TEST_USER_DIR", &long)
+            .args(args)
+            .output()
+            .unwrap();
+        (json_output(&output), output.status)
+    };
+    let request = "5".repeat(32);
+    let (_, status) = hub(&[
+        "process",
+        "run",
+        "greet",
+        "-w",
+        "acme",
+        "--request-id",
+        &request,
+    ]);
+    let (shown, _) = hub(&["operation", "show", &request]);
+    // Stop the client-started manager before any assertion can fail.
+    let (stopped, _) = hub(&["manager", "stop"]);
+    assert_eq!(status.code(), Some(1));
+    let message = shown["data"]["failure_diagnostic"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{shown}"));
+    assert!(message.contains(long.to_str().unwrap()), "{shown}");
+    assert!(message.contains("over the 100-byte limit"), "{shown}");
+    assert_eq!(stopped["ok"], true, "{stopped}");
+}
+
 #[test]
 #[cfg(debug_assertions)]
 fn fixture_owner_loss_drains_busy_managers_started_directly_or_by_a_client() {

@@ -2046,12 +2046,7 @@ fn socket_path(root: &Path, id: &str) -> Result<PathBuf> {
         ));
     }
     let path = project::endpoints(root)?.join("a").join(id);
-    if path.as_os_str().len() > 100 {
-        return Err(Error::new(
-            "socket_path",
-            "the account's Hub directory is too long for an agent terminal socket",
-        ));
-    }
+    project::check_socket(&path)?;
     Ok(path)
 }
 

@@ -57,9 +57,9 @@ struct Link {
     workspace_id: String,
 }
 
-/// The project for `start`. An explicit `--project` names the project root,
-/// or a linked checkout whose link is followed. Otherwise the nearest ancestor
-/// below the account home with a link, `hub.yml` or `.hub/` is used.
+/// The project for `start`: the nearest folder from it up to the account home
+/// with a link, `hub.yml` or `.hub/`. An explicit `--project` outside every
+/// project names that folder.
 pub(crate) fn locate(start: &Path, explicit: bool) -> Result<Location> {
     discover(canonical(start)?, explicit, false)
 }
@@ -67,6 +67,12 @@ pub(crate) fn locate(start: &Path, explicit: bool) -> Result<Location> {
 /// Discover from a canonical start without resolving the same path again.
 pub(crate) fn locate_canonical(start: PathBuf, explicit: bool) -> Result<Location> {
     discover(start, explicit, false)
+}
+
+/// The project an explicit `start` names itself, for commands that can make it
+/// one: a folder inside another project is not that project.
+pub(crate) fn exact(start: &Path) -> Result<Location> {
+    discover(canonical(start)?, true, true)
 }
 
 /// Only checkout creation may establish a new project from a repository.
@@ -110,7 +116,7 @@ pub(crate) fn gate_project(path: &Path) -> bool {
 }
 
 fn discover(start: PathBuf, explicit: bool, creating: bool) -> Result<Location> {
-    if explicit {
+    if explicit && creating {
         return if start.join(LINK).exists() {
             follow(&start)
         } else {
@@ -136,6 +142,9 @@ fn discover(start: PathBuf, explicit: bool, creating: bool) -> Result<Location> 
         {
             return Ok(Location::at(directory.to_owned()));
         }
+    }
+    if explicit {
+        return Ok(Location::at(start));
     }
     Err(Error::new(
         "project_required",
@@ -353,6 +362,61 @@ pub(crate) fn endpoint_directory() -> Result<PathBuf> {
     )
     .map_err(|error| Error::new("endpoint_root", error.to_string()))?;
     Ok(home.dir().join("projects"))
+}
+
+/// The longest socket path Hub binds or connects to, below every supported
+/// host's own limit.
+#[cfg(unix)]
+const SOCKET_LIMIT: usize = 100;
+
+/// Refuses a socket path no manager, guard or terminal can bind.
+#[cfg(unix)]
+pub(crate) fn check_socket(path: &Path) -> Result<()> {
+    if path.as_os_str().len() <= SOCKET_LIMIT {
+        return Ok(());
+    }
+    Err(socket_too_long(path))
+}
+
+/// The refusal for `socket`, naming the Hub directory to shorten and a length
+/// at which every socket Hub places below it fits.
+#[cfg(unix)]
+pub(crate) fn socket_too_long(socket: &Path) -> Error {
+    let length = socket.as_os_str().len();
+    let hub = socket
+        .ancestors()
+        .find(|ancestor| ancestor.ends_with("projects"))
+        .and_then(Path::parent);
+    let Some(hub) = hub else {
+        return Error::new(
+            "socket_path",
+            format!(
+                "the socket path {} is {length} bytes, over the {SOCKET_LIMIT}-byte limit; use a shorter folder",
+                socket.display()
+            ),
+        );
+    };
+    // An agent terminal's `a/<32 hex>` is the longest name below an endpoint folder.
+    let most = SOCKET_LIMIT - "/projects/".len() - ENDPOINT_ID - "/a/".len() - 32;
+    let recovery = if crate::integrations::mcp_auth::Overrides::from_environment()
+        .user_dir
+        .is_some()
+    {
+        format!("set HUB_TEST_USER_DIR to a folder of at most {most} bytes")
+    } else {
+        format!(
+            "Hub keeps this folder in the account's home, so use an account whose home path is at most {} bytes",
+            most - "/.hub".len()
+        )
+    };
+    Error::new(
+        "socket_path",
+        format!(
+            "the Hub directory {} ({} bytes) makes a socket path of {length} bytes, over the {SOCKET_LIMIT}-byte limit; {recovery}",
+            hub.display(),
+            hub.as_os_str().len()
+        ),
+    )
 }
 
 /// The project root that holds project state `state`.
@@ -583,6 +647,38 @@ mod tests {
         assert_eq!(found.state, project.join(STATE));
         let missing = locate(temp.path(), false).unwrap_err();
         assert_eq!(missing.code, "project_required");
+    }
+
+    #[test]
+    fn an_explicit_folder_inside_a_project_selects_it_unless_it_becomes_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let (project, checkout) = (base.join("acme"), base.join("acme-feature"));
+        let packages = [&project, &checkout].map(|folder| folder.join("packages/web"));
+        for package in &packages {
+            std::fs::create_dir_all(package).unwrap();
+        }
+        let root_id = storage::test_root_id(&project.join(STATE)).unwrap();
+        let workspace = "1".repeat(32);
+        link(
+            &checkout,
+            &Location::at(project.clone()),
+            &root_id,
+            &workspace,
+        )
+        .unwrap();
+        let [inside, linked] = &packages;
+        assert_eq!(locate(inside, true).unwrap().root, project);
+        let found = locate(linked, true).unwrap();
+        assert_eq!(found.root, project);
+        assert_eq!(found.linked_checkout.unwrap().path, checkout);
+        // A command that can establish a project takes the folder as named.
+        assert_eq!(exact(linked).unwrap(), Location::at(linked.clone()));
+        // A nested project, or a folder outside every project, names itself.
+        std::fs::write(linked.join("hub.yml"), "version: 2\n").unwrap();
+        for folder in [linked, &base] {
+            assert_eq!(locate(folder, true).unwrap(), Location::at(folder.clone()));
+        }
     }
 
     #[test]

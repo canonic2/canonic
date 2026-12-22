@@ -132,19 +132,8 @@ enum Payload {
 /// project can host a manager.
 fn runtime_root(root: &Path) -> Result<Root> {
     let endpoints = crate::workspaces::project::endpoints(root)?;
-    if endpoints
-        .join("manager.sock")
-        .as_os_str()
-        .as_encoded_bytes()
-        .len()
-        > 100
-    {
-        return Err(Error::new(
-            "socket_path",
-            "the account's Hub directory is too long for portable Unix IPC",
-        ));
-    }
-    let runtime = Root::explicit(&endpoints).map_err(|error| runtime_error(&error))?;
+    crate::workspaces::project::check_socket(&endpoints.join("manager.sock"))?;
+    let runtime = super::admission::explicit_root(&endpoints)?;
     // A legacy manager holds the same lease but cannot understand this
     // runtime's framing. Never send it an ordinary request or call it absent.
     // Its control endpoint distinguishes it from a current manager starting
@@ -162,6 +151,29 @@ fn runtime_root(root: &Path) -> Result<Root> {
         return Err(error);
     }
     Ok(runtime)
+}
+
+/// Refuses project state `root` when no manager of this build could serve it,
+/// so a caller can check before writing anything. It starts and creates nothing.
+pub(crate) fn check_host(root: &Path) -> Result<()> {
+    runtime_root(&std::path::absolute(root)?).map(drop)
+}
+
+/// Refuses a launch in a project without Hub state: it has no workspace to run
+/// in, and starting a manager would only initialize the folder. A manager that
+/// already holds the endpoint, as after the project moved, gives its own refusal.
+fn require_workspaces(root: &Path, runtime: &Root, action: &Action) -> Result<()> {
+    if matches!(
+        action,
+        Action::TargetInputs { .. }
+            | Action::CommandInputs { .. }
+            | Action::RunTargets { .. }
+            | Action::AdHoc { .. }
+    ) && !runtime.leased().unwrap_or(false)
+    {
+        storage::require_workspaces(root)?;
+    }
+    Ok(())
 }
 
 fn options(io: Duration) -> client::Options {
@@ -858,6 +870,7 @@ fn send_request(
         }
         other => other?,
     };
+    require_workspaces(&root, &runtime, &action)?;
     // A batch worker borrowing an in-process owner may use it for reads and
     // in-process mutations, never to bypass the manager for actions that must
     // run in a manager (such as workspace creation, preparation or detached work).
@@ -1624,7 +1637,7 @@ fn launch_manager(
     }
 }
 
-fn prospective_root(path: &Path) -> Result<std::path::PathBuf> {
+pub(super) fn prospective_root(path: &Path) -> Result<std::path::PathBuf> {
     if path
         .components()
         .any(|part| part == std::path::Component::ParentDir)
@@ -1938,6 +1951,7 @@ fn begin_foreground(
     }
     let root = std::path::absolute(root)?;
     let runtime = runtime_root(&root)?;
+    require_workspaces(&root, &runtime, &action)?;
     let budget = upgrade::Budget::new();
     let admission = upgrade::SelectionMode::for_action(&action, image);
     let request_id = request_identity(&action).map(str::to_owned);

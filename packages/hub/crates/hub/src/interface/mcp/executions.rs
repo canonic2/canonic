@@ -187,7 +187,9 @@ pub(super) fn run(
     image: Option<workspaces::ManagerImage<'_>>,
 ) -> Value {
     let get = Arguments(arguments);
-    let workspace = match workspaces::select(root, get.text("workspace").as_deref()) {
+    let workspace = match workspaces::storage::require_workspaces(root)
+        .and_then(|()| workspaces::select(root, get.text("workspace").as_deref()))
+    {
         Ok(workspace) => workspace,
         Err(error) => return envelopes::workspace_error(&error),
     };
@@ -510,7 +512,9 @@ fn container_command(
 #[cfg(unix)]
 fn exec_inner(root: &Path, arguments: &Value, context: &Context, operation: &str) -> Value {
     let get = Arguments(arguments);
-    let workspace = match workspaces::select(root, get.text("workspace").as_deref()) {
+    let workspace = match workspaces::storage::require_workspaces(root)
+        .and_then(|()| workspaces::select(root, get.text("workspace").as_deref()))
+    {
         Ok(workspace) => workspace,
         Err(error) => return envelopes::workspace_error(&error),
     };

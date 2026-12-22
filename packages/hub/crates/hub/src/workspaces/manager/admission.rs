@@ -168,9 +168,23 @@ impl Pins {
 #[cfg(unix)]
 pub(crate) fn endpoint_root(root: &Path) -> Result<Root> {
     let endpoints = crate::workspaces::project::endpoints(root)?;
-    let root = Root::explicit(&endpoints).map_err(|error| runtime_error(&error))?;
+    let root = explicit_root(&endpoints)?;
     root.prepare().map_err(|error| runtime_error(&error))?;
     Ok(root)
+}
+
+/// The runtime root at `endpoints`, without creating it.
+#[cfg(unix)]
+pub(crate) fn explicit_root(endpoints: &Path) -> Result<Root> {
+    Root::explicit(endpoints).map_err(|error| match error {
+        // The runtime measures the path with its links resolved.
+        RuntimeError::PathTooLong => {
+            let resolved = super::transport::prospective_root(endpoints)
+                .unwrap_or_else(|_| endpoints.to_owned());
+            crate::workspaces::project::socket_too_long(&resolved.join("manager.sock"))
+        }
+        other => runtime_error(&other),
+    })
 }
 
 /// Takes the kernel lease of project state `root` without waiting; another

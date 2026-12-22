@@ -267,7 +267,16 @@ pub(super) fn run_inner(path: &Path, name: &str) -> Result<()> {
     }
     #[cfg(target_os = "macos")]
     let (command, mut transfers) =
-        super::ownership::guard(&receipt.root.path, &plan.generation_id, name, command)?;
+        match super::ownership::guard(&receipt.root.path, &plan.generation_id, name, command) {
+            Ok(owned) => owned,
+            Err(error) => {
+                if let Some((snapshot, project)) = &secrets {
+                    snapshot.cleanup(project)?;
+                }
+                failed_launch(&directory, &mut report, &error.code, &error.message)?;
+                return Err(error);
+            }
+        };
     let started = if service.borrowed {
         Ok(None)
     } else if let Some(plan) = &service.terminal {

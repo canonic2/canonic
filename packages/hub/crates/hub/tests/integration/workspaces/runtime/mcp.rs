@@ -86,9 +86,14 @@ fn a_linked_checkout_given_as_project_selects_its_workspace() {
     assert!(!manager.checkout.join("exec-marker").exists());
     assert!(!copy.join("exec-marker").exists());
 
+    // A folder inside a checkout selects as the checkout does.
+    let package = other.join("packages/acme");
+    fs::create_dir_all(&package).unwrap();
     for (selection, expected) in [
         (json!({"project":other}), &other),
         (json!({"project":other,"workspace":"other"}), &other),
+        (json!({"project":package}), &other),
+        (json!({"project":package,"workspace":other_id}), &other),
         (
             json!({"project":other,"workspace":"acme"}),
             &manager.checkout,
@@ -109,6 +114,7 @@ fn a_linked_checkout_given_as_project_selects_its_workspace() {
             expected.canonicalize().unwrap().to_str().unwrap(),
         );
     }
+    assert!(!package.join(".hub").exists());
     assert!(client.close().success());
 }
 

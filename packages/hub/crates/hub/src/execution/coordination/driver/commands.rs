@@ -176,11 +176,6 @@ pub(in crate::execution::coordination) fn terminal_socket(
     let directory = endpoints.path().join("t");
     storage::directory(&directory)?;
     let socket = directory.join(format!("{}.sock", &generation[..16]));
-    if socket.as_os_str().len() > 100 {
-        return Err(Error::new(
-            "socket_path",
-            "the account's Hub directory is too long for a terminal socket",
-        ));
-    }
+    crate::workspaces::project::check_socket(&socket)?;
     Ok(socket)
 }

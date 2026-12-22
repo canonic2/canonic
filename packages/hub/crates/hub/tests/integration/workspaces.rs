@@ -1366,10 +1366,69 @@ fn invalid_project_state_and_oversized_protocol_refuse_with_safe_errors() {
         .output()
         .unwrap();
     assert!(!result.status.success());
+    let refused: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(refused["error"]["code"], "socket_path", "{refused}");
+    let message = refused["error"]["context"]["message"].as_str().unwrap();
+    for part in [
+        long.to_str().unwrap(),
+        "over the 100-byte limit",
+        "HUB_TEST_USER_DIR to a folder of at most",
+    ] {
+        assert!(message.contains(part), "{refused}");
+    }
+    // No manager can run there, so ending one has nothing to do.
+    for (verb, outcome) in [("stop", "shutdown"), ("drain", "drained")] {
+        let result = command(&manager.root)
+            .env("HUB_TEST_USER_DIR", &long)
+            .args(["manager", verb])
+            .output()
+            .unwrap();
+        let ended: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(result.status.success(), "{ended}");
+        assert_eq!(ended["data"], json!({outcome:true,"running":false}));
+    }
+}
+
+#[test]
+fn a_launch_in_a_project_without_workspaces_names_how_to_add_one() {
+    let temp = TempDir::new_in(short_parent()).unwrap();
+    let project = temp.path().join("acme");
+    let root = project.join(".hub/local/state");
+    fs::create_dir(&project).unwrap();
+    fs::write(
+        project.join("hub.yml"),
+        "version: 2\ncommands:\n  greet:\n    command: [/bin/echo, hello]\n",
+    )
+    .unwrap();
+    for args in [
+        ["process", "run", "greet", "-w", "qa"].as_slice(),
+        &["process", "run", "greet", "-w", "qa", "--detach"],
+        &["process", "run", "greet"],
+        &["process", "exec", "--", "/bin/echo", "hello"],
+        &["process", "exec", "-w", "qa", "--", "/bin/echo", "hello"],
+        &["workspace", "remove", "-w", "qa", "--dry-run"],
+    ] {
+        let result = command(&root).args(args).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        let refused: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(refused["error"]["code"], "workspace_not_found", "{refused}");
+        let message = refused["error"]["context"]["message"].as_str().unwrap();
+        assert!(message.contains("workspace create NAME"), "{refused}");
+        assert!(message.contains("workspace attach NAME PATH"), "{refused}");
+    }
+    let mut client = mcp::Client::start(&root, &project, json!({}));
+    for (tool, arguments) in [
+        ("process_run", json!({"targets":["greet"]})),
+        ("process_exec", json!({"command":["/bin/echo","hello"]})),
+    ] {
+        let refused = client.call(tool, arguments);
+        assert_eq!(refused["error"]["code"], "workspace_not_found", "{refused}");
+    }
+    assert!(client.close().success());
+    assert!(!root.exists(), "a refused launch initializes no state");
     assert!(
-        String::from_utf8_lossy(&result.stdout).contains("socket_path"),
-        "{}",
-        String::from_utf8_lossy(&result.stdout)
+        !endpoints(&root).exists(),
+        "a refused launch starts no manager"
     );
 }
 

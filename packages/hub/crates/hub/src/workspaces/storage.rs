@@ -730,6 +730,28 @@ pub(crate) fn check_format(root: &Path) -> Result<()> {
     }
 }
 
+/// The refusal for work that needs a workspace when `root` holds no state yet.
+fn no_workspaces(root: &Path) -> Error {
+    let command = |arguments| super::project::command(root, arguments);
+    Error::new(
+        "workspace_not_found",
+        format!(
+            "this project has no workspaces yet; create one with {}, or register an existing folder with {}, then retry",
+            command("workspace create NAME"),
+            command("workspace attach NAME PATH")
+        ),
+    )
+}
+
+/// Refuses work that needs a workspace while `root` holds no state.
+pub(crate) fn require_workspaces(root: &Path) -> Result<()> {
+    if root.join("format.json").try_exists()? {
+        Ok(())
+    } else {
+        Err(no_workspaces(root))
+    }
+}
+
 impl Store {
     pub(crate) fn manager_binding(&self) -> super::model::StateBinding {
         super::model::StateBinding {
@@ -741,6 +763,7 @@ impl Store {
     /// it never runs startup reconciliation or removes interrupted writes.
     pub(crate) fn inspection(path: &Path) -> Result<Self> {
         let state = Self::snapshot(path)?;
+        require_workspaces(path)?;
         let root = path.canonicalize()?;
         let format = format_at(&root)?;
         let (registry, journal) = format.files()?;

@@ -68,13 +68,20 @@ impl Plan {
         } else {
             "directory"
         };
-        let project = workspaces::project::locate(&root.path, true).map_err(failure)?;
+        let project = workspaces::project::exact(&root.path).map_err(failure)?;
+        let workspace = registered(root, &project)?;
+        // Registration needs a manager endpoint. Refuse in the review, before
+        // any configuration is written.
+        #[cfg(unix)]
+        if workspace.is_none() {
+            workspaces::manager::transport::check_host(&project.state).map_err(failure)?;
+        }
         Ok(Some(Self {
             cli: cli.clone(),
             root: root.clone(),
             create,
             inputs,
-            workspace: registered(root, &project)?,
+            workspace,
             provider,
             project_root: project.linked_checkout.is_none(),
         }))
@@ -90,7 +97,7 @@ impl Plan {
     }
 
     fn workspace(&self) -> Result<Option<String>> {
-        let project = workspaces::project::locate(&self.root.path, true).map_err(failure)?;
+        let project = workspaces::project::exact(&self.root.path).map_err(failure)?;
         if self.project_root != project.linked_checkout.is_none() {
             return Err(Error::Stale(
                 "Run setup again because the directory's project changed during review".into(),
