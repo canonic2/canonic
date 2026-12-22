@@ -3,7 +3,10 @@
 use super::{Error, Result, process::Git};
 use canonic_hub_foundation::filesystem::{self as storage, Binding};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::PoisonError,
+};
 
 /// Unpinned placeholder stored in Gate branch targets so preview and manager
 /// digests do not depend on `PATH`, while older Hub readers still decode the
@@ -493,7 +496,18 @@ impl Target {
         };
         storage::verify(&self.repository)?;
         storage::verify(&self.common)?;
+        // Its settings go last, so a repeated removal finishes an interrupted one.
+        let forget = || {
+            let turn = super::worktree_turn(&self.common.path);
+            let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+            // A branch recreated while this waited owns the settings now.
+            if self.current(&git)?.is_some() {
+                return Ok(());
+            }
+            super::upstream::forget(&git, &self.repository.path, self.branch())
+        };
         let Some(current) = self.current(&git)? else {
+            forget()?;
             return Ok(false);
         };
         if self.head.as_ref() != Some(&current) {
@@ -523,6 +537,7 @@ impl Target {
                 "branch still exists after deletion; inspect before recovery",
             ));
         }
+        forget()?;
         Ok(true)
     }
 }

@@ -56,7 +56,9 @@ hub workspace create https://trello.com/c/Acme123/877-fix-toolbar
 
 A local branch uses its existing tip. A remote branch is fetched and uses the
 branch name without the remote prefix. Hub reuses a matching local branch, or
-creates it when absent. A local branch that differs from the selected remote
+creates it when absent and makes it track the remote branch. A PR from the same
+repository also tracks its branch while that branch is at the PR's head commit.
+A local branch that differs from the selected remote
 tip requires reconciliation first. Git's protection against checking out a branch
 in two worktrees still applies. Workspace names keep the branch's case and
 punctuation, replacing slashes with hyphens to make a single folder component.

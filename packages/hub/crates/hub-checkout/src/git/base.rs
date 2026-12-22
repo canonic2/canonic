@@ -172,7 +172,7 @@ fn remaining(deadline: Instant) -> Result<Duration> {
         .ok_or_else(|| {
             Error::new(
                 "git_timeout",
-                "workspace base resolution exceeded its 30-second transport budget",
+                "workspace base resolution exceeded its transport budget",
             )
         })
 }
@@ -274,14 +274,13 @@ fn remote_base(
             update_tracking(git, root, &reference, &commit, &previous)?;
         }
         if mapped && reason == "remote_default" {
-            git.run(
-                root,
-                &[
-                    "symbolic-ref",
-                    &format!("refs/remotes/{remote}/HEAD"),
-                    &reference,
-                ],
-            )?;
+            let head = format!("refs/remotes/{remote}/HEAD");
+            let current = git.optional_text(root, &["symbolic-ref", "--quiet", &head])?;
+            if current.as_deref() != Some(&reference) {
+                // Only a later `--no-fetch` reads this cached default, so losing
+                // it to another writer's lock is no reason to refuse or to wait.
+                let _ = git.run(root, &["symbolic-ref", &head, &reference]);
+            }
         }
         commit
     };
@@ -293,6 +292,16 @@ fn remote_base(
     })
 }
 
+/// Fetches exactly this remote's branch into its tracking ref. The remote is
+/// given rather than parsed, so `origin/team` never stands in for `origin`.
+pub(crate) fn refresh(git: &Git, root: &Path, remote: &str, branch: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    remote_base(git, root, remote, branch, false, "explicit", deadline).map(|_| ())
+}
+
+/// Records the fetched commit in the shared tracking ref. The creation pins the
+/// commit itself, so a ref another fetch moved meanwhile stays as that fetch
+/// left it: its value is at least as recent as the one read before this fetch.
 fn update_tracking(
     git: &Git,
     root: &Path,
@@ -300,8 +309,50 @@ fn update_tracking(
     commit: &str,
     previous: &str,
 ) -> Result<()> {
-    git.run(root, &["update-ref", reference, commit, previous])
-        .map(|_| ())
+    past_contention(
+        || {
+            git.run(root, &["update-ref", reference, commit, previous])
+                .map(|_| ())
+        },
+        || {
+            let current = git.optional_text(
+                root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    reference,
+                ],
+            )?;
+            Ok(current.is_some_and(|current| current != previous))
+        },
+    )
+}
+
+/// Repeats a small Git metadata write while another process may hold its lock,
+/// which Git reports as a failure almost at once. `settled` tells whether the
+/// other writer already left an acceptable value. A failure that lasts, such as
+/// an abandoned lock file, is returned with Git's own message.
+pub(super) fn past_contention(
+    mut write: impl FnMut() -> Result<()>,
+    mut settled: impl FnMut() -> Result<bool>,
+) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut pause = Duration::from_millis(20);
+    loop {
+        let Err(error) = write() else {
+            return Ok(());
+        };
+        if settled()? {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(error);
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(320));
+    }
 }
 
 #[cfg(test)]
@@ -332,7 +383,41 @@ mod tests {
         git(&f.source, &["commit", "-am", "newer"]);
         let newer = git(&f.source, &["rev-parse", "HEAD"]);
         git(&f.source, &["update-ref", reference, &newer]);
-        assert!(update_tracking(&git_api, &f.source, reference, &f.commit, &f.commit).is_err());
+        // The other fetch's value stands and the creation goes ahead.
+        update_tracking(&git_api, &f.source, reference, &f.commit, &f.commit).unwrap();
+        assert_eq!(git(&f.source, &["rev-parse", reference]), newer);
+        // So does one that created the ref after it was read as absent.
+        update_tracking(&git_api, &f.source, reference, &f.commit, &"0".repeat(40)).unwrap();
+        assert_eq!(git(&f.source, &["rev-parse", reference]), newer);
+    }
+
+    #[test]
+    fn tracking_publication_waits_out_a_held_ref_lock_and_reports_an_abandoned_one() {
+        let f = Fixture::new();
+        let git_api = Git::installed().unwrap();
+        let reference = "refs/remotes/origin/main";
+        git(&f.source, &["update-ref", reference, &f.commit]);
+        std::fs::write(f.source.join("tracked"), "newer").unwrap();
+        git(&f.source, &["commit", "-am", "newer"]);
+        let newer = git(&f.source, &["rev-parse", "HEAD"]);
+        let lock = f.source.join(".git/refs/remotes/origin/main.lock");
+        std::fs::write(&lock, "").unwrap();
+        let error = update_tracking(&git_api, &f.source, reference, &newer, &f.commit).unwrap_err();
+        assert!(error.message.contains("main.lock"), "{}", error.message);
+        assert_eq!(git(&f.source, &["rev-parse", reference]), f.commit);
+        // The holder lets go only after the first attempt has failed.
+        past_contention(
+            || {
+                git_api
+                    .run(&f.source, &["update-ref", reference, &newer, &f.commit])
+                    .map(|_| ())
+            },
+            || {
+                std::fs::remove_file(&lock)?;
+                Ok(false)
+            },
+        )
+        .unwrap();
         assert_eq!(git(&f.source, &["rev-parse", reference]), newer);
     }
 

@@ -1498,6 +1498,19 @@ pub(crate) fn cleanup_review(command: &Command, data: &Value, style: Style) -> S
     if !keeps.is_empty() {
         detail(&mut out, "keeps", &keeps.join(", "));
     }
+    let next = &data["next_actions"][0];
+    if let Some(command) = next["command"].as_str() {
+        let kept = if next["arguments"]["remove_branch"] == true {
+            "checkout and its branches"
+        } else {
+            "checkout"
+        };
+        detail(
+            &mut out,
+            "after",
+            &format!("to delete the kept {kept} too, run {command}"),
+        );
+    }
     if targets["checkout"]["discard_changes"] == true {
         let warning = targets["checkout"]["changes"]["count"]
             .as_u64()

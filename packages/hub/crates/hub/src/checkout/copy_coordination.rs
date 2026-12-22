@@ -407,45 +407,84 @@ fn classify(operation: &Operation, source: &Path, destination: &Path, copies: &m
     }
     let candidates: Vec<_> = candidates.into_iter().collect();
     let arguments = operation.attach();
-    let eligible = (|| -> std::result::Result<std::collections::BTreeSet<String>, String> {
-        let source_eligible = if let Some(intent) = &arguments.git {
-            let mut source_intent = intent.clone();
-            source.clone_into(&mut source_intent.source.path);
-            crate::checkout::git::ignored_paths(&source_intent, &candidates)
-                .map_err(|error| error.message)?
-        } else {
-            crate::checkout::gate::ignored_paths(source, &candidates, source)
-                .map_err(|error| error.message)?
-        };
-        let paths: Vec<_> = source_eligible.iter().cloned().collect();
-        if paths.is_empty() {
-            return Ok(source_eligible);
-        }
-        let destination_eligible = if let Some(intent) = &arguments.git {
-            crate::checkout::git::destination_ignored_paths(intent, &paths)
-                .map_err(|error| error.message)?
-        } else {
-            crate::checkout::gate::ignored_paths(destination, &paths, source)
-                .map_err(|error| error.message)?
-        };
-        Ok(source_eligible
-            .intersection(&destination_eligible)
-            .cloned()
-            .collect())
-    })();
+    // Gate also names the repositories that own what the new checkout provides.
+    let answers = if let Some(intent) = &arguments.git {
+        let mut source_intent = intent.clone();
+        source.clone_into(&mut source_intent.source.path);
+        crate::checkout::git::ignored_paths(&source_intent, &candidates).and_then(|eligible| {
+            let paths: Vec<_> = eligible.into_iter().collect();
+            let eligible = if paths.is_empty() {
+                std::collections::BTreeSet::new()
+            } else {
+                crate::checkout::git::destination_ignored_paths(intent, &paths)?
+            };
+            Ok((eligible, std::collections::BTreeMap::new()))
+        })
+    } else {
+        crate::checkout::gate::ignored_paths(source, &candidates, source).and_then(
+            |mut eligible| {
+                // Gate refuses a whole batch for one absent path it cannot name,
+                // so a path that can neither be copied nor is there stays out.
+                let paths: Vec<_> = candidates
+                    .iter()
+                    .filter(|path| {
+                        eligible.contains(*path)
+                            || fs::symlink_metadata(destination.join(path)).is_ok()
+                    })
+                    .cloned()
+                    .collect();
+                let provided = crate::checkout::gate::explain_paths(destination, &paths, source)?;
+                eligible.retain(|path| provided.eligible.contains(path));
+                Ok((eligible, provided.owners))
+            },
+        )
+    };
     for (copy, earlier) in copies.iter_mut().zip(&earlier) {
         if copy.outcome != Outcome::Pending || earlier.is_some() {
             continue;
         }
         let Some(path) = &copy.path else { continue };
-        match &eligible {
-            Ok(eligible) if eligible.contains(path) => {}
-            Ok(_) => copy.outcome = Outcome::NotIgnored,
-            Err(message) => fail(
+        match &answers {
+            Ok((eligible, _)) if eligible.contains(path) => {}
+            // Nothing was copied yet, so whatever is there came with the checkout.
+            Ok((_, owners)) => match fs::symlink_metadata(destination.join(path)) {
+                Ok(metadata) => {
+                    let message = provided(owners.get(path), metadata.is_dir());
+                    copy.outcome = Outcome::DestinationExists;
+                    copy.message = Some(crate::workspaces::model::one_line(&message, 1024));
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    copy.outcome = Outcome::NotIgnored;
+                }
+                Err(error) => fail(copy, format!("cannot inspect the destination: {error}")),
+            },
+            Err(error) => fail(
                 copy,
-                format!("cannot check whether Git ignores it: {message}"),
+                format!("cannot check whether Git ignores it: {}", error.message),
             ),
         }
+    }
+}
+
+/// Says that the checkout itself supplies a listed path, and from which Gate
+/// repositories.
+fn provided(owners: Option<&Vec<String>>, directory: bool) -> String {
+    let from = match owners.map(Vec::as_slice) {
+        None | Some([]) => String::new(),
+        Some([owner]) => format!(" from repository {owner}"),
+        Some(owners) => format!(" from repositories {}", owners.join(", ")),
+    };
+    if directory {
+        format!(
+            "the checkout provides its committed files{from}; other files in the folder were not copied"
+        )
+    } else {
+        format!("the checkout provides it{from}")
     }
 }
 

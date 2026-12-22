@@ -5,6 +5,7 @@ pub(crate) mod blockers;
 pub mod branches;
 pub mod discard;
 mod process;
+pub(crate) mod upstream;
 pub use blockers::refusal as removal_refusal;
 pub use process::Git;
 #[cfg(test)]
@@ -577,6 +578,23 @@ pub fn prepare(intent: &Intent, directory: &Binding, recover: bool) -> Result<Re
     }
     git.run(&intent.source.path, &args)?;
     receipt(intent, directory, true)
+}
+
+/// Makes the intent's new branch track the same-named remote branch it was
+/// created from. It writes the configuration file that a worktree addition
+/// locks, so it takes the same turn.
+pub fn track_upstream(intent: &Intent, base: &crate::base::Resolved) -> Result<()> {
+    if !intent.new_branch {
+        return Ok(());
+    }
+    let git = Git::for_intent(intent);
+    let repository = &intent.source.path;
+    let Some(remote) = upstream::remote(&git, repository, &intent.branch, base)? else {
+        return Ok(());
+    };
+    let turn = worktree_turn(&intent.common.path);
+    let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+    upstream::track(&git, repository, &intent.branch, &remote)
 }
 
 /// The turn every worktree addition to one repository, named by its

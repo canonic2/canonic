@@ -155,6 +155,13 @@ fn workspace_reference_retry_preserves_accepted_selection_without_remote() {
         .as_str()
         .unwrap();
     assert_eq!(git(Path::new(checkout), &["rev-parse", "HEAD"]), commit);
+    assert_eq!(
+        git(
+            Path::new(checkout),
+            &["rev-parse", "--symbolic-full-name", "@{upstream}"]
+        ),
+        "refs/remotes/origin/Fix_first"
+    );
     git(&manager.project, &["remote", "remove", "origin"]);
     let replay = settled(&manager, call(&manager.root, &arguments));
     assert_eq!(replay["ok"], true, "{replay}");

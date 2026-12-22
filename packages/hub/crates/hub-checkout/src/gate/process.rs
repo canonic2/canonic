@@ -232,15 +232,25 @@ pub(super) fn timeout_error(args: &[&str], elapsed: Duration, seconds: u64) -> E
         "worktree add" => {
             " Gate may have partially created the checkout. Inspect the retained worktree before recovery."
         }
+        "remote show -r" => " This step only reads the remote's settings, so it is safe to retry.",
         _ => "",
     };
-    Error::new(
+    let repository = match args {
+        ["--json", "remote", "show", "-r", repository, _] => Some(*repository),
+        _ => None,
+    };
+    let subject = repository.map_or_else(String::new, |id| format!(" for repository {id}"));
+    let mut error = Error::new(
         "gate_timeout",
         format!(
-            "Gate {operation} timed out after {} ms (deadline: {seconds} s){recovery}",
+            "Gate {operation}{subject} timed out after {} ms (deadline: {seconds} s).{recovery}",
             elapsed.as_millis()
         ),
-    )
+    );
+    if let Some(repository) = repository {
+        error.context.insert("repository".into(), repository.into());
+    }
+    error
 }
 
 #[expect(
@@ -426,6 +436,17 @@ mod tests {
             operation(&["--json", "remote", "show", "-r", "public", "--private"]),
             "remote show -r"
         );
+    }
+
+    #[test]
+    fn a_remote_check_timeout_names_its_repository_and_says_a_retry_is_safe() {
+        let args = ["--json", "remote", "show", "-r", "public", "--private"];
+        let error = timeout_error(&args, Duration::from_millis(1500), 1);
+        assert_eq!(
+            error.message,
+            "Gate remote show -r for repository public timed out after 1500 ms (deadline: 1 s). This step only reads the remote's settings, so it is safe to retry."
+        );
+        assert_eq!(error.context["repository"], "public");
     }
 
     #[test]

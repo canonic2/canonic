@@ -345,6 +345,10 @@ impl Engine {
             storage::verify(parent)?;
         }
         let receipt = gate::prepare(intent)?;
+        // Before the checkpoint, as for Git: later resumes leave upstreams alone.
+        if let Some(selection) = &operation.attach().selection {
+            gate::track_upstreams(&receipt, &selection.bases)?;
+        }
         let mut store = lock(&self.store)?;
         store.update(|state| {
             let current = &state.operations[&operation.id];

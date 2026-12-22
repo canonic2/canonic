@@ -524,17 +524,14 @@ fn create_copies_listed_ignored_paths_and_removal_deletes_them_unasked() {
             )
         })
         .collect();
-    let copied = |outcome: &str| matches!(outcome, "cloned" | "copied");
     assert_eq!(outcomes.len(), 4, "{outcomes:?}");
-    assert!(
-        copied(&outcomes[0].1) && outcomes[0].0 == ".env",
-        "{outcomes:?}"
-    );
-    assert!(
-        copied(&outcomes[1].1) && outcomes[1].0 == "node_modules",
-        "{outcomes:?}"
-    );
-    assert_eq!(outcomes[2], ("tracked".into(), "not_ignored".into()));
+    for (copy, pattern) in outcomes.iter().zip([".env", "node_modules"]) {
+        assert_eq!(copy.0, pattern, "{outcomes:?}");
+        assert!(matches!(copy.1.as_str(), "cloned" | "copied"), "{copy:?}");
+    }
+    assert_eq!(outcomes[2], ("tracked".into(), "destination_exists".into()));
+    let message = &status["data"]["copies"][2]["message"];
+    assert_eq!(message, "the checkout provides it");
     assert_eq!(outcomes[3], ("vendor".into(), "missing".into()));
     fs::write(
         checkout.join("node_modules/react/index.js"),
