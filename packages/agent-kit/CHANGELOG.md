@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.0
+
+- Run coding agents from Rust applications with host-specific launch arguments, terminal tracking, foreground turns, connected Codex control, workspace trust and MCP approvals. Integrations can observe subagents and track usage.
+- Start model sessions with Claude Code or the Anthropic, Kimi Code and Kimi Platform Messages APIs. Stream replies and return tool results within a conversation.
+- Render and distribute native skills and diagnose agent configuration errors independently of registration.
+- Enable `full` for all integrations, or select individual features on `canonic-agent-kit`. Applications can also depend directly on `canonic-agent-kit-core`, `canonic-agent-kit-sessions`, `canonic-agent-kit-skills` or `canonic-agent-kit-lint`. Existing `canonic_agent_kit` imports continue to work.
+
 ## 0.13.0
 
 - Setup reuses matching project definitions without a local ownership receipt and keeps them unowned, so removal remains refused. Products that need no prompt hook can also reuse a plain stdio definition with the expected command and arguments without granting tool approvals.

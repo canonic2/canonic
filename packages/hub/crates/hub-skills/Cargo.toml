@@ -9,7 +9,7 @@ license-file = "../../../../LICENSE"
 [dependencies]
 hcl = { package = "hcl-rs", version = "0.19.10" }
 regex.workspace = true
-canonic-agent-kit = { path = "../../../agent-kit/crates/agent-kit", version = "0.13.0", features = ["skills"] }
+canonic-agent-kit = { path = "../../../agent-kit/crates/agent-kit", version = "0.14.0", features = ["skills"] }
 unicode-segmentation = "1.13"
 percent-encoding = "2.3"
 pulldown-cmark = { version = "0.13.6", default-features = false }
