@@ -361,7 +361,8 @@ them unchanged.
 
 Agents can propose packs, rules, domain permissions, or folder access. Recurring
 command reviews include sample decisions for the triggering invocation, another
-valid variant, and a nearby request that still asks or is denied. Compare the
+valid variant unless the rule allows one fixed command, and a nearby request
+that still asks or is denied. Compare the
 samples and scope to the operation you want covered. The agent prepares the
 change and requests approval in the conversation.
 Accept applies it; decline rejects it. Cancellation, disconnection, a host that

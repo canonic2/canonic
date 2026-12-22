@@ -157,8 +157,9 @@ Fetching pages from one documentation host. List each subdomain:
    Deny boundary. Each check takes the same `input` and `context` as an argv
    `policy_evaluate` call plus an `expected` decision. Use the observed variants
    and `review_ids` from `suggestion_list` when available. Include two observed
-   Allow variants for each linked family with multiple variants. A proposal
-   supports 3–33 checks within 16 KiB.
+   Allow variants for each linked family with multiple variants. For a fixed
+   command with `exact` arguments, use the invocation and two boundaries. A
+   proposal supports 3–33 checks within 16 KiB.
 2. Preview any full shell requests and additional contexts with `policy_evaluate`
    and the proposal's `after_candidate_id`. If the scope is wrong, withdraw the
    proposal before preparing a correction.
@@ -171,8 +172,8 @@ Fetching pages from one documentation host. List each subdomain:
 - Validation error: correct the rule as the message says and propose again.
 - Declined: continue without the rule. Do not propose it again or a broader
   one unless the user asks.
-- `stale_revision`: the policy changed; check it again and prepare a new
-  proposal.
+- `stale_revision`: the policy changed; check it again and submit the change
+  again, with a new `idempotency_key` if the first call set one.
 - Abandoned proposal: close it with `policy_withdraw`.
 
 ## More detail

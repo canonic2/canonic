@@ -225,7 +225,7 @@ pub fn offer(arguments: &Value) -> String {
 /// No executable policy is guessed from one command. The agent reviews its
 /// effects and the documented grammar before authoring a reusable rule.
 pub const COMMAND_OFFER: &str = "policy_propose links review_ids to a grouped review; policy_apply requires apply_arguments unchanged. Observed commands do not establish the safety of scripts, lifecycle hooks or other argument variants. Decline or cancellation ends the offer.";
-pub const RECURRING_COMMAND_GUIDANCE: &str = "policy_propose supports packs and bounded custom rules. Supplied command_checks require 3-33 examples within 16 KiB: two different allowed argument vectors and one Ask or Deny boundary. Linked families with multiple observed variants require two observed Allow variants. Optional rule-design workflow: skill://shield/custom-rules/SKILL.md.";
+pub const RECURRING_COMMAND_GUIDANCE: &str = "policy_propose supports packs and bounded custom rules. Supplied command_checks require 3-33 examples within 16 KiB: two different allowed argument vectors (one when every Allow rule has exact arguments and no pack changes) and one Ask or Deny boundary. Linked families with multiple observed variants require two observed Allow variants. Optional rule-design workflow: skill://shield/custom-rules/SKILL.md.";
 
 fn excerpt(text: &str) -> String {
     let mut short: String = text.chars().take(120).collect();

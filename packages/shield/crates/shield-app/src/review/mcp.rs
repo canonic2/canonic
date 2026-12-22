@@ -1528,7 +1528,7 @@ fn static_fields(error: &Error) -> Option<(&'static str, &'static str)> {
         ),
         Error::StaleSnapshot => (
             "stale_revision",
-            "Policy or review context changed. Call status for fresh handles and reassess. Re-propose any still-needed change with a new idempotency_key for fresh review. For a preparation task, submit the original concrete changes instead of the old preparation_task_id",
+            "Policy or review context changed. Call status for fresh handles and reassess. Re-propose any still-needed change for fresh review, with a new idempotency_key if the original call set one. For a preparation task, submit the original concrete changes instead of the old preparation_task_id",
         ),
         Error::StateRecreated => (
             "state_recreated",

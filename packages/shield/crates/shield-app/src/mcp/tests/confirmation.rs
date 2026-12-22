@@ -1021,16 +1021,14 @@ fn a_policy_change_while_the_form_is_open_makes_acceptance_stale() {
         "{error}"
     );
 
-    let mut retry = rule("acme-read", "acme");
-    let replay = transport.call(json!(5), "policy_propose", &retry);
-    let replay = &replay["result"]["structuredContent"]["data"];
-    assert_eq!(replay["proposal_id"], args["proposal_id"], "{replay}");
-    assert_eq!(replay["status"], "stale");
-    assert!(replay["apply_arguments"].is_null());
-
-    retry["idempotency_key"] = json!("fresh-acme-read");
-    let fresh = propose(&transport, json!(6), &retry);
+    // The same call prepares the change again on the current files, and
+    // repeating it recovers that pending proposal instead of the closed one.
+    let retry = rule("acme-read", "acme");
+    let fresh = propose(&transport, json!(5), &retry);
+    assert!(fresh.is_object(), "{fresh}");
     assert_ne!(fresh["proposal_id"], args["proposal_id"]);
+    let repeated = propose(&transport, json!(6), &retry);
+    assert_eq!(repeated["proposal_id"], fresh["proposal_id"]);
     let form = transport.call(json!(7), "policy_apply", &fresh);
     assert_eq!(form["method"], "elicitation/create", "{form}");
     assert_eq!(project.revision(), current);
@@ -1042,6 +1040,29 @@ fn a_policy_change_while_the_form_is_open_makes_acceptance_stale() {
         rules.contains("acme-read") && rules.contains("acme-other"),
         "{rules}"
     );
+}
+
+#[test]
+fn an_explicit_key_keeps_its_stale_proposal_and_a_declined_change_is_not_prepared_again() {
+    let (transport, project, declined) = prepared(Some("claude"), &capabilities(FORM));
+    let form = transport.call(json!(3), "policy_apply", &declined);
+    let response = transport.request(&answer(&form, &json!({"action":"decline"})));
+    assert_eq!(error_code(&response), "approval_declined", "{response}");
+    let mut keyed = rule("acme-keyed", "keyed");
+    keyed["idempotency_key"] = json!("acme-keyed");
+    let stale = propose(&transport, json!(4), &keyed);
+    let other = propose(&transport, json!(5), &rule("acme-other", "other"));
+    commit_elsewhere(&project, &other);
+    for (id, arguments, original, status) in [
+        (6, rule("acme-read", "acme"), &declined, "rejected"),
+        (7, keyed, &stale, "stale"),
+    ] {
+        let replay = transport.call(json!(id), "policy_propose", &arguments);
+        let replay = &replay["result"]["structuredContent"]["data"];
+        assert_eq!(replay["proposal_id"], original["proposal_id"], "{replay}");
+        assert_eq!(replay["status"], status, "{replay}");
+        assert!(replay["apply_arguments"].is_null(), "{replay}");
+    }
 }
 
 #[test]

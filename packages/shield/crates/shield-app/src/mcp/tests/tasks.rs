@@ -235,32 +235,69 @@ fn preparation_tasks_refuse_invalid_rules_before_creating_a_task() {
     let rule = json!({"id":"acme-trusted","decision":"allow","trust_execution":true,
         "conditions":{"domain":"argv","executable":"node","cwd":{"within":{"root":"project"}},
             "arguments":{"kind":"sequence","prefix":[{"regex":"^scripts/[a-z]+\\.mjs$"}],"rest":{"kind":"any"}}}});
-    for (id, change, reason) in [
+    let acme = |arguments: Value| {
+        json!({"kind":"rule_add","rule":{"id":"acme-checks","decision":"allow",
+            "conditions":{"domain":"argv","executable":"acme","arguments":arguments}}})
+    };
+    let check = |argument: &str, expected: &str| {
+        json!({"input":{"kind":"argv","executable":"acme","arguments":[argument],"original_input":{}},
+            "context":{"cwd":project.review.project_root},"expected":expected})
+    };
+    for (id, change, checks, reason) in [
         (
             2,
             json!({"kind":"rule_add","rule":rule}),
+            json!([]),
             "trust_execution requires an Allow argv rule",
         ),
         (
             3,
             json!({"kind":"access_path_add","access":"read","path":"../acme-sibling","layer":"local"}),
+            json!([]),
             "access paths require unique absolute roots",
         ),
         (
             4,
             json!({"kind":"rule_edit","rule_id":"acme-old","rule":{"id":"acme-new","decision":"allow",
                 "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}}}),
+            json!([]),
             "rule edit cannot change identity",
         ),
         (
             5,
-            json!({"kind":"rule_add","rule":{"id":"acme-regex","decision":"allow",
-                "conditions":{"domain":"argv","executable":"acme",
-                    "arguments":{"kind":"sequence","prefix":[{"regex":"("}],"rest":{"kind":"any"}}}}}),
+            acme(json!({"kind":"sequence","prefix":[{"regex":"("}],"rest":{"kind":"any"}})),
+            json!([]),
             "invalid regex",
         ),
+        // One allowed vector for a rule that covers several.
+        (
+            6,
+            acme(
+                json!({"kind":"sequence","prefix":[{"one_of":["test","verify"]}],"rest":{"kind":"none"}}),
+            ),
+            json!([
+                check("test", "allow"),
+                check("test", "allow"),
+                check("write", "ask")
+            ]),
+            "two different allowed argument vectors",
+        ),
+        // No boundary, which even a fixed command needs.
+        (
+            7,
+            acme(json!({"kind":"exact","values":["test"]})),
+            json!([
+                check("test", "allow"),
+                check("test", "allow"),
+                check("test", "allow")
+            ]),
+            "one Ask or Deny boundary",
+        ),
     ] {
-        let arguments = json!({"change":change,"idempotency_key":format!("acme-invalid-{id}")});
+        let mut arguments = json!({"change":change,"idempotency_key":format!("acme-invalid-{id}")});
+        if checks != json!([]) {
+            arguments["command_checks"] = checks;
+        }
         let refused = transport.request(&modern(
             id,
             "tools/call",
@@ -286,6 +323,28 @@ fn preparation_tasks_refuse_invalid_rules_before_creating_a_task() {
             .join(".shield/state/preparation-tasks")
             .exists()
     );
+}
+
+#[test]
+fn preparation_tasks_accept_one_allowed_vector_for_a_fixed_command() {
+    let (server, project) = fixture(Some("claude"));
+    let jobs = server.preparations.clone();
+    let transport = connect(server);
+    let check = |arguments: &[&str], expected: &str| {
+        json!({"input":{"kind":"argv","executable":"acme","arguments":arguments,"original_input":{}},
+            "context":{"cwd":project.review.project_root},"expected":expected})
+    };
+    let args = json!({"change":{"kind":"rule_add","rule":{"id":"acme-fixed","decision":"allow",
+            "conditions":{"domain":"argv","executable":"acme",
+                "arguments":{"kind":"exact","values":["release","notes"]}}}},
+        "command_checks":[check(&["release","notes"], "allow"),
+            check(&["release"], "ask"), check(&["release","notes","--write"], "ask")]});
+    let task = completed_task(&transport, &jobs, 2, &args);
+    let revision = project.revision();
+    accept_task_review(&transport, &task, 4, || {
+        assert_eq!(project.revision(), revision);
+    });
+    assert_ne!(project.revision(), revision);
 }
 
 #[test]
@@ -371,6 +430,65 @@ fn preparation_tasks_same_arguments_prepare_again_after_another_change_is_applie
             reviewed["result"]["structuredContent"]["data"]["apply_arguments"].is_object(),
             "{reviewed}"
         );
+    }
+}
+
+/// Restoring the files an unkeyed task was prepared from selects that task
+/// again, whose first review the change in between already closed.
+#[test]
+fn preparation_tasks_review_again_after_the_policy_files_change_and_return() {
+    for explicit in [false, true] {
+        let (server, project) = fixture(Some("claude"));
+        let jobs = server.preparations.clone();
+        let transport = connect(server);
+        let mut args = rule("acme-returning", "acme");
+        if explicit {
+            args["idempotency_key"] = json!("acme-returning");
+        }
+        let task = completed_task(&transport, &jobs, 2, &args);
+        let review = |id: i64| {
+            let reviewed = transport.call(
+                json!(id),
+                "policy_propose",
+                &json!({"preparation_task_id":task}),
+            );
+            reviewed["result"]["structuredContent"]["data"].clone()
+        };
+        let first = review(4);
+        assert!(first["apply_arguments"].is_object(), "{first}");
+
+        let original = project.revision();
+        let shield = std::path::Path::new(&project.review.project_root).join(".shield");
+        let config = shield.join("config.local.yml");
+        let rules = shield.join("rules.local.yml");
+        let local = json!({"id":"acme-local","decision":"allow","conditions":{"domain":"argv",
+            "executable":"acme-local","arguments":{"kind":"any"}}});
+        let document = crate::policy::rules::document(&[local]).unwrap();
+        std::fs::write(&rules, document.to_string()).unwrap();
+        std::fs::write(&config, "schema_version: 1\nrules: rules.local.yml\n").unwrap();
+        assert_ne!(project.revision(), original);
+        // A saved proposal records the first one as stale.
+        let other = transport.call(json!(5), "policy_propose", &rule("acme-other", "other"));
+        assert_eq!(other["result"]["isError"], false, "{other}");
+        std::fs::remove_file(&config).unwrap();
+        std::fs::remove_file(&rules).unwrap();
+        assert_eq!(project.revision(), original);
+
+        let repeated = transport.request(&modern(
+            6,
+            "tools/call",
+            json!({"name":"policy_propose","arguments":args}),
+        ));
+        assert_eq!(repeated["result"]["taskId"], task, "{repeated}");
+        let again = review(7);
+        if explicit {
+            assert_eq!(again["proposal_id"], first["proposal_id"], "{again}");
+            assert_eq!(again["status"], "stale", "{again}");
+        } else {
+            assert_ne!(again["proposal_id"], first["proposal_id"], "{again}");
+            assert!(again["apply_arguments"].is_object(), "{again}");
+            assert_eq!(review(8)["proposal_id"], again["proposal_id"]);
+        }
     }
 }
 

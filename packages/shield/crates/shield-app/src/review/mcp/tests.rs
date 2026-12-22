@@ -2156,7 +2156,7 @@ fn structured_error_messages_name_their_recovery() {
         (
             Error::StaleSnapshot,
             "stale_revision",
-            "Re-propose any still-needed change with a new idempotency_key",
+            "with a new idempotency_key if the original call set one",
         ),
         (Error::Cancelled, "cancelled", "Inspect current state"),
         (
