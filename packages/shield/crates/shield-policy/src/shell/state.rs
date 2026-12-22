@@ -15,9 +15,11 @@ pub(super) struct State {
     pub(super) cwd_success: Option<super::cwd::Set>,
     pub(super) cwd_failure: Option<super::cwd::Set>,
     pub(super) filesystem_unknown: bool,
-    /// Every mutation behind `filesystem_unknown` was a literal `mkdir`, which
-    /// only adds real directories: no link, rename or removal.
-    pub(super) directories_only: bool,
+    /// A mutation may have linked, renamed or removed a path. A literal `mkdir`
+    /// or an opened output adds only real directories and files.
+    pub(super) links_changed: bool,
+    /// A literal `mkdir` ran, so a missing `cd` target may exist by then.
+    pub(super) directories_created: bool,
     /// Every mutation behind `filesystem_unknown` was a literal sed edit in
     /// place that creates nothing: it only renames regular files over names
     /// that exist, so no absent name appears.
@@ -47,18 +49,24 @@ pub(super) struct FunctionBinding {
 impl State {
     pub(super) fn for_request(
         cwd: &str,
+        spelling: Option<&String>,
         environment: Option<&BTreeMap<String, String>>,
         host_home: Option<&String>,
         dialect: Dialect,
     ) -> Self {
         let mut state = Self::default();
+        let reported = environment.and_then(|environment| environment.get("PWD"));
+        let logical = match reported {
+            Some(reported) => Some(reported).filter(|reported| reported.as_str() == cwd),
+            // Cleaning a `..` that follows a link would name another folder.
+            None => spelling.filter(|spelling| !super::cwd::has_parent(spelling)),
+        };
         state.cwd_paths.push(super::cwd::Directory {
             physical: cwd.into(),
             previous: None,
-            logical: environment
-                .and_then(|environment| environment.get("PWD"))
-                .filter(|reported| reported.as_str() == cwd)
-                .cloned(),
+            // A different PWD may be stale or name this folder through a link.
+            aliased: logical.is_none() && (reported.is_some() || spelling.is_some()),
+            logical: logical.cloned(),
         });
         // Shells set IFS at startup rather than importing it from the environment.
         state
@@ -96,12 +104,11 @@ impl State {
         self.set_directories(directories);
         self.cwd_success = Some(success);
         self.cwd_failure = Some(failure);
-        self.directories_only = (self.directories_only || !self.filesystem_unknown)
-            && (other.directories_only || !other.filesystem_unknown);
+        self.links_changed |= other.links_changed;
+        self.directories_created |= other.directories_created;
         self.edits_only = (self.edits_only || !self.filesystem_unknown)
             && (other.edits_only || !other.filesystem_unknown);
         self.filesystem_unknown |= other.filesystem_unknown;
-        self.directories_only &= self.filesystem_unknown;
         self.edits_only &= self.filesystem_unknown;
         self.environment_unknown |= other.environment_unknown;
         if self.brace_expansion != other.brace_expansion {

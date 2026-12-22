@@ -330,8 +330,11 @@ fn windows_drive_paths_resolve_in_every_git_bash_spelling() {
                 "{source}: {value}"
             );
             assert_eq!(acme[0]["decision"], "allow", "{source}: {value}");
+            let leading = shell::leading_folder(&source, Dialect::Bash).unwrap();
+            assert_eq!(leading.canonicalize().unwrap(), base.join("sub"));
         }
     }
+    assert_eq!(shell::leading_folder("cd /tmp", Dialect::Bash), None);
     // A folder outside the project is known, and refused as such.
     let outside = assert_fs::TempDir::new().unwrap();
     let source = format!("cd '{}' && acme read", outside.path().display());
@@ -542,7 +545,185 @@ fn logical_and_physical_cd_preserve_symlink_parent_semantics() {
         &evaluator(),
     )
     .unwrap();
-    assert_eq!(commands(&unknown, "acme")[0]["context"]["cwd_known"], false);
+    // Without a reported PWD the resolved folder is the shell's own spelling.
+    assert_eq!(commands(&unknown, "acme")[0]["cwd"], base.to_str().unwrap());
+    assert_eq!(commands(&unknown, "acme")[0]["context"]["cwd_known"], true);
+}
+
+#[cfg(unix)]
+#[test]
+fn implicit_parent_cd_resolves_only_where_both_shell_modes_agree() {
+    let root = fixture();
+    let base = root.path().canonicalize().unwrap();
+    std::fs::create_dir_all(base.join("packages/app/src")).unwrap();
+    std::fs::create_dir_all(base.join("physical/deep")).unwrap();
+    std::fs::create_dir(base.join("deep")).unwrap();
+    std::os::unix::fs::symlink(base.join("physical/deep"), base.join("alias")).unwrap();
+    std::os::unix::fs::symlink(base.join("packages"), base.join("near")).unwrap();
+    let run = |source: &str, cwd: &std::path::Path, spelling: Option<&std::path::Path>| {
+        let files = crate::location::WorkingFiles {
+            shell_folder: spelling.map(|path| path.to_str().unwrap().to_owned()),
+            ..Default::default()
+        };
+        shell::analyze_with_working_files(
+            source,
+            Dialect::Bash,
+            cwd.to_str().unwrap(),
+            None,
+            base.to_str().unwrap(),
+            &evaluator(),
+            &|| Ok(()),
+            Some(&files),
+        )
+        .unwrap()
+    };
+    let app = base.join("packages/app");
+    for (source, cwd, spelling, expected) in [
+        ("cd ../.. && acme read", &app, None, base.clone()),
+        (
+            "cd .. && cd app/src && acme read",
+            &app,
+            None,
+            app.join("src"),
+        ),
+        ("cd src/.. && acme read", &app, None, app.clone()),
+        ("cd . && cd ../.. && acme read", &app, None, base.clone()),
+        (
+            "cd ./src && cd ../../.. && acme read",
+            &app,
+            None,
+            base.clone(),
+        ),
+        // Both spellings of a linked start share this parent.
+        (
+            "cd .. && acme read",
+            &base.join("packages"),
+            Some(base.join("near")),
+            base.clone(),
+        ),
+        // Cleaning this spelling would name the project's own `deep`.
+        (
+            "cd ./deep && acme read",
+            &base.join("physical"),
+            Some(base.join("alias/..")),
+            base.join("physical/deep"),
+        ),
+    ] {
+        let value = run(source, cwd, spelling.as_deref());
+        let acme = commands(&value, "acme");
+        assert_eq!(acme[0]["context"]["cwd_known"], true, "{source}: {value}");
+        assert_eq!(
+            acme[0]["cwd"],
+            expected.to_str().unwrap(),
+            "{source}: {value}"
+        );
+    }
+    for (source, cwd, spelling) in [
+        ("cd ../missing && acme read", &app, None),
+        ("cd ./alias && cd .. && acme read", &base, None),
+        ("cd ./alias && cd . && cd .. && acme read", &base, None),
+        (
+            "cd .. && acme read",
+            &base.join("physical/deep"),
+            Some(base.join("alias")),
+        ),
+        ("PWD=/elsewhere; cd .. && acme read", &app, None),
+        ("ln -s x y; cd .. && acme read", &app, None),
+    ] {
+        let value = run(source, cwd, spelling.as_deref());
+        assert_eq!(
+            commands(&value, "acme")[0]["context"]["cwd_known"],
+            false,
+            "{source}: {value}"
+        );
+        assert_ne!(value["decision"], "allow", "{source}: {value}");
+    }
+}
+
+#[test]
+fn cd_after_an_opened_output_resolves_like_without_it() {
+    let root = fixture();
+    let base = root.path().canonicalize().unwrap();
+    for source in [
+        "cat > ./new.txt <<'EOF'\nAcme\nEOF\ncd ./sub && acme read",
+        "printf text > new.txt && cd -P -- ./sub && acme read",
+        "printf text >> note.txt; mkdir made; cd ./sub && acme read",
+        "mkdir made; printf text > made/new.txt; cd ./sub && acme read",
+        "printf text > new.txt; (echo text); cd ./sub && acme read",
+        "(printf text > new.txt); cd ./sub && acme read",
+        "(true && { printf text > new.txt; exit; }); cd ./sub && acme read",
+    ] {
+        let value = analyze(source, root.path());
+        let acme = commands(&value, "acme");
+        assert_eq!(acme[0]["context"]["cwd_known"], true, "{source}: {value}");
+        assert_eq!(
+            acme[0]["cwd"],
+            base.join("sub").to_str().unwrap(),
+            "{source}: {value}"
+        );
+        assert_eq!(acme[0]["decision"], "allow", "{source}: {value}");
+    }
+    for source in [
+        // Only `mkdir` can create the folder a missing target names.
+        "printf text > new.txt; cd ./missing && acme read",
+        "printf text > new.txt; ln -s .. other; cd ./sub && acme read",
+        "ln -s .. other; printf text > new.txt; cd ./sub && acme read",
+        "(ln -s .. other); cd ./sub && acme read",
+        "(true && { ln -s .. other; exit; }); cd ./sub && acme read",
+    ] {
+        let value = analyze(source, root.path());
+        assert_eq!(
+            commands(&value, "acme")[0]["context"]["cwd_known"],
+            false,
+            "{source}: {value}"
+        );
+    }
+}
+
+#[test]
+fn a_piped_command_after_cd_keeps_its_folder_and_output() {
+    let root = fixture();
+    let base = root.path().canonicalize().unwrap();
+    // Git Bash commands name a drive path, without the prefix Windows adds here.
+    let base = base.to_str().unwrap().trim_start_matches(r"\\?\");
+    let source = format!("cd '{base}/sub' && acme read | acme read > '{base}/found.txt'");
+    let value = analyze(&source, root.path());
+    assert_eq!(value["decision"], "allow", "{value}");
+    for acme in commands(&value, "acme") {
+        assert_eq!(acme["context"]["cwd_known"], true, "{value}");
+    }
+}
+
+#[test]
+fn leading_folder_names_only_an_absolute_cd_that_runs_first() {
+    let root = fixture();
+    let base = root.path().to_str().unwrap().to_owned();
+    for source in [
+        format!("cd '{base}'"),
+        format!("cd -P -- '{base}' && acme read | sort"),
+        format!("cd '{base}'; acme read"),
+    ] {
+        let found = shell::leading_folder(&source, Dialect::Bash);
+        assert_eq!(found.as_deref(), Some(root.path()), "{source}");
+        assert_eq!(shell::leading_folder(&source, Dialect::Powershell), None);
+    }
+    for source in [
+        "acme read".to_owned(),
+        "cd ./sub && acme read".into(),
+        "cd \"$HOME\" && acme read".into(),
+        format!("cd '{base}' | acme read"),
+        // `||` runs its right side when the `cd` fails too.
+        format!("cd '{base}' && acme read || acme write"),
+        format!("cd '{base}' > out && acme read"),
+        format!("acme read; cd '{base}'"),
+        format!("(cd '{base}'); acme read"),
+    ] {
+        assert_eq!(
+            shell::leading_folder(&source, Dialect::Bash),
+            None,
+            "{source}"
+        );
+    }
 }
 
 #[cfg(unix)]

@@ -50,9 +50,9 @@ impl Frame {
         self.kind == Kind::Loop
     }
 
-    /// Whether a path that left this scope early may have changed files.
-    pub(super) fn changed_filesystem(&self) -> bool {
-        self.exits.iter().any(|(_, exit)| exit.filesystem_unknown)
+    /// The state of each path that left this scope early.
+    pub(super) fn exit_states(&self) -> impl Iterator<Item = &State> {
+        self.exits.iter().map(|(_, exit)| exit)
     }
 
     pub(super) fn merge(self, state: &mut State) {

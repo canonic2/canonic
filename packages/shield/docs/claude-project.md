@@ -345,14 +345,17 @@ change retains unresolved handling for directory search; `./` targets bypass
 that search. Unreported shell-local directory-search settings are outside the
 shell preview contract.
 `||` retains the failure directory, and `;` checks both possibilities. Logical
-and physical `-L`/`-P` behavior follows observed symlinks. Unknown environment,
+and physical `-L`/`-P` behavior follows observed symlinks. A plain `cd ../..`
+resolves when both give the same folder; after a `cd` through a link they can
+differ, so use an absolute path there. Unknown environment,
 directory shortcuts and preceding unclassified filesystem changes retain
 conservative handling; returning to a path after an unresolved change does not
 restore known context. A folder that `cd` has already reached stays known
 after later commands that may change files, as the starting folder does, so
 `cd packages/ui && acme build && git -C ../.. status` resolves `../..` from
 `packages/ui`. A `cd` after such a command stays unresolved, `cd .` included,
-unless the only change was a plain `mkdir`. Explanations show the cwd used for each operation.
+unless the only changes were a plain `mkdir` or files written by a redirect,
+as in `cat > notes.md <<'EOF'`. Explanations show the cwd used for each operation.
 Heredocs and here-strings supply inline data without an extra approval requirement.
 The command, output destinations, substitutions and shell interpreter bodies
 still follow their own policy checks, so writing a quoted heredoc to an approved

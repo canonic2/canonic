@@ -9,6 +9,7 @@ fn control_capture_charges_long_paths_in_every_directory_endpoint() {
                 previous: Some(format!("/previous/{number}/{}", "z".repeat(4000))),
                 physical: format!("/{number}/{}", "x".repeat(4000)),
                 logical: Some(format!("/alias/{number}/{}", "y".repeat(4000))),
+                aliased: false,
             })
             .collect(),
         ..State::default()

@@ -218,6 +218,7 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         evaluator,
         working_files,
         direct_node,
+        other_folders: Vec::new(),
         root_argv: if matches!(dialect, Dialect::Bash | Dialect::Posix)
             && matches!(tree, Node::Sequence { .. } | Node::Binary { .. })
             && direct_command_list(&tree)
@@ -252,7 +253,8 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         exit_bytes: 0,
     };
     let host_home = working_files.and_then(|files| files.shell_home.as_ref());
-    let mut state = State::for_request(cwd, environment, host_home, dialect);
+    let spelling = working_files.and_then(|files| files.shell_folder.as_ref());
+    let mut state = State::for_request(cwd, spelling, environment, host_home, dialect);
     let decision = analysis.visit(&tree, &mut state, 0)?;
     checkpoint()?;
     let result = Report::new(
@@ -271,6 +273,17 @@ pub(crate) fn analyze_versioned_report_with_working_files(
     )?;
     budget::measure(&result, budget::MAX_EVIDENCE_BYTES, checkpoint)?;
     Ok(result)
+}
+
+/// The absolute folder a POSIX command changes to before anything else runs,
+/// in a list joined by `&&` or `;`. The folder it starts in doesn't matter then.
+#[must_use]
+pub fn leading_folder(source: &str, dialect: Dialect) -> Option<std::path::PathBuf> {
+    if !matches!(dialect, Dialect::Bash | Dialect::Posix) {
+        return None;
+    }
+    validate_source(source).ok()?;
+    cwd::leading_folder(&parse_source(source, dialect, &|| Ok(())).ok()?)
 }
 
 fn validate_source(source: &str) -> Result<(), Error> {
@@ -373,6 +386,8 @@ struct Analysis<'a> {
     root_argv: Option<RootArgv>,
     /// Commands run by a trusted launched program, outside the host's view.
     trusted_launch_script: bool,
+    /// Where the visited command may run instead, if an earlier `cd` can fail.
+    other_folders: Vec<std::path::PathBuf>,
     checkpoint: &'a dyn Fn() -> Result<(), Error>,
     context: Request,
     directories: crate::location::directory::Directories,
@@ -1595,6 +1610,7 @@ impl Analysis<'_> {
             scope.absences_hold = (!scope.filesystem_unknown || scope.absences_hold)
                 && (!state.filesystem_unknown || state.edits_only);
             scope.filesystem_unknown |= state.filesystem_unknown;
+            scope.other_folders.clone_from(&self.other_folders);
             if piped {
                 scope.stdin = crate::location::StdinSource::Pipe;
             }

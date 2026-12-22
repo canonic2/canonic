@@ -1,5 +1,9 @@
 //! Trusted integration observations, never deserialized from tool input.
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StdinSource {
@@ -34,6 +38,9 @@ pub struct WorkingFiles {
     /// `HOME` as the agent host exports it to its hooks and shells. Tilde and
     /// `$HOME` expansion keep this spelling, unlike the resolved `home`.
     pub shell_home: Option<String>,
+    /// The working folder as the agent host spells it, when that differs from
+    /// the resolved one because it goes through a link.
+    pub shell_folder: Option<String>,
     /// The native HTTP environment, which can change a literal fetch.
     /// Previews have no native observation, even when they have path scope.
     pub http_environment: Option<crate::http_client::Environment>,
@@ -52,12 +59,30 @@ pub struct WorkingFiles {
     /// A loop around this operation can run it again after its later steps, so
     /// a name observed absent may exist by then.
     pub repeated: bool,
+    /// The other folders this operation may run in, when that depends on
+    /// whether an earlier `cd` succeeded.
+    pub other_folders: Vec<PathBuf>,
     /// The adapter verified a names-only host file search.
     pub file_search: FileSearch,
     pub stdin: StdinSource,
 }
 
 impl WorkingFiles {
+    /// The value of [`Self::shell_folder`] for the folder a host reports. A
+    /// shell's `cd ..` can name another parent there than the resolved folder's.
+    #[must_use]
+    pub fn linked_folder(cwd: &str) -> Option<String> {
+        let resolved = Path::new(cwd).canonicalize().ok()?;
+        let same = if cfg!(windows) {
+            // Windows resolves to a `\\?\` path in the case stored on disk.
+            let native = |path: &str| path.trim_start_matches(r"\\?\").replace('/', r"\");
+            native(resolved.to_str()?).eq_ignore_ascii_case(&native(cwd))
+        } else {
+            resolved == Path::new(cwd)
+        };
+        (!same).then(|| cwd.to_owned())
+    }
+
     pub fn observe_environment(&mut self, names: impl Iterator<Item = String>) {
         Arc::make_mut(self.nonempty_environment.get_or_insert_with(Arc::default)).extend(names);
     }

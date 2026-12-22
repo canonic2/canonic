@@ -307,6 +307,30 @@ fn disabled_enforcement_still_refuses_forged_authority_and_operator_commands() {
     assert_eq!(after["session_grants"], before["session_grants"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn disabled_enforcement_follows_linked_and_deleted_working_folders() {
+    let (root, mut context) = fixture();
+    context.agent = Some("claude".into());
+    let connection = review::mcp::Connection::new("acme-linked-pause".into());
+    confirm_mode(&context, &connection, "disable");
+    let at = |cwd: &Path, source: &str| {
+        let input = json!({"command":source});
+        let mut host = native_host(root.path(), "claude", "PreToolUse", "Bash", &input);
+        host["cwd"] = json!(cwd);
+        translate(root.path(), "claude", &serde_json::to_vec(&host).unwrap())
+    };
+    // The shell may keep the link's spelling, whose parent is the project.
+    let folder = root.path().join("nested/app");
+    fs::create_dir_all(&folder).unwrap();
+    let link = root.path().join("app-link");
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    let linked = at(&link, "cd .. && printf x > .shield/config.yml");
+    assert_eq!(denial_decision(&linked), "deny", "{linked}");
+    let gone = at(&root.path().join("deleted"), "printf x > notes.txt");
+    assert!(gone.to_string().contains("no longer exists"), "{gone}");
+}
+
 #[test]
 fn disabled_enforcement_leaves_partly_analyzed_commands_to_the_host() {
     let (root, mut context) = fixture();

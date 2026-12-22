@@ -263,6 +263,9 @@ fn describe_unavailable_resource(resource: &Value) -> Option<String> {
         "absence_unverified" => {
             "does not exist, and another operation in this request could create it. Correct or drop the path, or run the read as its own command."
         }
+        "folder_uncertain" => {
+            "does not exist in one of the folders this command may run in, because an earlier `cd` in this request can fail. Join the command to that `cd` with `&&`, use an absolute path, or run the read as its own command."
+        }
         "edit_input_absent" => {
             "does not exist, and this edit or another operation could create it before it is edited in place. Correct or drop the path."
         }
@@ -547,6 +550,11 @@ mod tests {
             message.contains("run the read as its own command"),
             "{message}"
         );
+        explanation["requirement_checks"][0]["evidence"]["resource"]["code"] =
+            json!("folder_uncertain");
+        let message = resource_failure(&explanation).unwrap();
+        assert!(message.contains("earlier `cd`"), "{message}");
+        assert!(!message.contains("could create it"), "{message}");
         for path in ["\nforged", "`forged`", ""] {
             explanation["requirement_checks"][0]["evidence"]["resource"]["path"] = json!(path);
             assert!(resource_failure(&explanation).is_none());

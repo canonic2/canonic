@@ -131,6 +131,9 @@ fn claude_scope_conflicts_fixture() {
     let path = Path::new(&std::env::var_os("CLAUDE_CONFIG_DIR").unwrap()).join(".claude.json");
     let project = root.path().canonicalize().unwrap();
     assert_permitted(&scope_call(root.path(), root.path(), "claude"), "claude");
+    // An MCP call uses no working folder, so a deleted one doesn't matter.
+    let deleted = root.path().join("deleted");
+    assert_permitted(&scope_call(root.path(), &deleted, "claude"), "claude");
     for value in [
         json!({"projects":{project.to_str().unwrap():{"mcpServers":{"acme":{"type":"http","url":"https://other.example.com/mcp"}}}}}),
         // Even identical entries in another scope require explicit resolution.

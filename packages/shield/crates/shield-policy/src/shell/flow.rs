@@ -18,10 +18,19 @@ impl Analysis<'_> {
         {
             let mut joined: Option<State> = None;
             let mut decision = Decision::Allow;
-            for directory in state.cwd_paths.clone() {
+            for directory in &state.cwd_paths {
                 let mut branch = state.clone();
-                branch.cwd_paths = vec![directory];
-                decision = decision.max(self.visit(node, &mut branch, depth)?);
+                branch.cwd_paths = vec![directory.clone()];
+                let others = state
+                    .cwd_paths
+                    .iter()
+                    .filter(|other| other.physical != directory.physical)
+                    .map(|other| other.physical.clone().into())
+                    .collect();
+                let enclosing = std::mem::replace(&mut self.other_folders, others);
+                let visited = self.visit(node, &mut branch, depth);
+                self.other_folders = enclosing;
+                decision = decision.max(visited?);
                 if let Some(joined) = &mut joined {
                     joined.join(&branch);
                 } else {
@@ -130,9 +139,7 @@ impl Analysis<'_> {
                 if *subshell {
                     let mut isolated = state.clone();
                     let decision = self.isolated(body, &mut isolated, depth + 1)?;
-                    if isolated.filesystem_unknown {
-                        state.filesystem_mutation();
-                    }
+                    state.subshell_effects(&isolated);
                     state.command_outcomes();
                     Ok(decision)
                 } else {
@@ -341,12 +348,10 @@ impl Analysis<'_> {
         let result = self.visit(node, state, depth);
         // A path that exits ends only this process. The files it changed
         // outlive it, unlike its variables and directory.
-        if self
-            .frames
-            .pop()
-            .is_some_and(|frame| frame.changed_filesystem())
-        {
-            state.filesystem_mutation();
+        if let Some(frame) = self.frames.pop() {
+            for exit in frame.exit_states() {
+                state.subshell_effects(exit);
+            }
         }
         result
     }
