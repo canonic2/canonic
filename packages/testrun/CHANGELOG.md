@@ -1,5 +1,35 @@
 # Testrun changelog
 
+## 0.27.0
+
+### Several items in one call
+
+- Act on up to 64 items in one command: repeat `--target`, or pass several values to commands such as `app install`, `app uninstall`, `preview stop`, `recording stop`, `cancel`, `browser doctor` and `build cancel`. MCP tools accept matching arrays such as `targetIds`, `appIds` and `recordingIds`. Items run in parallel, results keep the order you gave, and one failure does not undo the others. Single-item calls return the same results as before.
+
+### Physical iPhones
+
+- A lost connection no longer holds the phone. Testrun releases it once its video session is confirmed closed.
+- When iOS asks for the passcode to enable UI automation, `connect` returns `UI_AUTOMATION_APPROVAL_REQUIRED` and the runner keeps waiting. Enter the passcode and repeat `connect` to join it without installing the runner again.
+- App operations work after a connection has ended.
+- `testrun doctor` distinguishes `blocked` prerequisites from `unknown` ones that could not be checked.
+- When a Testrun process stops before replying, the error names the process and its log.
+
+### Browser network evidence
+
+- Long journeys keep the newest 512 request inputs instead of refusing new ones. Released inputs report `HTTP_REQUEST_INPUT_EVICTED`.
+- Keep Chrome response bodies readable after the page navigates with `retainResponseBodies` on `diagnostics_start`.
+- Tell apart requests that differ only by query string with `includeQuery`, and read the last several matches by combining `latest` with `limit`.
+- Saved JSON and text bodies use `.json` and `.txt` files and report their `contentType`. Unavailable bodies give a reason and a next action.
+
+### Browsers on Linux
+
+- Launch managed browsers on distributions with systemd older than 254, including Ubuntu 22.04 and Debian 12, where launches failed with `BROWSER_LAUNCH_FAILED` or `DRIVER_START_FAILED`.
+
+### Agent tools
+
+- Wait for a device to finish its accepted actions and connection changes with `waitMs` on `status`, or `testrun status --wait-ms`.
+- Refused tool calls name the unsupported or missing field, and point browser actions sent to a device, or device actions sent to a browser, to the right target or tool.
+
 ## 0.26.0
 
 ### Browsers on Linux
