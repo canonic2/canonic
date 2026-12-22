@@ -117,7 +117,7 @@ pub fn creation_bases(
             if !explicit.contains_key(id)
                 && let Some(branch) = &intent.branch
             {
-                crate::git::require_source_choice(&git, entry, branch)?;
+                crate::git::require_source_choice(&git, entry, branch, Some(id))?;
             }
             let mut configured = inputs.base.clone();
             if let Some(override_) = inputs.bases.get(id) {

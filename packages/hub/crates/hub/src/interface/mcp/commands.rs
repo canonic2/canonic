@@ -579,7 +579,6 @@ pub(crate) fn conflict(name: &str, arguments: &Value) -> Option<String> {
                 ("branch", "existing_branch"),
                 ("from", "existing_branch"),
                 ("repo_from", "from"),
-                ("repo_from", "existing_branch"),
             ],
             &[],
         ),
@@ -632,6 +631,12 @@ pub(crate) fn conflict(name: &str, arguments: &Value) -> Option<String> {
                     .to_owned(),
             );
         }
+    }
+    if name == "workspace_create" && given("repo_from") && given("existing_branch") {
+        return Some(
+            "workspace_create cannot combine repo_from with existing_branch; pass branch with repo_from instead. Gate reuses that branch where it exists and creates it elsewhere."
+                .to_owned(),
+        );
     }
     if let Some((first, second)) = conflicts
         .iter()

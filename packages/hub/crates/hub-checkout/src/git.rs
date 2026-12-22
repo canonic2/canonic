@@ -193,7 +193,7 @@ fn discover_with_tree(
         ));
     }
     if new_branch && revision.is_none() {
-        require_source_choice(&git, &source.path, &branch)?;
+        require_source_choice(&git, &source.path, &branch, None)?;
     }
     let selected = if new_branch {
         revision.as_deref().unwrap_or("HEAD").to_owned()
@@ -253,7 +253,13 @@ fn supported_version(git: &Git, source: &Path) -> Result<String> {
 }
 
 /// A remote branch named like the requested workspace needs an explicit choice.
-pub(crate) fn require_source_choice(git: &Git, source: &Path, branch: &str) -> Result<()> {
+/// `repository` is the Gate repository ID the choice is for.
+pub(crate) fn require_source_choice(
+    git: &Git,
+    source: &Path,
+    branch: &str,
+    repository: Option<&str>,
+) -> Result<()> {
     let listing = git.text(
         source,
         &[
@@ -270,12 +276,23 @@ pub(crate) fn require_source_choice(git: &Git, source: &Path, branch: &str) -> R
         })
         .collect();
     if let Some(first) = namesakes.first() {
+        let choice = repository.map_or_else(
+            || format!("select --from {first} or --from HEAD (MCP: from)"),
+            |id| {
+                format!(
+                    "select --repo-from {id}={first} or --repo-from {id}=HEAD, with --branch {branch} instead of --existing-branch (MCP: repo_from with branch)"
+                )
+            },
+        );
         let mut error = Error::new(
             "git_branch",
-            format!(
-                "{first} exists but branch {branch} does not; select --from {first} or --from HEAD (Gate: --repo-from ID=REV)"
-            ),
+            format!("{first} exists but branch {branch} does not; {choice}"),
         );
+        if let Some(id) = repository {
+            error
+                .context
+                .insert("repository".into(), serde_json::json!(id));
+        }
         error
             .context
             .insert("remote_branches".into(), serde_json::json!(namesakes));

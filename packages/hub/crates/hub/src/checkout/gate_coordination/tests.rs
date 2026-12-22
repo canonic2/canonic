@@ -669,6 +669,72 @@ fn blocked_preparation_keeps_the_task_and_surfaces_a_second_failure_before_readi
 }
 
 #[test]
+fn conflicting_commits_ask_for_new_ones_without_gate_recovery_or_a_plain_retry() {
+    use crate::checkout::preparation::request_id;
+    use crate::workspaces::model::PreparationRequest;
+    let f = Fixture::new();
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    let (op, _) = engine
+        .reserve_gate_with_content(
+            "review".into(),
+            &f.source,
+            &f.target,
+            "review",
+            &["a=conflict".into()],
+            &id().unwrap(),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+    let failure = engine.work(&op.id, &op.generation_id, false).unwrap_err();
+    engine
+        .record_failure(&op.id, &op.generation_id, &failure)
+        .unwrap();
+    let view = engine.operation(&op.id).unwrap();
+    let preparation = &view["preparation"];
+    let blocker = &preparation["blocker"];
+    assert_eq!(blocker["message"], "worktree overlap differs");
+    assert!(blocker["required_choice"].is_string(), "{blocker}");
+    assert!(!view.to_string().contains("worktree_list"), "{view}");
+    let prepare: Vec<_> = preparation["next_actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|action| action["tool"] == "workspace_prepare")
+        .collect();
+    assert_eq!(prepare.len(), 1, "{preparation}");
+    assert_eq!(prepare[0]["actor"], "user_choice");
+    assert!(
+        prepare[0]["prerequisites"]
+            .as_str()
+            .unwrap()
+            .contains("repo_from")
+    );
+    let prepare = |repo_from: Vec<String>| {
+        let selection = PreparationRequest {
+            operation: op.id.clone(),
+            generation: op.generation_id.clone(),
+            from: None,
+            repo_from,
+        };
+        let request = request_id(&selection).unwrap();
+        engine
+            .dispatch(Action::Prepare {
+                workspace: op.workspace_id.clone(),
+                selection,
+                request_id: request.clone(),
+            })
+            .map(|_| request)
+    };
+    assert_eq!(
+        prepare(Vec::new()).unwrap_err().code,
+        "preparation_selection_required"
+    );
+    let request = prepare(vec!["a=HEAD".into()]).unwrap();
+    assert_eq!(settle(&engine, &request)["preparation"]["outcome"], "ready");
+}
+
+#[test]
 fn removing_a_refused_preparation_abandons_it_and_frees_its_name_and_destination() {
     for forget in [false, true] {
         let f = Fixture::new();

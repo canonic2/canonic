@@ -1009,12 +1009,14 @@ fn create_tool() -> Tool {
             ),
             (
                 "existing_branch",
-                text("Unoccupied local branch to use at its tip; Gate creates it where absent."),
+                text(
+                    "Unoccupied local branch to use at its tip; Gate creates it where absent. Excludes repo_from: to select revisions, or when a repository has the branch only on a remote, pass branch with repo_from.",
+                ),
             ),
             (
                 "from",
                 text(
-                    "Starting revision for a new branch; omitted fetches the configured integration or remote default branch. Local refs and expressions avoid fetching.",
+                    "Starting revision for a new branch, Git provider only; combined Gate checkouts take repo_from. Omitted fetches the configured integration or remote default branch. Local refs and expressions avoid fetching.",
                 ),
             ),
             (
@@ -1035,7 +1037,7 @@ fn create_tool() -> Tool {
             ),
             (
                 "repo_from",
-                json!({"type":"object","additionalProperties":{"type":"string"},"description":"Gate repository IDs mapped to local starting revisions; requires the Gate provider."}),
+                json!({"type":"object","additionalProperties":{"type":"string"},"description":"Gate repository IDs mapped to starting revisions; combines with branch, excludes from and existing_branch, and requires the Gate provider."}),
             ),
             ("goal", text("Desired workspace outcome.")),
             description(),

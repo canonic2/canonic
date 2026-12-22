@@ -65,6 +65,12 @@ if args[:2] == ["worktree", "add"]:
             "source_repositories": ["a"], "worktree_repositories": ["b"],
             "policy_candidates": [{"repository": "a", "base_oid": "fixture-commit"}],
             "preparation": {"state": "none", "source": str(source), "destination": str(destination)}})
+    if "a=conflict" in selectors:
+        inspect = {"tool": "worktree_list", "command": "gate worktree list", "prerequisites": "Inspect the retained preparation."}
+        refuse("Inspect the retained preparation. gate worktree list: worktree overlap differs", "composition_conflict", {
+            "paths": ["README.md"], "repositories": ["a", "b"], "base_oids": {"a": "one", "b": "two"},
+            "next_actions": [inspect], "recovery_command": None,
+            "preparation": {"state": "none", "source": str(source), "destination": str(destination), "next_actions": [inspect]}})
     previous = state.get("worktree")
     if previous:
         if previous["location"] != str(destination) or previous["branch"] != branch:

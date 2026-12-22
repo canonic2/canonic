@@ -156,6 +156,42 @@ fn refusal(envelope: &Value) -> Error {
     error
 }
 
+/// A refused creation without Gate's own recovery route. Hub owns the attempt
+/// and offers its own actions; Gate's would run the creation outside Hub or
+/// list worktrees that don't include it. Gate repeats its first action in front
+/// of the message, so that prefix goes too and the message starts with the cause.
+pub(super) fn without_recovery(mut error: Error) -> Error {
+    let actions = error.context.remove("next_actions");
+    let resume = error.context.remove("recovery_command");
+    if let Some(preparation) = error
+        .context
+        .get_mut("preparation")
+        .and_then(Value::as_object_mut)
+    {
+        preparation.remove("next_actions");
+    }
+    let resumed = resume
+        .as_ref()
+        .and_then(Value::as_str)
+        .map(|command| format!("resume with {command}: "));
+    let listed = actions.as_ref().and_then(|actions| {
+        let first = &actions[0];
+        Some(format!(
+            "{} {}: ",
+            first["prerequisites"].as_str()?,
+            first["command"].as_str()?
+        ))
+    });
+    if let Some(cause) = [resumed, listed]
+        .into_iter()
+        .flatten()
+        .find_map(|prefix| error.message.strip_prefix(&prefix).map(str::to_owned))
+    {
+        error.message = cause;
+    }
+    error
+}
+
 /// Return a fixed label. Argument values may resemble command words or flags.
 fn operation(args: &[&str]) -> &'static str {
     match args {
