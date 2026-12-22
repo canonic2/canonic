@@ -555,7 +555,9 @@ fn primary_result(command: &PublicCommand, value: &Value) -> String {
                 }
             );
             if value["restart_required"] == true {
-                output.push_str("Restart connected agents to refresh cached permission rules.\n");
+                output.push_str(
+                    "Native hooks already apply this setting. Restart connected agents only to refresh cached permission rules.\n",
+                );
             }
             if value["repair_needed"] == true {
                 output.push_str("Permission rules need repair: run shield mcp setup.\n");

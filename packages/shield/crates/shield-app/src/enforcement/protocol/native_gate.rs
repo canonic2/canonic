@@ -32,9 +32,14 @@ pub(crate) fn disabled(
 ) -> Result<(), &'static str> {
     let root = disabled.root.as_path();
     let cwd = cwd.canonicalize().map_err(|_| "invalid-context")?;
-    if !cwd.is_dir() || !super::owns_context(root, &cwd) {
+    if !cwd.is_dir() {
         return Err("invalid-context");
     }
+    if !super::owns_context(root, &cwd) && !approved_outside(root, &cwd, operation)? {
+        return Err("invalid-context");
+    }
+    // The floor is the same wherever the request runs: an approval admits the
+    // folder and changes no protection.
     let project_reads =
         paths::ProjectReads::approved(root, &cwd, crate::configuration::AccessPaths::default())
             .with_explicit_access(crate::review::uses_explicit_policy(root));
@@ -43,6 +48,16 @@ pub(crate) fn disabled(
         working_files,
         project_reads: Some(&project_reads),
     };
+    disabled_floor(root, &cwd, operation, guard)
+}
+
+/// One admitted request, or each part of a batch, at the floor.
+fn disabled_floor(
+    root: &Path,
+    cwd: &Path,
+    operation: &Value,
+    guard: paths::Guard<'_>,
+) -> Result<(), &'static str> {
     let mut value = json!({});
     match operation["kind"].as_str() {
         Some("batch") => {
@@ -50,7 +65,7 @@ pub(crate) fn disabled(
                 .as_array()
                 .ok_or("invalid-host-input")?;
             for operation in operations {
-                self::disabled(&cwd, operation, disabled, working_files)?;
+                disabled_floor(root, cwd, operation, guard)?;
             }
             if operation["unmodeled"] == true {
                 return Err("unsupported-operation");
@@ -58,7 +73,7 @@ pub(crate) fn disabled(
             return Ok(());
         }
         Some("shell") => {
-            value["_shell_analysis"] = disabled_shell(root, &cwd, operation, working_files)?;
+            value["_shell_analysis"] = disabled_shell(root, cwd, operation, guard.working_files)?;
         }
         Some("file" | "read-text") => {
             let path = operation["path"].as_str().ok_or("invalid-host-input")?;
@@ -83,7 +98,33 @@ pub(crate) fn disabled(
         Some("web" | "mcp") => return Ok(()),
         _ => return Err("unsupported-operation"),
     }
-    floor(&value, root, &cwd, guard)
+    floor(&value, root, cwd, guard)
+}
+
+/// Whether the project's folder approvals admit `cwd` outside the project, as
+/// they do with enforcement on. A folder access confirmed while disabled takes
+/// effect at once. Only this lookup reads the policy files, and nothing in
+/// them authorizes the request. Shell commands need a write approval.
+fn approved_outside(root: &Path, cwd: &Path, operation: &Value) -> Result<bool, &'static str> {
+    let snapshot = crate::runtime::Project::open_without_maintenance(root)
+        .and_then(|project| project.snapshot())
+        // Outside the project the approvals are unknown, not absent, and
+        // doctor names the repair. A nested enrollment is another project
+        // whatever they say, unless an approval names it.
+        .map_err(|_| {
+            if cwd.starts_with(root) {
+                "invalid-context"
+            } else {
+                "protection-failure"
+            }
+        })?;
+    let shell = |operation: &Value| {
+        operation["kind"] == "shell"
+            || operation["operations"]
+                .as_array()
+                .is_some_and(|operations| operations.iter().any(|item| item["kind"] == "shell"))
+    };
+    Ok(snapshot.allows_external_cwd(cwd, !shell(operation)))
 }
 
 /// The protections no setting lifts: the operator CLI and Shield's protected
@@ -122,7 +163,7 @@ fn disabled_shell(
 ) -> Result<Value, &'static str> {
     let source = operation["source"].as_str().ok_or("invalid-host-input")?;
     let dialect =
-        serde_json::from_value(operation["dialect"].clone()).map_err(|_| "unsupported-shell")?;
+        serde_json::from_value(operation["dialect"].clone()).map_err(|_| "invalid-host-input")?;
     let snapshot = crate::configuration::Candidate::from_yaml("schema_version: 1\npacks: []\n")
         .and_then(|candidate| candidate.capture(&[], None))
         .map_err(|_| "protection-failure")?;

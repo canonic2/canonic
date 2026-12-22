@@ -105,7 +105,14 @@ their shell dialect. It can't see what a script does or what an unknown Bash
 variable expands to, so it doesn't refuse a command for using them. In
 PowerShell and cmd, Shield reads only the
 [literal calls it supports](claude-project.md#failure-boundary-and-coverage), such
-as `node report.mjs`, and refuses other syntax. Other
+as `node report.mjs`, and refuses other syntax. A Codex command that names its
+own shell is refused the same way, enabled or not, because Shield can't read
+what that shell loads. Requests can run in a folder outside the project when
+`access_paths` approves it, as with enforcement on: shell commands need a
+`write` entry, file reads a `read` entry. An approval you confirm while disabled
+applies to the next request, and the protections above apply there too. If
+Shield can't read the policy files to check the approval, it refuses with
+`protection-failure`. Other
 requests return no permission decision and follow your agent's own permissions
 and sandbox. Project rules and [session modes](session-modes.md) are not
 applied, and Shield records no native request history while disabled.
