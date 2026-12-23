@@ -1,11 +1,43 @@
 //! Exclusive, in-memory conversations. The application supplies a trusted owner scope.
-use crate::Conversation;
+use crate::Error;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::time::Instant;
+
+/// Independent upstream identity, never constructed from a caller's identifier.
+/// Keep it scoped to one account and conversation.
+#[derive(Clone)]
+pub struct Conversation(String);
+
+impl Conversation {
+    /// Generate a fresh RFC 4122 version 4 session identifier.
+    ///
+    /// # Errors
+    /// Returns an error if the OS random source fails.
+    pub fn new() -> Result<Self, Error> {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).map_err(|_| Error::Process)?;
+        bytes[6] = (bytes[6] & 15) | 64;
+        bytes[8] = (bytes[8] & 63) | 128;
+        let id = format!("{:032x}", u128::from_be_bytes(bytes));
+        Ok(Self(format!(
+            "{}-{}-{}-{}-{}",
+            &id[..8],
+            &id[8..12],
+            &id[12..16],
+            &id[16..20],
+            &id[20..]
+        )))
+    }
+
+    /// The upstream session ID is independent of the client handle and alias.
+    pub(crate) fn upstream_id(&self) -> &str {
+        &self.0
+    }
+}
 
 /// Select an existing opaque handle, reuse an owner-scoped alias or create a new chat.
 #[derive(Default)]

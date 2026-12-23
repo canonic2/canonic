@@ -45,9 +45,9 @@ test run. When investigating a slow test, compare its time in the full suite
 with a focused run before profiling it. Assess any profile change using
 warm test runs, incremental rebuilds and fresh-target builds.
 
-`crates/agent-kit/src/tests.rs` exercises registration, discovery, host encodings, formatting
-preservation, tool approvals, ownership conflicts, repair/removal, and partial
-publication. `storage.rs` has a kernel-lock lifetime regression. Fixtures own
+[Registration tests](crates/agent-kit/src/tests/) group cases by behavior.
+The [shared fixtures](crates/agent-kit/src/tests.rs) create isolated contexts,
+options and hook commands. `storage.rs` has a kernel-lock lifetime regression. Fixtures own
 temporary project, home and state roots. Unix cases exercise permissions,
 symlinks, FIFOs and trusted catalog-check child processes; use host access when
 the sandbox restricts those operations. These fixtures do not establish live
@@ -83,6 +83,25 @@ component by its feature name. Keep new dependencies in the member that uses
 them. A host ID shared by multiple members belongs in `HostIdentity`. Each
 component decides independently which hosts it supports.
 
+### Where to make changes
+
+- **Registration** starts in [workflow.rs](crates/agent-kit/src/workflow.rs).
+  Its [submodules](crates/agent-kit/src/workflow/) reconcile servers, permissions
+  and hooks against ownership records. Prompts collect choices, reports describe
+  a plan, and publication rechecks the files under lock before writing.
+- **Document edits** go in the [codec for that format](crates/agent-kit/src/document/).
+  The shared document API dispatches reads and edits against the same snapshot.
+- **Sessions** keeps provider rules in `connection.rs`, HTTPS request construction
+  in `direct.rs`, and model aliases in `models.rs`. Conversation leases live in
+  `conversations.rs`. Claude Code starts and reads each turn in `claude/turn.rs`.
+- **Skills** selects hosts and capabilities in `lib.rs`. Native rendering belongs
+  in `render.rs`, portable file checks in `output.rs`, and install paths and
+  readers in `destinations.rs`.
+- **Lint** walks files in `discover.rs` and classifies their paths in
+  `discover/layout.rs`. Each host has its own budget checks under `limits/`.
+
+### Focused tests
+
 Use the public integration target to test the facade. Select individual
 members to test them without features contributed by other members.
 
@@ -91,7 +110,7 @@ cargo nextest run --locked -p canonic-agent-kit --test components
 cargo nextest run --locked -p canonic-agent-kit --features full --test components
 cargo nextest run --locked -p canonic-agent-kit-skills --test rendering
 cargo nextest run --locked -p canonic-agent-kit-lint --test diagnostics
-cargo nextest run --locked -p canonic-agent-kit-sessions --lib -E 'test(/^(claude|models|messages|conversations)::/)'
+cargo nextest run --locked -p canonic-agent-kit-sessions --lib -E 'test(/^(claude|direct|models|messages|conversations)::/)'
 cargo nextest run --locked -p canonic-agent-kit --features opencode --lib opencode::
 ```
 

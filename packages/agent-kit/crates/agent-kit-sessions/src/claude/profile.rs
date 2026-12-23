@@ -1,6 +1,12 @@
 //! Private Claude Code profiles rooted in a host-selected directory.
-use super::{ClaudeCode, Connection, Mutex, OsString, Path, PathBuf};
-use std::fs;
+use super::ClaudeCode;
+use crate::Connection;
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use tempfile::TempDir;
 
 #[derive(Debug, Clone, Copy, thiserror::Error)]
