@@ -213,9 +213,14 @@ and `.codex/hooks.json`, are ordinary project files. Agents read and change
 them under active rules and `access_paths`, like any other file in an approved
 folder. The project folder is approved, and in a Hub project so are its other
 checkouts. These files include the hooks that connect agents to Shield, so an
-agent allowed to change them can disconnect itself from Shield. To keep agents
-out of a settings file, list it in `access_paths.deny_read`, or in
-`access_paths.deny_write` when `config.yml` uses `schema_version: 2`
+agent allowed to change them can disconnect itself from Shield.
+
+A new project's `config.yml` therefore lists them, and Shield's own policy
+files, in `access_paths.deny_write`: agents can read them but not change them.
+Remove an entry to let agents change that file under your other rules. Shield
+doesn't add the entries to a project that already has a policy, or put back
+ones you removed. To protect such a project's files, or to keep agents from
+reading a file, list it yourself
 ([additional access paths](#additional-access-paths)):
 
 ```yaml
@@ -435,8 +440,9 @@ access_paths:
   deny_read: []
 ```
 
-Add this mapping to `.shield/config.yml`, preserving its `schema_version`, `packs`
-and any `rules` selection. The next request uses it. An agent can also propose
+Add these lists to the `access_paths` mapping in `.shield/config.yml`, or add the
+mapping if the file has none. Keep any `deny_write` entries already there, and
+the file's `schema_version`, `packs` and `rules`. The next request uses it. An agent can also propose
 one additional read or write root at a time with the MCP `access_path_add`
 change, which you confirm in the host. These settings are retained when
 installing, updating or removing packs and when changing custom rules.
@@ -457,7 +463,8 @@ An approved file contributes that file alone. A location rule's path filter can
 match its filename. An access path that cannot be inspected leaves the location
 check unverified.
 
-`deny_read` and `deny_write` start empty and can be authored in `config.yml`
+`deny_read` starts empty, and `deny_write` starts with the
+[policy and agent settings files](#protected-files). Edit both in `config.yml`
 or `config.local.yml`. Explicit policy accepts project-relative and absolute
 exclusions. Legacy policy accepts project-relative read exclusions. A directory
 name may end in one `/`. An entry

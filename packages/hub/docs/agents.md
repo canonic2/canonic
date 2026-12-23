@@ -706,6 +706,14 @@ With auto mode on, the result has `"permission_mode": "auto"` and no reason.
 Repeating a start with the same request ID reports the mode the running
 terminal started with. Codex starts with its own approval settings.
 
+Antigravity starts in its prompting `default` mode when the checkout's agent
+configuration sets `permissions.authority: shield`, and the result has
+`"permission_mode": "default"`. Shield approves the calls your policy allows,
+so those still run without asking, and Antigravity asks about the rest. If
+Shield's hooks don't run, it asks about every call that needs permission.
+Without Shield as the authority, Antigravity starts in the mode from your
+settings.
+
 Shield's hook is a project hook, and Claude Code skips project hooks when
 managed settings set `allowManagedHooksOnly` or any settings layer turns on
 `disableAllHooks`. Before choosing auto mode, Hub reads those two keys from
@@ -766,8 +774,8 @@ output, terminal entries have `"source": "terminal"` and the agents above
 `"source": "host_thread"`. Pass the execution ID to `hub agent show` or
 `agent_show` to see that terminal on its own. The ID finds its workspace, so
 you can leave out `-w` anywhere in the project.
-For a live Claude Code session, both commands show the permission mode Hub
-selected when it launched the session. JSON output names it `permission_mode`
+For a live Claude Code or Antigravity session, both commands show the
+permission mode Hub selected when it launched the session. JSON output names it `permission_mode`
 and includes `permission_mode_reason` for a `host_default` launch, plus
 `permission_mode_detail` when Claude Code's settings skip Shield's hook. The
 fields are available while the session's owner can report them. Other agent

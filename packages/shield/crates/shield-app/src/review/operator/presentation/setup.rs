@@ -65,6 +65,7 @@ pub(super) fn review(value: &Value) -> Option<String> {
                         label(&pack["version"])
                     );
                 }
+                let _ = writeln!(output, "{STARTING_EXCLUSIONS}");
             } else {
                 policy(&mut output, value);
             }
@@ -85,6 +86,26 @@ pub(super) fn review(value: &Value) -> Option<String> {
         _ => return None,
     }
     Some(output)
+}
+
+/// What a new project's starting access lists do, in place of their file names.
+pub(super) const STARTING_EXCLUSIONS: &str =
+    "Agents can read but not change Shield’s policy and agent settings files.";
+
+/// Whether the access lists hold only the entries a new project starts with.
+fn starting_exclusions(paths: &Value, project: &Value) -> bool {
+    let (Some(lists), Some(project)) = (paths.as_object(), project.as_str()) else {
+        return false;
+    };
+    let starting =
+        crate::review::initialization::default_write_exclusions(std::path::Path::new(project));
+    lists.iter().all(|(kind, list)| {
+        if kind == "deny_write" {
+            *list == serde_json::json!(starting)
+        } else {
+            list.as_array().is_some_and(Vec::is_empty)
+        }
+    }) && lists.contains_key("deny_write")
 }
 
 pub(super) fn policy(output: &mut String, value: &Value) {
@@ -114,7 +135,9 @@ pub(super) fn policy(output: &mut String, value: &Value) {
     {
         let _ = writeln!(output, "  Registry: {verification}");
     }
-    if !config["access_paths"].is_null() {
+    if starting_exclusions(&config["access_paths"], &value["project"]) {
+        let _ = writeln!(output, "  {STARTING_EXCLUSIONS}");
+    } else if !config["access_paths"].is_null() {
         let _ = writeln!(
             output,
             "  Access paths: {}",

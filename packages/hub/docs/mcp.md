@@ -695,9 +695,9 @@ Pass the execution ID as `agent` to `agent_show` to inspect the terminal; the
 ID finds its workspace in the project. An ended terminal has `ended: true`, its
 final `state`, the `reason` it ended and a lookup for its task messages.
 `terminal_closed: true` marks a terminal that closed while its execution is
-unfinished, with the `stop_tool` to use if it stays that way. For Claude Code started by `agent_start` or `agent_run`,
+unfinished, with the `stop_tool` to use if it stays that way. For Claude Code or Antigravity started by `agent_start` or `agent_run`,
 both tools report the launch selection while the session's owner can report it.
-`permission_mode` is `auto` or `host_default`; `permission_mode_reason` is
+`permission_mode` is `auto`, `default` or `host_default`; `permission_mode_reason` is
 present for `host_default`. For `shield_hooks_suppressed`,
 `permission_mode_detail` names the Claude Code settings layer, file and
 setting that skip Shield's hook. Other agent kinds omit these fields. A terminal started through a

@@ -268,7 +268,8 @@ changing it. If the files can't be read, the built-in approvals apply.
 Agent settings in approved folders, such as `.mcp.json`, `.claude/settings.json`
 and `.codex/config.toml`, follow ordinary policy for reads and writes, including
 in other workspaces. Explicit Deny rules and the `access_paths` exclusions
-apply to them like to other files. Shield ignores a `protection` key, and
+apply to them like to other files. New projects start with them in
+[`deny_write`](project-review.md#protected-files). Shield ignores a `protection` key, and
 `status` reports it until you remove it.
 
 `claude_auto_mode_review` decides who handles a policy Ask in Claude Code auto

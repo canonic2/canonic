@@ -29,7 +29,7 @@ pub(super) fn initialize(
             Error::Invalid("invalid project configuration; review config.yml and local artifacts")
         })?
     } else {
-        configuration::Bundle::capture(r#"{"schema_version":2,"packs":[]}"#, &[], None)?
+        review::initialization::starting_policy(&project)?
     };
     let candidate = json!(candidate);
     review::changes::historical::validate(&Value::Null, &candidate)?;

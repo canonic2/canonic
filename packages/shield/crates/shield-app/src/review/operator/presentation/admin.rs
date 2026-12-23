@@ -134,6 +134,9 @@ fn initialization(value: &Value) -> (String, bool) {
     }
     if value["policy"].is_object() {
         setup::policy(&mut out, value);
+    } else {
+        // Setup in an agent session always begins from the starting policy.
+        let _ = writeln!(out, "{}", setup::STARTING_EXCLUSIONS);
     }
     out.push_str("Setup does not verify host loading or interception.\n");
     let (integrations, requires_details) = integration(&value["integration_setup"]);

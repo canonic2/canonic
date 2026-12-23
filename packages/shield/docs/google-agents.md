@@ -75,20 +75,23 @@ without returning the requested content.
 
 When policy allows a call, Shield approves it for Antigravity, which then runs
 it without its own prompt. With `schema_version: 2`, that covers calls a rule
-allows, and reads and file edits in approved folders. Antigravity keeps its own
-prompt for:
+allows, and reads and changes in approved folders, including shell commands
+that write files there. In a command that also writes a file, such as
+`cat a.txt > b.txt`, the reading program needs a rule, which the Baseline pack
+has for common tools. A command that runs another program, such as
+`docker exec`, is approved when a rule with
+`trust_execution: true` covers it. Antigravity keeps its own prompt for other
+such commands, and for a call no rule or approved folder covers.
 
-- a call no rule or approved folder covers;
-- a shell command that writes files, unless a rule allows it;
-- a command Shield can read only in part, such as one that runs another program
-  in a container;
-- a call that names one of Shield's policy files, or an agent's hook, MCP or
-  settings files, such as `.agents/hooks.json`, as a file to change.
+In its own auto mode, Antigravity can run those calls without asking. It starts
+in that mode where your account and platform support it. To start in the
+prompting mode, set `"agentMode": ""` in
+`~/.gemini/antigravity-cli/settings.json`. Hub does this for the agents it
+starts in a checkout where Shield is the permission authority.
 
-In its own auto mode, Antigravity can run these calls without asking.
-
-If a rule allows a command such as `git switch`, that command runs without a
-prompt even when the branch brings different versions of the protected files.
+Changes to Shield's policy and to agent settings, such as
+`.agents/hooks.json`, follow your
+[access lists](project-review.md#protected-files) like any other file.
 
 Shield replies `auto_approve` for an approved call and `force_ask` for Ask. On
 Antigravity CLI 1.5.27, headless checks confirm `auto_approve` approves a

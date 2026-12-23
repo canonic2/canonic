@@ -149,6 +149,18 @@ fn project_setup_detects_hub_and_repeats_without_confirmation() {
     let authoring = std::fs::read_to_string(root.path().join(".shield/config.yml")).unwrap();
     let policy: Value = crate::policy::parse(&authoring).unwrap();
     assert_eq!(policy["packs"], json!([]), "{policy}");
+    let excluded = policy["access_paths"]["deny_write"].as_array().unwrap();
+    for file in [
+        ".shield/config.yml",
+        ".shield/rules.yml",
+        ".mcp.json",
+        ".claude/settings.json",
+        ".codex/hooks.json",
+        ".agents/hooks.json",
+        ".opencode/plugins/shield.js",
+    ] {
+        assert!(excluded.contains(&json!(file)), "{file}: {policy}");
+    }
     assert!(policy.get("default_mode").is_none(), "{policy}");
     assert!(!root.path().join(".shield/config.local.yml").exists());
     let definition = root.path().join(".hub/mcp/shield.yml");

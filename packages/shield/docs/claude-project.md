@@ -205,7 +205,8 @@ The hook sees the initial URL, not later redirect destinations.
 
 Claude reads and changes project files, including agent settings such as
 `.mcp.json` and `.claude/settings.json`, under active policy and the
-developer's [access paths](project-review.md#additional-access-paths). Reads of
+developer's [access paths](project-review.md#additional-access-paths). New
+projects start with the settings files [read-only](project-review.md#protected-files). Reads of
 `.shield/state/` follow the same rules. Shared Shield policy files can be
 committed. Agents change them through reviewed proposals. `.shield/.gitignore`
 excludes runtime state and cache files. To let the agent make one blocked
