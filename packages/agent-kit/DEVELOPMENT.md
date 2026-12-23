@@ -73,7 +73,7 @@ and lint settings. Each member lives under `crates/`. Local consumers point to
 | --- | --- |
 | [canonic-agent-kit](crates/agent-kit/src/lib.rs) | Registration, configuration, publication, coding agent runtime, terminals, relays, control and public feature exports |
 | [canonic-agent-kit-core](crates/agent-kit-core/src/lib.rs) | `Scope` and host IDs and names used in more than one crate |
-| [canonic-agent-kit-sessions](crates/agent-kit-sessions/src/lib.rs) | Model connections, conversation state and child process lifetime |
+| [canonic-agent-kit-sessions](crates/agent-kit-sessions/src/lib.rs) | Model connections, discovery, Messages codecs, conversation leases and private CLI profiles |
 | [canonic-agent-kit-skills](crates/agent-kit-skills/src/lib.rs) | Rendering and selecting native skill files and readers |
 | [canonic-agent-kit-lint](crates/agent-kit-lint/src/lib.rs) | Discovery, parsing, diagnostics and limits for agent files |
 
@@ -91,7 +91,8 @@ cargo nextest run --locked -p canonic-agent-kit --test components
 cargo nextest run --locked -p canonic-agent-kit --features full --test components
 cargo nextest run --locked -p canonic-agent-kit-skills --test rendering
 cargo nextest run --locked -p canonic-agent-kit-lint --test diagnostics
-cargo nextest run --locked -p canonic-agent-kit-sessions --lib claude::tests
+cargo nextest run --locked -p canonic-agent-kit-sessions --lib -E 'test(/^(claude|models|messages|conversations)::/)'
+cargo nextest run --locked -p canonic-agent-kit --features opencode --lib opencode::
 ```
 
 ## Add a host adapter

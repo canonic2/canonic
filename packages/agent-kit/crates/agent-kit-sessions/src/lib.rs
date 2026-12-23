@@ -1,7 +1,12 @@
 //! Optional model connections. An application chooses one trusted account and
 //! supplies its own admission policy, network transport and client tool loop.
 mod claude;
-pub use claude::{ClaudeCode, Conversation, Event, Turn};
+mod conversations;
+pub mod messages;
+pub use conversations::{Conversations, Lease, OpenError, Selection};
+mod models;
+pub use claude::{ClaudeCode, Conversation, Event, PendingProfile, ProfileError, Turn};
+pub use models::{Direct, ModelList};
 
 use serde::{Deserialize, Serialize};
 
@@ -129,4 +134,10 @@ pub enum Error {
     Limit,
     #[error("unsupported message or tool selection")]
     Request,
+}
+
+fn random_id() -> Result<String, Error> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| Error::Process)?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }

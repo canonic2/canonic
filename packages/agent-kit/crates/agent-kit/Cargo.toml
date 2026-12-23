@@ -10,7 +10,8 @@ readme = "../../README.md"
 description = "Owned native agent registration and configuration editing"
 
 [features]
-full = ["native-mcp", "terminal", "control", "lint", "skills", "runtime", "sessions"]
+full = ["native-mcp", "terminal", "control", "lint", "skills", "runtime", "sessions", "opencode"]
+opencode = ["dep:jsonc-parser"]
 runtime = ["relay", "nix/process", "nix/signal", "nix/poll", "dep:pty-process"]
 native-mcp = ["dep:anyhow", "nix/process", "nix/signal", "serde_json/preserve_order"]
 terminal = ["dep:memchr"]
@@ -41,6 +42,7 @@ thiserror.workspace = true
 toml_edit.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+jsonc-parser = { workspace = true, optional = true }
 nix.workspace = true
 pty-process = { workspace = true, optional = true }
 

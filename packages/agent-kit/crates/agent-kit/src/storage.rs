@@ -403,7 +403,7 @@ fn sync_parent(path: &Path) -> Result<()> {
 }
 
 /// Durable flush without macOS's drive-wide `F_FULLFSYNC` barrier.
-fn sync(file: &File) -> std::io::Result<()> {
+pub(crate) fn sync(file: &File) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         nix::unistd::fsync(file).map_err(std::io::Error::from)

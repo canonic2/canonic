@@ -1,5 +1,8 @@
 //! Run one turn through the unmodified Claude Code CLI, with client-held history.
 use super::{Connection, Error};
+mod discovery;
+mod profile;
+pub use profile::{PendingProfile, ProfileError};
 #[cfg(test)]
 mod tests;
 use serde_json::Value;
@@ -55,6 +58,7 @@ impl Conversation {
 pub struct ClaudeCode {
     executable: PathBuf,
     connection: Connection,
+    profile: Option<PathBuf>,
     vars: Vec<(&'static str, OsString)>,
     account: Mutex<Option<(String, String)>>,
 }
@@ -150,12 +154,23 @@ impl ClaudeCode {
             executable: executable.into(),
             connection,
             vars,
+            profile: None,
             account: Mutex::new(None),
         })
     }
 
-    fn command(&self, dir: &Path) -> tokio::process::Command {
-        let mut cmd = Command::new(&self.executable);
+    fn base_command(&self, dir: &Path) -> Result<tokio::process::Command, Error> {
+        let mut cmd = if let Some(profile) = &self.profile {
+            profile::validate(profile).map_err(|_| Error::Configuration)?;
+            // Set the mask only in the child. No path is interpolated as shell code.
+            let mut command = Command::new("/bin/sh");
+            command
+                .args(["-c", r#"umask 077 && exec "$@""#, "claude"])
+                .arg(&self.executable);
+            command
+        } else {
+            Command::new(&self.executable)
+        };
         cmd.current_dir(dir)
             .env_clear()
             .envs(self.vars.iter().map(|(k, v)| (*k, v)))
@@ -166,21 +181,25 @@ impl ClaudeCode {
             .env("OTEL_LOGS_EXPORTER", "none")
             .env("OTEL_METRICS_EXPORTER", "none")
             .env("OTEL_TRACES_EXPORTER", "none")
-            .env("OTEL_LOG_RAW_API_BODIES", "")
-            .args([
-                "--safe-mode",
-                "--restricted",
-                "--setting-sources",
-                "",
-                "--settings",
-                r#"{"disableAllHooks":true}"#,
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .env("OTEL_LOG_RAW_API_BODIES", "");
         let mut cmd = tokio::process::Command::from(cmd);
         cmd.kill_on_drop(true);
-        cmd
+        Ok(cmd)
+    }
+    fn command(&self, dir: &Path) -> Result<tokio::process::Command, Error> {
+        let mut cmd = self.base_command(dir)?;
+        cmd.args([
+            "--safe-mode",
+            "--restricted",
+            "--setting-sources",
+            "",
+            "--settings",
+            r#"{"disableAllHooks":true}"#,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        Ok(cmd)
     }
 
     /// Ask the CLI for the active login type without reading account secrets.
@@ -194,7 +213,7 @@ impl ClaudeCode {
         }
         let dir = tempfile::tempdir().map_err(|_| Error::Process)?;
         let mut child = self
-            .command(dir.path())
+            .command(self.profile.as_deref().unwrap_or(dir.path()))?
             .args(["auth", "status", "--json"])
             .spawn()
             .map_err(|_| Error::Process)?;
@@ -260,7 +279,7 @@ impl ClaudeCode {
         let tools = Tools::parse(&data)?;
         self.check_login().await?;
         let dir = tempfile::tempdir().map_err(|_| Error::Process)?;
-        let mut cmd = self.command(dir.path());
+        let mut cmd = self.command(dir.path())?;
         cmd.env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", limit.to_string())
             .args([
                 "-p",
