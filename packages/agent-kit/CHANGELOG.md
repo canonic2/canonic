@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.0
+
+- Added the `runtime` feature. On Unix, `Agent` runs a coding CLI in a checkout with an explicit environment, as a foreground turn with approvals, cancellation and follow-up turns, or as an open Claude Code or Codex terminal that accepts messages and interrupts. Applications with their own supervisor can implement `runtime::Transport` and reuse the same protocol driver and terminal input checks.
+- Added Messages request preparation and bounded response decoding in `sessions::messages`, with `Direct` for provider paths, authentication headers and key reflection checks. `messages::Reply` turns native Claude Code output into a Messages response.
+- Added model discovery for direct accounts and Claude Code, isolated Claude Code profiles through `ClaudeCode::enroll` and `from_profile`, and `Conversations` leases that keep each owner's chats separate.
+- Added the `opencode` feature to render OpenCode provider profiles and, on Unix, stage a provider and command in its global JSONC configuration without replacing conflicting or concurrent edits.
+- Added `claude::session` to start Claude Code with a chosen conversation ID, resume it and find the folders it was saved for. `claude::workspace::launch_settings` prepares reviewed MCP server settings for one launch.
+- Added `TerminalScreen::question` to read a Claude Code question with its options, `Provider::interrupt_key` for ending a running turn, and `Event::activity` for session, turn, model, tool and subagent transitions. Claude Code's newer interruption notice is recognized.
+- The `full` feature includes `runtime` and `opencode`.
+
 ## 0.14.0
 
 - Run coding agents from Rust applications with host-specific launch arguments, terminal tracking, foreground turns, connected Codex control, workspace trust and MCP approvals. Integrations can observe subagents and track usage.

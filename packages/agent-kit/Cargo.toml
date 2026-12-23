@@ -9,7 +9,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.14.0"
+version = "0.15.0"
 edition = "2024"
 rust-version = "1.102"
 publish = ["crates-io"]
@@ -17,10 +17,10 @@ license-file = "LICENSE"
 repository = "https://github.com/canonic2/canonic"
 
 [workspace.dependencies]
-canonic-agent-kit-core = { path = "crates/agent-kit-core", version = "=0.14.0" }
-canonic-agent-kit-sessions = { path = "crates/agent-kit-sessions", version = "=0.14.0" }
-canonic-agent-kit-skills = { path = "crates/agent-kit-skills", version = "=0.14.0" }
-canonic-agent-kit-lint = { path = "crates/agent-kit-lint", version = "=0.14.0" }
+canonic-agent-kit-core = { path = "crates/agent-kit-core", version = "=0.15.0" }
+canonic-agent-kit-sessions = { path = "crates/agent-kit-sessions", version = "=0.15.0" }
+canonic-agent-kit-skills = { path = "crates/agent-kit-skills", version = "=0.15.0" }
+canonic-agent-kit-lint = { path = "crates/agent-kit-lint", version = "=0.15.0" }
 
 anyhow = "1"
 canonic-mcp-kit = { path = "../mcp-kit", version = "0.34.0" }

@@ -462,7 +462,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "canonic-agent-kit"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "canonic-agent-kit-core",
@@ -487,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "clap",
  "serde",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-lint"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "canonic-agent-kit-core",
  "memchr",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-skills"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "canonic-agent-kit-core",
  "serde",

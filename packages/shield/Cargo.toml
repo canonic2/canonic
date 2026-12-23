@@ -19,7 +19,7 @@ license-file = "../../LICENSE"
 [workspace.dependencies]
 assert_fs = "1.1"
 base64 = "0.23.1"
-canonic-agent-kit = { version = "0.14.0", path = "../agent-kit/crates/agent-kit" }
+canonic-agent-kit = { version = "0.15.0", path = "../agent-kit/crates/agent-kit" }
 canonic-mcp-kit = { version = "0.34.0", path = "../mcp-kit" }
 canonic-registry-kit = { version = "0.8.0", path = "../registry-kit" }
 clap = { version = "4.5", features = ["derive"] }
