@@ -922,6 +922,7 @@ impl Entry {
             result["browser"] = status_record::selection(&self.status_snapshot(Some(0))["browser"]);
             return Ok(result);
         }
+        let prepared = self.state.lock().expect("Browser startup").settled;
         let preparation = self.wait_preparation(deadline).await;
         let mut expired = preparation["settled"] != true;
         let session = self.state.lock().expect("Browser startup").session.clone();
@@ -937,6 +938,8 @@ impl Entry {
         snapshot["waitExpired"] = json!(expired);
         if let Some(operation) = operation {
             snapshot["waitedOperationId"] = json!(operation);
+        } else if prepared {
+            snapshot["waitSkipped"] = json!("nothing_pending");
         }
         Ok(snapshot)
     }
@@ -1702,6 +1705,20 @@ mod tests {
         assert_eq!(status["targetId"], target(connection));
         assert_eq!(status["waitExpired"], true);
         assert_eq!(status["preparationOperation"]["settled"], false);
+        assert!(status.get("waitSkipped").is_none());
+
+        let entry = owners
+            .resolve(&id, &json!({}), Some(connection))
+            .unwrap()
+            .unwrap();
+        entry.state.lock().unwrap().settled = true;
+        let idle = owners
+            .call(&id, "browser_status", json!({"waitMs":30000}), None)
+            .await
+            .unwrap();
+        assert_eq!(idle["waitSkipped"], "nothing_pending");
+        assert_eq!(idle["waitExpired"], false);
+        entry.state.lock().unwrap().settled = false;
 
         owners.fixture_preparing(&id);
         let error = owners

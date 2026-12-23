@@ -487,7 +487,7 @@ pub fn extend(tools: &mut Vec<Value>) {
         (
             "status",
             object(
-                json!({"targetId":target,"actionId":{"type":"string","format":"uuid"},"waitMs":{"type":"integer","minimum":0,"maximum":30000,"default":0},"includeDetails":{"type":"boolean","default":false},"history":{"type":"boolean","default":false}}),
+                json!({"targetId":target,"actionId":{"type":"string","format":"uuid"},"waitMs":{"type":"integer","minimum":0,"maximum":30000,"default":0,"description":"Wait up to this long for the selected operation, or for preparation and then the oldest pending operation. With nothing pending, status returns at once with waitSkipped; send page_wait to wait for a page change."},"includeDetails":{"type":"boolean","default":false},"history":{"type":"boolean","default":false}}),
                 &["targetId"],
             ),
             "Inspect device or compact browser state. For a browser, use actionId for one full result, history to page retained operations, or includeDetails for resources.",

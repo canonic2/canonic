@@ -1133,7 +1133,7 @@ pub(super) enum BuildCommand {
 pub(super) enum McpCommand {
     /// Serve newline-delimited MCP over stdin/stdout.
     Serve {
-        /// Validate server registration and print tools without opening stdio.
+        /// Validate server registration and list tools without opening stdio; add --json for their full schemas.
         #[arg(long)]
         check: bool,
     },

@@ -211,24 +211,38 @@ pub fn directory(path: &Path) -> Result<()> {
         .map_err(|_| Error::new("EVIDENCE_IO", "Could not create private evidence directory"))
 }
 pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_checked(path, bytes, |_| Ok(()))
+    write_checked(path, bytes, false, |_| Ok(()))
 }
 
 #[cfg(windows)]
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_checked(path, bytes, |file| {
-        canonic_process_kit::endpoint::check_private_child_file(file).map_err(|_| {
-            Error::new(
-                "EVIDENCE_IO",
-                "Evidence file must be private and owned by this user",
-            )
-        })
+    write_checked(path, bytes, false, check_private_child)
+}
+
+/// Write a private file, atomically taking the place of any file at `path`.
+/// A symlink there is replaced, never followed.
+pub fn replace_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    #[cfg(windows)]
+    let verify = check_private_child;
+    #[cfg(not(windows))]
+    let verify = |_: &fs::File| Ok(());
+    write_checked(path, bytes, true, verify)
+}
+
+#[cfg(windows)]
+fn check_private_child(file: &fs::File) -> Result<()> {
+    canonic_process_kit::endpoint::check_private_child_file(file).map_err(|_| {
+        Error::new(
+            "EVIDENCE_IO",
+            "Evidence file must be private and owned by this user",
+        )
     })
 }
 
 fn write_checked(
     path: &Path,
     bytes: &[u8],
+    replace: bool,
     verify: impl FnOnce(&fs::File) -> Result<()>,
 ) -> Result<()> {
     let parent = path
@@ -250,17 +264,19 @@ fn write_checked(
         file.write_all(bytes)
             .and_then(|()| sync(&file))
             .map_err(|_| Error::new("EVIDENCE_IO", "Could not complete evidence artifact"))?;
-        // Publish exclusively even if two requests choose the same artifact name.
+        // Without replace, publish exclusively even if two requests choose the
+        // same artifact name.
         #[cfg(unix)]
-        fs::hard_link(&temporary, path)
-            .map_err(|_| Error::new("EVIDENCE_IO", "Could not publish evidence artifact"))?;
+        let published = if replace {
+            fs::rename(&temporary, path)
+        } else {
+            fs::hard_link(&temporary, path)
+        };
         #[cfg(windows)]
-        windows::publish(&temporary, path, false)
-            .map_err(|_| Error::new("EVIDENCE_IO", "Could not publish evidence artifact"))?;
-        Ok(())
+        let published = windows::publish(&temporary, path, replace);
+        published.map_err(|_| Error::new("EVIDENCE_IO", "Could not publish evidence artifact"))
     })();
-    #[cfg(windows)]
-    if result.is_ok() {
+    if result.is_ok() && (replace || cfg!(windows)) {
         return result; // The move consumed the staged name.
     }
     let cleanup = fs::remove_file(&temporary);
@@ -313,6 +329,29 @@ pub fn register(temporary: &Path, final_path: &Path, mime: &str) -> Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replacement_swaps_the_file_and_leaves_no_staging_file() {
+        let parent = tempfile::tempdir().unwrap();
+        let file = parent.path().join("artifact.json");
+        replace_private(&file, b"first").unwrap();
+        replace_private(&file, b"second").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"second");
+        assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 1);
+
+        let directory = parent.path().join("directory");
+        fs::create_dir(&directory).unwrap();
+        assert!(replace_private(&directory, b"third").is_err());
+        assert!(directory.is_dir());
+        assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
     #[test]
     fn publication_never_overwrites_existing_evidence() {
         let parent = tempfile::tempdir().unwrap();

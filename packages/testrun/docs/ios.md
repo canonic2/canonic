@@ -695,7 +695,9 @@ once nothing needs it, or `testrun manager drain`, and the next command starts a
 fresh one.
 
 Its records and log (`owner.log`) live in the data root: `TESTRUN_DATA_ROOT`
-when set, otherwise `/tmp/testrun-qa-<uid>`. A separate data root runs its own
+when set, otherwise `/tmp/testrun-qa-<uid>`. Keep that path short: the manager's
+socket inside it must stay under the system's path limit, 104 bytes on macOS and
+108 on Linux and Windows. A separate data root runs its own
 manager, which still contends for devices with others.
 
 After installing a new Testrun build, restart MCP servers and agents so they run

@@ -26,9 +26,9 @@ tools below. For connection and recovery problems, see
 
 ## Tool catalog
 
-Inspect the complete registered schemas with `testrun mcp serve --check`.
-This prints the catalog without connecting to a target or starting the device
-manager. The main tool groups are:
+List the registered tools with `testrun mcp serve --check`. Add `--json` to print
+each tool's complete input schema. Neither connects to a target or starts the
+device manager. The main tool groups are:
 
 | Purpose | Tools |
 | --- | --- |

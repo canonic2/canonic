@@ -330,6 +330,8 @@ pub struct Screenshot {
     pub disable_animations: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_path: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overwrite: bool,
 }
 impl Screenshot {
     pub fn is_viewport(&self) -> bool {
@@ -356,6 +358,7 @@ impl Screenshot {
             || self.full_page && (self.clip.is_some() || self.element.is_some())
             || self.clip.is_some() && self.element.is_some()
             || self.masks.len() > 32
+            || self.overwrite && self.output_path.is_none()
         {
             return Err("INVALID_CAPTURE_OPTIONS");
         }
@@ -439,7 +442,7 @@ pub fn schemas(reference: &Value) -> Vec<Value> {
         &["x", "y", "width", "height"],
     );
     let capture = object(
-        json!({"format":{"enum":["png","jpeg"]},"quality":{"type":"integer","minimum":0,"maximum":100},"fullPage":{"type":"boolean"},"clip":clip,"element":locator,"masks":{"type":"array","maxItems":32,"items":locator},"scale":{"enum":["css","device"]},"transparent":{"type":"boolean"},"disableAnimations":{"type":"boolean"},"outputPath":{"type":"string","minLength":1,"maxLength":4096,"description":"Write the screenshot to this new local file in an existing directory. Relative paths resolve from the caller. No overwrite."}}),
+        json!({"format":{"enum":["png","jpeg"]},"quality":{"type":"integer","minimum":0,"maximum":100},"fullPage":{"type":"boolean"},"clip":clip,"element":locator,"masks":{"type":"array","maxItems":32,"items":locator},"scale":{"enum":["css","device"]},"transparent":{"type":"boolean"},"disableAnimations":{"type":"boolean"},"outputPath":{"type":"string","minLength":1,"maxLength":4096,"description":"New local file in an existing directory; set overwrite to replace. Relative paths resolve from the caller."},"overwrite":{"type":"boolean"}}),
         &[],
     );
     result.push(object(
@@ -696,6 +699,14 @@ mod tests {
         assert!(
             Screenshot {
                 quality: Some(90),
+                ..Screenshot::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Screenshot {
+                overwrite: true,
                 ..Screenshot::default()
             }
             .validate()

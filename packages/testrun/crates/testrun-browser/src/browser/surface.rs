@@ -101,9 +101,9 @@ fn build(name: &str) -> Option<Value> {
             false,
         ),
         "browser_status" => (
-            "Get compact browser status. Use activeOnly to omit lost, closing and failed preparations from the connection list. Use operationId for one full result, history with targetId to page retained operations, or includeDetails for resources. waitMs waits for the selected operation, or for preparation and the oldest pending operation on one browser.",
+            "Get compact browser status. Use activeOnly to omit lost, closing and failed preparations from the connection list. Use operationId for one full result, history with targetId to page retained operations, or includeDetails for resources.",
             object(
-                json!({"targetId":target(),"operationId":{"type":"string","format":"uuid"},"waitMs":{"type":"integer","minimum":0,"maximum":30000,"default":0},"includeDetails":{"type":"boolean","default":false},"history":{"type":"boolean","default":false},"activeOnly":{"type":"boolean","default":false,"description":"Filter a connection list to browsers still preparing, starting or usable."}}),
+                json!({"targetId":target(),"operationId":{"type":"string","format":"uuid"},"waitMs":{"type":"integer","minimum":0,"maximum":30000,"default":0,"description":"Wait up to this long for the selected operation, or for preparation and then the oldest pending operation. With nothing pending, status returns at once with waitSkipped; send page_wait to wait for a page change."},"includeDetails":{"type":"boolean","default":false},"history":{"type":"boolean","default":false},"activeOnly":{"type":"boolean","default":false,"description":"Filter a connection list to browsers still preparing, starting or usable."}}),
                 &[],
             ),
             true,
