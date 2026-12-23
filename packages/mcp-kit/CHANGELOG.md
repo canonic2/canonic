@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.34.1
+
+- Argument errors for a union without a tag describe the variants that fit the value's type and fields. A mistake could previously be reported as an unsupported field from an unrelated variant, even when that field was valid.
+- Accepts `jsonschema` and `referencing` 0.66 and 0.67.
+
 ## 0.34.0
 
 - **Breaking:** `ElicitationPolicy::max_rounds` is an `Option<u8>`. Pass `Some(n)` to keep a limit within 1–64, or `None` for no limit, such as when a handler relays another program's questions. The default stays at eight rounds.
