@@ -1,11 +1,11 @@
 //! Select the account store for the manager or its isolated test fixture.
 #[cfg(test)]
-pub(crate) use canonic_connection_kit::store::Failures;
+pub(crate) use canonic_connection_kit_store::Failures;
 #[cfg(test)]
-pub(crate) use canonic_connection_kit::store::Memory;
+pub(crate) use canonic_connection_kit_store::Memory;
 #[cfg(all(test, target_os = "macos"))]
-pub(super) use canonic_connection_kit::store::native_macos;
-pub(crate) use canonic_connection_kit::store::{CredentialStore, Secret, StoreError};
+pub(super) use canonic_connection_kit_store::native_macos;
+pub(crate) use canonic_connection_kit_store::{CredentialStore, Secret, StoreError};
 use std::sync::Arc;
 
 #[cfg(debug_assertions)]
@@ -15,7 +15,7 @@ const SERVICE: &str = "canonic-hub-mcp-auth";
 
 pub(crate) fn select(kind: Option<&str>) -> Arc<dyn CredentialStore> {
     if cfg!(debug_assertions) && kind == Some("memory") {
-        return Arc::new(canonic_connection_kit::store::Memory::default());
+        return Arc::new(canonic_connection_kit_store::Memory::default());
     }
     #[cfg(debug_assertions)]
     if let Some(nonce) = kind.and_then(|kind| kind.strip_prefix("fixture:")) {
@@ -23,5 +23,5 @@ pub(crate) fn select(kind: Option<&str>) -> Arc<dyn CredentialStore> {
             nonce: nonce.into(),
         });
     }
-    canonic_connection_kit::store::system(SERVICE)
+    canonic_connection_kit_store::system(SERVICE)
 }

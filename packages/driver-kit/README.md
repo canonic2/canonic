@@ -33,9 +33,22 @@ fn button() -> Result<(), String> {
 }
 ```
 
+## Choose a component
+
+The main library includes all components. For a smaller dependency,
+use the component that provides the API you need.
+
+| Crate | Use |
+| --- | --- |
+| `canonic-driver-kit-core` | Decode commands and compile selectors without a session runtime |
+| `canonic-driver-kit-browser` | Manage pages, popups, input and browser cleanup |
+| `canonic-driver-kit-device` | Manage mobile sessions, accessibility observations and gestures |
+
+## Guides
+
 - [Host guide](docs/README.md) explains the browser and device backends.
 - [Actions and selectors](docs/actions.md) lists request shapes.
 - [Development](DEVELOPMENT.md) lists build and test commands.
 
-See the [license](LICENSE), [third-party files](third-party/playwright/)
+See the [license](LICENSE), [third-party files](crates/driver-kit-core/third-party/playwright/)
 and [changelog](CHANGELOG.md).

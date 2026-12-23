@@ -26,9 +26,9 @@ acceptance-browser-lifecycle = ["canonic-testrun-browser/acceptance-browser-life
 acceptance-browser-public = ["canonic-testrun-browser/acceptance-browser-public"]
 
 [dependencies]
-canonic-driver-kit = { path = "../../../driver-kit", version = "0.1.0" }
-canonic-workflow-kit = { path = "../../../workflow-kit", version = "0.1.0" }
-canonic-connection-kit = { default-features = false, path = "../../../connection-kit", version = "0.1.0" }
+canonic-driver-kit = { path = "../../../driver-kit/crates/driver-kit", version = "0.1.0" }
+canonic-workflow-kit = { path = "../../../workflow-kit/crates/workflow-kit", version = "0.1.0" }
+canonic-connection-kit = { default-features = false, path = "../../../connection-kit/crates/connection-kit", version = "0.1.0" }
 canonic-testrun-android = { path = "../testrun-android" }
 canonic-testrun-simulator = { path = "../testrun-simulator" }
 canonic-testrun-browser = { path = "../testrun-browser" }

@@ -75,13 +75,17 @@ jobs:
                 and .publishConfig.registry == "https://registry.npmjs.org/"'
           else
             crates=("canonic-$PACKAGE")
-            if [[ "$PACKAGE" == agent-kit ]]; then
-              crates+=(canonic-agent-kit-{core,sessions,skills,lint})
-            fi
+            case "$PACKAGE" in
+              agent-kit) crates+=(canonic-agent-kit-{core,sessions,skills,lint}) ;;
+              workflow-kit) crates+=(canonic-workflow-kit-{core,scripts}) ;;
+              driver-kit) crates+=(canonic-driver-kit-{core,browser,device}) ;;
+              connection-kit) crates+=(canonic-connection-kit-{oauth,store}) ;;
+            esac
             cargo metadata --locked --format-version 1 --no-deps |
               jq -e --arg names "${crates[*]}" --arg version "$RELEASE_VERSION" '
-                [.packages[] | select(.version == $version) | .name] as $available |
-                (($names | split(" ")) - $available) == []'
+                ($names | split(" ") | sort) as $expected |
+                ([.packages[] | select(.publish != []) | .name] | sort) == $expected and
+                all(.packages[] | select(.publish != []); .version == $version)'
             printf 'crates=%s\n' "${crates[*]}" >> "$GITHUB_OUTPUT"
           fi
       - name: Verify the changelog entry

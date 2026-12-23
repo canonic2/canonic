@@ -242,22 +242,49 @@ name = "canonic-connection-kit"
 version = "0.1.0"
 dependencies = [
  "base64",
- "core-foundation 0.10.1",
- "dbus-secret-service",
- "getrandom 0.4.4",
- "keyring",
- "regex",
- "rustls",
- "security-framework 3.7.0",
- "security-framework-sys",
+ "canonic-connection-kit-oauth",
+ "canonic-connection-kit-store",
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "tempfile",
  "thiserror",
  "tokio",
  "ureq",
  "url",
+ "zeroize",
+]
+
+[[package]]
+name = "canonic-connection-kit-oauth"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "getrandom 0.4.4",
+ "regex",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror",
+ "ureq",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "canonic-connection-kit-store"
+version = "0.1.0"
+dependencies = [
+ "core-foundation 0.10.1",
+ "dbus-secret-service",
+ "getrandom 0.4.4",
+ "keyring",
+ "security-framework 3.7.0",
+ "security-framework-sys",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
  "zeroize",
 ]
 

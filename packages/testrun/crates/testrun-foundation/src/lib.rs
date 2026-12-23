@@ -1,6 +1,7 @@
 //! Shared Testrun errors and host primitives. No product orchestration.
 pub mod artifacts;
-pub use canonic_driver_kit::{browser_reference, error, ui};
+pub use canonic_driver_kit_core::{browser_reference, error};
+pub use canonic_driver_kit_device::ui;
 pub mod hex;
 pub mod lease;
 pub mod tls;

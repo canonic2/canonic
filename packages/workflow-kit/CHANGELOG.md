@@ -2,6 +2,8 @@
 
 ## 0.1.0
 
+- Use `canonic-workflow-kit` or depend directly on
+  `canonic-workflow-kit-core` and `canonic-workflow-kit-scripts`.
 - Parse version 1 YAML and check references, input types, capabilities and
   targets across all branches before dispatch.
 - Run conditions, loops, parallel branches and local calls with typed

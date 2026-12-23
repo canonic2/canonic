@@ -30,10 +30,22 @@ Use Rust 1.102 or newer. Add the dependency to your `Cargo.toml`.
 canonic-workflow-kit = "0.1.0"
 ```
 
+## Choose a component
+
+The main library includes all components. For a smaller dependency,
+use the component that provides the API you need.
+
+| Crate | Use |
+| --- | --- |
+| `canonic-workflow-kit-core` | Action, capability, language and source types and JSON data limits |
+| `canonic-workflow-kit-scripts` | Prepare Node, Python and shell scripts and decode results without a YAML parser |
+
+## Guides
+
 - [Write a workflow](docs/format.md) covers inputs, variables, calls, loops and effects.
 - [Embed the engine](docs/host.md) covers permissions, deadlines and results.
-- [Use the editor schema](src/workflow.schema.json) for completion and shape checks.
-- [Packing list](examples/portable.yml) and [its host](examples/host.rs) show
+- [Use the editor schema](crates/workflow-kit/src/workflow.schema.json) for completion and shape checks.
+- [Packing list](crates/workflow-kit/examples/portable.yml) and [its host](crates/workflow-kit/examples/host.rs) show
   Python passing a typed result to Node.
 - [Development](DEVELOPMENT.md) lists the local tools and checks.
 
