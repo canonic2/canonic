@@ -1,5 +1,9 @@
 //! Claude Code screen classification and input encoding.
-use super::{TerminalBusy as Busy, TerminalScreen};
+mod question;
+
+use super::{Question, TerminalBusy as Busy, TerminalScreen};
+pub use question::question;
+
 pub struct ClaudeScreen;
 
 impl TerminalScreen for ClaudeScreen {
@@ -29,6 +33,10 @@ impl TerminalScreen for ClaudeScreen {
 
     fn interrupted(&self, output: &[u8]) -> bool {
         interrupted(output)
+    }
+
+    fn question(&self, screen: &str) -> Option<Question> {
+        question(screen)
     }
 }
 
@@ -250,12 +258,13 @@ pub fn prompt_kind(output: &[u8]) -> &'static str {
 }
 
 /// Whether the recent output shows Claude Code's notice for a turn the user
-/// interrupted.
+/// interrupted. Claude Code 2.1.356 follows "Interrupted" with a question.
 #[must_use]
 pub fn interrupted(output: &[u8]) -> bool {
-    visible_text(&output[output.len().saturating_sub(4096)..])
-        .to_lowercase()
-        .contains("interrupted by user")
+    let text = visible_text(&output[output.len().saturating_sub(4096)..]).to_lowercase();
+    ["interrupted by user", "what should claude do instead?"]
+        .iter()
+        .any(|notice| text.contains(notice))
 }
 
 /// Printable text without escape sequences or control characters.
@@ -494,6 +503,15 @@ mod tests {
         screen.extend_from_slice(b"\x1b[2JDo you want to see more?\r\nEnter to select");
         assert_eq!(prompt_kind(&screen), "question");
         assert!(!excerpt(&screen).contains("Bash command"));
+    }
+
+    #[test]
+    fn both_interrupt_notices_are_recognized() {
+        assert!(interrupted(b"[Request interrupted by user]"));
+        assert!(interrupted(
+            "\u{23bf}  Interrupted \u{b7} What\x1b[20Gshould Claude do instead?".as_bytes()
+        ));
+        assert!(!interrupted(b"The build was interrupted."));
     }
 
     #[test]

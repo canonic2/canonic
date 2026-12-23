@@ -201,6 +201,26 @@ pub(crate) fn render(data: &Value) -> String {
                 let _ = writeln!(out, "  not recorded in the task: {error}");
             }
         }
+        Some(outcome @ ("interrupt_sent" | "already_idle" | "answered" | "unconfirmed")) => {
+            let summary = match outcome {
+                "interrupt_sent" => "Sent the interrupt key",
+                "already_idle" => "No turn to interrupt",
+                "answered" => "Answered the question",
+                _ => "Chose the option, but could not confirm the answer",
+            };
+            let _ = write!(out, "{summary}\n  state         {}", text(&data["state"]));
+            if let Some(reason) = data["reason"].as_str() {
+                let _ = write!(out, " ({reason})");
+            }
+            out.push('\n');
+            if let Some(question) = data["question"]["text"].as_str() {
+                let id = text(&data["question"]["id"]);
+                let _ = writeln!(out, "  question      {question}\n  question ID   {id}");
+                for option in data["question"]["options"].as_array().into_iter().flatten() {
+                    let _ = writeln!(out, "    - {}", text(&option["label"]));
+                }
+            }
+        }
         Some("replayed") => {
             let _ = write!(
                 out,

@@ -74,6 +74,12 @@ impl Tracker {
     pub fn drain_pending(&mut self) -> impl Iterator<Item = Screen> + '_ {
         self.codex_pending.drain(..)
     }
+    /// Absolute offset after the last Codex status report, to tell a report
+    /// that follows some event from the one before it.
+    #[must_use]
+    pub fn codex_reported_to(&self) -> u64 {
+        self.codex_scanned_to
+    }
     /// Absolute start of the latest Codex frame, relative to the retained buffer.
     #[must_use]
     pub fn frame_offset(&self, base: u64) -> usize {

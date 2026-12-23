@@ -99,6 +99,7 @@ impl Terminal {
             base: self.base,
             changed: self.changed,
             delivering: false,
+            question: false,
             unavailable: None,
         }
     }

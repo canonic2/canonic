@@ -9,7 +9,10 @@ use crate::{
     workspaces::model::now,
 };
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    time::Duration,
+};
 
 /// Milestones a journal keeps. A watcher further behind learns how many it
 /// missed instead of receiving them.
@@ -386,9 +389,30 @@ pub(crate) struct ScreenWatch {
     asking: Option<(&'static str, Option<String>)>,
     working: bool,
     unknown: Option<&'static str>,
+    /// How long the terminal had been silent at the last `agent.stalled`.
+    stalled: Option<Duration>,
 }
 
 impl ScreenWatch {
+    /// Reports a terminal that is `silent` when its agent should be drawing,
+    /// again each time the silence has doubled, so a follower that starts
+    /// late or ignores the first one still hears of it.
+    pub(crate) fn silence(&mut self, silent: Option<Duration>) -> Option<Event> {
+        let Some(silent) = silent else {
+            self.stalled = None;
+            return None;
+        };
+        if self.stalled.is_some_and(|reported| silent < reported * 2) {
+            return None;
+        }
+        self.stalled = Some(silent);
+        Some(Event::new(
+            "agent.stalled",
+            Source::Terminal,
+            json!({"silent_seconds": silent.as_secs()}),
+        ))
+    }
+
     pub(crate) fn update(&mut self, screen: Screen) -> Vec<Event> {
         let mut events = Vec::new();
         let terminal = |kind, fields| Event::new(kind, Source::Terminal, fields);
@@ -632,6 +656,30 @@ mod tests {
                 .ends_with('…')
         );
         assert!(page.to_string().len() < crate::execution::process::terminal::MAX_FRAME / 4);
+    }
+
+    #[test]
+    fn a_silent_terminal_is_reported_again_as_its_silence_doubles() {
+        let mut watch = ScreenWatch::default();
+        let mut reported = |seconds: &[u64]| -> Vec<u64> {
+            seconds
+                .iter()
+                .filter_map(|seconds| {
+                    let silent = (*seconds > 0).then(|| Duration::from_secs(*seconds));
+                    watch.silence(silent)
+                })
+                .map(|event| {
+                    assert_eq!(event.kind, "agent.stalled");
+                    event.fields["silent_seconds"].as_u64().unwrap()
+                })
+                .collect()
+        };
+        assert_eq!(
+            reported(&[0, 120, 121, 239, 240, 479, 480]),
+            [120, 240, 480]
+        );
+        // Output ends the stall, so the next one starts over.
+        assert_eq!(reported(&[0, 120]), [120]);
     }
 
     #[test]

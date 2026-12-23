@@ -51,6 +51,11 @@ impl Display {
         self.parser.process(bytes);
     }
 
+    /// The visible screen as plain text.
+    pub(super) fn screen(&self) -> String {
+        rows(self.parser.screen()).collect::<Vec<_>>().join("\n")
+    }
+
     /// The visible screen, or its last `tail` lines continued into the
     /// scrollback, without trailing blank lines. Also returns whether earlier
     /// output is missing from the text.
