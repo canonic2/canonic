@@ -1,5 +1,6 @@
 //! Live agent terminals and local operator attachment.
 
+pub(crate) mod control;
 pub(crate) mod detached;
 mod display;
 mod permission_observation;
@@ -75,6 +76,11 @@ const MESSAGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// milestones reach them.
 const CLOSED_GRACE: Duration = Duration::from_secs(5);
 const DETACH_KEY: u8 = 0x1d; // Ctrl+]
+/// A running turn redraws its timer every second, so this much silence means
+/// that its output no longer reaches Hub.
+const STALLED: Duration = Duration::from_secs(120);
+const OUTPUT_STALLED: &str = "output_stalled";
+const DELIVERING: &str = "other input is still being delivered";
 
 type SessionKey = (PathBuf, String);
 type SessionsById = BTreeMap<SessionKey, Slot>;
@@ -728,9 +734,16 @@ struct State {
     /// earlier bytes no longer show the current screen.
     observed_from: u64,
     tracker: Tracker,
+    /// When `agent interrupt` last pressed the interrupt key.
+    interrupted: Option<Instant>,
 }
 
 impl State {
+    /// The position after the last byte the terminal wrote.
+    fn end(&self) -> u64 {
+        self.start + self.output.len() as u64
+    }
+
     fn append(&mut self, kind: &str, bytes: &[u8]) {
         self.changed = Some(Instant::now());
         self.display.process(bytes);
@@ -751,7 +764,7 @@ impl State {
     }
 
     fn reset_observation(&mut self, grace: bool) {
-        self.observed_from = self.start + self.output.len() as u64;
+        self.observed_from = self.end();
         self.tracker
             .reset(self.observed_from, grace.then(|| Instant::now() + QUIET));
     }
@@ -775,8 +788,14 @@ impl State {
             base: self.start + self.observed_offset() as u64,
             changed: self.changed,
             delivering: self.delivering,
+            question: false,
             unavailable: self.capture_unavailable(),
         }
+    }
+
+    fn is_changing(&self, now: Instant) -> bool {
+        self.changed
+            .is_some_and(|changed| now.duration_since(changed) < QUIET)
     }
 
     fn capture_unavailable(&self) -> Option<NotReady> {
@@ -817,7 +836,7 @@ impl State {
     }
 
     fn page(&self, cursor: Option<u64>, limit: usize) -> Result<(Value, Option<u64>)> {
-        let end = self.start + self.output.len() as u64;
+        let end = self.end();
         let cursor = cursor.unwrap_or(self.start);
         if cursor > end {
             return Err(page::Error::InvalidCursor.into());
@@ -882,7 +901,14 @@ impl Terminal {
         let provider = Provider::from_id(&self.kind)?;
         provider
             .observable()
-            .then(|| state.input(provider).ready(now))
+            .then(|| self.input(state, provider).ready(now))
+    }
+
+    fn input<'a>(&self, state: &'a State, provider: Provider) -> TerminalInput<'a> {
+        TerminalInput {
+            question: self.question(state).is_some(),
+            ..state.input(provider)
+        }
     }
 
     fn cursor(&self, offset: u64) -> Result<String> {
@@ -954,10 +980,39 @@ impl Terminal {
     /// Hub's reading of a live interactive terminal's state, or `None` while
     /// it is still changing. Other terminals are unknown.
     fn read_screen(&self, state: &State, now: Instant) -> Option<Screen> {
-        match Provider::from_id(&self.kind) {
-            Some(provider) => state.input(provider).screen(now),
-            None => Some(Screen::Unknown(NOT_OBSERVABLE)),
+        let Some(provider) = Provider::from_id(&self.kind) else {
+            return Some(Screen::Unknown(NOT_OBSERVABLE));
+        };
+        let mut screen = self.input(state, provider).screen(now)?;
+        if let Screen::Attention { kind, id, .. } = &mut screen
+            && let Some(question) = self.question(state)
+        {
+            // The question tells two of them in a row apart.
+            *kind = "question";
+            *id = Some(control::identity(&question));
         }
+        Some(screen)
+    }
+
+    /// What a live terminal shows now, even while its screen is changing.
+    fn shown(&self, state: &State, now: Instant) -> std::result::Result<(), TerminalBusy> {
+        Provider::from_id(&self.kind).map_or(Err(TerminalBusy::Unknown), |provider| {
+            self.input(state, provider).shown(now)
+        })
+    }
+
+    /// How long the terminal has been silent, once that is too long for a
+    /// running turn. A finished turn can leave a screen that Hub does not
+    /// recognize, so an unknown one is no evidence of a stall.
+    fn silence(&self, state: &State, now: Instant) -> Option<Duration> {
+        let silent = now.duration_since(state.changed?);
+        (silent >= STALLED
+            && !state.closed
+            && matches!(
+                self.read_screen(state, now),
+                Some(Screen::Working | Screen::Running)
+            ))
+        .then_some(silent)
     }
 
     /// What a follower may learn: whether the terminal is open, what its
@@ -980,6 +1035,9 @@ impl Terminal {
         let frame = state.start + (state.output.len() - observed.len() + frame_offset) as u64;
         let (screen, reason, excerpt) = match (state.closed, self.read_screen(&state, now)) {
             (true, _) => (None, None, None),
+            _ if self.silence(&state, now).is_some() => {
+                (Some("unknown"), Some(OUTPUT_STALLED), None)
+            }
             (false, None) => (Some("working"), Some("output_active"), None),
             (false, Some(Screen::Idle { .. })) => (Some("idle"), None, None),
             (false, Some(Screen::Working | Screen::Running)) => (Some("working"), None, None),
@@ -1001,6 +1059,9 @@ impl Terminal {
         }
         if let Some(excerpt) = excerpt {
             observation["excerpt"] = json!(excerpt);
+            if let Some(question) = self.question(&state) {
+                observation["question"] = control::describe(&question);
+            }
         }
         // Inspection and replay can request the launch selection directly.
         if request["permission_mode"] == true
@@ -1017,7 +1078,11 @@ impl Terminal {
             && !state.tracker.has_pending()
             && observation.get("pending").is_some()
         {
-            observation["pending"]["excerpt"] = observation["excerpt"].clone();
+            for field in ["excerpt", "question"] {
+                if !observation[field].is_null() {
+                    observation["pending"][field] = observation[field].clone();
+                }
+            }
         }
         Ok(observation)
     }
@@ -1061,7 +1126,7 @@ impl Terminal {
         } else {
             true
         };
-        {
+        let input = {
             let mut state = self.state();
             let now = Instant::now();
             let ready = self
@@ -1070,20 +1135,20 @@ impl Terminal {
             busy(ready, &state, block_on_prompt).map_err(|mut error| {
                 if error.code == "agent_busy" {
                     error.context.insert("attach_command".into(), attach());
+                    if self.silence(&state, now).is_some() {
+                        error.context.insert("reason".into(), json!(OUTPUT_STALLED));
+                    }
                 }
                 error
             })?;
-            state.delivering = true;
             provider.submitted(&mut state.tracker, now);
-        }
+            control::Keyboard::take(self, &mut state)
+        };
         let sent = self.send(DATA, &bytes);
-        {
-            let mut state = self.state();
-            state.changed = Some(Instant::now());
-            state.delivering = false;
-        }
+        self.state().changed = Some(Instant::now());
+        drop(input);
         // A write error can leave a partial frame, so the outcome is unknown.
-        sent.map_err(|_| message_outcome_unknown())?;
+        sent.map_err(|_| input_outcome_unknown())?;
         Ok(json!({
             "outcome": "delivered",
             "kind": self.kind,
@@ -1210,6 +1275,22 @@ impl Sessions {
         self.terminal(root, id)?.message(root, id, prompt)
     }
 
+    /// Interrupts the turn of the terminal `id` this connection started.
+    pub(crate) fn interrupt(&self, root: &Path, id: &str) -> Result<Value> {
+        self.terminal(root, id)?.interrupt(root, id)
+    }
+
+    /// Answers a question of the terminal `id` this connection started.
+    pub(crate) fn answer(
+        &self,
+        root: &Path,
+        id: &str,
+        question: &str,
+        option: &str,
+    ) -> Result<Value> {
+        self.terminal(root, id)?.answer(root, id, question, option)
+    }
+
     pub(crate) fn read(&self, root: &Path, id: &str, arguments: &Value) -> Result<Value> {
         let terminal = self.terminal(root, id).map_err(|mut error| {
             // Give a same-project observer a handoff for a known terminal
@@ -1247,37 +1328,42 @@ pub(crate) fn read(root: &Path, id: &str, arguments: &Value) -> Result<Value> {
         HANDSHAKE_TIMEOUT,
         "this agent terminal's owner predates agent read; attach to it, or restart the agent with this Hub version",
     )
-    .map_err(|mut error| {
-        if !matches!(error.code.as_str(), "terminal_missing" | "agent_capability") {
-            return error;
-        }
-        if crate::features::agents::read::is_relayed_execution_at(root, id) {
-            return Error::new(
-                "agent_capability",
-                crate::features::agents::RELAY_OBSERVATION_HINT,
-            );
-        }
-        if error.code == "agent_capability" {
-            error.context.insert(
-                "attach_command".into(),
-                json!(crate::features::agents::attach_command(root, id)),
-            );
-        } else if let Ok(view) = owned::execution(root, id) {
-            let mut state = json!({});
-            closed_state(root, id, &view, &mut state);
-            if let Value::Object(state) = state {
-                // An unfinished execution keeps the missing endpoint's error.
-                if let Some(status) = state.get("exit_status") {
-                    error.message = format!(
-                        "Hub holds no terminal output for this execution, which ended with exit status {status}. An agent terminal's output is dropped soon after it closes"
-                    );
-                }
-                error.context.extend(state);
-            }
-        }
-        error
-    })?;
+    .map_err(|error| owner_unavailable(root, id, error))?;
     Ok(with_next_steps(root, id, page))
+}
+
+/// Explains why a terminal's owner did not take a request: a relayed turn has
+/// no terminal, an older owner has to be attached to, and an ended execution
+/// reports how it ended.
+fn owner_unavailable(root: &Path, id: &str, mut error: Error) -> Error {
+    if !matches!(error.code.as_str(), "terminal_missing" | "agent_capability") {
+        return error;
+    }
+    if crate::features::agents::read::is_relayed_execution_at(root, id) {
+        return Error::new(
+            "agent_capability",
+            crate::features::agents::RELAY_OBSERVATION_HINT,
+        );
+    }
+    if error.code == "agent_capability" {
+        error.context.insert(
+            "attach_command".into(),
+            json!(crate::features::agents::attach_command(root, id)),
+        );
+    } else if let Ok(view) = owned::execution(root, id) {
+        let mut state = json!({});
+        closed_state(root, id, &view, &mut state);
+        if let Value::Object(state) = state {
+            // An unfinished execution keeps the missing endpoint's error.
+            if let Some(status) = state.get("exit_status") {
+                error.message = format!(
+                    "Hub holds no terminal output for this execution, which ended with exit status {status}. An agent terminal's output is dropped soon after it closes"
+                );
+            }
+            error.context.extend(state);
+        }
+    }
+    error
 }
 
 /// Adds what the reader can do next: attach to an open terminal or resume its
@@ -1366,7 +1452,7 @@ fn busy(
     block_on_prompt: bool,
 ) -> Result<()> {
     const READ: &str = "Read it with agent_terminal_read and retry later";
-    const WAIT: &str = "To reach it, wait with agent_wait and states [\"idle\"], then retry, or add a task note with task_note_add, which reaches an agent that follows its task";
+    const WAIT: &str = "To reach it, wait with agent_wait and states [\"idle\"], then retry, or add a task note with task_note_add, which reaches an agent that follows its task. To stop the turn, use agent_interrupt";
     const READ_OR_WAIT: &str = "Read it with agent_terminal_read. If a turn is running, wait with agent_wait and states [\"idle\"], then retry, or add a task note with task_note_add, which reaches an agent that follows its task";
     if state.closed {
         return Err(ended());
@@ -1400,11 +1486,30 @@ fn message_too_long() -> Error {
     )
 }
 
-fn message_outcome_unknown() -> Error {
+fn input_outcome_unknown() -> Error {
     Error::new(
         "agent_outcome_unknown",
-        "the message may have reached the terminal; look at the terminal before sending again",
+        "the input may have reached the terminal; look at the terminal before sending again",
     )
+}
+
+/// Hands input to a terminal's owner and returns its answer. The input may
+/// have been typed once the request is written, so a lost answer leaves the
+/// outcome unknown. `outdated` explains an owner that does not know `frame`.
+fn deliver(path: &Path, frame: u8, payload: &[u8], outdated: &str) -> Result<Value> {
+    let stream = connect_operator(path, "the agent terminal is unavailable")?;
+    stream.set_read_timeout(Some(MESSAGE_TIMEOUT))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    write_frame(&stream, frame, payload)?;
+    match read_frame(&stream) {
+        Ok(Some((kind, reply))) if kind == frame => {
+            serde_json::from_slice::<Result<Value>>(&reply)?
+        }
+        // An owner from an earlier Hub closes requests it does not know.
+        Ok(_) if path.exists() => Err(Error::new("agent_capability", outdated)),
+        Ok(_) => Err(ended()),
+        Err(_) => Err(input_outcome_unknown()),
+    }
 }
 
 /// Records a delivered message in the task. The prompt was already written,
@@ -1457,22 +1562,13 @@ pub(crate) fn message(
     if prompt.len() > MESSAGE_BYTES {
         return Err(message_too_long());
     }
-    let path = socket_path(root, &execution.id)?;
-    let stream = connect_operator(&path, "the agent terminal is unavailable")?;
-    stream.set_read_timeout(Some(MESSAGE_TIMEOUT))?;
-    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    write_frame(&stream, MESSAGE, prompt.as_bytes())?;
-    let reply = match read_frame(&stream) {
-        Ok(Some((MESSAGE, reply))) => serde_json::from_slice::<Result<Value>>(&reply)?,
-        // An owner from an earlier Hub closes requests it does not know.
-        Ok(_) if path.exists() => Err(Error::new(
-            "agent_capability",
-            "this agent terminal's owner predates terminal messages; type into it with hub agent attach, or restart the agent with this Hub version",
-        )),
-        Ok(_) => Err(ended()),
-        Err(_) => Err(message_outcome_unknown()),
-    };
-    reply.map_err(|mut error| {
+    deliver(
+        &socket_path(root, &execution.id)?,
+        MESSAGE,
+        prompt.as_bytes(),
+        "this agent terminal's owner predates terminal messages; type into it with hub agent attach, or restart the agent with this Hub version",
+    )
+    .map_err(|mut error| {
         if matches!(
             error.code.as_str(),
             "agent_capability" | "agent_terminal_owner" | "agent_outcome_unknown"
@@ -1557,10 +1653,26 @@ fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
         let closed = {
             let mut state = terminal.state();
             if terminal_turn_observable(&terminal.kind) {
-                for screen in collect_screens(terminal, &mut state, Instant::now()) {
-                    for event in screens.update(screen) {
+                let now = Instant::now();
+                for mut screen in collect_screens(terminal, &mut state, now) {
+                    // Hub knows of its own interrupt whatever the screen says.
+                    if let Screen::Idle { interrupted } = &mut screen
+                        && let Some(at) = state.interrupted.take()
+                    {
+                        *interrupted |= now.duration_since(at) < control::INTERRUPTED_WITHIN;
+                    }
+                    for mut event in screens.update(screen) {
+                        if event.kind == "agent.needs_input"
+                            && let Some(question) = terminal.question(&state)
+                        {
+                            event.fields["question"] = control::describe(&question);
+                        }
                         state.journal.push(event);
                     }
+                }
+                let silent = terminal.silence(&state, now);
+                if let Some(event) = screens.silence(silent) {
+                    state.journal.push(event);
                 }
             }
             state.closed
@@ -1660,13 +1772,19 @@ fn serve_operator(
                             }
                         }
                         // A failed spawn drops the stream before anything is sent.
-                        Ok(Some(Admitted::Message(stream, prompt))) => {
+                        Ok(Some(Admitted::Input(stream, frame, input))) => {
                             let _ = thread::Builder::new().spawn_scoped(scope, move || {
                                 let id = terminal.state().journal.execution().to_owned();
-                                let reply = terminal
-                                    .message(root, &id, &prompt)
-                                    .map(|data| record_delivery(root, data));
-                                let _ = answer_message(&stream, &reply);
+                                let reply = match &input {
+                                    Input::Message(prompt) => terminal
+                                        .message(root, &id, prompt)
+                                        .map(|data| record_delivery(root, data)),
+                                    Input::Interrupt => terminal.interrupt(root, &id),
+                                    Input::Answer(question, option) => {
+                                        terminal.answer(root, &id, question, option)
+                                    }
+                                };
+                                let _ = reply_input(&stream, frame, &reply);
                             });
                         }
                         Ok(None) | Err(_) => {}
@@ -1790,17 +1908,48 @@ fn relay_operator(
 enum Admitted {
     /// An exclusive attachment.
     Operator(Arc<UnixStream>),
-    /// A sender waiting for the outcome of its message.
-    Message(UnixStream, String),
+    /// A sender waiting for the outcome of its input, in a frame of the same
+    /// type as its request.
+    Input(UnixStream, u8, Input),
 }
 
-fn answer_message(stream: &UnixStream, reply: &Result<Value>) -> Result<()> {
-    write_frame(stream, MESSAGE, &serde_json::to_vec(reply)?)?;
+/// Input that another process asks the terminal's owner to deliver.
+#[derive(Debug, PartialEq, Eq)]
+enum Input {
+    Message(String),
+    Interrupt,
+    /// The ID of the question to answer and the label of the option to choose.
+    Answer(String, String),
+}
+
+impl Input {
+    /// The input a request frame asks for, or `None` for another request.
+    fn parse(frame: u8, payload: &[u8]) -> Option<Result<Self>> {
+        let invalid = |message| Error::new("invalid_arguments", message);
+        Some(match frame {
+            MESSAGE => String::from_utf8(payload.to_vec())
+                .map(Self::Message)
+                .map_err(|_| invalid("a terminal message must be UTF-8")),
+            control::INTERRUPT => Ok(Self::Interrupt),
+            control::ANSWER => serde_json::from_slice::<Value>(payload)
+                .ok()
+                .and_then(|request| {
+                    let field = |name: &str| request[name].as_str().map(str::to_owned);
+                    Some(Self::Answer(field("question")?, field("option")?))
+                })
+                .ok_or_else(|| invalid("an answer names a question and the option to choose")),
+            _ => return None,
+        })
+    }
+}
+
+fn reply_input(stream: &UnixStream, frame: u8, reply: &Result<Value>) -> Result<()> {
+    write_frame(stream, frame, &serde_json::to_vec(reply)?)?;
     Ok(())
 }
 
 /// Answers one local client: a replay check, an observation, resumed capture
-/// or a refusal, or else admits its attachment or message and returns it.
+/// or a refusal, or else admits its attachment or input and returns it.
 fn handshake(
     terminal: &Terminal,
     stream: UnixStream,
@@ -1813,7 +1962,7 @@ fn handshake(
     let Some((mode, payload)) = read_frame(&stream)? else {
         return Ok(None);
     };
-    if mode == MESSAGE {
+    if let Some(input) = Input::parse(mode, &payload) {
         // The MCP connection that started a terminal also decides its turns.
         // A CLI-started terminal has no such connection to go through.
         let refusal = if terminal.state().closed {
@@ -1821,14 +1970,15 @@ fn handshake(
         } else if replay_digest.is_none() {
             Error::new(
                 "agent_terminal_owner",
-                "only the MCP connection that started this terminal can message it; send the message from there, or type into it with hub agent attach",
+                "only the MCP connection that started this terminal can send it input; send it from there, or type into it with hub agent attach",
             )
-        } else if let Ok(prompt) = String::from_utf8(payload) {
-            return Ok(Some(Admitted::Message(stream, prompt)));
         } else {
-            Error::new("invalid_arguments", "a terminal message must be UTF-8")
+            match input {
+                Ok(input) => return Ok(Some(Admitted::Input(stream, mode, input))),
+                Err(refusal) => refusal,
+            }
         };
-        answer_message(&stream, &Err(refusal))?;
+        reply_input(&stream, mode, &Err(refusal))?;
         return Ok(None);
     }
     // After exit, only followers, readers and the first CLI attachment can
@@ -2680,7 +2830,43 @@ mod tests {
         assert!(admitted.is_none());
         assert_eq!(refused(&client), "agent_terminal_owner");
         let (_client, admitted) = ask(Some("digest"));
-        assert!(matches!(admitted, Some(Admitted::Message(_, prompt)) if prompt == "Continue"));
+        assert!(matches!(
+            admitted,
+            Some(Admitted::Input(_, MESSAGE, Input::Message(prompt))) if prompt == "Continue"
+        ));
+        // Interrupts and answers follow the same rule and answer in kind.
+        let control = |frame, payload: &[u8], digest: Option<&str>| {
+            let (client, server) = UnixStream::pair().unwrap();
+            write_frame(&client, frame, payload).unwrap();
+            let admitted = handshake(&terminal, server, digest).unwrap();
+            let refusal = admitted.is_none().then(|| {
+                let (kind, reply) = read_frame(&client).unwrap().unwrap();
+                assert_eq!(kind, frame);
+                let reply: Result<Value> = serde_json::from_slice(&reply).unwrap();
+                reply.unwrap_err().code
+            });
+            let input = admitted.map(|admitted| match admitted {
+                Admitted::Input(_, kind, input) if kind == frame => input,
+                _ => panic!("expected input"),
+            });
+            (input, refusal.unwrap_or_default())
+        };
+        let answer = br#"{"question":"q","option":"Yes"}"#;
+        for (frame, payload) in [(control::INTERRUPT, &b"{}"[..]), (control::ANSWER, answer)] {
+            assert_eq!(control(frame, payload, None).1, "agent_terminal_owner");
+        }
+        assert_eq!(
+            control(control::INTERRUPT, b"{}", Some("digest")).0,
+            Some(Input::Interrupt)
+        );
+        assert_eq!(
+            control(control::ANSWER, answer, Some("digest")).0,
+            Some(Input::Answer("q".into(), "Yes".into()))
+        );
+        assert_eq!(
+            control(control::ANSWER, br#"{"option":"Yes"}"#, Some("digest")).1,
+            "invalid_arguments"
+        );
         terminal.state().closed = true;
         let (client, admitted) = ask(Some("digest"));
         assert!(admitted.is_none());

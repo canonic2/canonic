@@ -582,10 +582,15 @@ impl Server {
                 }
             }
             #[cfg(target_os = "macos")]
-            "agent_message"
+            "agent_message" | "agent_interrupt" | "agent_answer"
                 if Self::state_root(&base).is_ok_and(|root| {
+                    let field = if name == "agent_message" {
+                        "agent"
+                    } else {
+                        "execution"
+                    };
                     self.agent_terminals
-                        .owns(&root, arguments["agent"].as_str().unwrap_or_default())
+                        .owns(&root, arguments[field].as_str().unwrap_or_default())
                 }) =>
             {
                 match Self::state_root(&base) {
@@ -805,6 +810,15 @@ impl Server {
                     .message(root, &execution, prompt)
                     .map(|data| record_delivery(root, data))
             }
+            "agent_interrupt" => self
+                .agent_terminals
+                .interrupt(root, &get.required("execution")),
+            "agent_answer" => self.agent_terminals.answer(
+                root,
+                &get.required("execution"),
+                &get.required("question"),
+                &get.required("option"),
+            ),
             _ => unreachable!("only agent terminal tools reach this handler"),
         };
         match result {

@@ -117,7 +117,8 @@ activity. Apply deletion with `hub report prune --yes`.
 ## Configure agent terminal input
 
 Hub permits `agent_message` to send input at recognized permission,
-confirmation and choice prompts by default. To refuse those messages, set
+confirmation and choice prompts by default. `agent_interrupt` can dismiss them
+and `agent_answer` can answer a question. To refuse all three at a prompt, set
 this project setting in `hub.yml` (or its sibling `hub.local.yml`):
 
 ```yaml

@@ -603,6 +603,19 @@ pub(crate) fn command_waiting(
             input.project = Some(project.root.clone());
             crate::features::task::coordination::action("agent_report".into(), input)
         }
+        #[cfg(target_os = "macos")]
+        Command::Agent {
+            command: crate::features::agents::api::Command::Interrupt { execution },
+        } => return client::agent_terminal::control::interrupt(&root, execution),
+        #[cfg(target_os = "macos")]
+        Command::Agent {
+            command:
+                crate::features::agents::api::Command::Answer {
+                    execution,
+                    question,
+                    option,
+                },
+        } => return client::agent_terminal::control::answer(&root, execution, question, option),
         Command::Agent { command } => {
             if let crate::features::agents::api::Command::Start { tags, .. } = command
                 && !tags.is_empty()

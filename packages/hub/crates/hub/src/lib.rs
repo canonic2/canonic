@@ -482,6 +482,7 @@ fn milestone_text(milestone: &Value) -> String {
         "agent.turn_settled" => text("outcome"),
         "agent.needs_input" => format!("{}: {}", text("kind"), text("excerpt")),
         "agent.report" => format!("{}: {}", text("kind"), text("text")),
+        "agent.stalled" => format!("no output for {} seconds", milestone["silent_seconds"]),
         "agent.unknown" => text("reason"),
         "task.step_changed" => format!("{} {}", text("title"), text("status")),
         "task.check_changed" => format!("{} {}", text("text"), text("state")),

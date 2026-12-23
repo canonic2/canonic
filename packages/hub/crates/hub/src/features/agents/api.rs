@@ -187,6 +187,22 @@ pub enum Command {
         #[arg(long, value_name = "N", conflicts_with_all = ["cursor", "limit"])]
         tail: Option<u64>,
     },
+    /// End the running turn of an agent terminal and keep its session, ready for agent message.
+    Interrupt {
+        /// Execution ID from `agent start --background` or `agent list`.
+        execution: String,
+    },
+    /// Choose an option of the question an agent terminal is asking.
+    Answer {
+        /// Execution ID from `agent start --background` or `agent list`.
+        execution: String,
+        /// The ID of the question, as agent wait returns it.
+        #[arg(long, value_name = "ID")]
+        question: String,
+        /// The exact label of the option, as agent wait returns it.
+        #[arg(long, value_name = "LABEL")]
+        option: String,
+    },
     /// Interact with a live agent terminal started by Hub.
     Attach {
         /// Execution ID from `agent_start`.
@@ -300,7 +316,7 @@ impl Command {
                 "agent attach requires an interactive terminal",
             ),
             // On macOS the terminal's owner answers before this mapping.
-            Self::Read { .. } => {
+            Self::Read { .. } | Self::Interrupt { .. } | Self::Answer { .. } => {
                 refuse("unsupported_platform", "live agent terminals require macOS")
             }
             Self::Wait { .. } | Self::Watch { .. } => refuse(
@@ -379,6 +395,14 @@ pub(crate) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
             selection,
             if_operation_sequence: sequence,
             request_id: text("request_id"),
+        },
+        "agent_interrupt" => Command::Interrupt {
+            execution: text("execution").unwrap_or_default(),
+        },
+        "agent_answer" => Command::Answer {
+            execution: text("execution").unwrap_or_default(),
+            question: text("question").unwrap_or_default(),
+            option: text("option").unwrap_or_default(),
         },
         "agent_report" => Command::Report {
             kind: text("kind").unwrap_or_default(),

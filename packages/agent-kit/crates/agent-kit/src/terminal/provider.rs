@@ -100,6 +100,16 @@ impl Provider {
             _ => None,
         }
     }
+    /// The key that ends a running turn and keeps the session, or `None` when
+    /// the caller could not observe what the key did.
+    #[must_use]
+    pub const fn interrupt_key(self) -> Option<&'static [u8]> {
+        match self.integration().observation {
+            // Claude Code and Codex both interrupt on Escape.
+            Observation::Screen(_) | Observation::Codex => Some(b"\x1b"),
+            Observation::None => None,
+        }
+    }
     /// Only apply after the caller verifies that its external policy is active.
     #[must_use]
     pub const fn automatic_mode(self) -> Option<&'static [&'static str]> {

@@ -41,10 +41,40 @@ pub struct Input<'a> {
     pub base: u64,
     pub changed: Option<Instant>,
     pub delivering: bool,
+    /// The rendered screen shows a question that the provider's
+    /// [`TerminalScreen::question`](crate::terminal::TerminalScreen::question)
+    /// can read. Without a rendered screen, `false`.
+    pub question: bool,
     pub unavailable: Option<NotReady>,
 }
 
 impl Input<'_> {
+    /// What the terminal shows, whether or not its screen has settled.
+    ///
+    /// # Errors
+    /// The terminal shows anything but an idle agent.
+    pub fn shown(&self, now: Instant) -> Result<(), TerminalBusy> {
+        match self.provider.integration().observation {
+            // Codex has not reported on the last message yet, so it runs.
+            Observation::Codex => self
+                .tracker
+                .codex_input_ready(now)
+                .unwrap_or(Err(TerminalBusy::Working)),
+            Observation::Screen(codec) => {
+                let ready = codec.input_ready(self.output, self.tracker.running());
+                // Moving a question's highlight redraws only that, so its
+                // latest update shows no marker while it is still on screen.
+                if self.question
+                    && matches!(ready, Err(TerminalBusy::Running | TerminalBusy::Unknown))
+                {
+                    return Err(TerminalBusy::Prompt);
+                }
+                ready
+            }
+            Observation::None => Err(TerminalBusy::Unknown),
+        }
+    }
+
     /// # Errors
     /// A busy, unknown or private terminal must not receive an ordinary message.
     pub fn ready(&self, now: Instant) -> Result<(), NotReady> {
@@ -52,7 +82,7 @@ impl Input<'_> {
             return Err(reason);
         }
         if self.delivering {
-            return Err(NotReady::Changing("a message is still being delivered"));
+            return Err(NotReady::Changing("other input is still being delivered"));
         }
         match self.provider.integration().observation {
             Observation::Codex => self
@@ -62,8 +92,8 @@ impl Input<'_> {
                     "Codex has not reported on the last message yet",
                 ))?
                 .map_err(NotReady::Screen),
-            Observation::Screen(codec) => {
-                let ready = codec.input_ready(self.output, self.tracker.running());
+            Observation::Screen(_) => {
+                let ready = self.shown(now);
                 // A spinner can redraw continuously while a turn runs.
                 if !matches!(ready, Err(TerminalBusy::Working | TerminalBusy::Running))
                     && self

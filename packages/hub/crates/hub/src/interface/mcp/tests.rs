@@ -821,6 +821,8 @@ fn setup_preserves_review_for_tools_with_sensitive_effects() {
             "agent_start"
                 | "agent_run"
                 | "agent_message"
+                | "agent_interrupt"
+                | "agent_answer"
                 | "plugin_workflow_run"
                 | "plugin_workflow_resume"
         );

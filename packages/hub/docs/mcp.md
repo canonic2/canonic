@@ -113,6 +113,9 @@ uses host permissions. For `agent_claude_profile_unavailable`, use
 environment. See [managed agent launches](agents.md).
 `agent_message` can send a follow-up prompt to a Claude Code or Codex terminal
 that this session or `hub agent start` started, while it waits for input.
+`agent_interrupt` [ends its running turn](agents.md#interrupt-a-turn) and keeps
+the session, and `agent_answer` [chooses an option](agents.md#answer-a-question)
+of a question Claude Code asks.
 
 `agent_start` and `agent_run` give the same [live milestones](agents.md#follow-an-agent)
 while the originating MCP connection stays open. After `agent_start` returns
@@ -236,7 +239,7 @@ The table lists common tools. Run `hub mcp serve --check` for the full catalog.
 | Run things | `process_list`, `process_run`, `process_exec`, `process_stop`, `process_forget`, `process_restart`, `process_pause`, `process_resume`, `process_logs`, `process_url`, `process_gateway_enable`, `process_gateway_disable`, `process_gateway_status` |
 | Connect public routes | `proxy_projects`, `proxy_status`, `proxy_deliveries`, `proxy_connect`, `proxy_disconnect` |
 | Use workflow plugins | `plugin_list`, `plugin_binding_list`, `plugin_context_show`, `plugin_workflow_list`, `plugin_workflow_show` |
-| Agents in a workspace | `agent_list`, `agent_show`, `agent_terminal_read`, `agent_wait`, `agent_report`; on an explicit user request `agent_start`, `agent_run`, `agent_message`, `agent_stop` |
+| Agents in a workspace | `agent_list`, `agent_show`, `agent_terminal_read`, `agent_wait`, `agent_report`; on an explicit user request `agent_start`, `agent_run`, `agent_message`, `agent_interrupt`, `agent_answer`, `agent_stop` |
 | Saved foreground run measurements | `report_list`, `report_show` |
 | Agent traces | `trace_list`, `trace_show` |
 | Project configuration | `init`, `config_check`, `config_check_compose`, `config_plan`, `config_schema` |

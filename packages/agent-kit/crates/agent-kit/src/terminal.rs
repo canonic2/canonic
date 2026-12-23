@@ -59,6 +59,32 @@ pub trait TerminalScreen: Sync {
     fn prompt_kind(&self, output: &[u8]) -> &'static str;
     fn excerpt(&self, output: &[u8]) -> String;
     fn interrupted(&self, output: &[u8]) -> bool;
+    /// The choice question on `screen`, the terminal's current screen as plain
+    /// text, or `None` when it shows no whole question.
+    fn question(&self, screen: &str) -> Option<Question> {
+        let _ = screen;
+        None
+    }
+}
+
+/// A question an agent asks with numbered options, as its screen shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub text: String,
+    pub options: Vec<Choice>,
+    /// The index of the option Enter would choose.
+    pub highlighted: usize,
+    /// Several options can be chosen before submitting.
+    pub multi_select: bool,
+}
+
+/// One option of a [`Question`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub label: String,
+    pub description: String,
+    /// Choosing it opens a text field instead of answering.
+    pub free_text: bool,
 }
 
 /// The bytes that enter `prompt` as one pasted turn and submit it. Only

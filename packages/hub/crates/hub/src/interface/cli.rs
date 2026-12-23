@@ -2268,6 +2268,17 @@ mod tests {
             };
             assert_eq!(command.input().unwrap().0, tool);
         }
+        assert!(matches!(
+            parse(&["hub", "agent", "interrupt", "e"]).command,
+            Command::Agent { command: crate::features::agents::api::Command::Interrupt { execution } }
+                if execution == "e"
+        ));
+        assert!(matches!(
+            parse(&["hub", "agent", "answer", "e", "--question", "q", "--option", "Yes"]).command,
+            Command::Agent {
+                command: crate::features::agents::api::Command::Answer { execution, question, option }
+            } if execution == "e" && question == "q" && option == "Yes"
+        ));
     }
 
     #[test]

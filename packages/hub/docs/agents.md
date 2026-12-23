@@ -777,7 +777,7 @@ states refuse with `agent_busy`, whose `state` says why:
 | `state` | What to do |
 | --- | --- |
 | `waiting_prompt` | The agent is at a question or approval prompt that takes no messages. Attach to answer it. For Claude Code, you can also change `agent_input.block_on_prompt`. |
-| `working` | A turn is running. Wait with `agent_wait` and `states: ["idle"]` (or follow `hub agent watch`) and retry once the terminal is idle, or add a task note with `task_note_add`: an agent that follows its task with `hub agent watch` sees the note during its turn. |
+| `working` | A turn is running. Wait with `agent_wait` and `states: ["idle"]` (or follow `hub agent watch`) and retry once the terminal is idle, or add a task note with `task_note_add`: an agent that follows its task with `hub agent watch` sees the note during its turn. To redirect the agent now, [interrupt its turn](#interrupt-a-turn) first. With `reason: "output_stalled"`, the terminal has [stopped sending output](#when-a-terminal-goes-silent). |
 | `output_active` | Another message is being delivered or the screen changed in the last second. Retry shortly. |
 | `operator_attached` | Someone is attached with `hub agent attach`. Retry after they detach. |
 | `capture_paused` | Run `hub agent attach EXECUTION --resume-capture` first. |
@@ -796,6 +796,72 @@ Use the returned `attach_command` to type the prompt yourself.
 
 Prompts are at most 32 KiB and can't contain control characters other than
 newlines and tabs. Other agent kinds refuse with `agent_capability`.
+
+### Interrupt a turn
+
+When an agent is heading the wrong way, end its turn and keep its session:
+
+```sh
+hub agent interrupt EXECUTION
+hub agent message EXECUTION --prompt 'Fix the parser first, then the docs'
+```
+
+MCP clients use `agent_interrupt` with the `execution`, then `agent_message`.
+Hub presses the agent's own interrupt key once and waits a few seconds for the
+terminal to settle. The result has `outcome: "interrupt_sent"` and the `state`
+the terminal shows. `idle` means that the agent is ready for a message. For
+any other state, read the terminal before you act again. An agent that is
+already idle gets no key, and the outcome is `already_idle`.
+
+Interrupting works for Claude Code and Codex terminals, and the same callers
+can use it as for a message. At a question or approval prompt, the key
+dismisses the prompt. Set `agent_input.block_on_prompt: true` to refuse that.
+Hub also refuses while someone is attached or capture is paused.
+
+Use [stop](#stop-an-agent) instead when you no longer need the agent: it ends
+the process and the conversation with it.
+
+### Answer a question
+
+Claude Code can ask a question with a list of options. `hub agent wait` and
+`hub agent watch` then return `agent.needs_input` with a `question`:
+
+```json
+{
+  "id": "3f9c2b7a10d4e685",
+  "text": "Which report format should I use?",
+  "multi_select": false,
+  "options": [
+    {"label": "CSV", "description": "One file per report"},
+    {"label": "JSON Lines", "description": "One line per record"}
+  ]
+}
+```
+
+Answer with the question's `id` and the option's exact label:
+
+```sh
+hub agent answer EXECUTION --question 3f9c2b7a10d4e685 --option 'JSON Lines'
+```
+
+MCP clients use `agent_answer` with `execution`, `question` and `option`. If
+the terminal shows another question by then, Hub sends nothing and returns
+that one with `agent_question_changed`. Otherwise it moves the
+highlight to that option and submits only after the screen shows it
+highlighted. `outcome: "answered"` means that the question left the screen.
+If the agent asks another question next, the result includes it. With
+`unconfirmed`, read the terminal before you try again.
+
+- To answer in your own words, interrupt the turn and send a message.
+- A question that takes several options refuses with
+  `agent_question_unsupported`. Attach to answer it.
+- Permission prompts aren't questions. Hub doesn't answer them with this
+  command.
+- `agent_input.block_on_prompt: true` refuses answers too.
+
+Hub reads the question from the terminal's screen, so a Claude Code update
+that changes the layout can make it refuse with `agent_question_missing`.
+Attach to answer meanwhile.
 
 ## Hear from an agent
 
@@ -930,8 +996,10 @@ It works from any process of the same user.
 
 | Milestone | When |
 | --- | --- |
-| `agent.needs_input` | The agent needs an approval or answer. Attach if the prompt is unknown. A replay with `resolved: true` no longer needs attention. |
+| `agent.needs_input` | The agent needs an approval or answer. A `question` you can [answer](#answer-a-question) comes with its options. Attach if the prompt is unknown. A replay with `resolved: true` no longer needs attention. |
 | `agent.input_resolved` | That prompt went away |
+| `agent.interrupted` | Hub sent the interrupt key for [`agent interrupt`](#interrupt-a-turn) |
+| `agent.stalled` | A running agent's terminal has sent no output for `silent_seconds` |
 | `agent.turn_settled` | A turn ended: `outcome` is `completed`, `failed`, `interrupted` or `unknown` |
 | `agent.report` | The watched agent sent a verified `agent_report` (`kind`, `text`) |
 | `task.step_changed`, `task.check_changed`, `task.note_added` | The workspace task changed (notes added by another Hub agent execution in the same workspace are omitted) |
@@ -955,6 +1023,22 @@ If a prompt is still open when `agent_wait` times out, check the returned
 terminal redraws. Use the attach command to see the full request before
 answering. An `agent_run` turn has no attach command: the client that started
 it answers. A replay marked `resolved` needs no answer.
+
+### When a terminal goes silent
+
+A working agent redraws its screen all the time. When its terminal sends
+nothing for two minutes, Hub can no longer tell whether the agent is working.
+Its state becomes `unknown` with the reason `output_stalled`, and followers
+get `agent.stalled`, which ends a wait for `attention`. Hub repeats the
+milestone each time the silence doubles.
+
+The agent may still be running and using tools, so check before you stop it:
+
+1. Look for recent changes in its checkout and reports in its task.
+2. Attach with `hub agent attach EXECUTION` to see whether it responds.
+3. If the agent stays silent, [interrupt the turn](#interrupt-a-turn).
+4. If that changes nothing, [stop the execution](#stop-an-agent) and start a
+   replacement.
 
 ### Watch from Claude Code
 
@@ -1007,8 +1091,8 @@ now, with any prompt that is still open shown first.
 hub agent wait EXECUTION --json --state attention --timeout-ms 600000
 ```
 
-`--state` takes `attention` (needs input, or a `question` or `blocked`
-report), `idle` (a settled turn), `done` (a `done` report) or `exited`; all
+`--state` takes `attention` (needs input, a silent terminal, or a `question` or
+`blocked` report), `idle` (a settled turn), `done` (a `done` report) or `exited`; all
 four by default. `--events` adds milestone types, and the terminal exiting
 always ends the wait. The JSON result has the `outcome` (`reached` or
 `timeout`), the `state`, the `milestone` that ended it and a `cursor` for the
@@ -1032,11 +1116,11 @@ progress notification. Cancelling the call only ends the wait.
 | --- | --- |
 | 0 | Ended normally |
 | 1 | An error, a failed turn, or an exit after a failed turn or with a non-zero status |
-| 2 | The agent needs input (`wait` only; a watch keeps going) |
+| 2 | The agent needs input or its terminal went silent (`wait` only; a watch keeps going) |
 | 124 | Timed out |
 
 Every error exits 1, including an invalid or stale `--since`, so 2 always
-means the agent needs input. Task text in a milestone is cut to 1000
+means the agent needs attention. Task text in a milestone is cut to 1000
 characters; read the task for the rest. A terminal started by an older Hub
 refuses with `agent_capability`; restart the agent with this version to
 follow it.
@@ -1052,6 +1136,9 @@ Hub archives the agent's thread first, after checking that the archive affects
 no other thread. No adapter archives today, so the result says the host thread
 remains; close it in the host. Stopping an agent never stops the workspace's
 processes or other agents, and removing a workspace never archives threads.
+
+To end only the current turn and keep the conversation,
+[interrupt it](#interrupt-a-turn) instead.
 
 For a live terminal listed by `agent list`, stop its exact execution:
 
@@ -1112,7 +1199,11 @@ one. A retry with a request ID older than that refuses with
 | `agent_bound` | The host thread already belongs to an agent of another workspace |
 | `agent_refused` | The host refused the request |
 | `agent_busy` | Another request on this agent is in progress, or an agent terminal is not waiting for input (see its `state`) |
-| `agent_terminal_owner` | Only the MCP session that started this terminal can message it. Attach to it instead |
+| `agent_terminal_owner` | Only the MCP session that started this terminal can message, interrupt or answer it. Attach to it instead |
+| `agent_question_missing` | The terminal shows no question that Hub can read; nothing was sent |
+| `agent_question_changed` | The terminal shows another question; nothing was sent. The error includes it |
+| `agent_question_unsupported` | The question takes several options, or two of its options read alike; attach to answer it |
+| `agent_answer_unconfirmed` | The option was never highlighted, so nothing was submitted. Read the terminal, then try again or attach |
 | `agent_input_config` | The launched workspace's configuration is invalid; fix it before sending input at a question or approval prompt |
 | `agent_conflict` | `--if-operation-sequence` is stale |
 | `agent_capacity` | The project's active-request limit is reached |
@@ -1136,5 +1227,6 @@ request in progress also blocks cleanup until it settles or is cancelled.
 MCP clients can start, list, inspect, message and stop host-thread agents with
 `agent_start`, `agent_list`, `agent_show`, `agent_message` and `agent_stop`.
 They can inspect a terminal with `agent_show`, read its output with
-`agent_terminal_read`, follow reports with `agent_wait` and stop its
+`agent_terminal_read`, follow reports with `agent_wait`, end its turn with
+`agent_interrupt`, answer its question with `agent_answer` and stop its
 execution with `process_stop`. See [AI agents (MCP)](mcp.md).

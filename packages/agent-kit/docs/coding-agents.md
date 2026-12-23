@@ -117,6 +117,13 @@ with `collect` to catch short turns between polls. Pause capture during private
 input, reset the tracker and exclude earlier bytes when capture resumes.
 An attention screen tells you when to ask the operator for help.
 
+`TerminalScreen::question` reads a Claude Code question, its options and the
+highlighted one from the visible screen as plain text. Render the terminal
+first: a redraw can carry only the part that changed. Check the highlighted
+option again after each arrow key and before you submit. It returns `None` for
+permission prompts and other agents. `Provider::interrupt_key` gives the key
+that ends a running turn, for the agents whose screen can confirm it.
+
 ## Choose optional features
 
 | Cargo feature | What it provides |
@@ -144,7 +151,9 @@ supervisor, implement `runtime::Transport`. Start `runtime::Frames` on
 the private output, use `runtime::send` for initialization and responses,
 and call `runtime::drive` for each poll. Close the stream before joining
 the reader. Use `runtime::Input` over a terminal tracker to share the
-same screen and input checks.
+same screen and input checks. If you render the screen, set `question` when
+`TerminalScreen::question` can read one there. `Input::shown` reads a screen
+that is still changing.
 
 For lower-level control, the `relay` feature alone exposes the protocol.
 

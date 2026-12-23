@@ -18,7 +18,9 @@ pub(crate) const TYPES: &[&str] = &[
     "agent.turn_settled",
     "agent.needs_input",
     "agent.input_resolved",
+    "agent.interrupted",
     "agent.report",
+    "agent.stalled",
     "agent.unknown",
     "task.step_changed",
     "task.check_changed",
@@ -236,16 +238,15 @@ fn invalid(message: impl Into<String>) -> Error {
     Error::new("invalid_arguments", message)
 }
 
-/// The wait state a milestone stands for: `attention` for needs-input and
-/// question or blocker reports, `idle` for a settled turn, `done` for a done
-/// report and `exited` for the end of the terminal.
+/// The wait state a milestone stands for: `attention` for needs-input, a
+/// stalled terminal and question or blocker reports, `idle` for a settled
+/// turn, `done` for a done report and `exited` for the end of the terminal.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn state(milestone: &Value) -> Option<&'static str> {
     match (milestone["type"].as_str()?, milestone["kind"].as_str()) {
         ("agent.needs_input", _) if milestone["resolved"] == true => None,
-        ("agent.needs_input", _) | ("agent.report", Some("question" | "blocked")) => {
-            Some("attention")
-        }
+        ("agent.needs_input" | "agent.stalled", _)
+        | ("agent.report", Some("question" | "blocked")) => Some("attention"),
         ("agent.turn_settled", _) => Some("idle"),
         ("agent.report", Some("done")) => Some("done"),
         ("agent.exited", _) => Some("exited"),
@@ -253,8 +254,8 @@ pub(crate) fn state(milestone: &Value) -> Option<&'static str> {
     }
 }
 
-/// The exit status for ending at `milestone`: 2 when the agent needs input,
-/// 1 when its turn failed or it exited with a failure, otherwise 0.
+/// The exit status for ending at `milestone`: 2 when the agent needs
+/// attention, 1 when its turn failed or it exited with a failure, otherwise 0.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn exit_code(milestone: &Value) -> u8 {
     let failed = match milestone["type"].as_str() {
@@ -315,8 +316,12 @@ pub(crate) fn result(
         && milestone
             .is_none_or(|event| event["type"] == "agent.needs_input" && event["resolved"] != true)
     {
-        if milestone.is_none() && snapshot["excerpt"].is_string() {
-            result["excerpt"] = snapshot["excerpt"].clone();
+        if milestone.is_none() {
+            for field in ["excerpt", "question"] {
+                if !snapshot[field].is_null() {
+                    result[field] = snapshot[field].clone();
+                }
+            }
         }
         if snapshot["terminal_cursor"].is_string() {
             result["terminal_cursor"] = snapshot["terminal_cursor"].clone();
@@ -524,9 +529,14 @@ mod tests {
         let settled = milestone("agent.turn_settled", json!({"outcome":"failed"}));
         let exited = milestone("agent.exited", json!({"exit_status":0}));
         let step = milestone("task.step_changed", json!({}));
+        let stalled = milestone("agent.stalled", json!({"silent_seconds":120}));
+        let interrupted = milestone("agent.interrupted", json!({}));
+        assert_eq!(exit_code(&stalled), NEEDS_INPUT_EXIT);
         let default = wait(&[], &[]);
         for (milestone, ends) in [
             (&asked, true),
+            (&stalled, true),
+            (&interrupted, false),
             (&question, true),
             (&progress, false),
             (&done, true),

@@ -61,6 +61,18 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
         &["agent", "prompt"],
     ),
     (
+        "agent_interrupt",
+        "End the running turn of a Claude Code or Codex terminal and keep its session, so agent_message can redirect it, or do nothing if it is idle; returns the state it settles in.",
+        &["execution"],
+        &["execution"],
+    ),
+    (
+        "agent_answer",
+        "Choose one option of the question a Claude Code terminal is asking, by the question id and label agent_wait returned, only when the user's request covers that choice; permission prompts are not questions and are refused.",
+        &["execution", "question", "option"],
+        &["execution", "question", "option"],
+    ),
+    (
         "agent_report",
         "Post a workspace agent report to task messages and notify the subscribed MCP connection that started its terminal, without granting approval.",
         &["workspace", "kind", "text"],
@@ -153,6 +165,11 @@ fn schema(tool: &str, field: &str) -> Value {
         "execution" if tool == "agent_wait" => text(
             "Execution ID of any same-user agent terminal or agent_run turn in this project, from its start, agent_list or a milestone.",
         ),
+        "execution" if matches!(tool, "agent_interrupt" | "agent_answer") => {
+            text("Execution ID of a terminal started by this connection or by hub agent start.")
+        }
+        "question" => text("ID of the question to answer; another question on screen refuses."),
+        "option" => text("Exact label of one of the question's options."),
         "execution" => text("Execution ID returned by agent_start for this terminal."),
         "states" => json!({"type":"array","uniqueItems":true,
             "items":{"enum":crate::features::agents::wait::STATES},
