@@ -226,6 +226,22 @@ fn confirmation_names_the_only_operands_checked_as_paths() {
 }
 
 #[test]
+fn confirmation_names_the_folder_a_path_resolves_from() {
+    let paths = predicates(
+        &json!({"argument_paths":{
+            "grammar":{"kind":"options","prefix":[],"flags":[],"values":["--cwd","-d","--config"],"operands":false},
+            "options":{"--config":{"path":{"within":{"root":"project"}},"recursive":false,"relative_to":["--cwd","-d"]}}
+        }}),
+        "argv",
+        false,
+    );
+    assert!(
+        paths.contains("recursive: disabled; relative to the folder --cwd, -d names"),
+        "{paths}"
+    );
+}
+
+#[test]
 fn confirmation_distinguishes_regular_file_argument_paths() {
     let mut rule = json!({"id":"inspect","decision":"allow",
         "conditions":{"domain":"argv","executable":"acme-check",

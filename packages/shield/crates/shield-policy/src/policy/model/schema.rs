@@ -199,7 +199,9 @@ fn arguments() -> Value {
 
 fn argument_paths() -> Value {
     let selection = object(
-        json!({"path":reference("path"),"recursive":{"type":"boolean"},"kind":{"const":"file"},"accept":{"const":VERIFIED_MAIN_CHECKOUT}}),
+        json!({"path":reference("path"),"recursive":{"type":"boolean"},"kind":{"const":"file"},"accept":{"const":VERIFIED_MAIN_CHECKOUT},
+            "relative_to":{"type":"array","minItems":1,"maxItems":256,"uniqueItems":true,"items":nonempty(4096),
+                "description":"Options naming the folder the tool resolves this path from, such as --cwd and its short form. Without one of them, the path resolves from the request's folder."}}),
         &["path"],
     );
     let mut paths = object(

@@ -623,6 +623,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `field-paths-v1` | Explicit path checks on MCP JSON fields. |
 | `field-path-arrays-v1` | Path checks on all items of a bounded MCP JSON array. |
 | `field-path-main-checkout-v1` | `accept: verified_main_checkout` on a `/project` field path. |
+| `argument-path-folder-v1` | `relative_to` on an argument path selection, naming the options that set its folder. |
 | `argument-path-git-file-v1` | `accept: verified_main_checkout` on an argument path selection that names a Git directory or worktree Git file. |
 | `glob-v1`, `regex-v1` | Their respective text selectors. |
 | `location-v1` | Path references/predicates, cwd, file domains, or targets. |

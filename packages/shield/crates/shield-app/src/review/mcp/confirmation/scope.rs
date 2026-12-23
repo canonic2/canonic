@@ -421,8 +421,11 @@ fn argument_path(selection: &Value) -> String {
     } else {
         ""
     };
+    let folder = selection
+        .get("relative_to")
+        .map_or_default(|names| format!("; relative to the folder {} names", list(names, text)));
     format!(
-        "{kind}{}; recursive: {}",
+        "{kind}{}; recursive: {}{folder}",
         path(&selection["path"]),
         text(&selection["recursive"])
     )

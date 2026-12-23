@@ -117,6 +117,7 @@ pub const CAPABILITIES: &[&str] = &[
     rules::FIELD_NEGATION,
     rules::FIELD_PATH_MAIN_CHECKOUT,
     rules::ARGUMENT_PATH_GIT_FILE,
+    rules::ARGUMENT_PATH_FOLDER,
     "risk-token-exceptions-v1",
 ];
 

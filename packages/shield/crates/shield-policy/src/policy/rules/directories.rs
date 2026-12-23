@@ -11,7 +11,7 @@ use std::{
 
 /// The path with `.` and `..` components removed, without reading the
 /// filesystem; `..` at the filesystem root stays there, as it does on disk.
-fn lexical(literal: &str) -> PathBuf {
+pub(super) fn lexical(literal: &str) -> PathBuf {
     let mut path = PathBuf::new();
     for component in Path::new(literal).components() {
         match component {

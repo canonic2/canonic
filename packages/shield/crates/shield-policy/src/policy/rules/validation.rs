@@ -299,10 +299,53 @@ fn argument_paths(value: &Value) -> Result<(), Error> {
                 ));
             }
             argument_path(selection)?;
+            path_folder(value, selection)?;
         }
     }
     if let Some(selection) = value.get("operands") {
         argument_path(selection)?;
+        path_folder(value, selection)?;
+    }
+    Ok(())
+}
+
+/// The options naming the folder a selection resolves from. Each has its own
+/// path check, which resolves from the request's folder, and the grammar must
+/// recognize every use of it.
+fn path_folder(paths: &Value, selection: &Value) -> Result<(), Error> {
+    let Some(names) = selection.get("relative_to") else {
+        return Ok(());
+    };
+    let names = names.as_array().ok_or(Error::Syntax)?;
+    if names.is_empty() || names.len() > 256 {
+        return Err(Error::Limit);
+    }
+    let grammar = &paths["grammar"];
+    let fixed_prefix = grammar["prefix"].as_array().is_some_and(|words| {
+        words.iter().all(|word| {
+            super::agent_outputs::literals(word)
+                .is_some_and(|words| words.iter().all(|word| !word.starts_with('-')))
+        })
+    });
+    if grammar["unknown_options"] == "skip" || !fixed_prefix {
+        return Err(Error::Contract(
+            "relative_to needs a grammar that refuses unknown options, with literal prefix words that are not options",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for name in names {
+        let name = name.as_str().ok_or(Error::Syntax)?;
+        if !seen.insert(name) {
+            return Err(Error::Contract("relative_to options must be unique"));
+        }
+        if paths["options"]
+            .get(name)
+            .is_none_or(|folder| folder.get("relative_to").is_some())
+        {
+            return Err(Error::Contract(
+                "relative_to must name options with their own path check, without relative_to",
+            ));
+        }
     }
     Ok(())
 }
@@ -378,7 +421,10 @@ fn docker_isolated_bind(value: &Value) -> Result<(), Error> {
 }
 
 fn argument_path(value: &Value) -> Result<(), Error> {
-    selectors::fields(value, &["path", "recursive", "kind", "accept"])?;
+    selectors::fields(
+        value,
+        &["path", "recursive", "kind", "accept", "relative_to"],
+    )?;
     path_predicate(&value["path"])?;
     if value.get("recursive").is_some_and(|v| !v.is_boolean()) {
         return Err(Error::Syntax);
