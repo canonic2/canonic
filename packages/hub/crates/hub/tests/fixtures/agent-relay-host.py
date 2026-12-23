@@ -30,7 +30,7 @@ def receive():
 
 def wait_for_operator(kind):
     marker = pathlib.Path(f"relay-fixture-{kind}")
-    for _ in range(500):
+    for _ in range(3000):
         if marker.exists():
             return
         time.sleep(0.01)
@@ -68,6 +68,15 @@ def codex_history(request, *ids):
     send({"id": request["id"], "result": {"data": [
         {"id": turn_id, "status": "completed", "items": []} for turn_id in ids
     ], "nextCursor": None, "backwardsCursor": None}})
+
+
+def report(report_kind, text):
+    tools = pathlib.Path(sys.argv[0]).parent
+    subprocess.run(
+        [tools / "hub", "agent", "report", report_kind, text], check=True,
+        env={**os.environ, "HUB_TEST_USER_DIR": (tools / "user-dir").read_text()},
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    )
 
 
 def nested_call(workspace=None, prompt="Nested child"):
@@ -250,6 +259,11 @@ elif kind == "codex":
         send({"method": "turn/completed", "params": {"threadId": "fixture-thread",
              "turn": {"id": "fixture-turn", "status": "completed"}}})
         sys.exit(0)
+    if prompt == "Report, then ask":
+        pathlib.Path("relay-turn-started").touch()
+        wait_for_operator("report")
+        report("progress", "tests pass")
+        wait_for_operator(kind)
     if prompt == "Work until released":
         pathlib.Path("relay-turn-started").touch()
         wait_for_operator(kind)

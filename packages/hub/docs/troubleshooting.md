@@ -23,7 +23,7 @@ with that ID.
 | A project or agent still appears to use an older release | [Check which build is in use](installation.md#check-which-build-is-in-use). |
 | Missing generated agent file | Run `hub setup` in the affected checkout and review the grouped restoration. Use `--select` only to change the agents. |
 | Required Shield enforcement cannot be verified | Follow the command in the launch error. It targets the checkout that needs attention. An open Shield connection for another directory cannot confirm this project's policy. |
-| The host asks for permission | Read the current `agent_wait` prompt. Use the returned attach command to inspect and answer it. A terminal start alone gives no evidence of work completed. |
+| The host asks for permission | Read the current `agent_wait` prompt. Use the returned attach command to inspect and answer it. An `agent_run` turn returns none: answer in the client that started it. A terminal start alone gives no evidence of work completed. |
 | Wrong project, workspace, or configuration | Check [working directory and workspace selection](cli.md#select-the-project-and-workspace) and [configuration precedence](configuration.md#choose-where-the-configuration-lives). |
 | A command or MCP tool refuses with `working_directory_unavailable` | The folder Hub runs in was deleted, often by removing its checkout. Pass the project and workspace explicitly, or restart the terminal or agent session from an existing folder. |
 | A command refuses with `socket_path` | The path of `~/.hub/` is too long for the local sockets Hub's manager uses. The message names the folder, its length and the longest home folder path that works. Use an account with a shorter home folder path. |

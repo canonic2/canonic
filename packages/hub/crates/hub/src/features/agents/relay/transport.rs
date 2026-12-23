@@ -3,7 +3,10 @@ use super::{Stop, StopCheck, agent_stopped, error};
 use crate::{
     execution::process::terminal::{DATA, MAX_FRAME, read_frame, write_frame},
     features::reporting::Outcome,
-    workspaces::{Error, Result, client::agent_terminal::ProtocolSession},
+    workspaces::{
+        Error, Result,
+        client::agent_terminal::{ProtocolSession, relay_feed::Feed},
+    },
 };
 use canonic_agent_kit::{
     relay::{self, Reader},
@@ -15,6 +18,7 @@ use std::{
     net::Shutdown,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -72,6 +76,11 @@ impl Connection {
 
     pub(super) fn execution(&self) -> &str {
         &self.session.execution
+    }
+
+    /// The turn's milestones, when its session serves them.
+    pub(super) fn feed(&self) -> Option<&Arc<Feed>> {
+        self.session.feed()
     }
 
     pub(super) fn execution_error(&self, cause: Error) -> Error {

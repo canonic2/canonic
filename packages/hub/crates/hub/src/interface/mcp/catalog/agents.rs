@@ -151,7 +151,7 @@ fn schema(tool: &str, field: &str) -> Value {
             "Agent IDs or terminal execution IDs to stop in parallel; excludes agent, if_operation_sequence and request_id.",
         ),
         "execution" if tool == "agent_wait" => text(
-            "Execution ID returned by agent_start or hub agent start; any same-user terminal of this project.",
+            "Execution ID of any same-user agent terminal or agent_run turn in this project, from its start, agent_list or a milestone.",
         ),
         "execution" => text("Execution ID returned by agent_start for this terminal."),
         "states" => json!({"type":"array","uniqueItems":true,

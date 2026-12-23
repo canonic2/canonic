@@ -186,6 +186,15 @@ with the returned `requestState` and the user's `inputResponses`. Only the
 starting connection can answer, and each round is consumed once. Closing
 that connection cancels its unfinished turn.
 
+When the call carries a progress token, the agent's
+[milestones](#follow-an-agent) arrive as progress notifications while it
+works: its reports, task changes, requests for input and how the turn ended.
+Each notification's message is one milestone as JSON; short status texts such
+as `Agent turn is running` arrive the same way. While a question waits for
+your answer, the call sends nothing; the milestones recorded meanwhile follow
+the answer. To follow the turn from elsewhere, pass the `execution` that a
+milestone or `agent_list` gives to `agent_wait` or `hub agent watch`.
+
 When a call declares `io.modelcontextprotocol/tasks` in its modern MCP client
 capabilities, Hub returns a Task handle, even for a short turn. Keep
 the originating connection open and use the returned `taskId` with
@@ -263,7 +272,7 @@ made changes. A turn that returned its answer is `succeeded` in
 `operation_show`. When Hub itself has to end a turn, the execution's reason is
 `relay_failed`, or `terminal_unopened` if it never connected to the agent.
 
-Use `agent_start` when you need live milestones or an interactive terminal
+Use `agent_start` when you need an interactive terminal
 that stays open across turns, including for a Claude Code conversation that
 needs follow-ups.
 `agent_message` targets those terminals or managed agents.
@@ -671,10 +680,10 @@ agents above, including an MCP client's `agent_start` or `agent_run` and a
 `hub agent start` in another shell. Each interactive terminal (`agent_start`
 or `hub agent start`) shows its kind, execution ID, state and a
 `hub agent attach` command. A foreground `agent_run` turn has no interactive
-terminal to attach to or watch: `agent list` and `agent show` omit
+terminal to attach to or read: `agent list` and `agent show` omit
 `attach_command` and set `turn_observable: false` with an `observation_hint`,
-`hub agent attach` refuses it with `terminal_attach`, and `hub agent watch`,
-`hub agent wait` and `agent_wait` refuse it with `agent_capability`. In `--json`
+and `hub agent attach` refuses it with `terminal_attach`. [Follow it](#follow-an-agent)
+with `hub agent watch`, `hub agent wait` or `agent_wait`. In `--json`
 output, terminal entries have `"source": "terminal"` and the agents above
 `"source": "host_thread"`. Pass the execution ID to `hub agent show` or
 `agent_show` to see that terminal on its own. The ID finds its workspace, so
@@ -826,11 +835,11 @@ owns it ends. If the agent was still running and its latest report isn't
 `done`, Hub adds a `blocked` report for it that starts with `Recorded by Hub:` and says why it stopped. A later session
 can read that report in the task and decide whether to start the agent again.
 
-The MCP session that started the agent's terminal is notified within about a
-second when the agent reports or its task changes: Hub sends
+The MCP session that started the agent, with `agent_start` or `agent_run`, is
+notified within about a second when the agent reports or its task changes: Hub sends
 `notifications/resources/updated` for `hub://agents/reports` to sessions that
 subscribed to it. Reading that resource returns the latest reports of each
-agent the session started. Whether your MCP client shows the notification to
+running agent the session started. Whether your MCP client shows the notification to
 its model depends on the client; clients without subscriptions can read the
 resource or `task_show` instead.
 
@@ -888,8 +897,8 @@ anything private before you detach or resume.
 
 ## Follow an agent
 
-On macOS, Hub keeps a feed of milestones for each agent terminal it starts:
-the few events you act on while the agent works. `hub agent watch` prints them
+On macOS, Hub keeps a feed of milestones for each agent terminal and
+`agent_run` turn it starts: the few events you act on while the agent works. `hub agent watch` prints them
 as they happen, `hub agent wait` stops at the first one you care about, and the
 MCP tool `agent_wait` does the same for clients without live line streaming.
 Following never answers a prompt, writes to the terminal or changes the task.
@@ -903,13 +912,15 @@ It works from any process of the same user.
 | `agent.report` | The watched agent sent a verified `agent_report` (`kind`, `text`) |
 | `task.step_changed`, `task.check_changed`, `task.note_added` | The workspace task changed (notes added by another Hub agent execution in the same workspace are omitted) |
 | `agent.unknown` | Hub can't tell what the agent is doing (`reason`), for example while someone is attached |
-| `agent.exited` | The terminal ended (`exit_status`) |
+| `agent.exited` | The terminal or `agent_run` turn ended (`exit_status`) |
 
 Each milestone is one JSON object with `type`, a stable `id`, `occurred_at`
 (Unix seconds), `workspace_id`, `execution`, `agent_kind`, `source` and a
 `cursor`. `source` says where Hub learned it, most trusted first: `report`,
-`task` and `terminal` (Claude Code screens and Codex `OSC 7501` status
-reports). Older Codex releases that do not emit `OSC 7501`, and other
+`task`, `relay` (an `agent_run` turn's own protocol) and `terminal` (Claude
+Code screens and Codex `OSC 7501` status reports). An `agent_run` turn's
+request for input is answered in the client that started it, so following it
+gives no attach command. Older Codex releases that do not emit `OSC 7501`, and other
 interactive CLI kinds, still carry reports, task changes and exit, plus
 `agent.unknown` with reason `not_observable`. Use `done` to wait for the
 agent's completion report, `attention` for an input prompt or blocker report,
@@ -918,7 +929,8 @@ agent's completion report, `attention` for an input prompt or blocker report,
 If a prompt is still open when `agent_wait` times out, check the returned
 `excerpt` and `terminal_cursor` when available. The excerpt can change as the
 terminal redraws. Use the attach command to see the full request before
-answering. A replay marked `resolved` needs no answer.
+answering. An `agent_run` turn has no attach command: the client that started
+it answers. A replay marked `resolved` needs no answer.
 
 ### Watch from Claude Code
 
@@ -941,7 +953,7 @@ hub agent watch EXECUTION --json
 {"type":"watch.ended","reason":"done","exit_code":0,"cursor":"9c….20","resume":["hub","--project","/work/acme","agent","watch","EXECUTION","--since","9c….20","--json"]}
 ```
 
-The watch ends when the agent reports `done`, when its terminal exits, or at
+The watch ends when the agent reports `done`, when its terminal or turn ends, or at
 `--timeout-ms` (one hour by default, at most 24 hours), with one
 `watch.ended` line; an error such as a stale cursor prints the error instead. `--events TYPE,…` shows only those milestones. When one
 agent is noisy, the watch prints at most a burst of 20 lines, then 5 a second,
@@ -954,7 +966,7 @@ repeating or missing a milestone. If the watch is killed before `watch.ended`,
 for example when Monitor expires, run it again with your other options and the
 last `cursor` it printed in place of `CURSOR`. `watch.started` prints one right
 away, so this works even if nothing else happened. Milestones can be read
-until about five seconds after the terminal closes. A later watch reports only
+until about five seconds after the terminal or turn ends, while the process that started it runs. A later watch reports only
 that the agent exited; its reports stay in the
 [task messages](#hear-from-an-agent).
 

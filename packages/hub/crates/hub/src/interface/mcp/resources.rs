@@ -21,7 +21,8 @@ pub(crate) const AGENTS_URI: &str = "hub://agents/reports";
 /// The newest messages the agents resource shows per workspace.
 const AGENT_MESSAGES: usize = 8;
 
-/// The project state and workspace of each live agent terminal this connection owns.
+/// The project state and workspace of each live agent terminal and `agent_run`
+/// turn this connection owns, sorted and without repeats.
 pub(crate) type Tracked = Arc<dyn Fn() -> Vec<(PathBuf, String)> + Send + Sync>;
 
 /// Publishes the startup workspace's task resources, when one was selected,
@@ -195,8 +196,8 @@ impl Agents {
     }
 }
 
-/// Observes the workspaces of this connection's agent terminals once a
-/// second while any is live, and waits for a wake otherwise.
+/// Observes the workspaces of this connection's agents once a second while
+/// any is live, and waits for a wake otherwise.
 pub(super) fn watch_agents(
     tracked: Tracked,
     sender: ChangeSender,
@@ -242,9 +243,20 @@ pub(super) struct AgentWatcher {
 
 #[cfg(target_os = "macos")]
 impl AgentWatcher {
-    /// Takes a baseline of a newly started terminal's workspace at once.
+    pub(super) fn waker(&self) -> Waker {
+        Waker(self.signal.clone())
+    }
+}
+
+/// Reaches an `AgentWatcher` from where this connection's agents start.
+#[cfg(target_os = "macos")]
+pub(super) struct Waker(mpsc::Sender<bool>);
+
+#[cfg(target_os = "macos")]
+impl Waker {
+    /// Takes a baseline of a newly started agent's workspace at once.
     pub(super) fn wake(&self) {
-        let _ = self.signal.send(false);
+        let _ = self.0.send(false);
     }
 }
 

@@ -1680,7 +1680,7 @@ fn a_cli_started_agent_is_shown_and_messaged_by_its_execution_id_alone() {
 
 /// Starts `hub agent <command> EXECUTION --json` with `arguments` as another
 /// process, the way an orchestrator runs it as a background command.
-fn spawn_agent_follow(
+pub(super) fn spawn_agent_follow(
     runtime: &Runtime,
     command: &str,
     execution: &str,
@@ -1734,7 +1734,7 @@ fn run_resume(runtime: &Runtime, resume: &Value) -> Vec<Value> {
 }
 
 /// The wait's exit status and result data.
-fn agent_wait_result(child: std::process::Child) -> (i32, Value) {
+pub(super) fn agent_wait_result(child: std::process::Child) -> (i32, Value) {
     let output = child.wait_with_output().unwrap();
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
         panic!(

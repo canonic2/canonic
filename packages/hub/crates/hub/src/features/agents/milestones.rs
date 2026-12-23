@@ -22,7 +22,7 @@ const PAGE_BYTES: usize = 32 * 1024;
 const TASK_TEXT_CHARS: usize = 1000;
 
 /// `text` cut to `TASK_TEXT_CHARS` characters, marked when cut.
-fn clip(text: &str) -> String {
+pub(crate) fn clip(text: &str) -> String {
     let mut chars = text.chars();
     let mut clipped: String = chars.by_ref().take(TASK_TEXT_CHARS).collect();
     if chars.next().is_some() {
@@ -38,6 +38,9 @@ pub(crate) enum Source {
     Report,
     /// A change to the workspace task.
     Task,
+    /// The protocol an `agent_run` turn speaks with Hub.
+    #[cfg(target_os = "macos")]
+    Relay,
     /// Hub's reading of an interactive terminal screen.
     Terminal,
 }
@@ -47,6 +50,8 @@ impl Source {
         match self {
             Self::Report => "report",
             Self::Task => "task",
+            #[cfg(target_os = "macos")]
+            Self::Relay => "relay",
             Self::Terminal => "terminal",
         }
     }
@@ -116,9 +121,42 @@ impl Journal {
         }
     }
 
+    /// Adds this journal's position and the milestones a follower's `request`
+    /// asks for to `observation`. A follow from now also gets a pending
+    /// prompt while the agent is `live` to answer it.
     #[cfg(target_os = "macos")]
-    pub(crate) fn epoch(&self) -> &str {
-        &self.epoch
+    pub(crate) fn answer(
+        &self,
+        request: &Value,
+        live: bool,
+        observation: &mut Value,
+    ) -> crate::workspaces::Result<()> {
+        let invalid = |message: &str| crate::workspaces::Error::new("invalid_cursor", message);
+        observation["epoch"] = json!(self.epoch);
+        observation["end"] = json!(self.end);
+        let since = if let Some(id) = request["since_id"].as_str() {
+            self.position(id).ok_or_else(|| {
+                invalid("that milestone is no longer retained or belongs to another terminal; follow without since")
+            })?
+        } else if let Some(seq) = request["since"].as_u64() {
+            if request["epoch"] != self.epoch.as_str() || seq > self.end {
+                return Err(invalid(
+                    "that cursor belongs to another terminal owner; follow without since",
+                ));
+            }
+            seq
+        } else if request.get("since").is_some() {
+            if let Some(pending) = self.pending().filter(|_| live) {
+                observation["pending"] = pending.clone();
+            }
+            self.end
+        } else {
+            return Ok(());
+        };
+        if let (Value::Object(observation), Value::Object(page)) = (observation, self.page(since)) {
+            observation.extend(page);
+        }
+        Ok(())
     }
 
     pub(crate) fn execution(&self) -> &str {
@@ -128,6 +166,7 @@ impl Journal {
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub(crate) fn end(&self) -> u64 {
         self.end
     }

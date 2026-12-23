@@ -3,6 +3,7 @@
 pub(crate) mod detached;
 mod display;
 mod permission_observation;
+pub(crate) mod relay_feed;
 pub(crate) mod wait;
 
 use super::{
@@ -416,11 +417,16 @@ pub(crate) struct ProtocolSession {
     pub(crate) owner: UnixStream,
     /// The permission mode Hub selected for a launch whose adapter supports one.
     pub(crate) permission_mode: Option<Selection>,
-    _permission_observation: Option<UnixStream>,
+    feed: Option<relay_feed::Owner>,
     _launch_files: Option<tempfile::TempDir>,
 }
 
 impl ProtocolSession {
+    /// The turn's milestones; none for a test session without an endpoint.
+    pub(crate) fn feed(&self) -> Option<&Arc<relay_feed::Feed>> {
+        self.feed.as_ref().map(|owner| &owner.feed)
+    }
+
     /// Ends the agent and records why. The reason `completed` settles the
     /// execution as succeeded.
     pub(crate) fn end(&self, root: &Path, reason: &str) {
@@ -572,7 +578,7 @@ impl ProtocolSession {
             stream,
             owner,
             permission_mode: None,
-            _permission_observation: None,
+            feed: None,
             _launch_files: None,
         }
     }
@@ -588,10 +594,19 @@ pub(crate) fn open_protocol(
     let state = storage::Store::snapshot(root)?;
     check_terminal_cancellation(Some(cancelled))?;
     let (setup, permission_mode, checkout) = launch.prepare(&state)?;
-    let permission_observation = permission_mode
-        .as_ref()
-        .map(|mode| permission_observation::serve(launch.listen()?, mode))
-        .transpose()?;
+    // Task changes count from the turn's start.
+    let task = load_task(root, &state, launch.workspace).map(|task| TaskWatch::new(&task));
+    let feed = relay_feed::serve(
+        relay_feed::Feed::new(
+            root,
+            launch.workspace,
+            launch.kind,
+            permission_mode.clone(),
+            Journal::new(model::id()?, &launch.id, launch.workspace, launch.kind),
+        ),
+        launch.listen()?,
+        task,
+    )?;
     let argv = std::iter::once(setup.program)
         .chain(setup.arguments)
         .chain(arguments)
@@ -620,7 +635,7 @@ pub(crate) fn open_protocol(
         stream,
         owner,
         permission_mode,
-        _permission_observation: permission_observation,
+        feed: Some(feed),
         _launch_files: setup.launch_files,
     })
 }
@@ -973,7 +988,6 @@ impl Terminal {
             }
             (false, Some(Screen::Unknown(reason))) => (Some("unknown"), Some(reason), None),
         };
-        let journal = &state.journal;
         let mut observation = json!({
             "kind": self.kind,
             "workspace_id": self.workspace,
@@ -981,8 +995,6 @@ impl Terminal {
             "sealed": state.sealed,
             "screen": screen,
             "terminal_cursor": self.cursor(frame)?,
-            "epoch": journal.epoch(),
-            "end": journal.end(),
         });
         if let Some(reason) = reason {
             observation["reason"] = json!(reason);
@@ -996,39 +1008,16 @@ impl Terminal {
         {
             mode.extend(&mut observation);
         }
-        let invalid = |message: &str| Error::new("invalid_cursor", message);
-        let since = if let Some(id) = request["since_id"].as_str() {
-            journal.position(id).ok_or_else(|| {
-                invalid("that milestone is no longer retained or belongs to another terminal; follow without since")
-            })?
-        } else if let Some(seq) = request["since"].as_u64() {
-            if request["epoch"] != journal.epoch() || seq > journal.end() {
-                return Err(invalid(
-                    "that cursor belongs to another terminal owner; follow without since",
-                ));
-            }
-            seq
-        } else if request.get("since").is_some() {
-            // An ended terminal's last prompt can no longer be answered.
-            if let Some(pending) = journal
-                .pending()
-                .filter(|_| !state.closed && state.capture_unavailable().is_none())
-            {
-                observation["pending"] = pending.clone();
-                // OSC may precede the actual question by several redraws.
-                // Refresh only this live prompt, retaining its id and cursor.
-                if screen == Some("attention") && !state.tracker.has_pending() {
-                    observation["pending"]["excerpt"] = observation["excerpt"].clone();
-                }
-            }
-            journal.end()
-        } else {
-            return Ok(observation);
-        };
-        if let (Value::Object(observation), Value::Object(page)) =
-            (&mut observation, journal.page(since))
+        // An ended terminal's last prompt can no longer be answered.
+        let live = !state.closed && state.capture_unavailable().is_none();
+        state.journal.answer(request, live, &mut observation)?;
+        // OSC may precede the actual question by several redraws. Refresh
+        // only this live prompt, retaining its id and cursor.
+        if screen == Some("attention")
+            && !state.tracker.has_pending()
+            && observation.get("pending").is_some()
         {
-            observation.extend(page);
+            observation["pending"]["excerpt"] = observation["excerpt"].clone();
         }
         Ok(observation)
     }
@@ -1207,18 +1196,13 @@ impl Sessions {
 
     /// The workspaces of this connection's live terminals, for notification.
     pub(crate) fn workspaces(&self) -> Vec<(PathBuf, String)> {
-        let mut workspaces: Vec<_> = self
-            .sessions()
+        self.sessions()
             .iter()
             .filter_map(|((root, _), slot)| {
                 let terminal = &slot.session.as_ref()?.terminal;
                 (!terminal.state().closed).then(|| (root.clone(), terminal.workspace.clone()))
             })
-            .collect();
-        // Several terminals can share a workspace.
-        workspaces.sort();
-        workspaces.dedup();
-        workspaces
+            .collect()
     }
 
     /// Messages the terminal `id` this connection started.
@@ -1314,7 +1298,15 @@ fn with_next_steps(root: &Path, id: &str, mut page: Value) -> Value {
 /// The ended execution's exit status, once the manager records it.
 fn execution_exit_status(root: &Path, execution: &str) -> Option<u8> {
     let view = owned::execution(root, execution).ok()?;
-    super::terminal_phase(&view["execution"]).then(|| super::exit_status(&view))
+    super::terminal_phase(&view["execution"]).then(|| {
+        // Hub ends the process of a finished `agent_run` turn itself, so the
+        // signal it died from is not a failure.
+        if view["execution"]["reason"] == "completed" {
+            0
+        } else {
+            super::exit_status(&view)
+        }
+    })
 }
 
 /// Adds what Hub knows about the process behind a closed terminal. Capture can
@@ -1573,7 +1565,8 @@ fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
             }
             state.closed
         };
-        let events = task_changes(root, terminal, &mut task);
+        let execution = terminal.state().journal.execution().to_owned();
+        let events = task_changes(root, &terminal.workspace, &execution, &mut task);
         let mut state = terminal.state();
         for event in events {
             state.journal.push(event);
@@ -1587,23 +1580,27 @@ fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
 
 /// The task milestones since the last poll, reading the task only when its
 /// saved revision moved. An unreadable task yields none this poll.
-fn task_changes(root: &Path, terminal: &Terminal, task: &mut Option<TaskWatch>) -> Vec<Event> {
+fn task_changes(
+    root: &Path,
+    workspace: &str,
+    execution: &str,
+    task: &mut Option<TaskWatch>,
+) -> Vec<Event> {
     let Ok(state) = storage::Store::snapshot(root) else {
         return Vec::new();
     };
     let revision = state
         .planning
-        .get(&terminal.workspace)
+        .get(workspace)
         .map_or(0, |planning| planning.revision);
     if task.as_ref().is_some_and(|watch| watch.seen() >= revision) {
         return Vec::new();
     }
-    let Some(document) = load_task(root, &state, &terminal.workspace) else {
+    let Some(document) = load_task(root, &state, workspace) else {
         return Vec::new();
     };
-    let execution = terminal.state().journal.execution().to_owned();
     if let Some(watch) = task {
-        watch.changes(&document, &execution)
+        watch.changes(&document, execution)
     } else {
         *task = Some(TaskWatch::new(&document));
         Vec::new()
@@ -2188,6 +2185,10 @@ fn connect_attachment(path: &Path, mode: u8) -> Result<(UnixStream, Vec<u8>)> {
             Err(error) if error.code == "agent_capability" => {
                 Error::new("terminal_attach", error.message)
             }
+            Ok(observed) if observed["relay"] == true => Error::new(
+                "terminal_attach",
+                crate::features::agents::RELAY_OBSERVATION_HINT,
+            ),
             Ok(observed) if observed["closed"] == true => {
                 Error::new("terminal_missing", "the agent terminal is unavailable")
             }
@@ -3388,24 +3389,106 @@ mod tests {
     }
 
     #[test]
-    fn relay_observation_endpoint_reports_permission_mode_and_refuses_watch_and_attach() {
+    fn a_relay_feed_answers_followers_until_after_the_turn_and_refuses_attachments() {
+        use crate::features::reporting::Outcome;
+        use canonic_mcp_kit::elicitation::{Form, Request};
+
         let temp = tempfile::tempdir_in("/tmp").unwrap();
         let path = temp.path().join("relay.sock");
-        let listener = Listener::bind(path.clone()).unwrap();
-        let _owner = permission_observation::serve(
-            listener,
-            &Selection::Auto(&["--permission-mode", "auto"]),
+        let epoch = "a".repeat(32);
+        let owner = relay_feed::serve(
+            relay_feed::Feed::new(
+                temp.path(),
+                "workspace",
+                "claude",
+                Some(Selection::Auto(&["--permission-mode", "auto"])),
+                Journal::new(epoch.clone(), &"e".repeat(32), "workspace", "claude"),
+            ),
+            Listener::bind(path.clone()).unwrap(),
+            None,
         )
         .unwrap();
         let mut report = json!({"source": "terminal"});
-        permission_observation::read(&path, HANDSHAKE_TIMEOUT, &mut report);
+        assert!(!permission_observation::read(
+            &path,
+            HANDSHAKE_TIMEOUT,
+            &mut report
+        ));
         assert_eq!(report["permission_mode"], "auto", "{report}");
-        let watch_err = observe_at(&path, &json!({"since": null}), HANDSHAKE_TIMEOUT).unwrap_err();
-        assert_eq!(watch_err.code, "agent_capability", "{watch_err:?}");
-        assert!(watch_err.message.contains("agent_run"), "{watch_err:?}");
         let attach_err = connect_attachment(&path, ATTACH).unwrap_err();
         assert_eq!(attach_err.code, "terminal_attach", "{attach_err:?}");
         assert!(attach_err.message.contains("agent_run"), "{attach_err:?}");
+
+        let observe = |request| observe_at(&path, &request, HANDSHAKE_TIMEOUT).unwrap();
+        assert_eq!(observe(json!({"since": null}))["screen"], "working");
+        let ask = |fields: Value| {
+            let form = Form::new(json!({"type": "object", "properties": fields})).unwrap();
+            Request::form("Run printf Acme", form).unwrap()
+        };
+        let approval = ask(json!({}));
+        owner.feed.ask(Some(("first", &approval)));
+        owner.feed.ask(Some(("first", &approval)));
+        let waiting = observe(json!({"since": null}));
+        assert_eq!(waiting["screen"], "attention", "{waiting}");
+        assert_eq!(waiting["pending"]["kind"], "approval", "{waiting}");
+        assert_eq!(waiting["pending"]["excerpt"], "Run printf Acme");
+        // Another question resolves the one before it.
+        let question = ask(json!({"label": {"type": "string"}}));
+        owner.feed.ask(Some(("second", &question)));
+        // The first recorded ending stands, whatever cleanup reports later.
+        owner.feed.settle(Outcome::Completed);
+        owner.feed.settle(Outcome::Failed);
+        drop(owner);
+
+        let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+        let ended = loop {
+            let page = observe(json!({"since": 0, "epoch": epoch}));
+            if page["closed"] == true {
+                break page;
+            }
+            assert!(Instant::now() < deadline, "{page}");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(ended["sealed"], true, "{ended}");
+        let milestones: Vec<_> = ended["milestones"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| (&event["type"], &event["kind"], &event["outcome"]))
+            .collect();
+        let null = Value::Null;
+        assert_eq!(
+            milestones,
+            [
+                (&json!("agent.needs_input"), &json!("approval"), &null),
+                (&json!("agent.input_resolved"), &null, &null),
+                (&json!("agent.needs_input"), &json!("question"), &null),
+                (&json!("agent.input_resolved"), &null, &null),
+                (&json!("agent.turn_settled"), &null, &json!("completed")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_relay_feed_dropped_before_its_turn_ran_reports_a_failed_turn() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let owner = relay_feed::serve(
+            relay_feed::Feed::new(
+                temp.path(),
+                "workspace",
+                "codex",
+                None,
+                Journal::new("a".repeat(32), &"e".repeat(32), "workspace", "codex"),
+            ),
+            Listener::bind(temp.path().join("relay.sock")).unwrap(),
+            None,
+        )
+        .unwrap();
+        let feed = Arc::clone(&owner.feed);
+        drop(owner);
+        let page = feed.page(0);
+        assert_eq!(page["milestones"][0]["type"], "agent.turn_settled");
+        assert_eq!(page["milestones"][0]["outcome"], "failed", "{page}");
     }
 
     #[test]

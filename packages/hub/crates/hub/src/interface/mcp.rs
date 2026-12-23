@@ -246,9 +246,19 @@ impl Server {
         #[cfg(target_os = "macos")]
         let agent_terminals = Arc::<workspaces::client::agent_terminal::Sessions>::default();
         #[cfg(target_os = "macos")]
+        let relay_runs = Arc::<relay::Runs>::default();
+        #[cfg(target_os = "macos")]
         let tracked_agents: resources::Tracked = {
             let terminals = Arc::clone(&agent_terminals);
-            Arc::new(move || terminals.workspaces())
+            let runs = Arc::clone(&relay_runs);
+            Arc::new(move || {
+                let mut tracked = terminals.workspaces();
+                tracked.extend(runs.workspaces());
+                // Several agents can share a workspace.
+                tracked.sort();
+                tracked.dedup();
+                tracked
+            })
         };
         #[cfg(not(target_os = "macos"))]
         let tracked_agents: resources::Tracked = Arc::new(Vec::new);
@@ -269,7 +279,7 @@ impl Server {
             reviews_off: std::collections::BTreeSet::new(),
             selections: Arc::default(),
             #[cfg(target_os = "macos")]
-            relay_runs: Arc::default(),
+            relay_runs,
             base: Cli {
                 json: true,
                 ..cli.clone()
@@ -780,7 +790,7 @@ impl Server {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                 {
-                    watcher.wake();
+                    watcher.waker().wake();
                 }
                 started
             })(),
@@ -979,6 +989,8 @@ impl Handler for Server {
     fn connected(&self, sender: canonic_mcp_kit::stdio::ChangeSender) {
         match resources::watch_agents(Arc::clone(&self.tracked_agents), sender.clone()) {
             Ok(watcher) => {
+                #[cfg(target_os = "macos")]
+                self.relay_runs.observe(watcher.waker());
                 *self
                     .agent_watcher
                     .lock()
