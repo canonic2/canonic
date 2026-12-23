@@ -5,77 +5,38 @@
 use super::{Instant, NotReady, Terminal, Value, json, model::now};
 use crate::features::agents::milestones::Event;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Phase {
-    /// A done report never ends the terminal.
-    #[default]
-    Reusable,
-    /// Asked to end on done, but Hub can't see when this kind's turns settle.
-    Unobservable,
-    /// No done report to act on, and why an earlier one didn't end it.
-    Waiting(Option<&'static str>),
-    /// The agent reported done; its turn may still be running.
-    Settling,
-    Ending,
-}
+use canonic_agent_kit::terminal::lifetime::{self, Phase, Report};
 
 #[derive(Debug, Default)]
-pub(super) struct Lifetime {
-    phase: Phase,
-    /// When someone last took the terminal over. Reports up to then belong to
-    /// an earlier turn.
-    taken_over: u64,
-}
+pub(super) struct Lifetime(lifetime::Lifetime);
 
 impl Lifetime {
     pub(super) fn new(end_on_done: bool, turn_observable: bool) -> Self {
-        Self {
-            phase: match (end_on_done, turn_observable) {
-                (false, _) => Phase::Reusable,
-                (true, false) => Phase::Unobservable,
-                (true, true) => Phase::Waiting(None),
-            },
-            taken_over: 0,
-        }
+        Self(lifetime::Lifetime::new(end_on_done, turn_observable))
     }
 
-    /// Someone else decides what happens next, so only a later done report
-    /// can end the terminal.
     pub(super) fn take_over(&mut self, why: &'static str) {
-        self.taken_over = now();
-        if self.phase == Phase::Settling {
-            self.phase = Phase::Waiting(Some(why));
-        }
+        self.0.take_over(now(), why);
     }
 
-    /// Follows one of this execution's verified reports. `unavailable` says
-    /// why Hub can't observe the terminal now, if it can't.
     pub(super) fn report(&mut self, event: &Event, unavailable: Option<&NotReady>) {
-        if !matches!(self.phase, Phase::Waiting(_) | Phase::Settling)
-            || event.kind != "agent.report"
-        {
+        if event.kind != "agent.report" {
             return;
         }
-        match event.fields["kind"].as_str() {
-            Some("done") => {
-                self.phase = if let Some(reason) = unavailable {
-                    Phase::Waiting(Some(reason.state()))
-                } else if event.occurred_at <= self.taken_over {
-                    Phase::Waiting(Some("newer_turn"))
-                } else {
-                    Phase::Settling
-                };
-            }
-            // The agent wants something after all.
-            Some("question" | "blocked") if self.phase == Phase::Settling => {
-                self.phase = Phase::Waiting(Some("newer_report"));
-            }
-            _ => {}
-        }
+        let report = match event.fields["kind"].as_str() {
+            Some("done") => Report::Done,
+            Some("question" | "blocked") => Report::NeedsInput,
+            _ => return,
+        };
+        self.0.report(
+            report,
+            event.occurred_at,
+            unavailable.map(|reason| reason.state()),
+        );
     }
 
     pub(super) fn describe(&self, report: &mut Value) {
-        let (state, reason) = match self.phase {
+        let (state, reason) = match self.0.phase() {
             Phase::Reusable => {
                 report["lifetime"] = json!("reusable");
                 return;
@@ -94,7 +55,7 @@ impl Lifetime {
 
     /// The lifetime in words, for the start result.
     pub(super) fn detail(&self) -> &'static str {
-        match self.phase {
+        match self.0.phase() {
             Phase::Reusable => {
                 "The terminal stays open for more turns after a done report. Stop it when you no longer need it."
             }
@@ -117,21 +78,21 @@ impl Terminal {
             let mut state = self.state();
             let now = Instant::now();
             // Codex can report idle before it has drawn its last output.
-            if state.lifetime.phase != Phase::Settling
+            if state.lifetime.0.phase() != Phase::Settling
                 || state.closed
                 || state.is_changing(now)
                 || self.input_ready(&state, now) != Some(Ok(()))
+                || !state.lifetime.0.begin_end()
             {
                 return;
             }
-            state.lifetime.phase = Phase::Ending;
             state.delivering = true;
             state.journal.execution().to_owned()
         };
         if !stop(&execution) {
             let mut state = self.state();
             state.delivering = false;
-            state.lifetime.phase = Phase::Waiting(Some("stop_failed"));
+            state.lifetime.0.stop_failed();
         }
     }
 }

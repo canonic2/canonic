@@ -259,7 +259,7 @@ impl Run {
             )
             .map_err(protocol_error)?;
             if let Some(feed) = self.io.feed() {
-                feed.ask(self.turn.first_question());
+                feed.ask(self.turn.pending_input());
             }
         }
         let Some(outcome) = self.completed else {

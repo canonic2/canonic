@@ -75,7 +75,11 @@ pub(crate) enum RuleWriter {
     Separate(fn(&Policy<'_>) -> Result<Vec<Rule>, String>),
 }
 
-pub use crate::agents::codex::permissions::codex_inherited;
+pub use crate::agents::claude::permissions::{claude_tool_matches, claude_tool_pattern};
+pub use crate::agents::codex::permissions::{
+    CodexDecisionChange, codex_adds_approval, codex_decision_change, codex_inherited,
+    codex_permission_change,
+};
 
 #[cfg(test)]
 mod tests {

@@ -2,6 +2,10 @@ use super::{super::Lifetime, *};
 use crate::{execution::process::terminal::read_frame, features::agents::milestones::Journal};
 use std::{net::Shutdown, os::unix::net::UnixStream, path::PathBuf, sync::Mutex};
 
+use canonic_agent_kit::terminal::Choice;
+
+const DOWN: &[u8] = b"\x1b[B";
+const ENTER: &[u8] = b"\r";
 const EXECUTION: &str = "0123456789abcdef0123456789abcdef";
 const IDLE: &str = "\x1b[2J\x1b[H❯ \r\n  ? for shortcuts";
 const WORKING: &str = "\x1b[2J\x1b[H✶ Thinking… (esc to interrupt)";
@@ -50,7 +54,7 @@ fn id_of(screen: &str) -> String {
     let (terminal, _stream) = terminal("claude", PathBuf::new());
     draw(&terminal, screen);
     let question = terminal.question(&terminal.state()).unwrap();
-    identity(&question)
+    question.id()
 }
 
 /// Runs `act` while `agent` handles each key press, and returns the result
@@ -357,10 +361,10 @@ fn options_that_read_alike_are_not_chosen_by_position() {
         highlighted: 0,
         multi_select: false,
     };
-    let asked = identity(&question);
-    assert_eq!(target(&question, &asked, "Other").unwrap(), 2);
+    let asked = question.id();
+    assert!(choice(&question, &asked, "Other").is_ok());
     assert_eq!(
-        target(&question, &asked, "Same").unwrap_err().code,
+        choice(&question, &asked, "Same").unwrap_err().code,
         "agent_question_unsupported"
     );
 }

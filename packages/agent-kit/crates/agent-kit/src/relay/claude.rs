@@ -232,7 +232,7 @@ pub(super) fn parse_claude_request(
             }
             Ok((
                 mcp_request(execution, "Claude Code", server, &params, url_id, None)?,
-                Reply::Mcp,
+                Reply::Mcp(super::InputKind::Question),
             ))
         }
         Some("can_use_tool") => {
@@ -259,7 +259,7 @@ pub(super) fn parse_claude_request(
 
 pub(super) fn format_claude_response(source: Source, answer: &Response) -> Value {
     let result = match source.reply {
-        Reply::Mcp => answer.as_value(),
+        Reply::Mcp(_) => answer.as_value(),
         Reply::ClaudePermission(input) => match answer.action {
             Action::Accept => json!({"behavior":"allow","updatedInput":input}),
             Action::Decline | Action::Cancel => {

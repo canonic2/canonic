@@ -1,6 +1,6 @@
 //! Readiness and submission decisions over one snapshot of a retained terminal.
 use crate::terminal::{
-    Observation, Provider, TerminalBusy,
+    Observation, Provider, Question, TerminalBusy,
     stream::{NOT_OBSERVABLE, Screen, Tracker},
 };
 use std::time::{Duration, Instant};
@@ -49,6 +49,16 @@ pub struct Input<'a> {
 }
 
 impl Input<'_> {
+    /// Absolute end of the last observed status, for confirming input against
+    /// a fresh provider report. Screen-based providers use the output cursor.
+    #[must_use]
+    pub fn observed_to(&self) -> u64 {
+        match self.provider.integration().observation {
+            Observation::Codex => self.tracker.codex_reported_to(),
+            Observation::Screen(_) | Observation::None => self.base + self.output.len() as u64,
+        }
+    }
+
     /// What the terminal shows, whether or not its screen has settled.
     ///
     /// # Errors
@@ -106,6 +116,23 @@ impl Input<'_> {
             }
             Observation::None => Err(NotReady::Screen(TerminalBusy::Unknown)),
         }
+    }
+
+    /// Classify the screen using a rendered question in place of the input's
+    /// question flag. This distinguishes consecutive questions across redraws.
+    #[must_use]
+    pub fn screen_with_question(
+        mut self,
+        now: Instant,
+        question: Option<&Question>,
+    ) -> Option<Screen> {
+        self.question = question.is_some();
+        let mut screen = self.screen(now)?;
+        if let (Screen::Attention { kind, id, .. }, Some(question)) = (&mut screen, question) {
+            *kind = "question";
+            *id = Some(question.id());
+        }
+        Some(screen)
     }
 
     /// A changing screen yields no new classification.

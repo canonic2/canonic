@@ -778,8 +778,6 @@ struct State {
     /// earlier bytes no longer show the current screen.
     observed_from: u64,
     tracker: Tracker,
-    /// When `agent interrupt` last pressed the interrupt key.
-    interrupted: Option<Instant>,
     lifetime: Lifetime,
 }
 
@@ -1028,15 +1026,9 @@ impl Terminal {
         let Some(provider) = Provider::from_id(&self.kind) else {
             return Some(Screen::Unknown(NOT_OBSERVABLE));
         };
-        let mut screen = self.input(state, provider).screen(now)?;
-        if let Screen::Attention { kind, id, .. } = &mut screen
-            && let Some(question) = self.question(state)
-        {
-            // The question tells two of them in a row apart.
-            *kind = "question";
-            *id = Some(control::identity(&question));
-        }
-        Some(screen)
+        state
+            .input(provider)
+            .screen_with_question(now, self.question(state).as_ref())
     }
 
     /// What a live terminal shows now, even while its screen is changing.
@@ -1707,13 +1699,7 @@ fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
             let mut state = terminal.state();
             if terminal_turn_observable(&terminal.kind) {
                 let now = Instant::now();
-                for mut screen in collect_screens(terminal, &mut state, now) {
-                    // Hub knows of its own interrupt whatever the screen says.
-                    if let Screen::Idle { interrupted } = &mut screen
-                        && let Some(at) = state.interrupted.take()
-                    {
-                        *interrupted |= now.duration_since(at) < control::INTERRUPTED_WITHIN;
-                    }
+                for screen in collect_screens(terminal, &mut state, now) {
                     for mut event in screens.update(screen) {
                         if event.kind == "agent.needs_input"
                             && let Some(question) = terminal.question(&state)
@@ -3645,6 +3631,7 @@ mod tests {
     #[test]
     fn a_relay_feed_answers_followers_until_after_the_turn_and_refuses_attachments() {
         use crate::features::reporting::Outcome;
+        use canonic_agent_kit::relay::{InputKind, PendingInput};
         use canonic_mcp_kit::elicitation::{Form, Request};
 
         let temp = tempfile::tempdir_in("/tmp").unwrap();
@@ -3675,20 +3662,25 @@ mod tests {
 
         let observe = |request| observe_at(&path, &request, HANDSHAKE_TIMEOUT).unwrap();
         assert_eq!(observe(json!({"since": null}))["screen"], "working");
-        let ask = |fields: Value| {
-            let form = Form::new(json!({"type": "object", "properties": fields})).unwrap();
-            Request::form("Run printf Acme", form).unwrap()
+        let form = Form::new(json!({"type": "object", "properties": {}})).unwrap();
+        let request = Request::form("Run printf Acme", form).unwrap();
+        let approval = PendingInput {
+            key: "first",
+            kind: InputKind::Approval,
+            request: &request,
         };
-        let approval = ask(json!({}));
-        owner.feed.ask(Some(("first", &approval)));
-        owner.feed.ask(Some(("first", &approval)));
+        owner.feed.ask(Some(approval));
+        owner.feed.ask(Some(approval));
         let waiting = observe(json!({"since": null}));
         assert_eq!(waiting["screen"], "attention", "{waiting}");
         assert_eq!(waiting["pending"]["kind"], "approval", "{waiting}");
         assert_eq!(waiting["pending"]["excerpt"], "Run printf Acme");
-        // Another question resolves the one before it.
-        let question = ask(json!({"label": {"type": "string"}}));
-        owner.feed.ask(Some(("second", &question)));
+        // An identical form from an ordinary server is still a question.
+        owner.feed.ask(Some(PendingInput {
+            key: "second",
+            kind: InputKind::Question,
+            request: &request,
+        }));
         // The first recorded ending stands, whatever cleanup reports later.
         owner.feed.settle(Outcome::Completed);
         owner.feed.settle(Outcome::Failed);

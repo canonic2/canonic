@@ -5,8 +5,14 @@ pub mod claude_hooks;
 pub mod codex;
 pub mod codex_trust;
 pub mod folder_trust;
+pub mod lifetime;
 mod provider;
+mod question;
+pub use question::{Answer, AnswerError, AnswerKey, Choice, Question};
 pub mod stream;
+mod watch;
+
+pub use watch::{ScreenWatch, Transition};
 
 pub use provider::{Capabilities, Capability, NAMES, Provider, unsupported};
 pub(crate) use provider::{Integration, Observation, launch_capabilities};
@@ -65,26 +71,6 @@ pub trait TerminalScreen: Sync {
         let _ = screen;
         None
     }
-}
-
-/// A question an agent asks with numbered options, as its screen shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Question {
-    pub text: String,
-    pub options: Vec<Choice>,
-    /// The index of the option Enter would choose.
-    pub highlighted: usize,
-    /// Several options can be chosen before submitting.
-    pub multi_select: bool,
-}
-
-/// One option of a [`Question`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Choice {
-    pub label: String,
-    pub description: String,
-    /// Choosing it opens a text field instead of answering.
-    pub free_text: bool,
 }
 
 /// The bytes that enter `prompt` as one pasted turn and submit it. Only

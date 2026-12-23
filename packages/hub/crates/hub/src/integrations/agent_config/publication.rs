@@ -31,6 +31,9 @@ use crate::integrations::hosts::Format;
 use crate::integrations::mcp_config::bridge;
 use crate::integrations::mcp_config::bridge::BridgeArgs;
 use crate::integrations::{hosts, mcp_project};
+use canonic_agent_kit::permissions::{
+    claude_tool_matches, claude_tool_pattern, codex_adds_approval, codex_permission_change,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -135,46 +138,6 @@ struct Document {
     format: Format,
     before: Option<String>,
     after: Option<String>,
-}
-
-/// Added native approvals need a decision; generated prompt-only tool entries
-/// and equivalent rewrites of an owned connection do not.
-fn approval_increases(before: Option<&Value>, after: &Value) -> bool {
-    let Some(fields) = after.as_object() else {
-        return false;
-    };
-    fields.iter().any(|(key, value)| {
-        let previous = before.and_then(|before| before.get(key));
-        (matches!(
-            key.as_str(),
-            "approval_mode" | "default_tools_approval_mode"
-        ) && value == "approve"
-            && previous != Some(value))
-            || approval_increases(previous, value)
-    })
-}
-
-/// Removing an exposure or deny list can make tools callable again. Removing
-/// an exact prompt can also expose the server's existing allow default.
-fn native_permission_change(before: Option<&Value>, after: &Value) -> bool {
-    if approval_increases(before, after) {
-        return true;
-    }
-    for field in ["enabled_tools", "disabled_tools"] {
-        if before.and_then(|value| value.get(field)) != after.get(field) {
-            return true;
-        }
-    }
-    after["default_tools_approval_mode"] == "approve"
-        && before
-            .and_then(|value| value.get("tools"))
-            .and_then(Value::as_object)
-            .is_some_and(|tools| {
-                tools.iter().any(|(name, previous)| {
-                    previous["approval_mode"] == "prompt"
-                        && after["tools"][name.as_str()]["approval_mode"] != "prompt"
-                })
-            })
 }
 
 struct ReviewNote {
@@ -486,19 +449,6 @@ fn needs_project_bridge(effective: &Effective) -> bool {
     })
 }
 
-/// Whether `pattern`, where `*` matches any run of characters, matches `name`.
-fn glob(pattern: &str, name: &str) -> bool {
-    match pattern.split_once('*') {
-        None => pattern == name,
-        Some((head, rest)) => {
-            name.starts_with(head)
-                && (0..=name.len() - head.len())
-                    .filter(|&skip| name.is_char_boundary(head.len() + skip))
-                    .any(|skip| glob(rest, &name[head.len() + skip..]))
-        }
-    }
-}
-
 /// Review notes naming each published server whose agents run every tool
 /// without asking, so the confirmation shows that scope.
 fn whole_server_approvals(
@@ -658,18 +608,8 @@ fn claude_rule_notices(
     let mut notes = Vec::new();
     for server in servers {
         let alias = server.alias("claude");
-        let bare = format!("mcp__{alias}");
-        let prefix = format!("{bare}__");
-        for (file, decision, rule) in rules {
-            // Claude skips MCP rules with argument constraints in settings files.
-            if rule.contains('(') {
-                continue;
-            }
-            let selector = rule.as_str();
-            let Some(pattern) = (selector == bare || selector == "mcp__*")
-                .then_some("*")
-                .or_else(|| selector.strip_prefix(&prefix))
-            else {
+        for (file, decision, selector) in rules {
+            let Some(pattern) = claude_tool_pattern(alias, selector) else {
                 continue;
             };
             let default = server.permissions.default.value;
@@ -699,7 +639,7 @@ fn claude_rule_notices(
                 }
             } else if (pattern.contains('*') && default == DefaultDecision::Allow)
                 || server.permissions.tools.iter().any(|(tool, requested)| {
-                    requested.value == Decision::Allow && glob(pattern, tool)
+                    requested.value == Decision::Allow && claude_tool_matches(pattern, tool)
                 })
                 || (!pattern.contains('*')
                     && super::permissions::decision(server, pattern) == Decision::Allow)
@@ -1328,7 +1268,7 @@ fn prepare(
             && (action.changes() || changed_identity)
             && wanted.is_some_and(|wanted| {
                 allows
-                    || approval_increases(
+                    || codex_adds_approval(
                         if changed_identity {
                             None
                         } else {
@@ -1350,7 +1290,7 @@ fn prepare(
             hooks_changed |= hook;
             let approval = grant
                 || (permission_entry && !allows && wanted.is_none())
-                || wanted.is_some_and(|wanted| native_permission_change(current.as_ref(), wanted));
+                || wanted.is_some_and(|wanted| codex_permission_change(current.as_ref(), wanted));
             approvals_changed |= approval || permission_entry;
             requires_confirmation |= hook
                 || approval

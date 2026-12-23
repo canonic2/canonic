@@ -70,6 +70,13 @@ the authorized approver. Pass the key and their MCP elicitation response
 to `answer`. It validates before consuming the key. A stale key returns
 `false`. Stop on protocol failure or uncertain delivery.
 
+For the oldest outstanding request, `run.turn().pending_input()` gives you
+the key, the full typed request, its message and an `InputKind`. A native
+approval is bound to the exact proposed operation. An MCP elicitation remains
+a question even when the form has no fields, unless Codex supplies tool
+confirmation metadata. Display the complete request before asking for
+authorization. A clipped progress message can omit details.
+
 Check the result's `outcome`, text, token counts and coverage. When the
 provider offers a continuation, `continuation.run("Review the fix")` starts
 a follow-up with the same program, model, environment and checkout. Recheck
@@ -88,6 +95,62 @@ Escape on a visibly working screen and leaves the session open. It refuses
 ambiguous screens and choice prompts. Use `stop()` to end the session.
 The most recent 64 KiB of untrusted output is available through `output()`.
 Use foreground turns for structured approvals and results.
+
+### Observe and answer a choice
+
+Keep one `ScreenWatch` per terminal. Call `observe` regularly to drain
+provider reports between polls. A prompt can redraw without requiring a
+second answer. If a new question replaces it, the old one resolves first. A recent interrupt
+is reflected in the next observed idle transition. A raw idle screen alone
+can leave the outcome unknown.
+
+```rust
+use canonic_agent_kit::{
+    runtime::{Result, Terminal},
+    terminal::{ScreenWatch, Transition},
+};
+
+fn next_question(terminal: &mut Terminal, watch: &mut ScreenWatch)
+    -> Result<Option<(String, Vec<String>)>>
+{
+    for change in terminal.observe(watch)? {
+        if let Transition::NeedsInput { id: Some(id), .. } = change
+            && let Some(question) = terminal.question()
+            && question.id() == id
+        {
+            let labels = question.choices()
+                .map(|choice| choice.display_label().to_owned()).collect();
+            return Ok(Some((id, labels)));
+        }
+    }
+    Ok(None)
+}
+```
+
+Show the question text and descriptions with the choices. After the operator
+chooses, pass the saved ID and displayed label to `terminal.answer(&id, &label)`.
+Claude Code single-choice dialogs support this operation. The runtime reads
+the highlight after each arrow key and submits only at the chosen option.
+A returned success confirms key delivery. Observe what the agent does next.
+Leave permission prompts, free text and multi-select dialogs to the operator.
+For a custom transport, drive `Question::answer` and `Answer::step` under
+exclusive input, waiting for each move to appear before the next step.
+
+### Resume a terminal conversation
+
+For Claude Code, choose a fresh lowercase UUID and call
+`agent.start_claude_session(Conversation::New(&id))` with
+`claude::session::Conversation`. Save the ID with the profile and checkout.
+Before passing `Conversation::Resume(&id)`, verify the caller can use that
+session, confirm the folder with `claude::session::folders` and exclude
+other writers for that conversation. Other providers can offer a continuation
+through the foreground runtime.
+
+An application that ends terminals on completion can use
+`terminal::lifetime::Lifetime`. Pass verified reports for this execution and
+record operator takeovers on the same clock. Call `begin_end` under exclusive
+input only after the screen settles at idle. Stop the process if it returns
+true. If stopping fails, call `stop_failed` and wait for a new completion.
 
 ## Prepare a terminal launch
 
@@ -189,6 +252,11 @@ Start with a fresh server object. Use `permissions::project` to encode your
 resolved tool policy and publish any returned rules with the matching server.
 Discard the proposed entry on error. For Codex, check `codex_inherited`
 before publishing project settings that could broaden user grants.
+Use `permissions::codex_decision_change` to explain the first difference
+and `codex_permission_change` to flag approvals or exposure changes for review.
+For Claude Code, `claude_tool_pattern` selects a rule for one server and
+`claude_tool_matches` checks its tool pattern. Your application resolves
+precedence and decides which changes require confirmation.
 
 On Unix, `claude::workspace::Servers` takes reviewed and withheld aliases.
 Pass the profile rejections, a checkout reader and the review to
@@ -206,9 +274,12 @@ Use `events::Event` for Claude Code and Codex command hooks. Call
 can run again after a stop callback. Configure and authenticate the hook
 source in your own application. Extract only the
 metadata your application needs. Raw hook payloads can include private
-arguments and tool results. `events::codex_spawn` checks the sender thread and
+arguments and tool results. Keep child IDs scoped to their native session.
+Use `Event::codex_history` to select thread reads at lifecycle boundaries.
+`events::codex_spawn` checks the sender thread and
 returns the launch call, parent turn and receiver IDs. For Claude Code,
-`claude::transcript::read` accepts the exact hook paths. Recheck the saved
+use `Event::claude_transcript` to distinguish main and child paths, then
+pass those paths to `claude::transcript::read` on Unix with `control` enabled. Recheck the saved
 cursor before visiting a batch and commit the new cursor only after successful
 processing. An optional sidecar can identify the parent tool call.
 

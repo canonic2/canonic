@@ -100,6 +100,9 @@ fn pending() -> (TempDir, Run, String) {
 #[test]
 fn approval_is_validated_and_delivered_once_and_usage_survives_exit() {
     let (dir, mut run, key) = pending();
+    let input = run.turn().pending_input().unwrap();
+    assert_eq!(input.kind, canonic_agent_kit::relay::InputKind::Approval);
+    assert_eq!(input.key, key);
     assert!(run.answer(&key, &json!({"action":"unknown"})).is_err());
     assert!(run.questions().is_some());
     let decline = json!({"action":"decline"});
@@ -203,6 +206,97 @@ read -r never
     ));
     assert_eq!(terminal.message("Continue").unwrap_err().code, "agent_busy");
     assert!(terminal.interrupt().is_err());
+    terminal.stop();
+    assert_reaped(dir.path());
+}
+
+#[test]
+fn a_codex_interrupt_marks_only_the_following_idle_report() {
+    use canonic_agent_kit::terminal::{ScreenWatch, Transition};
+    let (_dir, agent) = agent(
+        Provider::Codex,
+        r#"
+stty raw -echo
+printf '\033]7501;state=working:app=codex\007\033]7501;state=idle:app=codex\007\033]7501;state=working:app=codex\007ready'
+key=$(dd bs=1 count=1 2>/dev/null)
+[ "$key" = "$(printf '\033')" ] || exit 2
+printf '\033]7501;state=idle:app=codex\007'
+read -r never
+"#,
+    );
+    let mut terminal = agent.start().unwrap();
+    let start = Instant::now();
+    while terminal.poll().unwrap() != Some(Screen::Working)
+        || !terminal.output().1.ends_with(b"ready")
+    {
+        assert!(start.elapsed() < LIMIT);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(terminal.interrupt().unwrap());
+    assert!(matches!(
+        terminal.wait(LIMIT).unwrap(),
+        Some(Screen::Idle { .. })
+    ));
+    let mut watch = ScreenWatch::default();
+    assert_eq!(
+        terminal.observe(&mut watch).unwrap(),
+        [
+            Transition::TurnSettled { interrupted: false },
+            Transition::TurnSettled { interrupted: true },
+        ]
+    );
+    assert!(terminal.observe(&mut watch).unwrap().is_empty());
+}
+
+#[test]
+fn resumed_terminal_answers_only_the_observed_choice() {
+    use canonic_agent_kit::{
+        claude::session::Conversation,
+        terminal::{ScreenWatch, Transition},
+    };
+
+    let (dir, agent) = agent(
+        Provider::Claude,
+        r#"
+case "$*" in *"--resume 01234567-89ab-cdef-0123-456789abcdef"*) ;; *) exit 2 ;; esac
+stty raw -echo
+printf '\033[2J\033[HWhich format?\r\n\r\n❯ 1. CSV\r\n  2. JSON\r\nEnter to select'
+arrow=$(dd bs=1 count=3 2>/dev/null)
+[ "$arrow" = "$(printf '\033[B')" ] || exit 3
+printf '\033[3;1H  1. CSV\r\n❯ 2. JSON'
+enter=$(dd bs=1 count=1 2>/dev/null)
+[ "$enter" = "$(printf '\r')" ] || exit 4
+printf '\033[2J\033[H❯ \r\n  ? for shortcuts'
+read -r never
+"#,
+    );
+    let id = "01234567-89ab-cdef-0123-456789abcdef";
+    assert!(
+        agent
+            .start_claude_session(Conversation::Resume("bad"))
+            .is_err()
+    );
+    let mut terminal = agent
+        .start_claude_session(Conversation::Resume(id))
+        .unwrap();
+    let mut watch = ScreenWatch::default();
+    assert!(matches!(
+        terminal.wait(LIMIT).unwrap(),
+        Some(Screen::Attention { .. })
+    ));
+    let question = terminal.question().unwrap();
+    assert!(matches!(terminal.observe(&mut watch).unwrap().as_slice(),
+        [Transition::NeedsInput { id: Some(asked), .. }] if *asked == question.id()));
+    assert!(terminal.answer("stale", "JSON").is_err());
+    terminal.answer(&question.id(), "JSON").unwrap();
+    assert!(matches!(
+        terminal.wait(LIMIT).unwrap(),
+        Some(Screen::Idle { .. })
+    ));
+    assert_eq!(
+        terminal.observe(&mut watch).unwrap(),
+        [Transition::InputResolved]
+    );
     terminal.stop();
     assert_reaped(dir.path());
 }

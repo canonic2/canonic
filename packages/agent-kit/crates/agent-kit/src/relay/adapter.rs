@@ -67,13 +67,24 @@ pub struct ProtocolStart {
 
 #[derive(PartialEq, Eq)]
 pub(super) enum Reply {
-    Mcp,
+    Mcp(super::InputKind),
     CodexCommand,
     ClaudePermission(Value),
     AcpPermission {
         allow: String,
         reject: Option<String>,
     },
+}
+
+impl Reply {
+    pub(super) fn kind(&self) -> super::InputKind {
+        match self {
+            Self::Mcp(kind) => *kind,
+            Self::ClaudePermission(_) | Self::CodexCommand | Self::AcpPermission { .. } => {
+                super::InputKind::Approval
+            }
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]

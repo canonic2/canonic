@@ -1,4 +1,9 @@
 //! Codex stores exact tool decisions in the MCP entry.
+mod review;
+pub use review::{
+    CodexDecisionChange, codex_adds_approval, codex_decision_change, codex_permission_change,
+};
+
 use crate::permissions::{Decision, Policy};
 use serde_json::{Value, json};
 

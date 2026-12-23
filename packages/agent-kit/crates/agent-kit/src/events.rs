@@ -98,7 +98,59 @@ pub enum Tool<'a> {
     Skill(&'a str),
     Mcp { server: &'a str, tool: &'a str },
 }
+/// Exact transcript paths reported by a Claude Code hook. The host authenticates
+/// the hook before passing these paths to the transcript reader.
+pub struct Transcript<'a> {
+    pub main: &'a std::path::Path,
+    pub path: &'a std::path::Path,
+    pub agent: Option<&'a str>,
+}
+
+/// A Codex lifecycle hook that can be enriched from thread history.
+pub struct CodexHistory<'a> {
+    pub session: &'a str,
+    /// A turn stop can supply completed calls and explicit child links.
+    pub include_items: bool,
+}
+
 impl Event {
+    #[must_use]
+    pub fn starts_session(&self) -> bool {
+        self.hook_event_name == "SessionStart"
+    }
+
+    /// A subagent callback may still supply just the main transcript.
+    /// Associate an agent ID only with its explicit transcript path.
+    #[must_use]
+    pub fn claude_transcript(&self) -> Option<Transcript<'_>> {
+        let main = self.transcript_path.as_deref()?;
+        let (agent, path) = self
+            .agent_transcript_path
+            .as_deref()
+            .map_or((None, main), |path| (self.agent_id.as_deref(), path));
+        Some(Transcript { main, path, agent })
+    }
+
+    /// Return the session to observe on a lifecycle boundary. Per-tool callbacks
+    /// need no history read.
+    #[must_use]
+    pub fn codex_history(&self) -> Option<CodexHistory<'_>> {
+        let include_items = match self.hook_event_name.as_str() {
+            "SessionStart" | "Interrupt" | "SessionEnd" => false,
+            "Stop" => true,
+            _ => return None,
+        };
+        Some(CodexHistory {
+            session: identifier(&self.session_id)?,
+            include_items,
+        })
+    }
+
+    #[must_use]
+    pub fn tool_id(&self) -> Option<&str> {
+        self.tool_use_id.as_deref().and_then(identifier)
+    }
+
     /// Native identifiers are meaningful only in the enclosing session.
     #[must_use]
     pub fn agent(&self) -> Option<&str> {
@@ -232,6 +284,43 @@ pub fn codex_mcp(row: &Value) -> Option<McpCall<'_>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn subagent_hooks_bind_an_id_only_to_a_child_transcript() {
+        let mut event: Event = serde_json::from_value(json!({
+            "hook_event_name":"SubagentStop", "session_id":"session", "agent_id":"child",
+            "transcript_path":"/data/session.jsonl"
+        }))
+        .unwrap();
+        let main = event.claude_transcript().unwrap();
+        assert_eq!(main.path, main.main);
+        assert!(main.agent.is_none());
+        event.agent_transcript_path = Some("/data/session/subagents/agent-child.jsonl".into());
+        let child = event.claude_transcript().unwrap();
+        assert_ne!(child.main, child.path);
+        assert_eq!(child.agent, Some("child"));
+        assert!(matches!(
+            event.activity(),
+            Activity::Subagent {
+                id: "child",
+                stopped: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn only_a_turn_stop_requests_codex_items() {
+        let mut event: Event = serde_json::from_value(json!({
+            "hook_event_name":"PostToolUse", "session_id":"thread"
+        }))
+        .unwrap();
+        assert!(event.codex_history().is_none());
+        event.hook_event_name = "Interrupt".into();
+        assert!(!event.codex_history().unwrap().include_items);
+        event.hook_event_name = "Stop".into();
+        assert!(event.codex_history().unwrap().include_items);
+    }
 
     #[test]
     fn child_links_are_bounded_and_require_the_actual_sender() {

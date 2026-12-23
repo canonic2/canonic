@@ -70,30 +70,25 @@ pub(crate) fn observe(root: &Path, host: Host) -> Result<()> {
     // The native read is outside both Hub's registry lock and the trace lock.
     // It never resumes a thread or changes a turn. Tool callbacks use the
     // already-registered session and do not incur a proxy process per tool.
-    let has_evidence = matches!(host, Host::Codex)
-        && matches!(
-            event.hook_event_name.as_str(),
-            "SessionStart" | "Stop" | "Interrupt" | "SessionEnd"
-        )
-        && identifier(&event.session_id).is_some();
-    let native = has_evidence
-        .then(|| super::codex::observe(&event.session_id, event.hook_event_name == "Stop"))
-        .and_then(Result::ok);
+    let native = match host {
+        Host::Codex => event
+            .codex_history()
+            .and_then(|history| super::codex::observe(history.session, history.include_items).ok()),
+        Host::Claude => None,
+    };
     let execution = if let Some(execution) = execution {
         execution
     } else {
         external_session(root, &event, host, settings.tags, || {
             let here = match &native {
                 Some(native) => Some(native.cwd.clone()),
-                None if claude.is_some() && event.hook_event_name == "SessionStart" => {
-                    std::env::current_dir().ok()
-                }
+                None if claude.is_some() && event.starts_session() => std::env::current_dir().ok(),
                 None => None,
             };
             here.map_or(Ok(None), |here| registered(root, &mut state, &here))
         })?
     };
-    if event.hook_event_name == "SessionStart"
+    if event.starts_session()
         && let Some(process) = claude
         && let Some(store) = Store::open(root, false)?
         && let Some(owner) = store.read(&execution)?
@@ -103,13 +98,16 @@ pub(crate) fn observe(root: &Path, host: Host) -> Result<()> {
     }
     let observed = record(root, &execution, &event, host).and_then(|()| {
         if matches!(host, Host::Claude)
-            && let Some(main) = &event.transcript_path
+            && let Some(transcript) = event.claude_transcript()
         {
-            let (agent, path) = event
-                .agent_transcript_path
-                .as_ref()
-                .map_or((None, main), |path| (event.agent_id.as_deref(), path));
-            super::claude::capture(root, &execution, &event.session_id, agent, main, path)?;
+            super::claude::capture(
+                root,
+                &execution,
+                &event.session_id,
+                transcript.agent,
+                transcript.main,
+                transcript.path,
+            )?;
         }
         // A resumed Codex thread can move to another checkout, so every
         // snapshot must still name the workspace its owner was recorded in.
@@ -237,7 +235,7 @@ fn external_session(
     if let Some(store) = Store::open(root, false)?
         && let Some(mut session) = store.read(&id)?
     {
-        if event.hook_event_name == "SessionStart" && session.outcome != Outcome::Incomplete {
+        if event.starts_session() && session.outcome != Outcome::Incomplete {
             session.outcome = Outcome::Incomplete;
             session.ended_at = None;
             session.elapsed_ms = None;
@@ -463,7 +461,7 @@ fn record(root: &Path, execution: &str, event: &Event, host: Host) -> Result<()>
 }
 
 fn tool_span(owner: &Span, event: &Event, host: Host, parent: Option<String>) -> Option<Span> {
-    let id = event.tool_use_id.as_deref().and_then(identifier)?;
+    let id = event.tool_id()?;
     let id = observation_id(&owner.id, &event.session_id, "tool", id);
     let mut span = match event.tool(host)? {
         Tool::Skill(skill) => {

@@ -11,7 +11,7 @@ use super::{
     read_frame, task_changes, thread, write_frame,
 };
 use crate::features::{agents::milestones::clip, agents::wait::POLL, reporting::Outcome};
-use canonic_agent_kit::relay::Request;
+use canonic_agent_kit::relay::{InputKind, PendingInput};
 
 pub(crate) struct Feed {
     root: PathBuf,
@@ -71,27 +71,25 @@ impl Feed {
 
     /// Journals the first question waiting for the caller, or that the last
     /// one no longer waits.
-    pub(crate) fn ask(&self, question: Option<(&str, &Request)>) {
+    pub(crate) fn ask(&self, question: Option<PendingInput<'_>>) {
         let mut state = self.state();
-        if state.asking.as_deref() == question.map(|(key, _)| key) {
+        if state.asking.as_deref() == question.map(|input| input.key) {
             return;
         }
         if state.asking.take().is_some() {
             state.push("agent.input_resolved", json!({}));
         }
-        if let Some((key, request)) = question {
-            let params = &request.as_value()["params"];
-            // The relay presents a native approval as a form without fields.
-            let kind = match params["requestedSchema"]["properties"].as_object() {
-                Some(fields) if fields.is_empty() => "approval",
-                _ => "question",
+        if let Some(input) = question {
+            let kind = match input.kind {
+                InputKind::Approval => "approval",
+                InputKind::Question => "question",
             };
-            let excerpt = clip(params["message"].as_str().unwrap_or_default());
+            let excerpt = clip(&input.message());
             state.push(
                 "agent.needs_input",
                 json!({"kind": kind, "excerpt": excerpt}),
             );
-            state.asking = Some(key.to_owned());
+            state.asking = Some(input.key.to_owned());
         }
     }
 
