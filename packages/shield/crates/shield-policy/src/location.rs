@@ -599,6 +599,8 @@ struct Targets {
     exhaustive_actions: bool,
     /// Failed search observations, bounded by operands and without raw OS errors.
     unavailable: Vec<(PathBuf, &'static str)>,
+    /// The first option or test that left the model incomplete, when known.
+    unmodeled: Option<String>,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -1391,10 +1393,7 @@ impl Observer {
             .working_files
             .as_ref()
             .is_none_or(|scope| !scope.repeated && (stable || scope.absences_hold));
-        let piped = self
-            .working_files
-            .as_ref()
-            .is_some_and(|scope| scope.stdin == StdinSource::Pipe);
+        let piped = self.piped();
         crate::location::gate::targets(&self.input, &self.project, &self.cwd)
             .or_else(|| supabase::migration_new(self, stable))
             .or_else(|| {
@@ -1405,6 +1404,12 @@ impl Observer {
             .unwrap_or_else(|| {
                 targets::collect(&self.input, &self.cwd, alone, stable, absences_hold)
             })
+    }
+
+    fn piped(&self) -> bool {
+        self.working_files
+            .as_ref()
+            .is_some_and(|scope| scope.stdin == StdinSource::Pipe)
     }
 
     pub(crate) fn ensure_budget(&self) -> Result<(), Error> {
@@ -1502,7 +1507,7 @@ impl crate::policy::rules::resources::Resources for Observer {
         // ancestor link. A verified absence is a checked target unless the
         // model refused it because another shell operation may create the
         // path; skip it otherwise so it cannot hide a later error.
-        let (path, code) = targets.unavailable.iter().find_map(|(path, code)| {
+        let resource = targets.unavailable.iter().find_map(|(path, code)| {
             let code = match *code {
                 "not_found" | "edit_input_absent" if self.observed(path, true).is_none() => {
                     "unresolved"
@@ -1518,10 +1523,25 @@ impl crate::policy::rules::resources::Resources for Observer {
                 code => code,
             };
             Some((path, code))
-        })?;
-        let path = reported(path, &self.cwd)?;
-        let evidence = serde_json::json!({"resource":{"path":path,"code":code}});
-        crate::json::fits(&evidence, 1024).then_some(evidence)
+        });
+        if let Some((path, code)) = resource {
+            let path = reported(path, &self.cwd)?;
+            let evidence = serde_json::json!({"resource":{"path":path,"code":code}});
+            return crate::json::fits(&evidence, 1024).then_some(evidence);
+        }
+        if targets.complete {
+            return None;
+        }
+        // No operand explains the gap: name the word the model does not cover
+        // and the stage's piped input instead.
+        let mut evidence = serde_json::Map::new();
+        if let Some(word) = &targets.unmodeled {
+            evidence.insert("unmodeled".into(), word.as_str().into());
+        }
+        if self.piped() {
+            evidence.insert("stdin".into(), "pipe".into());
+        }
+        (!evidence.is_empty()).then_some(Value::Object(evidence))
     }
 
     fn unavailable_file_evidence(
@@ -2122,6 +2142,43 @@ mod tests {
             arguments: args.iter().map(|word| (*word).into()).collect(),
             original_input: serde_json::json!({}),
         }
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn incomplete_searches_name_the_first_word_outside_the_model() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let cwd = root.path().to_str().unwrap();
+        let piped = WorkingFiles {
+            stdin: StdinSource::Pipe,
+            ..WorkingFiles::default()
+        };
+        let evidence = |input: &Input, scope: Option<&WorkingFiles>| {
+            Observer::new(input, cwd, cwd, None)
+                .with_working_files(scope)
+                .predicate_evidence("targets")
+        };
+        for (executable, args, word) in [
+            ("rg", &["-nL", "Acme", "."][..], "-L"),
+            ("rg", &["--follow", "-z", "Acme"], "--follow"),
+            ("rg", &["--pre=acme-tool", "Acme"], "--pre"),
+            ("rg", &["--include=*.rs", "Acme"], "--include"),
+            ("rg", &["Acme", "-"], "-"),
+            ("find", &[".", "-newermt", "2026-12-13 00:00"], "-newermt"),
+            ("find", &[".", "-name", "x", "-delete"], "-delete"),
+        ] {
+            assert_eq!(
+                evidence(&argv(executable, args), None),
+                Some(serde_json::json!({"unmodeled":word})),
+                "{executable} {args:?}"
+            );
+        }
+        assert_eq!(evidence(&argv("rg", &["-e"]), None), None);
+        assert_eq!(
+            evidence(&argv("rg", &["-L", "Acme"]), Some(&piped)),
+            Some(serde_json::json!({"unmodeled":"-L","stdin":"pipe"}))
+        );
+        assert_eq!(evidence(&argv("rg", &["Acme"]), Some(&piped)), None);
     }
 
     #[test]

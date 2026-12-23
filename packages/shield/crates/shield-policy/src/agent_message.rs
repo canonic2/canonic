@@ -26,6 +26,113 @@ pub fn applied_checks(explanation: &Value) -> impl Iterator<Item = &Value> {
         .filter(|check| check["applied"] != false)
 }
 
+/// An option, test or `-` operand that evidence and messages can name: short
+/// ASCII without a value.
+pub(crate) fn option_name(word: &str) -> Option<&str> {
+    (word.starts_with('-')
+        && word.len() <= 64
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
+    .then_some(word)
+}
+
+/// Option failures [`failure`] can describe.
+const OPTION_FAILURES: [&str; 7] = [
+    "unknown_option",
+    "ambiguous_option",
+    "forbidden_option_present",
+    "option_value_missing",
+    "option_value_mismatch",
+    "repeated_option",
+    "required_option_missing",
+];
+
+/// Whether two diagnostic items come from the same rule and command.
+fn same_source(left: &Value, right: &Value) -> bool {
+    left["operation_ref"] == right["operation_ref"] && left["rule_ref"] == right["rule_ref"]
+}
+
+/// What the request can change to supply a missing fact: an option failure of
+/// the same rule and command, or the word Shield does not model.
+fn cause_of<'a>(explanation: &'a Value, missing: &'a Value) -> Option<&'a Value> {
+    applied_checks(explanation)
+        .find(|check| {
+            same_source(check, missing) && OPTION_FAILURES.iter().any(|code| check["code"] == *code)
+        })
+        .or_else(|| {
+            missing["evidence"]["unmodeled"]
+                .is_string()
+                .then_some(missing)
+        })
+}
+
+fn missing_facts(explanation: &Value) -> impl Iterator<Item = &Value> {
+    applied_checks(explanation).filter(|check| check["code"] == "evidence_unavailable")
+}
+
+/// The missing fact that decides the message: the one naming a path, as
+/// [`resource_failure`] does, or the first when no option or test explains any.
+#[must_use]
+pub fn unverified(explanation: &Value) -> Option<&Value> {
+    if let Some(check) =
+        missing_facts(explanation).find(|check| check["evidence"]["resource"].is_object())
+    {
+        return Some(check);
+    }
+    if missing_facts(explanation).any(|check| cause_of(explanation, check).is_some()) {
+        return None;
+    }
+    missing_facts(explanation).next()
+}
+
+/// The check that best explains the decision.
+fn explaining_check(explanation: &Value) -> Option<&Value> {
+    missing_facts(explanation)
+        .find_map(|check| cause_of(explanation, check))
+        .or_else(|| applied_checks(explanation).find(|check| check["status"] != "met"))
+}
+
+/// The guidance its rule gives for a check, not for another command.
+#[must_use]
+pub fn check_guidance<'a>(explanation: &'a Value, check: &Value) -> Option<&'a Value> {
+    explanation["guidance"]
+        .as_array()?
+        .iter()
+        .find(|guidance| same_source(guidance, check))
+}
+
+/// The command a check belongs to, and whether it reads a pipe, so a refusal
+/// identifies the stage. Accepts an evaluation or its receipt diagnostics.
+#[must_use]
+pub fn checked_command(explanation: &Value, check: &Value) -> Option<String> {
+    let name = ["denied_commands", "matches"]
+        .iter()
+        .filter_map(|key| explanation[*key].as_array())
+        .flatten()
+        .find(|command| command["operation_ref"] == check["operation_ref"])
+        .and_then(|command| identifier(&command["executable"], true))?;
+    let input = if check["evidence"]["stdin"] == "pipe" {
+        " (reading piped input)"
+    } else {
+        ""
+    };
+    Some(format!("`{name}`{input}"))
+}
+
+/// Names the option or test a rule or Shield's path model does not cover.
+fn unsupported_word(explanation: &Value, check: &Value) -> Option<String> {
+    if check["code"] == "unknown_option" {
+        let name = option_name(check["evidence"]["unknown_option"].as_str()?)?;
+        return Some(format!("The rule does not permit option `{name}`."));
+    }
+    let word = option_name(check["evidence"]["unmodeled"].as_str()?)?;
+    let command = checked_command(explanation, check).unwrap_or_else(|| "this command".to_owned());
+    Some(format!(
+        "Shield cannot check which paths {command} uses with `{word}`."
+    ))
+}
+
 pub fn failure(explanation: &Value) -> Option<String> {
     if let Some(message) = resource_failure(explanation) {
         return Some(message);
@@ -33,7 +140,10 @@ pub fn failure(explanation: &Value) -> Option<String> {
     if let Some(message) = location_failure(explanation) {
         return Some(message);
     }
-    let check = applied_checks(explanation).next()?;
+    let check = explaining_check(explanation)?;
+    if let Some(message) = unsupported_word(explanation, check) {
+        return Some(message);
+    }
     if let Some(field) = check["evidence"]["fields"]
         .as_array()
         .and_then(|fields| fields.iter().find(|field| field["code"] == check["code"]))
@@ -367,18 +477,28 @@ fn detail_from(
     folder_alternatives: bool,
 ) -> Option<String> {
     let resource = unavailable_resource(explanation);
-    let guidance = explanation["guidance"].as_array().and_then(|v| v.first());
+    let first = explanation["guidance"].as_array().and_then(|v| v.first());
+    let rewrite = first.is_some_and(|g| g["source"] == "shield");
+    let unsupported = explaining_check(explanation)
+        .filter(|_| !rewrite && resource.is_none() && location_check(explanation).is_none())
+        .and_then(|check| Some((check, unsupported_word(explanation, check)?)));
+    // Guidance for another command would not fix the word named here.
+    let guidance = match &unsupported {
+        Some((check, _)) => check_guidance(explanation, check),
+        None => first,
+    };
     let authored = guidance.and_then(|g| g["message"].as_str());
     let message = resource
         .and_then(describe_unavailable_resource)
         .or_else(|| {
-            if guidance.is_some_and(|g| g["source"] == "shield") {
+            if rewrite {
                 return None;
             }
-            let location = location_failure(explanation)?;
+            let cause = location_failure(explanation)
+                .or_else(|| unsupported.as_ref().map(|(_, cause)| cause.clone()))?;
             Some(match authored {
-                Some(text) => format!("{location} {text}"),
-                None => location,
+                Some(text) => format!("{cause} {text}"),
+                None => cause,
             })
         })
         .or_else(|| authored.map(str::to_owned))
@@ -460,24 +580,25 @@ pub fn receipt_diagnostics(explanation: &Value, folder_alternatives: bool) -> Va
     json!({"message":message,"denied_commands":denied.iter().take(3).collect::<Vec<_>>(),"requirement_checks":checks.iter().take(32).collect::<Vec<_>>(),"guidance":guidance.iter().take(3).collect::<Vec<_>>(),"truncated":checks.len()>32 || guidance.len()>3 || denied.len()>3})
 }
 
+/// A rule ID, or an executable without its folder, when it is safe to show.
+fn identifier(value: &Value, executable: bool) -> Option<&str> {
+    let text = value.as_str()?;
+    let name = if executable {
+        text.rsplit('/').next()?
+    } else {
+        text
+    };
+    (!name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_./:-".contains(&b)))
+    .then_some(name)
+}
+
 /// Name denied command forms without echoing operands, paths or option values.
 #[must_use]
 pub fn denial_detail(diagnostics: &Value) -> Option<String> {
-    let identifier = |value: &Value, executable: bool| {
-        value.as_str().and_then(|text| {
-            let name = if executable {
-                text.rsplit('/').next()?
-            } else {
-                text
-            };
-            (!name.is_empty()
-                && name.len() <= 128
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_./:-".contains(&b)))
-            .then(|| name.to_owned())
-        })
-    };
     let denied: Vec<_> = diagnostics["denied_commands"]
         .as_array()?
         .iter()
@@ -583,6 +704,66 @@ mod tests {
             }]});
             assert_eq!(failure(&explanation).unwrap(), "/owner must be acme.");
         }
+    }
+
+    #[test]
+    fn unsupported_words_outrank_the_missing_facts_they_cause() {
+        let copy = json!({"rule_id":"copy-cp"});
+        let search = json!({"rule_id":"read-rg"});
+        let mut explanation = json!({"decision":"deny",
+            "matches":[
+                {"executable":"/bin/cp","operation_ref":"shell:0:0-9","rule_id":"copy-cp"},
+                {"executable":"rg","operation_ref":"shell:0:12-20","rule_id":"read-rg"}],
+            "guidance":[
+                {"operation_ref":"shell:0:12-20","rule_ref":search,"message":"Search approved paths."},
+                {"operation_ref":"shell:0:0-9","rule_ref":copy,"message":"Copy named files."}],
+            "requirement_checks":[
+                {"code":"unknown_option","status":"failed","operation_ref":"shell:0:0-9","rule_ref":copy,
+                    "evidence":{"unknown_option":"-R"}},
+                {"code":"evidence_unavailable","status":"unknown","operation_ref":"shell:0:0-9","rule_ref":copy}]});
+        assert!(unverified(&explanation).is_none());
+        let message = detail(&explanation).unwrap();
+        assert!(
+            message.starts_with("The rule does not permit option `-R`. Copy named files."),
+            "{message}"
+        );
+        // A failure of another command does not explain the missing fact.
+        explanation["requirement_checks"][1]["operation_ref"] = json!("shell:0:12-20");
+        explanation["requirement_checks"][1]["rule_ref"] = search;
+        let missing = unverified(&explanation).unwrap();
+        assert_eq!(
+            checked_command(&explanation, missing).as_deref(),
+            Some("`rg`")
+        );
+        explanation["requirement_checks"][1]["evidence"] = json!({"unmodeled":"-L","stdin":"pipe"});
+        assert!(unverified(&explanation).is_none());
+        let expected = "Shield cannot check which paths `rg` (reading piped input) uses with `-L`.";
+        assert_eq!(failure(&explanation).as_deref(), Some(expected));
+        let message = detail(&explanation).unwrap();
+        assert!(
+            message.starts_with(&format!("{expected} Search approved paths.")),
+            "{message}"
+        );
+        // Failures that say nothing about an option leave the fact unverified.
+        let checks = &mut explanation["requirement_checks"];
+        checks[0] = checks[1].clone();
+        checks[0]["status"] = json!("failed");
+        checks[1]["evidence"] = Value::Null;
+        for code in ["location_outside", "predicate_mismatch"] {
+            explanation["requirement_checks"][0]["code"] = json!(code);
+            assert!(unverified(&explanation).is_some(), "{code}");
+        }
+        // A named path decides the message even beside an option failure.
+        explanation["requirement_checks"][0]["code"] = json!("unknown_option");
+        assert!(unverified(&explanation).is_none());
+        explanation["requirement_checks"][1]["evidence"] =
+            json!({"resource":{"path":"docs","code":"unresolved"}});
+        assert!(unverified(&explanation).is_some());
+        assert!(
+            detail(&explanation)
+                .unwrap()
+                .starts_with("Read operand `docs`")
+        );
     }
 
     #[test]

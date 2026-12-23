@@ -876,7 +876,7 @@ enum RgPattern {
 }
 
 /// A ripgrep request parsed as ripgrep does. `modeled` is false for an
-/// option outside the model or a missing value.
+/// option outside the model, whose name `unmodeled` keeps, or a missing value.
 #[derive(Default)]
 struct RgRequest<'a> {
     operands: Vec<&'a str>,
@@ -886,9 +886,17 @@ struct RgRequest<'a> {
     reads: Vec<&'a str>,
     unrestricted: u8,
     modeled: bool,
+    unmodeled: Option<String>,
 }
 
 impl<'a> RgRequest<'a> {
+    fn unmodeled(&mut self, option: &str) {
+        self.modeled = false;
+        if self.unmodeled.is_none() {
+            self.unmodeled = crate::agent_message::option_name(option).map(str::to_owned);
+        }
+    }
+
     /// The searched paths: every operand for a listing or an option-given
     /// pattern, otherwise the operands after the pattern.
     fn paths(&self) -> &[&'a str] {
@@ -933,7 +941,7 @@ impl<'a> RgRequest<'a> {
                 self.filters.selects = true;
             }
             "glob" | "iglob" => self.filters.selects = true,
-            _ if listed(RG_UNMODELED, name) => self.modeled = false,
+            _ if listed(RG_UNMODELED, name) => self.unmodeled(&format!("--{name}")),
             _ => {}
         }
     }
@@ -947,13 +955,13 @@ impl<'a> RgRequest<'a> {
             "ignore" => self.filters.no_ignore = false,
             "files" => self.files = true,
             "unrestricted" => self.unrestricted(),
-            _ if listed(RG_UNMODELED, name) => self.modeled = false,
+            _ if listed(RG_UNMODELED, name) => self.unmodeled(&format!("--{name}")),
             _ if listed(RG_LONG_FLAGS, name) => {}
             _ if name
                 .strip_prefix("no-")
                 .is_some_and(|base| known(base) || listed(RG_UNMODELED, base)) => {}
             _ if known(&format!("no-{name}")) => {}
-            _ => self.modeled = false,
+            _ => self.unmodeled(&format!("--{name}")),
         }
     }
 
@@ -990,7 +998,7 @@ fn rg_parse(arguments: &[String]) -> RgRequest<'_> {
                 let value = attached.or_else(|| words.next());
                 request.value(name, value);
             } else if attached.is_some() {
-                request.modeled = false;
+                request.unmodeled(&format!("--{name}"));
             } else {
                 request.flag(name);
             }
@@ -1012,7 +1020,7 @@ fn rg_parse(arguments: &[String]) -> RgRequest<'_> {
                     '.' => request.filters.hidden = true,
                     'u' => request.unrestricted(),
                     _ if RG_SHORT_FLAGS.contains(flag) => {}
-                    _ => request.modeled = false,
+                    _ => request.unmodeled(&format!("-{flag}")),
                 }
             }
         }
@@ -1030,6 +1038,8 @@ fn rg_model(arguments: &[String], cwd: &Path, stable: bool, piped: bool) -> Targ
         paths => paths,
     };
     let descendants = request.filters.descendants();
+    // `-` as a path reads the standard input, which no file target describes.
+    let input_operand = paths.contains(&"-").then(|| "-".to_owned());
     let mut unavailable = Vec::new();
     let mut items = Vec::new();
     for (operand, searched) in paths
@@ -1042,7 +1052,7 @@ fn rg_model(arguments: &[String], cwd: &Path, stable: bool, piped: bool) -> Targ
         let issue = metadata_issue(&metadata);
         let missing = issue == Some("not_found");
         let recursive = searched && (missing || metadata.as_ref().is_ok_and(fs::Metadata::is_dir));
-        if let Some(code) = issue {
+        if let Some(code) = issue.filter(|_| operand != "-") {
             unavailable.push((path.clone(), code));
         }
         // Absence is usable only before shell operations can create or redirect
@@ -1071,6 +1081,7 @@ fn rg_model(arguments: &[String], cwd: &Path, stable: bool, piped: bool) -> Targ
         complete,
         reads_input,
         unavailable,
+        unmodeled: request.unmodeled.or(input_operand),
         ..Targets::default()
     }
 }
@@ -1112,6 +1123,10 @@ fn find_argv(arguments: &[String], cwd: &Path) -> Targets {
             })
             .collect(),
         complete,
+        unmodeled: syntax
+            .unmodeled
+            .and_then(crate::agent_message::option_name)
+            .map(str::to_owned),
         ..Targets::default()
     }
 }
@@ -1128,6 +1143,9 @@ struct FindSyntax<'a> {
     starts: Vec<&'a str>,
     listing: bool,
     launches: bool,
+    /// The first option, test or action outside the listing model. Later ones
+    /// can be the values of an unlisted test.
+    unmodeled: Option<&'a str>,
 }
 
 fn find_syntax<'a>(arguments: impl Iterator<Item = &'a str>) -> FindSyntax<'a> {
@@ -1139,6 +1157,7 @@ fn find_syntax<'a>(arguments: impl Iterator<Item = &'a str>) -> FindSyntax<'a> {
         -user -group -uid -gid -links -inum -regextype -fstype -printf -flags";
     let mut complete = true;
     let mut launches = false;
+    let mut unmodeled = None;
     let mut rest = arguments.peekable();
     while rest
         .next_if(|a| {
@@ -1161,7 +1180,10 @@ fn find_syntax<'a>(arguments: impl Iterator<Item = &'a str>) -> FindSyntax<'a> {
             complete &= rest.next().is_some();
         } else {
             launches |= matches!(argument, "-exec" | "-execdir" | "-ok" | "-okdir");
-            complete &= listed(NULLARY, argument);
+            if !listed(NULLARY, argument) {
+                complete = false;
+                unmodeled = unmodeled.or(Some(argument));
+            }
         }
     }
     if starts.is_empty() {
@@ -1171,6 +1193,7 @@ fn find_syntax<'a>(arguments: impl Iterator<Item = &'a str>) -> FindSyntax<'a> {
         starts,
         listing: complete,
         launches,
+        unmodeled,
     }
 }
 

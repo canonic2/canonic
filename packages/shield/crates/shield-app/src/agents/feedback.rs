@@ -785,8 +785,7 @@ fn policy_denial(
         // An unmet requirement is fixed in the request, not by a new rule.
         let unmet =
             crate::agent_message::applied_checks(diagnostics).any(|check| check["status"] != "met");
-        let unavailable = crate::agent_message::applied_checks(diagnostics)
-            .find(|check| check["code"] == "evidence_unavailable");
+        let unavailable = crate::agent_message::unverified(diagnostics);
         // A path outside the approved folders is named; when its folder is
         // narrow, adding that folder is offered as a complete proposal.
         let outside = receipt["outside_path"]["path"].as_str();
@@ -822,7 +821,12 @@ fn policy_denial(
                     .unwrap_or_else(|| {
                         let predicate = check["predicate_path"].as_str().unwrap_or("unknown requirement");
                         let operation = check["operation_ref"].as_str().unwrap_or("this operation");
-                        format!("Shield could not verify {predicate} for {operation}. No one-call approval is available for missing evidence.")
+                        let command = crate::agent_message::checked_command(diagnostics, check)
+                            .map_or_else(String::new, |command| format!(", {command}"));
+                        let advice = crate::agent_message::check_guidance(diagnostics, check)
+                            .and_then(|guidance| guidance["message"].as_str())
+                            .map_or_else(String::new, |message| format!(" {message}"));
+                        format!("Shield could not verify {predicate} for {operation}{command}.{advice} No one-call approval is available for missing evidence.")
                     });
                 let inspect = entry.map_or_else(
                     || "Inspect the failed requirement in the recorded evaluation".into(),
@@ -1063,6 +1067,40 @@ mod tests {
         );
         assert!(!context.contains("access_path_add"), "{context}");
         assert!(!context.contains("a revised request can pass"), "{context}");
+    }
+
+    #[test]
+    fn unavailable_evidence_gives_the_guidance_of_its_own_command() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let explanation = json!({"decision":"deny",
+            "matches":[
+                {"executable":"cp","rule_id":"copy-cp","operation_ref":"shell:0:0-9","applied":true,"decision":"deny"},
+                {"executable":"rg","rule_id":"read-rg","operation_ref":"shell:0:12-14","applied":true,"decision":"deny"}],
+            "guidance":[
+                {"message":"Copy named files.","operation_ref":"shell:0:0-9","rule_ref":{"rule_id":"copy-cp"}},
+                {"message":"Search approved paths.","operation_ref":"shell:0:12-14","rule_ref":{"rule_id":"read-rg"}}],
+            "requirement_checks":[
+                {"code":"unknown_option","status":"failed","predicate_path":"/requirements/arguments",
+                    "operation_ref":"shell:0:0-9","rule_ref":{"rule_id":"copy-cp"},"evidence":{"unknown_option":"-R"}},
+                {"code":"evidence_unavailable","status":"unknown","predicate_path":"/requirements/targets",
+                    "operation_ref":"shell:0:12-14","rule_ref":{"rule_id":"read-rg"},"evidence":{"stdin":"pipe"}}]});
+        let receipt = json!({"decision":"deny","code":"policy-deny",
+            "diagnostics":crate::agent_message::receipt_diagnostics(&explanation, false)});
+        let reply = respond(
+            root.path(),
+            crate::agents::find("codex").unwrap(),
+            NativeApproval::Fallback,
+            &receipt,
+            &json!({"kind":"shell"}),
+            "acme-session",
+        )
+        .unwrap();
+        let context = reply.agent_context.unwrap();
+        assert!(
+            context.contains("shell:0:12-14, `rg` (reading piped input). Search approved paths."),
+            "{context}"
+        );
+        assert!(!context.contains("`-R`"), "{context}");
     }
 
     #[test]

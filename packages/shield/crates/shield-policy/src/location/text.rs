@@ -211,6 +211,7 @@ pub(super) fn collect(
         reads_input: parsed.stream,
         exhaustive_actions: parsed.stream,
         unavailable,
+        ..Targets::default()
     })
 }
 

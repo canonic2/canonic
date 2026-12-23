@@ -1873,6 +1873,109 @@ fn grep_and_nl_read_verified_absences_and_name_operands_they_cannot_check() {
 
 #[test]
 #[cfg(unix)]
+fn refusals_name_the_unsupported_word_and_the_piped_command() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let read = json!({"action":"read","all":{"within":{"root":"project"}}});
+    let rule = |id: &str, executable: &str, requirements: Value, message: &str| {
+        json!({"id":id,"decision":"allow",
+            "conditions":{"domain":"argv","executable":executable,"arguments":{"kind":"any"}},
+            "requirements":requirements,"on_unmet":{"decision":"deny","message":message}})
+    };
+    let rules = crate::policy::rules::document(&[
+        rule(
+            "copy-cp",
+            "cp",
+            json!({"arguments":{"kind":"options","prefix":[],"flags":["-p"],"values":[],"operands":true},
+                "targets":[read, {"action":"write","all":{"within":{"root":"project"}}}]}),
+            "Copy named files.",
+        ),
+        rule(
+            "read-rg",
+            "rg",
+            json!({"targets":read}),
+            "Search approved paths.",
+        ),
+        rule(
+            "read-find",
+            "find",
+            json!({"targets":read}),
+            "List approved paths.",
+        ),
+    ])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: custom.json\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(root.path(), &bundle);
+    fs::create_dir(root.path().join("docs")).unwrap();
+    fs::write(root.path().join("docs/guide.md"), "Acme").unwrap();
+    for agent in ["codex", "claude"] {
+        assert_permitted(
+            &call(root.path(), agent, "rg --files docs | rg guide"),
+            agent,
+        );
+        for (source, cause, guidance) in [
+            (
+                "cp -R docs copy",
+                "The rule does not permit option `-R`.",
+                "Copy named files.",
+            ),
+            (
+                "rg -L Acme docs",
+                "Shield cannot check which paths `rg` uses with `-L`.",
+                "Search approved paths.",
+            ),
+            (
+                "find docs -newermt '2026-12-13 00:00' -type f",
+                "Shield cannot check which paths `find` uses with `-newermt`.",
+                "List approved paths.",
+            ),
+            (
+                "rg --files docs | rg -L guide",
+                "Shield cannot check which paths `rg` (reading piped input) uses with `-L`.",
+                "Search approved paths.",
+            ),
+        ] {
+            let value = call(root.path(), agent, source);
+            assert_eq!(denial_decision(&value), "deny", "{source}: {value}");
+            let summary = value["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap();
+            let context = reason(&value);
+            assert!(summary.contains(cause), "{source}: {value}");
+            assert!(
+                context.contains(&format!("a revised request can pass. {cause} {guidance}")),
+                "{source}: {value}"
+            );
+            for text in [summary, context] {
+                assert!(!text.contains("could not be completed"), "{value}");
+                assert!(!text.contains("2026-12-13"), "{value}");
+            }
+        }
+        // Without a word to name, the refusal still identifies the stage.
+        let value = call(root.path(), agent, "rg --files docs | rg");
+        assert_eq!(denial_decision(&value), "deny", "{value}");
+        let summary = value["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        assert!(
+            summary.contains("could not be completed for `rg` (reading piped input)"),
+            "{value}"
+        );
+        let context = reason(&value);
+        assert!(
+            context.contains("`rg` (reading piped input). Search approved paths."),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn ripgrep_missing_operands_do_not_hide_other_metadata_failures() {
     use std::os::unix::fs::PermissionsExt;
     let root = assert_fs::TempDir::new().unwrap();

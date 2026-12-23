@@ -3183,6 +3183,32 @@ fn generated_requirement_feedback_names_missing_options_without_values() {
 }
 
 #[test]
+fn unknown_options_are_named_without_their_values() {
+    let row = json!({"id":"copy","decision":"allow","conditions":{"domain":"argv","executable":"acme"},"requirements":{"arguments":{"kind":"options","prefix":[],"flags":["-p","--force"],"values":[],"operands":true,"short_clusters":true}},"on_unmet":{"decision":"deny"}});
+    for (arguments, expected) in [
+        (&["-R", "docs"][..], json!("-R")),
+        (&["-pR", "-a"][..], json!("-R")),
+        (&["--label=Acme-private-value"][..], json!("--label")),
+        // The word after an undeclared option can be its value.
+        (&["--label", "--Acme-private-value"][..], json!("--label")),
+        (&["--bad`name", "--Acme-private-value"][..], Value::Null),
+        // A declared option in an unsupported form is not an unknown one.
+        (&["--force=Acme-private-value"][..], Value::Null),
+        (&["--bad`name"][..], Value::Null),
+    ] {
+        let value = evaluate(row.clone(), arguments);
+        assert_eq!(value["decision"], "deny");
+        let check = &value["requirement_checks"][0];
+        assert_eq!(check["code"], "unknown_option", "{arguments:?}");
+        assert_eq!(
+            check["evidence"]["unknown_option"], expected,
+            "{arguments:?}"
+        );
+        assert!(!value.to_string().contains("Acme-private-value"));
+    }
+}
+
+#[test]
 fn feedback_offers_the_alternative_in_the_form_the_request_used() {
     let row = json!({"id":"search","decision":"allow","conditions":{"domain":"argv","executable":"acme"},"requirements":{"arguments":{"kind":"options","prefix":[],"flags":["--no-config","--files","-n"],"values":[],"operands":true,"require_all":["--no-config"]}},"on_unmet":{"decision":"deny","alternatives":["acme --no-config -n PATTERN","acme --no-config --files"]}});
     for (arguments, expected) in [
