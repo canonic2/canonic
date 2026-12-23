@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.92.0
+
+- Breaking change: `hub proxy` requires TLS 1.3 with X25519MLKEM768 hybrid key exchange for the controller and edge. The hosted service supports it. If you run your own proxy, enable that group at each TLS terminator before upgrading Hub.
+- End the running turn of a Claude Code or Codex terminal and keep its session with `hub agent interrupt` or `agent_interrupt`.
+- See the question a Claude Code terminal asks, with its options, in `agent_wait` and `hub agent watch`, and choose one with `hub agent answer` or `agent_answer`. Permission prompts can't be answered this way, and `agent_input.block_on_prompt: true` refuses interrupts and answers at a prompt too.
+- On macOS, continue the conversation of an ended Claude Code terminal with `hub agent start claude --resume EXECUTION`, or `resume` on `agent_start`.
+- Close an agent terminal once its agent reports `done` and its turn settles, with `--end-on-done` or `end_on_done`.
+- Read an agent terminal's screen or last lines as plain text with `hub agent read --rendered` or `--tail N`, or the same options on `agent_terminal_read`, without attaching to it.
+- Follow `agent_run` turns live with `agent_wait` and `hub agent watch`, or as progress notifications on calls that carry a progress token.
+- Watches print a cursor as soon as they start, and a watch or wait that stops before the agent exits returns the command that resumes it.
+- Report `agent.stalled` when a working agent's terminal sends nothing for two minutes. A wait for `attention` ends on it.
+- On macOS, agents that Hub starts get `HUB_ARTIFACTS_DIR`, a folder in the workspace's checkout for reports and other files that outlive their turn.
+- `agent_run` declines a request it can't relay and lets the turn continue, listing it in `declined_requests`. Failed and stopped turns say why, and reaching the limit on running turns names the ones Hub can identify.
+- Antigravity CLI starts in its prompting mode in projects where Shield is the permission authority, so it asks about calls Shield doesn't approve.
+- New workspaces get the Codex command rules the main checkout already publishes, even when the two Shield policies differ elsewhere. Setup and workspace results pass on Shield's advice under `advisories`.
+- Run a command in a folder of the checkout with `hub process exec --cwd PATH`, or `cwd` on `process_exec`.
+- Confirm workspace removals and data resets by choosing Cancel or Delete instead of typing the workspace's address. Removal shows its progress and warns about processes still working in the checkout.
+- Workspace removal recognizes work merged into the upstream of the source's branch after a fetch, without a pull, and names the places it searched when it keeps a branch.
+- Commands no longer load the finished work of removed workspaces, which slowed them down in projects with many removals. Hub also archives what earlier removals left behind.
+- Attach a moved directory again under its workspace's name to update the saved path and keep its ID, task and data.
+- `--project` accepts a folder inside a project or checkout, except in commands that can create a project or that read configuration from the folder itself.
+- A new branch created from the remote branch of the same name tracks it, so `git pull` and `git push` work without further setup.
+- Create Git workspaces for repositories whose `.gitattributes` select no filter. Refusals for submodules and filters explain how to add a worktree and attach it instead.
+- Workspace creation continues when another process moves a remote-tracking branch, preparing a workspace that is already ready succeeds, and copied files from a different revision come with a warning.
+- Commands wait for a manager that is slow to take over instead of failing with `handover_timeout`, and `hub manager stop` waits up to 10 seconds for work that has already ended.
+- Errors explain a `~/.hub/` path that is too long for local sockets, a project without workspaces, project state from a newer Hub, and which revision options a Gate workspace accepts.
+
 ## 0.91.0
 
 - Breaking change: naming an unknown workspace returns `workspace_not_found`, and naming a removed one returns `workspace_removed` with its ID. Both used to return `workspace_selection`, which still covers ambiguous names and now lists every matching ID.
