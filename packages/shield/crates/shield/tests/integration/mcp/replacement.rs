@@ -225,6 +225,17 @@ fn installed_mcp_serves_while_incompatible_worker_requests_reconnect() {
         );
         server.send(&docs);
         assert_eq!(server.receive(), first);
+        // Hooks run the installed version, so the older session says so.
+        server.send(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+            "params":{"name":"status","arguments":{"compact":true}}}));
+        let status = server.receive();
+        let data = &status["result"]["structuredContent"]["data"];
+        assert_eq!(
+            data["newer_shield"]["installed"],
+            json!(update.build),
+            "{status}"
+        );
+        assert_ne!(data["state"], "configured", "{status}");
     }
     server.child.stdin.take();
     assert!(server.child.wait().unwrap().success());

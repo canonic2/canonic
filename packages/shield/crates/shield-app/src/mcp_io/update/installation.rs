@@ -56,6 +56,31 @@ pub(in crate::mcp_io) fn publish(installed: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Write `anchor` and the receipt an installer would publish for it.
+#[cfg(test)]
+pub(crate) fn install_fixture(anchor: &Path, build: &str, resident: Option<&str>) -> Image {
+    std::fs::write(anchor, build).unwrap();
+    let digest = installation::digest(anchor, Instant::now() + BUDGET).unwrap();
+    let receipt = Image {
+        format: 1,
+        anchor: anchor.into(),
+        image: anchor
+            .with_file_name(STORE)
+            .join(&digest)
+            .join(anchor.file_name().unwrap()),
+        digest,
+        build: build.into(),
+        resident: resident.unwrap_or(RESIDENT).into(),
+        wire: super::WIRE,
+    };
+    std::fs::write(
+        installation::receipt_path(anchor),
+        serde_json::to_vec(&receipt).unwrap(),
+    )
+    .unwrap();
+    receipt
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,21 +94,7 @@ mod tests {
         fs::write(&anchor, b"shield build").unwrap();
         assert!(checked_receipt(&anchor).unwrap().is_none());
 
-        let digest = installation::digest(&anchor, Instant::now() + BUDGET).unwrap();
-        let receipt = Image {
-            format: 1,
-            anchor: anchor.clone(),
-            image: directory.join(STORE).join(&digest).join(EXECUTABLE),
-            digest,
-            build: env!("CARGO_PKG_VERSION").into(),
-            resident: RESIDENT.into(),
-            wire: super::super::WIRE,
-        };
-        fs::write(
-            installation::receipt_path(&anchor),
-            serde_json::to_vec(&receipt).unwrap(),
-        )
-        .unwrap();
+        let receipt = install_fixture(&anchor, env!("CARGO_PKG_VERSION"), None);
         assert_eq!(checked_receipt(&anchor), Ok(Some(receipt)));
         fs::write(&anchor, b"changed shield build").unwrap();
         assert_eq!(

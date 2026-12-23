@@ -189,8 +189,16 @@ the shell that starts the agent. Hooks launch Shield for each request. In an
 enrolled MCP session with worker update support, use Shield's `docs_list` tool
 to check the worker version. Finish any pending Shield forms and check again.
 If the new version changes the MCP connection contract or the session started
-before worker update support, reconnect Shield MCP or restart the agent. If
-`shield status` reports a changed installation, review repair for the
+before worker update support, reconnect Shield MCP or restart the agent.
+
+In a session whose Shield is older than the installed one and can't load it
+in place, the `status` and `doctor` tools say so: `state` is `attention`,
+`newer_shield` names both versions, and `doctor` adds an `mcp_outdated` check.
+`status` with `readiness_agent` includes `newer_shield` too. Hooks already run
+the installed Shield, so they can refuse requests that the older session reports
+as configured. Reconnect Shield MCP, then call `status` again.
+
+If `shield status` reports a changed installation, review repair for the
 registered agent and follow any publisher action reported by `shield doctor`.
 
 Policy files, proposals, history and approvals stay in place across updates.
@@ -260,6 +268,21 @@ enforcement doesn't depend on it, so you can continue. Reconnect the Shield MCP
 session to try again. If it keeps failing, repeat the Shield installation. The
 agent's MCP server log has the full error and also records worker replacement
 errors.
+
+## Shield could not read a registry
+
+A pack search, inspection, installation or update stops when an HTTPS registry
+can't be reached, takes too long or sends an unusable response. The error says
+which, for example:
+
+```text
+registry returned HTTP 503; an unencoded HTTP 200 response is required
+```
+
+The policy files are unchanged. Check the connection, and the address if you are
+adding the registry, then retry the request. If the registry keeps returning
+another status or a `Content-Encoding`, its host needs to serve the files
+directly, without redirects or compression.
 
 ## Shield could not save a pack in its user cache folder
 

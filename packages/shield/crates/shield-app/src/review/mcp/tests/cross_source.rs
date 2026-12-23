@@ -343,6 +343,58 @@ fn unchanged_updates_tell_current_packs_from_releases_they_cannot_select() {
     }
 }
 
+/// The shared record can describe the installed releases differently, such as
+/// by an earlier alias. An update that selects the same releases must not offer
+/// refreshing that record as a change: its review would have nothing to show.
+#[test]
+fn an_unchanged_update_with_an_older_shared_record_creates_no_proposal() {
+    let (_root, context, connection) = fixture();
+    let (_a, _b) = sources(&context);
+    add(&context, &connection, "a/acme/child", "child");
+    Store::open(Path::new(&context.project_root))
+        .unwrap()
+        .update(&context, &|| Ok(()), |state| {
+            state.operator["shared_installed"][0]["source_alias"] = json!("earlier");
+            Ok(json!({}))
+        })
+        .unwrap();
+    assert_eq!(
+        read(&context).operator["shared_installed"][0]["source_alias"],
+        "earlier"
+    );
+    assert_update_is_unchanged(&context, &connection);
+}
+
+/// The lock file on disk can hold the same packs in another form, such as one
+/// an earlier Shield rendered. Rewriting it is no change to the policy.
+#[test]
+fn an_unchanged_update_leaves_a_differently_formatted_lock_alone() {
+    let (_root, context, connection) = fixture();
+    let (_a, _b) = sources(&context);
+    add(&context, &connection, "a/acme/child", "child");
+    let lock = crate::layout::bundle_file(Path::new(&context.project_root), "shield.lock");
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&lock).unwrap()).unwrap();
+    let reformatted = serde_json::to_string_pretty(&written).unwrap();
+    std::fs::write(&lock, &reformatted).unwrap();
+    assert_update_is_unchanged(&context, &connection);
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), reformatted);
+}
+
+fn assert_update_is_unchanged(context: &Context, connection: &Connection) {
+    let before = review::project::load(context).unwrap();
+    for arguments in [json!({}), json!({"reference":"acme/child"})] {
+        let result = invoke(context, connection, "pack_update", arguments);
+        assert!(result["error"].is_null(), "{result}");
+        assert_eq!(result["data"]["unchanged"], true, "{result}");
+        assert!(result["data"]["proposal_id"].is_null(), "{result}");
+    }
+    let (_, metadata) = review::packs::prepare_update(context, &before, None).unwrap();
+    assert_eq!(metadata, before.operator, "the terminal compares metadata");
+    let after = review::project::load(context).unwrap();
+    unchanged_policy(&before, &after);
+    assert_eq!(after.proposals.len(), before.proposals.len());
+}
+
 #[test]
 fn status_pages_every_available_update() {
     let (_root, context, connection) = fixture();

@@ -42,6 +42,9 @@ pub(crate) struct Context {
     /// Never accepted as a stored or tool-supplied capability boolean.
     pub(crate) confirmed_mcp_forms: bool,
     pub(crate) mcp_worker_issue: Option<McpWorkerIssue>,
+    /// The installed Shield version, when it is newer than this MCP server and
+    /// only a new connection can load it. Hooks already run it.
+    pub(crate) newer_shield: Option<String>,
     pub(crate) cwd: Option<String>,
     /// The project holding the agent's session folder, when an explicit
     /// `--project` selected a different one. Status reports it; it selects
@@ -70,6 +73,7 @@ impl Context {
             connection_id: None,
             confirmed_mcp_forms: false,
             mcp_worker_issue: None,
+            newer_shield: None,
             cwd: None,
             session_project: None,
             source: "caller".into(),

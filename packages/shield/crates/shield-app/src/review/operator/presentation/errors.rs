@@ -188,6 +188,11 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
             &["Retry the command."],
         ),
         Error::RequiredPack { pack, dependents } => required_pack(pack, dependents),
+        Error::RegistryRead(_) => Report::detailed(
+            "Registry download failed",
+            "Shield could not retrieve the required registry resource.",
+            &["Check the connection, source address and published resource, then retry."],
+        ),
         Error::UnsupportedReleases(pack) => unsupported_releases(pack),
         Error::StateCorrupt { path } => corrupt_state(path),
         Error::StateFormat { path, observed } => state_format(path, observed),
@@ -533,13 +538,6 @@ fn invalid_source(reason: &str) -> Report {
                 "Check the registry's published release metadata, then retry.",
                 "Retry after correcting the source registration or publication.",
             ],
-        );
-    }
-    if reason.contains("acquisition failed") || reason.contains("request timed out") {
-        return Report::detailed(
-            "Registry download failed",
-            "Shield could not retrieve the required registry resource.",
-            &["Check the connection, source address and published resource, then retry."],
         );
     }
     if reason.contains("registry") || reason.contains("catalog") {
@@ -1009,7 +1007,6 @@ mod tests {
             "repair plan changed during review",
             "registry alias already enrolled",
             "registry catalog signature invalid",
-            "registry HTTPS acquisition failed",
             "invalid registry catalog",
             "linked integration configuration",
             "invalid project configuration",
@@ -1022,6 +1019,7 @@ mod tests {
             Error::Locked,
             Error::StaleSnapshot,
             Error::CacheUnavailable,
+            Error::RegistryRead("registry HTTPS acquisition failed".into()),
             Error::RequiredPack {
                 pack: "0123456789abcdef/acme/git".into(),
                 dependents: vec!["0123456789abcdef/acme/workflow".into()],

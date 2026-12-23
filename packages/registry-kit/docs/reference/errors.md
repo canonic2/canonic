@@ -14,7 +14,7 @@ the [generated API reference](api.md).
 | `Path` or `Escapes` | Safe relative path, regular file and containment within the local source |
 | `Transport` | Public TLS validation, connectivity or interrupted response |
 | `Timeout` | HTTPS acquisition/setup deadline, or a history query's shared deadline (including local sources), expired; local filesystem calls are checked between reads rather than interrupted |
-| `Response` | HTTP 200, no redirects and no `Content-Encoding` |
+| `Response` | HTTP 200, no redirects and no `Content-Encoding`; `status` and `encoding` say what the host sent |
 | `TooLarge` | Catalog, trust-file or caller artifact byte limit |
 | `Key` or `RegistryId` | Discovery key encoding and signed catalog identity metadata |
 | `Digest` | Artifact bytes differ from the supplied catalog entry's SHA-256 |

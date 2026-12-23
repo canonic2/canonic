@@ -1368,6 +1368,11 @@ pub(super) fn prepare_update_many(
     let (candidate, meta, selected) = closure::mutations::update_many(context, before, references)?;
     let (candidate, mut meta) =
         discovery::candidate(&state::root(context), candidate, meta, selected)?;
+    // An update that selects the same releases changes nothing. Refreshing only
+    // the derived records would ask for a review that has nothing to show.
+    if candidate == before.candidates["project"] && meta == before.operator {
+        return Ok((candidate, meta));
+    }
     refresh_after_mutation(before, &candidate, &mut meta)?;
     Ok((candidate, meta))
 }

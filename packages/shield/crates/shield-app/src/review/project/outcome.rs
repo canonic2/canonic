@@ -21,6 +21,28 @@ pub(in crate::review) fn project_action(
         "command":server,"argv":command})
 }
 
+pub(super) const RECONNECT: &str = "Ask the user to reconnect the Shield MCP server or restart the agent session, then check again.";
+
+/// Hooks and this server run different Shield versions.
+pub(super) fn newer_shield_summary(versions: &Value) -> String {
+    let version = |key: &str| versions[key].as_str().unwrap_or("another version");
+    format!(
+        "Shield {} is installed and decides hook requests, but this MCP session still runs Shield {}. Hooks can refuse requests this session reports as configured.",
+        version("installed"),
+        version("running")
+    )
+}
+
+/// Reconnecting is outside every Shield tool, so no `next` action names it.
+fn reconnect(versions: &Value) -> Notice {
+    (newer_shield_summary(versions), RECONNECT, Value::Null)
+}
+
+/// Whether hooks enforce policy with a newer Shield than this server's.
+pub(in crate::review) fn outdated(value: &Value) -> bool {
+    value["newer_shield"].is_object() && value["enforcement"] != "disabled"
+}
+
 /// The summary, guidance and next action for policy files that do not load.
 fn unavailable(
     files: &Value,
@@ -113,6 +135,10 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
             // Only doctor probes storage; its next step is the repair itself.
             Value::Null,
         )
+    } else if outdated(value) {
+        // Ahead of policy file errors: this older server may be what cannot
+        // read them.
+        reconnect(&value["newer_shield"])
     } else if value["policy_files"]["error"].is_string() {
         unavailable(&value["policy_files"], doctor, action)
     } else if value["enforcement"] == "disabled" {
@@ -266,7 +292,11 @@ fn enforcement_evidence(value: &Value, unwritable: bool) -> Value {
 }
 
 fn state(value: &Value, unwritable: bool, pending: bool) -> &'static str {
-    if unwritable || value["policy_files"]["error"].is_string() {
+    if unwritable {
+        "blocked"
+    } else if outdated(value) {
+        "attention"
+    } else if value["policy_files"]["error"].is_string() {
         "blocked"
     } else if value["enforcement"] == "disabled" {
         "disabled"
@@ -645,6 +675,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_newer_installed_shield_outranks_policy_errors_but_not_disabled_enforcement() {
+        let report = json!({"project_root":"/srv/acme","enforcement":"enabled",
+            "newer_shield":{"running":"1.0.0","installed":"2.0.0"},
+            "policy_files":{"error":"a policy file is invalid"}});
+        let mut unreadable = report.clone();
+        describe(&mut unreadable, false);
+        assert_eq!(unreadable["state"], "attention", "{unreadable}");
+        assert_eq!(unreadable["next_action"], RECONNECT);
+        assert!(unreadable["next"].is_null(), "{unreadable}");
+
+        let mut disabled = report;
+        disabled["enforcement"] = json!("disabled");
+        disabled["policy_files"] = json!({"digest":"digest"});
+        describe(&mut disabled, false);
+        assert_eq!(disabled["state"], "disabled", "{disabled}");
+        assert_eq!(disabled["next"]["tool"], "enable", "{disabled}");
     }
 
     #[test]

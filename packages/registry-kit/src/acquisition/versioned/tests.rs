@@ -152,7 +152,7 @@ fn missing_or_bad_required_sidecars_never_fall_back_to_legacy() {
     );
     assert!(matches!(
         fixture.update(Some(&first)),
-        Err(AcquisitionError::Response)
+        Err(AcquisitionError::Response { status: 404, .. })
     ));
     let requests = fixture.server.requests();
     assert!(
@@ -169,7 +169,21 @@ fn missing_or_bad_required_sidecars_never_fall_back_to_legacy() {
     );
     assert!(matches!(
         fixture.update(Some(&first)),
-        Err(AcquisitionError::Response)
+        Err(AcquisitionError::Response { status: 503, .. })
+    ));
+    // Only an unencoded 404 ends the chain.
+    fixture.server.set(
+        "trust/roots/2.json",
+        Response {
+            status: 404,
+            encoding: true,
+            ..Response::ok(Vec::new())
+        },
+    );
+    assert!(matches!(
+        fixture.update(Some(&first)),
+        Err(AcquisitionError::Response { status: 404, encoding: Some(encoding) })
+            if encoding == "gzip"
     ));
     fixture.server.set(
         "trust/roots/2.json",
@@ -178,7 +192,7 @@ fn missing_or_bad_required_sidecars_never_fall_back_to_legacy() {
     // A document with a missing signature is not an end-of-chain response.
     assert!(matches!(
         fixture.update(Some(&first)),
-        Err(AcquisitionError::Response)
+        Err(AcquisitionError::Response { status: 404, .. })
     ));
     assert_eq!(first.root().version(), 1);
 }

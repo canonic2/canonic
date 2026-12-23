@@ -62,8 +62,17 @@ pub enum AcquisitionError {
     #[error("registry acquisition timed out")]
     Timeout,
     /// The response was not an unencoded HTTP 200.
-    #[error("registry requires an unencoded HTTP 200 response")]
-    Response,
+    #[error(
+        "registry returned HTTP {status}{}; an unencoded HTTP 200 response is required",
+        encoding.as_ref().map_or_else(String::new, |encoding| format!(" with Content-Encoding \"{encoding}\""))
+    )]
+    Response {
+        /// The status received.
+        status: u16,
+        /// The `Content-Encoding` received, reduced to at most 32 letters,
+        /// digits and `-_.,`; `None` when the response had no such header.
+        encoding: Option<String>,
+    },
     /// The response or file exceeds its size bound.
     #[error("registry response exceeds limits")]
     TooLarge,

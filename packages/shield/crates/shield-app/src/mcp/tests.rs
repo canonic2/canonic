@@ -93,6 +93,78 @@ fn mcp_doctor_reports_a_recorded_worker_startup_failure() {
     );
 }
 
+/// Hooks run the installed Shield, so a session that cannot load it must not
+/// report the project as configured.
+#[test]
+fn status_and_doctor_report_an_installed_shield_that_needs_a_reconnect() {
+    use crate::mcp_io::update::install_fixture;
+    let directory = assert_fs::TempDir::new().unwrap();
+    let command =
+        canonic_process_kit::endpoint::local_path(directory.path().canonicalize().unwrap())
+            .unwrap()
+            .join(if cfg!(windows) {
+                "shield.exe"
+            } else {
+                "shield"
+            });
+    let running = env!("CARGO_PKG_VERSION");
+    let calls = [
+        ("status", json!({})),
+        ("status", json!({"compact":true})),
+        ("doctor", json!({})),
+        ("status", json!({"readiness_agent":"claude"})),
+    ];
+    for (installed, resident, reconnect) in [
+        ("999.0.0", Some("another contract"), true),
+        // The worker loads this one in place.
+        ("999.0.0", None, false),
+        // An installation that is not newer changes nothing.
+        ("0.0.1", Some("another contract"), false),
+    ] {
+        install_fixture(&command, installed, resident);
+        let (mut server, _project) = fixture(Some("claude"));
+        server.installed_command = Some(command.clone());
+        let mut messages = initialize(&json!({}), "claude-code").to_vec();
+        for (index, (name, arguments)) in calls.iter().enumerate() {
+            messages.push(tool(json!(index + 2), name, arguments));
+        }
+        let outputs = exchange(server, &messages);
+        for (index, (name, arguments)) in calls.iter().enumerate() {
+            let result = &reply(&outputs, &json!(index + 2))["result"];
+            assert_eq!(result["isError"], false, "{result}");
+            let data = &result["structuredContent"]["data"];
+            if !reconnect {
+                assert!(data["newer_shield"].is_null(), "{result}");
+                continue;
+            }
+            assert_eq!(
+                data["newer_shield"],
+                json!({"running":running,"installed":installed}),
+                "{result}"
+            );
+            // The readiness form has no state; its next action carries this.
+            if arguments["readiness_agent"].is_null() {
+                assert_eq!(data["state"], "attention", "{result}");
+            }
+            assert!(data["next"].is_null(), "{result}");
+            let text = result["content"][0]["text"].as_str().unwrap();
+            for part in [installed, running, "reconnect the Shield MCP server"] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
+            if *name == "doctor" {
+                assert!(
+                    data["checks"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|check| check["check"] == "mcp_outdated"),
+                    "{result}"
+                );
+            }
+        }
+    }
+}
+
 /// A fixture project. The temporary root lives as long as this value.
 pub(crate) struct Project {
     root: assert_fs::TempDir,

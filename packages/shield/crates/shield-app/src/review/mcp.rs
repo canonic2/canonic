@@ -1419,6 +1419,7 @@ fn error_fields(error: &Error) -> (&'static str, String) {
                 "Shield: {engine}. Ask the user to install a Shield that satisfies {required} before retrying; do not retry with another reference to the same release"
             ),
         ),
+        Error::RegistryRead(problem) => ("io_failure", registry_read_message(problem)),
         Error::UnsupportedReleases(pack) => (
             "unsupported_version",
             format!(
@@ -1450,6 +1451,12 @@ fn policy_unavailable(problem: impl std::fmt::Display) -> (&'static str, String)
         format!(
             "Shield could not load the saved policy ({problem}). Use doctor to inspect the problem. Retry after it is resolved"
         ),
+    )
+}
+
+fn registry_read_message(problem: &str) -> String {
+    format!(
+        "Shield could not read the registry: {problem}. The policy files are unchanged. Retry the request; if it keeps failing, ask the user to check the connection, the registry's address and its host"
     )
 }
 
@@ -2240,7 +2247,17 @@ fn readiness_status(
     let policy = &data["enforcement_evidence"]["saved_policy"];
     let mut result = json!({"agent":agent,"enforcement":policy,
         "hooks":evidence,"live_host_verification":"unchecked"});
-    if policy != "enabled"
+    if data["newer_shield"].is_object() {
+        result["newer_shield"] = data["newer_shield"].clone();
+    }
+    if project::outdated(&data) {
+        // A terminal doctor runs the installed Shield, so it cannot show this.
+        result["next_action"] = json!(format!(
+            "{} {}",
+            data["summary"].as_str().unwrap_or_default(),
+            data["next_action"].as_str().unwrap_or_default()
+        ));
+    } else if policy != "enabled"
         || evidence != "installed"
         || data["repair_needed"] == true
         || data["checkpoint_upgrade_pending"] == true

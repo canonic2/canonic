@@ -45,7 +45,7 @@ fn https_validates_certificates_and_never_follows_redirects() {
     );
     assert!(matches!(
         trusted.read(&source(&server), "catalog.json", 1024),
-        Err(AcquisitionError::Response)
+        Err(AcquisitionError::Response { status: 302, .. })
     ));
     assert_eq!(server.requests(), vec!["/registry/catalog.json"; 2]);
 }
@@ -67,29 +67,33 @@ fn responses_are_bounded_unencoded_and_successful() {
         status,
         ..Response::ok(b"refused".to_vec())
     };
-    for (response, refused_as_too_large) in [
-        (Response::ok(vec![b'x'; limit + 1]), true),
-        (
-            Response {
-                encoding: true,
-                ..Response::ok(b"raw".to_vec())
-            },
-            false,
-        ),
-        (status(204), false),
-        (status(404), false),
-        (status(500), false),
-    ] {
+    let refusal = |response| {
         server.set("catalog.json", response);
-        let result = trusted.read(&source(&server), "catalog.json", MAX_CATALOG_BYTES);
-        if refused_as_too_large {
-            assert!(matches!(result, Err(AcquisitionError::TooLarge)));
-        } else {
-            assert!(
-                matches!(result, Err(AcquisitionError::Response)),
-                "{result:?}"
-            );
-        }
+        trusted
+            .read(&source(&server), "catalog.json", MAX_CATALOG_BYTES)
+            .unwrap_err()
+    };
+    assert!(matches!(
+        refusal(Response::ok(vec![b'x'; limit + 1])),
+        AcquisitionError::TooLarge
+    ));
+    // The refusal says what the host sent, which its status alone can hide.
+    let encoded = Response {
+        encoding: true,
+        ..Response::ok(b"raw".to_vec())
+    };
+    for (response, received) in [
+        (encoded, "HTTP 200 with Content-Encoding \"gzip\";"),
+        (status(204), "HTTP 204;"),
+        (status(404), "HTTP 404;"),
+        (status(500), "HTTP 500;"),
+    ] {
+        let error = refusal(response);
+        assert!(
+            matches!(error, AcquisitionError::Response { .. }),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains(received), "{error}");
     }
     server.set("artifact", Response::ok(vec![0xff, 0x00]));
     assert_eq!(

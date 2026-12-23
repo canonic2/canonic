@@ -2,6 +2,8 @@
 pub(super) mod installation;
 mod startup;
 mod worker;
+#[cfg(test)]
+pub(crate) use installation::install_fixture;
 pub(crate) use startup::explain as explain_startup;
 #[cfg(all(test, unix))]
 pub(crate) use worker::test_update_exchange;
@@ -217,6 +219,25 @@ pub(crate) fn installation_problem() -> Option<&'static str> {
     installation::checked_receipt(&installation::anchor().ok()?).err()
 }
 
+/// The command this server was started from. Resolve it at startup: a later
+/// installation can replace the running file.
+pub(crate) fn installed_command() -> Option<PathBuf> {
+    installation::anchor().ok()
+}
+
+/// The version now installed at `command`, when it is newer than this server
+/// and only a new connection can load it. A version with the same resident
+/// contract replaces the worker in place instead.
+pub(crate) fn needs_reconnect(command: &Path) -> Option<String> {
+    let image = installation::newer(command, env!("CARGO_PKG_VERSION")).ok()??;
+    (!loads_in_place(&image)).then_some(image.build)
+}
+
+/// Whether this server can load `image` as its worker without a reconnect.
+fn loads_in_place(image: &canonic_mcp_kit::worker::installation::Image) -> bool {
+    image.resident == RESIDENT && image.wire == WIRE
+}
+
 struct Generation {
     identity: Identity,
     engine: semver::Version,
@@ -258,7 +279,7 @@ impl Launch {
         let unverified = "the installed worker image could not be verified";
         let image_lease = hold_image(image).map_err(startup::during(unverified))?;
         verify(image, until).map_err(startup::during(unverified))?;
-        if image.resident != RESIDENT || image.wire != WIRE {
+        if !loads_in_place(image) {
             return Err(startup::during(MISMATCH)("resident contract changed"));
         }
         let no_socket = "the worker's private folder or socket could not be created";
@@ -755,7 +776,7 @@ fn observe(
             {
                 return Ok(());
             }
-            if image.wire != WIRE || image.resident != RESIDENT {
+            if !loads_in_place(&image) {
                 retry = Some((image.clone(), Instant::now() + RETRY_DELAY));
                 let _lease = hold_image(&image)?;
                 verify(&image, Instant::now() + BUDGET)?;
