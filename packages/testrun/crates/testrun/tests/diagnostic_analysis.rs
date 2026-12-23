@@ -2641,6 +2641,22 @@ async fn diagnostic_apple_locked_untrusted_missing_support_and_wrong_transport_a
         assert_ne!(status["collectors"][0]["phase"], "complete");
     }
 }
+#[cfg(unix)]
+#[tokio::test]
+async fn diagnostic_apple_tool_refusal_is_kept_in_the_source_report() {
+    let f = apple_fixture(json!({"toolRefused":true}));
+    let (id, _) = apple_capture(&f, false, false, false).await;
+    let status = f.settled(&id, None).await;
+    let failure = &status["collectors"][0]["sourceReport"]["failure"];
+    assert!(failure["code"].is_string(), "{status}");
+    assert!(failure["exitCode"].is_number(), "{status}");
+    assert!(
+        failure["diagnostic"]
+            .as_str()
+            .is_some_and(|text| text.contains("Fixture tool refused the request")),
+        "{status}"
+    );
+}
 /// Makes one fake host tool unstartable, as an uninstalled tool would be.
 #[cfg(unix)]
 fn disable_tool(f: &InvestigationFixture, name: &str) {
@@ -2837,6 +2853,18 @@ async fn diagnostic_apple_stopping_stream_reaps_only_the_owned_client() {
     let status = f.settled(&id, None).await;
     assert_eq!(status["collectors"][0]["reason"], "stopped", "{status}");
     assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    // The lines read before the stop are the evidence it was started for.
+    let raw = f
+        .call(&["diagnostics", "read", &id, &collector, "--limit", "65536"])
+        .await;
+    let text = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(raw["dataBase64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(text.contains("app log private-token"), "{text}");
+    assert!(!text.contains("private-neighbor"), "{text}");
 }
 
 struct InvestigationFixture(tempfile::TempDir);

@@ -74,7 +74,11 @@ pub(super) fn plan(args: &Value) -> Result<Value> {
                 json!({"kind":"android_state","targetId":p.target_id,"appId":p.app_id,"userId":p.user_id,"groups":groups,"mode":"follow","intervalMs":interval,"label":p.preset})
             }
             "ios" => {
-                json!({"kind":"ios","targetId":p.target_id,"appId":p.app_id,"transport":"usb","collectLogs":true,"logSeconds":(duration/1000).clamp(1,if p.target_id.as_deref().is_some_and(|t|t.starts_with("device:")){4}else{30})})
+                let seconds = super::apple::log_seconds(
+                    p.target_id.as_deref().unwrap_or_default(),
+                    std::time::Duration::from_millis(duration),
+                );
+                json!({"kind":"ios","targetId":p.target_id,"appId":p.app_id,"transport":"usb","collectLogs":true,"logSeconds":seconds})
             }
             _ => Value::Null,
         }
@@ -194,11 +198,17 @@ mod tests {
     }
     #[test]
     fn diagnostic_reproduction_apple_plans_preserve_physical_and_simulator_window_limits() {
-        for (target, seconds) in [
-            ("device:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 4),
-            ("simulator:11111111-1111-4111-8111-111111111111", 30),
+        // A phone's live sample leaves collection time for the reads around it.
+        let phone = "device:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let simulator = "simulator:11111111-1111-4111-8111-111111111111";
+        for (target, duration, seconds) in [
+            (phone, 300_000, 30),
+            (phone, 30_000, 10),
+            (phone, 5_000, 1),
+            (simulator, 300_000, 30),
+            (simulator, 5_000, 5),
         ] {
-            let p=plan(&json!({"preset":"crash","platform":"ios","targetId":target,"appId":"com.example.acme","durationMs":300000})).unwrap();
+            let p=plan(&json!({"preset":"crash","platform":"ios","targetId":target,"appId":"com.example.acme","durationMs":duration})).unwrap();
             assert_eq!(p["capture"]["source"]["logSeconds"], seconds);
             crate::schema::validate(&super::super::definition("diagnostics_start").unwrap()["inputSchema"],&json!({"investigationId":"diag-a","submissionId":"capture","source":p["capture"]["source"]})).unwrap();
         }

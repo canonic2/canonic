@@ -112,13 +112,11 @@ impl ReadContext {
             query.validate()?;
         }
         let target = self.live_target().await?;
-        if target.kind != "device" && args["scope"]["kind"] != "display" {
-            return Err(Error::new(
-                "CAPABILITY_UNAVAILABLE",
-                "Native accessibility currently supports the main display's frontmost app scope",
-            ));
-        }
+        validate_scope(&target.kind, &args["scope"])?;
         let mut snapshot = self.accessibility_snapshot(&target, &args).await?;
+        if target.kind == "android" {
+            require_foreground(&args["scope"], &snapshot["foregroundApp"])?;
+        }
         if target.kind == "simulator" {
             self.incarnation().await?;
         }
@@ -255,6 +253,40 @@ impl ReadContext {
     }
 }
 
+/// Android reads its active window, so it can also answer for the app in front.
+fn validate_scope(platform: &str, scope: &Value) -> Result<()> {
+    match (platform, scope["kind"].as_str()) {
+        // The physical iPhone's runner validates its own scopes.
+        ("device", _) | (_, Some("display")) => Ok(()),
+        ("android", Some("app")) if scope["appId"].is_string() => Ok(()),
+        ("android", Some("app")) => Err(Error::invalid("App scope requires appId")),
+        ("android", _) => Err(Error::new(
+            "CAPABILITY_UNAVAILABLE",
+            "Android reads the app in front: use scope display, or app with its appId",
+        )),
+        _ => Err(Error::new(
+            "CAPABILITY_UNAVAILABLE",
+            "A simulator reads the app in front: use scope display",
+        )),
+    }
+}
+
+/// An app scope answers only for the app whose window was read.
+fn require_foreground(scope: &Value, foreground: &Value) -> Result<()> {
+    if scope["kind"] != "app" || scope["appId"] == *foreground {
+        return Ok(());
+    }
+    Err(Error::new(
+        "APP_NOT_FOREGROUND",
+        format!(
+            "{} is not in front; {} is. Bring the app forward, or use scope display to read what is on screen",
+            scope["appId"].as_str().unwrap_or("The app"),
+            foreground.as_str().unwrap_or("an unknown app"),
+        ),
+    )
+    .details(json!({"requestedApp":scope["appId"],"foregroundApp":foreground})))
+}
+
 /// Whether the tree holds a scrolling container, whose off-screen rows may
 /// not be built yet.
 fn scrollable(node: &Value) -> bool {
@@ -309,6 +341,35 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_app_scope_reads_only_the_app_in_front() {
+        let app = json!({"kind":"app","appId":"com.example.acme"});
+        let display = json!({"kind":"display"});
+        validate_scope("android", &app).unwrap();
+        validate_scope("android", &display).unwrap();
+        for (platform, scope) in [
+            ("android", json!({"kind":"system"})),
+            ("simulator", app.clone()),
+        ] {
+            let refused = validate_scope(platform, &scope).unwrap_err();
+            assert_eq!(refused.code, "CAPABILITY_UNAVAILABLE");
+            assert!(refused.message.contains("scope display"), "{refused}");
+        }
+        assert_eq!(
+            validate_scope("android", &json!({"kind":"app"}))
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+        require_foreground(&app, &json!("com.example.acme")).unwrap();
+        require_foreground(&display, &json!("com.example.other")).unwrap();
+        for foreground in [json!("com.example.other"), Value::Null] {
+            let refused = require_foreground(&app, &foreground).unwrap_err();
+            assert_eq!(refused.code, "APP_NOT_FOREGROUND");
+            assert_eq!(refused.details.unwrap()["foregroundApp"], foreground);
+        }
+    }
 
     #[test]
     fn scrolling_containers_are_found_at_any_depth() {

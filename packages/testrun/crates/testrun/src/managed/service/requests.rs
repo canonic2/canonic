@@ -7,7 +7,11 @@
 use super::{Kind, Service};
 use crate::{
     error::{Error, Result},
-    managed::{Caller, identity::Identity},
+    managed::{
+        Caller, Connection,
+        identity::Identity,
+        selection::{Release, confirm_disconnect, idle_release},
+    },
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -43,20 +47,34 @@ struct Request {
     request_id: Option<String>,
     deadline: Option<tokio::time::Instant>,
     connect_if_absent: bool,
+    /// A `connect` that restores a connection an idle release ended.
+    reopening: bool,
     /// The pooled target the request resolved to.
     target: Option<String>,
 }
 
-/// A fresh read can establish the default connection for an exact target.
+/// The `connect` arguments a fresh read may use for an exact target that is
+/// not connected; `released` is its connection when an idle release ended it.
+/// Existing MCP read approvals do not grant permission to connect a device
+/// nobody connected, but they do cover reopening one that was only idle.
+fn connection_for_read(
+    request: &Request,
+    target: &str,
+    released: Option<&Connection>,
+) -> Option<Value> {
+    let resumed = released
+        .filter(|connection| connection.reopens())
+        .map(Connection::arguments);
+    let allowed = request.name == "app_list" || request.kind == Kind::Cli || resumed.is_some();
+    (allowed && reads_afresh(request, target))
+        .then(|| resumed.unwrap_or_else(|| json!({"targetId":target})))
+}
+
 /// Reads needing an inspection runner or earlier session evidence use a held target.
-fn connects_for_read(request: &Request, target: &str) -> bool {
+fn reads_afresh(request: &Request, target: &str) -> bool {
     let name = request.name.as_str();
     if name == "app_list" {
         return true;
-    }
-    // Existing MCP read approvals do not grant permission to connect.
-    if request.kind == Kind::Mcp {
-        return false;
     }
     let Some((platform, id)) = target.split_once(':') else {
         return false;
@@ -71,7 +89,9 @@ fn connects_for_read(request: &Request, target: &str) -> bool {
         | ("android", "media_status")
         | ("simulator", "clipboard_read") => true,
         ("android" | "simulator", "ui_snapshot" | "ui_find") => {
-            args["scope"]["kind"] == "display" && args["cursor"].is_null()
+            let scope = &args["scope"]["kind"];
+            (scope == "display" || platform == "android" && scope == "app")
+                && args["cursor"].is_null()
         }
         ("android" | "simulator", "ui_read") => matches!(
             crate::ui::semantic::parse_target(&args["element"]),
@@ -97,6 +117,22 @@ pub(crate) fn not_connected(target: Option<&str>) -> Error {
             None => json!({"tool":"target_list","arguments":{"compact":true}}),
         }}),
     )
+}
+
+/// The refusal for a target an idle release ended: why it is not connected,
+/// and the arguments that connect it as before.
+fn released_while_idle(connection: &Connection, idle: std::time::Duration) -> Error {
+    let arguments = connection.arguments();
+    let mut error = not_connected(arguments["targetId"].as_str());
+    error.message = format!(
+        "Testrun released that device after {} minutes without use; connect it again. Nothing was sent to it",
+        idle.as_secs() / 60
+    );
+    if let Some(details) = &mut error.details {
+        details["reason"] = json!("idle_release");
+        details["next"]["arguments"] = arguments;
+    }
+    error
 }
 
 /// How a request without `targetId` resolves against the connected targets:
@@ -146,6 +182,7 @@ fn parse(request: &Value) -> Result<Request> {
             tokio::time::Instant::now() + std::time::Duration::from_millis(remaining)
         }),
         connect_if_absent: false,
+        reopening: false,
         target: None,
     })
 }
@@ -360,6 +397,9 @@ impl Service {
         caller.media_deadline = request.deadline;
         caller.target.clone_from(&request.target);
         caller.device_set = request.identity.device_set;
+        if request.reopening {
+            caller.release = Release::Idle;
+        }
         let result = if request.connect_if_absent {
             caller.connect_if_absent(request.args).await
         } else {
@@ -475,33 +515,44 @@ impl Service {
             .caller(request.kind)
             .unwrap_or_else(|| Caller::new(Some(self.clone()), self.root.clone(), request.kind));
         caller.request_id.clone_from(&request.request_id);
-        if caller.pool.is_none() {
+        if caller.pool.is_none()
+            && target
+                .as_deref()
+                .is_none_or(|target| caller.recorded(target))
+        {
             // No pool: settle what durable records show still open.
-            caller.target = match target {
-                Some(target) if caller.recorded(&target) => Some(target),
-                Some(target) => {
-                    return Ok(json!({"state":"closed","closed":true,"targetId":target}));
-                }
-                None => None,
-            };
+            caller.target = target;
             return caller.call("disconnect", json!({})).await;
         }
-        let target = match target {
-            Some(target) => match self.held_target(&target) {
-                Some(held) => held,
-                // A target that is not connected has nothing to release.
-                None => return Ok(json!({"state":"closed","closed":true,"targetId":target})),
-            },
-            None => match implicit_target(&self.devices()) {
-                Ok(target) => target,
-                Err(error) if error.code == "NOT_CONNECTED" => {
-                    return Ok(json!({"state":"closed","closed":true}));
-                }
-                Err(error) => return Err(error),
-            },
+        let Some(held) = self.held_or_closed(target.as_deref())? else {
+            let mut closed = json!({"state":"closed","closed":true});
+            if let Some(target) = target {
+                closed["targetId"] = json!(target);
+            }
+            return Ok(closed);
         };
-        self.release(&target, request.kind, request.request_id)
+        self.release(&held, request.kind, request.request_id, Release::Requested)
             .await
+    }
+
+    /// The device a disconnect releases: the one `target` names, or the only
+    /// connected one. With none, the disconnect still ends what an idle release
+    /// left reopenable. One registry step does both, so a reopening either
+    /// claimed its device before it or is refused when it starts.
+    fn held_or_closed(&self, target: Option<&str>) -> Result<Option<String>> {
+        let registry = self.registry();
+        let held = match (registry.pool(), target) {
+            (Some(pool), Some(target)) => pool.primary(target),
+            (Some(pool), None) => match pool.devices() {
+                devices if devices.is_empty() => None,
+                devices => Some(implicit_target(&devices)?),
+            },
+            (None, _) => None,
+        };
+        if held.is_none() {
+            confirm_disconnect(&self.root, target)?;
+        }
+        Ok(held)
     }
 
     /// Resolve and admit a close for the named browser or the only connected one.
@@ -520,7 +571,8 @@ impl Service {
             None => implicit_target(&browsers)?,
         };
         crate::browser::runtime::connection(&target)?;
-        self.release(&target, kind, request_id).await
+        self.release(&target, kind, request_id, Release::Requested)
+            .await
     }
 
     /// The manager's release attempt owns both browser cleanup and retirement.
@@ -557,7 +609,12 @@ impl Service {
         );
         let name = request.name.clone();
         let mut selected = self.held_target(target);
-        if selected.is_none() && connects_for_read(&request, target) {
+        let released = (selected.is_none() && !keeps_target)
+            .then(|| idle_release(&self.root, target))
+            .flatten();
+        if selected.is_none()
+            && let Some(arguments) = connection_for_read(&request, target, released.as_ref())
+        {
             if name == "wait" {
                 let (platform, _) = target.split_once(':').expect("Named wait target");
                 crate::ui::semantic::parse_wait(platform, &request.args)?;
@@ -567,10 +624,11 @@ impl Service {
                 kind: request.kind,
                 connection: request.connection.clone(),
                 name: "connect".into(),
-                args: json!({"targetId":target}),
+                args: arguments,
                 request_id: None,
                 deadline: request.deadline,
                 connect_if_absent: true,
+                reopening: released.as_ref().is_some_and(Connection::reopens),
                 target: Some(target.to_owned()),
             };
             let ready = self.admit_and_run(connect, None).await?;
@@ -597,7 +655,12 @@ impl Service {
                 let claimed = self.open_then(|registry| registry.claim_temporary(target))?;
                 (claimed.clone(), Some(claimed))
             }
-            None => return Err(not_connected(Some(target))),
+            None => {
+                return Err(released.map_or_else(
+                    || not_connected(Some(target)),
+                    |connection| released_while_idle(&connection, self.idle_release),
+                ));
+            }
         };
         if !keeps_target {
             take_target(&mut request.args);

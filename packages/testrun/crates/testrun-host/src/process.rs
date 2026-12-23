@@ -369,15 +369,18 @@ pub async fn run_diagnostic_environment(
     )
     .await
 }
-/// A deliberately finite sample of a streaming source. Retains a bounded prefix;
-/// deadline/output-limit settlement uses the same owned group/child reaper.
+/// A deliberately finite sample of a streaming source, until its deadline or
+/// `stop`. Retains a bounded prefix; deadline, stop and output-limit settlement
+/// use the same owned group/child reaper.
 pub async fn sample(
     program: impl AsRef<Path>,
     args: &[&str],
     deadline: Duration,
     max_bytes: usize,
+    stop: impl Future<Output = ()> + Send + 'static,
 ) -> Result<Output> {
-    run_owned(program, args, &[], deadline, max_bytes, Sink::Sample, None).await
+    let sink = Sink::Sample(Box::pin(stop));
+    run_owned(program, args, &[], deadline, max_bytes, sink, None).await
 }
 /// Writes combined stdout and stderr to a new private `log` file. A non-zero
 /// exit returns `PLATFORM_FAILED` whose `diagnostic` summarizes the log's error
@@ -462,7 +465,8 @@ pub fn summary(text: &str) -> String {
     text
 }
 enum Sink {
-    Sample,
+    /// Keeps what was read when this future, or the deadline, ends the sample.
+    Sample(std::pin::Pin<Box<dyn Future<Output = ()> + Send>>),
     StartAck(Box<dyn FnOnce() + Send>),
     Pipe {
         diagnostics: bool,
@@ -490,10 +494,11 @@ async fn run_owned(
     if let Some(environment) = environment {
         command.env_clear().envs(environment);
     }
-    let sampling = matches!(&sink, Sink::Sample);
     let mut start_ack = None;
+    let mut stop = None;
     let diagnostics = match sink {
-        Sink::Sample => {
+        Sink::Sample(stopped) => {
+            stop = Some(stopped);
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
             true
         }
@@ -515,6 +520,7 @@ async fn run_owned(
             false
         }
     };
+    let sampling = stop.is_some();
     #[cfg(unix)]
     command.process_group(0);
     let mut child = spawn_command(&mut command).await.map_err(|error| {
@@ -637,9 +643,19 @@ async fn run_owned(
         }
         Ok(Output { bytes })
     };
-    match tokio::time::timeout(deadline, operation).await {
-        Ok(result) => result,
-        Err(_) => {
+    let stopped = async {
+        match stop {
+            Some(stop) => stop.await,
+            None => std::future::pending().await,
+        }
+    };
+    let finished = tokio::select! {
+        result = tokio::time::timeout(deadline, operation) => result.ok(),
+        () = stopped => None,
+    };
+    match finished {
+        Some(result) => result,
+        None => {
             #[cfg(unix)]
             group.stop();
             child.kill().await.map_err(|_| {
@@ -759,23 +775,28 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn sampled_streams_retain_a_prefix_reap_owned_clients_and_preserve_real_failures() {
-        let out = sample(
-            "/bin/sh",
-            &["-c", "echo $$; printf retained; exec sleep 30"],
-            Duration::from_millis(200),
-            65536,
-        )
-        .await
-        .unwrap();
-        let text = String::from_utf8(out.bytes).unwrap();
-        let (pid, body) = text.split_once('\n').unwrap();
-        assert_eq!(body, "retained");
-        assert!(start_time(pid.parse().unwrap()).is_none());
+        let never = std::future::pending::<()>;
+        for (deadline, stop) in [(1, 60), (60, 1)] {
+            let out = sample(
+                "/bin/sh",
+                &["-c", "echo $$; printf retained; exec sleep 30"],
+                Duration::from_secs(deadline),
+                65536,
+                tokio::time::sleep(Duration::from_secs(stop)),
+            )
+            .await
+            .unwrap();
+            let text = String::from_utf8(out.bytes).unwrap();
+            let (pid, body) = text.split_once('\n').unwrap();
+            assert_eq!(body, "retained");
+            assert!(start_time(pid.parse().unwrap()).is_none());
+        }
         let out = sample(
             "/bin/sh",
             &["-c", "printf 123456789; exec sleep 30"],
             Duration::from_secs(1),
             4,
+            never(),
         )
         .await
         .unwrap();
@@ -785,7 +806,8 @@ mod tests {
                 "/bin/sh",
                 &["-c", "echo 'Device is locked' >&2; exit 7"],
                 Duration::from_secs(1),
-                1024
+                1024,
+                never()
             )
             .await
             .err()

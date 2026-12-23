@@ -49,9 +49,16 @@ actor's set is not inherited. Testrun verifies the exact booted UUID and reads
 that simulator's app container. It does not scan the host's global crash folders.
 
 Options are `collectLogs` and `systemContext` (both default true), `logSeconds`
-(default 3; simulator lookback 1–30 seconds, physical live sample 1–4 seconds),
-optional simulator-only `deviceSet`, and optional `reportDirectory` below.
-Every command has at most four seconds or the remaining collector duration.
+(default 3, up to 30), optional simulator-only `deviceSet`, and optional
+`reportDirectory` below. On a simulator, `logSeconds` looks back that far. On a
+phone it is a live sample: it can't show what happened before it started, so
+start the collector, then reproduce the failure. Stopping the collector during
+the sample keeps the lines read so far. A phone sample also needs time
+for the reads around it; if it reports `window_shortened_by_durationMs`, raise
+`limits.durationMs` (default 30,000, up to 300,000).
+Other commands are limited to a few seconds each and the remaining duration.
+When a host tool refuses or fails, the collector's `sourceReport.failure` keeps
+its error code, exit code and message.
 Shared duration/byte/chunk limits apply; default retained capacity is 1 MiB.
 This is one bounded sequence, not a persistent subscription or complete history.
 

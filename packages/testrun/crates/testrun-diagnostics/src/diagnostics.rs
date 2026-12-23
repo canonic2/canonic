@@ -15,7 +15,9 @@ pub fn validate_id(value: &str, prefix: &str) -> Result<()> {
         || !value.starts_with(prefix)
         || !value[prefix.len()..].bytes().all(|b| b.is_ascii_hexdigit())
     {
-        return Err(Error::invalid("Invalid diagnostic reference"));
+        return Err(Error::invalid(format!(
+            "A diagnostic ID is {prefix} and 32 hexadecimal digits; use one a diagnostics tool returned"
+        )));
     }
     Ok(())
 }

@@ -1,5 +1,5 @@
 //! Managed observation and action workflows with durable receipts and no replay.
-use super::{Caller, Connection, Receipt, hash, presentation, storage, validation};
+use super::{Caller, Receipt, hash, presentation, storage, validation};
 use crate::error::{Error, Result};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
@@ -37,10 +37,10 @@ impl Caller {
                 }
                 // A disconnect that stopped this owner must not be undone by a read;
                 // other lost endpoints recover as before.
-                if disconnected(&connection)? {
+                if connection.release_marker()?.is_some() {
                     return Err(Error::new(
                         "SESSION_CLOSING",
-                        "The device was disconnected while this observation waited; it was not reconnected",
+                        "The device was released while this observation waited; it was not reconnected",
                     )
                     .details(json!({"admitted":false,"dispatched":false})));
                 }
@@ -157,13 +157,6 @@ impl Caller {
             }
         }
     }
-}
-
-fn disconnected(connection: &Connection) -> Result<bool> {
-    Ok(
-        storage::read::<Value>(&connection.directory.join("disconnected.json"))?
-            .is_some_and(|stop| stop["epoch"] == connection.epoch),
-    )
 }
 
 /// A terminal, observed batch with a proven focus refusal needs no new owner.

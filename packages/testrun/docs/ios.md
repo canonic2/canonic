@@ -221,7 +221,11 @@ are listed under [troubleshooting](#runner-setup-failures).
 Booting is explicit: `testrun connect --target simulator:SELECTED-UUID --boot`,
 or `connect` with `boot: true`. A shutdown simulator stays shutdown without this
 option. Testrun waits for the platform boot status and then a fresh screenshot;
-neither certifies the tested app's readiness. Repeat connect with the same
+neither certifies the tested app's readiness. A new simulator's first boot
+migrates its data and can take many minutes on a busy computer. If connect
+returns `RECOVERING` first, the boot continues: repeat the same connect to wait
+for it, or `disconnect` to stop waiting and shut the simulator down. Testrun
+gives up on a boot after an hour. Repeat connect with the same
 startup options to reuse that connection. Changing those options replaces the
 controller, including shutdown of the previous Testrun boot; starting a
 shutdown simulator again still requires explicit boot opt-in.
@@ -235,11 +239,13 @@ remain usable. A failed shutdown keeps the simulator pooled and is retried
 automatically like any [failed release](#release-idle-timeout-and-recovery).
 If the manager is killed or crashes, the next manager shuts down the simulators
 its predecessor booted when it starts; nobody needs to reconnect them. A boot
-whose command failed or timed out returns `SIMULATOR_BOOT_UNCERTAIN` and is
-never repeated. Cleanup then checks the simulator's boot time: a simulator that
-booted within two minutes after Testrun sent the boot is shut down, and one
-booted at another time is someone else's and stays running. Boot does not
-authorize erase, reset or closing Simulator windows.
+that failed, or that Testrun could not confirm as its own, returns
+`SIMULATOR_BOOT_UNCERTAIN` and is never repeated. Cleanup then checks the
+simulator's boot time: a simulator that booted within two minutes after Testrun
+sent the boot is shut down, and one booted at another time is someone else's and
+stays running. `TIMEOUT` means the simulator booted but did not finish starting
+in time; Testrun shuts it down. Boot does not authorize erase, reset or closing
+Simulator windows.
 
 ## Connect and act
 
@@ -477,9 +483,9 @@ targets the full display; app- and system-scoped simulator input is refused.
 
 Simulator `tap` and `long_press` actions accept `element` instead of `point`,
 plus `allowPartial: true`. `element` is `{query: {...}}` or `{snapshotId,
-elementId}` from an earlier read. They require a fresh unique match or unchanged
-element and a full-display accessibility frame mapping; otherwise they refuse
-before input. On a HID connection, find a small or crowded target with
+elementId}` from an earlier read. They require a fresh unique match or a
+[reference that still holds](#element-references), and a full-display
+accessibility frame mapping; otherwise they refuse before input. On a HID connection, find a small or crowded target with
 `ui_find` and tap the `center` it returns for that match.
 
 ### Refused and interrupted actions
@@ -543,7 +549,8 @@ adds one and keeps the others. Every device tool takes an optional `targetId`
 | No `targetId`, several connected | Refused with `TARGET_REQUIRED`; `details.targets` lists them |
 
 A few tools accept a target that is not connected. [Fresh reads](cli.md#automatic-connections-for-reads)
-can connect the named device and leave it connected. `app_install`, `app_uninstall`,
+can connect the named device and leave it connected; from MCP, only a device
+that was [released while idle](#release-idle-timeout-and-recovery). `app_install`, `app_uninstall`,
 `developer_mode_reveal` and `developer_support_install` run once on it through its
 request queue without connecting it. Refusals happen before anything is sent.
 
@@ -611,6 +618,14 @@ A connected device stays connected while anyone uses it. It is released when:
   running operation, recording, preview or viewer holding its input. `status`
   and other inspection do not renew the ten minutes, which pause while the
   computer sleeps.
+
+After an idle release, a [fresh read](cli.md#automatic-connections-for-reads)
+that names the device with `targetId` connects it again with the same settings,
+from the CLI and MCP. Input is refused with `NOT_CONNECTED` and
+`reason: "idle_release"`; `next.arguments` holds the `connect` arguments that
+restore the connection. MCP reads are refused the same way when the connection
+used `boot` or `setup`, because a read never starts a simulator or installs a
+runner. After a `disconnect`, MCP reads no longer reconnect the device.
 
 A client that goes away releases nothing: an MCP server that exits, a cancelled
 CLI command or an ended host task only abandons its own requests that have not
@@ -710,9 +725,10 @@ testrun wait '[{"kind":"exists","query":{"label":{"text":"General","mode":"exact
 ```
 
 `ui_snapshot` and `ui_find` take an explicit `scope`: `{"kind":"display"}` on
-simulators, and `{"kind":"app","appId":"com.example.acme"}` or
-`{"kind":"system"}` on a physical iPhone, where display scope is refused with
-`CAPABILITY_UNAVAILABLE` before the runner is called. The CLI's `ui snapshot` and `ui find`
+simulators, `{"kind":"app","appId":"com.example.acme"}` or
+`{"kind":"system"}` on a physical iPhone, and either the display or
+[the app in front](android.md#reading-the-screen) on Android. Other scopes are
+refused with `CAPABILITY_UNAVAILABLE` before the screen is read. The CLI's `ui snapshot` and `ui find`
 read the display by default, one app with `--app-id com.example.acme`, or the
 system UI with `--system`. Simulator reads require `allowPartial: true` because the
 native translator exposes the frontmost app rather than a complete system tree.
@@ -738,10 +754,29 @@ no match on a screen holding such a list (role `scroll_view`) adds a `hint`
 saying so; swipe the list and search again.
 
 `ui_read` returns one fresh element found by `{query}` or by
-`{snapshotId, elementId}` from an earlier read; a reference is freshly
-revalidated, and changed trees refuse stale references. Reads report quality and
+`{snapshotId, elementId}` from an earlier read. Reads report quality and
 coverage; ambiguous queries return bounded choices, and truncation cannot prove
 uniqueness. Narrow the query and read again instead of choosing the first result.
+
+#### Element references
+
+A `{snapshotId, elementId}` reference is checked against the current screen
+every time it is used. It holds while the same app is in front, the element is
+in the same place, and every element with an identifier, label or value is
+unchanged. Animation that only moves unnamed parts of the screen, such as
+equalizer bars, doesn't affect it. Otherwise the call is refused before any
+input with `STALE_ELEMENT` and a `reason`:
+
+| `reason` | Meaning |
+| --- | --- |
+| `app` | Another app or process is in front |
+| `changed` | Something named on the screen changed; `change` says what |
+| `moved` | The element is in another place |
+| `unproven` | The screen was only partly read, or nothing names the element |
+
+`ELEMENT_NOT_FOUND` means the element is gone. Read the screen again, or use a
+query. On a screen whose text keeps changing, such as a running timer, use a
+query from the start: it finds the element whatever else changes.
 
 `wait` ends when any of 1..8 `conditions` holds, without sending input.
 Conditions are `exists`/`gone` with `query`, `value` with `query` and a text

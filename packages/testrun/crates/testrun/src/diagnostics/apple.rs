@@ -18,6 +18,25 @@ pub(crate) fn usb() -> String {
 pub(crate) fn seconds() -> u64 {
     3
 }
+/// The longest one Apple tool command may run.
+const COMMAND: Duration = Duration::from_secs(4);
+/// `devicectl` refuses a timeout under five seconds. The process deadline is
+/// longer, so the tool can report its own timeout.
+const DEVICECTL_TIMEOUT: &str = "5";
+const DEVICECTL_COMMAND: Duration = Duration::from_secs(8);
+/// Collection time a live log sample leaves for the reads that follow it.
+const AFTER_LOGS: Duration = Duration::from_secs(10);
+/// Collection time a plan expects the reads before a live log sample to take.
+const BEFORE_LOGS: Duration = Duration::from_secs(10);
+/// The `logSeconds` a plan can ask of a collector of `duration` on `target`.
+pub(super) fn log_seconds(target: &str, duration: Duration) -> u64 {
+    let available = if target.starts_with("device:") {
+        duration.saturating_sub(BEFORE_LOGS + AFTER_LOGS)
+    } else {
+        duration
+    };
+    available.as_secs().clamp(1, 30)
+}
 pub(crate) use canonic_testrun_diagnostics::diagnostics::apple::bundle;
 pub(crate) fn bundle_token(text: &str, app: &str) -> bool {
     text.match_indices(app).any(|(i, _)| {
@@ -63,25 +82,7 @@ impl Capture {
         set: Option<PathBuf>,
         reports: Option<PathBuf>,
     ) -> Result<Self> {
-        let (kind, id) = target
-            .split_once(':')
-            .ok_or_else(|| Error::invalid("Select simulator:UUID or device:UDID"))?;
-        if !matches!(kind, "simulator" | "device")
-            || id.is_empty()
-            || id.starts_with('-')
-            || id.len() > 128
-            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            || !bundle(app)
-            || !matches!(transport, "usb" | "network")
-            || !(1..=30).contains(&seconds)
-            || kind == "device" && seconds > 4
-            || kind == "simulator" && transport != "usb"
-            || kind == "device" && set.is_some()
-        {
-            return Err(Error::invalid(
-                "Select exact Apple target/app, usb/network physical transport, logSeconds 1..30 and simulator-only deviceSet",
-            ));
-        }
+        let (kind, id) = select(target, app, transport, seconds, set.is_some())?;
         // Simulator and physical routes both start from Xcode's xcrun
         // (simctl or devicectl); TESTRUN_XCRUN selects another one explicitly.
         if !cfg!(target_os = "macos") && std::env::var_os("TESTRUN_XCRUN").is_none() {
@@ -134,8 +135,9 @@ impl Capture {
     ) {
         self.control = Some((stopped, Instant::now() + budget));
     }
-    fn budget(&self) -> Result<Duration> {
-        let mut d = Duration::from_secs(4);
+    /// The time one read may take: `limit`, or less when the collection ends sooner.
+    fn budget(&self, limit: Duration) -> Result<Duration> {
+        let mut d = limit;
         if let Some((stopped, deadline)) = &self.control {
             if stopped.borrow().is_some() {
                 return Err(Error::new(
@@ -150,24 +152,56 @@ impl Capture {
         }
         Ok(d)
     }
-    async fn run(&self, args: &[&str], max: usize) -> Result<Vec<u8>> {
+    async fn run(&self, args: &[&str], limit: Duration, max: usize) -> Result<Vec<u8>> {
         Ok(
-            process::run_diagnostic(&self.xcrun, args, self.budget()?, max)
+            process::run_diagnostic(&self.xcrun, args, self.budget(limit)?, max)
                 .await?
                 .bytes,
         )
     }
     async fn simctl(&self, args: &[&str], max: usize) -> Result<Vec<u8>> {
         let args = self.set.arguments(args);
-        self.run(&args.iter().map(String::as_str).collect::<Vec<_>>(), max)
-            .await
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        self.run(&args, COMMAND, max).await
+    }
+    fn stopped(&self) -> bool {
+        self.control
+            .as_ref()
+            .is_some_and(|(stopped, _)| stopped.borrow().is_some())
+    }
+    /// Reads the device's live log for the requested seconds, or for what the
+    /// collection duration leaves. A stop ends it early and keeps what was
+    /// read. Returns the bytes and the window it was given.
+    async fn sample_logs(&self, tool: PathBuf, args: &[&str]) -> Result<(Vec<u8>, Duration)> {
+        let requested = Duration::from_secs(self.seconds);
+        let remaining = self.budget(requested + AFTER_LOGS)?;
+        let window = remaining
+            .saturating_sub(AFTER_LOGS)
+            .max(Duration::from_secs(1))
+            .min(remaining);
+        let control = self.control.as_ref().map(|(stopped, _)| stopped.clone());
+        let stopped = async move {
+            if let Some(mut stopped) = control
+                && stopped.wait_for(Option::is_some).await.is_ok()
+            {
+                return;
+            }
+            std::future::pending().await
+        };
+        let sample = process::sample(tool, args, window, 512 * 1024, stopped).await?;
+        Ok((sample.bytes, window))
     }
     async fn device_json(&self, args: &[&str]) -> Result<Value> {
         let directory = Temporary::new()?;
         let path = directory.0.join("result.json");
         let mut args = args.to_vec();
-        args.extend(["--json-output", path.to_str().unwrap(), "--timeout", "3"]);
-        self.run(&args, 65536).await?;
+        args.extend([
+            "--json-output",
+            path.to_str().unwrap(),
+            "--timeout",
+            DEVICECTL_TIMEOUT,
+        ]);
+        self.run(&args, DEVICECTL_COMMAND, 65536).await?;
         let bytes = read_file(&path, 1024 * 1024)?;
         serde_json::from_slice(&bytes).map_err(|_| {
             Error::new(
@@ -408,7 +442,7 @@ impl Capture {
         }
     }
     pub async fn read(&mut self) -> Result<(Vec<u8>, bool, Value)> {
-        self.budget()?;
+        self.budget(COMMAND)?;
         let (kind, data, complete) = match self.stage {
             0 => self.read_readiness().await?,
             1 => {
@@ -498,7 +532,10 @@ impl Capture {
                 )
             }
         };
-        self.budget()?;
+        // Logs collected before a stop are kept; the collector ends after them.
+        if !(kind == "logs" && self.stopped()) {
+            self.budget(COMMAND)?;
+        }
         let mut bytes=serde_json::to_vec(&json!({"schemaVersion":1,"kind":kind,"targetId":self.target,"appId":self.app,"route":if self.sim{"simulator"}else{"physical_service"},"transport":self.transport,"actionIds":self.actions,"observedAt":crate::project::now(),"data":data})).map_err(|_|Error::new("APPLE_FORMAT","Cannot retain Apple evidence"))?;
         bytes.push(b'\n');
         Ok((bytes, complete, self.summary()))
@@ -506,7 +543,7 @@ impl Capture {
     async fn read_readiness(&mut self) -> Result<(&'static str, Value, bool)> {
         self.target_identity = self.identity().await?;
         let tool_version = self
-            .run(&["--version"], 4096)
+            .run(&["--version"], COMMAND, 4096)
             .await
             .ok()
             .map(|b| String::from_utf8_lossy(&b).trim().to_string());
@@ -520,6 +557,7 @@ impl Capture {
     async fn logs(&mut self) -> Value {
         let began = Instant::now();
         let mut service_version = None;
+        let mut window = Duration::from_secs(self.seconds);
         let bytes = if self.sim {
             let mut clauses: Vec<String> = self
                 .processes
@@ -563,7 +601,7 @@ impl Capture {
             let tool = std::env::var_os("TESTRUN_IDEVICESYSLOG")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| "idevicesyslog".into());
-            let budget = match self.budget() {
+            let budget = match self.budget(COMMAND) {
                 Ok(b) => b,
                 Err(e) => return self.gap("logs", e),
             };
@@ -585,28 +623,33 @@ impl Capture {
             if self.transport == "network" {
                 args.push("--network");
             }
-            match self.budget() {
-                Ok(budget) => process::sample(
-                    tool,
-                    &args,
-                    budget.min(Duration::from_secs(self.seconds)),
-                    512 * 1024,
-                )
-                .await
-                .map(|o| o.bytes),
-                Err(e) => Err(e),
-            }
+            self.sample_logs(tool, &args).await.map(|(bytes, used)| {
+                window = used;
+                bytes
+            })
         };
         let bytes = match bytes {
             Ok(b) => b,
             Err(e) => return self.gap("logs", e),
         };
-        let current = match self.processes().await {
-            Ok(p) => p,
-            Err(e) => return self.gap("log_identity", e),
+        if window < Duration::from_secs(self.seconds) {
+            self.gaps
+                .insert("logs:window_shortened_by_durationMs".into());
+        }
+        // A stop allows no further read, so the lines keep the processes seen
+        // before the sample.
+        let current = if self.stopped() {
+            self.gaps
+                .insert("logs:stopped_before_identity_recheck".into());
+            self.processes.clone()
+        } else {
+            match self.processes().await {
+                Ok(p) => p,
+                Err(e) => return self.gap("log_identity", e),
+            }
         };
         let (entries, unparsed, excluded) = self.log_entries(&bytes, &current);
-        json!({"status":"sampled","entries":entries,"unparsed":unparsed,"excluded":excluded,"serviceVersion":service_version,"hostReadWallMs":began.elapsed().as_secs_f64()*1000.0,"requestedSeconds":self.seconds,"windowMeaning":if self.sim{"historical log-store lookback"}else{"bounded live service sample plus unknown service backlog"},"complete":false,"loss":"bounded sample; device service backlog/redaction/loss and truncation unknown; timestamp text retains producer clock"})
+        json!({"status":"sampled","entries":entries,"unparsed":unparsed,"excluded":excluded,"serviceVersion":service_version,"hostReadWallMs":began.elapsed().as_secs_f64()*1000.0,"requestedSeconds":self.seconds,"windowSeconds":window.as_secs_f64(),"windowMeaning":if self.sim{"historical log-store lookback"}else{"bounded live service sample plus unknown service backlog"},"complete":false,"loss":"bounded sample; device service backlog/redaction/loss and truncation unknown; timestamp text retains producer clock"})
     }
     fn log_entries(&self, bytes: &[u8], current: &[Value]) -> (Vec<Value>, usize, usize) {
         let mut entries = Vec::new();
@@ -673,7 +716,7 @@ impl Capture {
             {
                 continue;
             }
-            let budget = match self.budget() {
+            let budget = match self.budget(COMMAND) {
                 Ok(b) => b,
                 Err(e) => return self.gap("simulator_resources", e),
             };
@@ -728,7 +771,7 @@ impl Capture {
             .map(PathBuf::from)
             .unwrap_or_else(|| "/usr/bin/codesign".into());
         let path = self.installed["executable"].as_str().unwrap_or_default();
-        let budget = match self.budget() {
+        let budget = match self.budget(COMMAND) {
             Ok(b) => b,
             Err(e) => return self.gap("entitlements", e),
         };
@@ -757,7 +800,7 @@ impl Capture {
                 "Cannot inspect selected report directory",
             )
         })? {
-            self.budget()?;
+            self.budget(COMMAND)?;
             count += 1;
             if count > 256 {
                 self.gaps.insert("report_inventory:entry_limit".into());
@@ -790,6 +833,39 @@ impl Capture {
             json!({"status":"sampled","selectedFiles":self.report_files.len(),"entriesInspected":count,"scope":"caller-selected host reports; device attribution unknown until report metadata; no report deletion","limit":4,"complete":false}),
         )
     }
+}
+/// The target's kind and ID, once every option of the source fits it.
+fn select<'a>(
+    target: &'a str,
+    app: &str,
+    transport: &str,
+    seconds: u64,
+    device_set: bool,
+) -> Result<(&'a str, &'a str)> {
+    let (kind, id) = target
+        .split_once(':')
+        .filter(|(kind, id)| {
+            matches!(*kind, "simulator" | "device")
+                && !id.is_empty()
+                && !id.starts_with('-')
+                && id.len() <= 128
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        .ok_or_else(|| Error::invalid("targetId must be device:<UDID> or simulator:<UUID>"))?;
+    let refusal = if !bundle(app) {
+        "appId must be the app's bundle identifier"
+    } else if !matches!(transport, "usb" | "network") {
+        "transport must be usb or network"
+    } else if kind == "simulator" && transport != "usb" {
+        "transport applies only to a physical device; omit it for a simulator"
+    } else if !(1..=30).contains(&seconds) {
+        "logSeconds must be 1..30"
+    } else if kind == "device" && device_set {
+        "deviceSet applies only to a simulator; omit it for a physical device"
+    } else {
+        return Ok((kind, id));
+    };
+    Err(Error::invalid(refusal))
 }
 const SYSTEM: [&str; 8] = [
     "SpringBoard",

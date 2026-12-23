@@ -80,8 +80,14 @@ case "${1:-}" in
         found_output=0
         while [ "$#" -gt 0 ]; do
             if [ "$1" = --json-output ]; then
-                [ "$#" -eq 4 ] && [ "$3" = --timeout ] && [ "$4" = 3 ] ||
+                [ "$#" -eq 4 ] && [ "$3" = --timeout ] ||
                     fail 'Missing bounded private JSON output'
+                # The real tool exits 64 for a timeout under five seconds.
+                if [ "$4" -lt 5 ]; then
+                    printf '%s\n' "Please specify a 'timeout' value of at least 5" >&2
+                    exit 64
+                fi
+                ! flag toolRefused || fail 'Fixture tool refused the request'
                 out=$2
                 found_output=1
                 break

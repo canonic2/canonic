@@ -60,6 +60,25 @@ fn diagnostic_submissions_and_app_generations_are_immutable_and_workspace_scoped
                 .is_err()
         );
     }
+    let bare = owner
+        .open(
+            &root,
+            "acme",
+            &json!({"submissionId":"bare","question":"Acme","binding":{"targetId":"ACME-UDID"}}),
+        )
+        .unwrap_err();
+    assert_eq!(bare.code, "INVALID_ARGUMENT");
+    assert!(bare.message.contains("targetId"), "{bare}");
+    let unknown = owner
+        .inspect(
+            &root,
+            "acme",
+            "diagnostics_status",
+            &select(&format!("diag-{:032x}", 7)),
+        )
+        .unwrap_err();
+    assert_eq!(unknown.code, "DIAGNOSTIC_NOT_FOUND");
+    assert!(unknown.message.contains("diagnostics_open"), "{unknown}");
 }
 #[tokio::test]
 async fn diagnostic_import_is_private_retained_and_never_recollected_on_replay() {

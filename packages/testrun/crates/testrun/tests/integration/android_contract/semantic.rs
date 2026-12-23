@@ -94,6 +94,17 @@ async fn check_input(mcp: &mut Mcp, reference: Value, path: &std::path::Path, tr
         )
         .await;
     assert_eq!(tapped["ok"], true, "{tapped}");
+    // Only an unnamed part animates: the reference still names the same button.
+    let button = r#"<node class="android.widget.Button""#;
+    let bar = r#"<node class="android.view.View" bounds="[0,90][4,99]"/>"#;
+    std::fs::write(path, tree.replace(button, &format!("{bar}{button}"))).unwrap();
+    let elsewhere = mcp
+        .tool(
+            "act",
+            json!({"actions":[{"action":"tap","element":reference}]}),
+        )
+        .await;
+    assert_eq!(elsewhere["ok"], true, "{elsewhere}");
     std::fs::write(path, tree.replace("Home", "Changed")).unwrap();
     let before = mcp
         .commands()

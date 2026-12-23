@@ -196,20 +196,18 @@ impl Owners {
     }
     fn load<'a>(&self, state: &'a mut State, dir: &Path) -> Result<&'a mut Investigation> {
         if !state.records.contains_key(dir) {
-            if !dir.exists() {
-                return Err(Error::new(
+            let missing = || {
+                Error::new(
                     "DIAGNOSTIC_NOT_FOUND",
-                    "Investigation does not exist in this workspace",
-                ));
+                    "No investigation with this ID in this workspace; diagnostics_open creates one",
+                )
+            };
+            if !dir.exists() {
+                return Err(missing());
             }
             let mut record: Investigation =
                 storage::read_versioned(&dir.join("session.json"), "diagnostic session", 1)?
-                    .ok_or_else(|| {
-                        Error::new(
-                            "DIAGNOSTIC_NOT_FOUND",
-                            "Investigation does not exist in this workspace",
-                        )
-                    })?;
+                    .ok_or_else(missing)?;
             if record.id != dir.file_name().unwrap_or_default().to_string_lossy()
                 || record.collectors.len() > 16
                 || record.binding.validate().is_err()
@@ -375,6 +373,14 @@ impl Owners {
                 ));
             }
             return Ok(public(record));
+        }
+        // Collectors match this ID exactly, so a bare UDID could never collect.
+        if let Some(target) = &open.binding.target_id
+            && !target.contains(':')
+        {
+            return Err(Error::invalid(
+                "binding.targetId needs its kind, such as device:<UDID>, simulator:<UUID> or android:<serial>; target_list returns it",
+            ));
         }
         for path in [
             root.to_owned(),
@@ -557,17 +563,29 @@ impl Owners {
             Ok(reason) => reason.clone(),
             Err(error) => error.code.clone(),
         };
+        let mut summary = None;
         if let Some(reader) = work.reader.as_mut()
-            && let Ok(Some(mut summary)) = std::panic::AssertUnwindSafe(reader.settle())
+            && let Ok(settled) = std::panic::AssertUnwindSafe(reader.settle())
                 .catch_unwind()
                 .await
         {
-            if let Err(error) = &result
-                && error.code == "NATIVE_TRACE_BOUNDS"
-            {
-                summary["retentionError"] = json!(error);
-            }
-            let _ = self.update(&work, |c| c.source_report = Some(summary));
+            summary = settled;
+        }
+        let failed = result.as_ref().err();
+        if summary.is_some() || failed.is_some() {
+            let _ = self.update(&work, |c| {
+                if summary.is_some() {
+                    c.source_report = summary;
+                }
+                let Some(error) = failed else { return };
+                let report = c.source_report.get_or_insert_with(|| json!({}));
+                if report.is_object() {
+                    report["failure"] = failure(error);
+                    if error.code == "NATIVE_TRACE_BOUNDS" {
+                        report["retentionError"] = json!(error);
+                    }
+                }
+            });
         }
         // No terminal receipt is visible while a source descriptor is still owned.
         drop(work.reader.take());
@@ -786,6 +804,20 @@ fn read_data(dir: &Path, collector: &str) -> Result<Vec<u8>> {
         .read_to_end(&mut bytes)
         .map_err(|_| Error::new("EVIDENCE_IO", "Cannot read collector output"))?;
     Ok(bytes)
+}
+
+/// Why a collector failed, with a bounded part of the tool's error summary.
+fn failure(error: &Error) -> Value {
+    let mut failure = json!({"code":error.code,"message":error.message});
+    if let Some(details) = &error.details {
+        if let Some(code) = details["exitCode"].as_i64() {
+            failure["exitCode"] = json!(code);
+        }
+        if let Some(text) = details["diagnostic"].as_str() {
+            failure["diagnostic"] = json!(text.chars().take(512).collect::<String>());
+        }
+    }
+    failure
 }
 
 fn validate_source_binding(source: &Source, binding: &Binding) -> Result<()> {

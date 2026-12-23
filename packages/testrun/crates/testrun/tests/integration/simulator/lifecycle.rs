@@ -143,6 +143,37 @@ async fn cancelled_boot_keeps_status_responsive_and_cleans_up_after_startup_sett
 }
 
 #[tokio::test]
+async fn a_disconnect_during_a_slow_boot_ends_it_without_waiting_for_readiness() {
+    let mut fixture = Fixture::start().await;
+    std::fs::write(fixture.root.path().join("hold"), "held").unwrap();
+    let args = fixture.arguments(true).await;
+    let id = fixture
+        .client
+        .begin_request("tools/call", json!({"name":"connect","arguments":args}))
+        .await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !fixture.root.path().join("bootstatus").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // The connect stops waiting; the boot goes on and would never be ready.
+    fixture.client.input.write_all(format!("{}\n", json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}})).as_bytes()).await.unwrap();
+    let closed = tokio::time::timeout(
+        Duration::from_secs(20),
+        fixture.client.call("disconnect", json!({})),
+    )
+    .await
+    .expect("disconnect waits for a held boot");
+    assert_eq!(closed["data"]["closed"], true, "{closed}");
+    assert_eq!(fixture.state(), "Shutdown");
+    assert_eq!(fixture.calls("boot"), 1, "the boot was replayed");
+    assert_eq!(fixture.calls("shutdown"), 1);
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn failed_shutdown_is_retryable_and_replacement_boot_is_preserved() {
     let mut fixture = Fixture::start().await;
     std::fs::write(fixture.root.path().join("fail-close"), "fault").unwrap();

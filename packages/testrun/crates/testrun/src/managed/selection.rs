@@ -3,7 +3,7 @@
 //! connected, with that target's selection, actions and device actor records.
 use super::{Caller, Connection, WIRE, hash, identity::POOL, now, storage};
 use crate::error::{Error, Result};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
 
 /// The private records directory of the pool named by `key` under `root`.
@@ -143,11 +143,111 @@ pub(crate) fn interrupted_target(pool: &Path) -> Option<String> {
     let connection = connection
         .resolve_saved(pool.parent()?, &directory, None)
         .ok()?;
-    let disconnected = storage::read::<Value>(&connection.directory.join("disconnected.json"))
-        .ok()
-        .flatten()
-        .is_some_and(|marker| marker["epoch"] == connection.epoch);
-    (!disconnected).then_some(connection.target)
+    let released = connection.release_marker().ok().flatten().is_some();
+    (!released).then_some(connection.target)
+}
+
+/// Why a device is being released, kept in its connection's marker so a later
+/// call knows whether it may connect the device again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Release {
+    /// A client asked for it, or the manager is retiring.
+    #[default]
+    Requested,
+    /// Nobody used the device for the idle period.
+    Idle,
+    /// Another attempt at an unfinished release: the first reason stands.
+    Retried,
+}
+
+const IDLE: &str = "idle";
+
+const RELEASE_MARKER: &str = "disconnected.json";
+
+impl Connection {
+    /// Mark this connection released, so nothing treats it as interrupted.
+    pub(super) fn mark_released(&self, release: Release) -> Result<()> {
+        // One writer at a time, so an idle release cannot overwrite a request
+        // that arrives between its check and its write.
+        static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _writer = WRITER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Only a client's request changes the reason of a release that began.
+        if release != Release::Requested && self.release_marker()?.is_some() {
+            return Ok(());
+        }
+        let mut marker = json!({"epoch":self.epoch});
+        if release == Release::Idle {
+            marker["reason"] = json!(IDLE);
+        }
+        storage::write(&self.directory.join(RELEASE_MARKER), &marker)
+    }
+    /// The marker of this connection's release, once one began.
+    pub(super) fn release_marker(&self) -> Result<Option<Value>> {
+        Ok(
+            storage::read::<Value>(&self.directory.join(RELEASE_MARKER))?
+                .filter(|marker| marker["epoch"] == self.epoch),
+        )
+    }
+    /// The `connect` arguments that made this connection.
+    pub(crate) fn arguments(&self) -> Value {
+        let mut args = json!({"targetId":self.target,"androidCapture":self.android_capture,"runnerTeamId":self.runner_team_id,"runnerBundleId":self.runner_bundle_id,"controlPath":self.control_path,"appId":self.bundle_id,"setup":self.setup,"boot":self.boot,"window":self.window});
+        if let Some(fields) = args.as_object_mut() {
+            fields.retain(|_, value| !value.is_null() && *value != false);
+        }
+        args
+    }
+    /// Whether connecting again only reopens the device: it neither starts a
+    /// simulator or emulator nor installs a runner on a phone.
+    pub(crate) fn reopens(&self) -> bool {
+        !self.boot && !self.setup
+    }
+}
+
+/// Connections the manager released because nobody used them: to `target`, or
+/// to any device when none is named. A later connection to the same target, or
+/// an explicit disconnect, ends that. The saved target decides, not its
+/// directory: an emulator's serial can share its AVD's records.
+fn idle_releases(root: &Path, target: Option<&str>) -> Vec<Connection> {
+    let Ok(pool) = pool_directory(root, POOL) else {
+        return Vec::new();
+    };
+    recorded_connections(&pool)
+        .filter(|(_, connection)| target.is_none_or(|target| connection.target == target))
+        .filter_map(|(directory, connection)| {
+            let connection = connection.resolve_saved(root, &directory, None).ok()?;
+            let marker = connection.release_marker().ok().flatten()?;
+            (marker["reason"] == IDLE && !connection.held().unwrap_or(true)).then_some(connection)
+        })
+        .collect()
+}
+
+/// The connection to `target` that an idle release ended.
+pub(crate) fn idle_release(root: &Path, target: &str) -> Option<Connection> {
+    idle_releases(root, Some(target))
+        .into_iter()
+        .max_by_key(|connection| connection.created)
+}
+
+/// Record that a client asked to release the held `target`, which its records
+/// directory is named after, while another release of it runs.
+pub(crate) fn request_release(root: &Path, target: &str) -> Result<()> {
+    let directory = target_directory(&pool_directory(root, POOL)?, target)?;
+    match storage::read::<Connection>(&directory.join("selected.json"))? {
+        Some(connection) => connection
+            .resolve_saved(root, &directory, None)?
+            .mark_released(Release::Requested),
+        None => Ok(()),
+    }
+}
+
+/// An explicit disconnect also ends what an idle release would let a read
+/// connect again: `target`, or every device when none is named.
+pub(crate) fn confirm_disconnect(root: &Path, target: Option<&str>) -> Result<()> {
+    idle_releases(root, target)
+        .into_iter()
+        .try_for_each(|connection| connection.mark_released(Release::Requested))
 }
 
 impl Caller {

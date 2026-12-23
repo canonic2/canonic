@@ -44,8 +44,12 @@ pub(super) fn query_next(inv: &str, id: &str, next: Option<Value>) -> Value {
 pub(super) fn source_report(value: &Option<Value>) -> Value {
     match value {
         Some(v) if serde_json::to_vec(v).unwrap().len() <= 4096 => v.clone(),
-        Some(_) => {
-            json!({"omitted":true,"reason":"ordinary metadata bounded to 4 KiB; use diagnostics_read for retained collector bytes"})
+        Some(v) => {
+            let mut omitted = json!({"omitted":true,"reason":"ordinary metadata bounded to 4 KiB; use diagnostics_read for retained collector bytes"});
+            if let Some(failure) = v.get("failure") {
+                omitted["failure"] = failure.clone();
+            }
+            omitted
         }
         None => Value::Null,
     }

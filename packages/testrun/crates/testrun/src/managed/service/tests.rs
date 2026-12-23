@@ -713,7 +713,7 @@ async fn android_observe_uses_the_connect_capture_and_reports_connection_failure
 async fn queued_automatic_read_keeps_the_explicit_xctest_connection() {
     let fixture = Fixture::new();
     let agent = fixture.agent("acme-queued-connect");
-    let device = "device:Acme-iPhone";
+    let device = "device:Acme-queued-iPhone";
     let queue = fixture.service.queue(Some(device));
     let predecessor = queue.clone().turn(None).await.unwrap();
     let connect = fixture.spawn(
@@ -1593,6 +1593,276 @@ async fn an_idle_device_is_released_and_use_from_any_agent_renews_it() {
         .unwrap()
         .unwrap();
     assert_eq!(exited["reason"], "empty");
+}
+
+/// Connect `args` and run the manager until it releases the idle device and
+/// exits. Returns the next manager over the same records.
+#[cfg(unix)]
+async fn released_while_idle(agent: &str, args: Value) -> (Fixture, Identity) {
+    let fixture = Fixture::idle(Duration::from_millis(300));
+    let agent = &fixture.agent(agent);
+    let device = args["targetId"].as_str().unwrap().to_owned();
+    fixture.mcp(agent, "connect", args).await.unwrap();
+    let (running, _stop) = host::fixture(fixture.service.clone()).await;
+    fixture.until(|fixture| !fixture.pooled(&device)).await;
+    tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let agent = agent.clone();
+    let service = Service::fixture_idle(fixture.service.root.clone(), Duration::from_secs(600));
+    let root = fixture.root;
+    (Fixture { root, service }, agent)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_reopens_an_idle_device_but_input_and_a_disconnect_do_not() {
+    let device = target();
+    let (fixture, acme) = released_while_idle(
+        "acme-returning",
+        json!({"targetId":device,"androidCapture":"stream"}),
+    )
+    .await;
+    // Input is refused with the reason and the settings to connect again.
+    let refused = fixture
+        .mcp(&acme, "act", on(&device, tap()))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "NOT_CONNECTED", "{refused:?}");
+    assert!(refused.message.contains("without use"), "{refused:?}");
+    let details = refused.details.unwrap();
+    assert_eq!(details["reason"], "idle_release");
+    assert_eq!(details["admitted"], false);
+    assert_eq!(
+        details["next"],
+        json!({"tool":"connect","arguments":{"targetId":device,"androidCapture":"stream"}})
+    );
+    assert!(!fixture.pooled(&device));
+    // A read of the named device opens it as it was.
+    fixture
+        .mcp(&acme, "observe", on(&device, json!({})))
+        .await
+        .unwrap();
+    assert!(fixture.pooled(&device));
+    let selected: Value = storage::read(&fixture.target_directory(&device).join("selected.json"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected["androidCapture"], "stream", "{selected}");
+    // A disconnect someone asked for stands.
+    fixture
+        .mcp(&acme, "disconnect", json!({"targetId":device}))
+        .await
+        .unwrap();
+    let refused = fixture
+        .mcp(&acme, "observe", on(&device, json!({})))
+        .await
+        .unwrap_err();
+    assert!(refused.details.unwrap()["reason"].is_null());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disconnect_after_an_idle_release_keeps_reads_from_reopening_it() {
+    for named in [true, false] {
+        let device = target();
+        let (fixture, acme) =
+            released_while_idle("acme-finished", json!({"targetId":device})).await;
+        let args = if named {
+            json!({"targetId":device})
+        } else {
+            json!({})
+        };
+        let closed = fixture.mcp(&acme, "disconnect", args).await.unwrap();
+        assert_eq!(closed["closed"], true, "{closed}");
+        let refused = fixture
+            .mcp(&acme, "observe", on(&device, json!({})))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "NOT_CONNECTED", "{refused:?}");
+        assert!(!fixture.pooled(&device));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disconnect_that_joins_a_failing_idle_release_still_ends_reopening() {
+    use crate::managed::selection::Release;
+    let fixture = Fixture::new();
+    let acme = fixture.agent("acme-joining");
+    let device = target();
+    fixture
+        .mcp(&acme, "connect", json!({"targetId":device}))
+        .await
+        .unwrap();
+    let actor = fixture.owner_directory(&device);
+    for switch in ["hold-cleanup", "fail-cleanup"] {
+        storage::write(&actor.join(switch), &true).unwrap();
+    }
+    let service = fixture.service.clone();
+    let named = device.clone();
+    let idle = tokio::spawn(async move {
+        service
+            .release(&named, Kind::Cli, None, Release::Idle)
+            .await
+    });
+    let marker = actor.join("disconnected.json");
+    fixture.until(|_| marker.exists()).await;
+    let disconnect = fixture.spawn(&acme, "mcp", "disconnect", json!({}), "acme-join");
+    // The request is recorded before the shared attempt settles.
+    fixture
+        .until(|_| {
+            let marker = storage::read::<Value>(&marker).unwrap().unwrap();
+            marker["reason"].is_null()
+        })
+        .await;
+    std::fs::remove_file(actor.join("hold-cleanup")).unwrap();
+    assert_eq!(idle.await.unwrap().unwrap_err().code, "CLEANUP_FAILED");
+    disconnect.await.unwrap().unwrap_err();
+    std::fs::remove_file(actor.join("fail-cleanup")).unwrap();
+    fixture
+        .service
+        .release(&device, Kind::Cli, None, Release::Retried)
+        .await
+        .unwrap();
+    let refused = fixture
+        .mcp(&acme, "observe", on(&device, json!({})))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "NOT_CONNECTED", "{refused:?}");
+    assert!(!fixture.pooled(&device));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disconnect_ends_a_reopening_that_still_waits_its_turn() {
+    let device = target();
+    let (fixture, acme) = released_while_idle("acme-waiting", json!({"targetId":device})).await;
+    let queue = fixture.service.queue(Some(&device));
+    let turn = queue.clone().turn(None).await.unwrap();
+    let read = fixture.spawn(
+        &acme,
+        "mcp",
+        "observe",
+        on(&device, json!({})),
+        "acme-reopening",
+    );
+    fixture.until(|_| queue.waiting() == 1).await;
+    let closed = fixture
+        .mcp(&acme, "disconnect", json!({"targetId":device}))
+        .await
+        .unwrap();
+    assert_eq!(closed["closed"], true, "{closed}");
+    drop(turn);
+    let refused = read.await.unwrap().unwrap_err();
+    assert_eq!(refused.code, "NOT_CONNECTED", "{refused:?}");
+    assert!(!fixture.pooled(&device));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disconnect_releases_a_device_whose_reopening_already_began() {
+    let device = target();
+    let (fixture, acme) = released_while_idle("acme-claimed", json!({"targetId":device})).await;
+    fixture
+        .mcp(&acme, "connect", json!({"targetId":target()}))
+        .await
+        .unwrap();
+    // The reopening has claimed the device and is next in its queue.
+    fixture.service.registry().claim(&device).unwrap();
+    fixture
+        .mcp(&acme, "disconnect", json!({"targetId":device}))
+        .await
+        .unwrap();
+    let refused = fixture
+        .mcp(&acme, "observe", on(&device, json!({})))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "NOT_CONNECTED", "{refused:?}");
+    assert!(!fixture.pooled(&device));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_release_never_replaces_the_reason_of_a_requested_one() {
+    use crate::managed::{Connection, selection::Release};
+    let device = target();
+    let (fixture, _) = released_while_idle("acme-reasons", json!({"targetId":device})).await;
+    let marker = fixture.owner_directory(&device).join("disconnected.json");
+    let connection: Connection =
+        storage::read(&fixture.owner_directory(&device).join("owner.json"))
+            .unwrap()
+            .unwrap();
+    let connection = Connection {
+        directory: fixture.owner_directory(&device),
+        ..connection
+    };
+    for _ in 0..50 {
+        std::fs::remove_file(&marker).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| connection.mark_released(Release::Idle).unwrap());
+            scope.spawn(|| connection.mark_released(Release::Requested).unwrap());
+        });
+        let written: Value = storage::read(&marker).unwrap().unwrap();
+        assert!(written["reason"].is_null(), "{written}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_reopening_can_be_tried_again_with_the_same_settings() {
+    let device = target();
+    let connect = json!({"targetId":device,"androidCapture":"stream"});
+    let (fixture, acme) = released_while_idle("acme-unplugged", connect.clone()).await;
+    let unplugged = fixture.directory().join("fail-startup");
+    storage::write(&unplugged, &true).unwrap();
+    let failed = fixture
+        .mcp(&acme, "observe", on(&device, json!({})))
+        .await
+        .unwrap_err();
+    assert_eq!(failed.code, "DEVICE_LOCKED", "{failed:?}");
+    let refused = fixture
+        .mcp(&acme, "act", on(&device, tap()))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.details.unwrap()["next"]["arguments"], connect);
+    std::fs::remove_file(unplugged).unwrap();
+    fixture
+        .mcp(&acme, "observe", on(&device, json!({})))
+        .await
+        .unwrap();
+    assert!(fixture.pooled(&device));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_manager_only_a_device_disconnect_ends_an_idle_reopening() {
+    for (tool, reopens) in [("browser_disconnect", true), ("disconnect", false)] {
+        let device = target();
+        let (fixture, acme) = released_while_idle("acme-offline", json!({"targetId":device})).await;
+        let mut offline =
+            crate::managed::remote::Client::in_root(&fixture.service.root, acme.clone());
+        let closed = offline.call(tool, json!({})).await.unwrap();
+        assert_eq!(closed["owner"], "absent", "{closed}");
+        let read = fixture.mcp(&acme, "observe", on(&device, json!({}))).await;
+        assert_eq!(read.is_ok(), reopens, "{tool}: {read:?}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_never_starts_a_simulator_an_idle_release_shut_down() {
+    let device = format!("simulator:Acme-{}", uuid::Uuid::new_v4());
+    let connect = json!({"targetId":device,"boot":true});
+    let (fixture, acme) = released_while_idle("acme-booted", connect.clone()).await;
+    let refused = fixture
+        .mcp(&acme, "observe", on(&device, json!({})))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "NOT_CONNECTED", "{refused:?}");
+    assert_eq!(refused.details.unwrap()["next"]["arguments"], connect);
+    assert!(!fixture.pooled(&device));
 }
 
 #[cfg(unix)]
