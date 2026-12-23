@@ -11,6 +11,19 @@ fn local_registry() -> Source {
 }
 
 #[test]
+fn node_ml_dsa_65_signature_covers_exact_bytes() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/ml-dsa-65.json")).unwrap();
+    let key = fixture["key"].as_str().unwrap();
+    let bytes = fixture["catalog"].as_str().unwrap().as_bytes();
+    let signature = fixture["signature"].as_str().unwrap().as_bytes();
+    verify_ml_dsa(key, bytes, signature).unwrap();
+    assert!(verify_ml_dsa(key, &bytes[1..], signature).is_err());
+    assert!(verify_ml_dsa(key, bytes, &signature[2..]).is_err());
+    assert!(verify_ml_dsa("", bytes, signature).is_err());
+}
+
+#[test]
 fn partial_history_rejects_stable_releases_above_head_and_old_prerelease_heads() {
     let id: PackId = "acme/a".parse().unwrap();
     let document = json!({"schema_version":3,"packs":[entry("acme/a","1.0.0")],

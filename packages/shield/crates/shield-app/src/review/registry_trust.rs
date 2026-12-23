@@ -497,6 +497,11 @@ fn fetch(
     metadata: &Value,
     checkpoint: Checkpoint<'_>,
 ) -> Result<VerifiedUpdate, Error> {
+    // The built-in registry only supports the pinned protocol. Refuse any
+    // conflicting retained head before either reader fetches an update.
+    if source.identity() == registries::BUILTIN {
+        return Err(Error::Invalid("main registry cannot use versioned trust"));
+    }
     let empty = Checkpoints::default();
     let protected = protected(metadata, source.identity())?;
     let interrupted = std::cell::RefCell::new(None);

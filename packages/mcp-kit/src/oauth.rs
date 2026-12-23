@@ -626,10 +626,7 @@ impl AuthorizationServer {
             json!(methods),
         );
         if methods.contains(&ClientAuth::PrivateKeyJwt.name()) {
-            let algorithms = [
-                SigningAlgorithm::Rs256.name(),
-                SigningAlgorithm::Es256.name(),
-            ];
+            let algorithms = SigningAlgorithm::CLIENT.map(SigningAlgorithm::name);
             document.insert(
                 "token_endpoint_auth_signing_alg_values_supported".into(),
                 json!(algorithms),

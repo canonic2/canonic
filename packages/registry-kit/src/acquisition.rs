@@ -124,6 +124,14 @@ impl Fetcher {
         }
     }
 
+    /// Restricts this fetcher to TLS 1.3 with X25519MLKEM768 for HTTPS.
+    /// Use one fetcher per policy when registries have different capabilities.
+    #[must_use]
+    pub fn require_hybrid_tls(mut self) -> Self {
+        self.client.require_hybrid = true;
+        self
+    }
+
     /// A fetcher trusting only `roots`, for the test support module.
     #[cfg(feature = "test-support")]
     pub(crate) fn with_test_roots(timeout: Duration, roots: ureq::tls::RootCerts) -> Self {
@@ -186,6 +194,31 @@ impl Fetcher {
             None
         };
         Ok(Catalog::verify(source, &bytes, signature.as_deref(), now)?)
+    }
+
+    /// Requires both the enrolled Ed25519 signature and a detached ML-DSA-65
+    /// signature over one read of the catalog. The caller supplies a separately
+    /// authenticated public key (hexadecimal DER `SubjectPublicKeyInfo`).
+    ///
+    /// # Errors
+    /// Refuses unsigned sources, missing sidecars and either invalid signature.
+    pub fn dual_signed_catalog(
+        &self,
+        source: &Source,
+        now: SystemTime,
+        spki_hex: &str,
+    ) -> Result<Catalog, AcquisitionError> {
+        if spki_hex.len() != catalog::ML_DSA_SPKI_BYTES * 2 {
+            return Err(CatalogError::SignatureInvalid.into());
+        }
+        if !source.is_signed() {
+            return Err(CatalogError::SignatureMissing.into());
+        }
+        let bytes = self.read(source, "catalog.json", MAX_CATALOG_BYTES)?;
+        let ed = self.read(source, "catalog.sig", MAX_TRUST_BYTES)?;
+        let pq = self.read(source, "catalog.ml-dsa-65.sig", 8192)?;
+        catalog::verify_ml_dsa(spki_hex, &bytes, &pq)?;
+        Ok(Catalog::verify(source, &bytes, Some(&ed), now)?)
     }
 
     /// Reads one release's artifact and verifies it against its catalog digest.

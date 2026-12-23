@@ -79,12 +79,16 @@ impl Server {
     /// Panics if the listener or fixture TLS configuration cannot be created.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_group(rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768)
+    }
+
+    fn with_group(group: &'static dyn rustls::crypto::SupportedKxGroup) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("owned TLS listener");
         let port = listener.local_addr().expect("TLS address").port();
         listener
             .set_nonblocking(true)
             .expect("nonblocking listener");
-        let config = Arc::new(tls_config());
+        let config = Arc::new(tls_config(group));
         let responses: Responses = Arc::default();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -156,14 +160,31 @@ impl Drop for Server {
     }
 }
 
-fn tls_config() -> rustls::ServerConfig {
+#[cfg(test)]
+#[test]
+fn hybrid_only_fetcher_refuses_classical_exchange() {
+    let server = Server::with_group(rustls::crypto::aws_lc_rs::kx_group::X25519);
+    let key = super::SigningKey::generate();
+    let source = crate::source::Source::signed(server.url(), &key.public_hex(), "acme").unwrap();
+    server.set("artifact", Response::ok(b"test".to_vec()));
+    let fetcher = Server::fetcher(Duration::from_secs(2));
+    assert_eq!(fetcher.read(&source, "artifact", 8).unwrap(), b"test");
+    assert!(
+        fetcher
+            .require_hybrid_tls()
+            .read(&source, "artifact", 8)
+            .is_err()
+    );
+    assert_eq!(server.requests().len(), 1);
+}
+
+fn tls_config(group: &'static dyn rustls::crypto::SupportedKxGroup) -> rustls::ServerConfig {
     let cert = CertificateDer::from_pem_slice(include_bytes!("fixtures/server.pem"))
         .expect("fixture certificate");
     let key = PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/server-key.pem"))
         .expect("fixture key");
-    // A successful request proves the client offered hybrid exchange.
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    provider.kx_groups = vec![group];
     rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .expect("fixture TLS versions")

@@ -24,6 +24,7 @@ thiserror = "2.0"
 # Unguessable requestState for pending input rounds and OAuth codes and tokens.
 getrandom = "0.4.3"
 # Verify identity-provider signatures on enterprise identity assertions.
+aws-lc-rs = { version = "1.20.0", optional = true }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"], optional = true }
 rsa = { version = "0.10", default-features = false, features = ["pkcs1v15", "std"], optional = true }
 yaml-rust2 = { version = "0.13", default-features = false }
@@ -44,6 +45,8 @@ http-server = []
 # The embedded OAuth 2.1 authorization server. It adds RS256/ES256 signature
 # verification for enterprise identity assertions.
 authorization-server = ["dep:p256", "dep:rsa"]
+# RFC 9964 enterprise issuers. Each issuer still needs explicit opt-in.
+ml-dsa = ["authorization-server", "dep:aws-lc-rs"]
 
 [dev-dependencies]
 # Fixtures sign identity assertions with a checked-in test key.

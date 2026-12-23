@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { signRelease, verifyRelease } from './manifest.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -35,8 +37,28 @@ function setup(t, name, { cosign = 0, extra } = {}) {
   const install = (overrides = {}) => installCandidate({
     product: subject, version: VERSION, root, prefix, env, platform: 'linux', arch: 'x64', log: quiet, ...overrides,
   });
-  return { root, prefix, calls, target, install };
+  return { root, prefix, calls, target, install, env };
 }
+
+test('pinned installs require the ML-DSA signature for exactly this candidate', async t => {
+  const { target, root, install, env, calls } = setup(t, 'acme');
+  const { privateKey, publicKey } = generateKeyPairSync('ml-dsa-65');
+  const pin = path.join(root, 'pin.pem');
+  const secret = path.join(root, 'test.pem');
+  fs.writeFileSync(pin, publicKey.export({ type: 'spki', format: 'pem' }));
+  fs.writeFileSync(secret, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  env.CANONIC_RELEASE_ML_DSA_PUBLIC_KEY = pin;
+  await assert.rejects(install(), /ml-dsa-65.sig/);
+  assert.equal(fs.existsSync(calls), false);
+  const record = { product: 'acme', target: LINUX, version: VERSION, file: target.archive, sha256: target.sha256 };
+  signRelease(record, pin, secret);
+  for (const change of [{ product: 'other' }, { version: '9.8.7' }, { target: 'other' }, { sha256: '0'.repeat(64) }]) {
+    assert.throws(() => verifyRelease({ ...record, ...change }, pin), /ML-DSA-65/);
+  }
+  await install();
+  fs.truncateSync(target.archive + '.ml-dsa-65.sig', 32);
+  await assert.rejects(install(), /signature size/);
+});
 
 test('archive entries must stay inside the archive folder', () => {
   assert.deepEqual(checkEntries('acme-1/\nacme-1/acme\n', 'acme-1'), ['acme-1/', 'acme-1/acme']);

@@ -63,22 +63,34 @@ pub enum SigningAlgorithm {
     Rs256,
     /// ECDSA on P-256 with SHA-256.
     Es256,
+    /// Pure ML-DSA-65 with the empty context (RFC 9964).
+    #[cfg(feature = "ml-dsa")]
+    MlDsa65,
 }
 
 impl SigningAlgorithm {
+    pub(super) const CLIENT: [Self; 2] = [Self::Rs256, Self::Es256];
+
     /// The JWA name.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::Rs256 => "RS256",
             Self::Es256 => "ES256",
+            #[cfg(feature = "ml-dsa")]
+            Self::MlDsa65 => "ML-DSA-65",
         }
     }
 
     pub(super) fn parse(name: &str) -> Option<Self> {
-        [Self::Rs256, Self::Es256]
-            .into_iter()
-            .find(|algorithm| algorithm.name() == name)
+        [
+            Self::Rs256,
+            Self::Es256,
+            #[cfg(feature = "ml-dsa")]
+            Self::MlDsa65,
+        ]
+        .into_iter()
+        .find(|algorithm| algorithm.name() == name)
     }
 }
 

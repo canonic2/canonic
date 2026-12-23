@@ -14,6 +14,39 @@ fn now() -> SystemTime {
 }
 
 #[test]
+fn dual_signed_catalog_requires_both_pins_on_each_update() {
+    use aws_lc_rs::encoding::AsDer as _;
+    use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair};
+    use canonic_registry_kit::digest::encode;
+    let mut registry = SignedRegistry::new("acme");
+    registry.release("acme/git", "1.0.0", b"git pack");
+    registry.publish(1, FUTURE);
+    let fetcher = Server::fetcher(Duration::from_secs(2)).require_hybrid_tls();
+    let source = fetcher
+        .discover(registry.server().url(), now())
+        .unwrap()
+        .source;
+    let pair = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+    let pin = encode(pair.public_key().as_der().unwrap().as_ref());
+    let update = || fetcher.dual_signed_catalog(&source, now(), &pin);
+    assert!(update().is_err());
+    let bytes = fetcher.read(&source, "catalog.json", 4096).unwrap();
+    let mut signature = vec![0; ML_DSA_65_SIGNING.signature_len()];
+    pair.sign(&bytes, &mut signature).unwrap();
+    registry
+        .server()
+        .set("catalog.ml-dsa-65.sig", Response::ok(encode(&signature)));
+    assert_eq!(update().unwrap().sequence(), Some(1));
+    registry
+        .server()
+        .set("catalog.sig", Response::ok("0".repeat(128)));
+    assert!(update().is_err());
+    registry.publish(2, FUTURE);
+    assert!(update().is_err());
+    assert_eq!(fetcher.catalog(&source, now()).unwrap().sequence(), Some(2));
+}
+
+#[test]
 fn discovery_trusts_the_published_key_only_when_it_signs_the_catalog() {
     let mut registry = SignedRegistry::new("acme");
     registry.release("acme/git", "1.0.0", b"git pack");

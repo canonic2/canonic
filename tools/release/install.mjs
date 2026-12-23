@@ -11,6 +11,7 @@ import { parseEnv } from 'node:util';
 import { SETTINGS, configuredPublisher, verifySigned } from '../../release/windows/signing.mjs';
 import { extractZip, windowsPackageRoot } from '../../release/windows/zip.mjs';
 import { readState, verifyTarget, workDirectory } from './candidate.mjs';
+import { verifyRelease } from './manifest.mjs';
 import { afterInstallCommands, hostTarget } from './product.mjs';
 
 /** Trusted signing settings from the environment or the root's ignored .env. */
@@ -123,6 +124,9 @@ export async function installCandidate({
   }
   const folder = path.join(work, 'artifacts', `${product.name}-${target}`);
   const { file: archive, sha256 } = await verifyTarget(folder, { name: product.name, version, target, commit: state.commit });
+  if (env.CANONIC_RELEASE_ML_DSA_PUBLIC_KEY !== undefined) {
+    verifyRelease({ product: product.name, version, target, file: archive, sha256 }, env.CANONIC_RELEASE_ML_DSA_PUBLIC_KEY);
+  }
   const windows = platform === 'win32';
   const top = windows ? windowsPackageRoot(product.name, version, target) : `${product.name}-${version}-${target}`;
   if (!windows) checkEntries(run('tar', ['-tzf', archive], `Listing ${path.basename(archive)}`), top);

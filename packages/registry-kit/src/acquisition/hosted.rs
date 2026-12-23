@@ -27,6 +27,7 @@ const SETUP: Duration = Duration::from_secs(3);
 /// replacement trust roots. Each request gets its own agent and deadline.
 #[derive(Clone, Debug)]
 pub(crate) struct Client {
+    pub(super) require_hybrid: bool,
     timeout: Duration,
     roots: Option<ureq::tls::RootCerts>,
 }
@@ -38,6 +39,7 @@ impl Client {
     pub(crate) fn new(timeout: Duration, roots: Option<ureq::tls::RootCerts>) -> Self {
         Self {
             timeout: timeout.min(super::MAX_DEADLINE),
+            require_hybrid: false,
             roots,
         }
     }
@@ -109,8 +111,21 @@ impl Client {
         // of the one used for registry acquisition.
         static PROVIDER: LazyLock<Arc<rustls::crypto::CryptoProvider>> =
             LazyLock::new(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+        static HYBRID: LazyLock<Arc<rustls::crypto::CryptoProvider>> = LazyLock::new(|| {
+            let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+            provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+            provider
+                .cipher_suites
+                .retain(|suite| matches!(suite, rustls::SupportedCipherSuite::Tls13(_)));
+            Arc::new(provider)
+        });
+        let provider = if self.require_hybrid {
+            &HYBRID
+        } else {
+            &PROVIDER
+        };
         let mut tls = ureq::tls::TlsConfig::builder()
-            .unversioned_rustls_crypto_provider(Arc::clone(&PROVIDER));
+            .unversioned_rustls_crypto_provider(Arc::clone(provider));
         if let Some(roots) = self.roots.clone() {
             tls = tls.root_certs(roots);
         }
