@@ -1,6 +1,6 @@
 //! Human terminal output: results in words, copyable `project#name` addresses,
 //! a two-space indent with a nine-cell label column, color only on a terminal
-//! with ASCII fallbacks, and the typed confirmation for destructive requests.
+//! with ASCII fallbacks, and the confirmation prompt for destructive requests.
 //! `--json` output never passes through this module.
 
 use crate::interface::cli::WorkspaceCommand;
@@ -2548,17 +2548,28 @@ pub(crate) fn drain_progress(data: &Value) -> Option<String> {
     }
 }
 
-/// Asks the person to type the workspace's address; anything else cancels.
-pub(crate) fn confirm(address: &str, _style: Style) -> std::io::Result<bool> {
-    let mut answer = String::new();
-    let result = canonic_tui_kit::runtime::prompts::read(
-        &format!("Type {address} to delete; Esc cancels"),
-        &mut answer,
-        false,
-        8192,
-        &mut |_| Ok(()),
-    )?;
-    Ok(result == canonic_tui_kit::runtime::prompts::Answer::Submitted && answer.trim() == address)
+/// Asks the person to choose Delete for a reviewed `plan`. Cancel is the
+/// default, so Enter alone deletes nothing.
+pub(crate) fn confirm(command: &Command, plan: &Value) -> std::io::Result<bool> {
+    use canonic_tui_kit::runtime::prompts::{Selection, select};
+    let subject = if plan["batch"] == true {
+        format!("{} workspaces", plan["count"])
+    } else {
+        crate::escape_controls(text(&plan["address"]))
+    };
+    let reset = matches!(
+        command,
+        Command::Workspace {
+            command: WorkspaceCommand::DataReset { .. }
+        }
+    );
+    let question = if reset {
+        format!("Delete the data of {subject}?")
+    } else {
+        format!("Remove {subject}?")
+    };
+    let answer = select(&question, vec!["Cancel".into(), "Delete".into()], Some(0))?;
+    Ok(answer == Selection::Selected(1))
 }
 
 /// Asks where a new checkout goes. Enter accepts the suggestion; `~` and relative

@@ -540,7 +540,7 @@ hub workspace remove -w 'acme#feature'
 ```
 
 In a terminal, Hub shows one short review of what it will delete, keep and stop.
-Type the workspace's address to confirm. By default it deletes:
+Choose **Delete** to confirm. **Cancel** is selected first. By default it deletes:
 
 | Resource | Deleted when |
 | --- | --- |
@@ -940,8 +940,8 @@ hub workspace data-reset -w 'acme#feature' --confirm DIGEST
 ```
 
 Without `-w`, it resets the workspace containing the current directory. In a
-terminal, `workspace data-reset` summarizes the deletion and asks you to type
-the workspace's address. Anything else cancels. Use `--json` to inspect the
+terminal, `workspace data-reset` summarizes the deletion and asks you to
+choose **Cancel** or **Delete**. Use `--json` to inspect the
 inventory and obtain a digest without deleting anything. Without a terminal,
 the text summary also shows how to apply the reviewed inventory with `--confirm`.
 The inventory describes the top-level entries of the

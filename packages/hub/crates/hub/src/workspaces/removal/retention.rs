@@ -93,16 +93,75 @@ fn command(state: &Registry, execution: &Execution) -> bool {
     execution.finite_command(|id| state.executions.instances.get(id))
 }
 
-/// Commits the retirement of every settled execution and stop of a workspace
-/// whose data its removal deleted; unresolved records stay, as for
-/// [`retire`]. Returns the folders to delete with [`delete_folders`] after
-/// releasing the store.
-pub(crate) fn commit_all(store: &mut storage::Store, workspace: &str) -> Result<Vec<Retired>> {
+/// Commits the retirement of every settled execution and stop of a removed
+/// workspace; unresolved records stay, as for [`retire`]. Its work moves to
+/// history, so a removal that kept data or could not delete a volume leaves
+/// nothing for other commands to load. With `delete`, history goes too.
+/// Returns the folders to delete with [`delete_folders`] after releasing the
+/// store.
+pub(crate) fn commit_removed(
+    store: &mut storage::Store,
+    workspace: &str,
+    delete: bool,
+) -> Result<Vec<Retired>> {
     let root = store.root.clone();
-    store.update(|state| {
-        move_settled(state, &root, workspace, 0);
-        Ok(trim(state, &root, workspace, [0, 0, 0]))
-    })
+    let (moved, folders) = store.update(|state| {
+        let moved = move_all(state, &root, workspace);
+        let folders = if delete {
+            trim(state, &root, workspace, [0, 0, 0])
+        } else {
+            Vec::new()
+        };
+        Ok((moved, folders))
+    })?;
+    if moved {
+        store.renew_checkpoint();
+    }
+    Ok(folders)
+}
+
+/// Moves to history the settled work that removed workspaces still have in
+/// the registry, as an earlier Hub left it. Run when the manager opens.
+#[cfg(unix)]
+pub(crate) fn archive_removed(store: &mut storage::Store) -> Result<()> {
+    let state = &store.state;
+    let workspaces: Vec<String> = state
+        .workspaces
+        .values()
+        .filter(|workspace| {
+            workspace.removal.is_some() && !super::pending_cleanup(state, &workspace.id, None)
+        })
+        .filter(|workspace| {
+            let (executions, stops) = settled_in_registry(state, &workspace.id);
+            !executions.is_empty() || !stops.is_empty()
+        })
+        .map(|workspace| workspace.id.clone())
+        .collect();
+    if workspaces.is_empty() {
+        return Ok(());
+    }
+    let root = store.root.clone();
+    let moved = store.update(|state| {
+        let mut moved = false;
+        for workspace in &workspaces {
+            moved |= move_all(state, &root, workspace);
+        }
+        Ok(moved)
+    })?;
+    if moved {
+        store.renew_checkpoint();
+    }
+    Ok(())
+}
+
+/// Moves all of `workspace`'s settled work to history. An execution that
+/// borrowed another's generation moves first and frees it for the next pass.
+fn move_all(state: &mut Registry, root: &Path, workspace: &str) -> bool {
+    let mut moved = false;
+    while move_settled(state, root, workspace, 0) {
+        moved = true;
+    }
+    moved
 }
 
 /// The settled executions and stops of `workspace` still in the registry,
@@ -157,8 +216,9 @@ pub(crate) fn movable(state: &Registry, workspace: &str) -> bool {
 /// `recent` of each to its history segment and the registry's directory.
 /// The segment is appended and flushed first; if that fails, the records
 /// stay in the registry for a later commit. Work this change finished is
-/// stamped first, so retention orders it with its finishing commit.
-fn move_settled(state: &mut Registry, root: &Path, workspace: &str, recent: usize) {
+/// stamped first, so retention orders it with its finishing commit. Returns
+/// whether anything moved.
+fn move_settled(state: &mut Registry, root: &Path, workspace: &str, recent: usize) -> bool {
     storage::stamp_touched(state);
     let (mut executions, mut stops) = settled_in_registry(state, workspace);
     executions.truncate(executions.len().saturating_sub(recent));
@@ -169,9 +229,6 @@ fn move_settled(state: &mut Registry, root: &Path, workspace: &str, recent: usiz
             executions.contains(target) || !state.executions.executions.contains_key(target)
         })
     });
-    if executions.is_empty() && stops.is_empty() {
-        return;
-    }
     let bundles: Vec<_> = executions
         .iter()
         .filter_map(|id| history::execution_bundle(state, id))
@@ -181,10 +238,13 @@ fn move_settled(state: &mut Registry, root: &Path, workspace: &str, recent: usiz
                 .filter_map(|id| history::stop_bundle(state, id)),
         )
         .collect();
+    if bundles.is_empty() {
+        return false;
+    }
     let project = crate::workspaces::project::root_of(root);
     if let Err(error) = history::append(root, project, workspace, &bundles) {
         eprintln!("hub manager: history kept in the registry for now: {error}");
-        return;
+        return false;
     }
     let mut moved = History {
         operations: BTreeSet::new(),
@@ -206,6 +266,7 @@ fn move_settled(state: &mut Registry, root: &Path, workspace: &str, recent: usiz
             state.history.insert(id, entry);
         }
     }
+    true
 }
 
 /// Retires `workspace`'s history beyond `kept`, preserving bundles that own

@@ -720,7 +720,9 @@ pub(crate) fn command_waiting(
                 },
         } if !removal.selection().is_empty() => {
             let workspace = select(&root, workspace.first().map(String::as_str))?;
-            if let Some(confirm) = confirm {
+            if let Some(confirm) = confirm
+                && !nothing_to_stop(&root, &workspace, removal.reviewed_stops.as_deref())?
+            {
                 stop_before_removal(
                     &root,
                     &workspace,
@@ -1335,6 +1337,17 @@ fn legacy_close_from_inside(root: &Path, selector: &str) -> Result<Option<serde_
     };
     direct::refuse_legacy(root, &selected.id)?;
     Ok(None)
+}
+
+/// Whether a removal of `selector` has no running work to stop, now or in its
+/// review. The confirmed removal then recomputes the inventory and refuses a
+/// changed one or newly started work itself.
+fn nothing_to_stop(root: &Path, selector: &str, reviewed: Option<&[String]>) -> Result<bool> {
+    let state = storage::Store::snapshot(root)?;
+    Ok(reviewed.is_none_or(<[String]>::is_empty)
+        && state
+            .live_workspace(selector)
+            .is_ok_and(|workspace| removal::running_work(&state, &workspace.id).is_empty()))
 }
 
 /// Rechecks the review before stopping the workspace's running executions and

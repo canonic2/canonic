@@ -378,8 +378,8 @@ covers every choice. To delete only the checkout, keep the rest:
 hub workspace remove -w acme#feature --keep branches --keep data
 ```
 
-In a terminal, Hub shows what it would delete and asks you to type the
-workspace's address (`acme#feature`); anything else cancels and nothing is deleted.
+In a terminal, Hub shows what it would delete and asks you to choose
+**Cancel** or **Delete**. Several workspaces share one review and one answer.
 Scripts and agents use the digest instead:
 
 ```sh

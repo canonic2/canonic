@@ -122,6 +122,11 @@ fn shared_terminal_prompts_preserve_confirmation_and_cancellation() {
     if let Ok(mode) = std::env::var("HUB_PROMPT_PROBE") {
         let style = Style::plain(false);
         let default = std::path::Path::new("/acme/default");
+        let confirmed = || {
+            let remove = ["hub", "workspace", "remove", "a", "b"];
+            let remove = crate::interface::cli::Cli::parse_from(remove).command;
+            confirm(&remove, &json!({"batch":true,"count":2})).unwrap()
+        };
         match mode.as_str() {
             "path-default" => assert_eq!(
                 ask_path(Some(default), style).unwrap().as_deref(),
@@ -130,8 +135,8 @@ fn shared_terminal_prompts_preserve_confirmation_and_cancellation() {
             "path-cancel" | "path-interrupt" => {
                 assert_eq!(ask_path(Some(default), style).unwrap(), None);
             }
-            "typed-exact" => assert!(confirm("acme#feature", style).unwrap()),
-            "typed-wrong" | "typed-cancel" => assert!(!confirm("acme#feature", style).unwrap()),
+            "delete-chosen" => assert!(confirmed()),
+            "delete-default" | "delete-escape" | "delete-interrupt" => assert!(!confirmed()),
             "unsupported" | "tiny-initial" => assert!(ask_path(Some(default), style).is_err()),
             _ => panic!("unknown owned fixture"),
         }
