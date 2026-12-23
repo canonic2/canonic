@@ -357,69 +357,13 @@ fn permission_mode(receipt: &Receipt) -> Option<&str> {
     }
 }
 
-/// Codex's approval mode in Hub's words. Only the modes Hub writes are named;
-/// anything else is not repeated into a reason.
-fn codex_mode(value: &Value) -> Option<&'static str> {
-    match value.as_str()? {
-        "prompt" => Some("ask"),
-        "approve" => Some("allow"),
-        _ => None,
+fn decision_label(decision: canonic_agent_kit::permissions::Decision) -> &'static str {
+    use canonic_agent_kit::permissions::Decision;
+    match decision {
+        Decision::Ask => "ask",
+        Decision::Allow => "allow",
+        Decision::Deny => "deny",
     }
-}
-
-/// Whether `list` in a Codex entry names `tool`.
-fn codex_lists(value: &Value, list: &str, tool: &str) -> bool {
-    value[list]
-        .as_array()
-        .is_some_and(|names| names.iter().any(|name| name.as_str() == Some(tool)))
-}
-
-/// A Codex tool's decision as Hub projects it (`permissions.rs`): a denied
-/// tool is listed in `disabled_tools` and has no mode of its own; a tool
-/// left out of `enabled_tools` may be denied by default or only hidden, so
-/// it has no nameable mode; otherwise its own mode, or the default.
-fn codex_tool_mode(value: Option<&Value>, tool: &str) -> Option<&'static str> {
-    let value = value?;
-    if codex_lists(value, "disabled_tools", tool) {
-        return Some("deny");
-    }
-    if value["enabled_tools"].is_array() && !codex_lists(value, "enabled_tools", tool) {
-        return None;
-    }
-    codex_mode(&value["tools"][tool]["approval_mode"])
-        .or_else(|| codex_mode(&value["default_tools_approval_mode"]))
-}
-
-/// The first tool, or the default (`None`), whose Codex decision differs
-/// between two entry values, with both modes.
-fn codex_modes<'a>(
-    approved: Option<&'a Value>,
-    proposed: Option<&'a Value>,
-) -> Option<(Option<&'a str>, Option<&'static str>, Option<&'static str>)> {
-    let mut tools = BTreeSet::new();
-    for value in [approved, proposed].into_iter().flatten() {
-        let own = value["tools"]
-            .as_object()
-            .into_iter()
-            .flat_map(|t| t.keys());
-        tools.extend(own.map(String::as_str));
-        for list in ["disabled_tools", "enabled_tools"] {
-            let names = value[list].as_array().into_iter().flatten();
-            tools.extend(names.filter_map(Value::as_str));
-        }
-    }
-    for tool in tools {
-        let modes = (
-            codex_tool_mode(approved, tool),
-            codex_tool_mode(proposed, tool),
-        );
-        if modes.0 != modes.1 {
-            return Some((Some(tool), modes.0, modes.1));
-        }
-    }
-    let default = |value: Option<&Value>| codex_mode(&value?["default_tools_approval_mode"]);
-    let modes = (default(approved), default(proposed));
-    (modes.0 != modes.1).then_some((None, modes.0, modes.1))
 }
 
 /// Whether a tool name may be repeated in a reason: MCP's tool name
@@ -443,10 +387,17 @@ fn entry_difference(approved: Option<&Receipt>, proposed: Option<&Receipt>) -> R
             proposed.and_then(permission_mode),
         )
     } else {
-        codex_modes(
+        canonic_agent_kit::permissions::codex_decision_change(
             approved.map(|receipt| &receipt.value),
             proposed.map(|receipt| &receipt.value),
         )
+        .map(|change| {
+            (
+                change.tool,
+                change.before.map(decision_label),
+                change.after.map(decision_label),
+            )
+        })
         .unwrap_or_default()
     };
     Reason::EntryDiffers {

@@ -459,7 +459,7 @@ pub(super) fn parse_acp_request(
             forwarded["message"] =
                 json!(format!("{display_name} · execution {execution}\n{message}"));
             let question = Request::from_params(&forwarded, Some(url_id)).map_err(|_| INVALID)?;
-            Ok((question, Reply::Mcp))
+            Ok((question, Reply::Mcp(super::InputKind::Question)))
         }
         _ => Err(UNSUPPORTED),
     }
@@ -467,7 +467,7 @@ pub(super) fn parse_acp_request(
 
 pub(super) fn format_acp_response(source: Source, answer: &Response) -> Value {
     let result = match source.reply {
-        Reply::Mcp => answer.as_value(),
+        Reply::Mcp(_) => answer.as_value(),
         Reply::AcpPermission { allow, reject } => match answer.action {
             Action::Accept => json!({"outcome":{"outcome":"selected","optionId":allow}}),
             Action::Decline => match reject {

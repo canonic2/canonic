@@ -369,9 +369,28 @@ pub(super) fn parse_codex_request(
     match frame["method"].as_str() {
         Some("mcpServer/elicitation/request") => {
             let server = params["serverName"].as_str().ok_or(INVALID)?;
-            let detail = params["_meta"].get("tool_params");
+            let meta = &params["_meta"];
+            let detail = meta
+                .get("tool_params")
+                .filter(|value| !value.is_null())
+                .or_else(|| {
+                    meta.get("tool_params_display")
+                        .filter(|value| !value.is_null())
+                });
             let question = mcp_request(execution, "Codex", server, params, url_id, detail)?;
-            Ok((question, Reply::Mcp))
+            // Codex carries its own tool confirmations over MCP elicitation.
+            // Preserve the wire reply even when the caller displays an approval.
+            let kind = if detail.is_some()
+                && question.mode() == "form"
+                && params["requestedSchema"]["properties"]
+                    .as_object()
+                    .is_some_and(serde_json::Map::is_empty)
+            {
+                super::InputKind::Approval
+            } else {
+                super::InputKind::Question
+            };
+            Ok((question, Reply::Mcp(kind)))
         }
         Some("item/commandExecution/requestApproval") => {
             let description = if params["networkApprovalContext"].is_object() {
@@ -404,7 +423,7 @@ pub(super) fn parse_codex_request(
 
 pub(super) fn format_codex_response(source: &Source, answer: &Response) -> Value {
     let result = match source.reply {
-        Reply::Mcp => answer.as_value(),
+        Reply::Mcp(_) => answer.as_value(),
         Reply::CodexCommand => json!({"decision":match answer.action {
             Action::Accept => "accept",
             Action::Decline => "decline",

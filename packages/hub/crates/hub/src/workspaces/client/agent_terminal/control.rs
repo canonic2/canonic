@@ -11,10 +11,9 @@ use crate::{
         TerminalBusy, attach_command,
         milestones::{Event, Source},
     },
-    interface::hash::digest,
     workspaces::Error,
 };
-use canonic_agent_kit::terminal::{Choice, Provider, Question};
+use canonic_agent_kit::terminal::{Answer, AnswerError, AnswerKey, Provider, Question};
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -34,61 +33,28 @@ const SETTLE: Duration = Duration::from_secs(5);
 /// How long the highlight gets to follow one arrow key.
 const MOVE: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(25);
-/// How soon after an interrupt a turn has to end to count as interrupted.
-pub(super) const INTERRUPTED_WITHIN: Duration = Duration::from_secs(10);
-
-const ENTER: &[u8] = b"\r";
-const UP: &[u8] = b"\x1b[A";
-const DOWN: &[u8] = b"\x1b[B";
 
 const TEXT_CHARS: usize = 1000;
-const LABEL_CHARS: usize = 200;
+const DESCRIPTION_CHARS: usize = 200;
 const OPTIONS: usize = 32;
 
 fn cut(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
 }
 
-fn label(option: &Choice) -> String {
-    cut(&option.label, LABEL_CHARS)
-}
-
-/// The options a caller can choose by label.
-fn choices(question: &Question) -> impl Iterator<Item = &Choice> {
-    question
-        .options
-        .iter()
-        .filter(|option| !option.free_text)
-        .take(OPTIONS)
-}
-
 /// A question as milestones, waits and `agent answer` report it.
 pub(super) fn describe(question: &Question) -> Value {
     json!({
-        "id": identity(question),
+        "id": question.id(),
         "text": cut(&question.text, TEXT_CHARS),
         "multi_select": question.multi_select,
-        "options": choices(question)
+        "options": question.choices().take(OPTIONS)
             .map(|option| json!({
-                "label": label(option),
-                "description": cut(&option.description, LABEL_CHARS),
+                "label": option.display_label(),
+                "description": cut(&option.description, DESCRIPTION_CHARS),
             }))
             .collect::<Vec<_>>(),
     })
-}
-
-/// Identifies a question by its text and labels, wherever the highlight is.
-/// An answer names it, so one meant for an earlier question never reaches a
-/// later one that offers the same label.
-pub(super) fn identity(question: &Question) -> String {
-    let labels: Vec<_> = question
-        .options
-        .iter()
-        .map(|option| &option.label)
-        .collect();
-    let mut id = digest(json!([question.text, labels]).to_string().as_bytes());
-    id.truncate(16);
-    id
 }
 
 /// Exclusive input until dropped: no attachment, message or other control
@@ -165,8 +131,8 @@ impl Terminal {
     }
 
     fn try_interrupt(&self, id: &str) -> Result<Value> {
-        let key = Provider::from_id(&self.kind)
-            .and_then(Provider::interrupt_key)
+        let (provider, key) = Provider::from_id(&self.kind)
+            .and_then(|provider| provider.interrupt_key().map(|key| (provider, key)))
             .ok_or_else(|| {
                 Error::new(
                     "agent_capability",
@@ -207,7 +173,7 @@ impl Terminal {
         input.press(key)?;
         {
             let mut state = self.state();
-            state.interrupted = Some(Instant::now());
+            state.tracker.interrupt_sent(sent_at, Instant::now());
             state.lifetime.take_over("interrupted");
             state
                 .journal
@@ -217,11 +183,7 @@ impl Terminal {
         // Only what the agent showed after the key can tell what it did. Codex
         // keeps its last report, so there it takes a new one.
         self.poll(SETTLE, |state| {
-            let shown_to = if self.kind == "codex" {
-                state.tracker.codex_reported_to()
-            } else {
-                state.end()
-            };
+            let shown_to = state.input(provider).observed_to();
             shown_to > sent_at
                 && matches!(
                     self.input_ready(state, Instant::now()),
@@ -265,7 +227,7 @@ impl Terminal {
             (self.question(&state), state.journal.pending().cloned())
         };
         let question = shown.ok_or_else(no_question)?;
-        let target = target(&question, asked, chosen)?;
+        let answer = choice(&question, asked, chosen)?;
         if blocked {
             busy(
                 Err(NotReady::Screen(TerminalBusy::Prompt)),
@@ -273,13 +235,8 @@ impl Terminal {
                 true,
             )?;
         }
-        self.highlight(&input, asked, question.options.len(), target)?;
-        self.state().lifetime.take_over("newer_turn");
-        input.press(ENTER)?;
-        let gone = |state: &State| {
-            self.question(state)
-                .is_none_or(|shown| identity(&shown) != asked)
-        };
+        self.submit_choice(&input, answer)?;
+        let gone = |state: &State| self.question(state).is_none_or(|shown| shown.id() != asked);
         let left = self.poll(SETTLE, gone);
         drop(input);
         if left {
@@ -298,29 +255,23 @@ impl Terminal {
         self.outcome(id, "answered")
     }
 
-    /// Moves the highlight to `target` one key at a time, watching each move.
-    fn highlight(
-        &self,
-        input: &Keyboard<'_>,
-        asked: &str,
-        options: usize,
-        target: usize,
-    ) -> Result<()> {
-        let position = |state: &State| {
-            self.question(state)
-                .filter(|shown| identity(shown) == asked)
-                .map(|shown| shown.highlighted)
-        };
-        // Each key moves one option, so more keys than options go nowhere.
-        for _ in 0..=options {
-            let Some(at) = position(&self.state()) else {
-                break;
-            };
-            if at == target {
-                return Ok(());
+    /// Keep exclusive input and wait for each redraw before asking for another key.
+    fn submit_choice(&self, input: &Keyboard<'_>, mut answer: Answer) -> Result<()> {
+        // Release the state lock before sending a key or waiting for redraw.
+        let current = || self.question(&self.state());
+        while let Some(shown) = current() {
+            match answer.step(&shown) {
+                Some(AnswerKey::Submit(key)) => {
+                    self.state().lifetime.take_over("newer_turn");
+                    return input.press(key);
+                }
+                Some(AnswerKey::Move(key)) => input.press(key)?,
+                None => break,
             }
-            input.press(if at < target { DOWN } else { UP })?;
-            if !self.poll(MOVE, |state| position(state).is_some_and(|now| now != at)) {
+            if !self.poll(MOVE, |state| {
+                self.question(state)
+                    .is_some_and(|next| next.highlighted != shown.highlighted)
+            }) {
                 break;
             }
         }
@@ -359,47 +310,30 @@ fn no_question() -> Error {
     )
 }
 
-/// The index of the option labelled `chosen`, if `question` is the one the
-/// caller was `asked`.
-fn target(question: &Question, asked: &str, chosen: &str) -> Result<usize> {
+fn choice(question: &Question, asked: &str, chosen: &str) -> Result<Answer> {
     const OTHER: &str = "To answer in your own words, end the question with agent_interrupt, then use agent_message";
-    let refuse = |code: &str, message: String| {
-        let mut error = Error::new(code, message);
+    question.answer(asked, chosen).map_err(|reason| {
+        let mut error = match reason {
+            AnswerError::Changed => Error::new(
+                "agent_question_changed",
+                "the terminal shows another question; nothing was sent. Review the one returned here and answer it by its id",
+            ),
+            AnswerError::Multiple => Error::new(
+                "agent_question_unsupported",
+                format!("this question takes several options, which Hub cannot submit; attach to answer it. {OTHER}"),
+            ),
+            AnswerError::Ambiguous => Error::new(
+                "agent_question_unsupported",
+                "several options read alike on this screen; attach to answer it",
+            ),
+            AnswerError::Missing => Error::new(
+                "invalid_arguments",
+                format!("option must be the exact label of one of the question's options; nothing was sent. {OTHER}"),
+            ),
+        };
         error.context.insert("question".into(), describe(question));
-        Err(error)
-    };
-    if identity(question) != asked {
-        return refuse(
-            "agent_question_changed",
-            "the terminal shows another question; nothing was sent. Review the one returned here and answer it by its id".into(),
-        );
-    }
-    if question.multi_select {
-        return refuse(
-            "agent_question_unsupported",
-            format!(
-                "this question takes several options, which Hub cannot submit; attach to answer it. {OTHER}"
-            ),
-        );
-    }
-    let mut matching = question
-        .options
-        .iter()
-        .enumerate()
-        .filter(|(_, option)| !option.free_text && label(option) == chosen.trim());
-    match (matching.next(), matching.next()) {
-        (Some((index, _)), None) => Ok(index),
-        (Some(_), Some(_)) => refuse(
-            "agent_question_unsupported",
-            "several options read alike on this screen; attach to answer it".into(),
-        ),
-        (None, _) => refuse(
-            "invalid_arguments",
-            format!(
-                "option must be the exact label of one of the question's options; nothing was sent. {OTHER}"
-            ),
-        ),
-    }
+        error
+    })
 }
 
 fn with_attach(root: &Path, id: &str, mut error: Error) -> Error {

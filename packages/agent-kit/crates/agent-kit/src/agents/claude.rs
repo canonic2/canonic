@@ -1,4 +1,4 @@
-mod permissions;
+pub(crate) mod permissions;
 
 use super::evidence::{HOOKS, IMPLEMENTED, PUBLISHED, SHARED_MCP_NOTE, documented};
 use super::{Alternate, Home, MCP_SERVERS, json_file};

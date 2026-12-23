@@ -1,7 +1,10 @@
 //! Incremental observation of a retained terminal buffer. Callers control
 //! capture and must reset at private attachment boundaries.
 use super::{Observation, Provider, TerminalBusy, codex};
-use std::{collections::VecDeque, time::Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 const CODEX_PENDING_MAX: usize = 64;
 pub const NOT_OBSERVABLE: &str = "not_observable";
@@ -9,8 +12,8 @@ pub const NOT_OBSERVABLE: &str = "not_observable";
 /// What was visible on an interactive terminal's settled screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Screen {
-    /// The idle input prompt; `interrupted` when the last turn shows
-    /// Claude Code's interrupt notice.
+    /// Idle input. A provider notice or a recent interrupt recorded by the
+    /// tracker can mark a collected transition as interrupted.
     Idle { interrupted: bool },
     /// A prompt only the user answers: `kind` is `approval`, `question` or
     /// `unknown`, with the visible text around it.
@@ -47,7 +50,9 @@ pub struct Tracker {
     codex_frame: u64,
     /// Newly arrived Codex OSC 7501 transitions waiting for the next poll, so fast turns and back-to-back prompts within one
     /// chunk or poll interval are never dropped.
-    codex_pending: VecDeque<Screen>,
+    codex_pending: VecDeque<(u64, Screen)>,
+    /// Output position and time of the latest delivered interrupt key.
+    interrupt: Option<(u64, Instant)>,
     /// Absolute byte offset after the last Codex OSC 7501 report already
     /// processed, preventing duplicate handling across chunk rescans.
     codex_scanned_to: u64,
@@ -72,7 +77,19 @@ impl Tracker {
         !self.codex_pending.is_empty()
     }
     pub fn drain_pending(&mut self) -> impl Iterator<Item = Screen> + '_ {
-        self.codex_pending.drain(..)
+        let interrupt = &mut self.interrupt;
+        self.codex_pending.drain(..).map(move |(end, mut screen)| {
+            if interrupt.is_some_and(|(before, _)| end > before) {
+                apply_interrupt(interrupt, &mut screen);
+            }
+            screen
+        })
+    }
+
+    /// Attribute the next prompt return to a delivered interrupt for up to
+    /// ten seconds. Earlier queued reports cannot consume the interrupt.
+    pub fn interrupt_sent(&mut self, output_end: u64, at: Instant) {
+        self.interrupt = Some((output_end, at));
     }
     /// Absolute offset after the last Codex status report, to tell a report
     /// that follows some event from the one before it.
@@ -142,7 +159,7 @@ impl Tracker {
                 if self.codex_pending.len() >= CODEX_PENDING_MAX {
                     self.codex_pending.pop_front();
                 }
-                self.codex_pending.push_back(screen);
+                self.codex_pending.push_back((abs_end, screen));
             }
         }
     }
@@ -210,9 +227,10 @@ impl Tracker {
             if saw_working {
                 screens_to_apply.push(Screen::Working);
             }
-            if let Some(screen) = current
+            if let Some(mut screen) = current
                 && !(saw_working && matches!(screen, Screen::Working | Screen::Running))
             {
+                apply_interrupt(&mut self.interrupt, &mut screen);
                 screens_to_apply.push(screen);
             }
             return screens_to_apply;
@@ -226,6 +244,15 @@ impl Tracker {
         screens_to_apply
     }
 }
+
+fn apply_interrupt(sent: &mut Option<(u64, Instant)>, screen: &mut Screen) {
+    if let Screen::Idle { interrupted } = screen
+        && let Some((_, at)) = sent.take()
+    {
+        *interrupted |= at.elapsed() < Duration::from_secs(10);
+    }
+}
+
 fn codex_status_screen(status: &codex::Status, observed: &[u8]) -> Screen {
     match status {
         codex::Status::Working => Screen::Working,

@@ -37,6 +37,33 @@ const LISTED_DECLINES: usize = 16;
 /// The longest request name a result repeats from the agent.
 const NAME_BYTES: usize = 128;
 
+/// Why the provider is waiting for input. An empty form alone does not
+/// identify a native approval. This classification never authorizes a reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputKind {
+    Approval,
+    Question,
+}
+
+/// The next input to present. Only the opaque key can settle it.
+#[derive(Clone, Copy)]
+pub struct PendingInput<'a> {
+    pub key: &'a str,
+    pub kind: InputKind,
+    pub request: &'a Request,
+}
+
+impl PendingInput<'_> {
+    /// The provider and operation context included in the elicitation.
+    #[must_use]
+    pub fn message(&self) -> String {
+        self.request.as_value()["params"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 pub struct Error {
@@ -182,9 +209,15 @@ impl Turn {
     }
     #[must_use]
     pub fn first_question(&self) -> Option<(&str, &Request)> {
-        self.questions
-            .first()
-            .map(|(key, _, request)| (key, request))
+        self.pending_input().map(|input| (input.key, input.request))
+    }
+
+    /// Oldest live request with its native origin, before any presentation or clipping.
+    #[must_use]
+    pub fn pending_input(&self) -> Option<PendingInput<'_>> {
+        let (key, source, request) = self.questions.first()?;
+        let kind = source.reply.kind();
+        Some(PendingInput { key, kind, request })
     }
     /// Consume a validated answer once. A withdrawn or repeated key yields no reply.
     pub fn settle(&mut self, key: &str, response: &Response) -> Option<Value> {

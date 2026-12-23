@@ -118,6 +118,28 @@ fn genuine_mcp_forms_and_urls_keep_typed_answers_on_both_hosts() {
 }
 
 #[test]
+fn codex_tool_confirmations_keep_the_mcp_wire_reply() {
+    let mut frame = request_frame(TestKind::Codex, false);
+    frame["params"]["requestedSchema"] = json!({"type":"object","properties":{}});
+    let parse = |f: &Value| parse_for(TestKind::Codex, f, "session", Some("turn")).unwrap();
+    assert_eq!(parse(&frame).0.reply.kind(), InputKind::Question);
+    frame["params"]["_meta"] = json!({"tool_params":{"path":"acme.txt"}});
+    let (source, question) = parse(&frame);
+    assert_eq!(source.reply.kind(), InputKind::Approval);
+    assert!(
+        question.as_value()["params"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("acme.txt")
+    );
+    let answer = json!({"action":"decline"});
+    let response = format_codex_response(&source, &question.answer(&answer).unwrap());
+    assert_eq!(response["result"], answer);
+    frame["params"]["requestedSchema"] = form();
+    assert_eq!(parse(&frame).0.reply.kind(), InputKind::Question);
+}
+
+#[test]
 fn native_approvals_apply_to_the_exact_operation_once() {
     let codex = json!({"id":8,"method":"item/commandExecution/requestApproval","params":{
         "threadId":"session","turnId":"turn","cwd":"/workspace","command":"printf Acme"}});
@@ -376,15 +398,20 @@ fn completion_retires_parked_questions_and_survives_connection_teardown() {
             measure: false,
         },
     );
+    let mut form = request_frame(TestKind::Claude, false);
+    form["request"]["requested_schema"] = json!({"type":"object", "properties":{}});
     for frame in [
         json!({"type":"control_response","response":{"request_id":init["request_id"],"subtype":"success"}}),
         json!({"type":"system","subtype":"init","session_id":"session"}),
-        request_frame(TestKind::Claude, true),
+        form,
     ] {
         turn.advance(Some(&frame), Instant::now(), |_| Ok(()))
             .expect("handshake");
     }
-    assert!(turn.first_question().is_some());
+    let pending = turn.pending_input().unwrap();
+    assert_eq!(pending.kind, InputKind::Question);
+    assert!(pending.message().contains("Choose settings"));
+    assert_eq!(turn.first_question().unwrap().0, pending.key);
     let result = json!({"type":"result","session_id":"session","is_error":false,"subtype":"success","result":"done"});
     assert_eq!(
         turn.advance(Some(&result), Instant::now(), |_| Ok(()))

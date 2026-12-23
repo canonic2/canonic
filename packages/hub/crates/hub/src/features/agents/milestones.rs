@@ -382,85 +382,44 @@ impl TaskWatch {
 
 pub(crate) use canonic_agent_kit::terminal::stream::Screen;
 
-/// Turns successive screens into milestones, so one prompt or one turn
-/// yields one milestone however often it redraws.
+/// Maps the terminal observer's changes to this execution's journal.
 #[derive(Debug, Default)]
-pub(crate) struct ScreenWatch {
-    asking: Option<(&'static str, Option<String>)>,
-    working: bool,
-    unknown: Option<&'static str>,
-    /// How long the terminal had been silent at the last `agent.stalled`.
-    stalled: Option<Duration>,
-}
+pub(crate) struct ScreenWatch(canonic_agent_kit::terminal::ScreenWatch);
 
 impl ScreenWatch {
-    /// Reports a terminal that is `silent` when its agent should be drawing,
-    /// again each time the silence has doubled, so a follower that starts
-    /// late or ignores the first one still hears of it.
     pub(crate) fn silence(&mut self, silent: Option<Duration>) -> Option<Event> {
-        let Some(silent) = silent else {
-            self.stalled = None;
-            return None;
-        };
-        if self.stalled.is_some_and(|reported| silent < reported * 2) {
-            return None;
-        }
-        self.stalled = Some(silent);
+        let elapsed = self.0.silence(silent)?;
         Some(Event::new(
             "agent.stalled",
             Source::Terminal,
-            json!({"silent_seconds": silent.as_secs()}),
+            json!({"silent_seconds": elapsed.as_secs()}),
         ))
     }
 
     pub(crate) fn update(&mut self, screen: Screen) -> Vec<Event> {
-        let mut events = Vec::new();
-        let terminal = |kind, fields| Event::new(kind, Source::Terminal, fields);
-        let replaced = matches!((&self.asking, &screen),
-            (Some((old_kind, old_id)), Screen::Attention { kind, id, .. })
-                if old_kind != kind || (id.is_some() && old_id.is_some() && id != old_id));
-        if self.asking.is_some()
-            && (replaced || matches!(screen, Screen::Idle { .. } | Screen::Working))
-        {
-            self.asking = None;
-            events.push(terminal("agent.input_resolved", json!({})));
-        }
-        match screen {
-            Screen::Attention { kind, id, excerpt } => {
-                self.unknown = None;
-                if self.asking.is_none() {
-                    self.asking = Some((kind, id));
-                    events.push(terminal(
-                        "agent.needs_input",
-                        json!({"kind": kind, "excerpt": excerpt}),
-                    ));
-                }
-            }
-            Screen::Working | Screen::Running => {
-                self.unknown = None;
-                self.working = true;
-            }
-            Screen::Idle { interrupted } => {
-                self.unknown = None;
-                if std::mem::take(&mut self.working) {
-                    // The screen cannot tell a completed turn from a failed
-                    // one, so only the interrupt notice is reported.
-                    let outcome = if interrupted {
-                        "interrupted"
-                    } else {
-                        "unknown"
-                    };
-                    events.push(terminal("agent.turn_settled", json!({"outcome": outcome})));
-                }
-            }
-            Screen::Unknown(reason) => {
-                if self.unknown != Some(reason) {
-                    self.unknown = Some(reason);
-                    events.push(terminal("agent.unknown", json!({"reason": reason})));
-                }
-            }
-        }
-        events
+        use canonic_agent_kit::terminal::Transition;
+        self.0
+            .update(screen)
+            .into_iter()
+            .map(|change| {
+                let (kind, fields) = match change {
+                    Transition::InputResolved => ("agent.input_resolved", json!({})),
+                    Transition::NeedsInput { kind, excerpt, .. } => {
+                        ("agent.needs_input", json!({"kind":kind,"excerpt":excerpt}))
+                    }
+                    Transition::TurnSettled { interrupted } => {
+                        let outcome = if interrupted {
+                            "interrupted"
+                        } else {
+                            "unknown"
+                        };
+                        ("agent.turn_settled", json!({"outcome":outcome}))
+                    }
+                    Transition::Unknown(reason) => ("agent.unknown", json!({"reason":reason})),
+                };
+                Event::new(kind, Source::Terminal, fields)
+            })
+            .collect()
     }
 }
 
@@ -659,27 +618,11 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_terminal_is_reported_again_as_its_silence_doubles() {
+    fn a_stall_reports_the_duration_in_seconds() {
         let mut watch = ScreenWatch::default();
-        let mut reported = |seconds: &[u64]| -> Vec<u64> {
-            seconds
-                .iter()
-                .filter_map(|seconds| {
-                    let silent = (*seconds > 0).then(|| Duration::from_secs(*seconds));
-                    watch.silence(silent)
-                })
-                .map(|event| {
-                    assert_eq!(event.kind, "agent.stalled");
-                    event.fields["silent_seconds"].as_u64().unwrap()
-                })
-                .collect()
-        };
-        assert_eq!(
-            reported(&[0, 120, 121, 239, 240, 479, 480]),
-            [120, 240, 480]
-        );
-        // Output ends the stall, so the next one starts over.
-        assert_eq!(reported(&[0, 120]), [120]);
+        let event = watch.silence(Some(Duration::from_secs(120))).unwrap();
+        assert_eq!(event.kind, "agent.stalled");
+        assert_eq!(event.fields["silent_seconds"], 120);
     }
 
     #[test]

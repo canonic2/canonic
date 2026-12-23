@@ -28,6 +28,25 @@ pub fn is_id(id: &str) -> bool {
         })
 }
 
+/// A host-selected conversation for an interactive Claude Code launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conversation<'a> {
+    New(&'a str),
+    Resume(&'a str),
+}
+
+impl Conversation<'_> {
+    /// Launch arguments only for a valid session ID. The host is responsible
+    /// for selecting an authorized session in the right profile and folder.
+    #[must_use]
+    pub fn arguments(self) -> Option<[String; 2]> {
+        match self {
+            Self::New(id) => is_id(id).then(|| start(id)),
+            Self::Resume(id) => is_id(id).then(|| resume(id)),
+        }
+    }
+}
+
 /// The arguments that start a conversation with the ID `id`.
 #[must_use]
 pub fn start(id: &str) -> [String; 2] {

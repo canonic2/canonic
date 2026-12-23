@@ -1,9 +1,10 @@
 //! Poll-driven PTY sessions. Bound each drain so an active spinner cannot starve a stop.
 use super::{Agent, Owned, error};
 use crate::{
+    claude::session::Conversation,
     runtime::{Input, MESSAGE_BYTES, NotReady, Provider, Result},
     terminal::{
-        TerminalBusy,
+        AnswerKey, Question, ScreenWatch, TerminalBusy, Transition,
         stream::{Screen, Tracker},
         submission, terminal_invocation,
     },
@@ -16,10 +17,13 @@ use nix::{
 use pty_process::blocking::{self, Pty};
 use std::{
     io::{self, Read, Write},
+    num::NonZeroU16,
     os::fd::AsFd,
     time::{Duration, Instant},
 };
 
+const ROWS: u16 = 40;
+const COLUMNS: u16 = 120;
 const HISTORY: usize = 64 * 1024;
 
 /// A local terminal with exclusive input. Poll regularly to drain the PTY.
@@ -31,6 +35,7 @@ pub struct Terminal {
     master: Pty,
     child: Option<Owned>,
     tracker: Tracker,
+    display: Option<vt100::Parser>,
     bytes: Vec<u8>,
     base: u64,
     changed: Option<Instant>,
@@ -44,6 +49,25 @@ impl Agent {
     /// # Errors
     /// Refuses providers without a readiness signal. Returns launch and PTY errors.
     pub fn start(&self) -> Result<Terminal> {
+        self.open(None)
+    }
+
+    /// Start or resume a named Claude Code terminal. The caller authorizes
+    /// the session, selects its profile and checkout and excludes concurrent use.
+    ///
+    /// # Errors
+    /// Refuses another provider or a malformed ID. Returns launch and PTY errors.
+    pub fn start_claude_session(&self, conversation: Conversation<'_>) -> Result<Terminal> {
+        if self.provider != Provider::Claude {
+            return Err(error("agent_capability", "Expected a Claude Code terminal"));
+        }
+        let args = conversation
+            .arguments()
+            .ok_or_else(|| error("invocation", "Invalid Claude Code session ID"))?;
+        self.open(Some(args))
+    }
+
+    fn open(&self, conversation: Option<[String; 2]>) -> Result<Terminal> {
         if !self.provider.observable() {
             return Err(error(
                 "agent_capability",
@@ -59,12 +83,15 @@ impl Agent {
         )?;
         let (master, slave) = blocking::open().map_err(io::Error::other)?;
         master
-            .resize(pty_process::Size::new(40, 120))
+            .resize(pty_process::Size::new(ROWS, COLUMNS))
             .map_err(io::Error::other)?;
         fcntl(&master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).map_err(io::Error::from)?;
         // The PTY child must lead its own session. Setting a process group
         // before setsid would prevent acquiring the slave as its controlling tty.
         command.args(&args.argv[1..]);
+        if let Some(arguments) = conversation {
+            command.args(arguments);
+        }
         let child = Owned(
             blocking::Command::from(command)
                 .spawn(slave)
@@ -76,6 +103,13 @@ impl Agent {
             _settings: self.settings.clone(),
             master,
             tracker: Tracker::new(self.provider.report_grace(Instant::now())),
+            display: self.provider.screen().map(|_| {
+                vt100::Parser::new(
+                    NonZeroU16::new(ROWS).expect("positive rows"),
+                    NonZeroU16::new(COLUMNS).expect("positive columns"),
+                    0,
+                )
+            }),
             bytes: Vec::new(),
             base: 0,
             changed: None,
@@ -92,6 +126,13 @@ impl Terminal {
     }
 
     fn input(&self) -> Input<'_> {
+        Input {
+            question: self.question().is_some(),
+            ..self.snapshot()
+        }
+    }
+
+    fn snapshot(&self) -> Input<'_> {
         Input {
             provider: self.provider,
             tracker: &self.tracker,
@@ -113,6 +154,9 @@ impl Terminal {
             match self.master.read(&mut block) {
                 Ok(0) => return self.closed(),
                 Ok(n) => {
+                    if let Some(display) = &mut self.display {
+                        display.process(&block[..n]);
+                    }
                     let before = self.bytes.len();
                     self.bytes.extend_from_slice(&block[..n]);
                     self.tracker
@@ -154,10 +198,84 @@ impl Terminal {
     /// # Errors
     /// Returns an error on terminal closure or failed reads.
     pub fn poll(&mut self) -> Result<Option<Screen>> {
+        self.read_screen().map(|(screen, _)| screen)
+    }
+
+    fn read_screen(&mut self) -> Result<(Option<Screen>, Option<Question>)> {
         if !self.drain()? || self.awaiting_output {
-            return Ok(None);
+            return Ok((None, None));
         }
-        Ok(self.input().screen(Instant::now()))
+        let question = self.question();
+        let screen = self
+            .snapshot()
+            .screen_with_question(Instant::now(), question.as_ref());
+        Ok((screen, question))
+    }
+
+    /// Drain changes since the last observation, including fast status reports
+    /// between polls. Keep the same watch for this terminal's lifetime.
+    ///
+    /// # Errors
+    /// Returns an error on terminal closure or failed reads.
+    pub fn observe(&mut self, watch: &mut ScreenWatch) -> Result<Vec<Transition>> {
+        let current = self.poll()?;
+        Ok(self
+            .tracker
+            .collect(self.provider, current, false)
+            .into_iter()
+            .flat_map(|screen| watch.update(screen))
+            .collect())
+    }
+
+    /// Latest rendered choice question. Poll first. This snapshot never authorizes input.
+    #[must_use]
+    pub fn question(&self) -> Option<Question> {
+        let screen = self.display.as_ref()?.screen();
+        let text = screen
+            .rows(0, screen.size().1.get())
+            .map(|mut row| {
+                row.truncate(row.trim_end().len());
+                row
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.provider.screen()?.question(&text)
+    }
+
+    /// Submit one named choice. Only sends Enter on a settled, matching highlight.
+    /// Success reports delivery. Observe subsequent screens to establish the outcome.
+    ///
+    /// # Errors
+    /// Refuses missing, changing or ambiguous choices. Stops on a failed write or redraw.
+    pub fn answer(&mut self, id: &str, label: &str) -> Result<()> {
+        let mut shown = self.current_question()?;
+        let mut answer = shown
+            .answer(id, label)
+            .map_err(|reason| error("agent_question", &reason.to_string()))?;
+        loop {
+            match answer.step(&shown) {
+                Some(AnswerKey::Submit(key)) => return self.deliver(key),
+                Some(AnswerKey::Move(key)) => self.deliver(key)?,
+                None => {
+                    return Err(error(
+                        "agent_answer_unconfirmed",
+                        "The choice was not confirmed",
+                    ));
+                }
+            }
+            self.wait(crate::runtime::QUIET * 3)?;
+            shown = self.current_question()?;
+        }
+    }
+
+    fn current_question(&mut self) -> Result<Question> {
+        if let (Some(Screen::Attention { .. }), Some(shown)) = self.read_screen()? {
+            return Ok(shown);
+        }
+        Err(error(
+            "agent_question_missing",
+            "No settled choice question",
+        ))
     }
 
     /// Wait until idle or attention is required. On timeout return the current screen.
@@ -204,7 +322,13 @@ impl Terminal {
         match self.input().ready(Instant::now()) {
             Ok(()) => Ok(false),
             Err(NotReady::Screen(TerminalBusy::Working)) => {
-                self.deliver(b"\x1b")?;
+                let key = self
+                    .provider
+                    .interrupt_key()
+                    .ok_or_else(|| error("agent_capability", "Interrupt unavailable"))?;
+                let end = self.base + self.bytes.len() as u64;
+                self.deliver(key)?;
+                self.tracker.interrupt_sent(end, Instant::now());
                 Ok(true)
             }
             Err(reason) => Err(error("agent_busy", reason.state())),
