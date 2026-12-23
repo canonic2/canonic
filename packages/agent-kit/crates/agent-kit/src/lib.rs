@@ -20,6 +20,8 @@ pub mod permissions;
 mod preflight;
 #[cfg(feature = "relay")]
 pub mod relay;
+#[cfg(feature = "runtime")]
+pub mod runtime;
 #[cfg(feature = "sessions")]
 pub use canonic_agent_kit_sessions as sessions;
 #[cfg(feature = "skills")]

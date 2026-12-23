@@ -71,7 +71,7 @@ and lint settings. Each member lives under `crates/`. Local consumers point to
 
 | Crate | Owns |
 | --- | --- |
-| [canonic-agent-kit](crates/agent-kit/src/lib.rs) | Registration, configuration, publication, terminals, relays, control and the public feature exports |
+| [canonic-agent-kit](crates/agent-kit/src/lib.rs) | Registration, configuration, publication, coding agent runtime, terminals, relays, control and public feature exports |
 | [canonic-agent-kit-core](crates/agent-kit-core/src/lib.rs) | `Scope` and host IDs and names used in more than one crate |
 | [canonic-agent-kit-sessions](crates/agent-kit-sessions/src/lib.rs) | Model connections, conversation state and child process lifetime |
 | [canonic-agent-kit-skills](crates/agent-kit-skills/src/lib.rs) | Rendering and selecting native skill files and readers |
@@ -117,7 +117,8 @@ Start with [Cursor](crates/agent-kit/src/agents/cursor.rs) for MCP configuration
    reuse `PROVIDER.launch` in `HOST` and add the variant to `providers!` in
    [terminal/provider.rs](crates/agent-kit/src/terminal/provider.rs). Specify client names,
    trust, resume, observation and relay protocol explicitly. Keep authorization
-   and process lifetime in the caller.
+   in the caller. The runtime shares the protocol pump and input checks between
+   local and externally supervised launches.
 5. Add a native entry fixture and a refusal case in
    [hosts/tests.rs](crates/agent-kit/src/hosts/tests.rs). For CLI and relay adapters, check
    exact arguments, client identity and supported interactions in
@@ -128,5 +129,6 @@ feature tests for adapters that also launch a CLI or relay a turn.
 
 ```sh
 cargo nextest run --locked -p canonic-agent-kit --lib -E 'test(/^(hosts|entries|permissions)::/)'
+cargo nextest run --locked -p canonic-agent-kit --features runtime --test runtime
 cargo nextest run --locked --all-features --lib -E 'test(/^(terminal|relay)::/)'
 ```

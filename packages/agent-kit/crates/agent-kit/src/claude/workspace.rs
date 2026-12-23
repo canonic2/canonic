@@ -5,6 +5,8 @@ use crate::{Error, Result};
 use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeSet,
+    io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -26,6 +28,63 @@ impl Servers {
         approved.retain(|name| !withheld.contains(name));
         json!({"enabledMcpjsonServers":approved,"disabledMcpjsonServers":withheld})
     }
+}
+
+/// A private launch overlay. Retain `files` until the process exits.
+/// With no review, project settings and project MCP servers are excluded.
+pub struct LaunchSettings {
+    checkout: PathBuf,
+    pub arguments: Vec<String>,
+    pub files: Option<tempfile::TempDir>,
+}
+
+impl LaunchSettings {
+    /// The checkout whose native decisions were consulted.
+    #[must_use]
+    pub fn checkout(&self) -> &Path {
+        &self.checkout
+    }
+}
+
+/// Prepare reviewed MCP settings, honoring both profile and checkout rejections.
+/// Never write workspace trust here. The caller decides if that is authorized.
+///
+/// # Errors
+/// Returns an error when the private settings file cannot be prepared.
+pub fn launch_settings<E>(
+    checkout: &Path,
+    mut rejected: BTreeSet<String>,
+    read: impl FnMut(&Path, &Path) -> std::result::Result<Option<Vec<u8>>, E>,
+    review: impl FnOnce() -> Option<Servers>,
+) -> Result<LaunchSettings> {
+    let Some(servers) = workspace_rejections(checkout, &mut rejected, read)
+        .ok()
+        .and_then(|()| review())
+    else {
+        return Ok(LaunchSettings {
+            checkout: checkout.to_owned(),
+            arguments: isolated_arguments(),
+            files: None,
+        });
+    };
+    let files = tempfile::Builder::new()
+        .prefix("agent-claude-config-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let settings = files.path().join("settings.json");
+    let contents =
+        serde_json::to_vec(&servers.settings(&rejected)).map_err(std::io::Error::other)?;
+    std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&settings)?
+        .write_all(&contents)?;
+    Ok(LaunchSettings {
+        checkout: checkout.to_owned(),
+        arguments: settings_arguments(&settings)?,
+        files: Some(files),
+    })
 }
 
 pub const PROFILE_ENV: [&str; 2] = ["HOME", "CLAUDE_CONFIG_DIR"];

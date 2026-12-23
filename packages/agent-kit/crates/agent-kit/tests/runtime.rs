@@ -1,0 +1,408 @@
+//! Exercise the public runtime through real private streams, a PTY and child processes.
+#![cfg(all(unix, feature = "runtime"))]
+
+use canonic_agent_kit::{
+    claude::workspace::{Servers, launch_settings},
+    events::{Activity, Event},
+    runtime::{Agent, Provider, Run, RunResult},
+    terminal::stream::Screen,
+    usage::Outcome,
+};
+use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+
+const LIMIT: Duration = Duration::from_secs(5);
+
+fn agent(provider: Provider, body: &str) -> (TempDir, Agent) {
+    let folder = tempfile::tempdir().expect("create agent fixture directory");
+    let root = folder
+        .path()
+        .canonicalize()
+        .expect("resolve absolute checkout");
+    let program = root.join("acme");
+    fs::write(
+        &program,
+        format!("#!/bin/sh\nset -eu\necho $$ > child.pid\n{body}\n"),
+    )
+    .expect("write fixture executable");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700))
+        .expect("mark fixture executable");
+    (folder, Agent::new(provider, program, root))
+}
+
+fn assert_reaped(dir: &Path) {
+    let pid = fs::read_to_string(dir.join("child.pid")).expect("read fixture pid");
+    assert_eq!(
+        kill(
+            Pid::from_raw(pid.trim().parse().expect("parse fixture pid")),
+            None
+        ),
+        Err(Errno::ESRCH)
+    );
+}
+
+fn finish(mut run: Run) -> RunResult {
+    let start = Instant::now();
+    while start.elapsed() < LIMIT {
+        if let Some(result) = run
+            .poll(Duration::from_millis(100))
+            .expect("poll foreground turn")
+        {
+            return result;
+        }
+    }
+    panic!("turn did not finish")
+}
+
+const ASK: &str = r#"
+[ "$ACME_PROFILE" = "test" ]
+[ "$1" = "-p" ]
+read -r init
+echo '{"type":"control_response","response":{"request_id":"initialize","subtype":"success"}}'
+read -r prompt
+case "$prompt" in *Review*) ;; *) exit 3 ;; esac
+echo '{"type":"system","subtype":"init","session_id":"acme"}'
+echo '{"type":"control_request","request_id":"approve","request":{"subtype":"can_use_tool","tool_name":"Read","input":{"file":"example"}}}'
+read -r answer
+case "$answer" in *'"behavior":"deny"'*) ;; *) exit 4 ;; esac
+echo '{"type":"result","session_id":"acme","is_error":false,"subtype":"success","result":"declined","usage":{"input_tokens":8,"output_tokens":2}}'
+"#;
+
+fn pending() -> (TempDir, Run, String) {
+    let (dir, agent) = agent(Provider::Claude, ASK);
+    let mut run = agent
+        .env("ACME_PROFILE", "test")
+        .run("Review")
+        .expect("start approval fixture");
+    let start = Instant::now();
+    while start.elapsed() < LIMIT {
+        assert!(
+            run.poll(Duration::from_millis(100))
+                .expect("wait for approval")
+                .is_none()
+        );
+        if let Some((key, _)) = run.turn().first_question() {
+            let key = key.to_owned();
+            return (dir, run, key);
+        }
+    }
+    panic!("expected approval")
+}
+
+#[test]
+fn approval_is_validated_and_delivered_once_and_usage_survives_exit() {
+    let (dir, mut run, key) = pending();
+    assert!(run.answer(&key, &json!({"action":"unknown"})).is_err());
+    assert!(run.questions().is_some());
+    let decline = json!({"action":"decline"});
+    assert!(run.answer(&key, &decline).unwrap());
+    assert!(!run.answer(&key, &decline).unwrap());
+    let result = finish(run);
+    assert_eq!(result.text, "declined");
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.tokens.input, Some(8));
+    assert!(result.continuation.is_none());
+    assert_reaped(dir.path());
+}
+
+#[test]
+fn cancelling_or_dropping_a_parked_approval_reaps_the_child() {
+    for cancel in [true, false] {
+        let (dir, run, _) = pending();
+        if cancel {
+            run.cancel();
+        } else {
+            drop(run);
+        }
+        assert_reaped(dir.path());
+    }
+}
+
+#[test]
+fn acp_follow_up_keeps_the_session_and_launch_configuration() {
+    let (dir, agent) = agent(
+        Provider::Gemini,
+        r#"
+read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}'
+read -r request
+if [ -f started ]; then
+    case "$request" in *session/load*acme*) ;; *) exit 2 ;; esac
+    echo '{"jsonrpc":"2.0","id":2,"result":null}'
+else
+    case "$request" in *session/new*) ;; *) exit 3 ;; esac
+    echo started > started
+    echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acme"}}'
+fi
+read -r prompt
+case "$prompt" in *Follow*) answer="second" ;; *) answer="first" ;; esac
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acme","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"'"$answer"'"}}}}'
+echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+"#,
+    );
+    let first = finish(agent.run("Hello").unwrap());
+    assert_eq!(first.text, "first");
+    let second = finish(first.continuation.unwrap().run("Follow up").unwrap());
+    assert_eq!(second.text, "second");
+    assert_reaped(dir.path());
+}
+
+#[test]
+fn closing_only_stdout_ends_the_turn_even_with_an_open_input() {
+    let (dir, agent) = agent(Provider::Claude, "read -r init\nexec 1>&-\nread -r next");
+    let mut run = agent.run("Hello").unwrap();
+    assert_eq!(run.poll(LIMIT).err().unwrap().code, "agent_disconnected");
+    assert_reaped(dir.path());
+}
+
+#[test]
+fn corrupt_output_ends_the_turn_and_cannot_trigger_another_delivery() {
+    let (dir, agent) = agent(
+        Provider::Claude,
+        "read -r init\necho malformed\nread -r next",
+    );
+    let mut run = agent.run("Hello").unwrap();
+    assert_eq!(run.poll(LIMIT).err().unwrap().code, "agent_protocol");
+    assert!(run.poll(Duration::ZERO).is_err());
+    assert_reaped(dir.path());
+}
+
+#[test]
+fn terminal_waits_for_idle_and_never_submits_text_to_a_choice() {
+    let (dir, agent) = agent(
+        Provider::Codex,
+        r#"
+[ -t 0 ] && [ -t 1 ] || exit 2
+printf "Acme controlling tty" > /dev/tty
+printf '\033]7501;state=idle:app=codex\007'
+read -r message
+case "$message" in *Review*) ;; *) exit 3 ;; esac
+printf '\033]7501;state=blocked:kind=permission:app=codex\007'
+read -r never
+"#,
+    );
+    let mut terminal = agent.start().unwrap();
+    assert!(matches!(
+        terminal.wait(LIMIT).unwrap(),
+        Some(Screen::Idle { .. })
+    ));
+    assert!(String::from_utf8_lossy(terminal.output().1).contains("Acme controlling tty"));
+    assert!(!terminal.interrupt().unwrap());
+    terminal.message("Review").unwrap();
+    assert!(matches!(
+        terminal.wait(LIMIT).unwrap(),
+        Some(Screen::Attention { .. })
+    ));
+    assert_eq!(terminal.message("Continue").unwrap_err().code, "agent_busy");
+    assert!(terminal.interrupt().is_err());
+    terminal.stop();
+    assert_reaped(dir.path());
+}
+
+#[test]
+fn large_terminal_paste_survives_a_slow_reader_without_replay() {
+    let (dir, agent) = agent(
+        Provider::Codex,
+        r#"
+stty -echo -icanon min 1
+printf '\033]7501;state=idle:app=codex\007'
+sleep 1
+read -r message
+[ "${#message}" -eq 32780 ]
+printf '\033]7501;state=idle:app=codex\007'
+read -r never
+"#,
+    );
+    let mut terminal = agent.env("PATH", "/usr/bin:/bin").start().unwrap();
+    assert!(matches!(
+        terminal.wait(LIMIT).unwrap(),
+        Some(Screen::Idle { .. })
+    ));
+    terminal.message(&"x".repeat(32 * 1024)).unwrap();
+    assert!(matches!(
+        terminal.wait(LIMIT).unwrap(),
+        Some(Screen::Idle { .. })
+    ));
+    terminal.stop();
+    assert_reaped(dir.path());
+}
+
+#[test]
+fn choice_during_backpressure_prevents_the_submitting_enter() {
+    let (dir, agent) = agent(
+        Provider::Codex,
+        r"
+stty -echo -icanon min 1
+printf '\033]7501;state=idle:app=codex\007'
+dd bs=1 count=1 >/dev/null 2>/dev/null
+printf '\033]7501;state=blocked:kind=permission:app=codex\007'
+sleep 1
+read -r rest
+echo submitted > unexpected
+",
+    );
+    let mut terminal = agent.env("PATH", "/usr/bin:/bin").start().unwrap();
+    assert!(matches!(
+        terminal.wait(LIMIT).unwrap(),
+        Some(Screen::Idle { .. })
+    ));
+    let failure = terminal.message(&"x".repeat(32 * 1024)).unwrap_err();
+    assert_eq!(failure.code, "agent_delivery_unknown");
+    assert!(String::from_utf8_lossy(terminal.output().1).contains("state=blocked"));
+    assert!(!dir.path().join("unexpected").exists());
+    assert_reaped(dir.path());
+}
+
+#[test]
+fn stopping_a_busy_pty_does_not_require_the_caller_to_drain_it() {
+    let (dir, agent) = agent(
+        Provider::Codex,
+        r"
+exec > /dev/tty
+echo ready > ready
+while :; do printf '%1024s' x; done
+",
+    );
+    let terminal = agent.start().unwrap();
+    let start = Instant::now();
+    while !dir.path().join("ready").exists() {
+        assert!(start.elapsed() < LIMIT);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let stop = Instant::now();
+    terminal.stop();
+    assert!(stop.elapsed() < LIMIT);
+    assert_reaped(dir.path());
+}
+
+#[test]
+fn large_foreground_prompt_tolerates_a_slow_reader() {
+    let (dir, agent) = agent(
+        Provider::Claude,
+        r#"
+read -r init
+echo '{"type":"control_response","response":{"request_id":"initialize","subtype":"success"}}'
+/bin/sleep 1
+read -r prompt
+case "$prompt" in *END*) ;; *) exit 2 ;; esac
+echo '{"type":"system","subtype":"init","session_id":"acme"}'
+echo '{"type":"result","session_id":"acme","is_error":false,"subtype":"success","result":"ok"}'
+"#,
+    );
+    let prompt = "x".repeat(128 * 1024 - 3) + "END";
+    assert_eq!(finish(agent.run(prompt).unwrap()).text, "ok");
+    assert_reaped(dir.path());
+}
+
+#[test]
+fn interrupt_keeps_the_terminal_alive_for_another_turn() {
+    let (dir, agent) = agent(
+        Provider::Codex,
+        r#"
+stty -echo -icanon min 1
+printf '\033]7501;state=working:app=codex\007'
+key=$(dd bs=1 count=1 2>/dev/null)
+[ "$key" = "$(printf '\033')" ]
+printf '\033]7501;state=idle:app=codex\007'
+read -r message
+case "$message" in *Next*) ;; *) exit 2 ;; esac
+printf '\033]7501;state=idle:app=codex\007'
+read -r never
+"#,
+    );
+    let mut terminal = agent.env("PATH", "/usr/bin:/bin").start().unwrap();
+    let start = Instant::now();
+    while terminal.wait(Duration::from_millis(20)).unwrap() != Some(Screen::Working) {
+        assert!(start.elapsed() < LIMIT);
+    }
+    assert!(terminal.interrupt().unwrap());
+    assert!(matches!(
+        terminal.wait(LIMIT).unwrap(),
+        Some(Screen::Idle { .. })
+    ));
+    terminal.message("Next").unwrap();
+    assert!(matches!(
+        terminal.wait(LIMIT).unwrap(),
+        Some(Screen::Idle { .. })
+    ));
+    terminal.stop();
+    assert_reaped(dir.path());
+}
+
+#[test]
+fn invalid_launch_input_and_unobservable_terminals_never_spawn() {
+    let (dir, agent) = agent(Provider::Gemini, "exit 0");
+    assert!(agent.start().is_err());
+    assert!(agent.run("   ").is_err());
+    assert!(agent.model("bad\nmodel").run("Review").is_err());
+    assert!(!dir.path().join("child.pid").exists());
+}
+
+#[test]
+fn claude_launch_honors_denials_and_isolates_an_unreviewable_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = || {
+        Some(Servers {
+            approved: ["profile", "local", "allowed"].map(String::from).into(),
+            ..Servers::default()
+        })
+    };
+    let overlay = launch_settings(
+        dir.path(),
+        ["profile".into()].into(),
+        |_, _| Ok::<_, ()>(Some(br#"{"disabledMcpjsonServers":["local"]}"#.to_vec())),
+        review,
+    )
+    .unwrap();
+    let path = overlay.files.as_ref().unwrap().path().join("settings.json");
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(settings["enabledMcpjsonServers"], json!(["allowed"]));
+    assert_eq!(
+        settings["disabledMcpjsonServers"],
+        json!(["local", "profile"])
+    );
+    let other = tempfile::tempdir().unwrap();
+    assert!(
+        Agent::new(Provider::Claude, "/bin/false", other.path())
+            .claude_settings(overlay)
+            .is_err()
+    );
+    assert!(!path.exists());
+    let isolated = launch_settings(dir.path(), BTreeSet::new(), |_, _| Err(()), review).unwrap();
+    assert!(isolated.files.is_none());
+    assert!(
+        isolated
+            .arguments
+            .iter()
+            .any(|arg| arg == "--strict-mcp-config")
+    );
+}
+
+#[test]
+fn native_child_stop_and_restart_keep_the_same_identity() {
+    for (name, stopped) in [("SubagentStop", true), ("SubagentStart", false)] {
+        let event: Event = serde_json::from_value(json!({
+            "session_id":"acme", "hook_event_name": name, "agent_id":"child", "agent_type":"Explore"
+        }))
+        .unwrap();
+        assert_eq!(
+            event.activity(),
+            Activity::Subagent {
+                id: "child",
+                stopped,
+                kind: Some("Explore"),
+                model: None
+            }
+        );
+    }
+}

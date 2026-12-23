@@ -33,6 +33,62 @@ Use `host.destination_file(root, home, agent_homes, scope)` to resolve the
 path, server key and format, including existing alternate files. Neither call
 writes configuration. Check terminal, relay and skill support separately.
 
+## Run a coding agent
+
+Enable `runtime` on `canonic-agent-kit`. On Unix, `Agent` starts the selected
+executable directly in an absolute checkout. Choose both paths from trusted
+application settings. The child starts with an empty environment. Supply
+the profile, PATH and other variables it needs explicitly. The runtime
+doesn't sandbox the process.
+
+```rust
+use canonic_agent_kit::runtime::{Agent, Provider, Result, RunResult};
+use std::{path::Path, time::Duration};
+
+fn review(cli: &Path, checkout: &Path, home: &Path) -> Result<RunResult> {
+    let agent = Agent::new(Provider::Claude, cli, checkout)
+        .env("HOME", home)
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin");
+    let mut run = agent.run("Review the staged changes")?;
+    loop {
+        if let Some(result) = run.poll(Duration::from_millis(100))? {
+            return Ok(result);
+        }
+        if run.questions().is_some() {
+            // This unattended example has no authorized approver.
+            run.cancel();
+            return Err(std::io::Error::other("Review needs input").into());
+        }
+    }
+}
+```
+
+Run this blocking loop on a worker. Inspect `progress()` and `questions()`
+between polls. A workflow can park this step while other steps run. Keep
+polling for withdrawals, completion and disconnects. Present each request to
+the authorized approver. Pass the key and their MCP elicitation response
+to `answer`. It validates before consuming the key. A stale key returns
+`false`. Stop on protocol failure or uncertain delivery.
+
+Check the result's `outcome`, text, token counts and coverage. When the
+provider offers a continuation, `continuation.run("Review the fix")` starts
+a follow-up with the same program, model, environment and checkout. Recheck
+authorization before continuing. The application owns deadlines and retries.
+Dropping or cancelling a run ends its process group and reaps the direct child.
+Descendants that create a separate process group need external supervision.
+
+## Keep a terminal open
+
+For Claude Code and Codex on Unix, call `agent.start()?` to open a private
+PTY. Poll regularly to drain it. `wait(duration)` returns early for an idle
+screen or a prompt that needs attention. Check the returned screen even on
+timeout. Only send `message(text)` when idle. A message write confirms
+delivery to the terminal. Wait for the next idle screen to observe completion. `interrupt()` sends
+Escape on a visibly working screen and leaves the session open. It refuses
+ambiguous screens and choice prompts. Use `stop()` to end the session.
+The most recent 64 KiB of untrusted output is available through `output()`.
+Use foreground turns for structured approvals and results.
+
 ## Prepare a terminal launch
 
 Enable the `terminal` feature to build an argument vector. This example
@@ -66,6 +122,7 @@ An attention screen tells you when to ask the operator for help.
 | Cargo feature | What it provides |
 | --- | --- |
 | `terminal` | CLI invocation, workspace trust helpers and incremental terminal observations |
+| `runtime` | Shared foreground driver and terminal readiness, plus Unix process and PTY ownership |
 | `relay` | A foreground turn over Claude Code stream JSON, Codex app-server or ACP for Gemini CLI, Antigravity, Copilot CLI and OpenCode |
 | `control` | Connected Codex thread control on Unix, Codex hook review and snapshots on macOS, and exact Claude transcript reads on Unix |
 | `native-mcp` | Claude Code and Codex configuration conversion and editing, plus Claude Code OAuth capability and callback checks |
@@ -80,7 +137,16 @@ The facade exposes `core` without a feature flag and keeps `Scope` at the crate
 root. Enabling `sessions`, `skills` or `lint` makes that component available
 under its existing module name, for example `canonic_agent_kit::skills::Adapter`.
 
-## Drive one foreground turn
+## Use your own supervisor
+
+The `runtime` feature includes `relay` and `terminal`. For an existing
+supervisor, implement `runtime::Transport`. Start `runtime::Frames` on
+the private output, use `runtime::send` for initialization and responses,
+and call `runtime::drive` for each poll. Close the stream before joining
+the reader. Use `runtime::Input` over a terminal tracker to share the
+same screen and input checks.
+
+For lower-level control, the `relay` feature alone exposes the protocol.
 
 1. Select a `terminal::Provider`. Use `relay::launch_arguments` to prepare its
    arguments and launch it in the authorized checkout with private pipes.
@@ -109,15 +175,20 @@ Discard the proposed entry on error. For Codex, check `codex_inherited`
 before publishing project settings that could broaden user grants.
 
 On Unix, `claude::workspace::Servers` takes reviewed and withheld aliases.
-Combine profile and checkout rejections with `settings` to produce per-launch
-settings. Withheld aliases stay disabled even if the checkout has a copied
+Pass the profile rejections, a checkout reader and the review to
+`claude::workspace::launch_settings`. Apply the overlay with
+`Agent::claude_settings` using the reviewed profile and checkout. Withheld
+aliases stay disabled even if the checkout has a copied
 approval. When review is unavailable, `isolated_arguments` excludes project
 settings and project MCP servers. Record folder trust only with explicit
 authority over the folder Claude Code will use.
 
 ## Follow subagents
 
-Use `events::Event` for Claude Code and Codex command hooks. Extract only the
+Use `events::Event` for Claude Code and Codex command hooks. Call
+`activity()` for session, turn, model, tool and subagent transitions. A child
+can run again after a stop callback. Configure and authenticate the hook
+source in your own application. Extract only the
 metadata your application needs. Raw hook payloads can include private
 arguments and tool results. `events::codex_spawn` checks the sender thread and
 returns the launch call, parent turn and receiver IDs. For Claude Code,

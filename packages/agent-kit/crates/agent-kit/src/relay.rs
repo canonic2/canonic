@@ -44,10 +44,18 @@ pub struct Error {
     pub message: String,
 }
 pub type Result<T> = std::result::Result<T, Error>;
-fn error(code: &str, message: &str) -> Error {
+pub(crate) fn error(code: &str, message: &str) -> Error {
     Error {
         code: code.into(),
         message: message.into(),
+    }
+}
+impl From<crate::terminal::Error> for Error {
+    fn from(value: crate::terminal::Error) -> Self {
+        Self {
+            code: value.code.into(),
+            message: value.message,
+        }
     }
 }
 impl From<std::io::Error> for Error {

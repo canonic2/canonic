@@ -99,17 +99,14 @@ fn prepare_reviewed(
         check_writable(sandbox, &profile)?;
     }
     let state = read_state(&profile)?;
-    let mut rejected = profile_rejections(&profile, &state, project, checkout)?;
-    // Without reliable settings, launching with just an empty approval list
-    // would still activate the checkout's old approvals. Scope the fallback
-    // to this session, with no project MCP, project settings or trust write.
-    let review = native::workspace_rejections(checkout, &mut rejected, mcp_project::read)
-        .ok()
-        .and_then(|()| claude_reviewed_servers(project, checkout).ok());
-    let Some(servers) = review else {
-        let (program, arguments) =
-            native::launch(executable, &profile, native::isolated_arguments())
-                .map_err(unavailable)?;
+    let rejected = profile_rejections(&profile, &state, project, checkout)?;
+    let settings = native::launch_settings(checkout, rejected, mcp_project::read, || {
+        claude_reviewed_servers(project, checkout).ok()
+    })
+    .map_err(unavailable)?;
+    let (program, arguments) =
+        native::launch(executable, &profile, settings.arguments).map_err(unavailable)?;
+    let Some(files) = settings.files else {
         return Ok(TerminalSetup {
             program,
             arguments,
@@ -118,20 +115,6 @@ fn prepare_reviewed(
             fallback: Some(super::super::permission_mode::Reason::PublicationUnavailable),
         });
     };
-    let files = tempfile::Builder::new()
-        .prefix("hub-claude-config-")
-        .tempdir()?;
-    let settings = files.path().join("settings.json");
-    crate::workspaces::storage::atomic(
-        &settings,
-        &serde_json::to_vec(&servers.settings(&rejected)).map_err(std::io::Error::other)?,
-    )?;
-    let (program, arguments) = native::launch(
-        executable,
-        &profile,
-        native::settings_arguments(&settings).map_err(unavailable)?,
-    )
-    .map_err(unavailable)?;
     // Trust last, so a refused start records nothing.
     if let Some(folder) = trust {
         record_trust(&profile, &state, folder)?;
