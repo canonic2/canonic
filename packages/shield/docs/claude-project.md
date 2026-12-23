@@ -255,10 +255,11 @@ Read-only text filters can use file-read policy when their only command match is
 a yielding fallback or no rule matches. The supported `jq` forms include string
 interpolation, arrays and objects (including shorthand fields such as
 `{id, decision}`), slices, selections, regular-expression tests and output formats
-such as `@tsv`. With a supported inline filter, Shield checks files named by
-`--slurpfile NAME FILE` and `--rawfile NAME FILE` under the same read policy as
-positional input files. Program files (`-f`, `--from-file`), environment access,
-module loading, and extra-input helpers keep ordinary command review. Explicit
+such as `@tsv`. Shield checks files named by `--slurpfile NAME FILE`,
+`--rawfile NAME FILE` and `-f FILE` under the same read policy as positional
+input files, and reads a `-f` program file to check it like an inline filter.
+Environment access, module loading, and extra-input helpers keep ordinary
+command review. Explicit
 command Ask and Deny rules retain precedence.
 Pagers such as `less` and `more` require command approval or a command rule;
 permission to read their input files does not authorize their execution.

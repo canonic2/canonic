@@ -621,7 +621,7 @@ fn substitutions_nested(
         } else if !heredoc && quote.is_none() && matches!(ch, b'\'' | b'"') {
             quote = Some(ch);
         } else if quote != Some(b'\'') && ch == b'`' {
-            result.push(backtick(raw, offset, &mut at, control)?);
+            result.push(backtick(raw, offset, &mut at, quote.is_some(), control)?);
             continue;
         } else if quote != Some(b'\'') && ch == b'$' && bytes.get(at + 1) == Some(&b'{') {
             let start = at;
@@ -699,10 +699,13 @@ fn substitutions_nested(
     Ok(result)
 }
 
+/// Read a backtick substitution. Inside double quotes the shell also removes
+/// the backslash of `\"` before it runs the commands.
 fn backtick(
     raw: &str,
     offset: usize,
     at: &mut usize,
+    quoted: bool,
     control: &Control<'_>,
 ) -> Result<Substitution, Error> {
     let bytes = raw.as_bytes();
@@ -712,9 +715,9 @@ fn backtick(
     while *at < bytes.len() && bytes[*at] != b'`' {
         control.tick()?;
         if bytes[*at] == b'\\'
-            && bytes
-                .get(*at + 1)
-                .is_some_and(|ch| matches!(ch, b'$' | b'`' | b'\\' | b'\n'))
+            && bytes.get(*at + 1).is_some_and(|ch| {
+                matches!(ch, b'$' | b'`' | b'\\' | b'\n') || quoted && *ch == b'"'
+            })
         {
             *at += 1;
             if bytes[*at] == b'\n' {
@@ -771,7 +774,7 @@ fn scan_quote(
             scan_parameter_depth(bytes, at, nesting + 1, control)?;
         } else if quote == b'"' && ch == b'`' {
             *at -= 1;
-            backtick(source, 0, at, control)?;
+            backtick(source, 0, at, true, control)?;
         }
     }
     Err(Error::Contract("unfinished shell quote"))
@@ -837,7 +840,7 @@ pub(super) fn fragments(
                 }
             }
             b'`' => {
-                backtick(raw, 0, &mut at, control)?;
+                backtick(raw, 0, &mut at, false, control)?;
                 "backtick-substitution"
             }
             _ => {

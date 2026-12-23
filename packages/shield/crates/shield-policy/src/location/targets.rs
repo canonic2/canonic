@@ -52,10 +52,11 @@ fn system_leaf(executable: &str) -> &str {
 /// be known and stay inside the modeled forms.
 pub(super) fn inspects_only(executable: &str, arguments: Option<&[String]>) -> bool {
     match (system_leaf(executable), arguments) {
-        ("cat" | "head" | "tail" | "wc" | "ls" | "grep", _) => true,
+        ("cat" | "head" | "tail" | "wc" | "tr" | "ls" | "grep", _) => true,
         ("find", Some(arguments)) => find_metadata_listing(arguments),
         ("rg", Some(arguments)) => rg_parse(arguments).modeled,
         ("git", Some(arguments)) => super::git::inspects_only(arguments),
+        ("tar" | "gtar" | "bsdtar", Some(arguments)) => super::tar::lists_members(arguments),
         _ => false,
     }
 }

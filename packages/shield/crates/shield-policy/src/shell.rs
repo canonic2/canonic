@@ -15,6 +15,7 @@ mod glob;
 mod history;
 mod native;
 mod node;
+mod output_comparison;
 mod powershell;
 mod provenance;
 mod redirection;
@@ -1046,6 +1047,12 @@ impl Analysis<'_> {
                         .is_some_and(|name| state.functions.contains_key(name)))
         });
         let piped = piped && wrapper.is_none();
+        if context.assignments.is_none()
+            && context.operand_state.is_none()
+            && let Some(decision) = self.output_comparison(span, words, state, depth, piped)?
+        {
+            return Ok(decision);
+        }
         let mut expansions = self.expansions(
             &words[..wrapper.map_or(words.len(), |wrapper| wrapper.offset)],
             state,
@@ -1189,6 +1196,20 @@ impl Analysis<'_> {
             .max(expansions))
     }
 
+    /// The request up to its first unknown argument, which is what a bound on
+    /// unknown arguments may rely on.
+    fn known_prefix(&self, words: &[structure::Word]) -> Option<Request> {
+        let (name, arguments) = words.split_first()?;
+        Some(Request {
+            executable: name.literal.clone()?,
+            arguments: arguments
+                .iter()
+                .map_while(|word| word.literal.clone())
+                .collect(),
+            ..self.context.clone()
+        })
+    }
+
     /// `operands` is the state the words expanded in, before any assignment
     /// prefix in `state`.
     fn unknown_arguments(
@@ -1199,17 +1220,9 @@ impl Analysis<'_> {
         operands: &State,
     ) -> Result<Decision, Error> {
         self.complete = false;
-        let request = Request {
-            executable: words
-                .first()
-                .and_then(|word| word.literal.clone())
-                .ok_or(Error::Contract("known executable required"))?,
-            arguments: words[1..]
-                .iter()
-                .map_while(|word| word.literal.clone())
-                .collect(),
-            ..self.context.clone()
-        };
+        let request = self
+            .known_prefix(words)
+            .ok_or(Error::Contract("known executable required"))?;
         let evaluation = self.evaluator.evaluate_unknown_arguments(
             &request,
             self.checkpoint,
@@ -1284,14 +1297,7 @@ impl Analysis<'_> {
         targets: &[provenance::Job],
     ) -> Result<Decision, Error> {
         self.complete = false;
-        let request = Request {
-            executable: words[0].literal.clone().expect("known kill executable"),
-            arguments: words[1..]
-                .iter()
-                .map_while(|word| word.literal.clone())
-                .collect(),
-            ..self.context.clone()
-        };
+        let request = self.known_prefix(words).expect("known kill executable");
         let evaluation = self.evaluator.evaluate_unknown_arguments(
             &request,
             self.checkpoint,
@@ -1353,12 +1359,11 @@ impl Analysis<'_> {
         let resolved_transfer = loop_transfer || literal_exit;
         // The plain PATH `mkdir` only adds directories; any other command, or
         // one launched with a changed environment, may link or rename paths.
-        let creates_directories =
-            words[0] == "mkdir" && launch.assignments.is_none() && !state.environment_unknown;
+        let environment_changed = launch.assignments.is_some() || state.environment_unknown;
+        let creates_directories = words[0] == "mkdir" && !environment_changed;
         // A sed edit in place that creates nothing only replaces existing names.
-        let edits_in_place = launch.assignments.is_none()
-            && !state.environment_unknown
-            && crate::location::text_creates_no_names(&words[0], &words[1..]);
+        let edits_in_place =
+            !environment_changed && crate::location::text_creates_no_names(&words[0], &words[1..]);
         // Logical `cd .` changes to `$PWD` by name, so after a possible
         // mutation it is a fresh target like any other.
         // A program launched by env or nohup is never the shell's own `cd`.
@@ -1593,7 +1598,7 @@ impl Analysis<'_> {
         } else if edits_in_place {
             state.in_place_edit();
             state.command_outcomes();
-        } else if filesystem_may_change(words, syntax_check) {
+        } else if filesystem_may_change(words, syntax_check, environment_changed) {
             state.filesystem_mutation();
             state.command_outcomes();
         }
@@ -2456,6 +2461,24 @@ impl Analysis<'_> {
             )?;
             return Ok(Decision::Ask);
         }
+        let (decision, branch) = self.nested_commands(substitution, state, depth)?;
+        if substitution.kind == "current-shell-substitution" {
+            // Possible Bash 5.3 current-environment execution, never a claim
+            // about the actual shell version or an evaluated expansion result.
+            state.join(&branch);
+            state.environment_unknown = true;
+        }
+        Ok(decision.max(Decision::Ask))
+    }
+
+    /// The decision for the commands a substitution runs, and the state they
+    /// leave behind.
+    fn nested_commands(
+        &mut self,
+        substitution: &structure::Substitution,
+        state: &State,
+        depth: usize,
+    ) -> Result<(Decision, State), Error> {
         self.nested_bytes += substitution.source.len();
         if self.nested_bytes > MAX_NESTED_BYTES {
             return Err(Error::Limit);
@@ -2483,13 +2506,7 @@ impl Analysis<'_> {
         };
         self.source_units[unit].structure = Some(nested);
         self.source_unit = old_unit;
-        if substitution.kind == "current-shell-substitution" {
-            // Possible Bash 5.3 current-environment execution, never a claim
-            // about the actual shell version or an evaluated expansion result.
-            state.join(&branch);
-            state.environment_unknown = true;
-        }
-        Ok(result?.max(Decision::Ask))
+        Ok((result?, branch))
     }
 }
 
@@ -2850,7 +2867,9 @@ fn same_directory(words: &[String], cwd: &str) -> bool {
     matches!(arguments, [target] if matches!(target.as_str(), "." | "./") || target == cwd)
 }
 
-fn filesystem_may_change(words: &[String], syntax_check: bool) -> bool {
+/// Whether the command may change files. With `environment_changed`, variables
+/// may add options that `words` don't show.
+fn filesystem_may_change(words: &[String], syntax_check: bool, environment_changed: bool) -> bool {
     if matches!(
         words[0].as_str(),
         ":" | "true" | "false" | "pwd" | "echo" | "printf" | "cd"
@@ -2860,6 +2879,11 @@ fn filesystem_may_change(words: &[String], syntax_check: bool) -> bool {
         || parent_directory_builtin(words)
     {
         return false;
+    }
+    // TAR_OPTIONS can hold actions that run programs.
+    if environment_changed && matches!(words[0].rsplit('/').next(), Some("tar" | "gtar" | "bsdtar"))
+    {
+        return true;
     }
     !crate::location::text_read_only(
         &words[0],
@@ -2871,7 +2895,7 @@ fn filesystem_may_change(words: &[String], syntax_check: bool) -> bool {
 fn unknown_operands_may_change(name: &str) -> bool {
     !crate::location::inspects_only(name, None)
         && (matches!(name.rsplit('/').next(), Some("find" | "rg" | "git"))
-            || filesystem_may_change(&[name.to_owned()], false))
+            || filesystem_may_change(&[name.to_owned()], false, false))
 }
 
 fn parent_directory_builtin(words: &[String]) -> bool {

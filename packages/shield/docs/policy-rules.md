@@ -655,7 +655,7 @@ every earlier step is one of these:
   `sed -i '' 's/a/b/' a.txt && sed -i '' 's/c/d/' b.txt`.
 
 After any other step, including `sed -i.bak`, `ln`, an output redirection and
-commands such as `grep` or `git status`, the missing name leaves the edit
+commands such as `make`, the missing name leaves the edit
 unmodeled. So does running the edit in a loop, a pipeline or a background job,
 or after a `cd` that follows an edit. Run the edit as its own command instead.
 
@@ -665,15 +665,32 @@ edit. The `e` command and flag, blocks and GNU's `*` backup
 suffixes remain unmodeled; awk supports print statements of
 numeric fields, optionally with `-F`; jq supports expressions that compute only
 from supplied data, such as field lookups, `select`, `map`, `sort_by`, `@tsv`
-and variables from `as` or `--arg`. With a supported inline filter,
-`--slurpfile NAME FILE` binds an array of parsed JSON values and
-`--rawfile NAME FILE` binds text. Rules that check read targets see each
-binding file, including one named `-`, alongside the positional input paths.
-Environment and input builtins (`$ENV`, `env`, `input`, `inputs`), modules and
-program files (`-f`, `--from-file`) remain unmodeled.
+and variables from `as` or `--arg`. `--slurpfile NAME FILE` binds an array of
+parsed JSON values and `--rawfile NAME FILE` binds text. Rules that check read
+targets see each binding file, including one named `-`, alongside the
+positional input paths.
+
+jq can also read its program from a file named right after `-f` or
+`--from-file`, as in `jq -r -f filter.jq data.json`. The program file is
+another read target, and Shield checks its contents like an inline program.
+The form stays unmodeled when the file is missing, isn't a regular file, is
+larger than 64 KiB, or could be changed by an earlier command in the same
+request. Shield reads the file when it decides the request, so a change made
+between the decision and the run isn't checked.
+
+Environment and input builtins (`$ENV`, `env`, `input`, `inputs`), function
+definitions and modules (`import`, `include`, `-L`) remain unmodeled, inline or
+in a program file.
 Sort output files, uniq's second output operand and arbitrary programs
-remain unmodeled. Options precede the program and file operands. A positional
-`-` reads standard input. Packs decide whether to allow these forms or ask.
+remain unmodeled. Options precede the program and file operands, except that
+jq accepts them in any position before `--`, as in `jq '.name' -r data.json`.
+A positional `-` reads standard input. Packs decide whether to allow these forms
+or ask.
+
+On macOS and Linux, `diff` accepts `/dev/null` as an empty input, so
+`diff -u /dev/null new-file.txt` needs access only to `new-file.txt`. Only that
+exact path counts: other devices, and links or files that resemble it, get the
+usual checks.
 
 ### Base64 transformations
 
@@ -728,6 +745,23 @@ differently: `$`, backticks, `*`, `?`, `[`, `]`, `{`, `}`, `(`, `)`, `~`, `^`,
 `#`, `!`, `%`, a word starting with `=`, `&>`, `|&`, `&|`, `<<<`, or `>&` and
 `<&` followed by anything but a descriptor number or `-`. These characters
 count even inside quotes.
+
+### Checks on command output
+
+Shield decides a command substitution such as `$(git rev-parse HEAD)` by the
+commands inside it, but its output is known only when it runs. Most commands
+that use the output as an argument therefore ask. A `test` or `[` that only
+compares it is different, because the output can't do more than make the check
+pass or fail:
+
+```sh
+test "$(git rev-parse --short HEAD)" = abc1234 && git status --short
+```
+
+This is allowed when rules allow `test`, every command inside `$(…)` and the
+command after `&&`. The substitution must be in double quotes, without other
+expansions, and the check must be `=`, `==`, `!=`, `-n` or `-z`. Unquoted output,
+numeric comparisons such as `-eq` and file checks such as `-f "$(…)"` ask.
 
 ### Environment assignments
 

@@ -54,6 +54,8 @@ fn regular_file_requirement_uses_current_shell_filesystem_evidence() {
     let cwd = project.path().to_str().unwrap();
     let grammar = json!({"kind":"options","prefix":["inspect"],
         "flags":[],"values":[],"operands":true});
+    let tar = json!({"kind":"options","prefix":[],
+        "flags":["-t","-x","-z"],"values":["-f"],"operands":true});
     let rules = crate::policy::rules::document(&[
         json!({"id":"remove-input","decision":"allow","conditions":{
             "domain":"argv","executable":"rm","arguments":{"kind":"exact","values":["input"]}}}),
@@ -61,6 +63,14 @@ fn regular_file_requirement_uses_current_shell_filesystem_evidence() {
             "domain":"argv","executable":"mkdir","arguments":{"kind":"exact","values":["input"]}}}),
         json!({"id":"page","decision":"allow","conditions":{
             "domain":"argv","executable":"head","arguments":{"kind":"exact","values":[]}}}),
+        json!({"id":"status","decision":"allow","conditions":{
+            "domain":"argv","executable":"git","arguments":{"kind":"exact","values":["status","--short"]}}}),
+        json!({"id":"compare","decision":"allow","conditions":{
+            "domain":"argv","executable":"test","arguments":{"kind":"any"}}}),
+        json!({"id":"archive","decision":"allow","conditions":{
+            "domain":"argv","executable":"tar","arguments":{"kind":"any"},
+            "argument_paths":{"grammar":tar,
+                "options":{"-f":{"kind":"file","path":{"within":{"root":"project"}}}}}}}),
         json!({"id":"inspect-file","decision":"allow","conditions":{
             "domain":"argv","executable":"acme-check","arguments":grammar},
             "requirements":{"argument_paths":{"grammar":grammar,
@@ -93,6 +103,20 @@ fn regular_file_requirement_uses_current_shell_filesystem_evidence() {
         ("node input | head", "ask"),
         ("head | node input", "ask"),
         ("acme-check inspect input | head", "ask"),
+        // Commands that only read keep the evidence, in pipelines and lists.
+        ("tar -tzf input | head", "allow"),
+        ("tar -tzf input | head && node input", "allow"),
+        ("TAR_OPTIONS=-v tar -tzf input && node input", "ask"),
+        ("TAR_OPTIONS=-v tar -tzf input | head && node input", "ask"),
+        ("tar -xzf input | head", "ask"),
+        ("tar -xzf input && node input", "ask"),
+        ("git status --short && node input", "allow"),
+        // So does a check on their output, unless a command inside changes files.
+        (
+            r#"test "$(git status --short)" = "" && node input"#,
+            "allow",
+        ),
+        (r#"test "$(rm input)" = "" && node input"#, "ask"),
     ] {
         let report = analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
         assert_eq!(report["decision"], expected, "{source}: {report}");

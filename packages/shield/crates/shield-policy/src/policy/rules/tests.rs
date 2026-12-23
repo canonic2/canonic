@@ -3520,7 +3520,7 @@ fn missing_text_filter_inputs_keep_read_boundaries() {
 }
 
 #[test]
-fn jq_data_bindings_follow_read_target_policy() {
+fn jq_binding_and_program_files_follow_read_target_policy() {
     let root = assert_fs::TempDir::new().unwrap();
     let outside = assert_fs::TempDir::new().unwrap();
     let outside_file = outside.path().join("outside.json");
@@ -3565,6 +3565,96 @@ fn jq_data_bindings_follow_read_target_policy() {
             check(&[flag, "data", file, "$data", "item"], expected);
         }
         check(&[flag, "data", "item", "inputs"], Decision::Deny);
-        check(&[flag, "data", "item", "-f", "program.jq"], Decision::Deny);
+    }
+    let program = |name: &str, source: &str| std::fs::write(root.path().join(name), source);
+    program("select.jq", "# Acme rules\n.rules[] | select(.id)\n").unwrap();
+    program("environment.jq", ".id, env.HOME").unwrap();
+    program("module.jq", "include \"acme\"; .id").unwrap();
+    program("large.jq", &format!(".id{}| env", " ".repeat(65_536))).unwrap();
+    std::fs::write(root.path().join("binary.jq"), b".id \xff").unwrap();
+    program("private/select.jq", ".id").unwrap();
+    std::fs::write(outside.path().join("select.jq"), ".id").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("select.jq", root.path().join("link.jq")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("select.jq"),
+            root.path().join("escape.jq"),
+        )
+        .unwrap();
+    }
+    for flag in ["-f", "--from-file", "-rf"] {
+        for (file, expected) in [
+            ("select.jq", Decision::Allow),
+            #[cfg(unix)]
+            ("link.jq", Decision::Allow),
+            ("environment.jq", Decision::Deny),
+            ("module.jq", Decision::Deny),
+            ("large.jq", Decision::Deny),
+            ("binary.jq", Decision::Deny),
+            ("missing.jq", Decision::Deny),
+            ("directory", Decision::Deny),
+            ("private/select.jq", Decision::Deny),
+            (
+                outside.path().join("select.jq").to_str().unwrap(),
+                Decision::Deny,
+            ),
+            #[cfg(unix)]
+            ("escape.jq", Decision::Deny),
+        ] {
+            check(&[flag, file, "item", "-c"], expected);
+        }
+        check(
+            &["--slurpfile", "data", "item", flag, "select.jq"],
+            Decision::Allow,
+        );
+        check(&[flag, "select.jq", "private/missing"], Decision::Deny);
+        check(&["item", flag, "select.jq"], Decision::Deny);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn diff_accepts_only_the_null_device_as_an_empty_input() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let outside = assert_fs::TempDir::new().unwrap();
+    let outside_file = outside.path().join("acme.txt");
+    std::fs::write(&outside_file, "acme\n").unwrap();
+    std::fs::write(root.path().join("new.txt"), "acme\n").unwrap();
+    std::fs::create_dir_all(root.path().join("dev")).unwrap();
+    std::fs::create_dir(root.path().join("private")).unwrap();
+    std::fs::write(root.path().join("private/key"), "acme\n").unwrap();
+    std::os::unix::fs::symlink("/dev/null", root.path().join("dev/null")).unwrap();
+    std::os::unix::fs::symlink(&outside_file, root.path().join("escape")).unwrap();
+    let evaluator = prepared(vec![
+        json!({"id":"read","decision":"allow","conditions":{"domain":"argv","executable":{"one_of":["diff","cmp"]},"arguments":{"kind":"any"}},"requirements":{"targets":{"action":"read","all":{"within":{"root":"project"},"exclude":[{"root":"project","path":"private"}]}}},"on_unmet":{"decision":"deny"}}),
+    ]);
+    let outside_file = outside_file.to_str().unwrap();
+    for (executable, arguments, expected) in [
+        ("diff", ["-u", "/dev/null", "new.txt"], Decision::Allow),
+        ("diff", ["-u", "new.txt", "/dev/null"], Decision::Allow),
+        ("diff", ["-u", "/dev/null", "private/key"], Decision::Deny),
+        ("diff", ["-u", "/dev/null", outside_file], Decision::Deny),
+        ("diff", ["-u", "/dev/null", "escape"], Decision::Deny),
+        ("diff", ["-u", "/dev/zero", "new.txt"], Decision::Deny),
+        ("diff", ["-u", "dev/null", "new.txt"], Decision::Deny),
+        (
+            "diff",
+            ["-u", "/dev/../dev/null", "new.txt"],
+            Decision::Deny,
+        ),
+        ("cmp", ["-l", "/dev/null", "new.txt"], Decision::Deny),
+    ] {
+        let request = Request {
+            executable: executable.into(),
+            arguments: arguments.iter().map(|word| (*word).into()).collect(),
+            cwd: root.path().to_string_lossy().into_owned(),
+            project: root.path().to_string_lossy().into_owned(),
+        };
+        assert_eq!(
+            evaluator.evaluate(&request).unwrap().decision,
+            expected,
+            "{request:?}"
+        );
     }
 }
