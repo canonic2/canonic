@@ -166,6 +166,12 @@ fn nested_fixture_path(runtime: &Runtime) -> String {
     )
     .unwrap();
     let path = fixture_path(runtime);
+    add_hub_to_fixtures(runtime);
+    path
+}
+
+/// Lets the fixture agents run this Hub in the test's project.
+fn add_hub_to_fixtures(runtime: &Runtime) -> std::path::PathBuf {
     let tools = runtime.manager.temp().join("relay-bin");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_hub"), tools.join("hub")).unwrap();
     fs::write(
@@ -178,7 +184,7 @@ fn nested_fixture_path(runtime: &Runtime) -> String {
         user_dir(&runtime.manager.root).to_str().unwrap(),
     )
     .unwrap();
-    path
+    tools
 }
 
 fn relay_diagnostic(runtime: &Runtime, result: &Value) -> Value {
@@ -1394,4 +1400,198 @@ fn agent_relay_runs_acp_hosts_with_permissions_resume_and_reports() {
 
     assert!(parent.close().success());
     assert!(inspection.close().success());
+}
+
+/// Adds more to the task than one journal page or the connection's progress
+/// buffer holds, waits until `execution`'s feed has it all and returns it.
+fn record_backlog(runtime: &Runtime, execution: &str, mut cursor: Value) -> Vec<String> {
+    let texts: Vec<_> = (0..18)
+        .map(|n| format!("{n}{}", "🦀".repeat(990)))
+        .collect();
+    let mut client = Client::start_with_env(&runtime.manager.root, &runtime.manager.checkout, &[]);
+    let shown = client.call("task_show", json!({}));
+    let mut revision = shown["data"]["revision"].clone();
+    for text in &texts {
+        let added = client.call("task_note_add", json!({"if_revision":revision,"text":text}));
+        assert_eq!(added["ok"], true, "{added}");
+        revision = added["data"]["revision"].clone();
+    }
+    for _ in &texts {
+        let next = client.call(
+            "agent_wait",
+            json!({"execution":execution,"events":["task.note_added"],"since":cursor}),
+        );
+        assert_eq!(
+            next["data"]["milestone"]["type"], "task.note_added",
+            "{next}"
+        );
+        cursor = next["data"]["cursor"].clone();
+    }
+    assert!(client.close().success());
+    texts
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one turn's whole milestone sequence, as its caller, a subscriber and a watch see it"
+)]
+fn agent_relay_streams_milestones_to_its_caller_subscribers_and_a_watch() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let tools = add_hub_to_fixtures(&runtime);
+    let mut parent = Client::start_with_env_and_capabilities(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &path)],
+        json!({"elicitation":{"form":{}}}),
+    );
+    parent.send(
+        &json!({"jsonrpc":"2.0","id":"listen","method":"subscriptions/listen","params":{
+        "notifications":{"resourceSubscriptions":["hub://agents/reports"]},
+        "_meta":{
+            canonic_mcp_kit::modern::VERSION_KEY:canonic_mcp_kit::modern::PROTOCOL_VERSION,
+            canonic_mcp_kit::modern::CAPABILITIES_KEY:{},
+            canonic_mcp_kit::modern::CLIENT_KEY:{"name":"acme-host","version":"1.0"}
+        }}}),
+    );
+    parent.recv();
+    parent.send(
+        &json!({"jsonrpc":"2.0","id":"run","method":"tools/call","params":{
+        "name":"agent_run","arguments":{"kind":"codex","prompt":"Report, then ask"},
+        "_meta":{"progressToken":"run-token"}}}),
+    );
+    wait_for_fixture(&runtime, "relay-turn-started");
+    // The report observer looks once a second; let it see the task as it was.
+    std::thread::sleep(Duration::from_millis(1500));
+    let release = |name: &str| fs::write(runtime.manager.checkout.join(name), "release\n").unwrap();
+    release("relay-fixture-report");
+
+    let mut progress = Vec::new();
+    let mut observe = |frame: &Value| -> Option<Value> {
+        if frame["method"] != "notifications/progress" {
+            return None;
+        }
+        assert_eq!(frame["params"]["progressToken"], "run-token", "{frame}");
+        progress.push(frame["params"]["progress"].as_f64().unwrap());
+        serde_json::from_str(frame["params"]["message"].as_str().unwrap()).ok()
+    };
+    // The agent works on until released, so both arrive during its turn.
+    let (mut reported, mut updated) = (None, false);
+    while reported.is_none() || !updated {
+        let frame = parent.recv();
+        assert!(frame["id"].is_null(), "{frame}");
+        updated |= frame["method"] == "notifications/resources/updated"
+            && frame["params"]["uri"] == "hub://agents/reports";
+        reported = observe(&frame).or(reported);
+    }
+    let reported = reported.unwrap();
+    assert_eq!(
+        (&reported["type"], &reported["kind"], &reported["text"]),
+        (
+            &json!("agent.report"),
+            &json!("progress"),
+            &json!("tests pass")
+        ),
+        "{reported}"
+    );
+    let execution = reported["execution"].as_str().unwrap();
+    let epoch = reported["cursor"]
+        .as_str()
+        .unwrap()
+        .split_once('.')
+        .unwrap();
+    let start = format!("{}.0", epoch.0);
+    let watch = shells::spawn_agent_follow(&runtime, "watch", execution, &["--since", &start]);
+    let (status, idle) = shells::agent_wait_result(shells::spawn_agent_follow(
+        &runtime,
+        "wait",
+        execution,
+        &["--timeout-ms", "300"],
+    ));
+    assert_eq!((status, &idle["state"]), (124, &json!("working")), "{idle}");
+
+    release("relay-fixture-codex");
+    let mut asked = None;
+    let question = loop {
+        let frame = parent.recv();
+        if frame["method"] == "elicitation/create" {
+            break frame;
+        }
+        asked = observe(&frame).or(asked);
+    };
+    let asked = asked.expect("the milestone precedes the question");
+    assert_eq!(
+        (&asked["type"], &asked["kind"], &asked["source"]),
+        (
+            &json!("agent.needs_input"),
+            &json!("question"),
+            &json!("relay")
+        ),
+        "{asked}"
+    );
+    let (status, waiting) =
+        shells::agent_wait_result(shells::spawn_agent_follow(&runtime, "wait", execution, &[]));
+    assert_eq!(status, 2, "{waiting}");
+    assert_eq!(waiting["milestone"]["id"], asked["id"], "{waiting}");
+    // Only the caller can answer: there is no terminal to attach to.
+    assert!(waiting["attach_command"].is_null(), "{waiting}");
+
+    let notes = record_backlog(&runtime, execution, waiting["cursor"].clone());
+    parent.send(&json!({"jsonrpc":"2.0","id":question["id"],"result":{
+        "action":"accept","content":{"label":"answered"}}}));
+    let mut after = Vec::new();
+    let done = loop {
+        let frame = parent.recv();
+        if frame["id"] == "run" {
+            break frame;
+        }
+        after.extend(observe(&frame));
+    };
+    // All of it still arrives, in order and before the result.
+    let (settled, backlog) = after.split_last().expect("the turn's outcome");
+    assert_eq!(settled["type"], "agent.turn_settled", "{settled}");
+    let delivered: Vec<_> = backlog
+        .iter()
+        .filter(|event| event["type"] == "task.note_added")
+        .map(|event| event["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(delivered, notes);
+    assert_eq!(
+        done["result"]["structuredContent"]["data"]["text"], "answered",
+        "{done}"
+    );
+    assert!(progress.is_sorted_by(|a, b| a < b), "{progress:?}");
+
+    let output = watch.wait_with_output().unwrap();
+    let lines: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        // A watch may fold a burst of notes into one line.
+        .filter(|line: &Value| line["type"] != "task.note_added" && line["type"] != "watch.dropped")
+        .collect();
+    let types: Vec<_> = lines
+        .iter()
+        .map(|line| line["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "watch.started",
+            "agent.report",
+            "agent.needs_input",
+            "agent.input_resolved",
+            "agent.turn_settled",
+            "agent.exited",
+            "watch.ended",
+        ],
+        "{lines:?}"
+    );
+    assert_eq!(lines[4]["outcome"], "completed", "{lines:?}");
+    // Hub ended the finished agent itself, which is not a failure.
+    assert_eq!(lines[5]["exit_status"], 0, "{lines:?}");
+    assert_eq!(output.status.code(), Some(0), "{lines:?}");
+    assert!(!tools.join("fixture-error.log").exists());
+    assert!(parent.close().success());
 }

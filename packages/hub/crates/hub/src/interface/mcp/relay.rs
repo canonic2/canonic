@@ -12,7 +12,10 @@ use crate::{
         tracing::{Capture, Launch, Tags},
     },
     interface::{cli::Cli, hash},
-    workspaces::{self, Error, client::agent_terminal::Start},
+    workspaces::{
+        self, Error,
+        client::agent_terminal::{Start, relay_feed::Feed},
+    },
 };
 use canonic_mcp_kit::{
     RequestContext, RpcError,
@@ -46,10 +49,16 @@ pub(super) struct Runs {
     jobs: Mutex<BTreeMap<String, Arc<Signals>>>,
     retired: Condvar,
     resumes: Mutex<VecDeque<(String, Resume)>>,
+    /// Wakes the connection's agent report observer for each new turn.
+    observer: OnceLock<super::resources::Waker>,
 }
 
 #[derive(Default)]
 struct Signals {
+    /// The project state and workspace of the turn.
+    target: (PathBuf, String),
+    /// The turn's milestones, once its agent is launched.
+    feed: OnceLock<Arc<Feed>>,
     changed: AtomicBool,
     cancelled: AtomicBool,
     interrupted: AtomicBool,
@@ -76,6 +85,21 @@ impl Signals {
 }
 
 impl Runs {
+    pub(super) fn observe(&self, waker: super::resources::Waker) {
+        let _ = self.observer.set(waker);
+    }
+
+    /// The project state and workspace of each live turn this connection
+    /// started, for notification.
+    pub(super) fn workspaces(&self) -> Vec<(PathBuf, String)> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|signals| signals.target.clone())
+            .collect()
+    }
+
     pub(super) fn disconnect(&self) {
         self.pending.disconnect();
         self.disconnected.store(true, Ordering::Release);
@@ -157,8 +181,14 @@ impl Runs {
         let mut jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
         let (snapshot, lease) = store::reserve(&root, &id, owner, &client?, fingerprint)?;
         if let Some(lease) = lease {
-            let signals = Arc::<Signals>::default();
+            let signals = Arc::new(Signals {
+                target: (input.root.clone(), input.workspace.clone()),
+                ..Signals::default()
+            });
             jobs.insert(id.clone(), Arc::clone(&signals));
+            if let Some(observer) = self.observer.get() {
+                observer.wake();
+            }
             let job = store::Job {
                 root,
                 id: id.clone(),
@@ -359,6 +389,9 @@ impl Runs {
             Err(error) if stop().is_none() => return Ok(failure(&error)),
             Err(_) => return Err(store::unavailable()),
         };
+        if let Some(feed) = child.feed() {
+            let _ = signals.feed.set(Arc::clone(feed));
+        }
         let mut previous = None;
         loop {
             let changed = signals.changed.swap(false, Ordering::AcqRel);

@@ -39,6 +39,11 @@ struct Handle {
     root: PathBuf,
     id: String,
     signals: Arc<Signals>,
+    /// The last milestone sent, kept across input rounds.
+    seen: u64,
+    /// The last progress value. A legacy round continues the same request,
+    /// where progress must keep increasing.
+    progress: u32,
 }
 
 impl Drop for Handle {
@@ -60,9 +65,43 @@ impl Handle {
         )
     }
 
-    fn advance(self, arguments: &Value, context: &Context) -> Outcome {
+    /// Whether the connection took the message; it holds only a few at once.
+    fn report(&mut self, context: &Context, message: &str) -> bool {
+        self.progress += 1;
+        context.progress(f64::from(self.progress), None, Some(message))
+    }
+
+    /// Sends the next milestones, each as the message of one progress
+    /// notification, as `agent_wait` does. Returns whether it had any: more
+    /// may be left, and the connection needs a moment to write these.
+    fn report_milestones(&mut self, context: &Context) -> bool {
+        if context.progress_reporter().is_none() {
+            return false;
+        }
+        let Some(page) = self.signals.feed.get().map(|feed| feed.page(self.seen)) else {
+            return false;
+        };
+        let milestones = page["milestones"].as_array().map_or(&[][..], Vec::as_slice);
+        if page["dropped"].as_u64().is_some_and(|dropped| dropped > 0) {
+            let gap = json!({"type": "watch.dropped", "total": page["dropped"], "counts": {}, "reason": "journal_retention"});
+            if !self.report(context, &gap.to_string()) {
+                return true;
+            }
+        }
+        // A page ends at `next` and has no gaps.
+        let next = page["next"].as_u64().unwrap_or(self.seen);
+        let start = next.saturating_sub(milestones.len() as u64);
+        for (position, milestone) in (start + 1..).zip(milestones) {
+            if !self.report(context, &milestone.to_string()) {
+                return true;
+            }
+            self.seen = position;
+        }
+        !milestones.is_empty()
+    }
+
+    fn advance(mut self, arguments: &Value, context: &Context) -> Outcome {
         let mut previous = None;
-        let mut progress = 0_u32;
         loop {
             if context.check().is_err() {
                 return super::super::cancelled();
@@ -72,14 +111,21 @@ impl Handle {
                 Err(error) => return Outcome::Method(Err(error)),
             };
             let value = json!(snapshot);
+            // The relay journals a question or the outcome before it saves
+            // the Task, so a caller hears of either before it must act.
+            if self.report_milestones(context) {
+                thread::sleep(POLL);
+                continue;
+            }
             if snapshot.terminal() {
                 return settled(value);
             }
             let message = snapshot.metadata().status_message();
-            if previous.as_deref() != message {
-                progress += 1;
-                context.progress(f64::from(progress), None, message);
-                previous = message.map(str::to_owned);
+            if let Some(message) = message
+                && previous.as_deref() != Some(message)
+            {
+                self.report(context, message);
+                previous = Some(message.to_owned());
             }
             if let Some(questions) = value.get("inputRequests") {
                 let questions = match Requests::restore(questions) {
@@ -294,6 +340,8 @@ impl Runs {
             root,
             id,
             signals: signals.unwrap_or_default(),
+            seen: 0,
+            progress: 0,
         };
         handle.advance(arguments, context)
     }

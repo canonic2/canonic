@@ -114,22 +114,25 @@ environment. See [managed agent launches](agents.md).
 `agent_message` can send a follow-up prompt to a Claude Code or Codex terminal
 that this session or `hub agent start` started, while it waits for input.
 
-For live milestones, use `agent_start` and keep the originating MCP connection
-open. After a supervised launch returns `terminal_started`, promptly
+`agent_start` and `agent_run` give the same [live milestones](agents.md#follow-an-agent)
+while the originating MCP connection stays open. After `agent_start` returns
+`terminal_started`, promptly
 [start a streaming watch or use `agent_wait`](agents.md#watch-from-claude-code).
+An `agent_run` call sends its milestones as progress notifications when it
+carries a progress token.
 For fire-and-forget, skip continuous watching and ask for a result or blocker
 in the task messages only if needed. Children report their own progress and
 outcome. Request [`agent_report` milestones](agents.md#hear-from-an-agent) in the
 first prompt if you need them and the workflow leaves them optional.
-Subscribe to `hub://agents/reports` for notifications from terminals this
+Subscribe to `hub://agents/reports` for notifications from the agents this
 connection started.
 
 [`agent_run`](agents.md#run-a-turn-with-input-relayed-to-this-client) runs a
-foreground turn and returns a Task. Declare `io.modelcontextprotocol/tasks`
-on every Task call. Poll `tasks/get` for progress, pending input and the
+foreground turn and returns its result. A client that declares
+`io.modelcontextprotocol/tasks` on the call gets a Task instead. Declare it
+on every Task call, and poll `tasks/get` for progress, pending input and the
 final result. Answer with `tasks/update` or request cancellation with
-`tasks/cancel` on the originating connection. Use `agent_start` if you need
-a live terminal milestone feed.
+`tasks/cancel` on the originating connection.
 
 Set `measure: true` on `agent_run` to save a foreground run report. Inspect
 the returned `report_id` with `report_show` or query the project with
@@ -472,7 +475,7 @@ Modern hosts declaring `io.modelcontextprotocol/tasks` can pass `deferred: true`
 to `workspace_create`, `workspace_attach` or `workspace_prepare`. The call returns
 a Task handle after durable tracking intent and ordinary no-wait operation
 admission. Omit `deferred` for the ordinary call, including on older hosts.
-`agent_run` always returns a Task for an admitted turn. Foreground
+`agent_run` returns a Task to every caller that declares Tasks, without `deferred`. Foreground
 `process_run` and `process_exec` keep their existing ownership.
 
 Use `tasks/get` with `taskId` to retrieve current state and the final version 2

@@ -168,8 +168,8 @@ fn asked(position: Option<&(String, u64)>, since: &Since) -> Result<Value> {
 
 /// The snapshot once the owner has gone: the terminal ended and no milestone
 /// is left to read. The last snapshot's own milestones were already handled.
-/// A foreground `agent_run` turn or a still-active execution never fabricates
-/// `agent.exited`, even when an earlier poll already captured a snapshot.
+/// A still-active execution never fabricates `agent.exited`, even when an
+/// earlier poll already captured a snapshot.
 fn owner_gone(
     root: &Path,
     request: &Request,
@@ -180,12 +180,6 @@ fn owner_gone(
     let mut last = snapshot.unwrap_or_else(|| json!({}));
     match owned::execution(root, &request.execution) {
         Ok(known) => {
-            if crate::features::agents::read::is_relayed_execution_at(root, &request.execution) {
-                return Err(Error::new(
-                    "agent_capability",
-                    crate::features::agents::RELAY_OBSERVATION_HINT,
-                ));
-            }
             // Active phases (or an offline projection whose saved phase is active)
             // cannot be reported as exited just because the endpoint disappeared;
             // `stopping` and terminal phases proceed to settle into `agent.exited`.
@@ -282,7 +276,9 @@ pub(crate) fn wait(
     );
     let unobservable = result["state"] == "unknown"
         && (result["reason"] == NOT_OBSERVABLE || result["milestone"]["reason"] == NOT_OBSERVABLE);
+    // An `agent_run` turn's prompts go to its caller, not to a terminal.
     let screen_prompt = result["state"] == "attention"
+        && end.snapshot["relay"] != true
         && (end.milestone.is_none() || result["milestone"]["source"] == "terminal");
     if unobservable {
         result["observation_hint"] = json!(TERMINAL_OBSERVATION_HINT);
@@ -610,38 +606,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn owner_gone_refuses_relayed_and_running_executions_instead_of_emitting_exited() {
-        let (_temp, root, id, _) = execution_fixture(true, ExecutionPhase::Running);
-        let request = Request::new(Mode::Watch, &id, &[], &[], None, Some(1000)).unwrap();
-        let error = owner_gone(
-            &root,
-            &request,
-            None,
-            Error::new("terminal_missing", "the agent terminal is unavailable"),
-        )
-        .unwrap_err();
-        assert_eq!(error.code, "agent_capability", "{error:?}");
-        assert!(error.message.contains("agent_run"), "{error:?}");
-
-        let (_temp, root, id, workspace_id) = execution_fixture(false, ExecutionPhase::Running);
-        let request = Request::new(Mode::Watch, &id, &[], &[], None, Some(1000)).unwrap();
-        for prior in [
-            None,
-            Some(json!({"workspace_id": workspace_id, "kind": "codex"})),
-        ] {
-            let error = owner_gone(
-                &root,
-                &request,
-                prior,
-                Error::new("terminal_missing", "the agent terminal is unavailable"),
-            )
-            .unwrap_err();
-            assert_eq!(error.code, "terminal_missing", "{error:?}");
-            assert!(error.message.contains("still running"), "{error:?}");
+    fn owner_gone_refuses_running_executions_instead_of_emitting_exited() {
+        // Whether a terminal or a foreground `agent_run` turn over pipes.
+        for pipe in [false, true] {
+            let (_temp, root, id, workspace_id) = execution_fixture(pipe, ExecutionPhase::Running);
+            let request = Request::new(Mode::Watch, &id, &[], &[], None, Some(1000)).unwrap();
+            for prior in [
+                None,
+                Some(json!({"workspace_id": workspace_id, "kind": "codex"})),
+            ] {
+                let error = owner_gone(
+                    &root,
+                    &request,
+                    prior,
+                    Error::new("terminal_missing", "the agent terminal is unavailable"),
+                )
+                .unwrap_err();
+                assert_eq!(error.code, "terminal_missing", "{error:?}");
+                assert!(error.message.contains("still running"), "{error:?}");
+            }
         }
 
-        for settled in [ExecutionPhase::Stopping, ExecutionPhase::Succeeded] {
-            let (_temp, root, id, workspace_id) = execution_fixture(false, settled);
+        for (pipe, settled) in [
+            (false, ExecutionPhase::Stopping),
+            (false, ExecutionPhase::Succeeded),
+            (true, ExecutionPhase::Succeeded),
+        ] {
+            let (_temp, root, id, workspace_id) = execution_fixture(pipe, settled);
             let request = Request::new(Mode::Watch, &id, &[], &[], None, Some(1000)).unwrap();
             let ended = owner_gone(
                 &root,

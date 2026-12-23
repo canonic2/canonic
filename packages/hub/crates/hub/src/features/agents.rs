@@ -302,7 +302,7 @@ pub(crate) fn terminal_turn_observable(kind: &str) -> bool {
 }
 
 pub(crate) const TERMINAL_OBSERVATION_HINT: &str = "Hub cannot infer turn state from this interactive terminal. Attach to inspect it, or follow agent reports, task changes and process exit with agent_wait or hub agent watch.";
-pub(crate) const RELAY_OBSERVATION_HINT: &str = "This execution is a foreground agent_run turn over protocol pipes and has no interactive terminal to attach to or watch. Read reports with task_show (section: messages) and wait for the agent_run call or Task result.";
+pub(crate) const RELAY_OBSERVATION_HINT: &str = "This execution is a foreground agent_run turn over protocol pipes and has no interactive terminal to attach to or read. Follow its milestones with agent_wait or hub agent watch, read reports with task_show (section: messages) and wait for the agent_run call or Task result.";
 
 /// A terminal whose capture ended while its execution is unfinished.
 #[cfg(target_os = "macos")]

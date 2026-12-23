@@ -5,7 +5,10 @@ mod transport;
 use crate::features::agents::permission_mode::Selection;
 use crate::features::reporting::{Coverage, Measurement, Outcome, Tokens};
 use crate::features::tracing::{Capture, Launch, Tags};
-use crate::workspaces::{self, Error, Result, client::agent_terminal::Start};
+use crate::workspaces::{
+    self, Error, Result,
+    client::agent_terminal::{Start, relay_feed::Feed},
+};
 use canonic_agent_kit::{
     relay::{self, Client, PrecedingTurn, ProtocolStart, Turn},
     terminal::Provider,
@@ -255,12 +258,16 @@ impl Run {
                 |turn, at| observe_wait(measurement, turn, at),
             )
             .map_err(protocol_error)?;
+            if let Some(feed) = self.io.feed() {
+                feed.ask(self.turn.first_question());
+            }
         }
         let Some(outcome) = self.completed else {
             return Ok(None);
         };
         let (outcome, reason) = self.io.settle(outcome);
         self.completed = Some(outcome);
+        self.settle_feed(outcome);
         let mut result = self.result(outcome);
         if let Some(reason) = reason {
             result["reason_detail"] = json!(super::read::end_reason(Some(&reason)));
@@ -275,6 +282,17 @@ impl Run {
             .expect("agent result object")
             .extend(self.trace_fields.clone());
         Ok(Some(result))
+    }
+
+    /// The turn's milestones, when its session serves them.
+    pub(crate) fn feed(&self) -> Option<&Arc<Feed>> {
+        self.io.feed()
+    }
+
+    fn settle_feed(&self, outcome: Outcome) {
+        if let Some(feed) = self.io.feed() {
+            feed.settle(outcome);
+        }
     }
 
     /// The finished turn's result, before its measurement settles.
@@ -383,6 +401,7 @@ impl Run {
     fn fail(&mut self, cause: Error) -> Error {
         let mut cause = self.io.execution_error(cause);
         let status = error_outcome(&cause);
+        self.settle_feed(status);
         // Settling the measurement closes the owner channel, which the manager
         // records as a lost client. Name the real reason first.
         match cause.code.as_str() {
