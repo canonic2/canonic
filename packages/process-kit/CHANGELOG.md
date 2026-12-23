@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1
+
+- Fixed a one-shot request's connection staying open after its result was collected when the caller still held the `Abandon` handle from `Admitted::abandon_handle`. The manager now sees the connection close as soon as the request completes, and calling `abandon` afterwards does nothing.
+
 ## 0.11.0
 
 - Added the Windows-only `pipe` module for clients whose runtime cannot open `AF_UNIX` sockets, including Node.js. `Pipe::open` serves an owner-only local named pipe beside the manager's socket, and `pipe::CAPABILITY` advertises it to clients. Connections use the existing framing, admission and handoff behavior, with a separate pipe connection limit and bounded shutdown. For these connections, `endpoint::peer_pid` reports the manager's process ID, and clients cannot close only their sending side.
