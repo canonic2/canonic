@@ -17,6 +17,7 @@ name = "hub-proxy-connector"
 path = "src/bin/hub-proxy-connector.rs"
 
 [dependencies]
+canonic-connection-kit = { path = "../../../connection-kit", version = "0.1.0" }
 canonic-hub-foundation = { path = "../hub-foundation", features = ["mcp-errors"] }
 canonic-hub-checkout = { path = "../hub-checkout" }
 canonic-hub-execution = { path = "../hub-execution" }
@@ -63,10 +64,8 @@ nix = { version = "0.32", features = ["fs", "signal", "process", "term", "user",
 signal-hook = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "0.10"
 libproc = "0.15.0"
 security-framework = "3.7"
-security-framework-sys = "2.17"
 # Agent terminals, which only macOS starts, are read as plain text. Without
 # `std` the parser bounds an unterminated OSC sequence instead of growing.
 vt100 = { version = "0.18", default-features = false }
@@ -74,11 +73,12 @@ vt100 = { version = "0.18", default-features = false }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Threading"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# Headless managers must report locked stores instead of waiting on unlock UI.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Tests exercise lock and unlock against a fixture-owned provider.
 dbus-secret-service = { version = "4.1", features = ["crypto-rust", "vendored"] }
 
 [dev-dependencies]
+canonic-connection-kit = { path = "../../../connection-kit", version = "0.1.0", features = ["test-support"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 canonic-hub-foundation = { path = "../hub-foundation", features = ["test-support"] }
 canonic-hub-execution = { path = "../hub-execution", features = ["test-support"] }

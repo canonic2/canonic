@@ -1,0 +1,30 @@
+version: 1
+name: Enter a contact in a terminal
+tags: [terminal, workflow]
+use: [source]
+permissions: [fixture, run, terminal]
+inputs:
+  node: {type: string, default: node}
+  contact: {type: string, default: Ada Lovelace}
+steps:
+  - id: prompt
+    terminal: open
+    with:
+      argv: ['${{ inputs.node }}', main.mjs]
+      cols: 80
+      rows: 24
+  - id: ready
+    terminal: expect
+    with: {text: 'Contact:'}
+  - id: answer
+    terminal: type
+    with: {text: '${{ inputs.contact }}'}
+  - id: submit
+    terminal: press
+    with: {keys: [Enter]}
+  - id: greeted
+    terminal: expect
+    with: {text: 'Hello ${{ inputs.contact }}'}
+  - id: done
+    terminal: wait_exit
+    with: {code: 0}

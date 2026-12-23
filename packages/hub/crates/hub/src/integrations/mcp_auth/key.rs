@@ -125,9 +125,7 @@ pub(crate) fn canonical_resource(raw: &str) -> Result<String> {
     Ok(text)
 }
 
-pub(crate) fn is_loopback(host: &str) -> bool {
-    matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1")
-}
+pub(crate) use canonic_connection_kit::oauth::is_loopback;
 
 pub(crate) fn valid_project_id(id: &str) -> bool {
     id.len() == 36

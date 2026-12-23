@@ -63,6 +63,8 @@ screens and UI elements, send input, and collect evidence. The
 
 - [iOS](docs/ios.md), [Android](docs/android.md), and [browsers](docs/browser.md)
   cover setup and which operations each target supports.
+- [YAML workflows](docs/workflows.md) combine typed inputs, scripts, CLI
+  commands, MCP tools and UI actions in a test suite.
 - [Test builds](docs/builds.md) explains how to build, install, and launch
   an app from a configured workflow.
 - [Investigate failures](docs/debugging.md) explains how to capture, query,

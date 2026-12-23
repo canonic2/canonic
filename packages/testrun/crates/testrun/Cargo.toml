@@ -26,6 +26,9 @@ acceptance-browser-lifecycle = ["canonic-testrun-browser/acceptance-browser-life
 acceptance-browser-public = ["canonic-testrun-browser/acceptance-browser-public"]
 
 [dependencies]
+canonic-driver-kit = { path = "../../../driver-kit", version = "0.1.0" }
+canonic-workflow-kit = { path = "../../../workflow-kit", version = "0.1.0" }
+canonic-connection-kit = { default-features = false, path = "../../../connection-kit", version = "0.1.0" }
 canonic-testrun-android = { path = "../testrun-android" }
 canonic-testrun-simulator = { path = "../testrun-simulator" }
 canonic-testrun-browser = { path = "../testrun-browser" }
@@ -63,9 +66,11 @@ tar = { version = "0.4", default-features = false }
 zip = { version = "9.0", default-features = false, features = ["deflate-flate2"] }
 portable-pty = "0.9"
 vt100 = "0.18"
+tempfile = "3.27"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.34.0", features = ["worker-process"] }
@@ -81,7 +86,6 @@ canonic-testrun-browser = { path = "../testrun-browser", features = ["test-suppo
 canonic-testrun-host = { path = "../testrun-host", features = ["test-support"] }
 canonic-testrun-simulator = { path = "../testrun-simulator", features = ["test-support"] }
 tokio = { version = "1.53.3", features = ["test-util"] }
-tempfile = "3.27"
 
 [build-dependencies]
 canonic-testrun-build = { path = "../testrun-build" }

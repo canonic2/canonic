@@ -37,6 +37,9 @@ pub(crate) fn fingerprint() -> Result<(), Box<dyn std::error::Error>> {
         "src/integrations/mcp_auth/key.rs",
         "src/integrations/mcp_auth/protocol.rs",
         "../../../process-kit/src",
+        // Account wire types and challenge parsing are part of the resident contract.
+        "../../../connection-kit/src",
+        "../../../connection-kit/Cargo.toml",
         "build_auth.rs",
         // Workspace dependency declarations; the crate manifest follows.
         "../../Cargo.toml",

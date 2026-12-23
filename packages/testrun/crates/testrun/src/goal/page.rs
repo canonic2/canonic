@@ -102,15 +102,7 @@ pub(crate) enum Opened {
     },
 }
 
-/// Which way `swipe` moves a finger, or `scroll` moves the content into
-/// view.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Direction {
-    Up,
-    Down,
-    Left,
-    Right,
-}
+pub(crate) use canonic_driver_kit::command::{Direction, State};
 
 /// What `save` keeps.
 #[derive(Clone, Debug, PartialEq)]
@@ -126,18 +118,6 @@ pub(crate) enum Message {
     /// Any part of the message, ignoring case.
     Contains(String),
     Pattern(String),
-}
-
-/// What `expect` waits for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum State {
-    Visible,
-    Gone,
-    Enabled,
-    Disabled,
-    On,
-    Off,
-    Value(String),
 }
 
 /// The address `expect url` waits for.
@@ -172,7 +152,7 @@ pub(super) fn parse(command: &str, args: &[Word]) -> Result<Option<PageStep>, St
             [what @ .., keyword, name] if keyword.is("as") && !what.is_empty() => {
                 let what = match what {
                     [url] if url.is("url") => Saved::Url,
-                    element => Saved::Element(Element::parse(element, Kind::Own)?),
+                    element => Saved::Element(crate::goal::element::parse(element, Kind::Own)?),
                 };
                 PageStep::Save {
                     what,
@@ -198,7 +178,7 @@ pub(super) fn parse(command: &str, args: &[Word]) -> Result<Option<PageStep>, St
                     ));
                 }
                 PageStep::Download {
-                    element: Element::parse(element, Kind::Own)?,
+                    element: crate::goal::element::parse(element, Kind::Own)?,
                     path: path.text.clone(),
                 }
             }
@@ -211,7 +191,7 @@ pub(super) fn parse(command: &str, args: &[Word]) -> Result<Option<PageStep>, St
         },
         "fill" => match args {
             [element @ .., value] if !element.is_empty() => PageStep::Fill {
-                element: Element::parse(element, Kind::Field)?,
+                element: crate::goal::element::parse(element, Kind::Field)?,
                 value: value.text.clone(),
             },
             _ => {
@@ -258,7 +238,7 @@ fn parse_scroll(args: &[Word]) -> Result<PageStep, String> {
     };
     Ok(PageStep::ScrollTo {
         direction,
-        element: Element::parse(element, Kind::Own)?,
+        element: crate::goal::element::parse(element, Kind::Own)?,
     })
 }
 
@@ -297,7 +277,7 @@ fn parse_upload(args: &[Word]) -> Result<PageStep, String> {
         ));
     }
     Ok(PageStep::Upload {
-        element: Element::parse(element, Kind::Field)?,
+        element: crate::goal::element::parse(element, Kind::Field)?,
         paths,
     })
 }
@@ -340,7 +320,12 @@ fn parse_open(args: &[Word]) -> Result<PageStep, String> {
         },
         _ => return Err(OPEN_USAGE.to_owned()),
     };
-    let fallback = if device {
+    open(opened, name)
+}
+
+/// Apply the same page naming rules to structured requests and goal lines.
+pub(super) fn open(opened: Opened, name: Option<&str>) -> Result<PageStep, String> {
+    let fallback = if matches!(opened, Opened::Device { .. }) {
         DEFAULT_DEVICE_NAME
     } else {
         DEFAULT_NAME
@@ -351,7 +336,7 @@ fn parse_open(args: &[Word]) -> Result<PageStep, String> {
     })
 }
 
-fn page_name(name: &str) -> Result<&str, String> {
+pub(super) fn page_name(name: &str) -> Result<&str, String> {
     if !simple_name(name) || PROGRAMS.contains(&name) {
         return Err(format!(
             "a page cannot be named `{name}`; use letters, digits, `-` and `_`, and not terminal or mcp"
@@ -484,13 +469,13 @@ fn parse_expect(args: &[Word]) -> Result<PageStep, String> {
         );
     }
     Ok(PageStep::Expect {
-        element: Element::parse(element, Kind::Own)?,
+        element: crate::goal::element::parse(element, Kind::Own)?,
         state,
         within,
     })
 }
 
-fn simple_name(name: &str) -> bool {
+pub(super) fn simple_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && name
@@ -630,7 +615,7 @@ mod tests {
         // when the step runs, too late to tell a device from a browser.
         let error = step("open ${device} ${app} as phone").unwrap_err();
         assert!(error.contains("cannot open `${device}`"), "{error}");
-        let element = |text: &str, kind| Element::parse(&words(text), kind).unwrap();
+        let element = |text: &str, kind| crate::goal::element::parse(&words(text), kind).unwrap();
         assert_eq!(
             step("fill Email in form Billing jo@example.com").unwrap(),
             PageStep::Fill {
@@ -674,7 +659,7 @@ mod tests {
 
     #[test]
     fn parses_phone_and_browser_event_steps() {
-        let element = |text: &str, kind| Element::parse(&words(text), kind).unwrap();
+        let element = |text: &str, kind| crate::goal::element::parse(&words(text), kind).unwrap();
         for (line, want) in [
             ("relaunch", PageStep::Relaunch),
             ("swipe left", PageStep::Swipe(Direction::Left)),

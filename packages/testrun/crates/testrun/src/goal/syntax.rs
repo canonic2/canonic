@@ -333,7 +333,7 @@ fn parse_words(goal: &mut Goal, line: usize, words: &[Word]) -> Result<(), Synta
         _ => {}
     }
     let kind = if command == "click" {
-        StepKind::Click(Element::parse(words, Kind::Own).map_err(error)?)
+        StepKind::Click(crate::goal::element::parse(words, Kind::Own).map_err(error)?)
     } else if let Some(step) = page::parse(command, words).map_err(error)? {
         if let PageStep::On(name) = &step
             && !goal.steps.iter().any(|step| step.kind.starts(name))
@@ -997,40 +997,7 @@ fn unescape(chars: &mut Chars<'_>) -> Result<char, String> {
     })
 }
 
-/// Quotes one word so a step reads it back unchanged.
-pub(crate) fn quote_word(word: &str) -> String {
-    // Only double quotes can escape the `$` that would open an argument.
-    let reference = word.contains("${{");
-    let plain = !word.is_empty()
-        && !reference
-        && word
-            .chars()
-            .all(|c| !c.is_whitespace() && !matches!(c, '\'' | '"' | '[' | '#') && !c.is_control());
-    if plain && word != "!" {
-        return word.to_owned();
-    }
-    if !reference && !word.chars().any(char::is_control) {
-        return format!("'{}'", word.replace('\'', "''"));
-    }
-    let mut quoted = String::from("\"");
-    for c in word.chars() {
-        match c {
-            '\n' => quoted.push_str("\\n"),
-            '\t' => quoted.push_str("\\t"),
-            '\r' => quoted.push_str("\\r"),
-            '\u{1b}' => quoted.push_str("\\e"),
-            '\\' => quoted.push_str("\\\\"),
-            '"' => quoted.push_str("\\\""),
-            '$' if reference => quoted.push_str("\\$"),
-            c if c.is_control() && (c as u32) < 0x80 => {
-                quoted.push_str(&format!("\\x{:02x}", c as u32));
-            }
-            c => quoted.push(c),
-        }
-    }
-    quoted.push('"');
-    quoted
-}
+pub(crate) use canonic_driver_kit::element::quote_word;
 
 /// The words of `line`, for tests.
 #[cfg(test)]

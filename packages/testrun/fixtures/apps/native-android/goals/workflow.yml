@@ -1,0 +1,26 @@
+version: 1
+name: Check the installed app
+description: Only open the app on the selected target. The app must already be installed.
+tags: [android, workflow]
+permissions: [device]
+inputs:
+  device: {type: string}
+  app: {type: string, default: com.example.acme.diagnostics}
+steps:
+  - id: launch
+    device: open
+    with:
+      target: ${{ inputs.device }}
+      app: ${{ inputs.app }}
+  - id: ready
+    device: expect
+    with:
+      element: {role: text, name: Acme ready}
+    timeout_ms: 20000
+  - id: mode
+    device: expect
+    with:
+      element: {role: switch, name: Corrected mode}
+      state: 'off'
+  - id: done
+    device: close

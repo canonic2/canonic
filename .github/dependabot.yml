@@ -3,6 +3,8 @@ updates:
   - package-ecosystem: cargo
     directories:
       - /packages/agent-kit
+      - /packages/connection-kit
+      - /packages/driver-kit
       - /packages/hub
       - /packages/mcp-kit
       - /packages/process-kit
@@ -10,6 +12,7 @@ updates:
       - /packages/shield
       - /packages/testrun
       - /packages/tui-kit
+      - /packages/workflow-kit
     schedule:
       interval: weekly
       day: monday

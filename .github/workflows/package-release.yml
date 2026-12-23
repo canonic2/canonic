@@ -256,6 +256,9 @@ jobs:
           tag="$PACKAGE/v$RELEASE_VERSION"
           case "$PACKAGE" in
             agent-kit) title="Agent Kit" ;;
+            connection-kit) title="Connection Kit" ;;
+            driver-kit) title="Driver Kit" ;;
+            workflow-kit) title="Workflow Kit" ;;
             mcp-kit) title="MCP Kit" ;;
             process-kit) title="Process Kit" ;;
             registry-kit) title="Registry Kit" ;;

@@ -59,10 +59,28 @@ enum Transport {
         url: String,
         headers: BTreeMap<String, String>,
         agent: ureq::Agent,
+        account_timeout: Option<Duration>,
         session: Mutex<Option<String>>,
         /// The queue of the one thread that posts messages in order.
         posts: std::sync::OnceLock<std::sync::mpsc::Sender<Value>>,
     },
+}
+
+// A named account is bound directly to one endpoint for a bounded action.
+// Apply that policy to POST, the optional GET stream and session DELETE.
+fn http_agent(account_timeout: Option<Duration>, listen: bool) -> ureq::Agent {
+    let mut config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .tls_config(crate::tls::ureq());
+    if listen {
+        config = config.timeout_per_read(Some(LISTEN_POLL));
+    }
+    if let Some(timeout) = account_timeout {
+        config = config.proxy(None).timeout_global(Some(timeout));
+    }
+    config.build().new_agent()
 }
 
 #[derive(Default)]
@@ -352,6 +370,7 @@ impl Inner {
         let Transport::Http {
             url,
             headers,
+            account_timeout,
             session,
             ..
         } = &self.transport
@@ -361,14 +380,12 @@ impl Inner {
         // Reads time out while the stream is idle so the thread sees
         // `closed` and ends after `stop()`; without it, a silent stream kept
         // the thread and its connection for as long as the server held it.
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_per_read(Some(LISTEN_POLL))
-            .tls_config(crate::tls::ureq())
-            .build()
-            .into();
+        let agent = http_agent(*account_timeout, true);
+        let limit = if account_timeout.is_some() {
+            MAX_MESSAGE as u64
+        } else {
+            u64::MAX
+        };
         let (url, mut headers) = (url.clone(), headers.clone());
         if let Some(session) = session
             .lock()
@@ -392,7 +409,7 @@ impl Inner {
                 match request.call() {
                     Ok(mut response) => {
                         if response.status().as_u16() == 200 {
-                            let reader = response.body_mut().with_config().limit(u64::MAX).reader();
+                            let reader = response.body_mut().with_config().limit(limit).reader();
                             inner.read_events(reader);
                         }
                         return;
@@ -808,24 +825,37 @@ impl Client {
         protocol: Option<&str>,
         shared: Arc<Shared>,
     ) -> Result<Self> {
+        Self::connect_remote(url, headers, protocol, shared, None).await
+    }
+
+    /// Use an ephemeral transport for one account-authorized tool call.
+    pub(crate) async fn connect_account(
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        timeout: Duration,
+    ) -> Result<Self> {
+        Self::connect_remote(url, headers, None, Shared::new(), Some(timeout)).await
+    }
+
+    async fn connect_remote(
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        protocol: Option<&str>,
+        shared: Arc<Shared>,
+        account_timeout: Option<Duration>,
+    ) -> Result<Self> {
         let parsed = url::Url::parse(url)
             .map_err(|error| Error::invalid(format!("Invalid MCP URL `{url}`: {error}")))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(Error::invalid("An MCP URL must use http or https"));
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .tls_config(crate::tls::ureq())
-            .build()
-            .into();
         let inner = Inner::new(
             shared,
             Transport::Http {
                 url: url.to_owned(),
                 headers: headers.clone(),
-                agent,
+                agent: http_agent(account_timeout, false),
+                account_timeout,
                 session: Mutex::new(None),
                 posts: std::sync::OnceLock::new(),
             },

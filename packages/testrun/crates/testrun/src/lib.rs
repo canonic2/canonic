@@ -19,6 +19,7 @@ mod device;
 pub mod device_media;
 mod device_setup;
 mod diagnostics;
+pub mod drivers;
 
 /// Runs the private bounded diagnostic decoder entry point, when selected.
 #[doc(hidden)]

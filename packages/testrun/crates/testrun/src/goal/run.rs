@@ -11,6 +11,7 @@
 pub(crate) mod browser;
 mod checks;
 mod mobile;
+pub(super) mod workflow;
 
 use super::arguments::Mask;
 use super::syntax::{
@@ -162,6 +163,9 @@ impl GoalResult {
                 mask.hide(text);
             }
         }
+        for review in &mut self.reviews {
+            mask.hide(&mut review.text);
+        }
         if let Some(reason) = &mut self.skip_reason {
             mask.hide(reason);
         }
@@ -242,12 +246,27 @@ struct Program {
     line: usize,
 }
 
+/// The goal always bounds a driver operation. A YAML step has its own absolute
+/// deadline. Markdown actions have a per-operation default instead.
+fn driver_budget(
+    now: Instant,
+    goal: Instant,
+    step: Option<Instant>,
+    default: Duration,
+) -> Duration {
+    let budget = step.map_or(default, |until| until.saturating_duration_since(now));
+    goal.saturating_duration_since(now).min(budget)
+}
+
 struct Runner<'a> {
     project: &'a CliProject,
     options: &'a Options,
     goal: &'a Goal,
-    source: Vec<String>,
+    /// YAML driver arguments are already values. Only Markdown expands run variables.
+    markdown: bool,
+    source: &'a str,
     deadline: Instant,
+    step_deadline: Option<Instant>,
     context: Option<Arc<Context>>,
     /// At most one terminal and one MCP program, in the order they started.
     programs: Vec<Program>,
@@ -309,7 +328,7 @@ fn load_failure(error: crate::error::Error) -> Failure {
 /// Runs the goal at `path`.
 pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) -> GoalResult {
     let started = Instant::now();
-    let goal = match super::load(path, &options.inputs) {
+    let loaded = match super::load(&project.root, path, &options.inputs) {
         Ok(goal) => goal,
         Err(error) => {
             let mut result = GoalResult::new(path, Status::Failed, Some(load_failure(error)));
@@ -317,53 +336,26 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
             return result;
         }
     };
+    let super::Loaded { goal, workflow, .. } = &loaded;
     let mut result = GoalResult::new(path, Status::Passed, None);
     result.tags.clone_from(&goal.tags);
     result.reviews.clone_from(&goal.reviews);
     let timeout = goal.timeout.unwrap_or(options.timeout);
-    let mut runner = Runner {
-        project,
-        options,
-        goal: &goal,
-        source: std::fs::read_to_string(path)
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect(),
-        deadline: Instant::now() + timeout,
-        context: None,
-        programs: Vec::new(),
-        current: None,
-        ended: std::collections::HashSet::new(),
-        browsers: browser::Browsers::default(),
-        devices: mobile::Devices::in_project(
-            &options.signing_root,
-            options.signing_config.as_deref(),
-        ),
-        using_page: false,
-        latest: Latest::None,
-        last_run: None,
-        exit_checked: true,
-        last_result: None,
-        result_checked: true,
-        store: snapshot::Store::for_goal(path, options.update_snapshots),
-        snapshots: SnapshotCounts::default(),
-        violations: Vec::new(),
-        violation_lines: Vec::new(),
-        acknowledged: Vec::new(),
-        leftovers: Vec::new(),
-        isolation: None,
-        line: 0,
-        evidence: Evidence::default(),
-        baseline: None,
-    };
-    let mut outcome = match tokio::time::timeout(timeout, runner.execute(&goal)).await {
+    let mut runner = Runner::new(project, path, options, &loaded, timeout);
+    let mut programs = workflow::Programs::new();
+    let mut outcome = match tokio::time::timeout(
+        timeout,
+        runner.execute(goal, workflow.as_ref(), &mut result.reviews, &mut programs),
+    )
+    .await
+    {
         Ok(outcome) => outcome,
         Err(_) => Err(Stop::Failed(runner.failure(
             runner.line,
             format!("The goal did not finish within {} s", timeout.as_secs()),
         ))),
     };
+    programs.stop(&mut runner).await;
     if let Err(Stop::Failed(failure)) = &mut outcome
         && runner.using_page
     {
@@ -372,7 +364,7 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
     // A goal that stopped early still has its browsers, and already says why
     // it stopped.
     let _ = runner.browsers.close().await;
-    runner.devices.close().await;
+    let _ = runner.devices.close().await;
     runner.end_programs().await;
     match outcome {
         Ok(()) => {}
@@ -409,6 +401,51 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
     result
 }
 
+impl<'a> Runner<'a> {
+    fn new(
+        project: &'a CliProject,
+        path: &Path,
+        options: &'a Options,
+        loaded: &'a super::Loaded,
+        timeout: Duration,
+    ) -> Self {
+        Self {
+            project,
+            options,
+            goal: &loaded.goal,
+            markdown: loaded.workflow.is_none(),
+            source: &loaded.source,
+            deadline: Instant::now() + timeout,
+            step_deadline: None,
+            context: None,
+            programs: Vec::new(),
+            current: None,
+            ended: std::collections::HashSet::new(),
+            browsers: browser::Browsers::default(),
+            devices: mobile::Devices::new(crate::drivers::Device::for_project(
+                &options.signing_root,
+                options.signing_config.as_deref(),
+            )),
+            using_page: false,
+            latest: Latest::None,
+            last_run: None,
+            exit_checked: true,
+            last_result: None,
+            result_checked: true,
+            store: snapshot::Store::for_goal(path, options.update_snapshots),
+            snapshots: SnapshotCounts::default(),
+            violations: Vec::new(),
+            violation_lines: Vec::new(),
+            acknowledged: Vec::new(),
+            leftovers: Vec::new(),
+            isolation: None,
+            line: 0,
+            evidence: Evidence::default(),
+            baseline: None,
+        }
+    }
+}
+
 impl Runner<'_> {
     fn failure(&self, line: usize, message: impl Into<String>) -> Box<Failure> {
         let mut failure = Box::new(Failure {
@@ -416,7 +453,8 @@ impl Runner<'_> {
             section: self.goal.section(line).map(str::to_owned),
             step: self
                 .source
-                .get(line.wrapping_sub(1))
+                .lines()
+                .nth(line.wrapping_sub(1))
                 .map(|s| s.trim().to_owned())
                 .unwrap_or_default(),
             message: message.into(),
@@ -476,11 +514,21 @@ impl Runner<'_> {
             .expect("the goal context exists before steps run")
     }
 
+    fn driver_timeout(&self, default: Duration) -> Duration {
+        driver_budget(Instant::now(), self.deadline, self.step_deadline, default)
+    }
+
     fn remaining(&self) -> Duration {
         self.deadline.saturating_duration_since(Instant::now())
     }
 
-    async fn execute(&mut self, goal: &Goal) -> Result<(), Stop> {
+    async fn execute(
+        &mut self,
+        goal: &Goal,
+        workflow: Option<&super::workflow::Prepared>,
+        reviews: &mut Vec<Review>,
+        programs: &mut workflow::Programs,
+    ) -> Result<(), Stop> {
         let (fixture, services) = self.prepare_fixtures(goal).await?;
         let context = Context::create(
             self.project.clone(),
@@ -513,12 +561,17 @@ impl Runner<'_> {
             }
             self.step(step).await?;
         }
+        if let Some(plan) = workflow {
+            ran_all = self.run_workflow(plan, reviews, programs).await?;
+        }
         self.using_page = false;
         self.settle_exit()?;
         self.settle_result()?;
-        // Pages and apps close before the program, which may be the server
-        // they use.
-        self.devices.close().await;
+        // Pages and apps close before programs that might be serving them.
+        self.devices
+            .close()
+            .await
+            .map_err(|e| self.failure(self.line, format!("Cannot disconnect the device: {e}")))?;
         if let Err(message) = self.browsers.close().await {
             return Err(self
                 .failure(self.line, format!("The browser did not close: {message}"))
@@ -801,6 +854,9 @@ impl Runner<'_> {
     }
 
     async fn vars(&self) -> BTreeMap<String, String> {
+        if !self.markdown {
+            return BTreeMap::new();
+        }
         let context = self.context();
         let mut vars = context.services.lock().await.env();
         vars.extend(
@@ -1258,9 +1314,22 @@ impl Runner<'_> {
     async fn run_command(&mut self, line: usize, argv: &[String], stdin: Option<Vec<u8>>) -> Step0 {
         self.settle_exit()?;
         let argv = self.expand_all(argv).await;
-        let context = self.context().clone();
-        let (prepared, _) = context
-            .prepare(Kind::Command, argv.clone())
+        let prepared = self.prepare_command(line, &argv, BTreeMap::new()).await?;
+        let outcome = command::run_once(prepared, stdin, self.remaining())
+            .await
+            .map_err(|error| self.failure(line, error.message))?;
+        self.finish_command(line, &argv, outcome)
+    }
+
+    async fn prepare_command(
+        &mut self,
+        line: usize,
+        argv: &[String],
+        env: BTreeMap<String, String>,
+    ) -> Result<crate::isolation::Prepared, Box<Failure>> {
+        let (prepared, _) = self
+            .context()
+            .prepare(Kind::Command, argv.to_vec(), env)
             .await
             .map_err(|error| self.failure(line, setup_message(&error)))?;
         self.isolation
@@ -1269,13 +1338,14 @@ impl Runner<'_> {
         self.note_program(
             line,
             Kind::Command,
-            &argv,
+            argv,
             &prepared.describe_env(),
             &removed,
         );
-        let outcome = command::run_once(prepared, stdin, self.remaining())
-            .await
-            .map_err(|error| self.failure(line, error.message))?;
+        Ok(prepared)
+    }
+
+    fn finish_command(&mut self, line: usize, argv: &[String], outcome: command::Outcome) -> Step0 {
         let mut text = format!(
             "$ {}\n",
             argv.iter()
@@ -1326,7 +1396,7 @@ impl Runner<'_> {
     fn select_program(&mut self, kind: Kind) {
         self.current = Some(kind);
         self.browsers.select_program();
-        self.devices.current = None;
+        self.devices.deselect();
         self.latest = Latest::Session;
     }
 
@@ -1340,6 +1410,16 @@ impl Runner<'_> {
             WaitCondition::Notification(_) => self.session(line, Kind::Mcp)?,
             _ => self.current(line)?.session,
         };
+        self.wait_for(line, &session, condition, within).await
+    }
+
+    async fn wait_for(
+        &self,
+        line: usize,
+        session: &Session,
+        condition: &WaitCondition,
+        within: Option<Duration>,
+    ) -> Step0 {
         let wait = match condition {
             WaitCondition::Text(text) => WaitFor::Text(text.clone()),
             WaitCondition::Regex(pattern) => WaitFor::Regex(
@@ -1646,6 +1726,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn driver_budget_uses_the_remaining_workflow_step_time() {
+        use crate::goal::arguments::Inputs;
+        use canonic_workflow_kit::Event;
+        let source = r#"version: 1
+permissions: [browser]
+steps:
+  - id: follow
+    browser: click
+    timeout_ms: 41000
+    with: {element: {role: link, name: Read}}
+"#;
+        let loaded = crate::goal::workflow::load(
+            Path::new("."),
+            source.to_owned(),
+            &Inputs::fixed(&[], &[]),
+        )
+        .unwrap();
+        let plan = loaded.workflow.unwrap();
+        let mut run = plan.start().unwrap();
+        let Event::Dispatch(request) = run.poll(0).unwrap() else {
+            panic!("expected a click")
+        };
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(request.deadline_ms.unwrap());
+        let now = start + Duration::from_secs(4);
+        let goal = start + GOAL_TIMEOUT;
+        let default = Duration::from_secs(10);
+        assert_eq!(
+            driver_budget(now, goal, Some(deadline), default),
+            Duration::from_secs(37)
+        );
+        assert_eq!(driver_budget(now, goal, None, default), default);
+        assert_eq!(
+            driver_budget(
+                now,
+                now + Duration::from_millis(50),
+                Some(deadline),
+                default
+            ),
+            Duration::from_millis(50)
+        );
+        assert_eq!(
+            driver_budget(deadline, goal, Some(deadline), default),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
     fn expands_known_variables() {
         let mut vars = BTreeMap::new();
         vars.insert("WORK".to_owned(), "/w".to_owned());
@@ -1710,6 +1838,69 @@ while IFS= read -r line; do
   esac
 done
 "#;
+
+    /// YAML names the target on every action. Starting one kind cannot
+    /// replace the other, and a terminal wait never reads the MCP stream.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn yaml_routes_actions_to_the_named_program_while_both_are_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("goals")).unwrap();
+        let source = r#"version: 1
+steps:
+  - id: script
+    file: server.sh
+    contents: SERVER_SOURCE
+  - id: start
+    mcp_start: [/bin/sh, server.sh]
+  - id: first
+    mcp: local.count
+  - id: prompt
+    terminal: open
+    with:
+      argv: [/bin/sh, -c, 'echo Ready; read a; echo "Got $a"']
+  - id: again
+    mcp: local.count
+  - id: same_server
+    assert: steps.again.result.content[0].text == 'call 2'
+  - id: replace
+    mcp_start: [/bin/sh, server.sh]
+  - id: wait
+    terminal: expect
+    with: {text: Ready}
+    timeout_ms: 5000
+  - id: answer
+    terminal: type
+    with: {text: 'yes'}
+  - id: send
+    terminal: press
+    with: {keys: [Enter]}
+  - id: echo
+    terminal: expect
+    with: {text: Got yes}
+    timeout_ms: 5000
+  - id: exit
+    terminal: wait_exit
+    with: {code: 0}
+  - id: close
+    terminal: close
+  - id: after
+    mcp: local.count
+  - id: fresh_server
+    assert: steps.after.result.content[0].text == 'call 1'
+"#
+        .replace("SERVER_SOURCE", &json!(COUNTER).to_string());
+        std::fs::write(root.join("goals/both.yml"), source).unwrap();
+        let report = crate::suite::run(crate::suite::Request {
+            root,
+            keep_failed: false,
+            ..crate::suite::Request::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(report["counts"]["passed"], 1, "{report:#}");
+    }
 
     /// Runs goals named with their steps; each has the counter server.
     #[cfg(unix)]

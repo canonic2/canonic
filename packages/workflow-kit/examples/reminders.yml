@@ -1,0 +1,27 @@
+version: 1
+name: Prepare reminders
+description: |
+  Review invoices that have reached the reminder threshold.
+  No messages are sent by this example.
+permissions: [mcp, approve]
+connections: [billing]
+inputs:
+  threshold: {type: integer, default: 14}
+steps:
+  - id: invoices
+    mcp: billing.list
+    with: {status: overdue}
+    returns: array
+  - id: reminders
+    for_each: ${{ steps.invoices.result }}
+    as: invoice
+    do:
+      - id: due
+        if: invoice.days >= inputs.threshold
+        then:
+          - id: confirm
+            approve: Prepare invoice ${{ invoice.id }}?
+          - id: selected
+            set: ${{ invoice.id }}
+outputs:
+  invoices: ${{ steps.reminders.result }}

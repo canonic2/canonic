@@ -24,6 +24,7 @@ const FIRST_PARTY: &[&str] = &[
     "canonic-hub-foundation",
     "canonic-hub-proxy-protocol",
     "canonic-hub-skills",
+    "canonic-connection-kit",
     "canonic-mcp-kit",
     "canonic-process-kit",
     "canonic-tui-kit",

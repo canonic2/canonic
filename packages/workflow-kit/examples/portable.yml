@@ -1,0 +1,38 @@
+version: 1
+name: Prepare a packing list
+description: |
+  Orders for the same item ship together. Prepare one label per item.
+tags: [packing]
+permissions: [python, node]
+inputs:
+  orders:
+    type: array
+    default:
+      - { item: tea, quantity: 2 }
+      - { item: tea, quantity: 1 }
+      - { item: milk, quantity: 4 }
+steps:
+  - id: totals
+    python: |
+      def main(orders):
+          totals = {}
+          for order in orders:
+              item = order["item"]
+              totals[item] = totals.get(item, 0) + order["quantity"]
+          return totals
+    with:
+      orders: ${{ inputs.orders }}
+    returns: object
+  - id: labels
+    node: |
+      async function main({ totals }) {
+        console.log("Preparing labels")
+        return Object.entries(totals).sort().map(([item, count]) => ({ item, count }))
+      }
+    with:
+      totals: ${{ steps.totals.result }}
+    returns: array
+  - id: check
+    assert: steps.labels.result[0].count == 4 && steps.labels.result[1].count == 3
+outputs:
+  labels: ${{ steps.labels.result }}

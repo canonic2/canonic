@@ -70,19 +70,18 @@ impl Controller {
             Some(path) => RootCerts::from([Certificate::from_pem(&std::fs::read(path)?)?]),
             None => RootCerts::WebPki,
         };
-        let agent = ureq::Agent::config_builder()
-            .proxy(None)
-            .timeout_global(Some(WAIT))
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .tls_config(crate::integrations::tls::ureq().root_certs(roots).build())
-            .build()
-            .new_agent();
+        let http = Http::with_tls(
+            WAIT,
+            "Hub",
+            "hub",
+            crate::integrations::tls::ureq().root_certs(roots).build(),
+            false,
+        );
         Ok(Self {
             resource: format!("{origin}/api/v1"),
             origin,
             url,
-            http: Http { agent },
+            http,
             storage: store::select(overrides.credential_store.as_deref()),
             credential,
             lock,

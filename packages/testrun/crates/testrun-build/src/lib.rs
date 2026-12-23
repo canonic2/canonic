@@ -62,7 +62,7 @@ pub fn dependency_inputs(dependency: &Path) -> Vec<PathBuf> {
     // Omitting these would let a changed runtime retain its previous update ID.
     files.extend(inputs(
         &dependency.join("src"),
-        &["rs", "json", "js", "hex"],
+        &["rs", "json", "js", "cjs", "py", "hex"],
     ));
     files
 }
@@ -262,7 +262,13 @@ mod tests {
         std::fs::create_dir(root.path().join("src")).unwrap();
         let identity = || fingerprint(&dependency_inputs(root.path()), &[]);
         let mut previous = identity();
-        for name in ["protocol.json", "selector.js", "tone.hex"] {
+        for name in [
+            "protocol.json",
+            "selector.js",
+            "node.cjs",
+            "script.py",
+            "tone.hex",
+        ] {
             std::fs::write(root.path().join("src").join(name), "first").unwrap();
             let added = identity();
             assert_ne!(added, previous, "adding {name}");

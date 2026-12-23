@@ -9,14 +9,15 @@ use std::collections::BTreeMap;
 
 /// The prefix of the environment variable that holds a secret.
 const SECRET_PREFIX: &str = "TESTRUN_SECRET_";
+const CONNECTION_PREFIX: &str = "TESTRUN_CONNECTION_";
 /// What reports and snapshots show in place of a secret.
 const MASKED: &str = "[SECRET]";
 
 /// The values a suite offers its goals.
 #[derive(Clone, Default)]
 pub(crate) struct Inputs {
-    arguments: BTreeMap<String, String>,
-    /// Secret values by environment variable name.
+    pub(super) arguments: BTreeMap<String, String>,
+    /// Secret and test connection values by environment variable name.
     secrets: BTreeMap<String, String>,
 }
 
@@ -25,9 +26,17 @@ impl Inputs {
     pub(crate) fn from_environment(arguments: BTreeMap<String, String>) -> Self {
         let secrets = std::env::vars_os()
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-            .filter(|(name, _)| name.starts_with(SECRET_PREFIX))
+            .filter(|(name, _)| {
+                name.starts_with(SECRET_PREFIX) || name.starts_with(CONNECTION_PREFIX)
+            })
             .collect();
         Self { arguments, secrets }
+    }
+
+    pub(super) fn binding(&self, name: &str) -> Option<&str> {
+        self.secrets
+            .get(&format!("{CONNECTION_PREFIX}{name}"))
+            .map(String::as_str)
     }
 
     #[cfg(test)]
@@ -135,7 +144,11 @@ impl Values {
     }
 
     pub(crate) fn mask(&self) -> Mask {
-        Mask::new(self.secrets.values())
+        self.mask_with(&[])
+    }
+
+    pub(super) fn mask_with(&self, extra: &[String]) -> Mask {
+        Mask::new(self.secrets.values().chain(extra))
     }
 }
 

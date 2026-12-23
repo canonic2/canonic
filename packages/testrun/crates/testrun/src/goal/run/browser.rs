@@ -3,19 +3,17 @@
 //! browser the Testrun manager or a person has open.
 
 use super::{Failure, Runner, Step0, expand};
-use crate::browser::contract::{ConnectOptions, Engine};
-use crate::browser::page::Locator;
-use crate::browser::runtime::Owners;
+use crate::browser::contract::Engine;
+use canonic_driver_kit::browser::Page;
+pub(super) type Browsers = canonic_driver_kit::browser::Browsers<crate::drivers::Browser>;
 use crate::goal::element::Element;
 use crate::goal::page::{
     Address, FAILURE_SCREENSHOT, Message, Opened, PageStep, Saved, State, browser_key,
 };
 use base64::Engine as _;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::io::Read;
 use std::time::{Duration, Instant};
-use uuid::Uuid;
 
 /// Default bound of one `expect`.
 const EXPECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -25,10 +23,6 @@ const ACTION_TIMEOUT: Duration = Duration::from_secs(10);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bound of one read that explains a failure.
 const EVIDENCE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Bound of closing every browser; one disconnect takes up to 31 s.
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(35);
-/// Page text a failure keeps.
-const PAGE_BYTES: u64 = 8192;
 /// Matches an ambiguous name lists.
 const LISTED_MATCHES: u64 = 5;
 /// Pause before repeating a step whose document was replaced.
@@ -49,489 +43,6 @@ impl std::fmt::Debug for Screenshot {
             self.name,
             self.png.len()
         )
-    }
-}
-
-/// The browsers one goal opened.
-pub(super) struct Browsers {
-    owners: Arc<Owners>,
-    pool: String,
-    pages: BTreeMap<String, Page>,
-    /// The page `click`, `press` and `close` act on; `None` is the program.
-    current: Option<String>,
-}
-
-#[derive(Clone)]
-struct Page {
-    connection: Uuid,
-    reference: Value,
-}
-
-/// A browser request that did not succeed.
-struct Refusal {
-    code: String,
-    /// Whether the page may have received the input.
-    uncertain: bool,
-}
-
-impl Refusal {
-    fn new(code: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            uncertain: false,
-        }
-    }
-
-    /// Reads a settled operation that did not succeed.
-    fn settled(operation: &Value) -> Self {
-        let result = &operation["result"];
-        let code = [&result["cause"], &operation["code"], &operation["outcome"]]
-            .into_iter()
-            .find_map(Value::as_str);
-        Self {
-            code: code.unwrap_or("UNKNOWN").to_owned(),
-            // A cause such as a stale page can follow input that was sent.
-            uncertain: operation["outcome"] == "unknown"
-                || operation["code"] == "INPUT_PARTIAL"
-                || result["dispatchCompleted"] == true,
-        }
-    }
-
-    /// Adds to `message` that input may have been sent.
-    fn qualify(&self, mut message: String) -> String {
-        if self.uncertain {
-            message.push_str("; the page may have received part of the input");
-        }
-        message
-    }
-
-    /// Whether the page replaced its document before anything happened, so
-    /// the request can be made again.
-    fn replaced(&self) -> bool {
-        !self.uncertain
-            && matches!(
-                self.code.as_str(),
-                "DOCUMENT_CHANGED"
-                    | "STALE_REFERENCE"
-                    | "STALE_INPUT_OBSERVATION"
-                    | "INPUT_OBSERVATION_STALE"
-            )
-    }
-}
-
-impl Default for Browsers {
-    fn default() -> Self {
-        Self {
-            owners: Arc::default(),
-            pool: Uuid::new_v4().to_string(),
-            pages: BTreeMap::new(),
-            current: None,
-        }
-    }
-}
-
-impl Drop for Browsers {
-    /// Closes what a cancelled run left open.
-    fn drop(&mut self) {
-        if self.owners.connections(&self.pool).is_empty() {
-            return;
-        }
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let (owners, pool) = (self.owners.clone(), self.pool.clone());
-            runtime.spawn(async move {
-                let _ = owners.close(&pool).await;
-            });
-        }
-    }
-}
-
-impl Browsers {
-    /// Steps act on the program again.
-    pub(super) fn select_program(&mut self) {
-        self.current = None;
-    }
-
-    pub(super) fn on_page(&self) -> bool {
-        self.current.is_some()
-    }
-
-    /// Closes every browser.
-    pub(super) async fn close(&mut self) -> Result<(), String> {
-        self.pages.clear();
-        self.current = None;
-        if self.owners.connections(&self.pool).is_empty() {
-            return Ok(());
-        }
-        // A browser that is still downloading can't be interrupted. Dropping
-        // this closes it later, so the goal doesn't wait for the download.
-        match tokio::time::timeout(CLOSE_TIMEOUT, self.owners.close(&self.pool)).await {
-            Ok(closed) => closed.map_err(|error| error.message),
-            Err(_) => Err("it is still closing".to_owned()),
-        }
-    }
-
-    pub(super) async fn close_page(&mut self, name: &str) -> Result<(), String> {
-        if self.current.as_deref() == Some(name) {
-            self.current = None;
-        }
-        let Some(page) = self.pages.remove(name) else {
-            return Ok(());
-        };
-        // Popups share their opener's connection. Keep it alive until the
-        // last named page closes, or closing a popup also kills its opener.
-        if self
-            .pages
-            .values()
-            .any(|other| other.connection == page.connection)
-        {
-            return self
-                .send(&page, json!({"operation":"page_close"}), ACTION_TIMEOUT)
-                .await
-                .map(|_| ())
-                .map_err(|refusal| refusal.code);
-        }
-        self.owners
-            .close_connection(&self.pool, page.connection)
-            .await
-            .map(|_| ())
-            .map_err(|error| error.message)
-    }
-
-    fn page(&self) -> Result<Page, Refusal> {
-        self.current
-            .as_ref()
-            .and_then(|name| self.pages.get(name))
-            .cloned()
-            .ok_or_else(|| Refusal::new("NO_PAGE"))
-    }
-
-    /// Starts a browser and returns its first page.
-    async fn start(
-        &self,
-        engine: Engine,
-        directory: &std::path::Path,
-        timeout: Duration,
-    ) -> Result<Page, String> {
-        let mut options: ConnectOptions =
-            serde_json::from_value(json!({"engine":engine,"mode":"headless"}))
-                .map_err(|error| error.to_string())?;
-        // Downloads are kept, so `download` can read what a page offers.
-        options.launch.context.accept_downloads = true;
-        let connection = Uuid::new_v4();
-        self.owners
-            .connect(&self.pool, 1, directory, connection, options)
-            .await
-            .map_err(|error| error.message)?;
-        let deadline = Instant::now() + timeout;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let wait = left.min(Duration::from_secs(30)).as_millis().max(1) as u64;
-            let status = self
-                .call(connection, "browser_status", json!({"waitMs":wait}))
-                .await
-                .map_err(|error| error.message)?;
-            let browser = &status["browser"];
-            if browser["phase"] == "ready" && browser["selectedPage"].is_object() {
-                return Ok(Page {
-                    connection,
-                    reference: browser["selectedPage"].clone(),
-                });
-            }
-            let code = [
-                &status["failure"],
-                &browser["failure"]["code"],
-                &browser["failure"],
-            ]
-            .into_iter()
-            .find_map(Value::as_str);
-            if let Some(code) = code {
-                return Err(code.to_owned());
-            }
-            if status["waitExpired"] != true {
-                return Err(format!(
-                    "it stopped while starting ({})",
-                    browser["phase"].as_str().unwrap_or("unknown")
-                ));
-            }
-            if left.is_zero() {
-                return Err("it was still starting when the goal's time ran out".to_owned());
-            }
-        }
-    }
-
-    async fn call(
-        &self,
-        connection: Uuid,
-        operation: &str,
-        args: Value,
-    ) -> crate::error::Result<Value> {
-        self.owners
-            .call(&self.pool, operation, args, Some(connection))
-            .await
-    }
-
-    /// Makes one request to `page` and waits for its result.
-    async fn send(
-        &self,
-        page: &Page,
-        mut request: Value,
-        timeout: Duration,
-    ) -> Result<Value, Refusal> {
-        request["page"] = page.reference.clone();
-        self.request(page.connection, request, timeout).await
-    }
-
-    /// Makes one request to a browser and waits for its result.
-    async fn request(
-        &self,
-        connection: Uuid,
-        request: Value,
-        timeout: Duration,
-    ) -> Result<Value, Refusal> {
-        let refused = |error: crate::error::Error| Refusal::new(error.code);
-        let sent = self
-            .call(
-                connection,
-                "browser_send",
-                json!({"request":request,"timeoutMs":timeout.as_millis().max(1) as u64}),
-            )
-            .await
-            .map_err(refused)?;
-        let id = sent["operation"]["id"].clone();
-        // A dialog that input opens holds the input's reply until it is
-        // answered, so input that opened one has been delivered.
-        let input = matches!(
-            request["operation"].as_str(),
-            Some("page_action" | "page_input")
-        );
-        let wait_ms = if input { 250 } else { 1000 };
-        // The browser settles its own timeouts; this only bounds a lost reply.
-        let deadline = Instant::now() + timeout + EVIDENCE_TIMEOUT;
-        loop {
-            let status = self
-                .call(
-                    connection,
-                    "browser_status",
-                    json!({"operationId":id,"waitMs":wait_ms}),
-                )
-                .await
-                .map_err(refused)?;
-            let operation = &status["operation"];
-            if operation["settled"] == true {
-                if operation["outcome"] == "succeeded" {
-                    return Ok(operation["result"].clone());
-                }
-                return Err(Refusal::settled(operation));
-            }
-            if input && !self.dialogs(connection, &request["page"]).await?.is_empty() {
-                return Ok(Value::Null);
-            }
-            if Instant::now() >= deadline {
-                return Err(Refusal {
-                    code: "CONDITION_TIMEOUT".to_owned(),
-                    uncertain: true,
-                });
-            }
-        }
-    }
-
-    /// The frame an element is in, once the page shows it.
-    async fn frame(
-        &self,
-        page: &Page,
-        name: Option<&str>,
-        deadline: Instant,
-    ) -> Result<Value, Refusal> {
-        let Some(name) = name else {
-            return Ok(Value::Null);
-        };
-        let locator = Element::frame_locator(name);
-        let found = async {
-            self.send(
-                page,
-                json!({"operation":"page_wait","locator":locator,"condition":{"kind":"attached"}}),
-                left(deadline),
-            )
-            .await?;
-            self.send(
-                page,
-                json!({"operation":"frame_enter","locator":locator}),
-                left(deadline),
-            )
-            .await
-        };
-        match found.await {
-            Ok(entered) => Ok(entered["frame"].clone()),
-            Err(refusal) => Err(match refusal.code.as_str() {
-                "CONDITION_TIMEOUT" | "ELEMENT_NOT_FOUND" => Refusal::new("NO_FRAME"),
-                "AMBIGUOUS_LOCATOR" => Refusal::new("AMBIGUOUS_FRAME"),
-                _ => refusal,
-            }),
-        }
-    }
-
-    /// Makes a request about `element`, again if its document is replaced
-    /// before anything happened.
-    async fn about(
-        &self,
-        element: &Element,
-        request: &Value,
-        deadline: Instant,
-    ) -> Result<Value, Refusal> {
-        let page = self.page()?;
-        loop {
-            let attempt = async {
-                let frame = self
-                    .frame(&page, element.frame.as_deref(), deadline)
-                    .await?;
-                self.send(&page, framed(request, &frame), left(deadline))
-                    .await
-            };
-            match attempt.await {
-                Err(refusal) if refusal.replaced() && Instant::now() < deadline => {
-                    tokio::time::sleep(RETRY_PAUSE).await;
-                }
-                result => return result,
-            }
-        }
-    }
-
-    /// Waits until exactly one visible match meets `condition`.
-    async fn wait(
-        &self,
-        element: &Element,
-        condition: Value,
-        deadline: Instant,
-    ) -> Result<(), Refusal> {
-        let request =
-            json!({"operation":"page_wait","locator":element.locator(),"condition":condition});
-        self.about(element, &request, deadline).await.map(|_| ())
-    }
-
-    /// Acts on the one visible match.
-    async fn act(
-        &self,
-        element: &Element,
-        action: Value,
-        deadline: Instant,
-    ) -> Result<(), Refusal> {
-        // An ambiguous action would leave the page's input uncertain, so the
-        // match is settled first.
-        self.wait(element, json!({"kind":"visible"}), deadline)
-            .await?;
-        let request =
-            json!({"operation":"page_action","locator":element.locator(),"action":action});
-        self.about(element, &request, deadline).await.map(|_| ())
-    }
-
-    /// Presses a key wherever the page's focus is.
-    async fn press(&self, key: &str, deadline: Instant) -> Result<(), Refusal> {
-        let page = self.page()?;
-        loop {
-            let attempt = async {
-                let seen = self
-                    .send(
-                        &page,
-                        json!({"operation":"page_read","read":"geometry"}),
-                        left(deadline),
-                    )
-                    .await?;
-                let request = json!({
-                    "operation":"page_input","observation":seen["inputObservation"],
-                    "actions":[{"kind":"key_press","key":key}],
-                });
-                self.send(&page, request, left(deadline)).await
-            };
-            match attempt.await {
-                Err(refusal) if refusal.replaced() && Instant::now() < deadline => {
-                    tokio::time::sleep(RETRY_PAUSE).await;
-                }
-                result => return result.map(|_| ()),
-            }
-        }
-    }
-
-    /// Reads `read` of one match; `None` when the page cannot answer.
-    async fn read(&self, element: &Element, locator: Locator, read: &str) -> Option<Value> {
-        let request = json!({
-            "operation":"page_read","locator":locator,"read":read,"maxBytes":PAGE_BYTES,
-        });
-        let deadline = Instant::now() + EVIDENCE_TIMEOUT;
-        let result = self.about(element, &request, deadline).await.ok()?;
-        Some(result["result"].clone())
-    }
-
-    async fn count(&self, element: &Element, locator: Locator) -> Option<u64> {
-        self.read(element, locator, "count").await?["value"].as_u64()
-    }
-
-    /// The page as assistive technology reads it, and whether it was cut.
-    async fn text(&self) -> Option<(String, bool)> {
-        let page = self.page().ok()?;
-        let request = json!({"operation":"page_read","read":"aria","maxBytes":PAGE_BYTES});
-        let result = self.send(&page, request, EVIDENCE_TIMEOUT).await.ok()?;
-        let result = &result["result"];
-        Some((
-            result["value"].as_str()?.to_owned(),
-            result["truncated"] == true,
-        ))
-    }
-
-    async fn screenshot(&self, timeout: Duration) -> Result<Vec<u8>, Refusal> {
-        let page = self.page()?;
-        let request = json!({"operation":"page_screenshot","capture":{}});
-        let result = self.send(&page, request, timeout).await?;
-        result["attachment"]["path"]
-            .as_str()
-            .and_then(|path| std::fs::read(path).ok())
-            .ok_or_else(|| Refusal::new("CAPTURE_UNREADABLE"))
-    }
-
-    async fn url(&self) -> Option<String> {
-        let page = self.page().ok()?;
-        let request = json!({"operation":"page_read","read":"geometry"});
-        let result = self.send(&page, request, EVIDENCE_TIMEOUT).await.ok()?;
-        result["result"]["url"].as_str().map(str::to_owned)
-    }
-
-    /// The dialogs `page` is waiting on: each one's reference and its type,
-    /// message and default prompt.
-    async fn dialogs(
-        &self,
-        connection: Uuid,
-        page: &Value,
-    ) -> Result<Vec<(Value, Value)>, Refusal> {
-        let status = self
-            .call(connection, "browser_status", json!({"includeDetails":true}))
-            .await
-            .map_err(|error| Refusal::new(error.code))?;
-        let browser = &status["browser"];
-        let on_page = |parent: &Value| parent["id"] == page["id"];
-        // Chrome lists callbacks; the other engines list dialogs as resources.
-        let listed = ["callbacks", "resources"].into_iter().flat_map(|field| {
-            browser[field]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|item| item["kind"] == "dialog")
-                .filter(|item| on_page(&item["page"]) || on_page(&item["parent"]))
-        });
-        Ok(listed
-            .map(|item| (item["reference"].clone(), item["details"].clone()))
-            .collect())
-    }
-
-    /// Every download the browser holds.
-    async fn downloads(&self, connection: Uuid) -> Vec<Value> {
-        let listed = self
-            .request(
-                connection,
-                json!({"operation":"download_list"}),
-                EVIDENCE_TIMEOUT,
-            )
-            .await
-            .unwrap_or_default();
-        listed["items"].as_array().cloned().unwrap_or_default()
     }
 }
 
@@ -560,15 +71,13 @@ fn left(deadline: Instant) -> Duration {
     deadline.saturating_duration_since(Instant::now())
 }
 
-fn framed(request: &Value, frame: &Value) -> Value {
-    let mut request = request.clone();
-    if !frame.is_null() {
-        request["frame"] = frame.clone();
-    }
-    request
-}
-
 impl Runner<'_> {
+    fn browser_timeout(&self, default: Duration) -> Duration {
+        self.driver_timeout(default).min(Duration::from_millis(
+            crate::browser::contract::MAX_TIMEOUT_MS,
+        ))
+    }
+
     pub(super) async fn page_step(&mut self, line: usize, step: &PageStep) -> Step0 {
         if self.devices.on_device() && !matches!(step, PageStep::Open { .. } | PageStep::On(_)) {
             return self.device_step(line, step).await;
@@ -694,7 +203,10 @@ impl Runner<'_> {
 
     /// Closes the page or app called `name`, so a new one can take the name.
     pub(super) async fn free_name(&mut self, line: usize, name: &str) -> Step0 {
-        self.devices.close_app(name).await;
+        self.devices
+            .close_app(name)
+            .await
+            .map_err(|e| self.failure(line, format!("Cannot close the app `{name}`: {e}")))?;
         self.browsers.close_page(name).await.map_err(|message| {
             self.failure(line, format!("Cannot close the page `{name}`: {message}"))
         })
@@ -707,18 +219,15 @@ impl Runner<'_> {
         }));
         self.free_name(line, name).await?;
         // Until this browser starts, no page or app belongs to the step.
-        self.browsers.current = None;
-        self.devices.current = None;
+        self.browsers.select_program();
+        self.devices.deselect();
         let directory = self.context().root_path.clone();
-        let page = self
-            .browsers
-            .start(engine, &directory, self.remaining())
+        self.browsers
+            .open(name, engine, &directory, self.remaining())
             .await
             .map_err(|message| {
                 self.failure(line, format!("Cannot start {}: {message}", engine.name()))
             })?;
-        self.browsers.pages.insert(name.to_owned(), page);
-        self.browsers.current = Some(name.to_owned());
         self.navigate(line, json!({"kind":"goto","url":url})).await
     }
 
@@ -732,12 +241,10 @@ impl Runner<'_> {
             // `exit` reads the selected program from here on.
             self.settle_exit()?;
             self.select_program(kind);
-        } else if self.browsers.pages.contains_key(name) {
-            self.browsers.current = Some(name.to_owned());
-            self.devices.current = None;
-        } else if self.devices.has(name) {
+        } else if self.browsers.select(name) {
+            self.devices.deselect();
+        } else if self.devices.select(name) {
             self.browsers.select_program();
-            self.devices.current = Some(name.to_owned());
         } else {
             return Err(self.failure(line, format!("`{name}` is not open")));
         }
@@ -746,11 +253,14 @@ impl Runner<'_> {
 
     /// Closes the page or app steps act on.
     pub(super) async fn close_page(&mut self, line: usize) -> Step0 {
-        if let Some(name) = self.devices.current.clone() {
-            self.devices.close_app(&name).await;
-            return Ok(());
+        if let Some(name) = self.devices.current().map(str::to_owned) {
+            return self
+                .devices
+                .close_app(&name)
+                .await
+                .map_err(|e| self.failure(line, format!("Cannot close the app `{name}`: {e}")));
         }
-        let name = self.browsers.current.clone().unwrap_or_default();
+        let name = self.browsers.current().unwrap_or_default().to_owned();
         self.browsers
             .close_page(&name)
             .await
@@ -758,7 +268,7 @@ impl Runner<'_> {
     }
 
     async fn navigate(&mut self, line: usize, navigation: Value) -> Step0 {
-        let timeout = LOAD_TIMEOUT.min(self.remaining());
+        let timeout = self.browser_timeout(LOAD_TIMEOUT);
         let request = json!({"operation":"page_navigate","navigation":navigation});
         let loaded = match self.browsers.page() {
             Ok(page) => self.browsers.send(&page, request, timeout).await,
@@ -787,7 +297,7 @@ impl Runner<'_> {
     }
 
     async fn act_on(&mut self, line: usize, element: &Element, action: Value) -> Step0 {
-        let timeout = ACTION_TIMEOUT.min(self.remaining());
+        let timeout = self.browser_timeout(ACTION_TIMEOUT);
         let acted = self
             .browsers
             .act(element, action, Instant::now() + timeout)
@@ -814,7 +324,7 @@ impl Runner<'_> {
         }
         for key in keys {
             let spelled = browser_key(key).map_err(|message| self.failure(line, message))?;
-            let deadline = Instant::now() + ACTION_TIMEOUT.min(self.remaining());
+            let deadline = Instant::now() + self.browser_timeout(ACTION_TIMEOUT);
             if let Err(refusal) = self.browsers.press(&spelled, deadline).await {
                 let message = refused(&refusal.code)
                     .unwrap_or_else(|| format!("Cannot press `{key}` ({})", refusal.code));
@@ -842,7 +352,7 @@ impl Runner<'_> {
                 json!({"kind":"value","value":expand(value, &self.vars().await)})
             }
         };
-        let timeout = within.unwrap_or(EXPECT_TIMEOUT).min(self.remaining());
+        let timeout = self.browser_timeout(within.unwrap_or(EXPECT_TIMEOUT));
         let deadline = Instant::now() + timeout;
         let Err(refusal) = self.browsers.wait(element, condition, deadline).await else {
             return Ok(());
@@ -911,7 +421,7 @@ impl Runner<'_> {
                 (json!({"kind":"url","value":url}), url)
             }
         };
-        let timeout = within.unwrap_or(EXPECT_TIMEOUT).min(self.remaining());
+        let timeout = self.browser_timeout(within.unwrap_or(EXPECT_TIMEOUT));
         let request = json!({"operation":"page_wait","condition":condition});
         let met = match self.browsers.page() {
             Ok(page) => self.browsers.send(&page, request, timeout).await,
@@ -941,7 +451,7 @@ impl Runner<'_> {
     }
 
     async fn screenshot(&mut self, line: usize, name: &str) -> Step0 {
-        let timeout = LOAD_TIMEOUT.min(self.remaining());
+        let timeout = self.browser_timeout(LOAD_TIMEOUT);
         let png = self.browsers.screenshot(timeout).await.map_err(|refusal| {
             let message = refused(&refusal.code)
                 .unwrap_or_else(|| format!("Cannot take the screenshot ({})", refusal.code));
@@ -965,8 +475,12 @@ impl Runner<'_> {
     }
 
     /// A field's value, or else an element's text, for `save`.
-    async fn page_value(&mut self, line: usize, element: &Element) -> Result<String, Box<Failure>> {
-        let timeout = EXPECT_TIMEOUT.min(self.remaining());
+    pub(super) async fn page_value(
+        &mut self,
+        line: usize,
+        element: &Element,
+    ) -> Result<String, Box<Failure>> {
+        let timeout = self.browser_timeout(EXPECT_TIMEOUT);
         let shown = self
             .browsers
             .wait(element, json!({"kind":"visible"}), Instant::now() + timeout)
@@ -1014,11 +528,10 @@ impl Runner<'_> {
         let opener = self.current_page(line)?;
         let known: Vec<Value> = self
             .browsers
-            .pages
-            .values()
+            .pages()
             .map(|page| page.reference["id"].clone())
             .collect();
-        let timeout = within.unwrap_or(EXPECT_TIMEOUT).min(self.remaining());
+        let timeout = self.browser_timeout(within.unwrap_or(EXPECT_TIMEOUT));
         let deadline = Instant::now() + timeout;
         let opened = loop {
             let listed = self
@@ -1067,15 +580,15 @@ impl Runner<'_> {
             }
         };
         self.free_name(line, name).await?;
-        self.browsers.pages.insert(
-            name.to_owned(),
-            Page {
-                connection: opener.connection,
-                reference: opened,
-            },
-        );
-        self.browsers.current = Some(name.to_owned());
-        Ok(())
+        self.browsers
+            .attach(
+                name,
+                Page {
+                    connection: opener.connection,
+                    reference: opened,
+                },
+            )
+            .map_err(|error| self.failure(line, error))
     }
 
     /// Answers the current page's JavaScript dialog.
@@ -1099,7 +612,7 @@ impl Runner<'_> {
             Some(Message::Contains(part)) => text.to_lowercase().contains(&part.to_lowercase()),
             Some(Message::Pattern(_)) => pattern.as_ref().is_some_and(|re| re.is_match(text)),
         };
-        let timeout = within.unwrap_or(EXPECT_TIMEOUT).min(self.remaining());
+        let timeout = self.browser_timeout(within.unwrap_or(EXPECT_TIMEOUT));
         let deadline = Instant::now() + timeout;
         let (reference, shown) = loop {
             let pending = self
@@ -1140,7 +653,7 @@ impl Runner<'_> {
             .request(
                 page.connection,
                 json!({"operation":"callback_resolve","callback":reference,"response":response}),
-                ACTION_TIMEOUT.min(self.remaining()),
+                self.browser_timeout(ACTION_TIMEOUT),
             )
             .await;
         answered.map(|_| ()).map_err(|refusal| {
@@ -1156,9 +669,18 @@ impl Runner<'_> {
         let mut fixtures = Vec::new();
         for relative in paths {
             let path = self.run_path(line, relative)?;
-            let bytes = std::fs::read(&path).map_err(|error| {
-                self.failure(line, format!("Cannot read `{relative}`: {error}"))
-            })?;
+            let file = if self.markdown {
+                std::fs::File::open(&path)
+            } else {
+                super::workflow::files::open(&self.context().work(), relative, false)
+            }
+            .map_err(|error| self.failure(line, format!("Cannot open `{relative}`: {error}")))?;
+            let mut bytes = Vec::new();
+            file.take(crate::browser::transfer::FIXTURE_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|error| {
+                    self.failure(line, format!("Cannot read `{relative}`: {error}"))
+                })?;
             if bytes.len() > crate::browser::transfer::FIXTURE_BYTES {
                 return Err(self.failure(
                     line,
@@ -1183,7 +705,7 @@ impl Runner<'_> {
                 .request(
                     page.connection,
                     registration,
-                    ACTION_TIMEOUT.min(self.remaining()),
+                    self.browser_timeout(ACTION_TIMEOUT),
                 )
                 .await
                 .map_err(|refusal| {
@@ -1194,7 +716,7 @@ impl Runner<'_> {
                 })?;
             fixtures.push(registered["fixture"]["reference"].clone());
         }
-        let timeout = ACTION_TIMEOUT.min(self.remaining());
+        let timeout = self.browser_timeout(ACTION_TIMEOUT);
         let deadline = Instant::now() + timeout;
         let attached = json!({
             "operation":"page_wait","locator":element.locator_any(),"condition":{"kind":"attached"},
@@ -1225,7 +747,7 @@ impl Runner<'_> {
             .map(|download| download["reference"]["id"].clone())
             .collect();
         self.act_on(line, element, json!({"kind":"click"})).await?;
-        let timeout = LOAD_TIMEOUT.min(self.remaining());
+        let timeout = self.browser_timeout(LOAD_TIMEOUT);
         let deadline = Instant::now() + timeout;
         let finished = loop {
             let fresh: Vec<Value> = self
@@ -1266,6 +788,15 @@ impl Runner<'_> {
             let code = finished["code"].as_str().unwrap_or("DOWNLOAD_FAILED");
             return Err(self.failure(line, format!("The download from {element} failed ({code})")));
         };
+        if !self.markdown {
+            let fail = |error| self.failure(line, format!("Cannot save `{relative}`: {error}"));
+            let mut input = std::fs::File::open(source).map_err(fail)?;
+            let mut output = super::workflow::files::open(&self.context().work(), relative, true)
+                .map_err(fail)?;
+            return std::io::copy(&mut input, &mut output)
+                .map(drop)
+                .map_err(fail);
+        }
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 self.failure(line, format!("Cannot write `{relative}`: {error}"))
@@ -1385,26 +916,5 @@ pub(super) fn seconds(duration: Duration) -> String {
         format!("{} s", duration.as_secs())
     } else {
         format!("{} ms", duration.as_millis())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A stale page is safe to try again only when nothing was sent to it.
-    #[test]
-    fn input_that_was_sent_is_never_repeated() {
-        let before = json!({"outcome":"failed","code":"INPUT_OBSERVATION_STALE","result":null});
-        assert!(Refusal::settled(&before).replaced());
-        for sent in [
-            json!({"outcome":"failed","code":"INPUT_PARTIAL","result":{"cause":"INPUT_OBSERVATION_STALE"}}),
-            json!({"outcome":"unknown","code":"OUTCOME_UNKNOWN","result":{"cause":"DOCUMENT_CHANGED"}}),
-            json!({"outcome":"failed","code":"STALE_REFERENCE","result":{"dispatchCompleted":true}}),
-        ] {
-            let refusal = Refusal::settled(&sent);
-            assert!(!refusal.replaced(), "{sent}");
-            assert!(refusal.qualify(String::new()).contains("may have received"));
-        }
     }
 }

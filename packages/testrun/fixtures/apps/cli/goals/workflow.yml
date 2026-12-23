@@ -1,0 +1,27 @@
+version: 1
+name: Greet each person on the packing team
+description: The CLI must preserve spaces inside a contact name.
+tags: [cli, workflow]
+use: [source]
+permissions: [fixture, run]
+inputs:
+  node: {type: string, default: node}
+  contacts: {type: array, default: [Ada Lovelace, Grace Hopper]}
+steps:
+  - id: greetings
+    for_each: ${{ inputs.contacts }}
+    as: contact
+    do:
+      - id: greet
+        run: ['${{ inputs.node }}', main.mjs, greet, '${{ contact }}']
+      - id: expected
+        set: "Hello ${{ contact }}\n"
+      - id: correct
+        assert: steps.greet.result.stdout == steps.expected.result && steps.greet.result.stderr == ""
+      - id: line
+        set: ${{ steps.greet.result.stdout }}
+  - id: requested_failure
+    run: ['${{ inputs.node }}', main.mjs, fail]
+    expect_exit: 2
+outputs:
+  greetings: ${{ steps.greetings.result }}

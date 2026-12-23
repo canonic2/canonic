@@ -1,0 +1,38 @@
+name: Connection Kit CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci-connection-kit.yml'
+      - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/ci-windows.yml'
+      - '.github/workflows/cd-connection-kit.yml'
+      - '.github/workflows/cd-preflight.yml'
+      - '.github/workflows/package-release.yml'
+      - '.github/scripts/*release_notes.py'
+      - 'LICENSE'
+      - 'packages/connection-kit/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-connection-kit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Test
+    uses: ./.github/workflows/ci-rust.yml
+    with:
+      package: connection-kit
+
+  windows:
+    name: Test
+    uses: ./.github/workflows/ci-windows.yml
+    with:
+      package: connection-kit
+      library: true
+      tests: all()

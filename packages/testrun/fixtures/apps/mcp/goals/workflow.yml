@@ -1,0 +1,27 @@
+version: 1
+name: Verify a structured tool response
+tags: [mcp, workflow]
+use: [source]
+permissions: [fixture, run, mcp]
+inputs:
+  node: {type: string, default: node}
+  contact: {type: string, default: Grace Hopper}
+steps:
+  - id: server
+    mcp_start: ['${{ inputs.node }}', main.mjs]
+  - id: ping
+    mcp_request: ping
+  - id: response
+    mcp: local.greet
+    with: {name: '${{ inputs.contact }}'}
+    returns: object
+  - id: expected
+    set: Hello ${{ inputs.contact }}
+  - id: correct
+    assert: steps.response.result.greeting == steps.expected.result
+  - id: invalid
+    mcp: local.greet
+    with: {name: ''}
+    on_error: continue
+  - id: rejected
+    assert: '!steps.invalid.ok'

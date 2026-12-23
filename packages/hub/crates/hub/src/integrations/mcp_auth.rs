@@ -14,7 +14,7 @@ pub(crate) use key::valid_project_id;
 mod handover;
 mod launch;
 mod manager;
-pub(super) mod oauth;
+pub(super) use canonic_connection_kit::oauth;
 pub(crate) mod passthrough;
 mod presence;
 mod private_state;

@@ -34,7 +34,7 @@ jobs:
           set -euo pipefail
           cargo deny --manifest-path packages/hub/Cargo.toml fetch db
           failed=0
-          for package in agent-kit hub mcp-kit process-kit registry-kit shield testrun tui-kit; do
+          for package in agent-kit connection-kit driver-kit hub mcp-kit process-kit registry-kit shield testrun tui-kit workflow-kit; do
             echo "::group::$package"
             if ! (cd "packages/$package" && cargo deny --locked check advisories); then
               failed=1

@@ -19,8 +19,9 @@ behavior, capture evidence, and investigate app failures.
 - [Android QA](android.md) covers devices, emulators, and screen and app operations.
 - [Browsers](browser.md) covers isolated Chrome, Firefox and WebKit sessions.
 - [Test command-line programs](cli-targets.md) covers commands, terminal UIs
-  and MCP servers in isolated runs, with Markdown goals that can also test
-  pages in a browser, snapshots and CI suites.
+  and MCP servers, Markdown goals, browser checks, snapshots and CI suites.
+- [Test with YAML workflows](workflows.md) combines typed inputs, scripts,
+  commands, accounts and interactive steps in the same suite.
 - [Build, install and launch an app](builds.md) explains how to run a configured build.
 - [Prepare an Expo project for device testing](projects.md) covers simulator and device preparation.
 - [Playback state, controls and volume](playback.md) covers inspecting and controlling playback.

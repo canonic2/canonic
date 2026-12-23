@@ -1,0 +1,35 @@
+name: Driver Kit Release
+run-name: Driver Kit ${{ inputs.version }} • ${{ inputs.publish && 'publish' || 'check' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version in Cargo.toml and CHANGELOG.md
+        required: true
+        type: string
+      commit:
+        description: Full SHA of the prepared public main commit
+        required: true
+        type: string
+      publish:
+        description: Publish to crates.io and create the GitHub release
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  release:
+    name: Release
+    uses: ./.github/workflows/package-release.yml
+    secrets: inherit
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    with:
+      package: driver-kit
+      version: ${{ inputs.version }}
+      commit: ${{ inputs.commit }}
+      publish: ${{ inputs.publish }}

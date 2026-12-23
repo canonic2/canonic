@@ -2,10 +2,9 @@
 
 Testrun can test a command-line program end to end: a one-shot command, an
 interactive terminal program or an MCP server. Each run gets a fresh,
-isolated directory seeded from fixtures you declare, so tests never touch your
-home folder or each other. You write the checks as goals: Markdown files that
-explain what you are testing and hold the steps Testrun runs. They run the
-same way from your terminal, from CI and from a coding agent through MCP.
+isolated directory seeded from fixtures you declare. Write checks as
+[YAML workflows](workflows.md) or Markdown goals. Both run from your
+terminal, from CI and from a coding agent through MCP.
 
 Use it when you want to check what a user of your CLI sees: exit codes,
 output, files the program writes, a full-screen terminal UI, or the tools
@@ -112,7 +111,7 @@ then send an `mcp_list` action with `what: "tools"`.
 
 ## Write goals in Markdown
 
-A goal is any Markdown file in `goals/` with a `goal` block. Testrun reads
+A Markdown goal is a file in `goals/` with a `goal` or `console` block. Testrun reads
 these parts and ignores everything else:
 
 | Part | Purpose |

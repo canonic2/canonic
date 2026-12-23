@@ -373,10 +373,12 @@ impl Context {
         redaction
     }
     /// Starts one process of `kind` for `argv` in this context.
+    /// Extra variables apply to this invocation only, within the isolation policy.
     pub(crate) async fn prepare(
         &self,
         kind: Kind,
         argv: Vec<String>,
+        variables: BTreeMap<String, String>,
     ) -> Result<(crate::isolation::Prepared, binary::Resolved)> {
         let (program, args) = argv
             .split_first()
@@ -400,6 +402,7 @@ impl Context {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
         );
+        extra.extend(variables);
         let profile = match kind {
             Kind::Command => crate::isolation::Profile::Command,
             Kind::Mcp => crate::isolation::Profile::Mcp,
@@ -472,6 +475,7 @@ pub(crate) struct Session {
 /// What `connect` asks for.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Launch {
+    pub(crate) env: BTreeMap<String, String>,
     pub(crate) argv: Vec<String>,
     pub(crate) url: Option<String>,
     pub(crate) headers: BTreeMap<String, String>,
@@ -486,7 +490,7 @@ impl Session {
         id: String,
         kind: Kind,
         context: Arc<Context>,
-        launch: Launch,
+        mut launch: Launch,
         owns_context: bool,
     ) -> Result<Arc<Self>> {
         let shared = Shared::new();
@@ -516,7 +520,9 @@ impl Session {
                 Vec::new(),
             )
         } else {
-            let (prepared, resolved) = context.prepare(kind, launch.argv.clone()).await?;
+            let (prepared, resolved) = context
+                .prepare(kind, launch.argv.clone(), std::mem::take(&mut launch.env))
+                .await?;
             let applied = prepared.applied.clone();
             // The driver takes `prepared`; this clone shares its list.
             let findings = prepared.findings.clone();
@@ -1252,6 +1258,7 @@ fn launch_from(args: &Value) -> Result<Launch> {
         (cols, rows) => Some((dimension(cols)?, dimension(rows)?)),
     };
     Ok(Launch {
+        env: BTreeMap::new(),
         argv,
         url,
         headers: args["headers"]

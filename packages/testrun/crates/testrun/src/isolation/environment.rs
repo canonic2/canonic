@@ -46,6 +46,11 @@ pub(crate) fn build(
         .copied()
         .chain(spec.inherit_env.iter().map(String::as_str))
     {
+        // Test bindings are host-only. Inheriting one would bypass the
+        // operation grant and hand its authentication material to the child.
+        if name.to_ascii_uppercase().starts_with("TESTRUN_CONNECTION_") {
+            continue;
+        }
         if let Some(value) = std::env::var_os(name) {
             env.insert(name.to_owned(), value.to_string_lossy().into_owned());
         }

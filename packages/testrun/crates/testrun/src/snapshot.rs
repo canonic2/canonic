@@ -7,7 +7,8 @@
 //! nothing (written `[EXE]` in expected text). Expected text may use `[..]`
 //! for any text within a line and a `...` line for any number of lines.
 //!
-//! Snapshots live in `snapshots/<goal stem>/<name>.snap` beside the goal. A
+//! Snapshots live beside each goal. YAML keeps the file extension in the
+//! snapshot directory so same-stem goals cannot share a snapshot. A
 //! missing or different snapshot fails the goal and writes
 //! `<name>.snap.pending`, which `testrun snapshot accept` promotes. Updating
 //! in place is refused under CI.
@@ -328,15 +329,16 @@ pub(crate) struct Store {
 impl Store {
     /// The store for the goal at `goal`.
     pub(crate) fn for_goal(goal: &Path, update: bool) -> Self {
-        let stem = goal
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = if crate::goal::yaml(goal) {
+            goal.file_name()
+        } else {
+            goal.file_stem()
+        };
         let dir = goal
             .parent()
             .unwrap_or(Path::new("."))
             .join("snapshots")
-            .join(stem);
+            .join(name.unwrap_or_default());
         Self {
             dir,
             update,

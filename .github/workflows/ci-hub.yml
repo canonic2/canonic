@@ -15,6 +15,7 @@ on:
       - '.github/scripts/agent_kit_consumer_checks.py'
       - 'LICENSE'
       - 'packages/agent-kit/**'
+      - 'packages/connection-kit/**'
       - 'packages/hub/**'
       - 'packages/mcp-kit/**'
       - 'packages/process-kit/**'
