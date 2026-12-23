@@ -32,6 +32,13 @@ pub struct Target {
     preexisting: bool,
 }
 
+/// A remote-tracking branch that merged work reaches, as last fetched.
+struct RemoteTarget {
+    name: String,
+    commit: String,
+    tree: String,
+}
+
 impl Target {
     /// A branch the user had before the workspace stays theirs; removal never deletes it.
     #[cfg(any(test, feature = "test-support"))]
@@ -300,13 +307,71 @@ impl Target {
                 ));
             }
         }
-        if !self.integrated(git)? && !self.pushed(git)? {
-            return Err(Error::new(
-                "branch_unmerged",
-                "could not confirm preservation in source HEAD, a fetched remote default or remote ancestry. Keep the branch and review it with Gate branch removal for a Gate checkout, or merge or push it",
-            ));
+        if self.integrated(git)? || self.pushed(git)? {
+            return Ok(());
         }
-        Ok(())
+        let mut searched = vec!["the source HEAD".to_owned()];
+        searched.extend(
+            self.remote_targets(git)?
+                .into_iter()
+                .map(|target| target.name.trim_start_matches("refs/remotes/").to_owned()),
+        );
+        Err(Error::new(
+            "branch_unmerged",
+            format!(
+                "its work was not found in {}, and no remote-tracking branch contains it. If it was merged, fetch the source repository and remove the workspace again; otherwise merge or push it. To delete it anyway, use Gate branch removal for a Gate checkout or git branch -D",
+                searched.join(", ")
+            ),
+        ))
+    }
+
+    /// The remote-tracking branches that receive merged work: each remote's
+    /// default and the upstream of the source's checked-out branch, which a
+    /// source behind its remote has not pulled yet. A remote HEAD must point
+    /// into its own remote, never back to the branch being removed.
+    fn remote_targets(&self, git: &Git) -> Result<Vec<RemoteTarget>> {
+        let path = &self.repository.path;
+        let mut names = Vec::new();
+        if let Some(branch) = git.optional_text(path, &["symbolic-ref", "--quiet", "HEAD"])? {
+            names.push(git.text(path, &["for-each-ref", "--format=%(upstream)", &branch])?);
+        }
+        let defaults = git.text(
+            path,
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(symref)",
+                "refs/remotes/*/HEAD",
+            ],
+        )?;
+        names.extend(defaults.lines().filter_map(|line| {
+            let (name, target) = line.split_once(' ')?;
+            target
+                .strip_prefix(name.strip_suffix("/HEAD")?)?
+                .starts_with('/')
+                .then(|| target.to_owned())
+        }));
+        names.retain(|name| name.starts_with("refs/remotes/"));
+        // Without a name, Git would list every reference.
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut arguments = vec!["for-each-ref", "--format=%(refname) %(objectname) %(tree)"];
+        arguments.extend(names.iter().map(String::as_str));
+        let found = git.text(path, &arguments)?;
+        Ok(found
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split(' ');
+                let name = fields.next()?.to_owned();
+                let (commit, tree) = (fields.next()?.to_owned(), fields.next()?.to_owned());
+                // A name also matches the references below it.
+                (names.contains(&name) && !tree.is_empty()).then_some(RemoteTarget {
+                    name,
+                    commit,
+                    tree,
+                })
+            })
+            .collect())
     }
 
     /// Whether a remote-tracking branch contains the tip, so deleting the
@@ -326,8 +391,9 @@ impl Target {
         Ok(!found.trim().is_empty())
     }
 
-    /// Whether the source's current HEAD or a fetched remote default already
-    /// holds the branch's work, independent of upstream settings: HEAD
+    /// Whether the source's current HEAD or one of its [remote
+    /// targets](Self::remote_targets), as last fetched, already holds the
+    /// branch's work, independent of the branch's own upstream: HEAD
     /// contains the tip, or merging the tip into one of them, or into a
     /// recent commit of its first-parent history, would leave that commit's
     /// tree unchanged, as after a squash merge.
@@ -386,28 +452,9 @@ impl Target {
             return Err(Error::new("git_output", "unexpected git rev-parse output"));
         };
         let mut kept = vec![(commit.to_owned(), tree.to_owned())];
-        // Use the commit and tree from the same snapshot. A remote HEAD
-        // must point into that remote, never back to the branch being removed.
-        let defaults = git.text(
-            path,
-            &[
-                "for-each-ref",
-                "--format=%(refname) %(symref) %(objectname) %(tree)",
-                "refs/remotes/*/HEAD",
-            ],
-        )?;
-        for line in defaults.lines() {
-            let mut fields = line.split(' ');
-            if let (Some(name), Some(target), Some(commit), Some(tree)) =
-                (fields.next(), fields.next(), fields.next(), fields.next())
-                && let Some(prefix) = name.strip_suffix("/HEAD")
-                && target
-                    .strip_prefix(prefix)
-                    .is_some_and(|s| s.starts_with('/'))
-                && !tree.is_empty()
-                && !kept.iter().any(|(seen, _)| seen == commit)
-            {
-                kept.push((commit.to_owned(), tree.to_owned()));
+        for target in self.remote_targets(git)? {
+            if !kept.iter().any(|(seen, _)| *seen == target.commit) {
+                kept.push((target.commit, target.tree));
             }
         }
         for (commit, tree) in &kept {

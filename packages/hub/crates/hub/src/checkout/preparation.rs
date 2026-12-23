@@ -140,6 +140,19 @@ impl Engine {
                     "retry the recorded checkout hook without changing the prepared revision",
                 ));
             }
+            if previous.phase == Phase::Succeeded && managed(&previous) {
+                if retries(selection) {
+                    // Nothing is left to prepare, so the reply is the ready
+                    // checkout and no request is recorded.
+                    drop(store);
+                    drop(guard);
+                    return self.operation(&previous.id);
+                }
+                return Err(Error::new(
+                    "preparation_ready",
+                    "this workspace's checkout is already prepared, so its starting revision cannot change; create another workspace to start from a different revision",
+                ));
+            }
             if !blocked_managed(&workspace, &previous) {
                 return Err(Error::new(
                     "preparation_blocked",

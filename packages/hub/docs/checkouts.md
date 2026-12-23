@@ -175,6 +175,10 @@ attempt and uses the revision already recorded for it:
 hub --project /path/to/acme workspace prepare -w review
 ```
 
+If the checkout is already prepared, the command changes nothing and reports it as
+ready. Asking for a different revision then refuses with `preparation_ready`;
+create another workspace instead.
+
 `workspace show` gives the short command as `retry_command` when the recorded
 selection can be retried. For a script tied to a particular observed attempt,
 use its `next_actions` entry or pass `--operation ID --generation ID`. A new
@@ -272,6 +276,14 @@ with APFS copy-on-write, which is nearly instant and uses almost no extra disk.
 A matched file, such as `.env`, keeps its access control lists; files inside a
 cloned folder take the new checkout's inherited ACLs instead of their own.
 When cloning is not possible, for example across volumes, it makes a full copy.
+
+If the copy source has a different commit checked out than the one the workspace
+starts from, generated files such as a database client may not match the new
+code. Hub still copies them, warns that they may be stale, and names both
+revisions in each copied path's `message`. Generate them again in the new
+workspace, or update the source before creating it. For a Gate checkout, Hub
+compares each repository.
+
 The result lists each path as `cloned` or `copied`, or says why it was skipped:
 
 | Outcome | Meaning |

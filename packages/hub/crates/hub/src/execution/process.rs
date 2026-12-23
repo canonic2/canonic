@@ -11,6 +11,8 @@ pub(crate) mod plan;
 pub(crate) use canonic_hub_execution::process::probes;
 pub(crate) use canonic_hub_execution::process::sandbox;
 #[cfg(unix)]
+pub(crate) use canonic_hub_execution::process::working_directory;
+#[cfg(unix)]
 mod supervisor;
 pub(crate) mod temporary;
 #[cfg(unix)]

@@ -7,10 +7,18 @@ description: Find completed, merged or stale workspaces to clean up, or remove a
 
 Use Hub to inspect and remove Hub-managed workspaces, including their Git or Gate
 checkouts: a Gate worktree or any folder Hub created for a workspace is removed
-with `workspace_remove`, never through Gate, Git or the filesystem. Use repository tools for standalone branches outside Hub
+with `workspace_remove`, never through Gate, Git or the filesystem. The one
+exception is a checkout whose Hub project is gone for good, where commands refuse
+with `project_missing`: if the user confirms that the project wasn't only moved,
+remove it with Git or Gate. Use repository tools for standalone branches outside Hub
 ownership. This workflow grants no additional deletion or process-stop authority.
 
 ## Remove a workspace the user selects
+
+If your session works inside the checkout and Hub doesn't host it, move to the
+main checkout first: deleting the folder leaves the session without a working
+directory. The review lists other processes working there under `checkout_users`.
+Tell the user about them before they confirm.
 
 Call `workspace_remove` for the named workspace. The tool previews the exact
 change and asks the user to confirm in the same call. Accept the user's statement
@@ -132,7 +140,9 @@ about that candidate while continuing independent assessment.
 Unpreserved (`branch_unmerged`), in-use and preexisting branches, and ones the workspace only
 switched to (`branch_switched`), are kept automatically and
 reported with a reason; that is not a partial removal. When the user asked for
-branches to be removed and Hub keeps one as `branch_unmerged`, name the commits
+branches to be removed and Hub keeps one as `branch_unmerged`, fetch the source
+repository and remove the workspace again if its work may have been merged since
+the last fetch. If Hub still keeps it, name the commits
 that exist nowhere else and ask once whether to discard them. Do not keep everything as a workaround for a blocked
 checkout deletion. A removed workspace stays selectable by exact ID, and a later
 `workspace_remove` deletes what it kept.

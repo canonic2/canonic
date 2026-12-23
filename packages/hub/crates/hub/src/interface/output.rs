@@ -1279,6 +1279,14 @@ fn copies(out: &mut String, workspace: &Value) {
         "copied",
         &format!("{done} of {} paths{note}", copies.len()),
     );
+    // Every copied path carries the same note about its source's revision.
+    if let Some(message) = copies
+        .iter()
+        .filter(placed)
+        .find_map(|copy| copy["message"].as_str())
+    {
+        detail(out, "warning", &format!("copied paths {message}"));
+    }
     for copy in copies.iter().filter(|copy| !placed(copy)) {
         let path = copy["path"]
             .as_str()
@@ -1532,6 +1540,7 @@ pub(crate) fn cleanup_review(command: &Command, data: &Value, style: Style) -> S
             ),
         );
     }
+    checkout_users(&mut out, &data["checkout_users"]);
     if let Some(hooks) = data["hooks"]["before_remove"]
         .as_array()
         .filter(|hooks| !hooks.is_empty())
@@ -1566,6 +1575,37 @@ pub(crate) fn cleanup_review(command: &Command, data: &Value, style: Style) -> S
         );
     }
     out.trim_end().to_owned()
+}
+
+/// The processes working in a checkout that is about to be deleted.
+fn checkout_users(out: &mut String, users: &Value) {
+    let Some(processes) = users["processes"].as_array() else {
+        return;
+    };
+    let named: Vec<_> = processes
+        .iter()
+        .map(|process| {
+            format!(
+                "{} (pid {})",
+                crate::escape_controls(text(&process["name"])),
+                process["pid"]
+            )
+        })
+        .collect();
+    let more = users["count"]
+        .as_u64()
+        .and_then(|count| count.checked_sub(named.len() as u64))
+        .filter(|more| *more > 0)
+        .map_or_default(|more| format!(" and {more} more"));
+    detail(
+        out,
+        "warning",
+        &format!(
+            "In use as a working directory by {}{more}. {}",
+            named.join(", "),
+            text(&users["recovery"])
+        ),
+    );
 }
 
 /// Count inventory categories and name branches, without putting individual

@@ -1535,7 +1535,8 @@ fn a_workspace_checkout_whose_project_is_missing_says_so() {
         error
             .to_string()
             .contains(&format!("not found at {}", expected.display()))
-            && error.to_string().contains("move the checkout back"),
+            && error.to_string().contains("move it back")
+            && error.to_string().contains("hub workspace attach"),
         "{error}"
     );
 }

@@ -1485,6 +1485,68 @@ mod git {
     }
 
     #[test]
+    fn selected_cleanup_recognizes_a_squash_the_source_has_fetched_but_not_pulled() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = squash_merged(&f, &repository);
+        let source = &repository.source;
+        let main = git(source, &["symbolic-ref", "--short", "HEAD"]);
+        git(source, &["reset", "--hard", "HEAD^"]);
+        let kept = clean(&f, &workspace, all(), None).unwrap();
+        let reason = kept["targets"]["branches"][0]["retained_reason"]
+            .as_str()
+            .unwrap();
+        assert!(reason.starts_with("branch_unmerged"), "{reason}");
+        assert!(reason.contains("fetch the source repository"), "{reason}");
+        // No refs/remotes/origin/HEAD: only the branch's own upstream has it.
+        git(source, &["config", "remote.origin.url", "/unused"]);
+        git(
+            source,
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/origin/*",
+            ],
+        );
+        git(
+            source,
+            &["update-ref", "refs/remotes/origin/main", "ORIG_HEAD"],
+        );
+        git(source, &["branch", "--set-upstream-to=origin/main", &main]);
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        assert!(
+            plan["targets"]["branches"][0]["retained_reason"].is_null(),
+            "{plan}"
+        );
+    }
+
+    #[test]
+    fn a_deletion_preview_names_a_live_process_working_in_the_checkout() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let unused = clean(&f, &workspace, all(), None).unwrap();
+        assert!(unused.get("checkout_users").is_none(), "{unused}");
+        let mut session = std::process::Command::new("sleep")
+            .arg("60")
+            .current_dir(repository.path("alpha"))
+            .spawn()
+            .unwrap();
+        let plan = clean(&f, &workspace, all(), None);
+        session.kill().unwrap();
+        session.wait().unwrap();
+        let plan = plan.unwrap();
+        assert_eq!(plan["checkout_users"]["count"], 1, "{plan}");
+        let user = &plan["checkout_users"]["processes"][0];
+        assert_eq!(user["pid"], session.id());
+        assert_eq!(user["name"], "sleep");
+        assert_eq!(
+            plan["digest"], unused["digest"],
+            "a warning needs no review"
+        );
+    }
+
+    #[test]
     fn selected_cleanup_deletes_a_squash_merged_branch() {
         let f = Fixture::new();
         let repository = Repository::new();

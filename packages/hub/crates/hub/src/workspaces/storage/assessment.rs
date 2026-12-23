@@ -49,7 +49,11 @@ pub(crate) fn workspace(
         let next_actions = match (missing, field) {
             (true, "checkout") => json!([
                 {"action":"move_back","path":relative,
-                 "message":"Move the checkout back to this location (a relative path starts at the project), or move the project so the checkout is there again."},
+                 "message": if managed {
+                     "Move the checkout back to this location (a relative path starts at the project), or move the project so the checkout is there again."
+                 } else {
+                     "Move the checkout back to this location (a relative path starts at the project), move the project so the checkout is there again, or attach it from its new path under this workspace's name."
+                 }},
                 {"command":crate::workspaces::project::command(root, &format!("workspace remove -w {quoted}")),
                  "tool":"workspace_remove","arguments":{"workspace":workspace.id},
                  "confirmation_required":true,

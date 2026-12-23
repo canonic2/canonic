@@ -277,6 +277,78 @@ fn moving_only_one_side_names_the_relative_link_that_no_longer_resolves() {
     );
 }
 
+#[test]
+fn attaching_a_moved_checkout_by_its_workspace_name_updates_the_saved_path() {
+    let g = group();
+    let project = g.group.join("acme");
+    let moved = project.join("worktrees/feature");
+    let original = g.group.join("acme-feature");
+    fs::create_dir(project.join("worktrees")).unwrap();
+    copy_tree(&original, &moved);
+    let path = moved.to_str().unwrap();
+    let copied = run(&g.user, &project, &["workspace", "attach", "feature", path]);
+    assert_eq!(copied["error"]["code"], "checkout_bound", "{copied}");
+    fs::remove_dir_all(&moved).unwrap();
+    fs::rename(&original, &moved).unwrap();
+    let refused = run(&g.user, &project, &["workspace", "attach", "other", path]);
+    assert_eq!(refused["error"]["code"], "checkout_moved", "{refused}");
+    assert_eq!(refused["error"]["context"]["workspace"], "feature");
+    let attached = ok(&g.user, &project, &["workspace", "attach", "feature", path]);
+    assert_eq!(attached["workspace"]["id"], g.workspace, "{attached}");
+    for cwd in [&project, &moved] {
+        let listed = ok(&g.user, cwd, &["workspace", "list"]);
+        assert!(listed["diagnostics"].is_null(), "{listed}");
+        assert_eq!(feature_of(&listed)["id"], g.workspace);
+        assert_eq!(goal(&g.user, cwd), "Keep portable work");
+    }
+    // The next manager reads the saved path from disk.
+    ok(&g.user, &project, &["manager", "stop"]);
+    let shown = ok(&g.user, &moved, &["workspace", "show", "-w", "feature"]);
+    assert_eq!(shown["checkout"]["path"], json!(moved), "{shown}");
+}
+
+#[test]
+fn attaching_a_moved_created_checkout_says_to_move_it_back() {
+    let temp = TempDir::new_in(short_parent()).unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let user = base.join("u");
+    let project = base.join("acme");
+    fs::create_dir_all(project.join(".hub")).unwrap();
+    super::git::git(&project, &["init", "-b", "main"]);
+    fs::write(project.join(".gitignore"), ".hub/local/\n").unwrap();
+    super::git::git(&project, &["add", "."]);
+    super::git::git(&project, &["commit", "-m", "fixture"]);
+    let created = base.join("acme-feature");
+    let (from, to) = (
+        created.to_str().unwrap().to_owned(),
+        base.join("acme-moved").to_str().unwrap().to_owned(),
+    );
+    settled(
+        &user,
+        &project,
+        &[
+            "workspace",
+            "create",
+            "feature",
+            "--from",
+            "HEAD",
+            "--path",
+            &from,
+        ],
+    );
+    super::git::git(&project, &["worktree", "move", &from, &to]);
+    let refused = run(&user, &project, &["workspace", "attach", "feature", &to]);
+    assert_eq!(refused["error"]["code"], "checkout_moved", "{refused}");
+    assert_eq!(
+        refused["error"]["context"]["saved_checkout"],
+        json!(created)
+    );
+    super::git::git(&project, &["worktree", "move", &to, &from]);
+    let listed = ok(&user, &project, &["workspace", "list"]);
+    assert!(listed["diagnostics"].is_null(), "{listed}");
+    ok(&user, &project, &["manager", "stop"]);
+}
+
 /// Runs `args` until its operation settles, as `workspace create` can return
 /// a pending handle.
 fn settled(user: &Path, cwd: &Path, args: &[&str]) -> Value {

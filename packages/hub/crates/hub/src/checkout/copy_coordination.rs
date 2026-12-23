@@ -4,7 +4,7 @@
 use crate::checkout::copy;
 use crate::checkout::copy::{Copy, Outcome, Stopped};
 use crate::workspaces::engine::{Engine, lock};
-use crate::workspaces::model::{Error, Operation, Phase, Result, Workspace};
+use crate::workspaces::model::{Attach, Error, Operation, Phase, Result, Workspace};
 use std::{fs, path::Path};
 
 /// The path a creating operation is copying now, among the distinct paths
@@ -202,6 +202,7 @@ impl Engine {
         drop(position);
         settle_repeats(&mut copies, &earlier, &destination, &operation.id, resumed);
         if unfinished {
+            note_revisions(&mut copies, operation.attach(), &source);
             self.copy_checkpoint(operation, workspace, &copies)?;
         }
         Ok(())
@@ -228,6 +229,64 @@ impl Engine {
             Err(Stopped::Failed(message)) => Err(message),
         }
     }
+}
+
+/// Says on each copied path when its source has another commit checked out than
+/// the one the workspace starts from, as output generated from the source's
+/// files may not match the new checkout. A revision that cannot be read adds
+/// nothing: copying never depends on it.
+fn note_revisions(copies: &mut [Copy], arguments: &Attach, source: &Path) {
+    let placed = |copy: &Copy| matches!(copy.outcome, Outcome::Cloned | Outcome::Copied);
+    if !copies.iter().any(placed) {
+        return;
+    }
+    let differing = differing_revisions(arguments, source);
+    if differing.is_empty() {
+        return;
+    }
+    let message = crate::workspaces::model::one_line(
+        &format!("may be stale: {}", differing.join("; ")),
+        1024,
+    );
+    for copy in copies.iter_mut().filter(|copy| placed(copy)) {
+        copy.message = Some(message.clone());
+    }
+}
+
+/// One description for each repository whose commit in the copy source differs
+/// from the workspace's starting commit.
+fn differing_revisions(arguments: &Attach, source: &Path) -> Vec<String> {
+    use crate::checkout::git::head_commit;
+    let short = |commit: &str| commit.chars().take(12).collect::<String>();
+    let differs = |repository: Option<&str>, from: &str, start: &str| {
+        (from != start).then(|| {
+            let of = repository.map_or_else(String::new, |id| format!(" of {id}"));
+            format!(
+                "copied from revision {}{of}, but this workspace starts from {}",
+                short(from),
+                short(start)
+            )
+        })
+    };
+    if let Some(intent) = &arguments.git {
+        return head_commit(source)
+            .ok()
+            .and_then(|from| differs(None, &from, &intent.commit))
+            .into_iter()
+            .collect();
+    }
+    let Some(selection) = &arguments.selection else {
+        return Vec::new();
+    };
+    let entries = crate::checkout::gate::reference_entries(source).unwrap_or_default();
+    selection
+        .bases
+        .iter()
+        .filter_map(|(id, base)| {
+            let from = head_commit(entries.get(id)?).ok()?;
+            differs(Some(id), &from, &base.commit)
+        })
+        .collect()
 }
 
 /// For each row, the earlier row with the same path, if any.
@@ -993,6 +1052,47 @@ mod tests {
             fs::read_to_string(checkout.join("lib/env")).unwrap(),
             "copied"
         );
+    }
+
+    #[test]
+    fn copied_paths_name_both_revisions_only_when_the_source_has_another_commit() {
+        use canonic_hub_checkout::test_support::{Fixture, git};
+        let f = Fixture::new();
+        fs::write(f.source.join("tracked"), "later\n").unwrap();
+        git(&f.source, &["commit", "-am", "later"]);
+        let later = git(&f.source, &["rev-parse", "HEAD"]);
+        fs::create_dir(f.source.join("deps")).unwrap();
+        fs::write(f.source.join("deps/client"), "generated").unwrap();
+        let engine = std::sync::Arc::new(Engine::open(&f.path("state")).unwrap());
+        let copied = |name: &str, from: &str| {
+            let (op, _) = engine
+                .reserve_git_with_content(
+                    name.into(),
+                    &f.source,
+                    &f.path(name),
+                    name,
+                    true,
+                    Some(from),
+                    &crate::workspaces::model::id().unwrap(),
+                    None,
+                    vec!["deps".into(), "missing".into()],
+                )
+                .unwrap();
+            engine.work(&op.id, &op.generation_id, true).unwrap();
+            lock(&engine.store).unwrap().state.workspaces[&op.workspace_id]
+                .copies
+                .clone()
+                .unwrap()
+        };
+        let same = copied("same", "HEAD");
+        assert!(matches!(same[0].outcome, Outcome::Cloned | Outcome::Copied));
+        assert_eq!(same[0].message, None);
+        let older = copied("older", "HEAD^");
+        let message = older[0].message.as_deref().unwrap();
+        assert!(message.contains(&later[..12]), "{message}");
+        assert!(message.contains(&f.commit[..12]), "{message}");
+        assert_eq!(older[1].outcome, Outcome::Missing);
+        assert_eq!(older[1].message, None);
     }
 
     #[cfg(unix)]

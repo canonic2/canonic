@@ -166,11 +166,11 @@ pub(crate) fn follow(checkout: &Path) -> Result<Location> {
         ));
     }
     let recorded = checkout.join(&link.project);
-    let missing = || {
+    let missing = |found: &str| {
         let mut error = Error::new(
             "project_missing",
             format!(
-                "this checkout's Hub project was not found at {} ({}); move the checkout back beside its project, move the project to that path, or remove this checkout with Git or Gate",
+                "this checkout's Hub project was not found at {} ({}): {found}. If the project or this checkout moved, move it back, or run hub workspace attach from the project's current folder with this checkout's path. To delete this checkout, use hub workspace remove from the project; use Git or Gate only when the project is gone for good",
                 link.project.display(),
                 recorded.display()
             ),
@@ -186,10 +186,18 @@ pub(crate) fn follow(checkout: &Path) -> Result<Location> {
             .insert("workspace_id".into(), serde_json::json!(link.workspace_id));
         error
     };
-    let root = recorded.canonicalize().map_err(|_| missing())?;
+    let root = recorded
+        .canonicalize()
+        .map_err(|_| missing("the folder does not exist or cannot be opened"))?;
     let mut location = Location::at(root);
-    if !storage::root_id(&location.state).is_ok_and(|id| id == link.project_id) {
-        return Err(missing());
+    match storage::root_id(&location.state) {
+        Ok(id) if id == link.project_id => {}
+        Ok(_) => return Err(missing("the folder holds a different Hub project")),
+        Err(_) => {
+            return Err(missing(
+                "the folder exists but has no readable Hub project state",
+            ));
+        }
     }
     location.linked_checkout = Some(LinkedCheckout {
         path: checkout.to_owned(),
@@ -294,6 +302,8 @@ pub(crate) fn link_owner(checkout: &Path) -> Result<Option<(String, String)>> {
 }
 
 /// Refuses a checkout whose link names a project other than `project_root`.
+/// A moved checkout's relative link no longer resolves, so its project ID
+/// decides then.
 #[cfg(any(unix, test))]
 pub(crate) fn ensure_unlinked_elsewhere(checkout: &Path, project_root: &Path) -> Result<()> {
     let Ok(bytes) = storage::read(&checkout.join(LINK)) else {
@@ -305,13 +315,23 @@ pub(crate) fn ensure_unlinked_elsewhere(checkout: &Path, project_root: &Path) ->
     if linked == project_root {
         return Ok(());
     }
-    let mut error = Error::new(
-        "checkout_bound",
+    let holds = |root: &Path| {
+        storage::root_id(&root.join(STATE)).is_ok_and(|project_id| project_id == link.project_id)
+    };
+    let message = if holds(&linked) {
         format!(
             "this checkout belongs to the Hub project at {}; remove it there before attaching it here",
             linked.display()
-        ),
-    );
+        )
+    } else if holds(project_root) {
+        return Ok(());
+    } else {
+        format!(
+            "this checkout belongs to another Hub project, which is no longer at {}; remove it from that project's current folder before attaching it here",
+            linked.display()
+        )
+    };
+    let mut error = Error::new("checkout_bound", message);
     error
         .context
         .insert("project".into(), serde_json::json!(linked));
@@ -701,6 +721,53 @@ mod tests {
         );
         unlink(&checkout, &"1".repeat(32)).unwrap();
         assert!(!checkout.join(LINK).exists());
+    }
+
+    #[test]
+    fn a_checkout_moved_away_from_its_relative_link_still_belongs_to_its_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let (acme, other, checkout) = (base.join("acme"), base.join("other"), base.join("acme-a"));
+        for directory in [&acme, &other, &checkout] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        let root_id = storage::test_root_id(&acme.join(STATE)).unwrap();
+        storage::test_root_id(&other.join(STATE)).unwrap();
+        let location = Location::at(acme.clone());
+        link(&checkout, &location, &root_id, &"1".repeat(32)).unwrap();
+        let moved = acme.join("worktrees/a");
+        std::fs::create_dir(acme.join("worktrees")).unwrap();
+        std::fs::rename(&checkout, &moved).unwrap();
+        ensure_unlinked_elsewhere(&moved, &acme).unwrap();
+        let error = ensure_unlinked_elsewhere(&moved, &other).unwrap_err();
+        assert_eq!(error.code, "checkout_bound");
+        assert!(error.message.contains("no longer at"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_project_says_what_was_found_at_its_recorded_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let (project, checkout) = (base.join("acme"), base.join("acme-a"));
+        std::fs::create_dir(&checkout).unwrap();
+        link(
+            &checkout,
+            &Location::at(project.clone()),
+            &"0".repeat(32),
+            &"1".repeat(32),
+        )
+        .unwrap();
+        let refused = |found: &str| {
+            let error = follow(&checkout).unwrap_err();
+            assert_eq!(error.code, "project_missing");
+            assert!(error.message.contains(found), "{error}");
+            assert!(error.message.contains("hub workspace remove"), "{error}");
+        };
+        refused("does not exist");
+        std::fs::create_dir(&project).unwrap();
+        refused("no readable Hub project state");
+        storage::test_root_id(&project.join(STATE)).unwrap();
+        refused("a different Hub project");
     }
 
     #[test]

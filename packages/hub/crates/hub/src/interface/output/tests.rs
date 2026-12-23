@@ -65,6 +65,15 @@ fn removal_output_shows_kept_branches_without_partial_retention() {
     assert!(preview.contains("2 owned branches (topic)"), "{preview}");
     assert!(preview.contains("workspace record and history"));
     assert!(preview.contains("confirming stops the workspace's services and commands first"));
+    assert!(!preview.contains("working directory"), "{preview}");
+    let mut used = plan.clone();
+    used["checkout_users"] = json!({"count":3,"recovery":"Move these sessions first.",
+        "processes":[{"pid":41,"name":"claude"},{"pid":42,"name":"zsh"}]});
+    let (preview, _) = render(&command, &used, Style::plain(false));
+    assert!(
+        preview.contains("claude (pid 41), zsh (pid 42) and 1 more. Move these sessions first."),
+        "{preview}"
+    );
     let kept = json!({"workspace":{"address":"acme#feature"},"operation":{"phase":"succeeded",
         "cleanup":{"kind":"cleanup","results":{"branch/0":{"deleted":0,"absent":0,"kept":"branch_unmerged: not merged"}}}}});
     let (text, code) = render(&command, &kept, Style::plain(false));

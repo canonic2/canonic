@@ -811,6 +811,11 @@ pub struct RemovalCheck {
     pub missing: bool,
 }
 
+/// The commit checked out at `root`, a checkout or a repository's Git entry.
+pub fn head_commit(root: &Path) -> Result<String> {
+    Git::installed()?.text(root, &["rev-parse", "--verify", "HEAD^{commit}"])
+}
+
 /// Read-only repository evidence for a managed ordinary Git checkout.
 pub fn repository_view(root: &Path) -> Result<serde_json::Value> {
     // Reading current repository evidence grants no cleanup authority. Retired
