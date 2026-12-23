@@ -281,9 +281,9 @@ impl<'a> Launch<'a> {
             return Err(error);
         }
         let mode = setup.fallback.clone().map(Selection::HostDefault).or(mode);
-        setup
-            .arguments
-            .extend(mode.iter().flat_map(Selection::arguments));
+        if let Some(mode) = &mode {
+            mode.apply(&mut setup.arguments);
+        }
         Ok((setup, mode, checkout))
     }
 

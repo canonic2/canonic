@@ -6349,6 +6349,29 @@ fn explicit_policy_keeps_scope_permissions_passive_and_asks_for_selected_effects
     );
 }
 
+/// Commits `note.txt` and `.claude` in a new repository at `root`.
+fn commit_note_and_settings(root: &Path) {
+    for arguments in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "note.txt", ".claude"],
+        &[
+            "-c",
+            "user.name=Acme",
+            "-c",
+            "user.email=acme@example.com",
+            "commit",
+            "-qm",
+            "Acme",
+        ],
+    ] {
+        let status = crate::test_support::git()
+            .current_dir(root)
+            .args(arguments)
+            .status();
+        assert!(status.unwrap().success(), "{arguments:?}");
+    }
+}
+
 #[test]
 fn explicit_policy_approves_allowed_calls_for_antigravity() {
     let fixture = assert_fs::TempDir::new().unwrap();
@@ -6365,6 +6388,11 @@ fn explicit_policy_approves_allowed_calls_for_antigravity() {
             "conditions":{"domain":"argv","executable":"cp","arguments":{"kind":"any"}}}),
         json!({"id":"container","decision":"allow",
             "conditions":{"domain":"argv","executable":"docker","arguments":{"kind":"any"}}}),
+        json!({"id":"trusted-container","decision":"allow","trust_execution":true,
+            "conditions":{"domain":"argv","executable":"docker","cwd":{"within":{"root":"project"}},
+                "arguments":{"kind":"exact","values":["exec","acme-trusted","acme","status"]}}}),
+        json!({"id":"shell","decision":"allow",
+            "conditions":{"domain":"argv","executable":"bash","arguments":{"kind":"any"}}}),
         json!({"id":"restore","decision":"allow",
             "conditions":{"domain":"argv","executable":"git","arguments":{"kind":"any"}}}),
     ])
@@ -6378,25 +6406,7 @@ fn explicit_policy_approves_allowed_calls_for_antigravity() {
     fs::write(root.join("notes/plan.txt"), "Acme").unwrap();
     fs::create_dir(root.join(".claude")).unwrap();
     fs::write(root.join(".claude/settings.json"), "{}").unwrap();
-    for arguments in [
-        &["init", "-q", "-b", "main"][..],
-        &["add", "note.txt", ".claude"],
-        &[
-            "-c",
-            "user.name=Acme",
-            "-c",
-            "user.email=acme@example.com",
-            "commit",
-            "-qm",
-            "Acme",
-        ],
-    ] {
-        let status = crate::test_support::git()
-            .current_dir(&root)
-            .args(arguments)
-            .status();
-        assert!(status.unwrap().success(), "{arguments:?}");
-    }
+    commit_note_and_settings(&root);
     for (source, expected) in [
         ("acme status", "auto_approve"),
         ("acme publish", "force_ask"),
@@ -6406,17 +6416,29 @@ fn explicit_policy_approves_allowed_calls_for_antigravity() {
         ("acme status && acme unknown", "allow"),
         ("cat note.txt", "auto_approve"),
         ("cp note.txt copy.txt", "auto_approve"),
-        // The project folder grant alone doesn't approve a shell write.
-        ("rm note.txt", "allow"),
-        ("cat note.txt > copy.txt", "allow"),
-        // Shield reads only part of what a nested program does.
+        // The project folder grant covers shell writes, like file edits.
+        ("acme status > written.txt", "auto_approve"),
+        ("rm notes/plan.txt", "auto_approve"),
+        // The fixture's parent is the temporary folder, which is approved.
+        ("acme status > /acme/outside.txt", "allow"),
+        // Beside a write, the grant can't vouch for what `cat` reads.
+        ("cat note.txt > written.txt", "allow"),
+        // Only a rule that trusts execution covers what a launched program does.
         ("docker exec acme-container acme status", "allow"),
-        // These files decide whether Shield sees the calls that follow.
-        ("cp note.txt .shield/rules.yml", "allow"),
-        ("cp note.txt .agents/hooks.json", "allow"),
-        ("cp -r notes .github/hooks", "allow"),
+        ("docker exec acme-trusted acme status", "auto_approve"),
+        ("docker exec acme-container bash ./check.sh", "allow"),
+        // Git may replace Shield's files while it bisects.
+        ("git bisect run bash ./check.sh", "force_ask"),
+        ("git bisect run cp note.txt .shield/rules.yml", "deny"),
+        ("for name in one two; do acme status; done", "auto_approve"),
+        ("for name in one two; do acme unknown; done", "allow"),
+        ("cat \"$(acme status)\"", "allow"),
+        // Policy and agent settings files follow the same access lists.
+        ("cp note.txt .shield/rules.yml", "auto_approve"),
+        ("acme status > .agents/hooks.json", "auto_approve"),
+        ("rm .claude/settings.json", "auto_approve"),
         ("git restore note.txt", "auto_approve"),
-        ("git restore .claude/settings.json", "allow"),
+        ("git restore .claude/settings.json", "auto_approve"),
     ] {
         let reply = shell_tool(&root, "agy", source);
         assert_eq!(reply["decision"], expected, "{source}: {reply}");
@@ -6425,13 +6447,9 @@ fn explicit_policy_approves_allowed_calls_for_antigravity() {
         ("note.txt", "auto_approve"),
         ("src/new.txt", "auto_approve"),
         (".agents/skills/acme/SKILL.md", "auto_approve"),
-        (".agents/hooks.json", "allow"),
-        (".agents/mcp_config.json", "allow"),
-        (".claude/settings.json", "allow"),
-        (".gemini/Settings.json", "allow"),
-        (".codex/rules/shield.rules", "allow"),
-        (".shield/rules.yml", "allow"),
-        (".shield/config.yml", "allow"),
+        (".agents/hooks.json", "auto_approve"),
+        (".claude/settings.json", "auto_approve"),
+        (".shield/config.yml", "auto_approve"),
     ] {
         let input = json!({"Path":root.join(path),"Content":"Acme"});
         let reply = tool(&root, "agy", "write_file", &input);
@@ -6457,6 +6475,56 @@ fn explicit_policy_approves_allowed_calls_for_antigravity() {
     assert_eq!(partial, json!({"decision":"allow"}));
     // Other agents keep applying their own permissions to an allowed call.
     assert_eq!(shell_tool(&root, "claude", "acme status"), json!({}));
+}
+
+#[test]
+fn a_new_projects_write_exclusions_apply_to_every_agent() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let rules = crate::policy::rules::document(&[json!({"id":"git","decision":"allow",
+        "conditions":{"domain":"argv","executable":"git","arguments":{"kind":"any"}}})])
+    .unwrap()
+    .to_string();
+    let excluded = review::initialization::default_write_exclusions(&root);
+    let config = json!({"schema_version":2,"packs":[],"rules":"rules.yml",
+        "access_paths":{"deny_write":excluded}})
+    .to_string();
+    let bundle = Bundle::capture(&config, &[], Some(&rules)).unwrap();
+    review::mcp::initialize_fixture(&root, &bundle);
+    fs::write(root.join("note.txt"), "Acme").unwrap();
+    fs::create_dir(root.join(".claude")).unwrap();
+    fs::write(root.join(".claude/settings.json"), "{}").unwrap();
+    commit_note_and_settings(&root);
+    let denied = |agent: &str, source: &str| {
+        let reply = shell_tool(&root, agent, source);
+        reply["decision"] == "deny" || denial_decision(&reply) == "deny"
+    };
+    for agent in ["agy", "claude", "codex", "opencode"] {
+        // Codex runs PowerShell on Windows, which these commands aren't for.
+        if cfg!(windows) && agent == "codex" {
+            continue;
+        }
+        for file in &excluded {
+            let source = format!("cp note.txt {file}");
+            assert!(denied(agent, &source), "{agent} {source}");
+        }
+        for source in [
+            "cat .claude/settings.json",
+            "cat .shield/rules.yml",
+            "cp note.txt .agents/skills/acme.md",
+            // Routine Git isn't aimed at the excluded files.
+            "git add -A",
+            "git commit -am Acme",
+            "git pull",
+            "git switch main",
+            "git merge main",
+            "git rebase main",
+            "git stash",
+            "git restore note.txt",
+        ] {
+            assert!(!denied(agent, source), "{agent} {source}");
+        }
+    }
 }
 
 #[test]

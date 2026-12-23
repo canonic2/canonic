@@ -211,6 +211,12 @@ impl AgentAdapter {
             fallback: None,
         })
     }
+    /// Antigravity otherwise starts in its own `auto` mode, which can run calls
+    /// Shield leaves to it without asking.
+    #[cfg(target_os = "macos")]
+    fn starts_prompting_with_shield(self) -> bool {
+        self.0 == Some(Provider::Agy)
+    }
     #[cfg(target_os = "macos")]
     fn shield_permission_mode_arguments(self) -> Option<&'static [&'static str]> {
         self.0.and_then(Provider::automatic_mode)

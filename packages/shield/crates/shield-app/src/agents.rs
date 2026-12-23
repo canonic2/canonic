@@ -196,6 +196,15 @@ impl AgentSpec {
         }
     }
 
+    /// The project files that register this agent's hooks, MCP servers and
+    /// command rules or can turn them off.
+    pub(crate) fn settings_files(&self) -> impl Iterator<Item = &'static str> {
+        [self.hooks_path, self.mcp_file()]
+            .into_iter()
+            .chain(self.settings_paths.iter().copied())
+            .chain(self.prefix_rules_path)
+    }
+
     /// The project file holding this agent's MCP entries.
     pub(crate) fn mcp_file(&self) -> &'static str {
         self.mcp_path.unwrap_or(".mcp.json")

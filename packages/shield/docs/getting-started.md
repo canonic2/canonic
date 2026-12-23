@@ -20,7 +20,9 @@ From the project directory, run:
 shield setup
 ```
 
-Shield starts with no packs or access grants. It picks the project's publisher,
+Shield starts with no packs or access grants, and keeps agents from changing
+its policy files and their own [settings files](project-review.md#protected-files).
+It picks the project's publisher,
 such as Hub, or a single detected agent. If the choice is unclear, select
 agents in the terminal. You can also repeat `--agent` to connect several.
 

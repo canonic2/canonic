@@ -215,3 +215,48 @@ fn agent_setup_records_an_explicit_file_relative_to_the_project() {
     assert_eq!(status["configuration"]["source"], "explicit");
     assert_eq!(status["configuration"]["file"], "policy/config.yml");
 }
+
+/// A new project's exclusions name the policy files where its bundle keeps
+/// them, however `--config` spells the location.
+#[test]
+fn starting_exclusions_follow_the_selected_bundle() {
+    let project = || {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("policy")).unwrap();
+        (dir, root)
+    };
+    let excluded = |root: &std::path::Path| {
+        let policy = json!(super::initialization::starting_policy(root).unwrap());
+        let config: Value = crate::policy::parse(policy["config"].as_str().unwrap()).unwrap();
+        config["access_paths"]["deny_write"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file.as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let (_dir, root) = project();
+    let files = excluded(&root);
+    for name in [
+        ".shield/config.yml",
+        ".shield/config.local.yml",
+        ".shield/rules.yml",
+        ".shield/rules.local.yml",
+        ".shield/shield.lock",
+        ".shield/shield.local.lock",
+        ".claude/settings.json",
+    ] {
+        assert!(files.iter().any(|file| file == name), "{name}: {files:?}");
+    }
+    crate::layout::bind_for_test(
+        &root.join("src/../policy/acme.yml"),
+        crate::layout::Base::Invocation,
+    );
+    let files = excluded(&root);
+    for name in ["policy/acme.yml", "policy/rules.yml", "policy/shield.lock"] {
+        assert!(files.iter().any(|file| file == name), "{name}: {files:?}");
+    }
+    assert!(!files.iter().any(|file| file.contains("..")), "{files:?}");
+}

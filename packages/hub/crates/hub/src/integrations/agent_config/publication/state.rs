@@ -391,14 +391,13 @@ fn entry_difference(approved: Option<&Receipt>, proposed: Option<&Receipt>) -> R
             approved.map(|receipt| &receipt.value),
             proposed.map(|receipt| &receipt.value),
         )
-        .map(|change| {
+        .map_or_default(|change| {
             (
                 change.tool,
                 change.before.map(decision_label),
                 change.after.map(decision_label),
             )
         })
-        .unwrap_or_default()
     };
     Reason::EntryDiffers {
         integration: receipt.server.clone(),

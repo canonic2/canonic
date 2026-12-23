@@ -254,21 +254,38 @@ fn acp_agents_start_trusted_in_a_created_workspace_unless_the_user_refused() {
         launch
     };
 
+    let agy_settings = |client: &mut Client| {
+        let agy = launched(client, "agy");
+        let mut passed = agy.lines().skip_while(|line| *line != "--settings");
+        let settings = passed
+            .nth(1)
+            .unwrap_or_else(|| panic!("no settings: {agy}"));
+        assert!(!passed.any(|line| line == "--settings"), "{agy}");
+        let settings: Value = serde_json::from_str(settings).unwrap();
+        assert!(
+            settings["trustedWorkspaces"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(checkout.canonicalize().unwrap())),
+            "{settings}"
+        );
+        settings
+    };
+
     let mut client = project.mcp(&checkout);
-    let agy = launched(&mut client, "agy");
-    let settings = agy
-        .lines()
-        .skip_while(|line| *line != "--settings")
-        .nth(1)
-        .unwrap_or_else(|| panic!("no settings: {agy}"));
-    let settings: Value = serde_json::from_str(settings).unwrap();
-    assert!(
-        settings["trustedWorkspaces"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(checkout.canonicalize().unwrap())),
-        "{settings}"
-    );
+    // Antigravity keeps the user's mode until Shield decides its calls.
+    let settings = agy_settings(&mut client);
+    assert!(settings.get("agentMode").is_none(), "{settings}");
+    let configuration = checkout.join(".hub/config.yml");
+    let independent = fs::read(&configuration).unwrap();
+    fs::write(
+        &configuration,
+        "schema_version: 1\npermissions: {authority: shield}\n",
+    )
+    .unwrap();
+    let settings = agy_settings(&mut client);
+    assert_eq!(settings["agentMode"], "", "{settings}");
+    fs::write(&configuration, independent).unwrap();
     let gemini = launched(&mut client, "gemini");
     assert!(gemini.starts_with("trust=true\n"), "{gemini}");
     assert!(client.close().success());

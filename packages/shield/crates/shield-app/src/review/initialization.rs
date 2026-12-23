@@ -127,6 +127,53 @@ impl Prepared {
     }
 }
 
+/// The policy a project without one starts from.
+pub(in crate::review) fn starting_policy(root: &Path) -> Result<configuration::Bundle, Error> {
+    let config = json!({"schema_version":2,"packs":[],
+        "access_paths":{"deny_write":default_write_exclusions(root)}});
+    Ok(configuration::Bundle::capture(
+        &config.to_string(),
+        &[],
+        None,
+    )?)
+}
+
+/// The files a new project keeps agents from changing: its Shield policy and
+/// every supported agent's settings, which decide whether Shield sees later
+/// calls. They are ordinary `deny_write` entries the developer can edit.
+pub(crate) fn default_write_exclusions(root: &Path) -> Vec<String> {
+    // Agents launch Shield with this name for an explicit file. A file outside
+    // the project is outside every folder the project approves for writing.
+    let config = match crate::layout::launch_args(root).as_deref() {
+        Ok([_, explicit]) => Some(explicit.clone()),
+        Ok(_) => crate::layout::inside(root, &crate::layout::init_destination(root)),
+        Err(_) => None,
+    };
+    let mut files = Vec::new();
+    if let Some(config) = config {
+        let folder = config.rfind('/').map_or("", |end| &config[..=end]);
+        files.extend(
+            [
+                "config.local.yml",
+                "rules.yml",
+                "rules.local.yml",
+                "shield.lock",
+                "shield.local.lock",
+            ]
+            .map(|name| format!("{folder}{name}")),
+        );
+        files.insert(0, config);
+    }
+    for adapter in crate::agents::ADAPTERS {
+        for file in adapter.spec().settings_files() {
+            if !files.iter().any(|known| known == file) {
+                files.push(file.to_owned());
+            }
+        }
+    }
+    files
+}
+
 /// A first-run review holds the selected policy and integration plan,
 /// never a terminal or a tool-supplied approval flag.
 pub(crate) struct Onboarding {
@@ -184,11 +231,7 @@ impl Onboarding {
     ) -> Result<Self, Error> {
         let mut metadata =
             json!({"sources":{},"default":null,"installed":initial.rows,"projection":null});
-        let base = json!(configuration::Bundle::capture(
-            "schema_version: 2\npacks: []\n",
-            &[],
-            None
-        )?);
+        let base = json!(starting_policy(root)?);
         let candidate = super::packs::rebuild(
             &base,
             metadata["installed"]

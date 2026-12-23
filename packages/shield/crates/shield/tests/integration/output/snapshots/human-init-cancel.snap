@@ -10,6 +10,7 @@ Shield review for [PROJECT] (project scope)
 Initialize Shield with project enforcement enabled.
 Policy
   No permission packs
+  Agents can read but not change Shield’s policy and agent settings files.
 
 Setup does not verify host loading or interception.
 keep integrations.
