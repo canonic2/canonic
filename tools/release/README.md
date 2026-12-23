@@ -146,6 +146,27 @@ A workflow that calls a shared release workflow passes the key on with
 
 ## Trusted keys
 
+### Additional release signatures
+
+Use Node 24.6 or newer with ML-DSA-65. Set `CANONIC_RELEASE_ML_DSA_PUBLIC_KEY`
+to the path of an independently reviewed public SPKI PEM. Only the signer
+needs `CANONIC_RELEASE_ML_DSA_PRIVATE_KEY`, the path to the signing key.
+Keep release signing separate from registry signing.
+
+Run `node tools/release/manifest.mjs sign PRODUCT VERSION TARGET FILE REVIEWED_SHA256`
+on each final archive or VSIX. Use `verify` with the same arguments to
+verify without the signing key. Signing writes a binary `.ml-dsa-65.sig`
+beside the file after checking its digest. The signed manifest has LF-terminated
+lines for `canonic-release-v1`, product, version, target, file basename and
+lowercase SHA-256.
+
+With a pin, candidate installation requires this file alongside platform
+evidence. Public installers fetch the signature from the distribution site's
+`/release-signatures/PRODUCT/VERSION/FILENAME.ml-dsa-65.sig` and require
+ML-DSA-capable OpenSSL. Stage those files before enabling the pin. Distribute
+the installer and its trust anchor independently. Enforce release freshness
+separately from the signature on a specific version.
+
 `install` reads two settings from the environment or the repository's `.env`
 file:
 

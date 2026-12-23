@@ -1,5 +1,5 @@
 //! Compact JSON Web Signatures and JSON Web Key Sets for OAuth assertions:
-//! bounded decoding, key set preparation and RS256/ES256 verification.
+//! bounded decoding, key set preparation and signature verification.
 
 use super::assertion::{MAX_KEY_SET_BYTES, MAX_KEYS, RSA_MODULUS_BITS, SigningAlgorithm};
 use crate::content::decode_base64url;
@@ -79,6 +79,8 @@ pub(super) fn single_audience(value: &Value) -> Option<&str> {
 
 /// A prepared verification key from an issuer's key set.
 pub(super) enum Key {
+    #[cfg(feature = "ml-dsa")]
+    MlDsa65 { id: Option<String>, key: Vec<u8> },
     Rs256 {
         id: Option<String>,
         key: pkcs1v15::VerifyingKey<Sha256>,
@@ -94,18 +96,30 @@ impl Key {
         match self {
             Self::Rs256 { .. } => SigningAlgorithm::Rs256,
             Self::Es256 { .. } => SigningAlgorithm::Es256,
+            #[cfg(feature = "ml-dsa")]
+            Self::MlDsa65 { .. } => SigningAlgorithm::MlDsa65,
         }
     }
 
     fn id(&self) -> Option<&str> {
         match self {
             Self::Rs256 { id, .. } | Self::Es256 { id, .. } => id.as_deref(),
+            #[cfg(feature = "ml-dsa")]
+            Self::MlDsa65 { id, .. } => id.as_deref(),
         }
     }
 
     /// Whether `signature` is this key's signature over `input`.
     fn verify(&self, input: &[u8], signature: &[u8]) -> bool {
         match self {
+            #[cfg(feature = "ml-dsa")]
+            Self::MlDsa65 { key, .. } => {
+                use aws_lc_rs::signature::{ML_DSA_65, UnparsedPublicKey};
+                signature.len() == 3309
+                    && UnparsedPublicKey::new(&ML_DSA_65, key)
+                        .verify(input, signature)
+                        .is_ok()
+            }
             Self::Rs256 { key, .. } => pkcs1v15::Signature::try_from(signature)
                 .is_ok_and(|signature| key.verify(input, &signature).is_ok()),
             Self::Es256 { key, .. } => {
@@ -179,6 +193,14 @@ fn prepare(jwk: &Value) -> Option<Key> {
         Some(_) => return None,
     };
     let key = match text("kty")? {
+        #[cfg(feature = "ml-dsa")]
+        "AKP" if declared == Some(SigningAlgorithm::MlDsa65) && !jwk.contains_key("priv") => {
+            let key = decode_base64url(text("pub")?, 1952)?;
+            if key.len() != 1952 {
+                return None;
+            }
+            Key::MlDsa65 { id, key }
+        }
         "RSA" => {
             let modulus = decode_base64url(text("n")?, RSA_MODULUS_BITS.end() / 8)?;
             let exponent = decode_base64url(text("e")?, MAX_EXPONENT_BYTES)?;

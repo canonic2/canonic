@@ -174,6 +174,10 @@ fn signed_metadata_binds_exact_bytes_registry_identity_and_valid_expiry() {
 #[test]
 fn main_source_is_binary_pinned_without_enrollment_or_network_key_discovery() {
     let source = main_source().expect("main source");
+    assert_eq!(catalog_pin(&source, Some("pin")), Some("pin"));
+    assert_eq!(catalog_pin(&source, None), None);
+    let other = Source::signed("https://example.com/", MAIN_KEY, MAIN_REGISTRY_ID).unwrap();
+    assert_eq!(catalog_pin(&other, Some("pin")), None);
     assert!(canonic_registry_kit::source::is_https_location(
         source.location()
     ));

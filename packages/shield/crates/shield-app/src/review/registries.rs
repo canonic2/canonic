@@ -167,9 +167,18 @@ pub(super) fn catalog(fetcher: &Fetcher, source: &Source) -> Result<Catalog, Err
     if let Some(catalog) = crate::review::registry_trust::catalog(fetcher, source)? {
         return Ok(catalog);
     }
+    if let Some(pin) = catalog_pin(source, option_env!("SHIELD_MAIN_ML_DSA_65_SPKI_HEX")) {
+        return fetcher
+            .dual_signed_catalog(source, SystemTime::now(), pin)
+            .map_err(|error| acquisition_error(error, true));
+    }
     fetcher
         .catalog(source, SystemTime::now())
         .map_err(|error| acquisition_error(error, source.is_signed()))
+}
+
+fn catalog_pin<'a>(source: &Source, pin: Option<&'a str>) -> Option<&'a str> {
+    pin.filter(|_| source.identity() == BUILTIN)
 }
 
 /// Reads one release and checks it against its catalog digest, as UTF-8 text.

@@ -211,8 +211,16 @@ pub(super) fn enterprise_with(options: AuthorizationServerOptions) -> (Harness, 
 }
 
 pub(super) fn enterprise_with_store(
+    options: AuthorizationServerOptions,
+    memory: MemoryStore,
+) -> (Harness, Arc<Enterprise>) {
+    enterprise_with_issuers(options, memory, trusted())
+}
+
+fn enterprise_with_issuers(
     mut options: AuthorizationServerOptions,
     memory: MemoryStore,
+    issuers: Vec<TrustedIssuer>,
 ) -> (Harness, Arc<Enterprise>) {
     options.clients.push(agent());
     let enterprise = Arc::new(Enterprise::default());
@@ -229,7 +237,7 @@ pub(super) fn enterprise_with_store(
     let server = server
         .with_clock(Arc::new(|| SystemTime::UNIX_EPOCH + Duration::from_secs(T)))
         .with_identity_assertions(
-            trusted(),
+            issuers,
             Arc::clone(&enterprise) as Arc<dyn IdentityAssertions>,
         )
         .unwrap();
@@ -271,6 +279,56 @@ fn error(response: &Response) -> (u16, String) {
             .unwrap_or_default()
             .to_owned(),
     )
+}
+
+#[cfg(feature = "ml-dsa")]
+#[test]
+fn ml_dsa_issuer_requires_matching_public_keys_and_signatures() {
+    use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair};
+    let pair = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+    let jwk = json!({"kty":"AKP", "alg":"ML-DSA-65", "kid":"next",
+        "pub":wire::base64url(pair.public_key().as_ref()), "key_ops":["verify"]});
+    for change in [
+        json!({"priv":"unused"}),
+        json!({"alg":null}),
+        json!({"alg":"ES256"}),
+        json!({"pub":"AA"}),
+        json!({"use":"enc"}),
+        json!({"key_ops":["sign"]}),
+    ] {
+        assert!(
+            jose::key_set(&key_set(&[merged(jwk.clone(), &change)]))
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let mut issuers = trusted();
+    issuers[0].algorithms = vec![SigningAlgorithm::MlDsa65];
+    let (server, provider) = enterprise_with_issuers(options(), MemoryStore::new(), issuers);
+    let token = jwt(
+        &json!({"alg":"ML-DSA-65","typ":"oauth-id-jag+jwt","kid":"next"}),
+        &claims(&json!({})),
+        |input| {
+            let mut signature = vec![0; ML_DSA_65_SIGNING.signature_len()];
+            pair.sign(input, &mut signature).unwrap();
+            signature
+        },
+    );
+    assert_eq!(enterprise().0.present(&token, &[]).status, 400);
+    assert_eq!(
+        server
+            .present(&rs256(&json!({}), &claims(&json!({}))), &[])
+            .status,
+        400
+    );
+    provider
+        .refreshed
+        .lock()
+        .unwrap()
+        .insert(IDP.to_owned(), key_set(&[jwk]));
+    assert_eq!(server.present(&token[..token.len() - 2], &[]).status, 400);
+    assert_eq!(server.present(&token, &[]).status, 200);
+    assert_eq!(server.present(&token, &[]).status, 400);
 }
 
 #[test]

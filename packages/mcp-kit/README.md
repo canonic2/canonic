@@ -10,6 +10,13 @@ from your own runtime.
 
 ## Add the library
 
+The optional `ml-dsa` feature includes `authorization-server` and adds
+`SigningAlgorithm::MlDsa65` for enterprise assertions. Select it in the
+trusted issuer's algorithm list only when the issuer publishes RFC 9964
+AKP public keys and signs with ML-DSA-65. Default issuers and private-key
+client authentication still use RS256 and ES256. Consumers with exhaustive
+matches must cover the additional variant when enabling this feature.
+
 The library is published on crates.io as `canonic-mcp-kit`. You need Rust
 1.102 or newer.
 

@@ -15,6 +15,7 @@ default = []
 test-support = []
 
 [dependencies]
+aws-lc-rs = "1.20.0"
 ring = "0.17.14"
 semver = { version = "1.0", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }

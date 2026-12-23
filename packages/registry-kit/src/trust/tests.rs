@@ -49,6 +49,63 @@ fn mutate(bytes: &[u8], change: impl FnOnce(&mut Value)) -> Vec<u8> {
 }
 
 #[test]
+fn dual_roles_require_both_algorithms_through_rotation_and_recovery() {
+    use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair};
+    let ed = SigningKey::generate();
+    let source = source(&ed);
+    let first = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+    let next = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+    let dual_root = |version, key: &PqdsaKeyPair| {
+        mutate(&payload(&source, version, &[&ed], 1), |root| {
+            let raw = key.public_key().as_ref();
+            let id = digest::sha256_hex(raw);
+            root["schema_version"] = json!(2);
+            root["keys"][&id] = json!(format!("ml-dsa-65:{}", digest::encode(raw)));
+            for role in root["roles"].as_object_mut().unwrap().values_mut() {
+                role["key_ids"].as_array_mut().unwrap().push(json!(id));
+                role["threshold"] = json!(2);
+            }
+        })
+    };
+    let sign = |bytes: &[u8], keys: &[&PqdsaKeyPair]| {
+        mutate(&signatures(&[&ed], bytes), |document| {
+            document["schema_version"] = json!(2);
+            for key in keys {
+                let mut sig = vec![0; ML_DSA_65_SIGNING.signature_len()];
+                key.sign(bytes, &mut sig).unwrap();
+                document["signatures"].as_array_mut().unwrap().push(json!({
+                    "key_id":digest::sha256_hex(key.public_key().as_ref()),
+                    "signature":digest::encode(&sig)
+                }));
+            }
+        })
+    };
+    let bytes = dual_root(1, &first);
+    assert!(TrustedRoot::bootstrap(&source, &bytes, &signatures(&[&ed], &bytes)).is_err());
+    let head = TrustedRoot::bootstrap(&source, &bytes, &sign(&bytes, &[&first])).unwrap();
+    let bytes = dual_root(2, &next);
+    assert!(head.advance(&bytes, &sign(&bytes, &[&next])).is_err());
+    let head = head
+        .advance(&bytes, &sign(&bytes, &[&first, &next]))
+        .unwrap();
+    let head = TrustedRoot::restore_checkpoint(&source, &head.checkpoint().unwrap()).unwrap();
+    let old = payload(&source, 3, &[&ed], 1);
+    assert_eq!(
+        head.advance(&old, &sign(&old, &[&next])).unwrap_err(),
+        TrustError::Rollback
+    );
+    let rev = revocations(&head, 1, json!([]));
+    assert!(Revocations::verify(&head, &rev, &sign(&rev, &[&first]), None, now()).is_err());
+    Revocations::verify(&head, &rev, &sign(&rev, &[&next]), None, now()).unwrap();
+    head.verify_catalog(b"catalog", &sign(b"catalog", &[&next]), now())
+        .unwrap();
+    assert!(
+        head.verify_catalog(b"changed", &sign(b"catalog", &[&next]), now())
+            .is_err()
+    );
+}
+
+#[test]
 fn rotating_roots_require_both_authorities_and_preserve_source_identity() {
     let old = SigningKey::generate();
     let new = SigningKey::generate();

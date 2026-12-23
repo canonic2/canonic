@@ -519,6 +519,30 @@ fn present_histories<'de, D: serde::Deserializer<'de>>(
     BTreeMap::deserialize(input).map(Some)
 }
 
+pub(crate) const ML_DSA_RAW_BYTES: usize = 1952;
+pub(crate) const ML_DSA_SPKI_BYTES: usize = 1974;
+pub(crate) const ML_DSA_SIGNATURE_BYTES: usize = 3309;
+
+pub(crate) fn verify_ml_dsa(
+    public_hex: &str,
+    bytes: &[u8],
+    signature: &[u8],
+) -> Result<(), CatalogError> {
+    use aws_lc_rs::signature::{ML_DSA_65, UnparsedPublicKey};
+    if ![ML_DSA_RAW_BYTES * 2, ML_DSA_SPKI_BYTES * 2].contains(&public_hex.len()) {
+        return Err(CatalogError::SignatureInvalid);
+    }
+    let key =
+        digest::decode(public_hex, public_hex.len() / 2).ok_or(CatalogError::SignatureInvalid)?;
+    let signature = std::str::from_utf8(signature)
+        .ok()
+        .and_then(|value| digest::decode(value, ML_DSA_SIGNATURE_BYTES))
+        .ok_or(CatalogError::SignatureInvalid)?;
+    UnparsedPublicKey::new(&ML_DSA_65, key)
+        .verify(bytes, &signature)
+        .map_err(|_| CatalogError::SignatureInvalid)
+}
+
 /// Verifies a hexadecimal Ed25519 `signature` over the exact `bytes`.
 pub(crate) fn verify_signature(
     key: &str,

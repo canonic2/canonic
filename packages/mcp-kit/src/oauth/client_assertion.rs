@@ -107,6 +107,10 @@ impl<'a> Assertion<'a> {
             return None;
         }
         let algorithm = SigningAlgorithm::parse(header.get("alg")?.as_str()?)?;
+        // The private_key_jwt client metadata advertises only these algorithms.
+        if !SigningAlgorithm::CLIENT.contains(&algorithm) {
+            return None;
+        }
         let claims = &compact.claims;
         let client_id = claims.get("sub")?.as_str()?;
         let audience = jose::single_audience(claims.get("aud")?)?;
