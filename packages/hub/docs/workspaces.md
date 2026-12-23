@@ -238,8 +238,22 @@ directory linked to another project is refused. Symlink aliases resolve to the
 same directory. Project and workspace IDs are opaque. Names are unique within a
 project. Each directory binds to at most one workspace. Hub finds a workspace
 directory at the path it recorded; if the directory is no longer there, Hub
-reports it as missing until you move it back
+reports it as missing until you move it back or attach it again
 ([moving and copying projects](#moved-and-copied-projects)).
+
+### Follow a moved directory
+
+If you move an attached directory, for example with `git worktree move`, attach
+it again under the same name:
+
+```sh
+hub --project /path/to/acme workspace attach feature /path/to/acme/worktrees/feature
+```
+
+Hub updates the saved path and keeps the workspace's ID, task and data. Stop the
+workspace's running work first. Another name is refused with `checkout_moved`,
+which names the workspace the directory belongs to. The saved path of a checkout
+that Hub created can't change: move it back to where it was.
 
 Workspaces have an address, `project#name`, where the project is the source
 folder's name; commands accept it, a name or an ID, and print it in results.
@@ -719,6 +733,16 @@ no choices or confirmation and cannot be combined with `--keep`,
 `--discard-changes`, `--forget`, `--confirm`, `--request-id`, `--no-wait` or
 `--allow-self-stop`.
 
+### Leave the checkout first
+
+Deleting a checkout leaves every terminal or agent session inside it without a
+working directory. The review warns about the processes it finds working there,
+with their names and process IDs, and JSON lists them under `checkout_users`.
+Move those sessions to the main checkout, then remove the workspace. The warning
+doesn't stop you from confirming. Hub finds processes that run under your account
+on macOS and Linux, so a review without the warning isn't proof that nothing
+uses the folder.
+
 ### Choose what to keep
 
 Use `--keep checkout`, `--keep branches`, `--keep data` or `--keep record` to
@@ -746,11 +770,13 @@ host. Choose `--keep branches` to keep a local branch for work you plan to
 resume. Hub uses the remote-tracking refs from your last fetch.
 
 A branch counts as integrated when the source HEAD contains it, or when merging
-it into the source HEAD or a remote default identified by a symbolic ref such
-as `origin/HEAD` would change nothing. Fetch the merged default branch first.
-Hub uses local Git 2.38 or later for this test. Older Git checks containment only. If
-the target changed the same lines again after the merge, the branch is kept as
-`branch_unmerged` for you to judge. A branch whose commits change no content,
+it would change nothing in the source HEAD, in the upstream of the source's
+checked-out branch or in a remote default such as `origin/HEAD`. This recognizes
+squash and rebase merges, also when the target changed the same lines again
+later. Hub reads what you last fetched, so run `git fetch` in the source
+repository after a merge; you don't need to pull. The reason for keeping a branch
+names the places Hub looked in. Hub uses local Git 2.38 or later for this test.
+Older Git checks containment only. A branch whose commits change no content,
 such as one holding only empty commits, also changes nothing when merged, so
 removal deletes it. The check writes nothing into your repository.
 
@@ -1062,15 +1088,25 @@ no longer resolves. `hub workspace list`, `hub workspace show`, `hub status` and
 `hub doctor` still
 return the saved information and add a `path_missing` diagnostic that names
 the folder relative to the project in `relative_path`, for example
-`../acme-feature`. To fix it, move the folder back to that location, or move
-the project so the folder is there again. Hub never searches for a folder.
+`../acme-feature`. To fix it, move the folder back to that location, move
+the project so the folder is there again, or, for a directory you attached,
+[attach it from its new path](#follow-a-moved-directory). Hub never searches for
+a folder.
 
 Inside a checkout whose project is no longer where its link points, commands
 refuse with `project_missing`. The error names the link relative to the
 checkout in `context.link`, for example `../acme`, and its resolution in
-`context.project`. Move the checkout or the project back so the link resolves.
-Hub never treats the checkout as a project of its own; to stop using it,
-remove it with Git or Gate.
+`context.project`. It also says whether that folder is missing, has no readable
+Hub state or holds a different project.
+
+- If the project or the checkout moved, move it back so the link resolves, or
+  run `workspace attach` from the project's current folder for a directory you
+  attached.
+- To delete the checkout, run `hub workspace remove` from the project.
+- If the project is gone for good, nothing is left to run that command from.
+  Only then, remove the checkout with Git or Gate.
+
+Hub never treats the checkout as a project of its own.
 
 Other ownership warnings work the same way: Hub returns validated saved
 information and names the affected project or workspace and the actions it

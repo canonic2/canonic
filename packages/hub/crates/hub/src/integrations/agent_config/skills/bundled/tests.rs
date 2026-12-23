@@ -102,7 +102,8 @@ fn skill_references_only_published_tools_fields_and_bundled_guides() {
                     .iter()
                     .any(|tool| tool.input_schema["properties"].get(name).is_some());
                 // Read-only fields and codes in closure, preparation,
-                // pagination, live log and kept-branch results.
+                // pagination, live log, kept-branch, removal review and
+                // missing-project results.
                 let result_field = matches!(
                     name,
                     "closing"
@@ -114,6 +115,8 @@ fn skill_references_only_published_tools_fields_and_bundled_guides() {
                         | "branch_switched"
                         | "branch_unmerged"
                         | "kept_branches"
+                        | "checkout_users"
+                        | "project_missing"
                 );
                 assert!(
                     tools.get(name).is_some() || argument || result_field,

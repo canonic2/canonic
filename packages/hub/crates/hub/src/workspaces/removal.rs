@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
 
 pub(crate) mod assessment;
+#[cfg(unix)]
+mod checkout_users;
 mod hooks;
 mod preparation;
 pub(crate) mod retention;
@@ -764,6 +766,13 @@ impl Engine {
         } else {
             None
         };
+        // Only a preview warns, and the warning never changes the digest.
+        #[cfg(unix)]
+        let checkout_users = if usage.is_some() && input.confirm.is_none() {
+            checkout_users::observe(&workspace.checkout.path)
+        } else {
+            Vec::new()
+        };
         let mutex = self.workspace_lock(&workspace.id)?;
         let admission = lock(&mutex)?;
         // Direct shells and execs are unrecorded; their lock refuses a confirmed
@@ -829,6 +838,12 @@ impl Engine {
                 && !observations.is_null()
             {
                 result["agent_usage"] = observations;
+            }
+            #[cfg(unix)]
+            if let Some(warning) =
+                checkout_users::warning(checkout_users, &lock(&self.store)?.state, &workspace.id)
+            {
+                result["checkout_users"] = warning;
             }
             return Ok(result);
         };

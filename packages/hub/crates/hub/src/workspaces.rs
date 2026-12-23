@@ -14,6 +14,7 @@ pub(crate) mod pagination;
 pub(crate) mod project;
 mod reconciliation;
 pub(crate) mod recovery;
+mod relocation;
 pub(crate) mod removal;
 mod root;
 pub(crate) mod storage;

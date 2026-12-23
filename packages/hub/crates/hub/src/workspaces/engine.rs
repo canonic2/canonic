@@ -739,6 +739,17 @@ impl Engine {
                 } else {
                     None
                 };
+                let moved = self.attach_moved(&super::relocation::Request {
+                    name: &name,
+                    project: &project,
+                    checkout: &checkout,
+                    id: &request_id,
+                    gate: gate.as_ref(),
+                    initial: initial.as_ref(),
+                })?;
+                if let Some(operation) = moved {
+                    return self.operation(&operation.id);
+                }
                 let (operation, fresh) = self.reserve_attachment_with_content(
                     name,
                     &project,
@@ -1279,7 +1290,9 @@ impl Engine {
                 .unwrap_or_else(|_| checkout.to_owned());
             if existing.arguments.as_ref().is_some_and(|arguments| {
                 arguments.name == name
-                    && arguments.initial == initial
+                    // A moved checkout is attached again without repeating the
+                    // content its workspace started with.
+                    && (initial.is_none() || arguments.initial == initial)
                     && arguments.git.is_none()
                     && arguments.gate.is_some() == gate.is_some()
                     && arguments.project.path == project

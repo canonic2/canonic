@@ -267,7 +267,8 @@ content and the following text block.
 `next_actions` supplies exact project-bound calls, prerequisites and any required
 user choice or confirmation. A branch-source choice is one alternative, not a
 batch to execute. Call `workspace_prepare` with `workspace` to retry its current
-attempt after resolving the blocker. Use `operation` and `generation` together
+attempt after resolving the blocker. For a workspace that is already prepared it
+changes nothing and returns `ready`. Use `operation` and `generation` together
 to pin an attempt. Hub derives a stable request ID for ordinary calls. If a new
 source choice is needed, supply `from` (Git) or the complete replacement
 `repo_from` map (Gate). Preparation preserves workspace content and history and refuses when
@@ -568,8 +569,12 @@ expects it, `doctor`, `status`, `workspace_show` and `workspace_list` still retu
 information and add a `path_missing` diagnostic with the folder's
 `relative_path`, for example `../acme-feature`. Ask the user to move the folder
 back, or to move the project so the folder is there again; no tool searches for
-or relocates a folder. A server started in a checkout whose project moved away
-refuses with `project_missing` and names the link in `context.link`.
+or moves a folder. For a directory the user attached and moved, call
+`workspace_attach` with the same `name` and the new `path` to update the saved
+path. A server started in a checkout whose project moved away
+refuses with `project_missing`, names the link in `context.link` and says what
+it found there. Remove a checkout with Git or Gate only when its project is gone
+for good.
 Filesystem warnings do not mean a remote MCP login needs reconnecting. See
 [missing folders and ownership warnings](workspaces.md#missing-folders-and-ownership-warnings)
 for details.

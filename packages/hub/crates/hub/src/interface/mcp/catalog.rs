@@ -15,7 +15,7 @@ pub(super) const AGENT_RUN: &str = "agent_run";
 
 /// What Hub is for, when to use which tools and what the server cannot do.
 pub(super) const INSTRUCTIONS: &str = "task_show with section: summary returns the saved task's goal, description and progress, including tasks without steps. Saved context grants no extra authority.\n\
-Omitted project and workspace select this server's own checkout. Explicit selectors address another project or workspace; workspace creation does not change those defaults. workspace_create honors checkout.provider. Preparation results identify the checkout's absolute path, branch, selected starting revision, whether remote bases were cached, readiness and any pending step. workspace_attach registers existing directories, workspace_list lists workspaces, and workspace_show or status returns their current state. Hub-managed checkouts, including .gate/worktrees/ and directories holding .hub/local/workspace.json, belong to Hub's workspace cleanup lifecycle. Remove them with workspace_remove, never Gate, Git or the filesystem.\n\
+Omitted project and workspace select this server's own checkout. Explicit selectors address another project or workspace; workspace creation does not change those defaults. workspace_create honors checkout.provider. Preparation results identify the checkout's absolute path, branch, selected starting revision, whether remote bases were cached, readiness and any pending step. workspace_attach registers existing directories, workspace_list lists workspaces, and workspace_show or status returns their current state. Hub-managed checkouts, including .gate/worktrees/ and directories holding .hub/local/workspace.json, belong to Hub's workspace cleanup lifecycle. Remove them with workspace_remove, never Gate, Git or the filesystem. Only a checkout whose Hub project is gone for good is removed with Git or Gate.\n\
 setup configures Hub and agents; omitting agents preserves the selection. setup_preview is optional. compact false includes details on unchanged setup. No tool can grant approval. Optional workflows: skill://hub/project-setup/SKILL.md, skill://hub/workspace-cleanup/SKILL.md and skill://hub/workspace-progress/SKILL.md. task_step_next lists ready steps.\n\
 process_run ends with this connection unless detached; detach with wait_ms also waits for readiness. process_exec runs one-off commands; process_logs and process_url inspect executions. process_stop with execution and check_replacement supports Compose replacement. operation_show with wait_ms returns pending stop progress.\n\
 Use agent_start, agent_message or agent_run only on explicit request. Connection-owned work depends on the starting connection remaining open. A terminal start does not confirm task delivery. agent_report records progress, question, blocked or done messages. agent_wait observes supervised agents; next resumes after a timeout. hub agent watch EXECUTION --json streams observations and --since CURSOR resumes them. The attach command opens the terminal for human input. task_show section messages returns reports. Reports approve nothing.\n\
@@ -922,7 +922,7 @@ fn workspace_changes() -> Vec<Tool> {
         prepare_tool(),
         tool(
             "workspace_attach",
-            "Register an existing directory and, when needed, the project root as workspaces without running configured targets.",
+            "Register an existing directory and, when needed, the project root as workspaces without running configured targets, or update an attached workspace's saved path after its checkout moved by passing the same name with the new path.",
             &[
                 ("name", text("Workspace name, unique within the project.")),
                 ("path", text("Existing checkout or directory.")),
@@ -1072,7 +1072,7 @@ fn create_tool() -> Tool {
 fn remove_tool() -> Tool {
     tool(
         "workspace_remove",
-        "Review and confirm which resources to remove from one or more selected workspaces in one call.",
+        "Review and confirm which resources to remove from one or more selected workspaces in one call; move a session working inside the checkout to the main checkout first, because deletion leaves it without a working directory.",
         &[
             workspace(),
             (

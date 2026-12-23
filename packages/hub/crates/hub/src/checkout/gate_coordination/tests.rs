@@ -650,6 +650,28 @@ fn blocked_preparation_keeps_the_task_and_surfaces_a_second_failure_before_readi
     let ready = settle(&engine, &final_id);
     assert_eq!(ready["preparation"]["outcome"], "ready");
     assert_eq!(ready["workspace"]["id"], op.workspace_id);
+    // Preparing a ready workspace again reports it, and only a different
+    // revision is refused.
+    let (_, operation, generation) = pin(&f.profile, Some(&workspace), None, None).unwrap();
+    let again = |repo_from: Vec<String>| {
+        engine.dispatch(Action::Prepare {
+            workspace: op.workspace_id.clone(),
+            selection: PreparationRequest {
+                operation: operation.clone(),
+                generation: generation.clone(),
+                from: None,
+                repo_from,
+            },
+            request_id: id().unwrap(),
+        })
+    };
+    let repeated = again(Vec::new()).unwrap();
+    assert_eq!(repeated["operation"]["id"], final_id);
+    assert_eq!(repeated["preparation"]["outcome"], "ready");
+    assert_eq!(
+        again(vec!["a=origin/review".into()]).unwrap_err().code,
+        "preparation_ready"
+    );
     assert_eq!(
         ready["workspace"]["work"]["revision"],
         first["workspace"]["work"]["revision"]
@@ -2584,9 +2606,14 @@ fn creation_copies_a_path_several_patterns_match_once() {
     let f = Fixture::new();
     fs::create_dir(f.source.join("deps")).unwrap();
     fs::write(f.source.join("deps/lib"), "dependency\n").unwrap();
+    git(
+        &f.git.source,
+        &["commit", "--allow-empty", "-m", "advanced source"],
+    );
+    let advanced = git(&f.git.source, &["rev-parse", "HEAD"]);
     let engine = Arc::new(Engine::open(&f.profile).unwrap());
     let (op, _) = engine
-        .reserve_gate_with_content(
+        .reserve_gate_selected(
             "review".into(),
             &f.source,
             &f.target,
@@ -2595,6 +2622,10 @@ fn creation_copies_a_path_several_patterns_match_once() {
             &id().unwrap(),
             None,
             vec![".env".into(), ".env*".into(), "deps".into()],
+            Some(&crate::checkout::base::Request {
+                caller: f.source.clone(),
+                ..Default::default()
+            }),
         )
         .unwrap();
     engine.work(&op.id, &op.generation_id, true).unwrap();
@@ -2618,6 +2649,17 @@ fn creation_copies_a_path_several_patterns_match_once() {
         assert!(
             matches!(copy.outcome, Outcome::Cloned | Outcome::Copied),
             "{copies:?}"
+        );
+        assert_eq!(
+            copy.message.as_deref(),
+            Some(
+                format!(
+                    "may be stale: copied from revision {} of a, but this workspace starts from {}",
+                    &advanced[..12],
+                    &f.git.commit[..12]
+                )
+                .as_str()
+            )
         );
     }
     assert_eq!(

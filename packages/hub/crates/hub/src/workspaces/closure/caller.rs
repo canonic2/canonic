@@ -47,12 +47,11 @@ impl Hints {
     }
 }
 
-/// The first of `run`'s recorded processes found in `lineage`.
-fn hosting_process<'a>(
-    run: &'a crate::execution::process::model::Run,
-    lineage: &[Native],
-) -> Option<&'a Native> {
-    run.services.values().find_map(|service| {
+/// Every process `run` records for its services.
+pub(crate) fn recorded_processes(
+    run: &crate::execution::process::model::Run,
+) -> impl Iterator<Item = &Native> {
+    run.services.values().flat_map(|service| {
         service
             .guard
             .iter()
@@ -61,8 +60,15 @@ fn hosting_process<'a>(
                     .chain(&report.application)
                     .chain(&report.members)
             }))
-            .find(|process| lineage.contains(process))
     })
+}
+
+/// The first of `run`'s recorded processes found in `lineage`.
+fn hosting_process<'a>(
+    run: &'a crate::execution::process::model::Run,
+    lineage: &[Native],
+) -> Option<&'a Native> {
+    recorded_processes(run).find(|process| lineage.contains(process))
 }
 
 /// The manager bounds hints in bytes, so cut there at a character boundary.
