@@ -345,7 +345,7 @@ fn mcp_sql_arguments_are_redacted_from_preview_and_retained_evaluation() {
         &review::mcp::Connection::new("preview-sql".into()),
         "policy_evaluate",
         &json!({"input":{"kind":"mcp","server":"cloud","tool":"execute_sql","arguments":args,"original_input":args},
-            "context":{"cwd":project,"environment":null}}),
+            "context":{"cwd":project,"environment":null},"details":true}),
         &|| Ok(()),
     );
     assert_eq!(preview["data"]["decision"], "allow", "{preview}");

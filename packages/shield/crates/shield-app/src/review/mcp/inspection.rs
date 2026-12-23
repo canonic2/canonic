@@ -1,5 +1,8 @@
 //! Shared project inspection, owner-qualified rule lookup and non-activating proposal transitions.
-use super::{Checkpoint, Context, Error, FOREIGN_WITHDRAWAL, Failure, text, views::Views};
+use super::{
+    Checkpoint, Context, Error, FOREIGN_WITHDRAWAL, Failure, text,
+    views::{Captured, Views},
+};
 use crate::review::storage::Store;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -37,13 +40,57 @@ pub(super) fn rules(
         captured.revision(),
         selector,
         |index, artifact| views.resolution(&id, &source, index, artifact),
-    )?;
+    )
+    .map_err(|error| match (error, selector) {
+        (Error::Missing, Some(selector)) => pack_owners(&captured, selector),
+        (error, _) => error,
+    })?;
     if candidate.is_some() {
         value["candidate_id"] = json!(id);
         value["policy_revision"] = json!(captured.revision());
     }
     Ok(value)
 }
+
+/// Why no project rule has the selected ID: a refusal names a rule by its ID,
+/// so an installed pack may own it. The error then lists those references.
+fn pack_owners(captured: &Captured, selector: &Value) -> Error {
+    let ("custom", Some(id)) = (
+        selector["scope"].as_str().unwrap_or_default(),
+        selector["rule_id"].as_str(),
+    ) else {
+        return Error::Missing;
+    };
+    let source = match crate::review::inspection::source::scoped_rules(
+        &captured.candidate,
+        &captured.metadata,
+        captured.revision(),
+        crate::review::inspection::source::RuleScope::Packs,
+    ) {
+        Ok(source) => source,
+        Err(error) => return error,
+    };
+    let owners: Vec<_> = captured.metadata["installed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .zip(source["packs"].as_array().into_iter().flatten())
+        .filter(|(_, artifact)| {
+            artifact.as_str().is_some_and(|artifact| {
+                matches!(crate::policy::inspect_pack_rule(artifact, id), Ok(Some(_)))
+            })
+        })
+        .map(|(pack, _)| {
+            json!({"scope":"pack","pack_selector":pack["selector"],"rule_id":id}).to_string()
+        })
+        .collect();
+    if owners.is_empty() {
+        Error::Missing
+    } else {
+        Error::ambiguous("this rule belongs to an installed pack", owners)
+    }
+}
+
 fn proposal(context: &Context, views: &mut Views, id: &str) -> Result<Value, Error> {
     let store = Store::inspect(Path::new(&context.project_root))?;
     let (mut state, _) = store.read_diagnostic_checkpoint()?;

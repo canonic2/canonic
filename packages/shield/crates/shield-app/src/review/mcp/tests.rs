@@ -1373,11 +1373,9 @@ fn dependency_proposals_capture_complete_verified_closures_and_activate_once() {
     let result = invoke(&context, &connection, "policy_evaluate", request(&context));
     assert_eq!(result["data"]["decision"], "ask", "{result}");
     assert!(
-        result["data"]["explanation"]["matches"]
+        result["data"]["rules"]
             .as_array()
-            .is_some_and(|rows| rows
-                .iter()
-                .any(|row| row["rule_id"] == "read" && row["applied"] == true)),
+            .is_some_and(|rows| rows.iter().any(|row| row["rule_id"] == "read")),
         "{result}"
     );
     let locked: Value =
@@ -1521,6 +1519,157 @@ fn compact_shell_comparison_lists_each_command_decision() {
 }
 
 #[test]
+fn evaluation_is_compact_until_details_are_requested() {
+    let rules = crate::policy::rules::document(&[
+        rule("read", "allow"),
+        json!({"id":"other","decision":"ask","reason":"Review other forms.",
+            "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}}),
+    ])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let (_root, context, connection) = fixture_with(&bundle);
+    let mut args = json!({"context":{"cwd":context.project_root,"environment":{}},
+        "input":{"kind":"shell","dialect":"bash","source":"acme read && acme other","original_input":{}}});
+    let compact = invoke(&context, &connection, "policy_evaluate", args.clone());
+    let data = &compact["data"];
+    assert_eq!(data["decision"], "ask", "{compact}");
+    assert_eq!(data["rules"][0]["rule_id"], "other", "{compact}");
+    assert!(data["guidance"][0]["message"].is_string(), "{compact}");
+    assert_eq!(data["commands"][0]["decision"], "allow", "{compact}");
+    assert_eq!(
+        data["commands"][0]["competing_rules"][0]["rule_id"], "other",
+        "{compact}"
+    );
+    for key in ["candidate_id", "policy_revision", "summary"] {
+        assert!(data[key].is_string(), "{key}: {compact}");
+    }
+    for key in ["explanation", "analysis_coverage", "normalized_request"] {
+        assert!(data.get(key).is_none(), "{key}: {compact}");
+    }
+
+    args["details"] = json!(true);
+    let full = invoke(&context, &connection, "policy_evaluate", args);
+    let data = &full["data"];
+    assert_eq!(data["decision"], "ask", "{full}");
+    assert!(data["explanation"]["packs"].is_array(), "{full}");
+    // The selected policy is stated once, not again for each command.
+    assert_eq!(data["effective"]["kind"], "effective-candidate", "{full}");
+    for operation in data["analysis_coverage"]["operations"].as_array().unwrap() {
+        let evaluation = &operation["evaluation"];
+        assert!(evaluation["decision"].is_string(), "{full}");
+        assert!(evaluation.get("effective").is_none(), "{full}");
+        assert!(evaluation["evaluation"].get("packs").is_none(), "{full}");
+    }
+}
+
+#[test]
+fn evaluation_reports_the_protection_that_overrides_an_allow() {
+    let rules = crate::policy::rules::document(&[
+        json!({"id":"edit","decision":"allow","conditions":{"domain":"file","action":"write"},
+            "requirements":{"destination":{"within":{"root":"write"}}},"on_unmet":{"decision":"deny"}}),
+        json!({"id":"print","decision":"allow",
+            "conditions":{"domain":"argv","executable":"printf","arguments":{"kind":"any"}}}),
+    ])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let (_root, context, connection) = fixture_with(&bundle);
+    let evaluate = |input: Value| {
+        let args = json!({"input":input,"context":{"cwd":context.project_root,"environment":{}}});
+        invoke(&context, &connection, "policy_evaluate", args)["data"].clone()
+    };
+    let shell = |source: &str| {
+        evaluate(json!({"kind":"shell","dialect":"bash","source":source,"original_input":{}}))
+    };
+    let write = |path: &str| {
+        evaluate(
+            json!({"kind":"file","action":"write","sources":[],"recursive":false,
+            "destination":path,"original_input":{}}),
+        )
+    };
+    for data in [
+        shell("printf acme > .shield/config.yml"),
+        write(".shield/config.yml"),
+    ] {
+        assert_eq!(data["decision"], "deny", "{data}");
+        assert_eq!(data["protection"]["code"], "protected-access", "{data}");
+        assert_eq!(data["protection"]["group"], "policy", "{data}");
+        let next = data["next_action"].as_str().unwrap();
+        assert!(next.contains("`protected-access`"), "{data}");
+        assert!(!next.contains("already allows"), "{data}");
+    }
+    for data in [shell("printf acme"), write("notes.txt")] {
+        assert!(data.get("protection").is_none(), "{data}");
+    }
+    assert_eq!(shell("printf acme")["decision"], "allow");
+}
+
+#[test]
+fn compact_shell_rows_keep_the_deciding_command_and_count_each_check_once() {
+    let rules = crate::policy::rules::document(&[
+        rule("read", "allow"),
+        json!({"id":"inside","decision":"allow","requirements":{"cwd":{"exact":{"root":"project","path":"missing"}}},
+            "on_unmet":{"decision":"deny"},
+            "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["build"]}}}),
+    ])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let (_root, context, connection) = fixture_with(&bundle);
+    let source = format!("{}acme build", "acme read; ".repeat(8));
+    let result = invoke(
+        &context,
+        &connection,
+        "policy_evaluate",
+        json!({"context":{"cwd":context.project_root,"environment":{}},
+            "input":{"kind":"shell","dialect":"bash","source":source,"original_input":{}}}),
+    );
+    let data = &result["data"];
+    assert_eq!(data["decision"], "deny", "{result}");
+    assert_eq!(data["commands_total"], 9, "{result}");
+    let first = &data["commands"][0];
+    assert_eq!(first["request"]["arguments"], json!(["build"]), "{result}");
+    assert_eq!(first["unmet_requirements_total"], 1, "{result}");
+}
+
+#[test]
+fn a_recursive_preview_checks_what_each_folder_holds() {
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\naccess_paths:\n  deny_read: [private/report.txt]\n",
+        &[],
+        None,
+    )
+    .unwrap();
+    let (root, context, connection) = fixture_with(&bundle);
+    std::fs::create_dir(root.path().join("private")).unwrap();
+    std::fs::write(root.path().join("private/report.txt"), "acme").unwrap();
+    let protection = |recursive: bool| {
+        let args = json!({"input":{"kind":"file","action":"remove","sources":["notes.txt","private"],
+                "recursive":recursive,"destination":null,"original_input":{}},
+            "context":{"cwd":context.project_root,"environment":{}}});
+        invoke(&context, &connection, "policy_evaluate", args)["data"]["protection"]["code"].clone()
+    };
+    assert_eq!(protection(true), "project-read-denied");
+    assert_eq!(protection(false), Value::Null);
+}
+
+#[test]
 fn effect_predicates_report_incomplete_coverage_and_cannot_establish_an_allowance() {
     let root = assert_fs::TempDir::new().unwrap();
     let mut effect_rule = rule("network", "allow");
@@ -1541,6 +1690,7 @@ fn effect_predicates_report_incomplete_coverage_and_cannot_establish_an_allowanc
     let mut args = request(&context);
     args["input"]["executable"] = json!("git");
     args["input"]["arguments"] = json!(["push"]);
+    args["details"] = json!(true);
     let result = invoke(&context, &connection, "policy_evaluate", args);
     assert_eq!(result["error"], Value::Null, "{result}");
     assert_eq!(result["data"]["decision"], "ask");
@@ -1811,10 +1961,13 @@ fn unsupported_shell_dialects_are_valid_incomplete_diagnostics() {
     let (_root, context, connection) = fixture();
     for dialect in ["powershell", "cmd"] {
         let mut args = request(&context);
+        args["details"] = json!(true);
         args["input"] = json!({"kind":"shell","source":"acme read","dialect":dialect,"dialect_version":null,"original_input":{"command":"acme read"}});
         let result = invoke(&context, &connection, "policy_evaluate", args);
         assert_eq!(result["error"], Value::Null, "{result}");
-        assert_eq!(result["data"]["decision"], "ask");
+        // A hook refuses what it cannot analyze, whatever the rules allow.
+        assert_eq!(result["data"]["decision"], "deny");
+        assert_eq!(result["data"]["protection"]["code"], "unsupported-shell");
         assert_eq!(result["data"]["analysis_coverage"]["complete"], false);
         assert_eq!(
             result["data"]["analysis_coverage"]["unknown"],
@@ -2471,6 +2624,7 @@ fn policy_preview_models_loopback_fetches_without_native_home_observation() {
             json!({
                 "candidate_id": proposed["data"]["after_candidate_id"],
                 "input":{"kind":"shell","source":source,"dialect":"bash","original_input":{}},
+                "details":true,
                 "context":{"cwd":context.project_root,"environment":environment},
             }),
         );

@@ -45,9 +45,14 @@ pub(super) fn diagnostic(context: &Context, command: &PolicyCommand) -> Result<V
     mcp::operator_diagnostic(
         context,
         match command {
-            PolicyCommand::Evaluate { input, proposal_id } => mcp::Diagnostic::Evaluate {
+            PolicyCommand::Evaluate {
+                input,
+                proposal_id,
+                details,
+            } => mcp::Diagnostic::Evaluate {
                 input,
                 proposal_id: proposal_id.as_deref(),
+                details: *details,
             },
             PolicyCommand::Compare {
                 before,

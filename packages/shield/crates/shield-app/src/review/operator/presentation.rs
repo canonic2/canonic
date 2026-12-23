@@ -603,9 +603,12 @@ fn primary_result(command: &PublicCommand, value: &Value) -> String {
                 serde_json::to_string_pretty(value).expect("JSON page")
             ),
             PolicyCommand::Evaluate { .. } => format!(
-                "Decision: {}\nPolicy: {}\nPreview only; no action authorized.",
+                "Decision: {}\nPolicy: {}\n{}Preview only; no action authorized.",
                 label(&value["decision"]),
-                short(&value["policy_revision"])
+                short(&value["policy_revision"]),
+                value["next_action"]
+                    .as_str()
+                    .map_or_default(|next| format!("{next}\n"))
             ),
             PolicyCommand::Compare { .. } => {
                 use std::fmt::Write as _;

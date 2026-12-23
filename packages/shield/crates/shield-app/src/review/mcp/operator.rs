@@ -48,6 +48,7 @@ pub(crate) enum Diagnostic<'a> {
     Evaluate {
         input: &'a Path,
         proposal_id: Option<&'a str>,
+        details: bool,
     },
     Compare {
         before: &'a str,
@@ -61,12 +62,17 @@ pub(crate) enum Diagnostic<'a> {
 pub(crate) fn diagnostic(context: &Context, command: Diagnostic<'_>) -> Result<Value, Error> {
     let mut views = Views::new("operator".into());
     let (name, mut args) = match command {
-        Diagnostic::Evaluate { input, proposal_id } => {
+        Diagnostic::Evaluate {
+            input,
+            proposal_id,
+            details,
+        } => {
             let mut args = read_json(input)?;
             super::fields(&args, &["input", "context"])?;
             let selector =
                 proposal_id.map_or_else(|| "active".into(), |id| format!("proposal:{id}"));
             args["candidate_id"] = json!(capture(context, &mut views, &selector)?);
+            args["details"] = json!(details);
             ("policy_evaluate", args)
         }
         Diagnostic::Compare {
@@ -168,6 +174,7 @@ mod tests {
             Diagnostic::Evaluate {
                 input: &path,
                 proposal_id: None,
+                details: false,
             },
         )
         .unwrap();

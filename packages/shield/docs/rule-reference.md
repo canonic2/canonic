@@ -282,8 +282,8 @@ identity Shield evaluated. A project-managed connection uses its stable ID.
 When an installed pack automatically matches a server in the agent's settings,
 Shield uses `host:<configured alias>`. For example, the configured alias
 `acme` becomes `server: "host:acme"` in the rule. Use
-`data.normalized_request.server` from `policy_evaluate` to read the exact
-identity used in the preview. See [MCP diagnostics](project-mcp.md#diagnostic-input-and-snapshots).
+`data.mcp_match.server` from `policy_evaluate` to read the exact identity of a
+matched server. See [MCP diagnostics](project-mcp.md#diagnostic-input-and-snapshots).
 
 MCP rules can check explicit path arguments with `field_paths`, for example
 `field_paths: {/project: {path: {within: {root: write}}, absolute: true}}`.

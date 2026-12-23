@@ -146,6 +146,7 @@ bounds as MCP. Human output prints the exact next-page command.
 normalized `input` and `context`, as described in
 [diagnostic input](project-mcp.md#diagnostic-input-and-snapshots). It uses the current
 policy files by default; `--proposal-id ID` evaluates a retained proposal's candidate.
+Add `--details` for the full evaluation.
 JSON input files are limited to 1 MiB.
 
 `shield policy compare --before active --after proposal:ID --json` compares

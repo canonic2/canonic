@@ -80,6 +80,12 @@ fn fetch_slots<'a>(executable: &str, arguments: &[&'a str]) -> Option<Vec<Option
     }
 }
 
+/// Whether web rules can decide this program's fetches.
+#[must_use]
+pub fn is_client(executable: &str) -> bool {
+    client(executable).is_some()
+}
+
 fn client(executable: &str) -> Option<Client> {
     match executable {
         "curl" | "/bin/curl" | "/usr/bin/curl" => Some(Client::Curl),

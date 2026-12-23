@@ -13,6 +13,8 @@ use crate::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
+mod compact;
+mod protection;
 
 /// Only this module can construct an already-redacted diagnostic result.
 pub(super) struct Projected {
@@ -66,9 +68,12 @@ pub(super) fn evaluate(
         policy_revision: &'a str,
         temporary_roots_observed: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
+        protection: Option<protection::Protection>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         next_action: Option<String>,
     }
-    fields(args, &["input", "context", "candidate_id"])?;
+    fields(args, &["input", "context", "candidate_id", "details"])?;
+    let details = boolean(args, "details")?;
     let (input, request_context) = request(context, args)?;
     let selected = text(args, "candidate_id")?;
     let id = match selected {
@@ -82,9 +87,14 @@ pub(super) fn evaluate(
         &request_context,
         &[captured.evaluator()?.effective().access_paths()],
     )?;
-    let (evaluation, mcp_match) =
+    let (mut evaluation, mcp_match) =
         evaluate_captured(context, &captured, &input, &request_context, checkpoint)?;
     checkpoint()?;
+    let protection =
+        protection::inspect(context, &captured, &input, &request_context, &evaluation)?;
+    if let Some(protection) = &protection {
+        evaluation.decision = protection.decision();
+    }
     // Agents started in another enrolled project follow its own policy.
     let other_project =
         crate::mcp_io::session_project(Path::new(&request_context.cwd)).filter(|found| {
@@ -99,6 +109,8 @@ pub(super) fn evaluate(
             "context.cwd is in another Shield project, {}, with its own policy. This preview applies this connection's project policy, as for an agent started here. For an agent started in that project, preview from a Shield connection there.",
             other.display()
         ))
+    } else if let Some(protection) = &protection {
+        Some(protection.next_action())
     } else if request_context.environment.is_none() && evaluation.environment_unchecked() {
         Some("This decision depends on the agent's environment, which context.environment omitted; agent hooks report it. Pass the agent's environment in context.environment to preview the live decision.".into())
     } else if selected.is_some() {
@@ -120,12 +132,28 @@ pub(super) fn evaluate(
             .working_files
             .as_ref()
             .is_some_and(|scope| !scope.write.is_empty()),
+        protection,
         next_action,
     };
-    let projected =
-        Projected::encode_sources(&report, checkpoint, &report.evaluation.sensitive_sources())?;
+    let Projected {
+        mut value,
+        redacted,
+    } = Projected::encode_sources(&report, checkpoint, &report.evaluation.sensitive_sources())?;
     checkpoint()?;
-    Ok(projected)
+    // The rules' explanation doesn't describe a protection's decision, and a
+    // policy change it suggests couldn't lift one.
+    if value["decision"] != "allow"
+        && value.get("protection").is_none()
+        && let Some(summary) = crate::agent_message::detail(&value["explanation"])
+    {
+        value["summary"] = json!(summary);
+    }
+    if details {
+        compact::deduplicate(&mut value);
+    } else {
+        value = compact::evaluation(&value);
+    }
+    Ok(Projected { value, redacted })
 }
 pub(super) fn compare(
     context: &Context,
@@ -159,7 +187,7 @@ pub(super) fn compare(
         "sample" if details => {
             sample_compare(context, views, args, before_id, after_id, checkpoint)?
         }
-        "sample" => compact_sample(sample_compare(
+        "sample" => compact::sample(sample_compare(
             context, views, args, before_id, after_id, checkpoint,
         )?),
         "literal_argv" => {
@@ -262,93 +290,6 @@ fn sample_compare(
         value["redacted"] = json!(true);
     }
     Ok(value)
-}
-
-/// Most rules, unmet requirements or shell commands a compact side repeats.
-const COMPACT_ROWS: usize = 8;
-
-/// A sample comparison reduced to what a reviewer compares: each side's
-/// decision, deciding rules and unmet requirements, without the pack inventory
-/// or shell analysis. `details: true` returns the full evaluations.
-fn compact_sample(mut value: Value) -> Value {
-    for witness in value["witnesses"].as_array_mut().into_iter().flatten() {
-        let compact = json!({"relation":witness["relation"],"input":witness["input"],
-            "before":compact_side(&witness["before"]),"after":compact_side(&witness["after"])});
-        *witness = compact;
-    }
-    if let Some(fields) = value.as_object_mut() {
-        fields.remove("context");
-    }
-    value["details_available"] = json!(true);
-    value
-}
-
-/// One side of a witness: its decision, why, and for shell sources each command's.
-fn compact_side(evaluation: &Value) -> Value {
-    let mut side = decision_summary(evaluation);
-    side["disposition"] = evaluation["disposition"].clone();
-    let commands = evaluation["analysis_coverage"]["operations"].as_array();
-    if let Some(commands) = commands.filter(|commands| !commands.is_empty()) {
-        side["commands"] = commands
-            .iter()
-            .take(COMPACT_ROWS)
-            .map(|command| {
-                let mut row = decision_summary(&command["evaluation"]);
-                row["request"] = json!({"executable":command["request"]["executable"],
-                    "arguments":command["request"]["arguments"]});
-                if row["decision"].is_null() {
-                    row["decision"] = command["decision"].clone();
-                }
-                row
-            })
-            .collect();
-        side["commands_total"] = json!(commands.len());
-    }
-    side
-}
-
-/// A decision with its reason, applied rules and unmet requirement checks.
-fn decision_summary(evaluation: &Value) -> Value {
-    // A normalized evaluation keeps the policy evaluation under `explanation`,
-    // a shell command's candidate evaluation under `evaluation`.
-    let explanation = [&evaluation["explanation"], &evaluation["evaluation"]]
-        .into_iter()
-        .find(|inner| inner.is_object())
-        .unwrap_or(evaluation);
-    let applied: Vec<&Value> = explanation["matches"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|matched| matched["applied"] == true)
-        .collect();
-    let checks = explanation["requirement_checks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .chain(applied.iter().flat_map(|matched| {
-            matched["requirement_checks"]
-                .as_array()
-                .into_iter()
-                .flatten()
-        }));
-    let unmet: Vec<Value> = checks
-        .filter(|check| check["applied"] == true && check["status"] != "met")
-        .map(|check| {
-            json!({"rule_ref":check["rule_ref"],"predicate_path":check["predicate_path"],
-                "status":check["status"],"code":check["code"]})
-        })
-        .collect();
-    let decision = if evaluation["decision"].is_null() {
-        &explanation["decision"]
-    } else {
-        &evaluation["decision"]
-    };
-    json!({"decision":decision,"reason":explanation["reason"],
-        "rules":applied.iter().take(COMPACT_ROWS).map(|matched| json!({"rule_id":matched["rule_id"],
-            "rule_ref":matched["rule_ref"],"decision":matched["decision"],"reason":matched["reason"]})).collect::<Vec<_>>(),
-        "rules_total":applied.len(),
-        "unmet_requirements":unmet.iter().take(COMPACT_ROWS).collect::<Vec<_>>(),
-        "unmet_requirements_total":unmet.len()})
 }
 
 fn snapshots(captured: &Captured) -> Result<Vec<(policy::Scope, configuration::Snapshot)>, Error> {

@@ -611,7 +611,7 @@ pub fn denial_detail(diagnostics: &Value) -> Option<String> {
             ))
         })
         .collect();
-    (!denied.is_empty()).then(|| format!("Active policy denies these command forms: {}. Inspect the matching rules for supported arguments and requirements.", denied.join(", ")))
+    (!denied.is_empty()).then(|| format!("Active policy denies these command forms: {}. Call rule_list with a rule ID as query to see its supported arguments and requirements.", denied.join(", ")))
 }
 
 /// Analyzer guidance requires a revised request rather than host approval.
@@ -924,6 +924,7 @@ mod tests {
         assert_eq!(diagnostics["truncated"], true);
         let message = denial_detail(&diagnostics).unwrap();
         assert!(message.contains("`tail` (rule `read-form`)"));
+        assert!(message.contains("Call rule_list with a rule ID as query"));
         assert!(!diagnostics.to_string().contains("PRIVATE_VALUE"));
         assert!(!message.contains("/usr/bin"));
         assert!(

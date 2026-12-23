@@ -179,8 +179,8 @@ and is checked there.
 
 ### `sensitive-read`
 
-The request includes settings that may contain credentials, and this hook could
-not request approval for the read. Use Shield's `status` or `doctor` for
+The request includes settings that may contain credentials, so a person must
+approve the read. A refusal means this hook could not ask for that approval. Use Shield's `status` or `doctor` for
 integration information. If inspection of the file is essential, have the
 operator inspect it directly.
 

@@ -1129,6 +1129,9 @@ fn working_files_default_temporary_and_skill_access_reaches_all_native_adapters(
 #[ignore = "run by the parent test with an isolated native environment"]
 fn default_temporary_access_fixture() {
     temporary_release_preview_matches_the_hook();
+    if cfg!(unix) {
+        sensitive_read_preview_matches_the_hook();
+    }
     let root = assert_fs::TempDir::new().unwrap();
     let context = scoped_project(root.path());
     let root = Path::new(&context.project_root);
@@ -1304,6 +1307,61 @@ fn temporary_release_preview_matches_the_hook() {
     let unenrolled = preview(&context, &valid);
     assert_eq!(unenrolled["data"]["decision"], "ask", "{unenrolled}");
     assert_eq!(unenrolled["data"]["temporary_roots_observed"], false);
+}
+
+/// A rule that allows every `cat` leaves the agent's own settings to a person,
+/// and the preview says so instead of reporting the rule's Allow.
+fn sensitive_read_preview_matches_the_hook() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let rule = json!({"id":"read-anything","decision":"allow",
+        "conditions":{"domain":"argv","executable":"cat","arguments":{"kind":"any"}}});
+    let rules = crate::policy::rules::document(&[rule]).unwrap().to_string();
+    let bundle = Bundle::capture(
+        r#"{"schema_version":1,"packs":[],"rules":"rules.yml"}"#,
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let mut context = review::mcp::initialize_fixture(project.path(), &bundle);
+    let root = PathBuf::from(&context.project_root);
+    fs::write(root.join("notes.txt"), "acme").unwrap();
+    let config =
+        crate::agents::working_files::configuration("CLAUDE_CONFIG_DIR", ".claude").unwrap();
+    fs::create_dir_all(config.join("skills/acme")).unwrap();
+    let settings = config.join("settings.json");
+    let skill = config.join("skills/acme/SKILL.md");
+    for path in [&settings, &skill] {
+        fs::write(path, "{}").unwrap();
+    }
+    let connection = review::mcp::Connection::new("sensitive-read-acme".into());
+    for (path, decision, code) in [
+        (settings, "ask", json!("sensitive-read")),
+        (skill, "allow", Value::Null),
+        (root.join("notes.txt"), "allow", Value::Null),
+    ] {
+        let source = format!("cat '{}'", path.display());
+        // The hook decides the same before the project records its agent.
+        for (agent, declared) in [(Some("claude"), None), (None, Some("claude-code"))] {
+            context.agent = agent.map(str::to_owned);
+            context.declared_agent = declared.map(str::to_owned);
+            let preview = review::mcp::call(
+                &context,
+                &connection,
+                "policy_evaluate",
+                &json!({"input":{"kind":"shell","dialect":"bash","source":source,"original_input":{}},
+                    "context":{"cwd":root,"environment":{}}}),
+                &|| Ok(()),
+            );
+            assert_eq!(preview["data"]["decision"], decision, "{source}: {preview}");
+            assert_eq!(preview["data"]["protection"]["code"], code, "{preview}");
+        }
+        let hook = shell_tool(&root, "claude", &source);
+        let hook = denial_decision(&hook)
+            .as_str()
+            .unwrap_or("allow")
+            .to_owned();
+        assert_eq!(hook, decision, "{source}");
+    }
 }
 
 fn check_google_session_access(project: &Path) {

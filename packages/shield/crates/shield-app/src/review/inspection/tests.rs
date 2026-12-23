@@ -152,7 +152,7 @@ fn compact_mcp_preview_references_materialize_and_lists_keep_shared_definitions(
         &|| Ok(()),
     );
     assert_eq!(preview["data"]["decision"], "allow", "{preview}");
-    let reference = preview["data"]["explanation"]["matches"][0]["rule_ref"].clone();
+    let reference = preview["data"]["rules"][0]["rule_ref"].clone();
     let row = mcp::call(
         &context,
         &connection,
@@ -165,6 +165,25 @@ fn compact_mcp_preview_references_materialize_and_lists_keep_shared_definitions(
         row["data"]["conditions"]["arguments"],
         json!({"kind":"prefix","values":["--plain","status"]})
     );
+    // A refusal names the generated ID; searching for it finds the written rule.
+    for (query, found) in [
+        ("w1-base-status", 1),
+        ("w1-unknown", 0),
+        ("x1-base-status", 0),
+    ] {
+        let page = mcp::call(
+            &context,
+            &connection,
+            "rule_list",
+            &json!({"query":query}),
+            &|| Ok(()),
+        );
+        assert_eq!(
+            page["data"]["rules"].as_array().unwrap().len(),
+            found,
+            "{query}: {page}"
+        );
+    }
     let listed = mcp::call(&context, &connection, "rule_list", &json!({}), &|| Ok(()));
     assert_eq!(listed["data"]["rules"].as_array().unwrap().len(), 1);
     assert_eq!(listed["data"]["shared_total"], 1);
@@ -264,6 +283,20 @@ fn pack_filtered_rule_pages_keep_their_owner_and_cursor() {
     assert_eq!(
         list(json!({"section":"command_sets"}))["error"]["code"],
         "invalid_input"
+    );
+    // A refusal names a rule by ID, so a lookup in the wrong scope returns the
+    // reference that finds it.
+    let misplaced = list(json!({"rule_ref":{"scope":"custom","rule_id":"another"}}));
+    assert_eq!(
+        misplaced["error"]["code"], "ambiguous_reference",
+        "{misplaced}"
+    );
+    let owner = misplaced["error"]["alternatives"][0].as_str().unwrap();
+    let found = list(json!({"rule_ref":serde_json::from_str::<Value>(owner).unwrap()}));
+    assert_eq!(found["data"]["id"], "another", "{found}");
+    assert_eq!(
+        list(json!({"rule_ref":{"scope":"custom","rule_id":"unknown"}}))["error"]["code"],
+        "not_found"
     );
 }
 

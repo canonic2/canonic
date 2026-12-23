@@ -153,7 +153,7 @@ fn primary_summary(name: &str, agent: Option<&str>, value: &Value) -> String {
         "policy_evaluate" => {
             let prefix = format!("Policy preview: {}.", data["decision"].as_str().unwrap_or("unknown"));
             if let Some(next) = data["next_action"].as_str() { format!("{prefix} {next}") }
-            else if data["decision"] != "allow" && let Some(detail) = crate::agent_message::detail(&data["explanation"]) { format!("{prefix} {detail}") }
+            else if let Some(summary) = data["summary"].as_str() { format!("{prefix} {summary}") }
             else { format!("{prefix} This result does not authorize execution.") }
         },
         "policy_propose" | "rule_add" | "rule_edit" | "rule_remove" | "pack_configure" | "pack_add" | "pack_update" | "pack_remove" => {

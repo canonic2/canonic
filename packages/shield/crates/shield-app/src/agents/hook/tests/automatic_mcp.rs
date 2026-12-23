@@ -533,10 +533,6 @@ fn automatic_mcp_matching_preview_fixture() {
             assert_eq!(data["decision"], expected, "{agent} {tool}: {data}");
             assert_eq!(data["mcp_match"]["alias"], "acme");
             assert_eq!(data["mcp_match"]["server"], "host:acme");
-            assert_eq!(
-                data["normalized_request"]["server"],
-                data["mcp_match"]["server"]
-            );
             assert_eq!(data["mcp_match"]["matches"][0]["integration"], "connector");
         }
         // A server the agent did not configure, or another agent's settings,

@@ -499,6 +499,110 @@ fn with_agent_home_open<T>(
     })
 }
 
+/// A refusal no approval opens, with the receipt field that explains it.
+struct Blocked {
+    code: &'static str,
+    evidence: Option<(&'static str, Value)>,
+}
+
+fn blocked(
+    value: &Value,
+    owner: &Path,
+    cwd: &Path,
+    guard: paths::Guard<'_>,
+    protection: paths::Protection,
+) -> Option<Blocked> {
+    use paths::Protection as P;
+    // The operator CLI and a separately launched MCP server can activate policy;
+    // agents use the registered MCP connection instead of starting either here.
+    if let Some(route) = paths::operator_route(&value["_shell_analysis"], cwd) {
+        return Some(Blocked {
+            code: "operator-cli",
+            evidence: Some(("operator_route", json!(route))),
+        });
+    }
+    if let Some((code, evidence)) = exclusion(value) {
+        return Some(Blocked {
+            code,
+            evidence: Some(("path_exclusion", evidence.clone())),
+        });
+    }
+    let code = match protection {
+        P::UnverifiedStashPaths => "git-stash-paths-unverified",
+        P::UnverifiedStashIndex => "git-stash-index-unverified",
+        P::DeniedRead => "project-read-denied",
+        P::Blocked => "protected-access",
+        _ if protected_removal(value, cwd, owner, guard) => "protected-access",
+        P::CwdUnresolved => "cwd-unresolved",
+        P::None | P::Sensitive | P::Undetermined => return None,
+    };
+    Some(Blocked {
+        code,
+        evidence: None,
+    })
+}
+
+/// The code of a protection that only a person's approval opens.
+fn approval_code(protection: paths::Protection) -> Option<&'static str> {
+    match protection {
+        paths::Protection::Undetermined => Some("policy-file-unknown"),
+        paths::Protection::Sensitive => Some("sensitive-read"),
+        _ => None,
+    }
+}
+
+/// The fixed protection a hook would apply to a previewed request, whatever
+/// its rules decide.
+#[derive(serde::Serialize)]
+pub(crate) struct Protected {
+    pub(crate) code: &'static str,
+    pub(crate) decision: crate::policy::Decision,
+    /// What kind of path it guards. The path itself can come from a private
+    /// argument, so a preview leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<&'static str>,
+}
+
+/// Inspect a previewed request as `gate` does in a default-mode session,
+/// without reading settings or recording anything. `value` holds the receipt
+/// fields the request would have.
+pub(crate) fn preview(
+    value: &Value,
+    owner: &Path,
+    cwd: &Path,
+    access: &crate::configuration::Effective,
+    working_files: Option<&crate::location::WorkingFiles>,
+) -> Result<Option<Protected>, crate::review::Error> {
+    use crate::policy::Decision;
+    if unsupported_shell(value, Mode::Default) {
+        return Ok(Some(Protected {
+            code: "unsupported-shell",
+            decision: Decision::Deny,
+            group: None,
+        }));
+    }
+    let cache = crate::review::compiled_cache_root(owner)?;
+    let project_reads = paths::ProjectReads::approved(owner, cwd, access.access_paths().clone())
+        .with_explicit_access(access.explicit_access());
+    let guard = paths::Guard {
+        cache: cache.as_deref(),
+        working_files,
+        project_reads: Some(&project_reads),
+        wildcards_expanded: false,
+    };
+    let (protection, path) = footprint(value, owner, cwd, guard).finding;
+    let found = blocked(value, owner, cwd, guard, protection)
+        .map(|found| (found.code, Decision::Deny))
+        .or_else(|| approval_code(protection).map(|code| (code, Decision::Ask)));
+    Ok(found.map(|(code, decision)| Protected {
+        code,
+        decision,
+        group: path
+            .filter(|_| protection != paths::Protection::None)
+            .map(|path| paths::group(&path, cwd, guard)),
+    }))
+}
+
 fn gate(
     settings: &mut path_access::NativeSettings,
     native: NativeContext<'_>,
@@ -533,29 +637,7 @@ fn gate(
     {
         value["policy_change"] = json!(true);
     }
-    // The operator CLI and a separately launched MCP server can activate policy;
-    // agents use the registered MCP connection instead of starting either here.
-    let blocked = if let Some(route) = paths::operator_route(&value["_shell_analysis"], cwd) {
-        value["operator_route"] = json!(route);
-        Some("operator-cli")
-    } else if let Some((code, evidence)) = exclusion(value) {
-        value["path_exclusion"] = evidence.clone();
-        Some(code)
-    } else if protection == paths::Protection::UnverifiedStashPaths {
-        Some("git-stash-paths-unverified")
-    } else if protection == paths::Protection::UnverifiedStashIndex {
-        Some("git-stash-index-unverified")
-    } else if protection == paths::Protection::DeniedRead {
-        Some("project-read-denied")
-    } else if protected_removal(value, cwd, owner, guard)
-        || protection == paths::Protection::Blocked
-    {
-        Some("protected-access")
-    } else if protection == paths::Protection::CwdUnresolved {
-        Some("cwd-unresolved")
-    } else {
-        None
-    };
+    let blocked = blocked(value, owner, cwd, guard, protection);
     if protection != paths::Protection::None
         && let Some(path) = path
     {
@@ -563,7 +645,10 @@ fn gate(
         value["protected_group"] = json!(paths::group(&path, cwd, guard));
         value["protected_path"] = json!(path);
     }
-    if let Some(code) = blocked {
+    if let Some(Blocked { code, evidence }) = blocked {
+        if let Some((field, evidence)) = evidence {
+            value[field] = evidence;
+        }
         block(value, code);
         return Ok(());
     }
@@ -578,12 +663,7 @@ fn gate(
     }
     // Policy Deny stands. Otherwise, uncertain policy writes and sensitive
     // reads require human approval regardless of policy Allow or Ask fallback.
-    let approval = match protection {
-        paths::Protection::Undetermined => Some("policy-file-unknown"),
-        paths::Protection::Sensitive => Some("sensitive-read"),
-        _ => None,
-    };
-    let approval = approval.filter(|_| value["decision"] != "deny");
+    let approval = approval_code(protection).filter(|_| value["decision"] != "deny");
     let covered = match explicit_codex_prefix(
         native,
         value,
