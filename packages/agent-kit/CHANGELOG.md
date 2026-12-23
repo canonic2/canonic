@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.16.0
+
+- Added named answers for Claude Code choice questions. On Unix, `Terminal::question` reads the rendered question and `Terminal::answer` selects an option by its label, checks the highlight after each move and submits only on the chosen option. It refuses changed questions, multiple-selection dialogs, free-text options and ambiguous labels. Custom transports can drive the same steps with `Question::answer` and `Answer::step`.
+- Added `Terminal::observe` and `terminal::ScreenWatch` to report when an agent needs input, when a prompt is resolved and when a turn settles, including fast changes between polls. A turn that ends shortly after an interrupt is reported as interrupted.
+- Added `Agent::start_claude_session` to start or resume a Claude Code terminal with a chosen conversation ID on Unix, using `claude::session::Conversation`.
+- Added `terminal::lifetime::Lifetime` to decide when a terminal can end after a verified completion report, taking operator takeovers and newer reports into account.
+- Added `Turn::pending_input`, which returns the oldest outstanding request and whether it is a native approval or a question. Codex tool confirmations sent as MCP elicitations are identified as approvals, and their display parameters are shown when the raw parameters are absent.
+- Added permission review helpers in `permissions`: `codex_decision_change`, `codex_permission_change` and `codex_adds_approval` compare Codex server entries, and `claude_tool_pattern` and `claude_tool_matches` interpret Claude Code MCP rules.
+- Added `Event::claude_transcript`, `Event::codex_history`, `Event::starts_session` and `Event::tool_id` for reading transcripts and thread history from hook events.
+- The `runtime` feature now depends on `vt100`.
+
 ## 0.15.0
 
 - Added the `runtime` feature. On Unix, `Agent` runs a coding CLI in a checkout with an explicit environment, as a foreground turn with approvals, cancellation and follow-up turns, or as an open Claude Code or Codex terminal that accepts messages and interrupts. Applications with their own supervisor can implement `runtime::Transport` and reuse the same protocol driver and terminal input checks.
