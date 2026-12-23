@@ -28,6 +28,8 @@ with that ID.
 | A command or MCP tool refuses with `working_directory_unavailable` | The folder Hub runs in was deleted, often by removing its checkout. Pass the project and workspace explicitly, or restart the terminal or agent session from an existing folder. |
 | A command refuses with `socket_path` | The path of `~/.hub/` is too long for the local sockets Hub's manager uses. The message names the folder, its length and the longest home folder path that works. Use an account with a shorter home folder path. |
 | A run refuses with `workspace_not_found` in a project with no workspaces | Create or attach one with the commands in the message, then retry. |
+| A command refuses a workspace name with `workspace_not_found`, `workspace_removed` or `workspace_selection` | Follow [when a name doesn't select a workspace](workspaces.md#when-a-name-doesnt-select-a-workspace). |
+| An MCP tool acts on a different workspace than you expected | Pass `workspace`, and check [how a tool chooses the workspace](mcp.md#choose-the-workspace). |
 | A workspace creation refused or got stuck | Read its operation and [continue blocked creation](checkouts.md#continue-a-blocked-creation). |
 | An ignored file is missing from a new checkout | Check the [copy results](checkouts.md#copy-dependencies-and-local-files-into-new-workspaces) or the [checkout hook](hooks.md#retry-a-blocked-hook) that should have produced it. |
 | A project or checkout folder has moved | Follow [missing folders and ownership warnings](workspaces.md#missing-folders-and-ownership-warnings). |

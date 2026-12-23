@@ -385,12 +385,11 @@ when the current directory is inside a registered checkout. A checkout
 nested inside another registered checkout, such as a workspace under
 `.gate/worktrees`, wins over the enclosing one. Outside every checkout, or inside
 two equally deep ones, they refuse with `workspace_selection`.
-A name that matches no workspace refuses with `workspace_not_found`. A name that
-only a removed workspace has refuses with `workspace_removed` and gives its ID.
-When a name matches several, the refusal lists their IDs so you can pass one.
 A retained managed checkout of a removed nested workspace reports
 `workspace_removed` instead of selecting the project root. Removing a borrowed
-attachment releases its directory to the enclosing workspace.
+attachment releases its directory to the enclosing workspace. If a name isn't
+accepted, see [when a name doesn't select a workspace](#when-a-name-doesnt-select-a-workspace).
+
 `workspace show` also lists active command, exec and shell commands and, for a
 running generation, `configuration_changed`: whether the checkout's project
 configuration now differs from the one that generation started with, parsed
@@ -433,6 +432,32 @@ settles the generation; there is nothing else to run:
 
 With `--json`, each `leftover_processes` entry carries the same advice as
 `next_action`.
+
+### When a name doesn't select a workspace
+
+A command that can't match your `-w` value to one workspace changes nothing and
+says why:
+
+```text
+$ hub workspace show -w feature
+hub: "feature" names removed workspace 7c1e5a90d2b84f36a1c0e9d85b72f643
+-> the workspace is removed; hub workspace list --removed shows what it kept
+  workspace_removed
+```
+
+The last line is the error code. Use it to choose what to do next:
+
+| Code | What it means | What to do |
+| --- | --- | --- |
+| `workspace_not_found` | No workspace in this project has that ID, name or address. A workspace removed without `--keep record` also ends up here, because Hub forgets it. | Run `hub workspace list` and check the name. If the workspace belongs to another project, add `--project PATH`. |
+| `workspace_removed` | Only a removed workspace matches. | Pass the ID from the message to `hub workspace show -w ID` to read its record, or to `hub workspace remove -w ID` to delete what it kept. To work on it again, create a new workspace. |
+| `workspace_selection` | Several workspaces match. The message gives each ID and whether it is `registered` or `removed`. | Pass the ID of the one you want. |
+
+When a current workspace reuses a removed one's name, the name selects the
+current workspace. Use the removed one's ID to reach its record.
+
+With `--json`, `error.context.matches` lists up to eight matching workspaces,
+each with its `workspace_id`, `address` and `state`.
 
 ## After a crash or interruption
 
