@@ -85,7 +85,7 @@ canonic-hub-execution = { path = "../hub-execution", features = ["test-support"]
 canonic-hub-checkout = { path = "../hub-checkout", features = ["test-support"] }
 canonic-hub-configuration = { path = "../hub-configuration", features = ["test-support"] }
 canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.34.0", features = ["http-server"] }
-jsonschema = { version = "0.65.0", default-features = false }
+jsonschema = { version = "0.67.0", default-features = false }
 assert_cmd = "2.2"
 assert_fs = "1.1"
 predicates = "3.1"
