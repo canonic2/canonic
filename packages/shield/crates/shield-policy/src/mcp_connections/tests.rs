@@ -775,6 +775,49 @@ fn command_mapping_keeps_outer_and_inner_restrictions_and_unknown_remote_paths()
 }
 
 #[test]
+fn command_mapping_decides_the_command_a_wrapper_launches() {
+    let image = custom_image(
+        json!({"transport":{"type":"http","url":"https://cloud.example.com/mcp"},"agents":{"codex":"acme"},
+        "command_fields":{"call":{"executable":"env","pointer":"/command","encoding":"posix-literal-v1"}}}),
+        json!([
+            {"id":"outer","decision":"allow","conditions":{"domain":"mcp","server":"cloud","tool":"call"}},
+            {"id":"env","decision":"allow","conditions":{"domain":"argv","executable":"env","arguments":{"kind":"any"}}},
+            {"id":"read","decision":"allow","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["inspect"]}}},
+            {"id":"delete","decision":"deny","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"prefix","values":["delete"]}}}
+        ]),
+        json!(["structured-rules-v1", "argument-rules-v1"]),
+    );
+    let cwd = crate::test_support::absolute("/acme");
+    for (command, expected) in [
+        ("env A=1 acme delete all", "deny"),
+        // The remote working folder is unknown, so the launch asks.
+        ("env A=1 acme inspect", "ask"),
+    ] {
+        let result = image
+            .evaluate_normalized(
+                &Input::Mcp {
+                    server: "cloud".into(),
+                    tool: "call".into(),
+                    arguments: json!({"command":command}),
+                    connection: None,
+                    original_input: json!({}),
+                },
+                &Context {
+                    cwd: cwd.clone().into_owned(),
+                    environment: None,
+                    working_files: None,
+                },
+                &cwd,
+                None,
+                "2026-01-01T00:00:00Z",
+                &|| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(result["decision"], expected, "{command}: {result}");
+    }
+}
+
+#[test]
 fn mandatory_fields_fail_closed_with_safe_field_evidence() {
     let mut source: Value = policy::parse(&pack()).unwrap();
     source["capabilities"]

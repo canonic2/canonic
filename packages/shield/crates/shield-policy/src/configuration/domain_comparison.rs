@@ -179,6 +179,9 @@ fn comparison(
     // decides some commands as their rewritten form, so only identical
     // policies keep a proved relation; witnesses above still count.
     bound_directory_options(&first, &second, identical, &mut regions);
+    if !identical {
+        bound_launched_commands(&first, &second, &context, &mut regions)?;
+    }
     literal_report(
         first.effective,
         second.effective,
@@ -301,6 +304,53 @@ fn bound_directory_options(
     {
         regions.incomplete = Some(partition::Incomplete::DirectoryOptions);
     }
+}
+
+/// An unmatched `env` yields to the command it launches, while a rule for
+/// `env` keeps its decision. Between policies that differ in that, or in the
+/// variables `env` may set, the written decisions prove no relation: even an
+/// Ask that becomes the unmatched Deny can allow the launched command.
+fn bound_launched_commands(
+    first: &Prepared<'_>,
+    second: &Prepared<'_>,
+    context: &Request,
+    regions: &mut partition::Partition,
+) -> Result<(), Error> {
+    if regions.incomplete.is_some() {
+        return Ok(());
+    }
+    let variables = |policy: &Prepared<'_>| -> std::collections::BTreeSet<String> {
+        policy
+            .packs
+            .iter()
+            .flat_map(|pack| pack.code_variable_names())
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut differs = variables(first) != variables(second);
+    let names = ["env", "/usr/bin/env"];
+    // Rules that name no `env` arguments have no representative of their own.
+    let launches = names.map(|name| Request {
+        executable: name.into(),
+        arguments: vec!["ACME=1".into(), "acme".into()],
+        ..context.clone()
+    });
+    for request in regions
+        .requests
+        .iter()
+        .filter(|request| names.contains(&request.executable.as_str()))
+        .chain(&launches)
+    {
+        if differs {
+            break;
+        }
+        let (before, after) = (first.policy(request)?, second.policy(request)?);
+        differs = before.trusted_exec_fallback() != after.trusted_exec_fallback();
+    }
+    if differs {
+        regions.incomplete = Some(partition::Incomplete::LaunchedCommands);
+    }
+    Ok(())
 }
 
 fn validation_context(cwd: &str, project: &str) -> Result<Request, Error> {

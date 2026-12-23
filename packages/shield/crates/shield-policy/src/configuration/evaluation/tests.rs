@@ -4,6 +4,8 @@ use super::*;
 use crate::configuration::Candidate;
 use serde_json::{Value, json};
 
+mod launched_commands;
+
 fn snapshot(selections: &[(&str, &str, Decision, &str)], custom: Option<&str>) -> Snapshot {
     let packs: Vec<_> = selections.iter().map(|(id,version,decision,operation)| {
         json!({"schema_version":2,"id":id,"version":version,"description":"Acme","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","structured-rules-v1"],"rules":[{"id":"operation","reason":"Acme operation","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":[operation]}},"decision":decision}],"kind":"pack"}).to_string()

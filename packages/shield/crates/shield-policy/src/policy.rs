@@ -692,6 +692,15 @@ impl Evaluation {
                 })
     }
 
+    /// The unmatched outcome for a wrapper gives way to the analysis of the
+    /// command it launches, which decides the wrapper too.
+    pub(crate) fn yield_to_launch(&mut self) {
+        if self.trusted_exec_fallback() {
+            // The launched command's rules name the reason, as in a shell request.
+            self.allow_checked_fallback("unmatched-normalized-request", "launched-command");
+        }
+    }
+
     pub(crate) fn stock_find_launch_review(&self) -> bool {
         self.decision == Decision::Ask
             && self.semantic_coverage.is_none()
@@ -1059,6 +1068,14 @@ impl Pack {
     /// Reviewed Baseline behaviors of this selection's unoverridden rule.
     pub(crate) fn baseline(&self, rule: &str) -> baseline::Behaviors {
         self.baseline.behaviors(rule)
+    }
+
+    /// The variable names this pack declares as code for its tool.
+    pub(crate) fn code_variable_names(&self) -> impl Iterator<Item = &str> {
+        self.document
+            .code_variables
+            .iter()
+            .map(|variable| variable.name.as_str())
     }
 
     #[must_use]

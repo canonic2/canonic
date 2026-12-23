@@ -1,6 +1,7 @@
 //! Explicit wrapper option boundaries; unknown arity never implies a child command.
 
 use super::{Dialect, Wrapper, assignment, structure};
+use crate::policy::Request;
 
 /// Locate a command string without mistaking option values for source.
 /// Only options whose parsing effects are represented here are accepted.
@@ -180,6 +181,42 @@ fn zsh_only_command(source: &str) -> bool {
         }
     }
     false
+}
+
+/// The literal shell command equivalent to an argv request whose program
+/// launches another command, or `None` for any other program. Quoting keeps
+/// each argument the exact word the program receives. A wrapper under another
+/// path is included, so its unrecognized form is reviewed.
+pub(crate) fn argv_source(request: &Request) -> Option<String> {
+    let name = request.executable.rsplit('/').next()?;
+    if !matches!(name, "env" | "nohup" | "nice" | "timeout" | "gtimeout") {
+        return None;
+    }
+    // A plain first word with `=` would read as an assignment, not a program.
+    let mut source = if request.executable.contains('=') {
+        single_quoted(&request.executable)
+    } else {
+        quoted(&request.executable)
+    };
+    for argument in &request.arguments {
+        source.push(' ');
+        source.push_str(&quoted(argument));
+    }
+    Some(source)
+}
+
+/// Plain words stay unquoted, so messages show the command as usually written.
+fn quoted(word: &str) -> String {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"_-./:=,@%+".contains(&byte);
+    if !word.is_empty() && word.bytes().all(plain) {
+        word.to_owned()
+    } else {
+        single_quoted(word)
+    }
+}
+
+fn single_quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
 }
 
 pub(super) fn offset(words: &[structure::Word]) -> Option<Wrapper> {

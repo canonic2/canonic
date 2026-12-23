@@ -208,6 +208,14 @@ impl Evaluator {
             .evaluate_normalized_input(request, &facts, resolved, true, checkpoint)?;
         self.constrain_mcp(&mut evaluation, input, request, resolved, checkpoint)?;
         project_paths(&observer, &mut evaluation);
+        if matches!(input, policy::resolution::normalized::Input::Argv { .. })
+            && let Some(source) = crate::shell::argv_source(request)
+        {
+            let value = NormalizedEvaluation::new(input, evaluation, false);
+            evaluation = self
+                .launched_command(&source, request, context, true, value, checkpoint)?
+                .explanation;
+        }
         let mut candidate = self.candidate(evaluation);
         if let policy::resolution::normalized::Input::Mcp { tool, .. } = input
             && crate::evidence::private_mcp_arguments(tool)
@@ -433,6 +441,12 @@ impl Evaluator {
         };
         let (evaluation, complete) =
             self.evaluate_diagnostic_input(&request, facts, resolved, checkpoint)?;
+        if matches!(input, Input::Argv { .. })
+            && let Some(source) = crate::shell::argv_source(&request)
+        {
+            let value = NormalizedEvaluation::new(input, evaluation, complete);
+            return self.launched_command(&source, &request, context, true, value, checkpoint);
+        }
         if let Input::Argv { original_input, .. } = input
             && let Some(normalized) = directory_fallback(
                 &request,
@@ -503,6 +517,51 @@ impl Evaluator {
         Ok((evaluation, complete))
     }
 
+    /// Decide an argv request that launches a command through a wrapper as
+    /// the equivalent literal shell command. `value` holds the decision for
+    /// the submitted argv, whose exact-request and explicit rules still apply.
+    fn launched_command(
+        &self,
+        source: &str,
+        request: &Request,
+        context: &Context,
+        known_cwd: bool,
+        mut value: NormalizedEvaluation,
+        checkpoint: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<NormalizedEvaluation, Error> {
+        let mut analysis = crate::shell::analyze_versioned_report_with_working_files(
+            source,
+            crate::shell::Dialect::Posix,
+            None,
+            &context.cwd,
+            context.environment.as_ref(),
+            &request.project,
+            self,
+            checkpoint,
+            context.working_files.as_ref(),
+            known_cwd,
+        )?;
+        // The analysis decides the submitted argv again without its exact
+        // request. A Deny the exact Allow already outranked must not return
+        // that way; a Deny for any launched command still does.
+        if value.decision == Decision::Allow
+            && value.explanation.reason == "matched-exact-request"
+            && analysis.decision == Decision::Deny
+            && !analysis.operations.iter().any(|operation| {
+                operation.decision == Decision::Deny
+                    && operation.request().is_none_or(|launched| {
+                        launched.executable != request.executable
+                            || launched.arguments != request.arguments
+                    })
+            })
+        {
+            analysis.decision = Decision::Ask;
+        }
+        value.explanation.yield_to_launch();
+        value.shell(analysis, false);
+        Ok(value)
+    }
+
     // Both diagnostics and native handoff resolve the complete request and its
     // inspected operations. Uncertainty cannot erase a matched whole-request deny.
     fn shell_result(
@@ -542,6 +601,7 @@ impl Evaluator {
                 self,
                 checkpoint,
                 context.working_files.as_ref(),
+                true,
             )
         };
         let analysis = analyze(source)?;
@@ -777,14 +837,31 @@ impl Evaluator {
             sole_operation: true,
             ..Default::default()
         };
-        self.evaluate_known(
+        let mut candidate = self.evaluate_known(
             request,
             checkpoint,
             known_cwd,
             ArgvOrigin::Direct,
             Some(&scope),
             None,
-        )
+        )?;
+        let Some(source) = crate::shell::argv_source(request) else {
+            return Ok(candidate);
+        };
+        let input = argv_input(request);
+        // The launched command can be a script of several operations, so the
+        // analysis establishes which of them runs alone.
+        let context = Context {
+            cwd: request.cwd.clone(),
+            environment: None,
+            working_files: None,
+        };
+        let value = NormalizedEvaluation::new(&input, candidate.evaluation, false);
+        let value =
+            self.launched_command(&source, request, &context, known_cwd, value, checkpoint)?;
+        candidate.decision = value.decision;
+        candidate.evaluation = value.explanation;
+        Ok(candidate)
     }
 
     pub(crate) fn evaluate_shell_argv(
@@ -892,11 +969,7 @@ impl Evaluator {
         (context, launch_cwd): (&Context, Option<&str>),
     ) -> Result<CandidateEvaluation, Error> {
         checkpoint()?;
-        let input = policy::resolution::normalized::Input::Argv {
-            executable: request.executable.clone(),
-            arguments: request.arguments.clone(),
-            original_input: serde_json::json!({}),
-        };
+        let input = argv_input(request);
         let now = crate::evidence::policy_now();
         let observer = known_cwd.then(|| {
             crate::location::Observer::new(&input, &request.project, &request.cwd, None)
@@ -932,6 +1005,15 @@ impl Evaluator {
         }
         checkpoint()?;
         Ok(self.candidate(evaluation))
+    }
+}
+
+/// The normalized form of a request submitted as argv alone.
+fn argv_input(request: &Request) -> policy::resolution::normalized::Input {
+    policy::resolution::normalized::Input::Argv {
+        executable: request.executable.clone(),
+        arguments: request.arguments.clone(),
+        original_input: serde_json::json!({}),
     }
 }
 

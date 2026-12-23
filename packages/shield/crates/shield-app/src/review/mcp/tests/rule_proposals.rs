@@ -117,6 +117,23 @@ fn policy_propose_checks_command_environment_in_both_shell_forms() {
         });
     let refused = invoke(&context, &connection, "policy_propose", duplicate);
     assert!(refused["error"].is_object(), "{refused}");
+    // Argv samples through env count the command they launch, too.
+    let launched = |assignment: &str, expected: &str| {
+        json!({"input":{"kind":"argv","executable":"env","arguments":[assignment,"acme","test"],
+            "original_input":{}},"context":{"cwd":root.path()},"expected":expected})
+    };
+    let mut same_command = input.clone();
+    same_command["command_checks"] = json!([
+        launched("ACME_MODE=fixture", "allow"),
+        launched("ACME_REGISTRY=fixtures", "allow"),
+        launched("ACME_MODE=other", "ask"),
+    ]);
+    let refused = invoke(&context, &connection, "policy_propose", same_command);
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("two different allowed argument vectors"),
+        "{refused}"
+    );
 
     let proposed = invoke(&context, &connection, "policy_propose", input);
     assert_eq!(proposed["data"]["status"], "pending", "{proposed}");

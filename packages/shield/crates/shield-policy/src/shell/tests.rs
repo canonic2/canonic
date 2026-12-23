@@ -2493,6 +2493,7 @@ fn typed_report_keeps_literal_aliases_and_null_absence_contracts() {
         &evaluator,
         &|| Ok(()),
         None,
+        true,
     )
     .unwrap();
     assert!(report.complete() && report.supported());
@@ -2541,6 +2542,7 @@ fn typed_report_retains_nested_deny_source_units_and_unsupported_admission() {
         &evaluator,
         &|| Ok(()),
         None,
+        true,
     )
     .unwrap();
     assert_eq!(report.decision, Decision::Deny);
@@ -2571,6 +2573,7 @@ fn typed_report_retains_nested_deny_source_units_and_unsupported_admission() {
         &evaluator,
         &|| Ok(()),
         None,
+        true,
     )
     .unwrap();
     assert!(!opaque.supported());
@@ -2610,6 +2613,7 @@ fn typed_shell_projection_masks_credential_words_and_source_echoes_without_chang
             &evaluator,
             &|| Ok(()),
             None,
+            true,
         )
         .unwrap();
         assert_eq!(report.source, source);
@@ -2654,6 +2658,7 @@ fn typed_shell_projection_masks_credential_words_and_source_echoes_without_chang
         &evaluator,
         &|| Ok(()),
         None,
+        true,
     )
     .unwrap();
     assert!(!report.supported());
