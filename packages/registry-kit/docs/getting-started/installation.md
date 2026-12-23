@@ -4,7 +4,7 @@ Add Registry Kit to your application's `Cargo.toml`.
 
 ```toml
 [dependencies]
-canonic-registry-kit = "0.8.0"
+canonic-registry-kit = "0.8.1"
 semver = "1.0"
 serde_json = "1.0"
 ```
@@ -25,7 +25,7 @@ Enable `test-support` for integration tests that need an owned HTTPS registry:
 
 ```toml
 [dev-dependencies]
-canonic-registry-kit = { version = "0.8.0", features = ["test-support"] }
+canonic-registry-kit = { version = "0.8.1", features = ["test-support"] }
 ```
 
 This exposes `testing::SignedRegistry`, `testing::Server` and

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1
+
+- HTTPS acquisition uses the AWS-LC cryptography provider and prefers hybrid post-quantum key exchange (X25519MLKEM768). Hosts that support only conventional key exchange still work, and a process-wide rustls provider installed by your application doesn't affect these connections.
+- The `test-support` HTTPS server accepts only TLS 1.3 clients that offer X25519MLKEM768. `Server::fetcher` does; any other client you point at the server must support it too.
+
 ## 0.8.0
 
 - **Breaking:** `AcquisitionError::Response` now has `status` and `encoding` fields, and its message names the HTTP status and any `Content-Encoding` the host sent. Match it as `AcquisitionError::Response { .. }`.

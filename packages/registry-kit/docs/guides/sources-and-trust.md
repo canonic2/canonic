@@ -166,6 +166,10 @@ discovery makes several requests, so that timeout is not a whole-discovery budge
 Connection setup has a separate 3-second cap. The timeout is capped at 24 hours.
 See [Limits](../reference/limits.md).
 
+Connections prefer hybrid post-quantum key exchange (X25519MLKEM768) and use
+conventional key exchange with hosts that don't support it. They don't use a
+process-wide rustls provider installed by your application.
+
 `Fetcher::read` returns bounded bytes without a digest check. Use `artifact` for
 release content: it reads and checks against the supplied entry's SHA-256. Pass
 an entry from a verified, admitted catalog for that source; the method does not

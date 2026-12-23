@@ -36,7 +36,8 @@ schema and authentication tests. `key` returns the fixture signing key.
 
 `Server::fetcher` trusts only the fixture CA. Production `Fetcher::new` uses
 public roots and cannot trust this localhost fixture. Fixture roots never change
-production TLS behavior.
+production TLS behavior. The server accepts only TLS 1.3 clients that offer
+X25519MLKEM768 key exchange, which `Server::fetcher` does.
 
 ## Inject transport failures
 
