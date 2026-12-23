@@ -64,6 +64,7 @@ pub(super) enum Step {
 fn result(value: agent_config::Result<Value>) -> Value {
     match value {
         Ok(data) => envelopes::success(2, data),
+        Err(agent_config::Error::Project(error)) => envelopes::workspace_error(&error),
         Err(error) => envelopes::failure(2, error.code(), &error.to_string()),
     }
 }

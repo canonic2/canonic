@@ -61,6 +61,14 @@ pub(super) fn error(code: &str, message: &str) -> Error {
     Error::new(code, message)
 }
 
+/// Why a turn whose client can't answer its question ended, and the launch
+/// whose prompts a person answers without that client.
+pub(crate) fn input_unavailable(reason: &str) -> String {
+    format!(
+        "{reason}, so Hub stopped the agent. It may already have made changes. To run it where the user can answer, use agent_start: follow it with agent_wait, and have the user answer its prompts in a terminal with the returned attach_command"
+    )
+}
+
 fn request_cancelled() -> Error {
     error("request_cancelled", "The agent Task stopped")
 }
@@ -351,7 +359,7 @@ impl Run {
     }
 
     pub(crate) fn reject_input(&mut self, message: &str) -> Error {
-        let mut cause = error("agent_relay_unavailable", message);
+        let mut cause = error("agent_relay_unavailable", &input_unavailable(message));
         cause
             .context
             .insert("execution".into(), json!(self.io.execution()));

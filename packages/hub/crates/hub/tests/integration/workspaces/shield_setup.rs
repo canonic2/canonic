@@ -449,11 +449,33 @@ fn workspace_creation_sets_up_shield_before_hooks_and_the_first_claude_launch_is
             refusal["error"]["code"], "agent_shield_not_ready",
             "{refusal}"
         );
-        assert_eq!(
-            refusal["error"]["context"]["next"]["project"],
-            json!(project.with_file_name("refused"))
+        // The caller's Shield connection serves the project, so the next step
+        // is a terminal command, never a Shield tool for this other checkout.
+        let next = &refusal["error"]["context"]["next"];
+        assert_eq!(next["project"], json!(project.with_file_name("refused")));
+        assert_eq!(next["actor"], "operator", "{refusal}");
+        assert!(next["server"].is_null() && next["tool"].is_null(), "{next}");
+        let command = next["command"].as_str().unwrap();
+        assert!(command.contains("refused"), "{refusal}");
+        let message = refusal["error"]["context"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("Ask the user") && message.ends_with(command),
+            "{refusal}"
         );
     }
+    // A session in that checkout has a Shield connection that can act there.
+    let mut hub = isolated_command(env!("CARGO_BIN_EXE_hub"), home, path.as_ref());
+    let refused = project.with_file_name("refused");
+    hub.env("CLAUDE_PROJECT_DIR", &refused);
+    let mut own = super::mcp::Client::start_command(&manager.root, &refused, hub);
+    let refusal = own.call(
+        "agent_run",
+        json!({"kind":"claude","prompt":"Do not start"}),
+    );
+    let next = &refusal["error"]["context"]["next"];
+    assert_eq!(next["server"], "shield", "{refusal}");
+    assert_eq!(next["tool"], "setup", "{refusal}");
+    assert!(own.close().success());
     assert_eq!(fs::read_to_string(&launches).unwrap(), before);
     assert!(client.close().success());
 }

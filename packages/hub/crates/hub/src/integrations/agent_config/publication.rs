@@ -1878,8 +1878,8 @@ impl Plan {
             if let Some(snapshot) = &evidence.snapshot {
                 snapshot.revalidate()?;
             }
-            let linked = crate::workspaces::project::linked(&self.root.path)
-                .map_err(|error| Error::Other(anyhow::anyhow!("{}", error.message)))?;
+            let linked =
+                crate::workspaces::project::linked(&self.root.path).map_err(Error::Project)?;
             let (_, receipts) = state::receipts(project)?;
             if linked.as_ref() != Some(&project.path)
                 || bridge_ids(project, &receipts)? != evidence.ids

@@ -189,6 +189,11 @@ with the returned `requestState` and the user's `inputResponses`. Only the
 starting connection can answer, and each round is consumed once. Closing
 that connection cancels its unfinished turn.
 
+If the client can't show questions at all, a turn that asks one ends with
+`agent_relay_unavailable`. Use `agent_start` for that work instead: follow it
+with `agent_wait`, and answer its prompts in a terminal with the returned
+`attach_command`.
+
 When the call carries a progress token, the agent's
 [milestones](#follow-an-agent) arrive as progress notifications while it
 works: its reports, task changes, requests for input and how the turn ended.
@@ -239,6 +244,9 @@ reached:
   one you no longer need with `process_stop`.
 - `agent_tasks_full`: the project keeps 32 Tasks. `retryAfterMs` says when the
   next finished result expires.
+
+`agent_tasks_busy` means other calls kept the project's Task records locked for
+two seconds. The refused call started nothing; retry it.
 
 For a resumable follow-up (`codex`, `gemini`, `agy`, `copilot-cli` or `opencode`), call
 `agent_run` on the same MCP connection with the

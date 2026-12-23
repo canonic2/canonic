@@ -2,6 +2,7 @@
 //! Modern callers retry typed input rounds; legacy callers receive elicitation.
 
 use super::{POLL, RunInput, Runs, Signals, client_fingerprint, store};
+use crate::features::agents::relay::input_unavailable;
 use crate::interface::mcp::catalog::AGENT_RUN;
 use crate::interface::{
     cli::Cli,
@@ -65,6 +66,12 @@ impl Handle {
         )
     }
 
+    /// The snapshot, waiting out a busy ledger while the caller does. Returning
+    /// that error would drop this handle and cancel the running agent.
+    fn awaited(&self, responses: Option<&Value>, context: &Context) -> Result<Snapshot, RpcError> {
+        store::patiently(|| context.check().is_ok(), || self.snapshot(responses))
+    }
+
     /// Whether the connection took the message; it holds only a few at once.
     fn report(&mut self, context: &Context, message: &str) -> bool {
         self.progress += 1;
@@ -106,7 +113,7 @@ impl Handle {
             if context.check().is_err() {
                 return super::super::cancelled();
             }
-            let snapshot = match self.snapshot(None) {
+            let snapshot = match self.awaited(None, context) {
                 Ok(snapshot) => snapshot,
                 Err(error) => return Outcome::Method(Err(error)),
             };
@@ -208,10 +215,14 @@ impl Handle {
                         return Outcome::Tool(envelopes::result(envelopes::failure(
                             2,
                             "agent_relay_unavailable",
-                            "The starting client could not answer the agent's input request",
+                            &input_unavailable(
+                                "The starting client could not answer the agent's input request",
+                            ),
                         )));
                     };
-                    if let Err(error) = self.snapshot(Some(&json!({key:response.as_value()}))) {
+                    if let Err(error) =
+                        self.awaited(Some(&json!({key:response.as_value()})), context)
+                    {
                         return Outcome::Method(Err(error));
                     }
                     self.signals.changed.store(true, Ordering::Release);
@@ -272,7 +283,9 @@ impl Runs {
                             .into_iter()
                             .map(|(key, answer)| (key, answer.as_value()))
                             .collect();
-                        if let Err(error) = pending.handle.snapshot(Some(&Value::Object(responses)))
+                        if let Err(error) = pending
+                            .handle
+                            .awaited(Some(&Value::Object(responses)), context)
                         {
                             return Outcome::Method(Err(error));
                         }

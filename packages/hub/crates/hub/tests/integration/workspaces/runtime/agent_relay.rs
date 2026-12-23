@@ -753,6 +753,34 @@ fn agent_relay_records_that_hub_ended_a_turn_whose_task_it_could_not_save() {
 }
 
 #[test]
+fn agent_relay_ordinary_turn_outlasts_a_task_lock_another_process_holds() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = connect(&runtime, &path);
+    let call = parent.request(
+        "agent_run",
+        json!({"kind":"codex","prompt":"Work until released"}),
+    );
+    wait_for_fixture(&runtime, "relay-turn-started");
+    let lock = fs::File::options()
+        .write(true)
+        .open(project_of(&runtime.manager.root).join(".hub/local/mcp-agent-tasks.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    // Longer than one call waits, so the running turn meets a busy ledger.
+    std::thread::sleep(Duration::from_millis(2500));
+    drop(lock);
+    fs::write(
+        runtime.manager.checkout.join("relay-fixture-codex"),
+        "release\n",
+    )
+    .unwrap();
+    let done = parent.result(call);
+    assert_eq!(done["data"]["outcome"], "completed", "{done}");
+    assert!(parent.close().success());
+}
+
+#[test]
 fn agent_relay_names_the_running_turns_when_every_slot_is_taken() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = fixture_path(&runtime);
@@ -802,6 +830,11 @@ fn agent_relay_ordinary_needs_input_capability_only_when_the_child_asks() {
         failed["error"]["code"], "agent_relay_unavailable",
         "{failed}"
     );
+    // The caller learns which launch lets a person answer instead.
+    let message = failed["error"]["context"]["message"].as_str().unwrap();
+    for step in ["agent_start", "agent_wait", "attach_command"] {
+        assert!(message.contains(step), "{failed}");
+    }
     assert!(parent.close().success());
 }
 

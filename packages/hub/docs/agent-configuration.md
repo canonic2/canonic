@@ -239,6 +239,11 @@ When Shield's status needs a repair that its setup refuses, `error` keeps the
 reason from the status and `setup_error` carries the refusal. If the status
 names no repair, `next_action` is the setup for you to run.
 
+An agent launch that Shield isn't ready for refuses with
+`agent_shield_not_ready`, and `next` holds the step. When the agent would run in
+another checkout than your session, `next` is a command for you to run in a
+terminal, because your session's Shield tools only act on its own checkout.
+
 If Shield needs interactive confirmation, Hub shows the command to run
 in a terminal for this project. Review the changes there before relying on
 Shield's enforcement.

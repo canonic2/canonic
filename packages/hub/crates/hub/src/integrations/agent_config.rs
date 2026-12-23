@@ -83,9 +83,9 @@ pub(crate) enum Error {
     /// A retained record does not exist.
     #[error("{0}")]
     RecordUnavailable(String),
-    /// A workspace checkout's link names a project that is not at its path.
-    #[error("{0}")]
-    ProjectMissing(String),
+    /// A workspace checkout's link doesn't lead to a project this build can use.
+    #[error("{}", .0.message)]
+    Project(crate::workspaces::Error),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -104,7 +104,7 @@ impl Error {
     }
 
     /// The stable code for JSON results and tests.
-    pub(crate) fn code(&self) -> &'static str {
+    pub(crate) fn code(&self) -> &str {
         match self {
             Self::Invalid { .. } => "configuration_invalid",
             Self::NotConfigured { .. } => "project_not_configured",
@@ -118,7 +118,7 @@ impl Error {
             Self::RecoveryRequired(_) => "recovery_required",
             Self::Busy(_) => "configuration_busy",
             Self::RecordUnavailable(_) => "record_unavailable",
-            Self::ProjectMissing(_) => "project_missing",
+            Self::Project(error) => &error.code,
             Self::Other(_) => "configuration_error",
         }
     }

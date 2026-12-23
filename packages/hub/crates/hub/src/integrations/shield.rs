@@ -390,16 +390,32 @@ pub(crate) fn prepare_agent(checkout: &Path) -> crate::workspaces::Result<()> {
     ) {
         return Ok(());
     }
-    let view = report.view(checkout);
+    let mut view = report.view(checkout);
+    let command = view["next_action"]["command"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    // The caller's Shield connection serves the checkout its session runs in,
+    // as this process does. Its tools can't act on another one.
+    let step = if view["next_action"]["server"] == "shield"
+        && !crate::workspaces::project::runs_in(checkout)
+    {
+        view["next_action"] = json!({"actor":"operator","project":checkout,"command":command});
+        format!(
+            "Ask the user to run this in a terminal; Shield's MCP tools here can't act on another checkout: {command}"
+        )
+    } else {
+        command
+    };
     let mut error = crate::workspaces::Error::new(
         "agent_shield_not_ready",
         format!(
-            "Agent not started. {}. {}",
+            "Agent not started. {}. {step}",
             view["error"]["message"]
                 .as_str()
                 .or_else(|| view["message"].as_str())
-                .unwrap_or("Shield is unavailable"),
-            view["next_action"]["command"].as_str().unwrap_or_default()
+                .unwrap_or("Shield is unavailable")
+                .trim_end_matches('.'),
         ),
     );
     error

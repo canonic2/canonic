@@ -178,8 +178,11 @@ impl Runs {
             &serde_json::to_vec(&(&input.root, &input.workspace, arguments))
                 .map_err(|_| store::unavailable())?,
         );
+        // Wait for the ledger first: holding `jobs` meanwhile would delay
+        // every other call, cancellation and disconnect on this connection.
+        let writer = store::lock(&root)?;
         let mut jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
-        let (snapshot, lease) = store::reserve(&root, &id, owner, &client?, fingerprint)?;
+        let (snapshot, lease) = store::reserve(writer, &root, &id, owner, &client?, fingerprint)?;
         if let Some(lease) = lease {
             let signals = Arc::new(Signals {
                 target: (input.root.clone(), input.workspace.clone()),
@@ -199,7 +202,7 @@ impl Runs {
                 .name("hub-agent-task".into())
                 .spawn(move || {
                     let outcome = runs.run(&job, &signals, input, capabilities.as_ref());
-                    if let Err(error) = job.finish(outcome) {
+                    if let Err(error) = store::patiently(|| true, || job.finish(outcome.clone())) {
                         eprintln!("hub: agent Task could not settle: {}", error.message);
                     }
                     signals.withdraw(None);
@@ -252,13 +255,15 @@ impl Runs {
         protocol: &RequestContext,
     ) -> Result<TaskResult, RpcError> {
         let root = self.project(base, None)?;
+        let writer = store::lock(&root)?;
         if matches!(request, TaskRequest::Get { .. }) {
-            return store::manage(&root, request, protocol, None, || {});
+            return store::manage(&writer, &root, request, protocol, None, || {});
         }
         // Keep registration and signalling ordered around the durable update.
         let jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
         let signals = jobs.get(request.id().as_str());
         let reply = store::manage(
+            &writer,
             &root,
             request,
             protocol,
@@ -353,7 +358,8 @@ impl Runs {
         });
         // A caller that supplies a recovery ID can cancel even before it receives
         // the creation reply. Check durable intent before starting native work.
-        let result = job.cancel_requested().and_then(|cancel| {
+        let requested = store::patiently(|| stop().is_none(), || job.cancel_requested());
+        let result = requested.and_then(|cancel| {
             let stopped = stop();
             if cancel || stopped.is_some() {
                 if let Err(error) = input.capture_before_launch(stopped.unwrap_or(Stop::Cancelled))
@@ -417,12 +423,7 @@ impl Runs {
                 };
                 let answers = match job.publish(questions.as_ref(), message) {
                     Ok(answers) => answers,
-                    Err(error)
-                        if error
-                            .data
-                            .as_ref()
-                            .is_some_and(|data| data["retryable"] == true) =>
-                    {
+                    Err(error) if store::busy(&error) => {
                         signals.changed.store(true, Ordering::Release);
                         previous = Some(observation);
                         continue;
