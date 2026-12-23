@@ -306,6 +306,7 @@ fn changes_files(node: &Node) -> bool {
                 .iter()
                 .take_while(|word| assignment(&word.raw))
                 .count()..];
+            let assigned = launched.len() < words.len();
             // A wildcard names files, not options, unless a match can start with `-`.
             let operand = |word: &super::structure::Word| {
                 word.literal.clone().or_else(|| {
@@ -330,7 +331,8 @@ fn changes_files(node: &Node) -> bool {
                         .map(operand)
                         .collect::<Option<Vec<_>>>()
                         .is_none_or(|words| {
-                            !words.is_empty() && super::filesystem_may_change(&words, false)
+                            !words.is_empty()
+                                && super::filesystem_may_change(&words, false, assigned)
                         })
         }
         Node::Redirected { body, redirections } => {

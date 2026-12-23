@@ -58,9 +58,9 @@ impl Report {
         let coverage = if !complete || operations.iter().any(Operation::interpreter_needs_review) {
             ReportCoverage::Partial
         } else if matches!(structure, structure::Node::Command { .. })
-            && !operations
-                .iter()
-                .any(|op| op.coverage.literal_environment())
+            && !operations.iter().any(|op| {
+                op.coverage.literal_environment() || op.coverage == Coverage::ComparedOutput
+            })
         {
             ReportCoverage::SingleLiteralInvocation
         } else {
@@ -429,6 +429,9 @@ pub(crate) enum Coverage {
     FunctionCall,
     RuntimeStatusArguments,
     OpaqueArguments,
+    /// A `test` that only compares the quoted output of commands decided on
+    /// their own.
+    ComparedOutput,
     BackgroundJobKill,
     UnchangedWorkingDirectory,
     ObservedWorkingDirectoryChange,

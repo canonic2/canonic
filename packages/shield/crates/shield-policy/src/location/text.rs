@@ -12,6 +12,9 @@ struct Parsed {
     operands: Vec<String>,
     /// Files bound by jq options. A filename of `-` is literal here.
     data_files: Vec<String>,
+    /// The file jq reads its program from. Its contents need `cwd` to be
+    /// checked, so a pure parse leaves them to [`program_reads_only_input`].
+    program_file: Option<String>,
     /// The backup suffix when sed edits its operands in place; empty for none.
     in_place: Option<String>,
     /// Files a sed script writes (`w`, `W`, the `w` flag) or reads (`r`, `R`).
@@ -91,7 +94,7 @@ impl Parsed {
         files
     }
 
-    /// Positional input files, then jq binding files. Only sed can edit in
+    /// Positional input files, then jq binding and program files. Only sed can edit in
     /// place. It can skip a missing operand if it writes no `w` file or backup
     /// that a later operand could name. In that case it only renames output
     /// onto existing inputs, so a missing input is reported, not edited.
@@ -102,6 +105,7 @@ impl Parsed {
             .filter(|operand| operand.as_str() != "-")
             .filter(|operand| !creates_nothing || !missing(operand))
             .chain(&self.data_files)
+            .chain(&self.program_file)
             .collect()
     }
 
@@ -144,7 +148,8 @@ impl Parsed {
 /// resolver still checks their ancestors, links, read roots and exclusions.
 /// This requires that no earlier shell operation could create the input
 /// (`stable`, or `alone`). `nl` opens a directory operand itself and reads no
-/// entry, so that operand is a plain read of the directory.
+/// entry, so that operand is a plain read of the directory. A jq program file
+/// is read here and checked like an inline program.
 pub(super) fn collect(
     executable: &str,
     arguments: &[String],
@@ -153,8 +158,9 @@ pub(super) fn collect(
     stable: bool,
     absences_hold: bool,
 ) -> Option<Targets> {
-    let parsed = parse(executable, arguments)?;
+    let parsed = parse_inputs(executable, arguments)?;
     let mut complete = parsed.complete
+        && program_reads_only_input(&parsed, cwd, alone || stable)
         && parsed
             .files()
             .iter()
@@ -227,6 +233,52 @@ fn input_issue(
     }
 }
 
+/// The filter without the null device among diff's inputs. That device is
+/// empty and names no file to protect; every other operand keeps its checks.
+fn parse_inputs(executable: &str, arguments: &[String]) -> Option<Parsed> {
+    let mut parsed = parse(executable, arguments)?;
+    if Path::new(executable).file_name() == Some("diff".as_ref()) {
+        parsed
+            .operands
+            .retain(|operand| operand != NULL_DEVICE || !null_device());
+    }
+    Some(parsed)
+}
+
+const NULL_DEVICE: &str = "/dev/null";
+
+/// Whether `/dev/null` is a device itself, not a file or link in its place.
+fn null_device() -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        fs::symlink_metadata(NULL_DEVICE)
+            .is_ok_and(|metadata| metadata.file_type().is_char_device())
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Whether a jq program file, if any, holds a program the inline analysis
+/// accepts. An earlier operation in the request could rewrite the file unless
+/// `stable`. Like every file observation here, this describes the file when
+/// Shield decides the request, not when jq opens it.
+fn program_reads_only_input(parsed: &Parsed, cwd: &Path, stable: bool) -> bool {
+    parsed.program_file.as_ref().is_none_or(|file| {
+        stable
+            && cwd
+                .join(file)
+                .canonicalize()
+                .ok()
+                .and_then(|path| {
+                    crate::git_file::read(&path, jq::MAX_SOURCE_BYTES as u64, |_| true)
+                })
+                .is_some_and(|source| jq(&source))
+    })
+}
+
 /// Read-only sources for the shell's fallback to file policy.
 pub(crate) fn read_sources(
     executable: &str,
@@ -234,13 +286,13 @@ pub(crate) fn read_sources(
     cwd: &Path,
     stable: bool,
 ) -> Option<Vec<String>> {
-    let parsed = parse(executable, arguments)?;
-    if !parsed.read_only() {
+    let parsed = parse_inputs(executable, arguments)?;
+    if !parsed.read_only() || !program_reads_only_input(&parsed, cwd, stable) {
         return None;
     }
     // A generic file request does not enforce the input type and stable
-    // absence checks that the jq argv model uses for data-file invocations.
-    if !parsed.data_files.is_empty()
+    // absence checks that the jq argv model uses when options name files.
+    if (parsed.program_file.is_some() || !parsed.data_files.is_empty())
         && parsed.input_files(&|_| false).into_iter().any(|input| {
             let path = Path::new(input);
             !super::native_operand(path)
@@ -362,17 +414,12 @@ fn parse_reading(
     if leaf == "base64" {
         return Some(base64::parse(arguments));
     }
+    if leaf == "jq" {
+        return Some(jq::parse(arguments));
+    }
     let grammar = match leaf {
         "sed" => ("nEru", "", "", 256),
         "awk" => ("", "F", "", 256),
-        // Valued jq options are handled in `parse_arguments`. Program files,
-        // module search paths and positional value bindings stay unmodeled.
-        "jq" => (
-            "rceSMCasRnj",
-            "",
-            "--raw-output --compact-output --exit-status --sort-keys --monochrome-output --color-output --ascii-output --slurp --raw-input --null-input --join-output --tab",
-            256,
-        ),
         "sort" => ("bdfghiMnrRsuV", "kt", "", 256),
         "uniq" => ("cdiu", "fs", "", 1),
         "cut" => ("ns", "bcfd", "", 256),
@@ -405,7 +452,7 @@ fn parse_arguments(
     stop_at_empty_suffix: bool,
     (flags, values, long, max): (&str, &str, &str, usize),
 ) -> Parsed {
-    let program = matches!(leaf, "sed" | "awk" | "jq");
+    let program = matches!(leaf, "sed" | "awk");
     let total = arguments.len();
     let mut arguments = arguments.iter().peekable();
     let mut parsed = Parsed {
@@ -465,31 +512,12 @@ fn parse_arguments(
             } else {
                 parsed.complete = false;
             }
-        } else if options && leaf == "jq" && ["--arg", "--argjson"].contains(&argument.as_str()) {
-            // A variable name and its value; the program reads them as $name.
-            parsed.complete &= arguments.next().is_some() && arguments.next().is_some();
-        } else if options
-            && leaf == "jq"
-            && matches!(argument.as_str(), "--slurpfile" | "--rawfile")
-        {
-            if let (Some(name), Some(file)) = (arguments.next(), arguments.next())
-                && !name.contains('\0')
-                && !file.is_empty()
-                && !file.contains('\0')
-            {
-                parsed.data_files.push(file.clone());
-            } else {
-                parsed.complete = false;
-            }
-        } else if options && leaf == "jq" && argument == "--indent" {
-            parsed.complete &= arguments.next().is_some_and(|count| digits(count));
         } else if options && argument.starts_with('-') && argument != "-" {
             parsed.complete &= option(argument, flags, values, long, &mut arguments);
         } else if !script {
             match leaf {
                 "sed" => parsed.set_sed_script(argument.clone()),
                 "awk" => parsed.complete &= awk(argument),
-                "jq" => parsed.complete &= jq(argument),
                 _ => parsed.complete = false,
             }
             script = true;
@@ -505,7 +533,7 @@ fn parse_arguments(
         parsed.set_sed_script(sed_expressions.join("\n"));
     }
     parsed.complete &= script
-        && parsed.operands.len() + parsed.data_files.len() <= max
+        && parsed.operands.len() <= max
         && !(parsed.in_place.is_some() && parsed.operands.iter().any(|o| o.as_str() == "-"));
     parsed
 }
@@ -1335,15 +1363,20 @@ mod tests {
             &["--argjson", "limit", "3", "limit($limit; .[])"],
             &["-r", "--indent", "2", "{head_sha,event}"],
             &["-j", "--tab", ".name"],
+            // Options keep their meaning after the program and its inputs.
+            &[".name", "-c", "item"],
+            &["{sha: $sha}", "item", "--arg", "sha", "abc123", "-r"],
         ] {
             assert!(model(arguments), "{arguments:?}");
         }
         for arguments in [
             &["--arg", "sha"][..],
             &["--indent", "two", "."],
-            &["-f", "filter.jq"],
-            &["--from-file", "filter.jq"],
             &["-L", "lib", "."],
+            &[".", "item", "-L", "lib"],
+            &[".", "item", "-Llib"],
+            &[".", "item", "--args", "one"],
+            &[".", "item", "--unknown"],
             &["--args", ".", "one"],
             &["-n", "$ENV.HOME"],
         ] {
@@ -1368,6 +1401,14 @@ mod tests {
                     vec!["input.json", "--"],
                 ),
                 (vec![".", "--", flag], vec![flag]),
+                (
+                    vec![".", "input.json", flag, "data", "binding"],
+                    vec!["input.json", "binding"],
+                ),
+                (
+                    vec![flag, "data", "binding", "-f", "program.jq", "input.json"],
+                    vec!["input.json", "binding", "program.jq"],
+                ),
             ] {
                 let arguments: Vec<_> = arguments.into_iter().map(str::to_owned).collect();
                 assert!(read_only("jq", &arguments), "{arguments:?}");
@@ -1383,14 +1424,49 @@ mod tests {
                 vec![flag, "data", "binding"],
                 vec![flag, "data", "", "$data"],
                 vec![flag, "data", "binding\0other", "$data"],
-                vec![".", flag, "data", "binding"],
+                vec![".", flag, "data"],
                 vec![flag, "data", "binding", "include \"helper\"; $data"],
-                vec![flag, "data", "binding", "-f", "program.jq"],
             ] {
                 let arguments: Vec<_> = arguments.into_iter().map(str::to_owned).collect();
                 assert!(!read_only("jq", &arguments), "{arguments:?}");
                 assert_eq!(files("jq", &arguments), None, "{arguments:?}");
             }
+        }
+    }
+
+    #[test]
+    fn jq_program_files_are_reads_only_right_after_their_option() {
+        let words = |arguments: &[&str]| {
+            arguments
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        for arguments in [
+            &["-f", "program.jq", "input.json"][..],
+            &["--from-file", "program.jq", "input.json"],
+            &["-rf", "program.jq", "input.json", "-c"],
+            &["-c", "-fr", "program.jq", "input.json"],
+        ] {
+            assert_eq!(
+                files("jq", &words(arguments)),
+                Some(vec![
+                    (false, "input.json".into()),
+                    (false, "program.jq".into())
+                ]),
+                "{arguments:?}"
+            );
+        }
+        // jq takes its first positional argument as the program file, so these
+        // name another program than the word after the option.
+        for arguments in [
+            &["input.json", "-f", "program.jq"][..],
+            &["-f"],
+            &["-f", "-r", "program.jq"],
+            &["-f", "one.jq", "-f", "two.jq"],
+            &["-Lf", "program.jq"],
+        ] {
+            assert_eq!(files("jq", &words(arguments)), None, "{arguments:?}");
         }
     }
 }

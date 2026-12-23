@@ -24,6 +24,7 @@ mod policy_paths;
 pub use policy_paths::EXCLUSION_CODES;
 pub(crate) use policy_paths::{Exclusion, ScopeEvidence};
 mod supabase;
+mod tar;
 mod targets;
 pub(crate) use targets::find_launch_action;
 pub use targets::rg_lists_names;

@@ -666,6 +666,8 @@ fn jq_file_filters_follow_read_policy_and_keep_explicit_refusals() {
     let outside = assert_fs::TempDir::new().unwrap();
     let outside_file = outside.path().join("outside.json");
     std::fs::write(root.path().join("report.json"), "{}").unwrap();
+    std::fs::write(root.path().join("select.jq"), ".data[] # each row\n").unwrap();
+    std::fs::write(root.path().join("environment.jq"), "env").unwrap();
     std::fs::write(root.path().join("input.json"), "null").unwrap();
     std::fs::write(root.path().join("notes.txt"), "Acme").unwrap();
     std::fs::write(&outside_file, "{}").unwrap();
@@ -802,10 +804,102 @@ fn assert_jq_binding_reads(
         (&outside_source, "deny"),
         #[cfg(unix)]
         ("jq -n --rawfile notes - '$notes'", "deny"),
+        // A program file is one more read, analyzed like an inline program.
+        ("jq -f select.jq report.json", "allow"),
+        ("jq report.json -c -f select.jq", "ask"),
+        ("jq '.data' -c report.json", "allow"),
+        ("jq -f environment.jq report.json", "ask"),
+        ("jq -f select.jq .aws/credentials", "deny"),
+        ("touch select.jq; jq -f select.jq report.json", "ask"),
     ] {
         let result = evaluate(source);
         assert_eq!(result["decision"], expected, "{source}: {result}");
     }
+}
+
+#[test]
+fn quoted_output_comparisons_follow_the_commands_inside() {
+    use crate::{configuration::Candidate, policy::Scope};
+    let root = assert_fs::TempDir::new().unwrap();
+    let cwd = root.path().to_str().unwrap();
+    let rule = |id: &str, decision: &str, executable: &str, arguments: Value| {
+        json!({"id":id,"decision":decision,"conditions":{
+            "domain":"argv","executable":executable,"arguments":arguments}})
+    };
+    let any = || json!({"kind":"any"});
+    let exact = |word: &str| json!({"kind":"exact","values":[word]});
+    let evaluator = |rules: &[Value]| {
+        let rules = crate::policy::rules::document(rules).unwrap().to_string();
+        let snapshot = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+            .unwrap()
+            .capture(&[], Some(&rules))
+            .unwrap();
+        Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap()
+    };
+    let commands = [
+        rule("read", "allow", "acme", exact("read")),
+        rule("write", "deny", "acme", exact("write")),
+        rule("count", "allow", "wc", any()),
+    ];
+    let checks = [
+        rule("test", "allow", "test", any()),
+        rule("bracket", "allow", "[", any()),
+    ];
+    let allowing = evaluator(&[&commands[..], &checks[..]].concat());
+    let decide = |source: &str, dialect, evaluator: &Evaluator| {
+        analyze(source, dialect, cwd, cwd, evaluator).unwrap()
+    };
+    for dialect in [Dialect::Bash, Dialect::Posix] {
+        for (source, expected) in [
+            (r#"test "$(acme read)" = abc1234"#, "allow"),
+            (r#"[ "$(acme read | wc -l)" != 21 ]"#, "allow"),
+            (r#"[ ! "v$(acme read)" = "$(acme read)" ]"#, "allow"),
+            (r#"test "`acme read`" = abc1234"#, "allow"),
+            (r#"test -z "$(acme read)" && acme read"#, "allow"),
+            // The commands inside and after the check keep their decisions.
+            (r#"test "$(acme other)" = abc1234"#, "ask"),
+            (r#"test "$(acme write)" = abc1234"#, "deny"),
+            (r#"test "$(acme read)" = "$(acme write)""#, "deny"),
+            (r#"test "$(acme read)" = abc1234 && acme other"#, "ask"),
+            (r#"test "$(acme read)" = abc1234 && acme write"#, "deny"),
+            (r#"test "$(acme "$(acme read)")" = abc1234"#, "ask"),
+            // Output that can split, name a file or be evaluated keeps review.
+            (r"test $(acme read) = abc1234", "ask"),
+            (r#"test -f "$(acme read)""#, "ask"),
+            (r#"test "$(acme read)" -eq 21"#, "ask"),
+            (r#"test "$(acme read)" "$(acme read)" abc1234"#, "ask"),
+            (r#"test "$((1 + $(acme read)))" = 21"#, "ask"),
+            (r#"test "$(acme read)$ACME" = abc1234"#, "ask"),
+            // Quoted backticks also drop the backslash of `\"`.
+            (
+                r#"test "`acme read \"'\" ; acme write #'`" = abc1234"#,
+                "deny",
+            ),
+            (r#"test "$(acme read)" = {a..c}"#, "ask"),
+            (r#"[ "$(acme read)" = abc1234"#, "ask"),
+            (r#"test() { acme write; }; test "$(acme read)" = a"#, "deny"),
+        ] {
+            let report = decide(source, dialect, &allowing);
+            assert_eq!(
+                report["decision"], expected,
+                "{dialect:?} {source}: {report}"
+            );
+        }
+    }
+    // Permission for the check itself still comes from policy.
+    let source = r#"test "$(acme read)" = abc1234"#;
+    let report = decide(source, Dialect::Bash, &evaluator(&commands));
+    assert_eq!(report["decision"], "ask", "{report}");
+    let mut refused = commands.to_vec();
+    refused.push(rule("test", "deny", "test", any()));
+    let report = decide(source, Dialect::Bash, &evaluator(&refused));
+    assert_eq!(report["decision"], "deny", "{report}");
+    // The check is not one literal invocation.
+    let report = decide(source, Dialect::Bash, &allowing);
+    assert_eq!(
+        report["coverage"], "structured-literal-operations",
+        "{report}"
+    );
 }
 
 #[test]

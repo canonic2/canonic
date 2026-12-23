@@ -1,9 +1,83 @@
-//! Bounded recognition of jq expressions that consume only supplied data.
-//! This checks effects; jq still diagnoses malformed expressions.
+//! jq's option arity, and bounded recognition of expressions that consume only
+//! supplied data. This checks effects; jq still diagnoses malformed expressions.
+use super::{Parsed, digits, option};
+
+/// The longest program the reader accepts.
+pub(super) const MAX_SOURCE_BYTES: usize = 65_536;
+/// Module search paths and positional value bindings stay unmodeled.
+const FLAGS: &str = "rceSMCasRnj";
+const LONG_FLAGS: &str = "--raw-output --compact-output --exit-status --sort-keys --monochrome-output --color-output --ascii-output --slurp --raw-input --null-input --join-output --tab";
+
+/// jq reads options in any position until `--`.
+pub(super) fn parse(arguments: &[String]) -> Parsed {
+    let mut parsed = Parsed {
+        complete: cfg!(any(unix, windows)),
+        ..Parsed::default()
+    };
+    let mut options = true;
+    let mut program = false;
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        if options && argument == "--" {
+            options = false;
+        } else if options && matches!(argument.as_str(), "--arg" | "--argjson") {
+            // A variable name and its value; the program reads them as $name.
+            parsed.complete &= arguments.next().is_some() && arguments.next().is_some();
+        } else if options && matches!(argument.as_str(), "--slurpfile" | "--rawfile") {
+            if let (Some(name), Some(file)) = (arguments.next(), arguments.next())
+                && !name.contains('\0')
+                && !file.is_empty()
+                && !file.contains('\0')
+            {
+                parsed.data_files.push(file.clone());
+            } else {
+                parsed.complete = false;
+            }
+        } else if options && program_file_option(argument) {
+            // `-f` makes jq's first positional argument the program file. Only
+            // a file right after the option is modeled, where that reads the
+            // same as an option that takes a value.
+            match arguments.next() {
+                Some(file)
+                    if !program
+                        && !file.is_empty()
+                        && !file.starts_with('-')
+                        && !file.contains('\0') =>
+                {
+                    parsed.program_file = Some(file.clone());
+                    program = true;
+                }
+                _ => parsed.complete = false,
+            }
+        } else if options && argument == "--indent" {
+            parsed.complete &= arguments.next().is_some_and(|count| digits(count));
+        } else if options && argument.starts_with('-') && argument != "-" {
+            parsed.complete &= option(argument, FLAGS, "", LONG_FLAGS, &mut arguments);
+        } else if program {
+            parsed.operands.push(argument.clone());
+        } else {
+            parsed.complete &= super::jq(argument);
+            program = true;
+        }
+    }
+    parsed.complete &= program && parsed.operands.len() + parsed.data_files.len() <= 256;
+    parsed
+}
+
+/// `--from-file`, or a cluster of flags that includes `f`.
+fn program_file_option(argument: &str) -> bool {
+    argument == "--from-file"
+        || argument.strip_prefix('-').is_some_and(|short| {
+            short.contains('f')
+                && short
+                    .chars()
+                    .all(|flag| flag == 'f' || FLAGS.contains(flag))
+        })
+}
 
 pub(super) fn read_only(source: &str) -> bool {
     !source.trim().is_empty()
-        && source.len() <= 65_536
+        && source.len() <= MAX_SOURCE_BYTES
         && Reader {
             bytes: source.as_bytes(),
             position: 0,
@@ -34,6 +108,12 @@ impl Reader<'_> {
                 return false;
             }
             if byte.is_ascii_whitespace() {
+                continue;
+            }
+            if byte == b'#' {
+                if !self.comment() {
+                    return false;
+                }
                 continue;
             }
             if Some(byte) == end {
@@ -108,15 +188,7 @@ impl Reader<'_> {
                         return false;
                     }
                 }
-                byte if byte.is_ascii_digit() => {
-                    while self
-                        .bytes
-                        .get(self.position)
-                        .is_some_and(u8::is_ascii_digit)
-                    {
-                        self.position += 1;
-                    }
-                }
+                byte if byte.is_ascii_digit() => self.number(),
                 b'|' | b',' | b';' | b':' | b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>'
                 | b'=' | b'!' | b'?' => {}
                 _ => return false,
@@ -127,6 +199,28 @@ impl Reader<'_> {
             object_key = end == Some(b'}') && byte == b',';
         }
         end.is_none()
+    }
+
+    /// Skip a comment to the end of its line. Versions of jq disagree on whether
+    /// a final backslash continues it, so that form is refused, as is a lone
+    /// carriage return.
+    fn comment(&mut self) -> bool {
+        let rest = &self.bytes[self.position..];
+        let line = rest.split(|byte| *byte == b'\n').next().unwrap_or(rest);
+        self.position += line.len();
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        !line.ends_with(b"\\") && !line.contains(&b'\r')
+    }
+
+    /// Skip the digits left in a number.
+    fn number(&mut self) {
+        while self
+            .bytes
+            .get(self.position)
+            .is_some_and(u8::is_ascii_digit)
+        {
+            self.position += 1;
+        }
     }
 
     fn identifier(&mut self) -> &str {
@@ -257,6 +351,28 @@ mod tests {
             "$",
             ". as $x | $ENV",
             "{home: $ENV.HOME}",
+        ] {
+            assert!(!read_only(source), "{source}");
+        }
+    }
+
+    #[test]
+    fn jq_comments_hide_text_but_not_the_code_after_them() {
+        for source in [
+            "# env and $ENV are only words here\n.name",
+            ".items[] # each item\n| .name",
+            "{name: .name # comma follows\n, id: .id}",
+            ". # trailing",
+            ". # note\r\n| .name",
+        ] {
+            assert!(read_only(source), "{source}");
+        }
+        for source in [
+            ". # note\n| env",
+            ". # continued \\\n| env",
+            ". # continued \\\r\n| env",
+            "(. # )\n",
+            r#""\(env) # text""#,
         ] {
             assert!(!read_only(source), "{source}");
         }
