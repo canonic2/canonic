@@ -1,5 +1,6 @@
 //! Device actor acquisition, reuse, bounded recovery and disconnection workflows.
 use super::history::{recorded_error, waits_for_user};
+use super::selection::{Release, idle_release};
 use super::{Caller, Connection, Receipt, hash, now, storage};
 use crate::{
     error::{Error, Result},
@@ -192,6 +193,11 @@ impl Caller {
     async fn start_connection(&self, directory: &Path, desired: &Connection) -> Result<()> {
         let service = self.service()?;
         service.start_if_open(|| {
+            // A disconnect while this reopening waited ended its permission.
+            if self.release == Release::Idle && idle_release(&self.root, &desired.target).is_none()
+            {
+                return Err(super::service::not_connected(Some(&desired.target)));
+            }
             storage::directory(&desired.directory)?;
             storage::write(&desired.directory.join("owner.json"), desired)?;
             storage::write(&directory.join("selected.json"), desired)?;
@@ -246,7 +252,7 @@ impl Caller {
                     }
                 }
                 if state["state"] == "closing" || state["state"] == "closed" {
-                    Self::never_connected(owner)?;
+                    self.never_connected(owner)?;
                     return Err(Error::new(
                         "SESSION_CLOSING",
                         "The device actor stopped during connection startup; query status for cleanup",
@@ -262,7 +268,7 @@ impl Caller {
                     return Ok(ready);
                 }
                 if state["state"] == "failed" {
-                    Self::never_connected(owner)?;
+                    self.never_connected(owner)?;
                     return Err(recorded_error(&state["error"]));
                 }
                 if waits_for_user(&state)
@@ -278,7 +284,7 @@ impl Caller {
             if service.actor_running(&owner.epoch) {
                 gone = false;
             } else if gone {
-                Self::never_connected(owner)?;
+                self.never_connected(owner)?;
                 return Err(Error::new(
                     "DEVICE_ACTOR_EXITED",
                     "The process controlling this device exited while connecting",
@@ -292,12 +298,10 @@ impl Caller {
     }
     /// Mark `owner`'s connection disconnected after its startup failed, so a
     /// later call without `targetId` is refused with `NOT_CONNECTED` instead
-    /// of treating it as interrupted and reconnecting it.
-    fn never_connected(owner: &Connection) -> Result<()> {
-        storage::write(
-            &owner.directory.join("disconnected.json"),
-            &json!({"epoch":owner.epoch}),
-        )
+    /// of treating it as interrupted and reconnecting it. A failed reopening
+    /// of an idle device can be tried again.
+    fn never_connected(&self, owner: &Connection) -> Result<()> {
+        owner.mark_released(self.release)
     }
     /// A started AVD becomes its emulator's serial target. Record the
     /// transition; both names reach the same pooled device.
@@ -465,10 +469,7 @@ impl Caller {
             }
         }
         // Reads waiting on this owner must not reconnect what the task disconnected.
-        storage::write(
-            &connection.directory.join("disconnected.json"),
-            &json!({"epoch":connection.epoch}),
-        )?;
+        connection.mark_released(self.release)?;
         self.close_owner(&connection).await?;
         let current = self.selected(directory)?;
         if current.epoch != connection.epoch && current.held()? {
@@ -526,6 +527,6 @@ impl Caller {
         directory: &Path,
         connection: &Connection,
     ) -> Result<Value> {
-        self.connect_retry(directory,json!({"targetId":connection.target,"androidCapture":connection.android_capture,"runnerTeamId":connection.runner_team_id,"runnerBundleId":connection.runner_bundle_id,"controlPath":connection.control_path,"appId":connection.bundle_id,"setup":connection.setup,"boot":connection.boot,"window":connection.window})).await
+        self.connect_retry(directory, connection.arguments()).await
     }
 }

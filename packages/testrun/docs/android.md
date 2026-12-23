@@ -270,16 +270,21 @@ replacement; use a fresh query.
 
 `tap` and `long_press` accept `element` instead of `point`, using either
 `{query: ...}` or `{snapshotId, elementId}` from a read. Resolution takes a fresh
-tree before dispatch; changed trees refuse stale references. Multiple matches
+tree before dispatch, and a reference must
+[still hold](ios.md#element-references). Multiple matches
 return bounded labeled choices. Truncation cannot prove uniqueness, and absence
 requires complete coverage.
 
 ## Reading the screen
 
 `ui_snapshot`, `ui_find`, `ui_read` and `wait` take the arguments described in
-the [iOS guide](ios.md#reading-the-screen), with `scope: {"kind":"display"}`:
+the [iOS guide](ios.md#reading-the-screen). `scope` is `{"kind":"display"}` for
+whatever is in front, or `{"kind":"app","appId":"com.example.acme"}` to read only
+while that app is in front. When another app is, the read is refused with
+`APP_NOT_FOREGROUND`, and `foregroundApp` names it:
 
 ```sh
+testrun ui snapshot --app-id com.example.acme
 testrun ui read '{"query":{"identifier":"com.example.acme:id/home"}}'
 testrun wait '[{"kind":"foreground","appId":"com.example.acme"}]' --timeout-ms 5000
 ```

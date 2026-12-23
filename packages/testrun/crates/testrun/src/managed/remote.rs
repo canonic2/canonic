@@ -406,18 +406,7 @@ impl Client {
             return self.inspect(name, args, &identity, &message).await;
         }
         if matches!(name, "disconnect" | "browser_disconnect") {
-            let start = transition::recovery_needed(&self.root);
-            return match self.send(&message, start).await {
-                Err(error) if error.code == "OWNER_ABSENT" => {
-                    Ok(json!({"state":"closed","closed":true,"owner":"absent"}))
-                }
-                // A draining manager releases every device itself once
-                // nothing runs on it, as a closing manager reports.
-                Err(error) if error.code == "OWNER_DRAINING" => {
-                    Ok(json!({"state":"closing","closed":false,"owner":"draining"}))
-                }
-                result => result,
-            };
+            return self.disconnect(name, &args, &message).await;
         }
         // Only connect starts a manager for a program; without one, nothing
         // is connected.
@@ -443,6 +432,25 @@ impl Client {
             Err(error) if matches!(error.code.as_str(), "OWNER_ABSENT" | "OWNER_DRAINING") => {
                 self.attachment.lock().await.take();
                 Err(error)
+            }
+            result => result,
+        }
+    }
+    /// Send a disconnect. Without a manager nothing is connected, but a device
+    /// disconnect still ends what an idle release left reopenable.
+    async fn disconnect(&self, name: &str, args: &Value, message: &Value) -> Result<Value> {
+        let start = transition::recovery_needed(&self.root);
+        match self.send(message, start).await {
+            Err(error) if error.code == "OWNER_ABSENT" => {
+                if name == "disconnect" {
+                    super::selection::confirm_disconnect(&self.root, args["targetId"].as_str())?;
+                }
+                Ok(json!({"state":"closed","closed":true,"owner":"absent"}))
+            }
+            // A draining manager releases every device itself once
+            // nothing runs on it, as a closing manager reports.
+            Err(error) if error.code == "OWNER_DRAINING" => {
+                Ok(json!({"state":"closing","closed":false,"owner":"draining"}))
             }
             result => result,
         }

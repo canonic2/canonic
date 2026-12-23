@@ -35,6 +35,17 @@ struct Record {
 const BOOT_WINDOW_MS: u64 = 120_000;
 /// Clock difference tolerated between Testrun and CoreSimulator boot times.
 const BOOT_SKEW_MS: u64 = 5_000;
+/// The first boot after creating a simulator or installing a runtime can hold
+/// `simctl boot` well past half a minute. Stays under `BOOT_WINDOW_MS`, so a
+/// stopped command still leaves its boot time to appear.
+const BOOT_COMMAND: Duration = Duration::from_secs(90);
+/// How long a booted simulator may take to finish starting its system apps. A
+/// busy computer can need many minutes, and a release ends the wait at once, so
+/// this only bounds a boot that is stuck and that nobody releases.
+const BOOT_READINESS: Duration = Duration::from_secs(3600);
+/// The same wait after a boot command that timed out, when the simulator may
+/// never boot at all.
+const UNCONFIRMED_READINESS: Duration = Duration::from_secs(180);
 
 /// What cleanup does with a boot whose command was sent but whose outcome
 /// was never recorded.
@@ -74,6 +85,8 @@ fn now_ms() -> u64 {
 }
 struct Boot {
     ready: watch::Receiver<Option<Result<Target>>>,
+    /// Set once nobody wants this boot, so it stops waiting for readiness.
+    released: watch::Sender<bool>,
     journal: PathBuf,
     _lease: Arc<ControlLease>,
     armed: bool,
@@ -83,6 +96,7 @@ impl Drop for Boot {
         if !self.armed {
             return;
         }
+        self.released.send_replace(true);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -150,10 +164,12 @@ impl Boots {
         storage::write(&path, &record)?;
         let lease = Arc::new(lease);
         let (ready, receiver) = watch::channel(None);
+        let (released, release) = watch::channel(false);
         self.entries.insert(
             key,
             Boot {
                 ready: receiver.clone(),
+                released,
                 journal: path.clone(),
                 _lease: lease.clone(),
                 armed: true,
@@ -162,7 +178,7 @@ impl Boots {
         let target = target.clone();
         tokio::spawn(async move {
             let _lease = lease;
-            ready.send_replace(Some(boot(&target, &set, record, &path).await));
+            ready.send_replace(Some(boot(&target, &set, record, &path, release).await));
         });
         settled(receiver).await
     }
@@ -170,6 +186,7 @@ impl Boots {
         let Some(entry) = self.entries.get(target) else {
             return Ok(());
         };
+        entry.released.send_replace(true);
         // The durable phase decides cleanup safety even when startup failed.
         let _ = settled(entry.ready.clone()).await;
         let mut record: Record = storage::read(&entry.journal)?.ok_or_else(uncertain)?;
@@ -223,7 +240,13 @@ async fn discover(set: &DeviceSet, id: &str) -> Result<Target> {
             )
         })
 }
-async fn boot(target: &Target, set: &DeviceSet, mut record: Record, path: &Path) -> Result<Target> {
+async fn boot(
+    target: &Target,
+    set: &DeviceSet,
+    mut record: Record,
+    path: &Path,
+    mut release: watch::Receiver<bool>,
+) -> Result<Target> {
     let before = discover(set, &target.identity.target_id).await?;
     if before.epoch != target.epoch || before.state != "Shutdown" {
         return Err(Error::new(
@@ -235,36 +258,63 @@ async fn boot(target: &Target, set: &DeviceSet, mut record: Record, path: &Path)
     record.dispatched_at_ms = Some(now_ms());
     storage::write(path, &record)?;
     let result = set
-        .run(
-            &["boot", &target.platform_id],
-            Duration::from_secs(30),
-            65536,
-        )
+        .run(&["boot", &target.platform_id], BOOT_COMMAND, 65536)
         .await;
-    if let Err(error) = result {
+    let timed_out = match result {
+        Ok(_) => false,
+        // CoreSimulator keeps booting after its client stops waiting.
+        Err(error) if error.code == "TIMEOUT" => true,
         // Only spawn refusal proves no command reached CoreSimulator. A failed
-        // or timed-out dispatched command may still allocate after an inventory
-        // observes Shutdown, so that observation cannot clear its uncertainty.
-        if error.code == "PREREQUISITE_MISSING" {
+        // dispatched command may still allocate after an inventory observes
+        // Shutdown, so that observation cannot clear its uncertainty.
+        Err(error) if error.code == "PREREQUISITE_MISSING" => {
             record.phase = "closed".into();
             storage::write(path, &record)?;
             return Err(error);
         }
-        return Err(uncertain().details(serde_json::json!({"phase":"boot_dispatch","cause":error})));
-    }
+        Err(error) => {
+            return Err(
+                uncertain().details(serde_json::json!({"phase":"boot_dispatch","cause":error}))
+            );
+        }
+    };
     // The finite readiness waiter belongs to the boot owner, so caller
-    // cancellation cannot discard a resource halfway through allocation.
-    let readiness = set
-        .run(
-            &["bootstatus", &target.platform_id, "-b"],
-            Duration::from_secs(90),
-            65536,
-        )
-        .await;
+    // cancellation cannot discard a resource halfway through allocation. A
+    // release ends only the waiting; ownership is still recorded below.
+    // Without `-b` it only watches: that flag would send a second boot.
+    let limit = if timed_out {
+        UNCONFIRMED_READINESS
+    } else {
+        BOOT_READINESS
+    };
+    let released = async {
+        let _ = release.wait_for(|released| *released).await;
+    };
+    let bootstatus = ["bootstatus", &target.platform_id];
+    let readiness = tokio::select! {
+        ready = set.run(&bootstatus, limit, 65536) => ready.map(|_| ()),
+        () = released => Err(Error::new(
+            "CANCELLED",
+            "The simulator was released before it finished starting",
+        )),
+    };
     let observed = discover(set, &target.identity.target_id).await.map_err(|error|
         uncertain().details(serde_json::json!({"phase":"post_boot_inventory","cause":error,"readinessError":readiness.as_ref().err()})))?;
     if observed.state != "Booted" || boot_identity(&observed.epoch).is_none() {
         return Err(uncertain().details(serde_json::json!({"phase":"boot_readiness","state":observed.state,"readinessError":readiness.err()})));
+    }
+    // A stopped command confirmed nothing: only the boot time shows this boot
+    // is the one Testrun sent.
+    if timed_out
+        && dispatched(
+            record.dispatched_at_ms,
+            &observed.state,
+            &observed.epoch,
+            now_ms(),
+        ) != Dispatched::Ours
+    {
+        return Err(uncertain()
+            .details(serde_json::json!({"phase":"boot_ownership","state":observed.state})));
     }
     record.epoch.clone_from(&observed.epoch);
     record.phase = "owned".into();

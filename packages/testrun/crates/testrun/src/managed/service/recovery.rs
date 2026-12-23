@@ -132,7 +132,15 @@ impl Service {
         let attempt = async move {
             let mut failures = Vec::new();
             for target in &targets {
-                if let Err(error) = service.release(target, Kind::Cli, None).await {
+                if let Err(error) = service
+                    .release(
+                        target,
+                        Kind::Cli,
+                        None,
+                        crate::managed::selection::Release::Retried,
+                    )
+                    .await
+                {
                     failures.push(json!({"targetId":target,"error":error}));
                 }
             }

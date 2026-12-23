@@ -280,6 +280,10 @@ pub(crate) struct Caller {
     pub(crate) pool: Option<String>,
     /// The requesting client's simulator device set.
     pub(crate) device_set: Option<PathBuf>,
+    /// Why a `disconnect` releases its target. A `connect` that reopens an
+    /// idle device carries `Idle`: it needs that release to still stand, and
+    /// leaves the device reopenable when its startup fails.
+    release: selection::Release,
 }
 fn hash(value: impl AsRef<[u8]>) -> String {
     crate::hex::encode(&Sha256::digest(value.as_ref()))
@@ -328,6 +332,7 @@ impl Caller {
             service,
             pool: None,
             device_set: None,
+            release: selection::Release::default(),
         }
     }
     /// A caller for the same pool and request, working on `target`.

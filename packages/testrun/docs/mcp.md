@@ -212,7 +212,9 @@ the configured or default approvals.
 MCP reads such as `observe`, `wait`, and UI inspection use an existing
 connection. The separately approved `connect` tool opens a disconnected
 device and returns a screenshot. `app_list` can connect a named device under
-its existing approval.
+its existing approval, and the reads the CLI can
+[connect for](cli.md#automatic-connections-for-reads) reopen a named device that
+Testrun [released while idle](ios.md#release-idle-timeout-and-recovery).
 
 The three read-only documentation tools share these defaults. When an existing
 install has saved approvals, setup keeps the tools you unmarked, also when a

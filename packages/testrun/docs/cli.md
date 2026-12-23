@@ -139,14 +139,16 @@ testrun manager drain    # refuse new work, release every device, then stop
 
 In the CLI, these reads connect an explicitly named `--target` when needed.
 They use the default connection and leave the device connected for subsequent
-requests. Startup has its own connection
+requests. After an [idle release](ios.md#release-idle-timeout-and-recovery) they
+use the device's previous settings instead, unless it was connected with `--boot`
+or `--setup`. Startup has its own connection
 budget. The read gets its normal budget once the connection is ready, and
 `wait --timeout-ms` measures time spent polling for the condition.
 
 | Read | Targets |
 | --- | --- |
 | `observe`, `app list` | Android devices, running Android emulators, and running iOS simulators. On a physical iPhone, `observe` uses the fast profile and `app list` uses the default HID connection. |
-| `ui snapshot`, `ui find`, `ui read`, `wait` | Android devices, running Android emulators, and running iOS simulators. Snapshots and finds start with the display scope and the first page. Element reads take a fresh query. |
+| `ui snapshot`, `ui find`, `ui read`, `wait` | Android devices, running Android emulators, and running iOS simulators. Snapshots and finds start with the display scope, or one app on Android, and the first page. Element reads take a fresh query. |
 | `clipboard read` | Running iOS simulators |
 | `media status`, `volume get` | Android devices and running Android emulators. Automatic volume reads use the music stream. |
 

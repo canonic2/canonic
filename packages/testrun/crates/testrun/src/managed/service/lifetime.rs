@@ -3,7 +3,10 @@
 //! with its blocker and is retried automatically; it never holds another target.
 //! The manager exits when nothing is left.
 use super::{Kind, Service};
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    managed::selection::{Release, request_release},
+};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
@@ -34,12 +37,15 @@ impl Drop for Releasing {
 }
 
 impl Service {
-    /// Release `target` for every client. Concurrent callers share one attempt.
+    /// Release `target` for every client. Concurrent callers share one attempt;
+    /// a requested release that joins an idle one makes it a requested one,
+    /// also when that attempt fails and is retried.
     pub(super) async fn release(
         self: &Arc<Self>,
         target: &str,
         kind: Kind,
         request: Option<String>,
+        reason: Release,
     ) -> Result<Value> {
         let mut receiver = {
             // The retirement check also takes the registry lock before releases.
@@ -49,6 +55,11 @@ impl Service {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(receiver) = releases.get(target) {
+                if reason == Release::Requested
+                    && !target.starts_with(crate::browser::runtime::TARGET_PREFIX)
+                {
+                    request_release(&self.root, target)?;
+                }
                 receiver.clone()
             } else {
                 let (sender, receiver) = tokio::sync::watch::channel(None);
@@ -63,7 +74,7 @@ impl Service {
                         target: target.clone(),
                         finished: false,
                     };
-                    let result = service.release_now(&target, kind, request).await;
+                    let result = service.release_now(&target, kind, request, reason).await;
                     sender.send_replace(Some(result));
                     releasing.finished = true;
                 });
@@ -83,6 +94,7 @@ impl Service {
         target: &str,
         kind: Kind,
         request: Option<String>,
+        reason: Release,
     ) -> Result<Value> {
         let browser = target.starts_with(crate::browser::runtime::TARGET_PREFIX);
         let result = if browser {
@@ -93,6 +105,7 @@ impl Service {
             };
             caller.target = Some(target.to_owned());
             caller.request_id = request;
+            caller.release = reason;
             caller.call("disconnect", json!({})).await
         };
         match &result {
@@ -147,16 +160,18 @@ impl Service {
         {
             self.diagnostics.stop_all(None, "manager_draining");
         }
-        let (idle, due) = {
+        let (idle, reason, due) = {
             let registry = self.registry();
-            let idle = if registry.draining {
-                registry.idle_after(Duration::ZERO)
+            let (idle, reason) = if registry.draining {
+                (registry.idle_after(Duration::ZERO), Release::Requested)
             } else {
-                registry.idle_after(self.idle_release)
+                (registry.idle_after(self.idle_release), Release::Idle)
             };
-            (idle, registry.due_releases())
+            (idle, reason, registry.due_releases())
         };
-        for target in idle.into_iter().chain(due) {
+        let idle = idle.into_iter().map(|target| (target, reason));
+        let due = due.into_iter().map(|target| (target, Release::Retried));
+        for (target, reason) in idle.chain(due) {
             let releasing = self
                 .releases
                 .lock()
@@ -166,7 +181,7 @@ impl Service {
                 let service = self.clone();
                 tokio::spawn(async move {
                     let _maintenance = maintenance;
-                    let _ = service.release(&target, Kind::Cli, None).await;
+                    let _ = service.release(&target, Kind::Cli, None, reason).await;
                 });
             }
         }

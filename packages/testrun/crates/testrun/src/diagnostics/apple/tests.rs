@@ -1,37 +1,30 @@
 use super::*;
 #[test]
-fn apple_source_selection_rejects_implicit_targets_shell_values_and_transport_fallback() {
-    for target in ["booted", "device:-x", "device:ACME;reboot", "android:ACME"] {
-        assert!(
-            Capture::new(target, "com.example.acme", "usb", true, true, 3, None, None).is_err()
-        );
+fn apple_source_refusals_name_the_option_to_change() {
+    let (phone, simulator, app) = ("device:ACME", "simulator:ACME", "com.example.acme");
+    for (target, app, transport, seconds, device_set, option) in [
+        ("ACME", app, "usb", 3, false, "targetId"),
+        ("booted", app, "usb", 3, false, "targetId"),
+        ("device:-x", app, "usb", 3, false, "targetId"),
+        ("device:ACME;reboot", app, "usb", 3, false, "targetId"),
+        ("android:ACME", app, "usb", 3, false, "targetId"),
+        (phone, "not a bundle", "usb", 3, false, "appId"),
+        (phone, app, "wifi", 3, false, "transport"),
+        (simulator, app, "network", 3, false, "transport"),
+        (phone, app, "usb", 0, false, "logSeconds"),
+        (phone, app, "usb", 31, false, "logSeconds"),
+        (phone, app, "usb", 3, true, "deviceSet"),
+    ] {
+        let set = device_set.then(|| PathBuf::from("/acme-set"));
+        let refused = Capture::new(target, app, transport, true, true, seconds, set, None)
+            .err()
+            .expect("Refused source option");
+        assert_eq!(refused.code, "INVALID_ARGUMENT");
+        assert!(refused.message.starts_with(option), "{option}: {refused}");
     }
-    assert!(
-        Capture::new(
-            "simulator:ACME",
-            "com.example.acme",
-            "network",
-            true,
-            true,
-            3,
-            None,
-            None
-        )
-        .is_err()
-    );
-    assert!(
-        Capture::new(
-            "device:ACME",
-            "com.example.acme",
-            "usb",
-            true,
-            true,
-            0,
-            None,
-            None
-        )
-        .is_err()
-    );
+    for target in [phone, simulator] {
+        select(target, app, "usb", 30, false).unwrap();
+    }
 }
 #[test]
 fn apple_physical_syslog_keeps_original_clock_and_exact_pid() {
