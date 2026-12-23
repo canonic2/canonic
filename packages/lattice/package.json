@@ -42,7 +42,7 @@
   "devDependencies": {
     "@types/node": "24.19.5",
     "@vitest/browser-playwright": "5.1.2",
-    "eslint-plugin-jsdoc": "65.8.6",
+    "eslint-plugin-jsdoc": "65.9.0",
     "oxfmt": "0.83.0",
     "oxlint": "1.98.0",
     "playwright": "1.66.1",
