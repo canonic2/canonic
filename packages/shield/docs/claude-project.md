@@ -305,10 +305,12 @@ scratch under home follows ordinary project access or an explicitly reviewed
 
 The read union for Claude native hooks also includes the current session's
 output folder, `projects/<encoded-project>/<session>/`, when the transcript path
-matches the registered project, session ID and configured Claude directory. It
+matches the registered project or a folder inside it where the session started,
+the session ID and the configured Claude directory. It
 holds persisted tool results and subagent and workflow output, which the agent
-can inspect through Read or supported text filters. Name these files explicitly:
-a shell wildcard in this folder is refused. The session transcript beside
+can inspect through Read or supported text filters, by name or with an
+absolute shell wildcard such as `<session>/tool-results/*.txt`. The session
+transcript beside
 that folder, other sessions, settings, credentials and writes receive no extra
 access through this session scope. Directory or operand symlinks
 cannot redirect this scope outside the verified session folder. The scope is

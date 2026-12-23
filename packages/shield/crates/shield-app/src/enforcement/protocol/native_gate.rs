@@ -47,6 +47,7 @@ pub(crate) fn disabled(
         cache: disabled.cache.as_deref(),
         working_files,
         project_reads: Some(&project_reads),
+        wildcards_expanded: false,
     };
     disabled_floor(root, &cwd, operation, guard)
 }
@@ -222,6 +223,7 @@ pub(super) fn resolve(
         cache: cache.as_deref(),
         working_files: native.working_files,
         project_reads: Some(&project_reads),
+        wildcards_expanded: false,
     };
     // Recovery always uses the exact Shield form, including on hosts with a
     // native Ask. No host fallback stands in for a review of unavailable policy.

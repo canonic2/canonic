@@ -56,11 +56,21 @@ pub(crate) fn expand(
             // Working files, such as temporary folders, read like approved roots.
             let working =
                 scope.is_some_and(|scope| scope.roots(true).any(|root| folder.starts_with(root)));
+            // A read-only working folder, such as a session's output, stays readable
+            // inside the agent's protected folder.
+            let readable = |protected: &Path| {
+                scope.is_some_and(|scope| {
+                    scope
+                        .read
+                        .iter()
+                        .any(|root| root.starts_with(protected) && folder.starts_with(root))
+                })
+            };
             if !(working || access.approved(&folder))
                 || access.denied(&folder, false).is_some()
                 || protected_roots(scope)
                     .iter()
-                    .any(|root| folder.starts_with(root))
+                    .any(|root| folder.starts_with(root) && !readable(root))
             {
                 return Ok(None);
             }

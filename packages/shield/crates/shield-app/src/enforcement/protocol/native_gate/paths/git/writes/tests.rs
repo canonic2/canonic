@@ -7,6 +7,7 @@ fn guard() -> Guard<'static> {
         cache: None,
         working_files: None,
         project_reads: None,
+        wildcards_expanded: false,
     }
 }
 
@@ -391,6 +392,7 @@ fn explicit_access_leaves_only_unpredictable_results_to_policy() {
     let reads = ProjectReads::new(&root, &[]).with_explicit_access(true);
     let guard = Guard {
         project_reads: Some(&reads),
+        wildcards_expanded: false,
         ..guard()
     };
     let check = |arguments: &[&str], known, answer| {

@@ -416,6 +416,75 @@ fn trusted_execution_project_scripts_override_a_generic_pack_ask() {
 }
 
 #[test]
+fn trusted_execution_covers_scripts_and_folders_the_agent_may_write() {
+    let temporary = assert_fs::TempDir::new().unwrap();
+    let [project, scratch, readable] = ["project", "scratch", "readable"].map(|name| {
+        let folder = temporary.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("scan.mjs"), "").unwrap();
+        folder.canonicalize().unwrap()
+    });
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(readable.join("scan.mjs"), scratch.join("escape.mjs")).unwrap();
+    let grammar = json!({"kind":"options","prefix":[],"flags":[],"values":[],
+        "parse":"stop_at_operand","operands":{"match":{"regex":".+"},"min":1}});
+    let rule = |root: &str| {
+        json!({"id":"working-scripts","decision":"allow","trust_execution":true,
+            "conditions":{"domain":"argv","executable":"node",
+                "cwd":{"within":{"root":root}},"arguments":grammar,
+                "argument_paths":{"grammar":grammar,"operand_indices":[0],
+                    "operands":{"kind":"file","path":{"within":{"root":root}}}}}})
+    };
+    // A folder the agent may only read can hold code nobody reviewed for it.
+    assert!(crate::policy::rules::document(&[rule("read")]).is_err());
+
+    let rules = crate::policy::rules::document(&[rule("write")])
+        .unwrap()
+        .to_string();
+    let snapshot = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+        .unwrap()
+        .capture(&[], Some(&rules))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+    let files = crate::location::WorkingFiles {
+        read: vec![readable.clone()],
+        write: vec![scratch.clone()],
+        ..Default::default()
+    };
+    let run =
+        |folder: &std::path::Path, file: &str| format!("node '{}'", folder.join(file).display());
+    let root = project.to_str().unwrap();
+    for (cwd, source, expected) in [
+        (&project, run(&scratch, "scan.mjs"), "allow"),
+        (
+            &project,
+            format!("{} src", run(&scratch, "scan.mjs")),
+            "allow",
+        ),
+        (&project, "node scan.mjs".into(), "allow"),
+        (&scratch, "node scan.mjs".into(), "allow"),
+        (&project, run(&readable, "scan.mjs"), "ask"),
+        (&project, run(&scratch, "missing.mjs"), "ask"),
+        (&readable, "node scan.mjs".into(), "ask"),
+        #[cfg(unix)]
+        (&project, run(&scratch, "escape.mjs"), "ask"),
+    ] {
+        let report = analyze_with_working_files(
+            &source,
+            Dialect::Bash,
+            cwd.to_str().unwrap(),
+            None,
+            root,
+            &evaluator,
+            &|| Ok(()),
+            Some(&files),
+        )
+        .unwrap();
+        assert_eq!(report["decision"], expected, "{source}: {report}");
+    }
+}
+
+#[test]
 fn trusted_execution_checks_only_the_script_when_it_takes_its_own_arguments() {
     let temporary = assert_fs::TempDir::new().unwrap();
     let project = temporary.path().join("project");

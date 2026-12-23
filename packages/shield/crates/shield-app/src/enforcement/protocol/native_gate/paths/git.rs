@@ -1056,6 +1056,7 @@ impl Reach<'_> {
         // Project read access applies only to a verified reach.
         let outside = Guard {
             project_reads: None,
+            wildcards_expanded: false,
             ..guard
         };
         let root = resolve_existing(root);
@@ -1506,6 +1507,7 @@ mod tests {
             cache: None,
             working_files: None,
             project_reads: Some(reads),
+            wildcards_expanded: false,
         }
     }
 
@@ -1702,6 +1704,7 @@ mod tests {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         let reach = invocation.reach(&root, &root, true, guard);
         assert_eq!(reach.base, root);
@@ -1724,6 +1727,7 @@ mod tests {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         let level =
             |arguments: &[&str], cwd: &Path| policy_files(arguments, &root, cwd, true, guard).0;
@@ -1824,6 +1828,7 @@ mod tests {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         let level = |arguments: &[&str]| policy_files(arguments, &root, &root, true, guard).0;
         // Short options cluster, and long ones abbreviate.
@@ -1893,6 +1898,7 @@ mod tests {
             cache: None,
             working_files: Some(&working_files),
             project_reads: None,
+            wildcards_expanded: false,
         };
         for arguments in [
             vec!["-C", "src", "show", "HEAD:agent-home/settings.json"],
@@ -1935,6 +1941,7 @@ mod tests {
             cache: None,
             working_files: Some(&working_files),
             project_reads: Some(&reads),
+            wildcards_expanded: false,
         };
         for (arguments, known) in [
             (
@@ -1954,6 +1961,7 @@ mod tests {
         let reads = ProjectReads::new(&root, &excluded);
         let guard = Guard {
             project_reads: Some(&reads),
+            wildcards_expanded: false,
             ..guard
         };
         let shown = content(
@@ -1986,6 +1994,7 @@ mod tests {
             cache: None,
             working_files: Some(working_files),
             project_reads: None,
+            wildcards_expanded: false,
         }
     }
 
