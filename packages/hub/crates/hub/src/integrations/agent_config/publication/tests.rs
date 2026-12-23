@@ -4175,7 +4175,7 @@ fn copilot_hook_journal_refuses_older_readers() {
         .plan(&Selection::default(), false)
         .unwrap()
         .accepted();
-    assert_eq!(operation.catalog, "2026-12-11.1");
+    assert_eq!(operation.catalog, hosts::REVISION);
     let serialized = serde_json::to_value(&operation).unwrap();
     assert_eq!(serialized["copilot_hooks"], true);
     let Err(error) = serde_json::from_value::<OlderOperation>(serialized.clone()) else {
@@ -8150,20 +8150,39 @@ fn opencode_v1_plugin_hooks_update_recover_and_gate_shield_publication() {
             .join(".opencode/plugins/shield.js")
             .exists()
     );
+}
 
-    // OpenCode V2 opencode.json still refuses even when a plugin hook is declared.
+#[test]
+fn opencode_2_server_maps_are_kept_and_taken_names_refused() {
+    let v1 = "export default async function shield() {}\n";
     let v2_project = Project::new(&[
         CONFIG,
         (
             ".hub/mcp/shield.yml",
             &opencode_shield_source("pre_tool_use", v1),
         ),
-        ("opencode.json", "{\"mcp\":{\"servers\":{}}}"),
+        ("opencode.json", "{\"mcp\":{\"servers\":{\"example\":{}}}}"),
+    ])
+    .choosing(&["opencode"]);
+    v2_project.sync().unwrap();
+    let file: Value = serde_json::from_str(&v2_project.read("opencode.json")).unwrap();
+    assert_eq!(file["mcp"]["servers"], json!({"example":{}}));
+    assert_eq!(file["mcp"]["shield"]["type"], "local");
+    assert_eq!(v2_project.read(".opencode/plugins/shield.js"), v1);
+
+    // It would use its own definition of the same name instead of Hub's.
+    let taken = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/shield.yml",
+            &opencode_shield_source("pre_tool_use", v1),
+        ),
+        ("opencode.json", "{\"mcp\":{\"servers\":{\"shield\":{}}}}"),
     ])
     .choosing(&["opencode"]);
     assert!(matches!(
-        v2_project.plan(&Selection::default(), false),
-        Err(Error::CapabilityUnavailable(_))
+        taken.plan(&Selection::default(), false),
+        Err(Error::OwnershipConflict(_))
     ));
 }
 
@@ -8221,7 +8240,7 @@ fn opencode_v1_plugin_hooks_support_user_scope_and_refuse_invalid_combinations()
         (
             &["opencode"][..],
             "  - agents: [opencode]\n    events: [pre_tool_use]\n    plugin: \"export default async function() {}\\n\"\n  - agents: [opencode]\n    events: [post_tool_use]\n    plugin: \"export default async function() {}\\n\"\n",
-            "at most one OpenCode V1 plugin hook",
+            "at most one OpenCode plugin hook",
         ),
     ] {
         let bad = format!(

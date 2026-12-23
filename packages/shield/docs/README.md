@@ -50,8 +50,8 @@ that produced a decision.
   confirmation, and session access.
 - [Connect Copilot CLI](copilot-cli.md) covers native hooks, prompt-mode Ask,
   timeouts, and request coverage.
-- [Connect OpenCode V1](opencode.md) covers plugin setup, standing Ask, and
-  loading requirements.
+- [Connect OpenCode](opencode.md) covers plugin setup, how each version handles
+  Ask, and checking that the plugin loaded.
 - [Configure project MCP servers](mcp-connections.md) covers connection bindings,
   pack permissions, and local stdio settings.
 - [AI agents (MCP)](project-mcp.md) covers inspecting policy through Shield's

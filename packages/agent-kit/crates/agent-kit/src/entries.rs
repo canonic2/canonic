@@ -270,11 +270,27 @@ impl Schema {
 /// # Errors
 /// Returns an error if `source` cannot be parsed in `format`.
 pub fn opencode_v2_file(source: &str, format: Format) -> Result<bool> {
+    Ok(opencode_v2_servers(source, format)?.is_some())
+}
+
+/// Whether an `OpenCode` 2.x `mcp.servers` map defines `server`. `OpenCode` 2
+/// uses that definition instead of one written directly under `mcp`.
+///
+/// # Errors
+/// Returns an error if `source` cannot be parsed in `format`.
+pub fn opencode_v2_defines(source: &str, format: Format, server: &str) -> Result<bool> {
+    Ok(opencode_v2_servers(source, format)?.is_some_and(|servers| servers.contains_key(server)))
+}
+
+fn opencode_v2_servers(
+    source: &str,
+    format: Format,
+) -> Result<Option<serde_json::Map<String, Value>>> {
     let (servers, _) = document::edit(source, format, "mcp", "servers", None)?;
-    Ok(servers
-        .as_ref()
-        .and_then(Value::as_object)
-        .is_some_and(|map| map.values().all(Value::is_object)))
+    Ok(match servers {
+        Some(Value::Object(map)) if map.values().all(Value::is_object) => Some(map),
+        _ => None,
+    })
 }
 
 #[cfg(test)]

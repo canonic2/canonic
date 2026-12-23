@@ -27,13 +27,13 @@ pub(crate) const SURFACE: Surface = Surface {
     shares_project_file_with: &[],
     version_requirement: Some(VersionRequirement {
         scope: None,
-        reason: "Select opencode explicitly for OpenCode 1.x. OpenCode 2.x uses mcp.servers and must be configured manually.",
+        reason: "OpenCode is configured only when you select opencode explicitly.",
     }),
 };
 
 pub(crate) const HOST: Host = Host {
     registration: &SURFACE,
-    // The version 1 schema; version 2 moves servers under `mcp.servers`.
+    // The version 1 schema, which version 2 also reads beside `mcp.servers`.
     capabilities: &[
         (Feature::Stdio, documented!(OPENCODE)),
         (Feature::StdioCwd, documented!(OPENCODE)),

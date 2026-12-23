@@ -318,9 +318,7 @@ impl Definition {
         if let Some(hooks) = actual["hooks"].as_array_mut() {
             for hook in hooks {
                 if hook["agents"][0] == "opencode"
-                    && hook["plugin"].is_string()
-                    && let Some(adapter) = crate::agents::find("opencode")
-                    && hook["plugin"] == adapter.hook_group("")["source"]
+                    && crate::agents::opencode::generated_plugin(&hook["plugin"])
                     && let Some(current) = generated["hooks"].as_array().and_then(|hooks| {
                         hooks.iter().find(|entry| entry["agents"][0] == "opencode")
                     })
@@ -627,7 +625,11 @@ pub(in crate::review) fn prepare(
         ..existing
     };
     if current[0].is_some() && candidate.equivalent(&desired) {
-        desired.shared = candidate.shared;
+        // Setup the operator asked for also moves to the current plugin; an
+        // earlier one doesn't run in OpenCode 2.
+        desired.shared = selected
+            .and_then(|_| update_plugin(&candidate.shared, &desired.shared))
+            .unwrap_or(candidate.shared);
     } else {
         retain_optional_hooks(root, previous, &current, selected, &mut desired)?;
     }
@@ -640,6 +642,22 @@ pub(in crate::review) fn prepare(
         });
     }
     Ok(Some(desired))
+}
+
+/// `shared` with its earlier `OpenCode` plugin replaced by the one in
+/// `generated`, or `None` when it names no earlier plugin.
+fn update_plugin(shared: &str, generated: &str) -> Option<String> {
+    let parse = |text| crate::policy::parse::<serde_json::Value>(text).ok();
+    let (mut shared, generated) = (parse(shared)?, parse(generated)?);
+    let hook = shared["hooks"].as_array_mut()?.iter_mut().find(|hook| {
+        hook["agents"][0] == "opencode" && crate::agents::opencode::earlier_plugin(&hook["plugin"])
+    })?;
+    let current = generated["hooks"]
+        .as_array()?
+        .iter()
+        .find(|hook| hook["agents"][0] == "opencode")?;
+    hook["plugin"] = current["plugin"].clone();
+    crate::policy_files::render(&shared).ok()
 }
 
 fn retain_optional_hooks(

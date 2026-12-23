@@ -139,7 +139,7 @@ fn minimal_context() -> (tempfile::TempDir, Context) {
 }
 
 #[test]
-fn opencode_v2_file_refusal_blocks_setup_and_allows_v1_server_named_servers() {
+fn opencode_setup_keeps_version_2_servers_and_a_server_named_servers() {
     let (_temp, context) = minimal_context();
     let path = context.root.join("opencode.jsonc");
     let v2 =
@@ -149,11 +149,24 @@ fn opencode_v2_file_refusal_blocks_setup_and_allows_v1_server_named_servers() {
         agents: vec!["opencode".into()],
         ..Options::default()
     };
-    let error = prepare(&context, &options).err().expect("V2 file refused");
-    assert!(matches!(error, Error::InvalidSelection(_)));
-    assert!(error.to_string().contains("mcp.servers"), "{error}");
-    assert_eq!(fs::read_to_string(&path).unwrap(), v2);
+    prepare(&context, &options).unwrap().apply().unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("// OpenCode 2.x"), "{text}");
+    let file = crate::document::parse_json_value(&text, false).unwrap();
+    assert_eq!(file["mcp"]["servers"], json!({"example":{"type":"local"}}));
+    assert_eq!(file["mcp"][context.product.as_str()]["type"], "local");
 
+    // OpenCode 2 would use its own definition of the same name instead.
+    let (_temp, context) = minimal_context();
+    let path = context.root.join("opencode.jsonc");
+    let taken = v2.replace("example", &context.product);
+    fs::write(&path, &taken).unwrap();
+    let error = prepare(&context, &options).err().expect("name taken");
+    assert!(matches!(error, Error::Conflict(_)), "{error}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), taken);
+
+    let (_temp, context) = minimal_context();
+    let path = context.root.join("opencode.jsonc");
     let v1 = r#"{"mcp":{"servers":{"type":"local","command":["other"]}}}"#;
     fs::write(&path, v1).unwrap();
     let plan = prepare(&context, &options).unwrap();
@@ -162,9 +175,9 @@ fn opencode_v2_file_refusal_blocks_setup_and_allows_v1_server_named_servers() {
         review["version_requirements"][0]
             .as_str()
             .unwrap()
-            .contains("OpenCode 1.x")
+            .contains("select opencode explicitly")
     );
-    assert!(human(&review).contains("OpenCode 1.x"));
+    assert!(human(&review).contains("select opencode explicitly"));
     plan.apply().unwrap();
     let file: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(file["mcp"]["servers"]["command"], json!(["other"]));

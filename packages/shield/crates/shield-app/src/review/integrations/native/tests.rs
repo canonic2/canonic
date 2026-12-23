@@ -34,6 +34,37 @@ fn opencode_removal(root: &Path, installed: &Installation) -> Vec<Change> {
 }
 
 #[test]
+fn opencode_setup_keeps_the_order_of_permission_rules() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let binary = std::env::current_exe().unwrap();
+    std::fs::write(
+        root.path().join("opencode.json"),
+        r#"{"permission":{"bash":{"git status":"ask","git *":"allow"}}}"#,
+    )
+    .unwrap();
+    let ordered = || {
+        let text = std::fs::read_to_string(root.path().join("opencode.json")).unwrap();
+        text.find("git status").unwrap() < text.find("git *").unwrap()
+    };
+    let mut changes = Vec::new();
+    let installed = prepare(
+        root.path(),
+        "opencode",
+        None,
+        Some(&binary),
+        &[],
+        &mut changes,
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    files::publish(root.path(), &changes).unwrap();
+    assert!(ordered());
+    files::publish(root.path(), &opencode_removal(root.path(), &installed)).unwrap();
+    assert!(ordered());
+}
+
+#[test]
 fn opencode_borrows_exact_published_mcp_without_rewriting_or_removing_it() {
     let root = assert_fs::TempDir::new().unwrap();
     let binary = std::env::current_exe().unwrap();

@@ -1048,15 +1048,16 @@ fn prepare(
                 "A native destination has both file and entry owners".into(),
             ));
         }
-        if !document.whole
+        if key.key == ["mcp"]
             && item.is_some_and(|item| item.surfaces.iter().any(|host| host == "opencode"))
             && let Some(before) = document.before.as_deref()
-            && hosts::opencode_v2_file(before, *format)
+            && hosts::opencode_v2_defines(before, *format, &key.alias)
                 .map_err(|error| codec(&error, &key.destination))?
         {
-            return Err(Error::CapabilityUnavailable(
-                hosts::OPENCODE_V2_REFUSAL.into(),
-            ));
+            return Err(Error::OwnershipConflict(format!(
+                "OpenCode already defines a server named {} under mcp.servers in {}, which it would use instead; remove or rename it",
+                key.alias, key.destination
+            )));
         }
         let observed_value = observed(
             document.before.as_deref(),

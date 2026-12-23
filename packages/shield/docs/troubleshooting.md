@@ -113,7 +113,7 @@ session folder. Restart an older agent to load the current binary. Do not delete
 
 ## The agent does not seem to use Shield
 
-For OpenCode V1, a Shield MCP connection published by Hub does not install the
+For OpenCode, a Shield MCP connection published by Hub does not install the
 enforcement plugin. `shield status` and `shield doctor` report this as
 `mcp_only_integrations` with `plugin-not-registered`. Preview the plugin setup
 with `shield mcp setup --agent opencode --dry-run`, then run the same command

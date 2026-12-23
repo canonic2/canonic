@@ -9,6 +9,7 @@ use serde::Serialize;
 
 pub use self::entries::{EntryError, NativeConnection, NativeEnv, NativeOAuth, entry};
 pub use crate::agents::HOSTS as SURFACES;
+pub use crate::entries::{opencode_v2_defines, opencode_v2_file};
 
 /// Additional guidance shown when reviewing a project entry.
 #[must_use]
@@ -18,7 +19,7 @@ pub fn project_note(id: &str) -> Option<&'static str> {
 
 /// The catalog revision bound into candidates and receipts. Change it whenever
 /// a destination, encoding or capability claim changes.
-pub const REVISION: &str = "2026-12-11.1";
+pub const REVISION: &str = "2026-12-23.1";
 
 pub use crate::{Format, Scope, SurfaceFile as File};
 
@@ -153,17 +154,6 @@ pub fn get(id: &str) -> Option<&'static Surface> {
 /// Every catalog ID, in catalog order.
 pub fn ids() -> impl Iterator<Item = &'static str> {
     SURFACES.iter().map(|surface| surface.id)
-}
-
-pub const OPENCODE_V2_REFUSAL: &str = "This adapter writes OpenCode 1.x entries. Configure OpenCode 2.x servers under `mcp.servers` in OpenCode.";
-
-/// Recognize the V2 server map without confusing it with a V1 server named
-/// `servers`, whose `type` or `enabled` field has a scalar value.
-///
-/// # Errors
-/// Returns an error when the document cannot be decoded in the selected format.
-pub fn opencode_v2_file(source: &str, format: Format) -> crate::Result<bool> {
-    crate::entries::opencode_v2_file(source, format)
 }
 
 #[cfg(test)]

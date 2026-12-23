@@ -5,6 +5,7 @@
 use super::tests::fixture;
 use super::*;
 use crate::review::integrations::host_definition::HUB;
+use crate::review::integrations::setup::check_handed_over_plugin;
 use crate::review::integrations::{default_mode, status};
 
 fn meta(context: &Context) -> Value {
@@ -874,8 +875,8 @@ fn matches_direct_installation(root: &Path, written: &Value, allowed: &[String])
         if spec.id == "opencode" {
             assert_eq!(hook["events"], json!(["pre_tool_use", "post_tool_use"]));
             assert_eq!(
-                hook["plugin"]["sha256"],
-                "53dbf512adbf8c2dcd26ece837b7c4d50008cef0bbf02fcfde56656f359b031d"
+                hook["plugin"],
+                adapter.published_hook("").unwrap()["plugin"]
             );
             assert!(hook.get("command").is_none());
             continue;
@@ -1514,7 +1515,7 @@ fn setup_and_publish_prefix_rules(context: &Context) {
 }
 
 #[test]
-fn opencode_hub_published_plugin_is_recognized_and_direct_handover_works() {
+fn opencode_hub_published_plugin_is_recognized() {
     let (root, context) = fixture();
     hub_project(root.path());
     let registered = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
@@ -1526,10 +1527,10 @@ fn opencode_hub_published_plugin_is_recognized_and_direct_handover_works() {
         .find(|hook| hook["agents"] == json!(["opencode"]))
         .unwrap();
     assert_eq!(hook["events"], json!(["pre_tool_use", "post_tool_use"]));
-    assert_eq!(hook["plugin"]["adapter"], "shield-opencode-v1");
+    assert_eq!(hook["plugin"]["adapter"], "shield-opencode-v2");
     let group = crate::agents::find("opencode").unwrap().hook_group("");
     let plugin = group["source"].as_str().unwrap();
-    assert!(plugin.starts_with("// Shield owned OpenCode V1 plugin; protocol 1.\n"));
+    assert!(plugin.starts_with("// Shield owned OpenCode plugin; protocol 1.\n"));
 
     // Direct OpenCode registration is refused while Hub's definition covers OpenCode.
     let refused = prepare(root.path(), &meta(&context), choice(&["opencode"]))
@@ -1593,14 +1594,32 @@ fn opencode_hub_published_plugin_is_recognized_and_direct_handover_works() {
     assert_eq!(opencode_row["status"], "degraded", "{report}");
     assert_eq!(report["repair_needed"], true, "{report}");
     assert_eq!(fs::read_to_string(&plugin_path).unwrap(), tampered);
+}
 
-    // Direct-to-Hub handover drops direct registration and keeps the portable plugin in place.
+#[test]
+fn direct_opencode_setup_hands_its_current_plugin_over_to_hub() {
+    let group = crate::agents::find("opencode").unwrap().hook_group("");
+    let plugin = group["source"].as_str().unwrap();
     let (root, context) = fixture();
     hub_project(root.path());
     setup(&context, choice(&["opencode"])).unwrap();
     let direct_plugin =
         fs::read_to_string(root.path().join(".opencode/plugins/shield.js")).unwrap();
     assert_eq!(direct_plugin, plugin);
+    let mut direct = registration(&meta(&context)).unwrap().unwrap();
+    let opencode = ["opencode".to_owned()];
+    check_handed_over_plugin(Some(&direct), &opencode).unwrap();
+    for group in direct
+        .agents
+        .get_mut("opencode")
+        .unwrap()
+        .groups
+        .values_mut()
+    {
+        group["source"] = json!("// earlier plugin");
+    }
+    let outdated = check_handed_over_plugin(Some(&direct), &opencode).unwrap_err();
+    assert!(outdated.to_string().contains("--agent opencode"));
     let handover = setup(&context, choice(&["hub"])).unwrap();
     assert_eq!(handover.handed_over, ["opencode"]);
     assert!(
@@ -1614,6 +1633,37 @@ fn opencode_hub_published_plugin_is_recognized_and_direct_handover_works() {
         fs::read_to_string(root.path().join(".opencode/plugins/shield.js")).unwrap(),
         plugin
     );
+}
+
+#[test]
+fn hub_setup_moves_an_earlier_opencode_plugin_to_the_current_one() {
+    let (root, context) = fixture();
+    hub_project(root.path());
+    setup(&context, choice(&["hub"])).unwrap();
+    let path = root.path().join(HUB.path);
+    let read = || -> Value { crate::policy::parse(&fs::read_to_string(&path).unwrap()).unwrap() };
+    let current = read();
+    let mut earlier = current.clone();
+    let hooks = earlier["hooks"].as_array_mut().unwrap();
+    hooks.retain(|hook| hook["agents"] != json!(["copilot-cli"]));
+    let hook = hooks
+        .iter_mut()
+        .find(|hook| hook["agents"] == json!(["opencode"]))
+        .unwrap();
+    hook["plugin"] = json!({"adapter":"shield-opencode-v1","sha256":"53dbf512adbf8c2dcd26ece837b7c4d50008cef0bbf02fcfde56656f359b031d"});
+    fs::write(&path, crate::policy_files::render(&earlier).unwrap()).unwrap();
+
+    setup(&context, choice(&["hub"])).unwrap();
+    let updated = read();
+    let mut expected = current;
+    expected["hooks"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|hook| hook["agents"] != json!(["copilot-cli"]));
+    assert_eq!(updated, expected);
+    let bytes = fs::read(&path).unwrap();
+    setup(&context, choice(&["hub"])).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
 }
 
 /// Pretty JSON with every object's keys in reverse order, as another writer

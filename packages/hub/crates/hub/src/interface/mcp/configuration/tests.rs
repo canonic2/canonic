@@ -1223,7 +1223,7 @@ fn installation_hints_skip_hosts_that_need_a_version_or_scope_choice() {
     assert_eq!(review["agents"], json!(["gemini"]));
     let skips = review["agents_skipped"].as_array().unwrap();
     for (id, reason) in [
-        ("opencode", "OpenCode 1.x"),
+        ("opencode", "select opencode explicitly"),
         ("augment-cli", "Auggie 1.x prerelease"),
         ("cline-cli", "configure this host manually"),
     ] {
@@ -1243,21 +1243,27 @@ fn installation_hints_skip_hosts_that_need_a_version_or_scope_choice() {
 }
 
 #[test]
-fn publication_refuses_an_opencode_v2_file_even_with_explicit_selection() {
+fn publication_adds_servers_beside_an_opencode_2_map() {
     let fresh = Fresh::new();
     let path = fresh.root.path.join("opencode.json");
-    let v2 = r#"{"mcp":{"servers":{}}}"#;
+    let v2 = r#"{"mcp":{"servers":{"example":{"type":"local","command":["other"]}}}}"#;
     fs::write(&path, v2).unwrap();
     let args = SetupArgs {
         agents: vec!["opencode".into()],
         ..SetupArgs::default()
     };
-    let error = commands::prepare(&fresh.cli, &args, &fresh.environment, no_agents, None)
-        .err()
-        .expect("V2 file refused");
-    assert_eq!(error.code(), "capability_unavailable");
-    assert!(error.to_string().contains("mcp.servers"));
-    assert_eq!(fs::read_to_string(path).unwrap(), v2);
+    let Prepared::Publish(publication) =
+        commands::prepare(&fresh.cli, &args, &fresh.environment, no_agents, None).unwrap()
+    else {
+        panic!("expected publish");
+    };
+    publication.apply(&fresh.environment).unwrap();
+    let file: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+        file["mcp"]["servers"]["example"]["command"],
+        json!(["other"])
+    );
+    assert!(file["mcp"].as_object().unwrap().len() > 1, "{file}");
 }
 
 #[test]

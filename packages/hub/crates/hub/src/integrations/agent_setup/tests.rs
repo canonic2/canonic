@@ -4,18 +4,24 @@ use serde_json::{Value, json};
 use std::fs;
 
 #[test]
-fn own_server_setup_refuses_an_opencode_v2_file() {
+fn own_server_setup_keeps_opencode_2_servers() {
     let (_temp, context) = fixture();
     let path = context.root.join("opencode.jsonc");
     let v2 =
         "{\n  // OpenCode 2.x\n  \"mcp\": {\"servers\": {\"example\": {\"type\": \"local\"}}}\n}\n";
     fs::write(&path, v2).unwrap();
     let selected = options(&["opencode"]);
-    let error = prepare(&context, &selected).err().expect("V2 file refused");
-    assert!(error.to_string().contains("mcp.servers"));
-    assert_eq!(fs::read_to_string(&path).unwrap(), v2);
+    prepare(&context, &selected).unwrap().apply().unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("\"servers\": {\"example\": {\"type\": \"local\"}}"),
+        "{text}"
+    );
+    assert!(text.contains(&format!("\"{}\"", context.product)), "{text}");
 
-    // A V1 server named `servers` is still a valid, unrelated server.
+    // A server named `servers` is a valid, unrelated server.
+    let (_temp, context) = fixture();
+    let path = context.root.join("opencode.jsonc");
     let v1 = r#"{"mcp":{"servers":{"type":"local","command":["other"]}}}"#;
     fs::write(&path, v1).unwrap();
     prepare(&context, &selected).unwrap().apply().unwrap();
@@ -257,11 +263,11 @@ fn discovery_defaults_follow_catalog_scope_and_explicit_intent() {
             review["version_requirements"][0]
                 .as_str()
                 .unwrap()
-                .contains("OpenCode 1.x")
+                .contains("select opencode explicitly")
         );
         let choice = canonic_agent_kit::PreparationSession::new(&context, scope, workflow::POLICY)
             .inspect("opencode", false);
-        assert!(choice.detail.contains("OpenCode 1.x"));
+        assert!(choice.detail.contains("select opencode explicitly"));
     }
     assert_eq!(
         detection::defaults_on_path(&context, &Options::default(), &[]),

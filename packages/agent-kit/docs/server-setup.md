@@ -150,7 +150,7 @@ is written.
 
 The host catalog covers Claude Code, Codex, Copilot in VS Code and its CLI,
 Cursor, Gemini CLI, Antigravity CLI (`agy`), Kilo Code, Kiro, Kimi Code,
-OpenCode (1.x, explicit), Qwen Code, Amp, Factory Droid, Windsurf, Cline,
+OpenCode (explicit), Qwen Code, Amp, Factory Droid, Windsurf, Cline,
 Augment (and Auggie CLI 1.x project scope, explicit) and Goose. Unsupported
 automatic scopes return a manual-setup reason.
 

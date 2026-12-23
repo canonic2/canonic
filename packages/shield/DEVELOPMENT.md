@@ -613,7 +613,7 @@ campaigns; do not replace the binary while registrations pin it.
 The fixture is excluded unless this explicit target selects its host, so the
 ordinary SDK suite does not add this native campaign. Prepared fixtures alone
 are not installed-host acceptance evidence. Interactive Ask acceptance/cancel,
-other platforms, OpenCode V2 and hook/plugin startup failure protection remain
+other platforms, OpenCode 2 and hook/plugin startup failure protection remain
 separate targets and limits.
 
 Run Cargo from this package, so rustup selects the pinned toolchain.

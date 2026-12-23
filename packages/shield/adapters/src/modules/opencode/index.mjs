@@ -1,4 +1,5 @@
-// Shield's owned OpenCode V1 plugin. Tool execution remains with the host.
+// Shield's owned OpenCode plugin. Tool execution remains with the host.
+// OpenCode 1 calls `server`; OpenCode 2 calls `setup`.
 import { transport } from '../process-transport/index.mjs';
 import { parseJSON } from '../enforcement-response/json.mjs';
 import { isAbsolute } from 'node:path';
@@ -31,40 +32,122 @@ function immutable(value) {
   return value;
 }
 
-export default async function shieldPlugin(context) {
-  if (!object(context) || !text(context.directory,4096) || !isAbsolute(context.directory)) throw Error('Shield requires an absolute OpenCode instance directory');
-  const directory = context.directory;
-  const request = async (event,input,args) => {
+// Runs one Shield check for an instance directory. `extra` carries the fields
+// only OpenCode 2 supplies.
+function checker(directory) {
+  if (!text(directory,4096) || !isAbsolute(directory)) throw Error('Shield requires an absolute OpenCode instance directory');
+  return async (event,input,args,extra={}) => {
     if (!object(input) || !text(input.tool,256) || !text(input.sessionID,4096) || !input.sessionID
       || !text(input.callID,4096) || !input.callID || !object(args)) throw Error('Invalid OpenCode tool context');
     // Config callbacks are mutable and do not prove the host's eventual shell
     // launch. Bash/Zsh also source startup state before evaluating the source.
-    const envelope = {protocol_version:VERSION,hook_event_name:event,cwd:directory,tool:input.tool,sessionID:input.sessionID,callID:input.callID,arguments:args,shell:null};
+    const envelope = {protocol_version:VERSION,hook_event_name:event,cwd:directory,tool:input.tool,sessionID:input.sessionID,callID:input.callID,arguments:args,shell:null,...extra};
     const bytes = Buffer.from(JSON.stringify(envelope));
     if (bytes.length > 8*1024*1024) throw Error('OpenCode tool input exceeds Shield limit');
     const captured = parseJSON(bytes);
     const result = await transport({binary:'shield',args:['__internal','native-hook','--project',directory,'--agent','opencode','--event',event],timeoutMs:10_000,input:bytes,expected:{event}},reply);
     return {result,args:captured.arguments};
   };
+}
+
+async function before(check,...call) {
+  try { return await check('tool.execute.before',...call); }
+  catch { throw Error('Shield could not verify this OpenCode request. Diagnose the project before retrying.'); }
+}
+
+// Optional observation failure cannot change or pretend to undo the tool
+// result. The core retains missing completion/correlation evidence.
+async function after(check,...call) {
+  try { await check('tool.execute.after',...call); }
+  catch { console.error('Shield completion history unavailable; outcome remains unverified.'); }
+}
+
+// Later host plugins share this object. Bind execution to the evaluated
+// snapshot; subsequent transforms must throw or leave it intact.
+const bind = (target,key,args) => Object.defineProperty(target,key,{value:immutable(args),enumerable:true,writable:false,configurable:false});
+
+async function server(context) {
+  const check = checker(context?.directory);
   return {
     'tool.execute.before': async (input,output) => {
       if (HARMLESS.has(input?.tool)) return;
-      let captured;
-      try { captured = await request('tool.execute.before',input,output?.args); }
-      catch { throw Error('Shield could not verify this OpenCode request. Diagnose the project before retrying.'); }
-      const {result,args} = captured;
+      const {result,args} = await before(check,input,output?.args);
       if (result === null) return;
       if (result.decision !== 'allow') throw Error(result.reason || 'Shield withheld this request; native approval is unavailable.');
-      // Later host plugins share this output object. Bind execution to the
-      // evaluated snapshot; subsequent transforms must throw or leave it intact.
-      Object.defineProperty(output,'args',{value:immutable(args),enumerable:true,writable:false,configurable:false});
+      bind(output,'args',args);
     },
     'tool.execute.after': async input => {
-      if (HARMLESS.has(input?.tool)) return;
-      // Optional observation failure cannot change or pretend to undo the tool
-      // result. The core retains missing completion/correlation evidence.
-      try { await request('tool.execute.after',input,input?.args); }
-      catch { console.error('Shield completion history unavailable; outcome remains unverified.'); }
+      if (!HARMLESS.has(input?.tool)) await after(check,input,input?.args);
     },
   };
 }
+
+// The OpenCode 2 tools Shield decides from their own input. The host then
+// passes them to the permission hook, where an Ask becomes its prompt.
+const CHECKED = new Set(['shell','read','write','edit','glob','grep','webfetch','websearch']);
+// Other tools, such as `patch` and scripts run by `execute`, are decided from
+// the files and addresses the permission hook reports for them.
+const REPORTED = {
+  edit: path => ['write',{path,content:''}],
+  read: path => ['read',{path}],
+  webfetch: url => ['webfetch',{url}],
+};
+
+async function setup(context) {
+  // Later OpenCode 1 releases also call `setup`, without the version 2 context;
+  // `server` covers them.
+  if (context?.location === undefined) return;
+  const check = checker(context.location.directory);
+  const asks = new Map();
+  const unchecked = new Set();
+  let reports = 0;
+  // Sessions share this plugin, and their call IDs can repeat.
+  const key = (session,id) => JSON.stringify([session,id]);
+  const details = event => {
+    const {namespace} = event.info?.options ?? {};
+    return {host_version:2,...(namespace === undefined ? {} : {mcp:{alias:namespace,tool:event.info.name}})};
+  };
+  const call = event => ({tool:event?.tool,sessionID:event?.sessionID,callID:event?.id});
+
+  await context.tool.hook('execute.before', async event => {
+    const id = key(event?.sessionID,event?.id);
+    const extra = details(event);
+    const checked = CHECKED.has(event.tool);
+    if (!checked && extra.mcp === undefined) { unchecked.add(id); return; }
+    const {result,args} = await before(check,call(event),event.input,extra);
+    if (result?.decision === 'deny') throw Error(result.reason || 'Shield withheld this request.');
+    if (result?.decision === 'ask') asks.set(id,{session:event.sessionID,action:event.tool === 'write' ? 'edit' : event.tool,script:event.codemode === true,reason:result.reason});
+    if (checked || result !== null) bind(event,'input',args);
+  });
+
+  await context.permission.hook('evaluate', async event => {
+    // A call outside the project is evaluated twice; decide once, on the call.
+    if (event.effect === 'deny' || event.action === 'external_directory') return;
+    const id = key(event.sessionID,event.source?.id);
+    // Calls from a script carry the script's ID here instead of their own.
+    const ask = asks.get(id) ?? (unchecked.has(id) ? [...asks.values()].find(ask => ask.script && ask.session === event.sessionID && ask.action === event.action) : undefined);
+    let {effect,message} = ask ? {effect:'ask',message:ask.reason} : event;
+    const request = REPORTED[event.action];
+    if (request && unchecked.has(id)) {
+      try {
+        for (const resource of event.resources) {
+          const [tool,args] = request(resource);
+          const {result} = await before(check,{tool,sessionID:event.sessionID,callID:`${event.source.id}:${++reports}`},args,{host_version:2});
+          if (result === null || result.decision === 'allow') continue;
+          ({decision:effect,reason:message} = result);
+          if (effect === 'deny') break;
+        }
+      } catch (error) { effect = 'deny'; message = error.message; }
+    }
+    if (effect !== event.effect) { event.effect = effect; event.message = message; }
+  });
+
+  await context.tool.hook('execute.after', async event => {
+    const id = key(event?.sessionID,event?.id);
+    asks.delete(id);
+    if (unchecked.delete(id)) return;
+    await after(check,call(event),event?.input,{...details(event),failed:event?.status === 'error'});
+  });
+}
+
+export default {id:'shield',setup,server};

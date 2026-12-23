@@ -112,7 +112,8 @@ pub(super) fn planned(path: &str, before: Option<&str>, after: Option<String>) -
     let (Some(before), Some(text)) = (before, after.as_deref()) else {
         return after;
     };
-    if !shared_json(path) || before == text {
+    // OpenCode applies the last matching permission, so its key order counts.
+    if !(shared_json(path) || path == "opencode.json") || before == text {
         return after;
     }
     let (Ok(Some(old)), Ok(Some(new))) = (document(Some(before)), document(Some(text))) else {
