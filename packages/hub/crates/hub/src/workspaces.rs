@@ -617,13 +617,25 @@ pub(crate) fn command_waiting(
                 },
         } => return client::agent_terminal::control::answer(&root, execution, question, option),
         Command::Agent { command } => {
-            if let crate::features::agents::api::Command::Start { tags, .. } = command
-                && !tags.is_empty()
+            if let crate::features::agents::api::Command::Start {
+                tags,
+                resume,
+                end_on_done,
+                ..
+            } = command
             {
-                return Err(Error::new(
-                    "invalid_arguments",
-                    "Launch tags are supported for Hub-managed terminals and foreground relays",
-                ));
+                if !tags.is_empty() {
+                    return Err(Error::new(
+                        "invalid_arguments",
+                        "Launch tags are supported for Hub-managed terminals and foreground relays",
+                    ));
+                }
+                if resume.is_some() || *end_on_done {
+                    return Err(Error::new(
+                        "invalid_arguments",
+                        "resume and end_on_done are supported only for a terminal Hub opens itself: use macOS, omit host and name an agent kind Hub can start",
+                    ));
+                }
             }
             let (name, mut input) = command.input()?;
             input.project = Some(project.root.clone());

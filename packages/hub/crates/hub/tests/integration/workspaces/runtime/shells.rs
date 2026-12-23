@@ -1527,6 +1527,183 @@ fn claude_terminal_messages_respect_prompt_setting_and_reports_notify_the_owner(
     assert!(client.close().success());
 }
 
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one conversation's completion, resume and refusals"
+)]
+fn a_one_shot_claude_terminal_ends_on_done_and_its_conversation_resumes() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let tools = runtime.manager.temp().join("tools");
+    let sessions = runtime.manager.temp().join("claude/projects/acme");
+    fs::create_dir(&tools).unwrap();
+    fs::create_dir_all(&sessions).unwrap();
+    // Saves the conversation its arguments name, then answers one pasted turn
+    // with a done report and returns to an idle prompt without exiting.
+    let claude = tools.join("claude");
+    fs::write(
+        &claude,
+        format!(
+            concat!(
+                "#!/bin/sh\n",
+                "for word in \"$@\"; do\n",
+                "  case \"$option\" in --session-id|--resume)\n",
+                "    printf '%s %s\\n' \"$option\" \"$word\" >> launches\n",
+                "    printf '{{\"type\":\"user\",\"cwd\":\"%s\"}}\\n' \"$PWD\" > '{sessions}'/\"$word.jsonl\"\n",
+                "  esac\n",
+                "  option=$word\n",
+                "done\n",
+                "idle() {{ printf '\\033[2J\\033[H> \\r\\n  ? for shortcuts'; }}\n",
+                "idle\n",
+                "IFS= read -r line\n",
+                // Reports carry whole seconds, and this one must follow the message.
+                "/bin/sleep 1.1\n",
+                "HUB_TEST_USER_DIR='{user}' '{hub}' agent report done finished >/dev/null || exit 9\n",
+                "idle\n",
+                "while true; do /bin/sleep 1; done\n",
+            ),
+            sessions = sessions.display(),
+            user = crate::workspaces::user_dir(&runtime.manager.root).display(),
+            hub = env!("CARGO_BIN_EXE_hub"),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    let connect = || {
+        Client::start_with_env(
+            &runtime.manager.root,
+            &runtime.manager.checkout,
+            &[
+                ("PATH", &format!("{}:/usr/bin:/bin", tools.display())),
+                (
+                    "CLAUDE_CONFIG_DIR",
+                    runtime.manager.temp().join("claude").to_str().unwrap(),
+                ),
+            ],
+        )
+    };
+    let mut client = connect();
+    let mut other = connect();
+    let send = |client: &mut Client, execution: &str| {
+        await_agent_terminal_page(client, execution, |page| {
+            terminal_output_contains(page, "for shortcuts")
+        });
+        // The screen must stay unchanged for a second before input is allowed.
+        std::thread::sleep(Duration::from_millis(1200));
+        let sent = client.call(
+            "agent_message",
+            json!({"agent":execution,"prompt":"Run the tests"}),
+        );
+        assert_eq!(sent["data"]["outcome"], "delivered", "{sent}");
+    };
+    let started = client.call("agent_start", json!({"kind":"claude","end_on_done":true}));
+    assert_eq!(started["data"]["lifetime"], "until_done", "{started}");
+    let first = started["data"]["execution"].as_str().unwrap().to_owned();
+    send(&mut client, &first);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let ended = loop {
+        let shown = client.call("agent_show", json!({"agent":first}));
+        let agent = shown["data"]["agent"].clone();
+        if agent["ended"] == true {
+            break agent;
+        }
+        assert!(Instant::now() < deadline, "{shown}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(ended["reason"], "completed", "{ended}");
+    assert_eq!(ended["state"], "succeeded", "{ended}");
+    assert_eq!(
+        ended["resume_tool"]["arguments"]["resume"], first,
+        "{ended}"
+    );
+
+    assert!(
+        ended["resume_command"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!(
+                "agent start claude -w {} --resume {first}",
+                ended["workspace_id"].as_str().unwrap()
+            )),
+        "{ended}"
+    );
+
+    // The hint starts a terminal in the same conversation, for only one of two
+    // connections that ask at once. It is reusable, so the same report leaves
+    // it open.
+    let resume = ended["resume_tool"]["arguments"].clone();
+    let requests = [&mut client, &mut other].map(|c| c.request("agent_start", resume.clone()));
+    let mut resumed = client.result(requests[0]);
+    let mut busy = other.result(requests[1]);
+    if resumed["ok"] != true {
+        std::mem::swap(&mut client, &mut other);
+        std::mem::swap(&mut resumed, &mut busy);
+    }
+    assert_eq!(resumed["data"]["lifetime"], "reusable", "{resumed}");
+    let second = resumed["data"]["execution"].as_str().unwrap().to_owned();
+    assert_eq!(busy["error"]["code"], "agent_session_running", "{busy}");
+    assert_eq!(busy["error"]["context"]["execution"], second, "{busy}");
+    send(&mut client, &second);
+    let read_launches = || {
+        let launches = fs::read_to_string(runtime.manager.checkout.join("launches")).unwrap();
+        launches.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let launches = read_launches();
+    let session = launches[0].strip_prefix("--session-id ").unwrap();
+    assert_eq!(launches[1..], [format!("--resume {session}")]);
+    await_messages(&runtime, |messages| {
+        messages
+            .iter()
+            .any(|message| message["execution_id"] == second && message["kind"] == "done")
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    let shown = client.call("agent_show", json!({"agent":second}));
+    assert_eq!(shown["data"]["agent"]["state"], "running", "{shown}");
+    let stopped = client.call("process_stop", json!({"execution":second}));
+    assert_eq!(stopped["ok"], true, "{stopped}");
+
+    // A Claude Code someone else runs in the workspace also holds it.
+    let mut held = Command::new(env!("CARGO_BIN_EXE_hub"))
+        .envs(scope_env(&runtime.manager.root))
+        .current_dir(&runtime.manager.checkout)
+        .args(["process", "exec", "--"])
+        .arg(&claude)
+        .args(["--resume", session])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while read_launches().len() < 3 {
+        assert!(Instant::now() < deadline, "the program never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let busy = client.call("agent_start", resume.clone());
+    assert_eq!(busy["error"]["code"], "agent_session_running", "{busy}");
+    let holder = busy["error"]["context"]["execution"].clone();
+    let stopped = client.call("process_stop", json!({"execution":holder}));
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    held.wait().unwrap();
+
+    // A conversation Claude Code no longer has, or saved elsewhere, is refused.
+    let saved = sessions.join(format!("{session}.jsonl"));
+    fs::write(&saved, "{\"type\":\"user\",\"cwd\":\"/srv/other\"}\n").unwrap();
+    let elsewhere = client.call("agent_start", json!({"kind":"claude","resume":session}));
+    assert_eq!(
+        elsewhere["error"]["code"], "agent_session_elsewhere",
+        "{elsewhere}"
+    );
+    fs::remove_file(&saved).unwrap();
+    let missing = client.call("agent_start", resume);
+    assert_eq!(
+        missing["error"]["code"], "agent_session_missing",
+        "{missing}"
+    );
+    assert!(client.close().success());
+    assert!(other.close().success());
+}
+
 /// A Codex that waits for one pasted turn, reports it through Hub and stays
 /// open, on a PATH that finds it first.
 fn codex_turn_fixture(runtime: &Runtime) -> String {

@@ -256,6 +256,8 @@ fn execute_cli(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
             host: None,
             background,
             tags,
+            resume,
+            end_on_done,
             ..
         } = command
         && workspaces::client::agent_terminal::detached::supported(kind)
@@ -283,6 +285,8 @@ fn execute_cli(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
                 request_id: input.request_id,
                 config: cli.config.clone(),
                 tags: features::tracing::tags_from_flags(tags)?,
+                resume: resume.clone(),
+                end_on_done: *end_on_done,
             },
         )?;
         return Ok((result, None));

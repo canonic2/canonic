@@ -208,6 +208,7 @@ impl Terminal {
         {
             let mut state = self.state();
             state.interrupted = Some(Instant::now());
+            state.lifetime.take_over("interrupted");
             state
                 .journal
                 .push(Event::new("agent.interrupted", Source::Terminal, json!({})));
@@ -273,6 +274,7 @@ impl Terminal {
             )?;
         }
         self.highlight(&input, asked, question.options.len(), target)?;
+        self.state().lifetime.take_over("newer_turn");
         input.press(ENTER)?;
         let gone = |state: &State| {
             self.question(state)

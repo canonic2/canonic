@@ -2076,6 +2076,8 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
         }));
         let arguments = arguments_of(launch);
         assert!(arguments.contains(" -p "), "{arguments}");
+        // Hub names the conversation only for terminals, which can resume it.
+        assert!(!arguments.contains("--session-id"), "{arguments}");
         assert_eq!(
             arguments.contains("--permission-mode auto"),
             mode == "auto",

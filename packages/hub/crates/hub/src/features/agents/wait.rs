@@ -312,6 +312,14 @@ pub(crate) fn result(
     {
         result["reason"] = json!(reason);
     }
+    // Whether the caller still has to stop the terminal.
+    if snapshot["lifetime"] == "until_done" {
+        for field in ["lifetime", "lifetime_state", "lifetime_reason"] {
+            if !snapshot[field].is_null() {
+                result[field] = snapshot[field].clone();
+            }
+        }
+    }
     if current(snapshot) == "attention"
         && milestone
             .is_none_or(|event| event["type"] == "agent.needs_input" && event["resolved"] != true)

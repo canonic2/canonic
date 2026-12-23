@@ -27,12 +27,14 @@ presents an `unverified` one as available.
 | Kind | Available | Unverified | Everything else |
 | --- | --- | --- | --- |
 | `codex` | `terminal_launch`, `terminal_message`, `terminal_resume`; `inspect` and `reconcile` with a connected control socket | `start`, `turn_start`, `turn_message`, `archive` | `inspect` and `reconcile` are `unavailable` without a socket |
-| `claude` | `terminal_launch`, `terminal_message` | | `unsupported`: Hub receives no Claude Code thread identity |
+| `claude` | `terminal_launch`, `terminal_message`, `terminal_resume` | | `unsupported` |
 | `gemini`, `agy`, `copilot-cli`, `opencode` | `terminal_launch` | | `unsupported` for host threads; foreground `agent_run` uses ACP over stdio |
 | Another agent ID, such as `qwen` | `terminal_launch`: a Hub shell in the checkout | | `unsupported` |
 
 `terminal_message` means Hub can send a new prompt to that agent's terminal
 while it waits for input; see [Message an agent terminal](#message-an-agent-terminal).
+`terminal_resume` means an earlier conversation can continue in a new terminal;
+see [Resume a Claude Code agent](#resume-a-claude-code-agent).
 
 On macOS, `hub agent start` can open a Hub-owned terminal for local Claude Code,
 Codex, Gemini CLI (`gemini`), Antigravity CLI (`agy`), GitHub Copilot CLI (`copilot-cli`) or OpenCode
@@ -53,6 +55,7 @@ For fire-and-forget work, skip continuous watching. If you need a final result
 or blocker, ask the child to record it in the [task messages](#hear-from-an-agent).
 Keep the originating MCP connection open while you need the terminal. Closing
 it stops the execution. The starting connection can call `agent_stop` with the execution ID.
+For one piece of work, let Hub [end the terminal when the agent is done](#end-a-terminal-when-its-agent-is-done).
 
 To check whether the agent got past startup or what it is doing,
 [read its terminal](#read-an-agents-terminal). Use the returned
@@ -555,6 +558,9 @@ which can also return a manual launch command.
   `agent_capability`.
 - `--host HOST` names a running host for adapters that connect to one, such as
   Codex's `unix:///absolute/path/control.sock`. Hub never guesses a socket.
+- `--end-on-done`, with `--background`, ends the terminal
+  [when its agent is done](#end-a-terminal-when-its-agent-is-done).
+- `--resume ID` [continues an earlier Claude Code conversation](#resume-a-claude-code-agent).
 - `--request-id ID` (32 lowercase hexadecimal digits) identifies a retry.
   Local starts with the same ID and inputs return the same live terminal when
   available. If a retry returns `terminal_busy`, retry after startup or
@@ -563,6 +569,69 @@ which can also return a manual launch command.
 Starting refuses while the workspace is preparing, closing or removed.
 The managed host adapter also refuses to start work when the task is complete
 or cancelled.
+
+### End a terminal when its agent is done
+
+An agent terminal stays open after its agent reports `done`, so you can give it
+more work. For a single piece of work, ask Hub to end it instead:
+
+```sh
+hub agent start claude --background --end-on-done --prompt 'Fix the failing API tests, then report done with hub agent report'
+```
+
+MCP clients pass `end_on_done: true` to `agent_start`. Hub ends the terminal
+once the agent's own `done` report is saved in the task and the turn that made
+it has settled. The execution then shows `succeeded` with the reason
+`completed`, and the report stays in the [task messages](#hear-from-an-agent).
+
+Ask the agent to put its result in the report: output from a terminal that
+`hub agent start` opened can't be read a few seconds after it ends. Have it
+finish background work first too, because that work ends with the terminal.
+
+The start result's `lifetime` is `reusable` or `until_done`. For an
+`until_done` terminal, `hub agent show` and `agent_wait` also give
+`lifetime_state`: `waiting` for a done report, `settling` while the reporting
+turn finishes, or `ending`. When a done report didn't end the terminal,
+`lifetime_reason` says why:
+
+| `lifetime_reason` | What happened |
+| --- | --- |
+| `newer_turn` | A message or an answer gave the agent more work. |
+| `newer_report` | The agent then reported a question or a blocker. |
+| `interrupted` | Someone interrupted the agent. |
+| `operator_attached` | Someone attached to the terminal. |
+| `capture_paused` | Hub couldn't see the terminal after a private attachment. |
+| `stop_failed` | Hub couldn't stop the execution. Stop it yourself. |
+| `turn_not_observable` | Hub can't tell when this kind of agent finishes a turn, so it never ends the terminal. Stop it yourself. |
+
+Except for `turn_not_observable`, the agent's next `done` report can still end
+the terminal. Hub can observe the turns of Claude Code and Codex.
+
+### Resume a Claude Code agent
+
+On macOS, continue the conversation of a Claude Code terminal that ended. Run
+this in the agent's workspace, or select it with `-w`:
+
+```sh
+hub agent start claude --resume EXECUTION
+hub agent start claude --background --resume EXECUTION --prompt 'Now add the tests'
+```
+
+MCP clients pass the execution ID as `resume` to `agent_start`.
+`hub agent show EXECUTION` prints the command. `agent_show` returns it as
+`resume_command`, with the matching MCP call in `resume_tool`. The conversation opens in a new terminal, with its own execution
+ID, that you can read and message like any other. It uses the workspace's
+current settings and permission mode.
+
+You can also pass a Claude Code session ID, for a conversation that Hub didn't
+start in the same checkout.
+
+| Error | What to do |
+| --- | --- |
+| `agent_session_running` | A terminal in the workspace still has the conversation open. Continue there, or stop that `execution` first. |
+| `agent_session_missing` | Hub has no record of the session, or Claude Code saved no conversation for it. Check the ID, or start a new agent. |
+| `agent_session_elsewhere` | The conversation belongs to another workspace or folder. Resume it there. |
+| `agent_capability` | Only Claude Code terminals resume this way. For Codex, use `codex resume`. |
 
 ### When the checkout isn't set up yet
 

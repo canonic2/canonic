@@ -56,9 +56,20 @@ fn capability_matrix_never_claims_unaccepted_host_effects() {
             "unsupported"
         };
         assert_eq!(caps["terminal_message"].status, message, "{kind}");
+        assert_eq!(
+            caps.get("terminal_resume")
+                .is_some_and(|capability| capability.status == "available"),
+            kind == "claude",
+            "{kind}"
+        );
         assert!(
             caps.iter()
-                .filter(|(name, _)| !matches!(**name, "terminal_launch" | "terminal_message"))
+                .filter(|(name, _)| {
+                    !matches!(
+                        **name,
+                        "terminal_launch" | "terminal_message" | "terminal_resume"
+                    )
+                })
                 .all(|(_, capability)| capability.status == "unsupported"),
             "{kind}"
         );

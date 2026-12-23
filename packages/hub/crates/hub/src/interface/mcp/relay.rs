@@ -603,10 +603,8 @@ impl Runs {
             workspace,
             kind,
             model,
-            prompt: None,
             request_id: Some(execution),
-            config: None,
-            tags: Tags::default(),
+            ..Start::default()
         };
         let child = Run::start(&root, &start, prompt, resume, measurement, tags, stop)
             .map_err(|error| with_notice(error, notice.as_ref()))?;

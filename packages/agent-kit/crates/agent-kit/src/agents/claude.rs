@@ -98,6 +98,10 @@ pub fn claude_rule(product: &str, tool: &str) -> String {
 #[cfg(feature = "terminal")]
 fn capabilities(connected: bool) -> crate::terminal::Capabilities {
     let mut capabilities = crate::terminal::launch_capabilities(connected);
+    capabilities.insert("terminal_resume", crate::terminal::Capability {
+        status: "available",
+        reason: "A new terminal can continue a conversation Claude Code saved for the same folder.",
+    });
     capabilities.insert("terminal_message", crate::terminal::Capability {
         status: "available",
         reason: "A terminal can receive a new turn only while its output shows Claude Code waiting for input.",
