@@ -43,7 +43,15 @@ pub(crate) fn text(value: &Value, nonempty: bool) -> Result<(), Error> {
     }
     fields(
         value,
-        &["exact", "prefix", "one_of", "regex", "glob", "not"],
+        &[
+            "exact",
+            "prefix",
+            "one_of",
+            "regex",
+            "glob",
+            "not",
+            "ignore_case",
+        ],
     )?;
     let object = value.as_object().ok_or(Error::Syntax)?;
     if object.len() != 1 {
@@ -53,6 +61,16 @@ pub(crate) fn text(value: &Value, nonempty: bool) -> Result<(), Error> {
     if kind == "not" {
         if operand.get("not").is_some() {
             return Err(Error::Contract("not cannot contain another not"));
+        }
+        text(operand, nonempty)?;
+    } else if kind == "ignore_case" {
+        if ["regex", "glob", "not", "ignore_case"]
+            .iter()
+            .any(|kind| operand.get(kind).is_some())
+        {
+            return Err(Error::Contract(
+                "ignore_case takes literal text, exact, prefix or one_of",
+            ));
         }
         text(operand, nonempty)?;
     } else if kind == "one_of" {
@@ -128,12 +146,17 @@ pub(super) fn expand_home_executable(suffix: &str, home: &Path) -> Option<String
 }
 
 pub(in crate::policy) fn executable_literal_matches(literal: &str, value: &str) -> bool {
+    executable_literal_is(literal, value, str::eq)
+}
+
+/// Compare a value with a literal executable, expanding `~/` first.
+fn executable_literal_is(literal: &str, value: &str, same: fn(&str, &str) -> bool) -> bool {
     let Some(suffix) = home_executable_suffix(literal) else {
-        return literal == value;
+        return same(literal, value);
     };
     std::env::home_dir()
         .and_then(|home| expand_home_executable(suffix, &home))
-        .is_some_and(|absolute| absolute == value)
+        .is_some_and(|absolute| same(&absolute, value))
 }
 
 /// Decide a literal executable selector (a string, `exact` or an all-string
@@ -143,15 +166,23 @@ pub(in crate::policy) fn executable_literal_decision(
     selector: &Value,
     value: &str,
 ) -> Option<bool> {
+    executable_decision(selector, value, str::eq)
+}
+
+fn executable_decision(
+    selector: &Value,
+    value: &str,
+    same: fn(&str, &str) -> bool,
+) -> Option<bool> {
     if let Some(literal) = exact(selector) {
-        return Some(executable_literal_matches(literal, value));
+        return Some(executable_literal_is(literal, value, same));
     }
     let items = selector["one_of"].as_array()?;
     items.iter().all(Value::is_string).then(|| {
         items
             .iter()
             .filter_map(Value::as_str)
-            .any(|literal| executable_literal_matches(literal, value))
+            .any(|literal| executable_literal_is(literal, value, same))
     })
 }
 
@@ -166,6 +197,11 @@ pub(in crate::policy) fn executable_matches(
     if let Some(inner) = selector.get("not") {
         return Ok(!executable_matches(inner, value, patterns)?);
     }
+    if let Some(inner) = selector.get("ignore_case")
+        && let Some(decision) = executable_decision(inner, value, str::eq_ignore_ascii_case)
+    {
+        return Ok(decision);
+    }
     matches(selector, value, patterns)
 }
 
@@ -178,6 +214,9 @@ pub(crate) fn matches(
     // here, so `not` cannot turn an unknown field into a match.
     if let Some(inner) = selector.get("not") {
         return Ok(!matches(inner, value, patterns)?);
+    }
+    if let Some(inner) = selector.get("ignore_case") {
+        return matches_ignoring_case(inner, value);
     }
     if let Some(literal) = exact(selector) {
         return Ok(literal == value);
@@ -192,6 +231,26 @@ pub(crate) fn matches(
         if let Some(source) = selector[kind].as_str() {
             return patterns.matches(&format!("{kind}:{source}"), value);
         }
+    }
+    Err(Error::Contract("invalid prepared text selector"))
+}
+
+/// Compare a literal selector without regard to the case of ASCII letters.
+/// Other characters compare exactly, so no Unicode folding widens a match.
+fn matches_ignoring_case(selector: &Value, value: &str) -> Result<bool, Error> {
+    if let Some(literal) = exact(selector) {
+        return Ok(literal.eq_ignore_ascii_case(value));
+    }
+    if let Some(prefix) = selector["prefix"].as_str() {
+        return Ok(value
+            .get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix)));
+    }
+    if let Some(items) = selector["one_of"].as_array() {
+        return Ok(items
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|literal| literal.eq_ignore_ascii_case(value)));
     }
     Err(Error::Contract("invalid prepared text selector"))
 }

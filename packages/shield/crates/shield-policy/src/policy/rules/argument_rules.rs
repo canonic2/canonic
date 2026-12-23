@@ -436,6 +436,7 @@ impl ResultSet {
 
 /// Policy literals a value must equal: one literal, or a short `one_of`.
 fn expected_values(predicate: &Value) -> Option<Value> {
+    let predicate = predicate.get("ignore_case").unwrap_or(predicate);
     if let Some(literal) = selectors::exact(predicate) {
         return Some(serde_json::json!([literal]));
     }

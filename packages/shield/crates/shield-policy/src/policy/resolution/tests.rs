@@ -412,6 +412,130 @@ fn list_projections_repeat_requires_any_branches_per_item_and_keep_components_pa
 }
 
 #[test]
+fn ignore_case_applies_to_bound_values_projections_and_joined_text() {
+    let ignoring = |selector: Value| json!({ "ignore_case": selector });
+    let part = |index: usize| {
+        ignoring(json!({"setting":"repositories","split":{"separator":"/","index":index}}))
+    };
+    let path = ignoring(json!({"prefix":["repos/",{"setting":"repositories"},"/"]}));
+    let whole = ignoring(json!({"exact":["repos/",{"setting":"repositories"}]}));
+    let option = json!({"kind":"options","prefix":["list"],"flags":[],
+        "values":[{"name":"--repo","match":ignoring(json!({"setting":"repositories"}))}],
+        "operands":false});
+    let source = document(
+        &[
+            "structured-rules-v1",
+            "argument-rules-v1",
+            "settings-v1",
+            "setting-parts-v1",
+            "setting-prefixes-v1",
+            "setting-exact-parts-v1",
+            "setting-list-branches-v1",
+            "preconditions-v1",
+            "ignore-case-selectors-v1",
+        ],
+        json!({"repositories":{"type":"list","description":"Explicit OWNER/REPO values",
+            "items":{"type":"string"},"max_items":4}}),
+        json!([rule(
+            "inspect",
+            json!("acme"),
+            json!({"kind":"any"}),
+            "allow"
+        )]),
+        json!([
+            {"id":"option","conditions":argv("acme",json!({"kind":"prefix","values":["list"]})),
+                "requires_any":[{"arguments":option}],
+                "on_unmet":{"decision":"deny"}},
+            {"id":"pair","conditions":argv("acme",json!({"kind":"prefix","values":["repo"]})),
+                "requires_any":[{"arguments":{"kind":"sequence","prefix":["repo",part(0),part(1)],"rest":{"kind":"none"}}}],
+                "on_unmet":{"decision":"deny"}},
+            {"id":"path","conditions":argv("acme",json!({"kind":"prefix","values":["api"]})),
+                "requires_any":[{"arguments":{"kind":"prefix","values":["api",path]}},
+                    {"arguments":{"kind":"sequence","prefix":["api",whole],"rest":{"kind":"none"}}}],
+                "on_unmet":{"decision":"deny"}}
+        ]),
+    );
+    let unset = Pack::from_yaml(&source).unwrap();
+    assert_eq!(
+        decide(&unset, &["acme", "list", "--repo", "other/web"]),
+        Decision::Allow
+    );
+    let pack = Pack::from_yaml_bound(
+        &source,
+        &bound(json!({"repositories":["Team/web","acme/API"]})),
+        true,
+    )
+    .unwrap();
+    for allowed in [
+        &["acme", "list", "--repo", "team/Web"][..],
+        &["acme", "repo", "TEAM", "Web"],
+        &["acme", "api", "repos/team/WEB/pulls"],
+        &["acme", "api", "repos/Acme/api"],
+    ] {
+        assert_eq!(decide(&pack, allowed), Decision::Allow, "{allowed:?}");
+    }
+    for denied in [
+        &["acme", "list", "--repo", "team/other"][..],
+        &["acme", "repo", "team", "api"],
+        &["acme", "api", "repos/team/web-other/pulls"],
+        &["acme", "api", "repos/acme/api-other"],
+    ] {
+        assert_eq!(decide(&pack, denied), Decision::Deny, "{denied:?}");
+    }
+    // The refusal still lists the bound values as the project wrote them.
+    let evaluation = evaluate(
+        &[pack],
+        None,
+        &request(&["acme", "list", "--repo", "team/other"]),
+    )
+    .unwrap();
+    let message = crate::agent_message::detail(&serde_json::to_value(evaluation).unwrap()).unwrap();
+    assert!(
+        message.contains("--repo must be one of Team/web, acme/API."),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_setting_match_declares_the_ignore_case_capability_it_uses() {
+    let ignoring = json!({"ignore_case":{"prefix":"acme-"}});
+    for setting in [
+        json!({"type":"string","description":"Profile","match":ignoring}),
+        json!({"type":"list","description":"Profiles","items":{"type":"string","match":ignoring}}),
+        json!({"type":"string","description":"Profile",
+            "match":{"not":{"ignore_case":"acme-prod"}}}),
+    ] {
+        let mut capabilities = vec!["structured-rules-v1", "argument-rules-v1", "settings-v1"];
+        if setting["match"].get("not").is_some() {
+            capabilities.push("negated-selectors-v1");
+        }
+        let source = |capabilities: &[&str]| {
+            document(
+                capabilities,
+                json!({"profile":setting}),
+                json!([rule("acme", json!("acme"), json!({"kind":"any"}), "allow")]),
+                Value::Null,
+            )
+        };
+        assert!(
+            Pack::from_yaml(&source(&capabilities)).is_err(),
+            "{setting}"
+        );
+        capabilities.push("ignore-case-selectors-v1");
+        let bind = |value: &str| {
+            Pack::from_yaml_bound(
+                &source(&capabilities),
+                &bound(json!({"profile":value})),
+                true,
+            )
+            .is_ok()
+        };
+        assert!(bind("ACME-dev"), "{setting}");
+        assert!(!bind("ACME-prod") || setting["match"].get("not").is_none());
+    }
+}
+
+#[test]
 fn list_equals_tests_compare_whole_lists_however_the_binding_writes_one_item() {
     let source = |expected: Value| {
         let mut deny = rule(
@@ -1530,12 +1654,16 @@ fn rules_without_messages_name_the_failed_option_for_agents() {
 /// that would allow the same push (issue 221).
 fn home_gate_pack(gate: &Value, requirement: &Value, on_unmet: &str) -> Pack {
     let push = json!({"kind":"prefix","values":["push"]});
+    let mut capabilities = vec![
+        "structured-rules-v1",
+        "argument-rules-v1",
+        "preconditions-v1",
+    ];
+    if gate.get("ignore_case").is_some() {
+        capabilities.push("ignore-case-selectors-v1");
+    }
     let source = document(
-        &[
-            "structured-rules-v1",
-            "argument-rules-v1",
-            "preconditions-v1",
-        ],
+        &capabilities,
         Value::Null,
         json!([
             rule("push", json!("~/.local/bin/gate"), push.clone(), "allow"),
@@ -1583,6 +1711,11 @@ fn home_relative_precondition_executables_apply_to_the_installed_path() {
     for (gate, bare) in [
         (json!("~/.local/bin/gate"), Decision::Allow),
         (json!({"exact":"~/.local/bin/gate"}), Decision::Allow),
+        (json!({"ignore_case":"~/.local/BIN/gate"}), Decision::Allow),
+        (
+            json!({"ignore_case":{"one_of":["GATE","~/.local/BIN/gate"]}}),
+            Decision::Deny,
+        ),
         (
             json!({"one_of":["gate","~/.local/bin/gate"]}),
             Decision::Deny,

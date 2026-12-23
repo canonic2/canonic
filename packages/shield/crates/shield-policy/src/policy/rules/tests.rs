@@ -3100,6 +3100,72 @@ fn negated_selectors_match_present_values_outside_their_inner_selector() {
 }
 
 #[test]
+fn ignore_case_selectors_compare_ascii_letters_without_case() {
+    let matches = |selector: Value, value: &str| {
+        evaluate(rule(json!({"kind":"prefix","values":[selector]})), &[value])["decision"]
+            == "allow"
+    };
+    for selector in [
+        json!({"ignore_case":"acme/Web"}),
+        json!({"ignore_case":{"exact":"acme/web"}}),
+        json!({"ignore_case":{"one_of":["other/api","ACME/web"]}}),
+    ] {
+        assert!(matches(selector.clone(), "Acme/WEB"), "{selector}");
+        assert!(!matches(selector.clone(), "acme/web-other"), "{selector}");
+    }
+    let prefix = json!({"ignore_case":{"prefix":"repos/acme/web/"}});
+    assert!(matches(prefix.clone(), "repos/Acme/Web/pulls"));
+    for other in ["repos/acme/web-other/pulls", "repos/acme/web", "é"] {
+        assert!(!matches(prefix.clone(), other), "{other}");
+    }
+    // The Kelvin sign folds to k in Unicode, but it is a different character.
+    assert!(!matches(json!({"ignore_case":"k"}), "\u{212a}"));
+    // Compiled plans index literal words; a wrapped word must still be found.
+    let row = |id: &str, executable: Value, arguments: Value, decision: &str| {
+        json!({"id":id,"decision":decision,"conditions":{"domain":"argv",
+            "executable":executable,"arguments":arguments}})
+    };
+    let delete = json!({"kind":"prefix","values":["repo",{"ignore_case":"Delete"}]});
+    let purge = json!({"kind":"prefix","values":["purge"]});
+    assert_decisions(
+        &[
+            row("open", json!("acme"), json!({"kind":"any"}), "allow"),
+            row("delete", json!("acme"), delete, "deny"),
+            row("purge", json!({"ignore_case":"ACME"}), purge, "deny"),
+        ],
+        &[
+            (vec!["repo", "delete"], Decision::Deny),
+            (vec!["repo", "DELETE", "web"], Decision::Deny),
+            (vec!["repo", "view"], Decision::Allow),
+            (vec!["purge"], Decision::Deny),
+        ],
+    );
+    let blocked = json!({"not":{"ignore_case":"acme-prod"}});
+    assert!(!matches(blocked.clone(), "ACME-prod"));
+    assert!(matches(blocked, "acme-dev"));
+    assert_eq!(
+        document(&[rule(
+            json!({"kind":"prefix","values":[{"ignore_case":"acme"}]})
+        )])
+        .unwrap()["capabilities"],
+        json!([
+            "argument-rules-v1",
+            "ignore-case-selectors-v1",
+            "structured-rules-v1"
+        ])
+    );
+    for invalid in [
+        json!({"ignore_case":{"regex":"acme"}}),
+        json!({"ignore_case":{"glob":"acme*"}}),
+        json!({"ignore_case":{"not":"acme"}}),
+        json!({"ignore_case":{"ignore_case":"acme"}}),
+        json!({"ignore_case":true}),
+    ] {
+        assert!(selectors::text(&invalid, false).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn generated_requirement_feedback_names_missing_options_without_values() {
     let row = json!({"id":"required","decision":"allow","conditions":{"domain":"argv","executable":"acme"},"requirements":{"arguments":{"kind":"options","prefix":[],"flags":["--read-only"],"values":["--password"],"operands":false,"require_all":["--read-only"]}},"on_unmet":{"decision":"deny"}});
     let value = evaluate(row, &["--password", "Acme-private-value"]);

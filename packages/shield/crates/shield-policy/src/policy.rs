@@ -112,6 +112,7 @@ pub const CAPABILITIES: &[&str] = &[
     rules::UNKNOWN_OPTIONS,
     rules::OPTION_ABBREVIATIONS,
     rules::NEGATED_SELECTORS,
+    rules::IGNORE_CASE_SELECTORS,
     rules::INTERLEAVED_LEADING,
     rules::FIELD_NEGATION,
     rules::FIELD_PATH_MAIN_CHECKOUT,

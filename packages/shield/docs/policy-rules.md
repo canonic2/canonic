@@ -1384,6 +1384,21 @@ longer. An `exact` list without a setting reference stays a literal value. A par
 unset reference leaves the entry inactive. Booleans and paths cannot be parts;
 lists can inside a precondition's `requires_any`, described next.
 
+### Values that ignore letter case
+
+GitHub treats `Acme/Web` and `acme/web` as the same repository, but Shield
+compares text exactly. With `ignore-case-selectors-v1`, wrap the reference in
+`ignore_case` so either spelling matches the project's value:
+
+```yaml
+values:
+  - {name: --repo, match: {ignore_case: {setting: repository}}}
+```
+
+`ignore_case` also takes a `split` reference or a list of prefix or exact parts.
+It can't wrap an [optional check](#optional-checks), `{setting: NAME, unset: any}`.
+Leave it out for values that differ by case, such as file paths on Linux.
+
 ### Several values in one check
 
 A project often works with more than one value of a setting, such as a fork and
