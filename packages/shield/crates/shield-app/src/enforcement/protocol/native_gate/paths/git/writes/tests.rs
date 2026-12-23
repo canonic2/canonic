@@ -11,7 +11,7 @@ fn guard() -> Guard<'static> {
     }
 }
 
-fn project() -> (assert_fs::TempDir, PathBuf) {
+pub(super) fn project() -> (assert_fs::TempDir, PathBuf) {
     let folder = assert_fs::TempDir::new().unwrap();
     let root = folder.path().canonicalize().unwrap();
     std::fs::create_dir_all(root.join(".shield")).unwrap();
@@ -416,7 +416,7 @@ fn named(path: &Path) -> String {
 }
 
 /// Runs the test Git with a neutral identity in `root`.
-fn git(root: &Path, arguments: &[&str]) -> String {
+pub(super) fn git(root: &Path, arguments: &[&str]) -> String {
     let output = crate::test_support::git()
         .args([
             "-c",
@@ -810,9 +810,20 @@ fn scoped_stash_all_keeps_broad_magic_and_protected_paths_closed() {
     );
 }
 
+/// A diagnostic log whose requests count the inspection processes and timeouts.
+pub(super) fn trace_log(folder: &Path) -> std::sync::Arc<crate::diagnostics::Log> {
+    use clap::Parser as _;
+    let cli = crate::cli::Cli::parse_from([
+        "shield",
+        "--debug-log-dir",
+        folder.to_str().unwrap(),
+        "status",
+    ]);
+    std::sync::Arc::new(crate::diagnostics::Log::open(&cli))
+}
+
 #[test]
 fn worktree_discovery_is_shared_by_all_queries_in_an_invocation() {
-    use clap::Parser as _;
     let (_folder, root) = project();
     git(&root, &["init", "-q"]);
     std::fs::write(root.join("src/app.txt"), "Acme base\n").unwrap();
@@ -820,17 +831,15 @@ fn worktree_discovery_is_shared_by_all_queries_in_an_invocation() {
     git(&root, &["commit", "-q", "-m", "Acme base"]);
     std::fs::write(root.join("src/app.txt"), "Acme edit\n").unwrap();
     git(&root, &["commit", "-q", "-am", "Acme source"]);
+    std::fs::write(root.join("src/new.txt"), "Acme untracked\n").unwrap();
+    git(&root, &["stash", "push", "-q", "-u"]);
     let logs = assert_fs::TempDir::new().unwrap();
-    let cli = crate::cli::Cli::parse_from([
-        "shield",
-        "--debug-log-dir",
-        logs.path().to_str().unwrap(),
-        "status",
-    ]);
-    let log = std::sync::Arc::new(crate::diagnostics::Log::open(&cli));
+    let log = trace_log(logs.path());
     for (arguments, processes) in [
         (&["cherry-pick", "HEAD", "HEAD"][..], 3),
         (&["checkout", "--", ":/src/a", ":/src/b"][..], 1),
+        // One each for the stash's history, its saved commits and the tree.
+        (&["stash", "apply"][..], 4),
     ] {
         let trace = log.request("command", "git-footprint", None, None).unwrap();
         let scope = trace.enter();
@@ -1488,10 +1497,20 @@ fn real_git_worktree_entry_queries_its_own_policy_and_stashes() {
     let child = linked_worktree(&root, &entry, &base);
     let child_entry = child.join(".repos/private");
     let prefix = child_entry.strip_prefix(&root).unwrap().to_str().unwrap();
+    let logs = assert_fs::TempDir::new().unwrap();
+    let log = trace_log(logs.path());
     let level = |rest: &[&str]| {
         let mut arguments = vec!["-C", prefix];
         arguments.extend(rest);
-        policy_files(&arguments, &root, &root, true, guard()).0
+        let trace = log.request("command", "git-stash", None, None).unwrap();
+        let scope = trace.enter();
+        let level = policy_files(&arguments, &root, &root, true, guard()).0;
+        // A timeout also gives Undetermined; report it as what it is.
+        let timeouts = trace.recorded_count("git.inspection_timeouts");
+        assert_eq!(timeouts, 0, "Git inspection timed out: {rest:?}");
+        drop(scope);
+        trace.finish("success");
+        level
     };
     assert_eq!(level(&["merge", "--ff-only", &source]), Protection::None);
     assert_eq!(
@@ -1554,6 +1573,33 @@ fn real_git_worktree_entry_queries_its_own_policy_and_stashes() {
     );
     assert_eq!(
         level(&["stash", "apply", "--unmodeled", &saved]),
+        Protection::Undetermined
+    );
+}
+
+/// Git saves untracked files in a root commit. Comparing one that has a parent
+/// with that parent would hide the files both hold.
+#[test]
+fn a_stash_whose_untracked_files_have_a_parent_asks() {
+    let (_folder, root) = project();
+    let git = |arguments: &[&str]| git(&root, arguments);
+    git(&["init", "-q"]);
+    git(&["add", "--", ".shield"]);
+    git(&["commit", "-q", "-m", "Acme base"]);
+    std::fs::write(root.join(".shield/untracked.yml"), "untracked policy\n").unwrap();
+    git(&["stash", "push", "-q", "-u"]);
+    let [base, index, untracked] =
+        ["stash^1", "stash^2", "stash^3"].map(|name| git(&["rev-parse", name]));
+    let commit = |tree: &str, parents: &[&str]| {
+        let tree = format!("{tree}^{{tree}}");
+        let mut arguments = vec!["commit-tree", &tree, "-m", "Acme crafted"];
+        arguments.extend(parents.iter().flat_map(|parent| ["-p", parent]));
+        git(&arguments)
+    };
+    let nested = commit(&untracked, &[&untracked]);
+    let crafted = commit(&base, &[&base, &index, &nested]);
+    assert_eq!(
+        policy_files(&["stash", "apply", &crafted], &root, &root, true, guard()).0,
         Protection::Undetermined
     );
 }

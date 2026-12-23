@@ -187,6 +187,7 @@ fn execute_with(
 ) -> Option<(std::process::ExitStatus, Vec<u8>, u64)> {
     use std::io::{Read, Write};
     if Instant::now() >= deadline {
+        crate::diagnostics::trace::count("git.inspection_timeouts", 1);
         return None;
     }
     command.stdout(Stdio::piped());
@@ -215,7 +216,10 @@ fn execute_with(
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(2));
             }
-            _ => {
+            waited => {
+                if waited.is_ok() {
+                    crate::diagnostics::trace::count("git.inspection_timeouts", 1);
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -359,53 +363,63 @@ fn applies_todo(
 
 /// Whether applying a stash changes `paths`: its saved worktree and index
 /// against its base, the working tree it merges into against that base (where
-/// a rename can carry a stashed edit), and any untracked-file parent.
+/// a rename can carry a stashed edit), and any untracked-file parent. Starting
+/// Git dominates the cost, so the saved commits are compared in one process.
 fn stash(
     base: Repo<'_>,
     reference: &str,
     paths: &[std::path::PathBuf],
     deadline: Instant,
 ) -> Option<bool> {
-    let mut parents = command(base)?;
-    parents.args([
-        "rev-list",
-        "--parents",
-        "-n",
-        "1",
-        "--end-of-options",
-        reference,
-    ]);
-    let listed = stdout(parents, deadline)?;
-    let ids: Vec<_> = listed.split_whitespace().collect();
-    if !(ids.len() == 3 || ids.len() == 4) || !ids.iter().all(|id| object_id(id)) {
+    let mut history = command(base)?;
+    history
+        .args([
+            "rev-list",
+            "--parents",
+            "--no-walk=unsorted",
+            "--end-of-options",
+            reference,
+        ])
+        .arg(format!("{reference}^@"));
+    // The stash, then each of its parents, every one followed by its own parents.
+    let listed = stdout(history, deadline)?;
+    let commits: Vec<Vec<_>> = listed
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    let (saved, parents) = commits.split_first()?;
+    if !saved.iter().all(|id| object_id(id))
+        || !parents
+            .iter()
+            .map(|parent| parent.first())
+            .eq(saved.iter().skip(1).map(Some))
+    {
         return None;
     }
     // Compare both saved worktree and index with the stash's base;
     // --index cannot hide a policy edit absent from the saved worktree.
+    let (original, mut comparisons) = match saved[..] {
+        [worktree, original, index] | [worktree, original, index, _] => (
+            original,
+            format!("{worktree} {original}\n{index} {original}\n"),
+        ),
+        _ => return None,
+    };
+    // Git saves untracked files as a root commit, so all of them are changes.
+    if let Some(untracked) = parents.get(2) {
+        let [root] = untracked[..] else {
+            return None;
+        };
+        comparisons.push_str(root);
+        comparisons.push('\n');
+    }
+    if commits_change(base, comparisons, paths, deadline)? {
+        return Some(true);
+    }
     // Applying merges the base, the working tree and the stash, so the
     // working tree must also match the base on the protected paths.
-    let comparisons: [&[&str]; 3] = [&[ids[1], ids[0]], &[ids[1], ids[2]], &[ids[1]]];
-    for revisions in comparisons {
-        if diff(base, &[], revisions, paths, deadline)? {
-            return Some(true);
-        }
-    }
-    match ids.get(3) {
-        Some(untracked) => {
-            let empty = if untracked.len() == 40 {
-                EMPTY_TREE_SHA1
-            } else {
-                EMPTY_TREE_SHA256
-            };
-            diff(base, &[], &[empty, untracked], paths, deadline)
-        }
-        None => Some(false),
-    }
+    diff(base, &[], &[original], paths, deadline)
 }
-
-/// Git's built-in empty tree, against which every file of a tree is a change.
-const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 
 /// Largest rebase state file read, and most todo commits checked: `HEAD` and
 /// each commit and its parent, one 65-byte SHA-256 line each, stay within the
@@ -560,14 +574,33 @@ fn touched(
             input.push_str(part);
         }
     }
+    commits_change(base, input, paths, deadline)
+}
+
+/// Whether any commit in `input` changes `paths`: one per line, compared with
+/// the commit named after it, else with its own parents, or with nothing for a
+/// root commit. Git skips a commit it cannot read and still succeeds, so it
+/// names each one it compared, and a missing name is unknown.
+fn commits_change(
+    base: Repo<'_>,
+    input: String,
+    paths: &[std::path::PathBuf],
+    deadline: Instant,
+) -> Option<bool> {
+    let unchanged: String = input
+        .lines()
+        .filter_map(|line| line.split(' ').next())
+        .flat_map(|id| [id, "\n"])
+        .collect();
     let mut changes = command(base)?;
     changes
         .args([
             "diff-tree",
             "--stdin",
+            "--root",
             "-r",
             "-m",
-            "--no-commit-id",
+            "--always",
             "--name-only",
             "--no-ext-diff",
             "--no-textconv",
@@ -576,8 +609,17 @@ fn touched(
         ])
         .args(pathspecs(paths)?)
         .args(aliases());
-    let (status, _, total) = execute_with(changes, Some(input.into_bytes()), deadline)?;
-    status.success().then_some(total > 0)
+    let (status, bytes, _) = execute_with(changes, Some(input.into_bytes()), deadline)?;
+    if !status.success() {
+        return None;
+    }
+    if bytes == unchanged.as_bytes() {
+        return Some(false);
+    }
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .any(|line| !object_id(line))
+        .then_some(true)
 }
 
 fn diff(
@@ -606,5 +648,70 @@ fn diff(
         Some(0) => Some(false),
         Some(1) => Some(true),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commit_git_cannot_read_is_unknown_rather_than_unchanged() {
+        let (_folder, root) = super::super::tests::project();
+        let git = |arguments: &[&str]| super::super::tests::git(&root, arguments);
+        git(&["init", "-q"]);
+        git(&["add", "--", ".shield"]);
+        git(&["commit", "-q", "-m", "Acme base"]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        let missing = "1".repeat(commit.len());
+        let base = Repo {
+            base: &root,
+            layout: None,
+        };
+        let change = |input: String, path: &str| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            commits_change(base, input, &[root.join(path)], deadline)
+        };
+        for (input, path, expected) in [
+            (format!("{commit}\n"), ".shield", Some(true)),
+            (format!("{commit}\n"), "src", Some(false)),
+            (format!("{commit} {commit}\n"), ".shield", Some(false)),
+            (format!("{missing}\n"), "src", None),
+            (format!("{commit}\n{missing}\n"), "src", None),
+        ] {
+            assert_eq!(change(input.clone(), path), expected, "{input} {path}");
+        }
+    }
+
+    #[test]
+    fn a_query_past_its_deadline_is_unknown_and_counted_as_a_timeout() {
+        let folder = assert_fs::TempDir::new().unwrap();
+        let logs = assert_fs::TempDir::new().unwrap();
+        let log = super::super::tests::trace_log(logs.path());
+        let base = Repo {
+            base: folder.path(),
+            layout: None,
+        };
+        // Git waits for input that never ends while the writer is open.
+        let (input, _writer) = std::io::pipe().unwrap();
+        let waiting = || {
+            let mut query = command(base).unwrap();
+            query
+                .args(["hash-object", "--stdin"])
+                .stdin(input.try_clone().unwrap());
+            query
+        };
+        for (deadline, processes) in [
+            (Instant::now(), 0),
+            (Instant::now() + Duration::from_millis(50), 1),
+        ] {
+            let trace = log.request("command", "git-timeout", None, None).unwrap();
+            let scope = trace.enter();
+            assert!(execute(waiting(), deadline).is_none());
+            assert_eq!(trace.recorded_count("git.inspection_processes"), processes);
+            assert_eq!(trace.recorded_count("git.inspection_timeouts"), 1);
+            drop(scope);
+            trace.finish("success");
+        }
     }
 }
