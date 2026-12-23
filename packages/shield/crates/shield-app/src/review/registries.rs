@@ -347,9 +347,11 @@ fn acquisition_error(error: AcquisitionError, signed: bool) -> Error {
         AcquisitionError::Path => "invalid registry artifact path",
         AcquisitionError::LocalIdentityChanged => "local registry identity changed",
         AcquisitionError::Escapes => "registry artifact escapes source",
-        AcquisitionError::Transport => "registry HTTPS acquisition failed",
-        AcquisitionError::Timeout => "registry acquisition timed out",
-        AcquisitionError::Response => "registry requires an unencoded HTTP 200 response",
+        // The registry or the network failed, not the request; the library's
+        // text names the received status and encoding.
+        AcquisitionError::Transport
+        | AcquisitionError::Timeout
+        | AcquisitionError::Response { .. } => return Error::RegistryRead(error.to_string()),
         AcquisitionError::TooLarge if signed => "registry response exceeds limits",
         AcquisitionError::TooLarge => "registry artifact unreadable or oversized",
         AcquisitionError::Key | AcquisitionError::Source(SourceError::Key) => {

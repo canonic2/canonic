@@ -103,6 +103,7 @@ impl From<Error> for RuntimeError {
             }
             Error::Dependency(_) => Self::Invalid("dependency closure is invalid"),
             Error::RequiredPack { .. } => Self::Invalid("pack is required by another selection"),
+            Error::RegistryRead(_) => Self::Invalid("a registry could not be read"),
             Error::UnsupportedReleases(_) => {
                 Self::Invalid("no pack release supports this Shield version")
             }

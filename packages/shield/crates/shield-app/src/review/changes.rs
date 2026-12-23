@@ -568,7 +568,11 @@ pub(super) fn propose(
         )?;
     }
     checkpoint()?;
-    if files.values().all(|texts| texts.before == texts.after) && meta == before.operator {
+    // A file that would only be written in another form, such as a lock an
+    // earlier Shield rendered, is no change to review.
+    let same_policy = prepared_candidate == before.candidates["project"]
+        || files.values().all(|texts| texts.before == texts.after);
+    if same_policy && meta == before.operator {
         let mut result =
             json!({"unchanged":true,"committed":false,"policy_revision":before.policy_revision});
         if let Some(references) = updated_packs(&changes) {

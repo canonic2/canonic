@@ -77,7 +77,13 @@ impl Client {
         max_bytes: u64,
         deadline: Instant,
     ) -> Result<Option<Vec<u8>>, AcquisitionError> {
-        read_response(&self.agent(deadline)?, base, path, max_bytes, true)
+        match self.read_until(base, path, max_bytes, deadline) {
+            Err(AcquisitionError::Response {
+                status: 404,
+                encoding: None,
+            }) => Ok(None),
+            result => result.map(Some),
+        }
     }
 
     /// Builds an HTTPS-only agent bound to `deadline`.
@@ -311,16 +317,6 @@ fn read(
     path: &str,
     max_bytes: u64,
 ) -> Result<Vec<u8>, AcquisitionError> {
-    read_response(agent, base, path, max_bytes, false)?.ok_or(AcquisitionError::Response)
-}
-
-fn read_response(
-    agent: &ureq::Agent,
-    base: &str,
-    path: &str,
-    max_bytes: u64,
-    next_root: bool,
-) -> Result<Option<Vec<u8>>, AcquisitionError> {
     if !source::is_https_location(base) || !names::is_artifact_path(path) {
         return Err(AcquisitionError::Location);
     }
@@ -328,12 +324,10 @@ fn read_response(
         .get(&format!("{base}{path}"))
         .call()
         .map_err(|error| transport_error(&error))?;
-    if next_root && response.status() == 404 && !response.headers().contains_key("content-encoding")
-    {
-        return Ok(None);
-    }
-    if response.status() != 200 || response.headers().contains_key("content-encoding") {
-        return Err(AcquisitionError::Response);
+    let status = response.status().as_u16();
+    let encoding = response.headers().get("content-encoding").map(shown);
+    if status != 200 || encoding.is_some() {
+        return Err(AcquisitionError::Response { status, encoding });
     }
     let bytes = response
         .body_mut()
@@ -349,7 +343,19 @@ fn read_response(
     if bytes.len() as u64 > max_bytes {
         return Err(AcquisitionError::TooLarge);
     }
-    Ok(Some(bytes))
+    Ok(bytes)
+}
+
+/// The host chooses this text, so an error keeps only a short run of the
+/// characters content codings use.
+fn shown(encoding: &ureq::http::HeaderValue) -> String {
+    encoding
+        .as_bytes()
+        .iter()
+        .map(|&byte| char::from(byte))
+        .filter(|c| c.is_ascii_alphanumeric() || "-_.,".contains(*c))
+        .take(32)
+        .collect()
 }
 
 fn transport_error(error: &ureq::Error) -> AcquisitionError {

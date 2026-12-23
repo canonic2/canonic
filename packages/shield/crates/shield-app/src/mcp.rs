@@ -50,6 +50,7 @@ pub(crate) type CaptureUpdate<'a> = dyn Fn(
 pub(crate) struct Server {
     pub(crate) pack_update_worker: crate::mcp_io::update::PackUpdateWorker,
     pub(crate) worker_startup_issue: std::sync::OnceLock<crate::review::McpWorkerIssue>,
+    installed_command: Option<std::path::PathBuf>,
     review: RwLock<Arc<crate::review::Context>>,
     connection: Arc<crate::review::mcp::Connection>,
     confirmations: Mutex<confirmation::Confirmations>,
@@ -95,6 +96,7 @@ impl Server {
         Ok(Self {
             pack_update_worker: crate::mcp_io::update::PackUpdateWorker::default(),
             worker_startup_issue: std::sync::OnceLock::new(),
+            installed_command: crate::mcp_io::update::installed_command(),
             review: RwLock::new(Arc::new(context)),
             connection,
             confirmations: Mutex::new(confirmation::Confirmations::default()),
@@ -158,6 +160,12 @@ impl Server {
             })
         {
             Arc::make_mut(&mut review).mcp_worker_issue = Some(issue);
+        }
+        if matches!(call.name.as_str(), "status" | "doctor")
+            && let Some(command) = &self.installed_command
+            && let Some(version) = crate::mcp_io::update::needs_reconnect(command)
+        {
+            Arc::make_mut(&mut review).newer_shield = Some(version);
         }
         let input_form = elicitation::owns(self, context)
             || (context.request_context().is_none_or(|request| {

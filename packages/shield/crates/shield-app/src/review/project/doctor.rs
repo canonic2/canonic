@@ -1,6 +1,6 @@
 //! `shield doctor`: status plus additional checks and repair routes.
 //! Probes inspect retained authority without publishing upgrades or cache data.
-use super::{Context, Error};
+use super::{Context, Error, outcome};
 use crate::review::{McpWorkerIssue, project as state, registries};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -24,6 +24,14 @@ pub(in crate::review) fn report(context: &Context) -> Result<Value, Error> {
             "The historical checkpoint is validated in memory; conversion has not been saved."
                 .into(),
             "The next Shield mutation or hook will save the conversion. If saving fails, check write access and free space in the project review directory.",
+        );
+    }
+
+    if outcome::outdated(&value) {
+        problem(
+            "mcp_outdated",
+            outcome::newer_shield_summary(&value["newer_shield"]),
+            outcome::RECONNECT,
         );
     }
 

@@ -2,6 +2,63 @@
 use super::*;
 
 #[test]
+fn a_registry_that_answers_unusably_does_not_blame_the_arguments() {
+    use canonic_registry_kit::{
+        source::Source,
+        testing::{Response, Server as RegistryServer, SigningKey},
+    };
+    let (_server, project) = fixture(Some("codex"));
+    let registry = RegistryServer::new();
+    let source = Source::signed(
+        registry.url(),
+        &SigningKey::generate().public_hex(),
+        "acme-registry",
+    )
+    .unwrap();
+    crate::review::update_operator_fixture(&project.review, |operator| {
+        operator["sources"]["hosted"] = json!(source);
+    })
+    .unwrap();
+    for (response, received) in [
+        (
+            Response {
+                status: 503,
+                ..Response::ok(Vec::new())
+            },
+            "HTTP 503",
+        ),
+        (
+            Response {
+                encoding: true,
+                ..Response::ok(Vec::new())
+            },
+            "HTTP 200 with Content-Encoding \"gzip\"",
+        ),
+    ] {
+        registry.set("catalog.json", response);
+        let mut context = project.review.as_ref().clone();
+        context.fetcher = RegistryServer::fetcher(Duration::from_secs(2));
+        let mut messages = initialize(&json!({}), "codex").to_vec();
+        messages.push(tool(
+            json!(2),
+            "pack_search",
+            &json!({"query":"hosted/","limit":50}),
+        ));
+        let outputs = exchange(Server::for_review(context).unwrap(), &messages);
+        let result = &reply(&outputs, &json!(2))["result"];
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(
+            result["structuredContent"]["error"]["code"], "io_failure",
+            "{result}"
+        );
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(received), "{text}");
+        assert!(text.contains("Retry the request"), "{text}");
+        assert!(!text.contains("Correct the arguments"), "{text}");
+    }
+}
+
+#[test]
 fn pack_discovery_invalid_references_explain_catalog_syntax_and_installed_tool() {
     let (server, _project) = fixture(Some("codex"));
     let mut messages = initialize(&json!({}), "codex").to_vec();

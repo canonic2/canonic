@@ -73,6 +73,10 @@ pub(crate) enum Error {
         pack: String,
         dependents: Vec<String>,
     },
+    /// An HTTPS registry could not be reached or answered unusably. The same
+    /// request can succeed later.
+    #[error("{0}")]
+    RegistryRead(String),
     #[error("no release of {0} supports this Shield version")]
     UnsupportedReleases(String),
     #[error("invalid review input or state: {0}")]
@@ -277,7 +281,7 @@ impl Error {
         match self {
             Self::Cancelled => "cancelled",
             Self::RegistryRevoked { .. } => "revoked-policy",
-            Self::Io(_) => "io",
+            Self::Io(_) | Self::RegistryRead(_) => "io",
             Self::Policy(policy::Error::Interrupted) => "interrupted",
             Self::Policy(policy::Error::Limit)
             | Self::Dependency(canonic_registry_kit::resolution::Error::Limit) => "resource-limit",
