@@ -1,5 +1,48 @@
 # Shield changelog
 
+## 0.92.0
+
+### MCP server
+
+- **Breaking:** `policy_evaluate` returns the decision, the rules behind it, unmet requirements and the next step. Pass `details: true`, or `--details` in the CLI, for the full evaluation with `explanation`, `analysis_coverage` and `normalized_request`. Read a matched MCP server's identity from `mcp_match.server`. See [diagnostic input](docs/project-mcp.md#diagnostic-input-and-snapshots).
+- `policy_evaluate` applies the same fixed path protections as the live hook to shell and file requests, and reports in `protection` when one overrides your rules.
+- Proposal command checks count an allowed shell sample with one command, so web fetch rules for `curl` and `wget` can be proposed.
+- `status` and `doctor` say when a newer Shield is installed that the session can load only by reconnecting.
+- A registry that can't be reached, times out or sends an unusable response is reported with the cause, such as its HTTP status, instead of as a mistake in the arguments. See [troubleshooting](docs/troubleshooting.md#shield-could-not-read-a-registry).
+- `pack_update` reports no change when the selected releases are already installed, instead of preparing an empty review.
+
+### Agent hooks
+
+- More read-only commands are decided without a prompt: `jq` with options after its files or a program file named by `-f`, `diff` against `/dev/null`, `test` and `[` comparisons of quoted command output, and commands that follow a `tar` listing or `tr`.
+- Loops over project wildcards, such as `for f in src/*.ts`, are checked for each file they name.
+- `~/` and `$HOME` resolve in hooks on macOS and Linux, and a wildcard character in a value set before a command, such as `URL=http://localhost?a=b npm test`, is literal.
+- Your rules decide routine Git commands whose result can't be known in advance, such as `git pull` and `git rebase -i`, in projects with explicit access policy. A command that would change a protected file asks instead of being refused. `git rebase --onto` is checked before it runs.
+- Checking a `git stash apply` starts fewer Git processes, so it no longer asks on a busy machine because it ran out of time.
+- Requests that start with `env`, `timeout`, `gtimeout`, `nohup` or `nice` get the decision of the command they launch in previews, checked runs and MCP calls, as they do in the shell.
+- A session whose working folder was deleted can continue with web and MCP calls, file tools that use absolute paths, and commands that start with `cd` to an existing absolute folder.
+- `cd` resolves in more cases: to a parent folder, and after a redirect writes a file.
+- Searching a folder after a command that changes files is decided as it is on its own.
+- An `exit` without a status or with a number needs no approval of its own.
+- Refusals name the cause: the shell syntax error, the option a rule doesn't declare, the path that couldn't be checked, or the variable that stayed unknown.
+- While enforcement is disabled, folders outside the project that `access_paths` approves are admitted, and a new approval applies to the next request.
+- Claude Code sessions started in a subfolder of the project can read their own output folder, also with absolute wildcards.
+
+### Antigravity CLI
+
+- Antigravity runs calls your policy allows without its own prompt, including shell commands that write files in approved folders. It still asks for calls no rule or approved folder covers, and for programs another command launches unless a rule trusts them. See [Gemini CLI and Antigravity CLI](docs/google-agents.md).
+
+### Policy rules
+
+- The `ignore_case` selector compares names such as a GitHub `OWNER/REPO` without letter case. It requires `ignore-case-selectors-v1`. See [values that ignore letter case](docs/policy-rules.md#values-that-ignore-letter-case).
+- `relative_to` on an `argument_paths` option resolves its relative paths from the folder another option names, such as `--cwd`. It requires `argument-path-folder-v1`.
+- A `trust_execution` rule can cover scripts and working directories in any approved write folder, including the agent's temporary folders.
+
+### Setup and permission packs
+
+- New projects list Shield's policy files and the agents' settings files in `access_paths.deny_write`, so agents can read them but not change them. Existing projects keep their lists. See [protected files](docs/project-review.md#protected-files).
+- Hub workspaces get the Codex rules their project already publishes, even when the workspace's policy differs elsewhere. Setup asks only about prefixes that are new.
+- HTTPS registries are read with hybrid post-quantum key exchange when the host supports it.
+
 ## 0.91.0
 
 ### MCP server
