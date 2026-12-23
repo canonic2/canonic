@@ -128,7 +128,7 @@ fn reviewed_license(package: &Path, item: &Value, crates: &[Value]) -> Option<Pa
             ("jsonschema-regex" | "jsonschema-value", "0.64.1")
                 | (
                     "jsonschema-graph" | "jsonschema-regex" | "jsonschema-value",
-                    "0.65.0",
+                    "0.65.0" | "0.67.0",
                 )
         )
         && repository == "https://github.com/Stranger6667/jsonschema"
@@ -351,17 +351,17 @@ mod tests {
     #[test]
     fn jsonschema_split_licenses_require_a_matching_reviewed_parent() {
         let parent = json!({
-            "name": "jsonschema", "version": "0.65.0", "license": "MIT",
+            "name": "jsonschema", "version": "0.67.0", "license": "MIT",
             "repository": "https://github.com/Stranger6667/jsonschema",
             "source": "registry+https://github.com/rust-lang/crates.io-index",
-            "manifest_path": "/cache/jsonschema-0.65.0/Cargo.toml"
+            "manifest_path": "/cache/jsonschema-0.67.0/Cargo.toml"
         });
         for name in ["jsonschema-graph", "jsonschema-regex", "jsonschema-value"] {
             let mut split = parent.clone();
             split["name"] = json!(name);
             assert_eq!(
                 reviewed_license(Path::new("."), &split, std::slice::from_ref(&parent)),
-                Some(PathBuf::from("/cache/jsonschema-0.65.0/LICENSE"))
+                Some(PathBuf::from("/cache/jsonschema-0.67.0/LICENSE"))
             );
             let mut mismatched = parent.clone();
             mismatched["source"] = json!("git+https://example.com/unreviewed");

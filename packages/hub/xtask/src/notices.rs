@@ -116,8 +116,11 @@ fn reviewed_license(package: &Path, item: &Value, crates: &[Value]) -> Option<Pa
     // matching jsonschema release. Keep unknown versions fail-closed.
     if matches!(
         (name, version),
-        ("jsonschema-regex" | "jsonschema-value", "0.63.2" | "0.65.0")
-            | ("jsonschema-graph", "0.65.0")
+        ("jsonschema-regex" | "jsonschema-value", "0.63.2")
+            | (
+                "jsonschema-graph" | "jsonschema-regex" | "jsonschema-value",
+                "0.65.0" | "0.67.0",
+            )
     ) && repository == "https://github.com/Stranger6667/jsonschema"
     {
         return crates
@@ -257,7 +260,7 @@ mod tests {
     #[test]
     fn jsonschema_split_crates_use_only_the_matching_release_license() {
         let package = Path::new("/acme/hub");
-        let parent = json!({"name":"jsonschema", "version":"0.65.0", "license":"MIT",
+        let parent = json!({"name":"jsonschema", "version":"0.67.0", "license":"MIT",
             "source":"registry+https://github.com/rust-lang/crates.io-index",
             "repository":"https://github.com/Stranger6667/jsonschema",
             "manifest_path":"/registry/jsonschema/Cargo.toml"});
@@ -274,7 +277,7 @@ mod tests {
                 different[field] = json!("different");
                 assert_eq!(reviewed_license(package, &child, &[different]), None);
             }
-            child["version"] = json!("0.65.1");
+            child["version"] = json!("0.67.1");
             let mut newer = parent.clone();
             newer["version"] = child["version"].clone();
             assert_eq!(reviewed_license(package, &child, &[newer]), None);
