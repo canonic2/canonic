@@ -245,7 +245,7 @@ read -r never
             Transition::TurnSettled { interrupted: true },
         ]
     );
-    assert!(terminal.observe(&mut watch).unwrap().is_empty());
+    assert_eq!(terminal.observe(&mut watch).unwrap(), [] as [Transition; 0]);
 }
 
 #[test]

@@ -119,8 +119,8 @@ mod tests {
             watch.update(prompt("first")).as_slice(),
             [Transition::NeedsInput { .. }]
         ));
-        assert!(watch.update(Screen::Running).is_empty());
-        assert!(watch.update(prompt("first")).is_empty());
+        assert_eq!(watch.update(Screen::Running), [] as [Transition; 0]);
+        assert_eq!(watch.update(prompt("first")), [] as [Transition; 0]);
         assert!(matches!(watch.update(prompt("second")).as_slice(),
             [Transition::InputResolved, Transition::NeedsInput { id: Some(id), .. }] if id == "second"));
         assert_eq!(
@@ -130,6 +130,9 @@ mod tests {
                 Transition::TurnSettled { interrupted: true }
             ]
         );
-        assert!(watch.update(Screen::Idle { interrupted: false }).is_empty());
+        assert_eq!(
+            watch.update(Screen::Idle { interrupted: false }),
+            [] as [Transition; 0]
+        );
     }
 }
