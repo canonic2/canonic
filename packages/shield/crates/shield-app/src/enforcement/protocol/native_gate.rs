@@ -617,6 +617,8 @@ fn gate(
     let native = auto_mode_approval(settings, native, floored, value)?;
     if guard.explicit_access() {
         resolve_explicit(native, value, covered, floored);
+        value["_approves_host_prompt"] =
+            json!(approves_host_prompt(native, value, owner, cwd, guard));
         return Ok(());
     }
     resolve_mode(settings, native, floored, value)
@@ -703,6 +705,49 @@ fn defers_to_host(value: &Value) -> bool {
         && !explanation(value)["matches"]
             .as_array()
             .is_some_and(|matches| matches.iter().any(|item| item["applied"] != false))
+}
+
+/// Whether a policy Allow may answer the host's own prompt, for an agent whose
+/// adapter does that. The prompt stays when Shield read only part of a command,
+/// when a shell command writes without a rule allowing it, and when the call
+/// may change Shield's policy or an agent's settings, which could turn Shield
+/// off for the calls that follow.
+fn approves_host_prompt(
+    native: NativeContext<'_>,
+    value: &Value,
+    owner: &Path,
+    cwd: &Path,
+    guard: paths::Guard<'_>,
+) -> bool {
+    crate::agents::find(native.integration)
+        .is_some_and(crate::agents::AgentAdapter::approves_policy_allow)
+        && value["code"] == "policy-allow"
+        && value["disposition"] == "allowed"
+        && value["policy_change"] != true
+        && value["git_restoration"]["settings_change"] != true
+        && !prefixes::incomplete(value)
+        && !unruled_shell_write(value)
+        && guard.project_reads.is_some_and(|reads| {
+            let reads = reads.guarding_settings();
+            let guard = paths::Guard {
+                project_reads: Some(&reads),
+                ..guard
+            };
+            footprint(value, owner, cwd, guard).finding.0 == paths::Protection::None
+        })
+}
+
+/// Whether part of a shell command writes under the project's folder grant
+/// alone. Missing evidence counts as a write.
+fn unruled_shell_write(value: &Value) -> bool {
+    value["_shell_analysis"].is_object()
+        && requirement_checks(value).iter().any(|check| {
+            check["applied"] == true
+                && check["code"] == "project-scope-grant"
+                && check["evidence"]["effects"]
+                    .as_array()
+                    .is_none_or(|effects| effects.iter().any(|effect| effect["access"] == "write"))
+        })
 }
 
 fn resolve_explicit(native: NativeContext<'_>, value: &mut Value, covered: bool, floored: bool) {

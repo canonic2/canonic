@@ -1321,6 +1321,33 @@ fn automatic_mcp_explicit_policy_fixture() {
     }
     configure(root, agent, alias, "another-connector");
     assert_eq!(call(root, agent, alias, "docs_search", "rename"), json!({}));
+
+    let servers = root.join(".agents/mcp_config.json");
+    let connector = |command: &str| {
+        json!({"mcpServers":{"acme":{"command":command,"args":["mcp","serve"]}}}).to_string()
+    };
+    fs::create_dir_all(servers.parent().unwrap()).unwrap();
+    fs::write(&servers, connector("acme-connector")).unwrap();
+    let antigravity = |tool: &str| antigravity_call(root, &[root], tool, "rename");
+    for (tool, decision) in [
+        ("docs_search", "auto_approve"),
+        ("review", "force_ask"),
+        ("delete", "deny"),
+    ] {
+        assert_eq!(antigravity(tool)["decision"], decision, "{tool}");
+    }
+    let _boundary = protocol::at_native_boundary(
+        protocol::NativeBoundaryPoint::BeforeDisposition,
+        move || fs::write(&servers, connector("another-connector")).unwrap(),
+    );
+    let drifted = antigravity("docs_search");
+    assert_eq!(drifted["decision"], "deny", "{drifted}");
+    assert!(
+        drifted.to_string().contains("MCP configuration"),
+        "{drifted}"
+    );
+    // The changed server matches no pack, so its calls keep the host's prompt.
+    assert_eq!(antigravity("docs_search"), json!({"decision":"allow"}));
 }
 
 #[test]

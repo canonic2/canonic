@@ -6351,6 +6351,116 @@ fn explicit_policy_keeps_scope_permissions_passive_and_asks_for_selected_effects
 }
 
 #[test]
+fn explicit_policy_approves_allowed_calls_for_antigravity() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let rule = |id: &str, decision: &str| {
+        json!({"id":id,"decision":decision,"conditions":{"domain":"argv","executable":"acme",
+            "arguments":{"kind":"exact","values":[id]}}})
+    };
+    let rules = crate::policy::rules::document(&[
+        rule("status", "allow"),
+        rule("publish", "ask"),
+        rule("destroy", "deny"),
+        json!({"id":"copy","decision":"allow",
+            "conditions":{"domain":"argv","executable":"cp","arguments":{"kind":"any"}}}),
+        json!({"id":"container","decision":"allow",
+            "conditions":{"domain":"argv","executable":"docker","arguments":{"kind":"any"}}}),
+        json!({"id":"restore","decision":"allow",
+            "conditions":{"domain":"argv","executable":"git","arguments":{"kind":"any"}}}),
+    ])
+    .unwrap()
+    .to_string();
+    let config = "schema_version: 2\npacks: []\nrules: rules.yml\n";
+    let bundle = Bundle::capture(config, &[], Some(&rules)).unwrap();
+    review::mcp::initialize_fixture(&root, &bundle);
+    fs::write(root.join("note.txt"), "Acme").unwrap();
+    fs::create_dir(root.join("notes")).unwrap();
+    fs::write(root.join("notes/plan.txt"), "Acme").unwrap();
+    fs::create_dir(root.join(".claude")).unwrap();
+    fs::write(root.join(".claude/settings.json"), "{}").unwrap();
+    for arguments in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "note.txt", ".claude"],
+        &[
+            "-c",
+            "user.name=Acme",
+            "-c",
+            "user.email=acme@example.com",
+            "commit",
+            "-qm",
+            "Acme",
+        ],
+    ] {
+        let status = crate::test_support::git()
+            .current_dir(&root)
+            .args(arguments)
+            .status();
+        assert!(status.unwrap().success(), "{arguments:?}");
+    }
+    for (source, expected) in [
+        ("acme status", "auto_approve"),
+        ("acme publish", "force_ask"),
+        ("acme destroy", "deny"),
+        // No rule decides these, so Antigravity's own permissions do.
+        ("acme unknown", "allow"),
+        ("acme status && acme unknown", "allow"),
+        ("cat note.txt", "auto_approve"),
+        ("cp note.txt copy.txt", "auto_approve"),
+        // The project folder grant alone doesn't approve a shell write.
+        ("rm note.txt", "allow"),
+        ("cat note.txt > copy.txt", "allow"),
+        // Shield reads only part of what a nested program does.
+        ("docker exec acme-container acme status", "allow"),
+        // These files decide whether Shield sees the calls that follow.
+        ("cp note.txt .shield/rules.yml", "allow"),
+        ("cp note.txt .agents/hooks.json", "allow"),
+        ("cp -r notes .github/hooks", "allow"),
+        ("git restore note.txt", "auto_approve"),
+        ("git restore .claude/settings.json", "allow"),
+    ] {
+        let reply = shell_tool(&root, "agy", source);
+        assert_eq!(reply["decision"], expected, "{source}: {reply}");
+    }
+    for (path, expected) in [
+        ("note.txt", "auto_approve"),
+        ("src/new.txt", "auto_approve"),
+        (".agents/skills/acme/SKILL.md", "auto_approve"),
+        (".agents/hooks.json", "allow"),
+        (".agents/mcp_config.json", "allow"),
+        (".claude/settings.json", "allow"),
+        (".gemini/Settings.json", "allow"),
+        (".codex/rules/shield.rules", "allow"),
+        (".shield/rules.yml", "allow"),
+        (".shield/config.yml", "allow"),
+    ] {
+        let input = json!({"Path":root.join(path),"Content":"Acme"});
+        let reply = tool(&root, "agy", "write_file", &input);
+        assert_eq!(reply["decision"], expected, "{path}: {reply}");
+    }
+    let read = tool(
+        &root,
+        "agy",
+        "read_file",
+        &json!({"Path":root.join(".shield/rules.yml")}),
+    );
+    assert_eq!(read["decision"], "auto_approve", "{read}");
+    // Shield can't tell which of two workspaces a call without `Cwd` runs in.
+    let mut host = native_host(
+        &root,
+        "agy",
+        "PreToolUse",
+        "run_command",
+        &json!({"CommandLine":"acme status"}),
+    );
+    host["workspacePaths"] = json!([root, root.join("other")]);
+    let partial = translate(&root, "agy", &serde_json::to_vec(&host).unwrap());
+    assert_eq!(partial, json!({"decision":"allow"}));
+    // Other agents keep applying their own permissions to an allowed call.
+    assert_eq!(shell_tool(&root, "claude", "acme status"), json!({}));
+}
+
+#[test]
 fn explicit_file_search_leaves_names_to_the_host_and_denies_excluded_content() {
     let fixture = assert_fs::TempDir::new().unwrap();
     let root = fixture.path().canonicalize().unwrap();

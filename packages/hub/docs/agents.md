@@ -261,7 +261,8 @@ agent in the workspace from a terminal.
 
 While an agent waits for your approval, the turn needs input and does nothing
 else until you answer. `agy` and `gemini` follow their own permission settings
-and can ask before many tool calls, so stay available to answer them.
+and can ask before many tool calls, so stay available to answer them. In a
+project that uses Shield, `agy` runs most calls the policy allows without asking.
 
 If you stop a turn with `process_stop` or remove its workspace, its `outcome`
 is `cancelled`, even when the agent reports that it finished while stopping. The

@@ -286,6 +286,9 @@ impl AgentAdapter for Antigravity {
             json!({"decision":"allow"})
         }
     }
+    fn approves_policy_allow(&self) -> bool {
+        true
+    }
     fn completion(&self, _: &str, _: Option<&str>) -> Value {
         json!({})
     }
