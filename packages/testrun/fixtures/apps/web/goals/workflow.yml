@@ -1,0 +1,31 @@
+version: 1
+name: Check a web control
+tags: [web, workflow]
+inputs:
+  engine: {type: string, default: browser.chrome}
+  url: {type: string}
+permissions: [browser]
+steps:
+  - id: page
+    browser: open
+    with:
+      url: ${{ inputs.url }}
+      engine: ${{ inputs.engine }}
+  - id: mode
+    set: {role: checkbox, name: Corrected mode}
+  - id: before
+    browser: expect
+    with:
+      element: ${{ steps.mode.result }}
+      state: 'off'
+  - id: toggle
+    browser: click
+    with:
+      element: ${{ steps.mode.result }}
+  - id: after
+    browser: expect
+    with:
+      element: ${{ steps.mode.result }}
+      state: 'on'
+  - id: done
+    browser: close

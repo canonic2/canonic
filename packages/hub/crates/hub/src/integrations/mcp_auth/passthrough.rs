@@ -6,7 +6,6 @@
 mod address;
 mod authorization;
 mod catalog;
-pub(super) mod challenge;
 mod peer;
 mod workspace;
 

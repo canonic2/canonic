@@ -240,6 +240,7 @@ pub(crate) struct Outcome {
     pub(crate) violations: Vec<crate::isolation::Violation>,
     pub(crate) leftovers: Vec<crate::isolation::group::Leftover>,
     pub(crate) timed_out: bool,
+    pub(crate) truncated: bool,
 }
 
 impl Outcome {
@@ -256,20 +257,51 @@ impl Outcome {
     }
 }
 
+/// The monitor owns the child. Cancelling its caller must still terminate
+/// the group so it cannot keep writing after its run has been discarded.
+struct Running(Process);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if !*self.0.done.borrow() {
+            self.0.shared.mark_killed();
+            self.0.group.kill();
+        }
+    }
+}
+
 /// Runs a prepared command to completion within `timeout`.
 pub(crate) async fn run_once(
     prepared: Prepared,
     stdin: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<Outcome> {
+    run_until_cancelled(prepared, stdin, timeout, std::future::pending()).await
+}
+
+/// Stop the group on cancellation and collect the monitor's final evidence,
+/// just as on timeout. Dropping this future still stops the group.
+pub(crate) async fn run_until_cancelled(
+    prepared: Prepared,
+    stdin: Option<Vec<u8>>,
+    timeout: Duration,
+    cancelled: impl Future<Output = ()>,
+) -> Result<Outcome> {
     let shared = Shared::new();
-    let process = Process::spawn(prepared, Some(stdin.unwrap_or_default()), shared.clone()).await?;
-    let timed_out = tokio::time::timeout(timeout, process.finished())
-        .await
-        .is_err();
-    if timed_out {
-        process.stop().await;
-    }
+    let guard =
+        Running(Process::spawn(prepared, Some(stdin.unwrap_or_default()), shared.clone()).await?);
+    let process = &guard.0;
+    let timed_out = tokio::select! {
+        () = process.finished() => false,
+        () = tokio::time::sleep(timeout) => {
+            process.stop().await;
+            true
+        }
+        () = cancelled => {
+            process.stop().await;
+            false
+        }
+    };
     let state = shared.lock();
     let exit = state.exit.clone().unwrap_or_default();
     Ok(Outcome {
@@ -280,6 +312,7 @@ pub(crate) async fn run_once(
         violations: exit.violations,
         leftovers: exit.leftovers,
         timed_out,
+        truncated: state.transcript.truncated,
     })
 }
 

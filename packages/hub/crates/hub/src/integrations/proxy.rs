@@ -581,7 +581,7 @@ fn call(client: &Controller, method: &Method, path: &str, body: Option<&Value>) 
             };
             let mut response = client
                 .http
-                .agent
+                .agent()
                 .run(request.body(bytes)?)
                 .map_err(|_| anyhow::anyhow!("could not reach the configured controller"))?;
             let status = response.status().as_u16();

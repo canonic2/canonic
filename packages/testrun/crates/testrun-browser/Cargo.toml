@@ -7,6 +7,7 @@ rust-version.workspace = true
 license-file.workspace = true
 
 [dependencies]
+canonic-driver-kit = { path = "../../../driver-kit", version = "0.1.0" }
 canonic-testrun-http = { path = "../testrun-http" }
 tempfile = { version = "3.27", optional = true }
 canonic-testrun-browser-wire = { path = "../testrun-browser-wire" }

@@ -502,7 +502,10 @@ catalog and native entry encoder to both the publisher and `agent_setup`.
 Agent Kit also supplies the native skill renderers, tool permission formats,
 CLI adapters, terminal observers and relay protocols. Hub owns the workspace
 and process lifecycle, review decisions, and durable receipts.
-`src/integrations/mcp_auth.rs` and `mcp_auth/` own credential storage, OAuth, refresh, the
+[Connection Kit](../connection-kit/README.md) owns native credential access,
+OAuth exchanges and bearer challenge parsing. Hub supplies its own credential
+service name, HTTP configuration and session records. `src/integrations/mcp_auth.rs`
+and `mcp_auth/` own the refresh schedule, login policy and
 loopback HTTP passthrough (`integrations/mcp_auth/passthrough/`: the local authorization
 server agents log in to, request forwarding and the same-user peer check),
 local grants, the `hub mcp auth headers` helper and the per-user credential
@@ -529,7 +532,8 @@ instead of `--lib` for executable/manager/terminal cases.
 These fixtures need host access for listeners, PTYs and child-process signals.
 On Windows they exercise native TCP peer ownership, private directory ACLs,
 manager startup, login, forwarding and shutdown. To exercise the real Windows
-Credential Manager with uniquely scoped fixture entries, run these separately:
+Credential Manager with uniquely scoped fixture entries, run the first
+command from `packages/connection-kit/` and the second from `packages/hub/`.
 
 ```sh
 cargo nextest run --locked --lib --run-ignored only native_credential_store_round_trips

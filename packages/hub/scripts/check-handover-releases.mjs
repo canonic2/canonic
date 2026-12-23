@@ -43,7 +43,7 @@ const source = path.join(cache, 'source');
 const artifacts = path.join(cache, 'binaries');
 await mkdir(artifacts, { recursive: true });
 
-for (const name of ['hub', 'agent-kit', 'process-kit', 'mcp-kit', 'tui-kit']) {
+for (const name of ['hub', 'agent-kit', 'connection-kit', 'process-kit', 'mcp-kit', 'tui-kit']) {
   const original = path.join(repository, 'packages', name);
   const destination = path.join(source, 'packages', name);
   await mkdir(destination, { recursive: true });

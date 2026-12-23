@@ -188,10 +188,52 @@ fn the_same_goal_passes_through_the_cli_and_mcp_after_accepting_snapshots() {
         "{failure:#}"
     );
 
-    // The same goal through the MCP server.
+    // Add a YAML sibling to the same project. Both entry points must pass
+    // the caller's argument, expand the fixture, and report both files.
+    std::fs::write(
+        root.join("goals/check.yml"),
+        r#"version: 1
+inputs:
+  version: {type: string}
+use: [repo]
+steps:
+  - id: build
+    run: [acme, --version]
+  - id: expected
+    set: "acme ${{ inputs.version }}\n"
+  - id: matches
+    assert: steps.build.result.stdout == steps.expected.result
+"#,
+    )
+    .unwrap();
+    let mixed = testrun(
+        root,
+        &data,
+        &["--json", "suite", "run", "--arg", "version=1.0.0"],
+        true,
+    );
+    assert!(mixed.status.success(), "{mixed:?}");
+    assert_mixed_suite(&json(&mixed));
+    assert_mixed_suite_through_mcp(root, &data);
+}
+
+fn assert_mixed_suite(report: &Value) {
+    let goals = report["goals"].as_array().unwrap();
+    assert_eq!(goals.len(), 2, "{report:#}");
+    for path in ["goals/acme.md", "goals/check.yml"] {
+        assert!(
+            goals
+                .iter()
+                .any(|g| g["goal"] == path && g["outcome"] == "passed"),
+            "{report:#}"
+        );
+    }
+}
+
+fn assert_mixed_suite_through_mcp(root: &Path, data: &Path) {
     let mut server = Command::new(binary())
         .current_dir(root)
-        .env("TESTRUN_DATA_ROOT", &data)
+        .env("TESTRUN_DATA_ROOT", data)
         .env("CI", "true")
         .args(["mcp", "serve"])
         .stdin(Stdio::piped())
@@ -227,7 +269,7 @@ fn the_same_goal_passes_through_the_cli_and_mcp_after_accepting_snapshots() {
         };
         let result = &answer["result"]["structuredContent"]["data"];
         assert_ne!(answer["result"]["isError"], true, "{answer:#}");
-        assert_eq!(outcome(result), "passed", "{answer:#}");
+        assert_mixed_suite(result);
     }
     let _ = server.wait();
 }

@@ -1,0 +1,38 @@
+name: Workflow Kit CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci-workflow-kit.yml'
+      - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/ci-windows.yml'
+      - '.github/workflows/cd-workflow-kit.yml'
+      - '.github/workflows/cd-preflight.yml'
+      - '.github/workflows/package-release.yml'
+      - '.github/scripts/*release_notes.py'
+      - 'LICENSE'
+      - 'packages/workflow-kit/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-workflow-kit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Test
+    uses: ./.github/workflows/ci-rust.yml
+    with:
+      package: workflow-kit
+
+  windows:
+    name: Test
+    uses: ./.github/workflows/ci-windows.yml
+    with:
+      package: workflow-kit
+      library: true
+      tests: all()

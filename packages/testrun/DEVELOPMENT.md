@@ -12,7 +12,7 @@ skills and release resources. Build scripts use explicit paths to these assets.
 
 | Crate under `crates/` | Owns |
 | --- | --- |
-| `testrun-foundation` | Errors, UI/target/reference data, shared verb schemas, paging, private artifacts, leases and TLS configuration |
+| `testrun-foundation` | Driver Kit error, UI and reference re-exports, target data, shared verb schemas, paging, private artifacts, leases and TLS configuration |
 | `testrun-host` | Bounded processes, durable records, outcome archives and private local IPC |
 | `testrun-control` | Input authority and viewer channels; product supplies mobile action validation |
 | `testrun-media` | Media packets, grants and feed/viewer transport; mobile feeds retain source guards in product adapters |
@@ -24,6 +24,22 @@ skills and release resources. Build scripts use explicit paths to these assets.
 | `testrun-http` | Host HTTP contexts, requests, cookie/TLS/proxy transports, response evidence and shared request data |
 | `testrun-browser` | Engine preparation, sessions, routing, browser storage and diagnostics; converts browser state into plain HTTP options |
 | `testrun-diagnostics` | Bounded offline decoders, analysis models, query and comparison; product retains collection, worker launch and symbolication |
+
+## Workflow hosts and goal fixtures
+
+[Workflow Kit](../workflow-kit/README.md) compiles [YAML goals](docs/workflows.md)
+and schedules actions. `crates/testrun/src/goal/workflow.rs` binds inputs,
+scripts and accounts before execution. `goal/run/workflow.rs` coordinates the
+isolated host and evidence. `drivers.rs` supplies browser and device backends
+to [Driver Kit](../driver-kit/README.md). [Connection Kit](../connection-kit/README.md)
+supplies in-memory account bindings for HTTP and MCP. The Testrun dependency
+disables native credential stores.
+
+Use `cargo test --locked -p canonic-testrun --lib goal::workflow::tests`
+for the focused host tests with Node.js, Python 3, PTYs and loopback
+listeners available. The portable example uses `node` and `python3`
+(`python` on Windows) from PATH. The bundled suites use test-owned copies
+of each project.
 
 Reusable fixture applications and their executable goals live in
 [`fixtures/apps/`](fixtures/README.md); shared diagnostic fault models live in
@@ -271,7 +287,8 @@ suite independent of installed browsers, connected devices and host installation
 `crates/testrun/build.rs` fingerprints all bundled Markdown and expected Rust, native, Java
 and runner source types, including the runner project and shared scheme. Local path dependencies, found
 transitively from each `Cargo.toml` excluding dev-dependencies, contribute their
-manifest, any build script and `src/` Rust files, since `Cargo.lock` records no
+manifest, any build script and runtime inputs under `src/`, including Rust,
+JSON, JavaScript, Python and hex files, since `Cargo.lock` records no
 checksum for them. Dotfiles, editor backups and
 generated runner directories are excluded. Source directory watches detect new
 and deleted inputs; a Rust edit reruns the fingerprint but reuses successful

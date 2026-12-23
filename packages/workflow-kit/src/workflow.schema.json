@@ -1,0 +1,974 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Workflow v1",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "inputs": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/identifier"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/input"
+      }
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 0
+    },
+    "connections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/identifier"
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/identifier"
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "run",
+          "node",
+          "python",
+          "shell",
+          "mcp",
+          "http",
+          "browser",
+          "device",
+          "terminal",
+          "approve",
+          "review",
+          "snapshot",
+          "file",
+          "fixture",
+          "secrets"
+        ]
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "use": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 0
+    },
+    "triggers": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "event"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "schedule": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "schedule"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "webhook": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "webhook"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "minItems": 0
+    },
+    "workflows": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/identifier"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "inputs": {
+            "type": "object",
+            "propertyNames": {
+              "$ref": "#/$defs/identifier"
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/input"
+            }
+          },
+          "steps": {
+            "$ref": "#/$defs/steps"
+          },
+          "outputs": {}
+        },
+        "required": [
+          "steps"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "steps": {
+      "$ref": "#/$defs/steps"
+    },
+    "outputs": {}
+  },
+  "required": [
+    "version",
+    "steps"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,79}$"
+    },
+    "type": {
+      "enum": [
+        "string",
+        "integer",
+        "number",
+        "boolean",
+        "object",
+        "array",
+        "null",
+        "any"
+      ]
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/type"
+        },
+        "default": {},
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "source": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "file"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "retry": {
+      "type": "object",
+      "properties": {
+        "attempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "delay_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "backoff": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        }
+      },
+      "required": [
+        "attempts"
+      ],
+      "additionalProperties": false
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/step"
+      },
+      "minItems": 1,
+      "maxItems": 1024
+    },
+    "step": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "description": {
+          "type": "string"
+        },
+        "returns": {
+          "$ref": "#/$defs/type"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "set": {}
+          },
+          "required": [
+            "set"
+          ]
+        },
+        {
+          "properties": {
+            "assert": {
+              "type": [
+                "boolean",
+                "string"
+              ]
+            }
+          },
+          "required": [
+            "assert"
+          ]
+        },
+        {
+          "properties": {
+            "if": {
+              "type": [
+                "boolean",
+                "string"
+              ]
+            },
+            "then": {
+              "$ref": "#/$defs/steps"
+            },
+            "else": {
+              "$ref": "#/$defs/steps"
+            }
+          },
+          "required": [
+            "if",
+            "then"
+          ]
+        },
+        {
+          "properties": {
+            "for_each": {
+              "type": [
+                "array",
+                "string"
+              ]
+            },
+            "as": {
+              "$ref": "#/$defs/identifier"
+            },
+            "do": {
+              "$ref": "#/$defs/steps"
+            }
+          },
+          "required": [
+            "for_each",
+            "as",
+            "do"
+          ]
+        },
+        {
+          "properties": {
+            "parallel": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/steps"
+              },
+              "minItems": 2,
+              "maxItems": 32
+            }
+          },
+          "required": [
+            "parallel"
+          ]
+        },
+        {
+          "properties": {
+            "call": {
+              "$ref": "#/$defs/identifier"
+            },
+            "with": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "call"
+          ]
+        },
+        {
+          "properties": {
+            "wait_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 86400000
+            }
+          },
+          "required": [
+            "wait_ms"
+          ]
+        },
+        {
+          "properties": {
+            "run": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            },
+            "env": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,79}$"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "secret_env": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,79}$"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/identifier"
+              }
+            },
+            "stdin": {
+              "type": "string"
+            },
+            "expect_exit": {
+              "type": "integer",
+              "minimum": -2147483648,
+              "maximum": 2147483647
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            }
+          },
+          "required": [
+            "run"
+          ]
+        },
+        {
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/source"
+            },
+            "env": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,79}$"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "secret_env": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,79}$"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/identifier"
+              }
+            },
+            "with": {
+              "oneOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\$\\{\\{"
+                }
+              ]
+            },
+            "interpreter": {
+              "type": "string",
+              "minLength": 1
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            }
+          },
+          "required": [
+            "node"
+          ]
+        },
+        {
+          "properties": {
+            "python": {
+              "$ref": "#/$defs/source"
+            },
+            "env": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,79}$"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "secret_env": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,79}$"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/identifier"
+              }
+            },
+            "with": {
+              "oneOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\$\\{\\{"
+                }
+              ]
+            },
+            "interpreter": {
+              "type": "string",
+              "minLength": 1
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            }
+          },
+          "required": [
+            "python"
+          ]
+        },
+        {
+          "properties": {
+            "shell": {
+              "$ref": "#/$defs/source"
+            },
+            "env": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,79}$"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "secret_env": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,79}$"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/identifier"
+              }
+            },
+            "with": {
+              "oneOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\$\\{\\{"
+                }
+              ]
+            },
+            "interpreter": {
+              "type": "string",
+              "minLength": 1
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            }
+          },
+          "required": [
+            "shell"
+          ]
+        },
+        {
+          "properties": {
+            "mcp_start": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            },
+            "env": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,79}$"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "secret_env": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,79}$"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/identifier"
+              }
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            }
+          },
+          "required": [
+            "mcp_start"
+          ]
+        },
+        {
+          "properties": {
+            "mcp": {
+              "type": "string",
+              "pattern": "^[a-zA-Z_][a-zA-Z0-9_-]*\\..+$"
+            },
+            "with": {
+              "oneOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\$\\{\\{"
+                }
+              ]
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            }
+          },
+          "required": [
+            "mcp"
+          ]
+        },
+        {
+          "properties": {
+            "mcp_request": {
+              "type": "string",
+              "minLength": 1
+            },
+            "with": {
+              "oneOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\$\\{\\{"
+                }
+              ]
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            }
+          },
+          "required": [
+            "mcp_request"
+          ]
+        },
+        {
+          "properties": {
+            "http": {
+              "enum": [
+                "GET",
+                "DELETE"
+              ]
+            },
+            "connection": {
+              "$ref": "#/$defs/identifier"
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            }
+          },
+          "required": [
+            "http",
+            "connection"
+          ]
+        },
+        {
+          "properties": {
+            "http": {
+              "enum": [
+                "POST",
+                "PUT",
+                "PATCH"
+              ]
+            },
+            "connection": {
+              "$ref": "#/$defs/identifier"
+            },
+            "body": {},
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            }
+          },
+          "required": [
+            "http",
+            "connection"
+          ]
+        },
+        {
+          "properties": {
+            "browser": {
+              "$ref": "#/$defs/identifier"
+            },
+            "with": {
+              "oneOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\$\\{\\{"
+                }
+              ]
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            }
+          },
+          "required": [
+            "browser"
+          ]
+        },
+        {
+          "properties": {
+            "device": {
+              "$ref": "#/$defs/identifier"
+            },
+            "with": {
+              "oneOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\$\\{\\{"
+                }
+              ]
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            }
+          },
+          "required": [
+            "device"
+          ]
+        },
+        {
+          "properties": {
+            "terminal": {
+              "$ref": "#/$defs/identifier"
+            },
+            "with": {
+              "oneOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\$\\{\\{"
+                }
+              ]
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            }
+          },
+          "required": [
+            "terminal"
+          ]
+        },
+        {
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "contents": {
+              "type": "string"
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            }
+          },
+          "required": [
+            "file",
+            "contents"
+          ]
+        },
+        {
+          "properties": {
+            "approve": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on_error": {
+              "const": "fail"
+            }
+          },
+          "required": [
+            "approve"
+          ]
+        },
+        {
+          "properties": {
+            "review": {
+              "type": "string",
+              "minLength": 1
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "const": "fail"
+            }
+          },
+          "required": [
+            "review"
+          ]
+        },
+        {
+          "properties": {
+            "snapshot": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {},
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "retry": {
+              "$ref": "#/$defs/retry"
+            },
+            "on_error": {
+              "const": "fail"
+            }
+          },
+          "required": [
+            "snapshot",
+            "value"
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  }
+}

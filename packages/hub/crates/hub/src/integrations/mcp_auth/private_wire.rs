@@ -1,6 +1,7 @@
 //! Secret-bearing values are permitted only on authenticated private IPC.
 //! The resident fingerprint covers these codecs. Secret-bearing types have no
 //! Debug implementation and never belong in status/history.
+use super::oauth::Challenge;
 use serde::{Deserialize, Deserializer, Serializer};
 use zeroize::Zeroizing;
 
@@ -97,52 +98,9 @@ pub(crate) enum GrantError {
     Unavailable(String),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Challenge {
-    pub(crate) resource_metadata: Option<String>,
-    pub(crate) scope: Option<String>,
-    pub(crate) error: Option<String>,
-}
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "RFC 8414 endpoint names are part of the wire and record contracts"
-)]
-pub(crate) struct Authorization {
-    pub(crate) issuer: String,
-    pub(crate) authorization_endpoint: String,
-    pub(crate) token_endpoint: String,
-    pub(crate) revocation_endpoint: Option<String>,
-}
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Discovery {
-    pub(crate) authorization: Authorization,
-    pub(crate) registration_endpoint: Option<String>,
-    pub(crate) userinfo_endpoint: Option<String>,
-    pub(crate) scopes: Vec<String>,
-}
-#[derive(Clone, serde::Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "OAuth client names are part of the private wire contract"
-)]
-pub(crate) struct Client {
-    pub(crate) client_id: String,
-    #[serde(with = "optional_secret")]
-    pub(crate) client_secret: Option<Zeroizing<String>>,
-    pub(crate) redirect_uri: String,
-}
-#[derive(Clone, serde::Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Pkce {
-    #[serde(with = "secret")]
-    pub(crate) verifier: Zeroizing<String>,
-    pub(crate) challenge: String,
-}
+pub(crate) use super::oauth::Authorization;
+use super::oauth::{Client, Discovery, Pkce};
+
 #[derive(serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RemoteData {

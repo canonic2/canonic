@@ -1,0 +1,59 @@
+[package]
+name = "canonic-connection-kit"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.102"
+publish = ["crates-io"]
+license-file = "LICENSE"
+description = "Named connections, OAuth clients and native credential stores"
+repository = "https://github.com/canonic2/canonic"
+include = ["/src", "/tests", "/examples", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+base64 = "0.23"
+getrandom = "0.4"
+keyring = { optional = true, version = "3.6", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+regex = "1.13"
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+sha2 = "0.11"
+ureq = { version = "~3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+url = "2.5.9"
+zeroize = { version = "1.8", features = ["serde"] }
+
+[features]
+default = ["native"]
+native = ["dep:keyring", "dep:core-foundation", "dep:security-framework", "dep:security-framework-sys", "dep:dbus-secret-service"]
+test-support = ["native", "dep:tempfile"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = { version = "0.10", optional = true }
+security-framework = { version = "3.7", optional = true }
+security-framework-sys = { version = "2.17", optional = true }
+tempfile = { version = "3.27", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service = { optional = true, version = "4.1", features = ["crypto-rust", "vendored"] }
+
+[dev-dependencies]
+tempfile = "3.27"
+tokio = { version = "1.53.3", features = ["macros", "rt"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unreachable_pub = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+too_many_lines = "warn"
+unwrap_used = "warn"
+mod_module_files = "warn"
+
+[profile.dev]
+debug = false

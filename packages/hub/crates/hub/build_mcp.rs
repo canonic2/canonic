@@ -22,6 +22,8 @@ pub(crate) fn fingerprint() -> Result<(), Box<dyn std::error::Error>> {
         "../../skills",
         "../../../mcp-kit/src",
         "../../../process-kit/src",
+        "../../../connection-kit/src",
+        "../../../connection-kit/Cargo.toml",
         "src/workspaces/model.rs",
         "src/workspaces/client.rs",
         "src/workspaces/client/agent_terminal.rs",
