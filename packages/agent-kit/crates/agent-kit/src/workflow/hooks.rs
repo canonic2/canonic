@@ -1,6 +1,7 @@
 //! Reviewed native prompt-hook edits, sharing setup's publication and ownership.
 use super::{
-    Change, Context, Error, Inputs, Kind, Options, Result, next_record, owned_sides, read_ledger,
+    Change, Context, Error, Inputs, Kind, Options, Result,
+    ownership::{owned_sides, read_ledger},
     storage,
 };
 use crate::Format;
@@ -204,15 +205,7 @@ pub(super) fn codex(
         return Ok(None);
     }
     let desired = update.owned.filter(|_| !options.remove);
-    let (record, ownership) = next_record(
-        context,
-        &path,
-        owned,
-        update.observed,
-        desired,
-        ledger.legacy.is_some(),
-        project_ledger_dir,
-    );
+    let (record, ownership) = ledger.next_record(context, update.observed, desired);
     let after = if before.is_none() && options.remove {
         None
     } else {
@@ -416,15 +409,7 @@ pub(super) fn copilot_cli(
     if before == after && owned.is_none() {
         return Ok(None);
     }
-    let (record, ownership) = next_record(
-        context,
-        &path,
-        owned,
-        update.observed,
-        desired,
-        ledger.legacy.is_some(),
-        project_ledger_dir,
-    );
+    let (record, ownership) = ledger.next_record(context, update.observed, desired);
     Ok(Some(Change {
         kind: Kind::PromptHook,
         agents: vec!["copilot-cli".into()],

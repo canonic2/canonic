@@ -1,9 +1,12 @@
 //! CLI initialization exchange. No prompt, tool execution or transcript.
-use super::{
-    AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, ClaudeCode, Duration, Error, Stdio,
-    Value, timeout,
+use super::ClaudeCode;
+use crate::{Error, ModelList};
+use serde_json::Value;
+use std::{process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    time::timeout,
 };
-use crate::ModelList;
 
 impl ClaudeCode {
     /// Request the model catalog from SDK initialization without a user turn.

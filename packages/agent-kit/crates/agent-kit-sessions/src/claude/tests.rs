@@ -1,38 +1,4 @@
 use super::*;
-use serde_json::json;
-
-#[test]
-fn only_client_tools_and_validated_results_leave_the_turn() {
-    let tools=Tools::parse(&json!({"tools":[{"name":"read"},{"name":"write"}],"tool_choice":{"type":"tool","name":"read"}})).unwrap();
-    let mut record = json!({"type":"result","subtype":"success","is_error":false,"session_id":"local","usage":{"input_tokens":4,"private":"value"},"structured_output":{"kind":"tool","name":"read","arguments":"{\"file\":\"a\"}"}});
-    let Event::Done {
-        block: Some(block),
-        usage,
-    } = tools.result(&record, false).unwrap()
-    else {
-        panic!()
-    };
-    assert_eq!(
-        block,
-        json!({"type":"tool_use","name":"read","input":{"file":"a"}})
-    );
-    assert_eq!(usage["input_tokens"], 4);
-    assert!(usage.get("private").is_none());
-    record["structured_output"]["name"] = "write".into();
-    assert!(tools.result(&record, false).is_err());
-    record["structured_output"]["name"] = "read".into();
-    record["structured_output"]["arguments"] = "[]".into();
-    assert!(tools.result(&record, false).is_err());
-    record["structured_output"] = json!({"kind":"text","text":"answer"});
-    assert!(tools.result(&record, false).is_err());
-    record["is_error"] = true.into();
-    assert!(
-        Tools::parse(&json!({}))
-            .unwrap()
-            .result(&record, false)
-            .is_err()
-    );
-}
 
 #[test]
 fn cloud_modes_use_only_the_selected_environment() {

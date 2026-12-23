@@ -1,7 +1,8 @@
 //! Opt-in removal of a copied project cwd from exactly owned registrations.
 use super::{
-    Change, Kind, OwnershipChange, Plan, agents, gemini_record, hooks, ledger, ownership,
-    server_entry,
+    Change, Kind, OwnershipChange, Plan, agents, hooks,
+    ownership::{ledger, ownership},
+    servers::{gemini_record, server_entry},
 };
 use crate::{Context, Result, Scope, document, storage};
 use std::{
