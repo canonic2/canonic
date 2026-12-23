@@ -245,59 +245,36 @@ impl Run {
         self.advance_frames(wait).map_err(|cause| self.fail(cause))
     }
 
-    fn advance_frames(&mut self, mut wait: Duration) -> Result<Option<Value>> {
-        loop {
-            if let Some(outcome) = self.completed {
-                let (outcome, reason) = self.io.settle(&self.root, outcome);
-                self.completed = Some(outcome);
-                let mut result = self.result(outcome);
-                if let Some(reason) = reason {
-                    result["reason_detail"] = json!(super::read::end_reason(Some(&reason)));
-                    result["reason"] = json!(reason);
-                }
-                if let Err(error) = self.finish_measurement(outcome, true) {
-                    result["report_status"] = json!("incomplete");
-                    result["report_error"] = json!(error.code);
-                }
-                result
-                    .as_object_mut()
-                    .expect("agent result object")
-                    .extend(self.trace_fields.clone());
-                return Ok(Some(result));
-            }
-            if let Some(stop) = self.io.stop() {
-                if let Some(outcome) = self.turn.finish_on_stop() {
-                    self.completed = Some(outcome);
-                    continue;
-                }
-                return Err(stop.error());
-            }
-            if let Some(outcome) = self.step(None, Instant::now())? {
-                self.completed = Some(outcome);
-                continue;
-            }
-            let frame = match self.io.receive(std::mem::take(&mut wait)) {
-                Ok(frame) => frame,
-                Err(err) => {
-                    if let Some(outcome) = self.turn.on_disconnect() {
-                        self.completed = Some(outcome);
-                        continue;
-                    }
-                    // A stopped agent usually exits without a final message.
-                    if self.io.stop_reason(&self.root).is_some() {
-                        self.completed = Some(Outcome::Cancelled);
-                        continue;
-                    }
-                    return Err(err);
-                }
-            };
-            // Startup has no deadline: it ends when the agent answers, exits,
-            // breaks the protocol, or the turn is cancelled or loses its owner.
-            let Some(received) = frame else {
-                return Ok(None);
-            };
-            self.frame(&received.frame, received.at)?;
+    fn advance_frames(&mut self, wait: Duration) -> Result<Option<Value>> {
+        if self.completed.is_none() {
+            let measurement = &mut self.measurement;
+            self.completed = canonic_agent_kit::runtime::drive(
+                &mut self.turn,
+                &mut self.io,
+                wait,
+                |turn, at| observe_wait(measurement, turn, at),
+            )
+            .map_err(protocol_error)?;
         }
+        let Some(outcome) = self.completed else {
+            return Ok(None);
+        };
+        let (outcome, reason) = self.io.settle(outcome);
+        self.completed = Some(outcome);
+        let mut result = self.result(outcome);
+        if let Some(reason) = reason {
+            result["reason_detail"] = json!(super::read::end_reason(Some(&reason)));
+            result["reason"] = json!(reason);
+        }
+        if let Err(error) = self.finish_measurement(outcome, true) {
+            result["report_status"] = json!("incomplete");
+            result["report_error"] = json!(error.code);
+        }
+        result
+            .as_object_mut()
+            .expect("agent result object")
+            .extend(self.trace_fields.clone());
+        Ok(Some(result))
     }
 
     /// The finished turn's result, before its measurement settles.
@@ -335,7 +312,7 @@ impl Run {
 
     pub(crate) fn settle(&mut self, key: &str, response: &Response) -> Result<()> {
         if let Some(reply) = self.turn.settle(key, response) {
-            self.observe_wait(Instant::now());
+            observe_wait(&mut self.measurement, &self.turn, Instant::now());
             if let Err(error) = self.io.send(&reply) {
                 return Err(self.fail(error));
             }
@@ -363,32 +340,16 @@ impl Run {
         self.fail(cause)
     }
 
-    fn step(&mut self, frame: Option<&Value>, at: Instant) -> Result<Option<Outcome>> {
-        let outcome = self
+    #[cfg(test)]
+    fn frame(&mut self, frame: &Value, at: Instant) -> Result<()> {
+        self.completed = self
             .turn
-            .advance(frame, at, |value| {
-                self.io.send(value).map_err(|err| relay::Error {
-                    code: err.code,
-                    message: err.message,
-                })
+            .advance(Some(frame), at, |value| {
+                canonic_agent_kit::runtime::send(&mut self.io, value)
             })
             .map_err(protocol_error)?;
-        if let Some(measurement) = &mut self.measurement
-            && let Some(end) = self.turn.ended_at()
-        {
-            measurement.end_at(end);
-        }
-        Ok(outcome)
-    }
-    fn frame(&mut self, frame: &Value, at: Instant) -> Result<()> {
-        self.completed = self.step(Some(frame), at)?;
-        self.observe_wait(at);
+        observe_wait(&mut self.measurement, &self.turn, at);
         Ok(())
-    }
-    fn observe_wait(&mut self, at: Instant) {
-        if let Some(measurement) = &mut self.measurement {
-            measurement.wait_at(self.turn.first_question().is_some(), at);
-        }
     }
     fn finish_measurement(&mut self, outcome: Outcome, wait: bool) -> Result<()> {
         let measurement = self.measurement.take();
@@ -420,21 +381,30 @@ impl Run {
 
     /// Ends the turn for `cause`, or for what the execution shows behind it.
     fn fail(&mut self, cause: Error) -> Error {
-        let mut cause = self.io.execution_error(&self.root, cause);
+        let mut cause = self.io.execution_error(cause);
         let status = error_outcome(&cause);
         // Settling the measurement closes the owner channel, which the manager
         // records as a lost client. Name the real reason first.
         match cause.code.as_str() {
             // The execution already has its reason, or the client did leave.
             "agent_execution_failed" | "agent_stopped" | "agent_relay_interrupted" => {}
-            "request_cancelled" => self.io.end(&self.root, "interrupt"),
-            _ => self.io.end(&self.root, "relay_failed"),
+            "request_cancelled" => self.io.end("interrupt"),
+            _ => self.io.end("relay_failed"),
         }
         cause.context.extend(self.declines());
         let saved = self.finish_measurement(status, status == Outcome::Failed);
         attach_report_error(&mut cause, self.report_id.as_deref(), saved);
         cause.context.extend(self.trace_fields.clone());
         cause
+    }
+}
+
+fn observe_wait(measurement: &mut Option<Measurement>, turn: &Turn, at: Instant) {
+    if let Some(capture) = measurement {
+        if let Some(end) = turn.ended_at() {
+            capture.end_at(end);
+        }
+        capture.wait_at(turn.first_question().is_some(), at);
     }
 }
 

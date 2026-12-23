@@ -10,7 +10,8 @@ readme = "../../README.md"
 description = "Owned native agent registration and configuration editing"
 
 [features]
-full = ["native-mcp", "terminal", "control", "lint", "skills", "relay", "sessions"]
+full = ["native-mcp", "terminal", "control", "lint", "skills", "runtime", "sessions"]
+runtime = ["relay", "nix/process", "nix/signal", "nix/poll", "dep:pty-process"]
 native-mcp = ["dep:anyhow", "nix/process", "nix/signal", "serde_json/preserve_order"]
 terminal = ["dep:memchr"]
 control = ["terminal", "nix/user", "nix/process", "nix/signal", "nix/poll"]
@@ -41,6 +42,7 @@ toml_edit.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
+pty-process = { workspace = true, optional = true }
 
 [lints]
 workspace = true

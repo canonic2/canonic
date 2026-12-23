@@ -49,7 +49,8 @@ configuration is written; publication alone does not establish a live connection
 
 [Integrate coding agents](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/coding-agents.md) covers terminal launches,
 foreground turns, workspace trust, MCP approvals and subagent observations.
-You can enable relay, connected control, native MCP editing, skill rendering
+Enable `runtime` to run a coding CLI on Unix or drive one through your own
+supervisor. You can enable relay, connected control, native MCP editing, skill rendering
 and linting independently. Enable `full` for every integration or select only
 the components you use, for example `sessions`, `skills` and `lint`.
 Each is available through the same `canonic_agent_kit` import.

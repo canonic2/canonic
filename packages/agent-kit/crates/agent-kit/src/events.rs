@@ -70,11 +70,68 @@ pub fn identifier(value: &str) -> Option<&str> {
     model_label(value).then_some(value)
 }
 
+/// Session and turn lifecycle facts decoded from a provider hook. A stop
+/// callback is an observation. The same child can run again later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity<'a> {
+    SessionEnd,
+    Model(Option<&'a str>),
+    Turn(TurnEvent),
+    Subagent {
+        id: &'a str,
+        stopped: bool,
+        kind: Option<&'a str>,
+        model: Option<&'a str>,
+    },
+    Tool,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnEvent {
+    Submitted,
+    Interrupted,
+    Stopped,
+}
+
 pub enum Tool<'a> {
     Skill(&'a str),
     Mcp { server: &'a str, tool: &'a str },
 }
 impl Event {
+    /// Native identifiers are meaningful only in the enclosing session.
+    #[must_use]
+    pub fn agent(&self) -> Option<&str> {
+        self.agent_id.as_deref().and_then(identifier)
+    }
+
+    #[must_use]
+    pub fn activity(&self) -> Activity<'_> {
+        match self.hook_event_name.as_str() {
+            "SessionEnd" => Activity::SessionEnd,
+            "SessionStart" | "PostModelSwitch" => Activity::Model(
+                self.to_model
+                    .as_deref()
+                    .or(self.model.as_deref())
+                    .and_then(identifier),
+            ),
+            "UserPromptSubmit" => Activity::Turn(TurnEvent::Submitted),
+            "Interrupt" => Activity::Turn(TurnEvent::Interrupted),
+            "Stop" => Activity::Turn(TurnEvent::Stopped),
+            name @ ("SubagentStart" | "SubagentStop") => {
+                self.agent()
+                    .map_or(Activity::Other, |id| Activity::Subagent {
+                        id,
+                        stopped: name == "SubagentStop",
+                        kind: self.agent_type.as_deref().and_then(identifier),
+                        model: self.model.as_deref().and_then(identifier),
+                    })
+            }
+            "PostToolUse" | "PostToolUseFailure" => Activity::Tool,
+            _ => Activity::Other,
+        }
+    }
+
     pub fn prompt(&self, host: Client) -> Option<&str> {
         match host {
             Client::Claude => self.prompt_id.as_deref(),

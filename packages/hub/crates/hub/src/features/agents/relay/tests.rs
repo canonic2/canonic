@@ -3,6 +3,7 @@ use crate::{
     execution::process::terminal::{DATA, MAX_FRAME, read_frame, write_frame},
     workspaces::client::agent_terminal::ProtocolSession,
 };
+use canonic_agent_kit::runtime::Transport;
 use std::os::unix::net::UnixStream;
 
 #[derive(Clone, Copy)]
@@ -371,7 +372,13 @@ fn dropping_a_parked_run_closes_its_child_and_foreground_owner_without_an_answer
     run.frame(&request_frame(TestKind::Claude, false), Instant::now())
         .unwrap();
     write_frame(&mut peer, DATA, b"{\"type\":\"control_response\"}\n").unwrap();
-    assert!(run.io.receive(Duration::from_secs(1)).unwrap().is_some());
+    assert!(
+        run.io
+            .frames()
+            .receive(Duration::from_secs(1))
+            .unwrap()
+            .is_some()
+    );
     drop(run);
     assert!(read_frame(peer).unwrap().is_none());
     assert!(read_frame(parent).unwrap().is_none());

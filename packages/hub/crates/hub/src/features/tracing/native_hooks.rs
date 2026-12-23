@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::path::Path;
 
 pub(crate) use canonic_agent_kit::events::Client as Host;
-use canonic_agent_kit::events::{Event, Tool, identifier};
+use canonic_agent_kit::events::{Activity, Event, Tool, TurnEvent, identifier};
 #[cfg(target_os = "macos")]
 use canonic_agent_kit::events::{Spawn, codex_mcp, codex_spawn};
 
@@ -393,18 +393,16 @@ fn record(root: &Path, execution: &str, event: &Event, host: Host) -> Result<()>
     let Some(session) = identifier(&event.session_id) else {
         return Ok(());
     };
-    if event.hook_event_name == "SessionEnd" && owner.source == Source::Native {
+    let activity = event.activity();
+    if activity == Activity::SessionEnd && owner.source == Source::Native {
         owner.outcome = Outcome::Completed;
         owner.ended_at = Some(crate::workspaces::model::now());
         return store.write(&owner);
     }
     let prompt = event.prompt(host);
-    if matches!(
-        event.hook_event_name.as_str(),
-        "SessionStart" | "PostModelSwitch"
-    ) {
-        if let Some(model) = model_id(event.to_model.as_deref().or(event.model.as_deref())) {
-            owner.observed_model = Some(model);
+    if let Activity::Model(model) = activity {
+        if let Some(model) = model {
+            owner.observed_model = Some(model.into());
         }
         owner.activity_coverage = Coverage::Partial;
         return store.write(&owner);
@@ -416,35 +414,34 @@ fn record(root: &Path, execution: &str, event: &Event, host: Host) -> Result<()>
     } else {
         turn.clone()
     };
-    let agent = event
-        .agent_id
-        .as_deref()
-        .and_then(identifier)
-        .map(|id| observation_id(execution, session, "subagent", id));
-    match event.hook_event_name.as_str() {
-        "UserPromptSubmit" | "Stop" | "Interrupt" if owner.kind == Kind::Session => {
+    let subagent = |id: &str| observation_id(execution, session, "subagent", id);
+    match activity {
+        Activity::Turn(event_kind) if owner.kind == Kind::Session => {
             if let Some(id) = turn {
                 let mut span = child(&owner, id, Some(owner.id.clone()), Kind::Turn);
-                if event.hook_event_name == "Interrupt" {
+                if event_kind == TurnEvent::Interrupted {
                     span.outcome = Outcome::Interrupted;
                 }
-                span.stop_observed = event.hook_event_name == "Stop";
+                span.stop_observed = event_kind == TurnEvent::Stopped;
                 span.observed_model = model_id(event.model.as_deref());
                 store_event(&store, span)?;
             }
         }
-        "SubagentStart" | "SubagentStop" => {
-            if let Some(id) = agent {
-                let mut span = child(&owner, id, parent, Kind::Subagent);
-                span.agent_type = model_id(event.agent_type.as_deref());
-                span.observed_model = model_id(event.model.as_deref());
-                // A later hook can continue this subagent after a stop callback.
-                span.stop_observed = event.hook_event_name == "SubagentStop";
-                store_event(&store, span)?;
-            }
+        Activity::Subagent {
+            id,
+            stopped,
+            kind,
+            model,
+        } => {
+            let mut span = child(&owner, subagent(id), parent, Kind::Subagent);
+            span.agent_type = kind.map(str::to_owned);
+            span.observed_model = model.map(str::to_owned);
+            span.stop_observed = stopped;
+            store_event(&store, span)?;
         }
-        "PostToolUse" | "PostToolUseFailure" => {
-            let Some(span) = tool_span(&owner, event, host, agent.or(parent)) else {
+        Activity::Tool => {
+            let Some(span) = tool_span(&owner, event, host, event.agent().map(subagent).or(parent))
+            else {
                 return Ok(());
             };
             let completed = span.outcome == Outcome::Completed;

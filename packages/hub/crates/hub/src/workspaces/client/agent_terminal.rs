@@ -24,6 +24,7 @@ use crate::{
     },
     workspaces::{manager, project, storage},
 };
+use canonic_agent_kit::runtime::{Input as TerminalInput, MESSAGE_BYTES, NotReady, QUIET};
 use canonic_agent_kit::terminal::{
     Provider,
     stream::{NOT_OBSERVABLE, Tracker},
@@ -73,11 +74,6 @@ const MESSAGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// milestones reach them.
 const CLOSED_GRACE: Duration = Duration::from_secs(5);
 const DETACH_KEY: u8 = 0x1d; // Ctrl+]
-/// Output this recent means the screen may still be changing.
-const QUIET: Duration = Duration::from_secs(1);
-const DELIVERING: &str = "a message is still being delivered";
-/// The largest message written into a terminal, as one pasted turn.
-const MESSAGE_BYTES: usize = 32 * 1024;
 
 type SessionKey = (PathBuf, String);
 type SessionsById = BTreeMap<SessionKey, Slot>;
@@ -365,9 +361,9 @@ impl<'a> Launch<'a> {
                 journal,
                 attached_size,
                 display: display::Display::new(attached_size),
-                // Give Codex a bounded startup window to emit its first OSC 7501
-                // report without resetting on non-OSC redraws.
-                tracker: Tracker::new((self.kind == "codex").then(|| Instant::now() + QUIET)),
+                tracker: Tracker::new(
+                    Provider::from_id(self.kind).and_then(|p| p.report_grace(Instant::now())),
+                ),
                 ..State::default()
             }),
             stream,
@@ -753,9 +749,16 @@ impl State {
             .min(self.output.len())
     }
 
-    fn is_changing(&self, now: Instant) -> bool {
-        self.changed
-            .is_some_and(|changed| now.duration_since(changed) < QUIET)
+    fn input(&self, provider: Provider) -> TerminalInput<'_> {
+        TerminalInput {
+            provider,
+            tracker: &self.tracker,
+            output: self.observed(),
+            base: self.start + self.observed_offset() as u64,
+            changed: self.changed,
+            delivering: self.delivering,
+            unavailable: self.capture_unavailable(),
+        }
     }
 
     fn capture_unavailable(&self) -> Option<NotReady> {
@@ -858,11 +861,10 @@ impl Terminal {
         state: &State,
         now: Instant,
     ) -> Option<std::result::Result<(), NotReady>> {
-        if self.kind == "codex" {
-            return Some(codex_ready(state, now));
-        }
-        self.screen_observer()
-            .map(|observer| screen(observer, state, now))
+        let provider = Provider::from_id(&self.kind)?;
+        provider
+            .observable()
+            .then(|| state.input(provider).ready(now))
     }
 
     fn cursor(&self, offset: u64) -> Result<String> {
@@ -934,35 +936,10 @@ impl Terminal {
     /// Hub's reading of a live interactive terminal's state, or `None` while
     /// it is still changing. Other terminals are unknown.
     fn read_screen(&self, state: &State, now: Instant) -> Option<Screen> {
-        if self.kind == "codex" {
-            if let Some(reason) = state.capture_unavailable() {
-                return Some(Screen::Unknown(reason.state()));
-            }
-            return state.tracker.codex_screen(
-                state.observed(),
-                state.start + state.observed_offset() as u64,
-                now,
-            );
+        match Provider::from_id(&self.kind) {
+            Some(provider) => state.input(provider).screen(now),
+            None => Some(Screen::Unknown(NOT_OBSERVABLE)),
         }
-        let Some(codec) = self.screen_observer() else {
-            return Some(Screen::Unknown(NOT_OBSERVABLE));
-        };
-        let observed = state.observed();
-        Some(match screen(codec, state, now) {
-            Ok(()) => Screen::Idle {
-                interrupted: codec.interrupted(observed),
-            },
-            Err(NotReady::Screen(TerminalBusy::Prompt)) => Screen::Attention {
-                kind: codec.prompt_kind(observed),
-                id: None,
-                excerpt: codec.excerpt(observed),
-            },
-            Err(NotReady::Screen(TerminalBusy::Working)) => Screen::Working,
-            Err(NotReady::Screen(TerminalBusy::Running)) => Screen::Running,
-            Err(NotReady::Changing(_)) => return None,
-            Err(NotReady::Screen(TerminalBusy::Unknown)) => Screen::Unknown("unrecognized_screen"),
-            Err(NotReady::Terminal(name, _)) => Screen::Unknown(name),
-        })
     }
 
     /// What a follower may learn: whether the terminal is open, what its
@@ -1081,10 +1058,9 @@ impl Terminal {
                 "a terminal message needs text and may contain no control characters other than newlines and tabs",
             ));
         };
-        // Codex ignores pasted text at a prompt, so the submitting Enter would
-        // accept its highlighted choice. Never send there.
+        let provider = Provider::from_id(&self.kind).expect("observable provider");
         let at_prompt =
-            self.kind != "codex" && ready == Err(NotReady::Screen(TerminalBusy::Prompt));
+            provider.allows_prompt_text() && ready == Err(NotReady::Screen(TerminalBusy::Prompt));
         // Ordinary input must not depend on project configuration. Recheck
         // readiness after loading, and refuse a newly appeared prompt until
         // a retry can read its setting outside the terminal lock.
@@ -1106,9 +1082,7 @@ impl Terminal {
                 error
             })?;
             state.delivering = true;
-            if self.kind == "codex" {
-                state.tracker.codex_submitted(now + QUIET);
-            }
+            provider.submitted(&mut state.tracker, now);
         }
         let sent = self.send(DATA, &bytes);
         {
@@ -1375,69 +1349,6 @@ fn settle_trace(root: &Path, trace: crate::features::tracing::Capture) {
     };
     if let Err(error) = trace.settle(outcome) {
         eprintln!("hub: agent terminal trace incomplete ({})", error.code);
-    }
-}
-
-/// Why a live terminal's observed output does not show it idle and settled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NotReady {
-    /// The terminal itself is not observable now: a state name and its
-    /// explanation.
-    Terminal(&'static str, &'static str),
-    /// Output arrived, or a message was delivered, within `QUIET`.
-    Changing(&'static str),
-    /// The settled screen shows the agent busy.
-    Screen(TerminalBusy),
-}
-
-impl NotReady {
-    fn state(self) -> &'static str {
-        match self {
-            Self::Terminal(state, _) => state,
-            Self::Changing(_) => "output_active",
-            Self::Screen(busy) => busy.state(),
-        }
-    }
-}
-
-/// Whether Codex's latest report shows it waiting for a new turn.
-fn codex_ready(state: &State, now: Instant) -> std::result::Result<(), NotReady> {
-    if let Some(reason) = state.capture_unavailable() {
-        return Err(reason);
-    }
-    if state.delivering {
-        return Err(NotReady::Changing(DELIVERING));
-    }
-    state
-        .tracker
-        .codex_input_ready(now)
-        .ok_or(NotReady::Changing(
-            "Codex has not reported on the last message yet",
-        ))?
-        .map_err(NotReady::Screen)
-}
-
-/// Judges a live observable terminal's latest screen.
-fn screen(
-    observer: &dyn TerminalScreen,
-    state: &State,
-    now: Instant,
-) -> std::result::Result<(), NotReady> {
-    if let Some(reason) = state.capture_unavailable() {
-        return Err(reason);
-    }
-    if state.delivering {
-        return Err(NotReady::Changing(DELIVERING));
-    }
-    let ready = observer.input_ready(state.observed(), state.tracker.running());
-    // An interactive spinner redraws continuously while a turn runs, so
-    // the screen rarely settles then; its running turn is enough.
-    if !matches!(ready, Err(TerminalBusy::Working | TerminalBusy::Running))
-        && state.is_changing(now)
-    {
-        Err(NotReady::Changing("the terminal screen is still changing"))
-    } else {
-        ready.map_err(NotReady::Screen)
     }
 }
 
@@ -2040,9 +1951,8 @@ fn end_attachment(terminal: &Terminal, stream: &UnixStream) {
     }
     let size = state.attached_size;
     state.display.restart(size);
-    if terminal.kind == "codex" {
-        state.tracker.codex_grace_until = Some(Instant::now() + QUIET);
-    }
+    state.tracker.codex_grace_until =
+        Provider::from_id(&terminal.kind).and_then(|p| p.report_grace(Instant::now()));
     drop(state);
     let _ = refresh_screen(terminal, size);
 }
