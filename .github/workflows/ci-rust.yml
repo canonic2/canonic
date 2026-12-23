@@ -115,6 +115,30 @@ jobs:
               (cd ../.. && python3 -B -m unittest discover -s .github/scripts -p test_release_notes.py)
               cargo package --list --locked ;;
           esac
+      - &fixture-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: inputs.package == 'testrun'
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # The tests above built this binary. Every suite runs, then any failure
+      # fails the step.
+      - &fixture-goals
+        name: Run the fixture goals
+        if: inputs.package == 'testrun'
+        run: |
+          failed=0
+          for app in cli terminal mcp; do
+            target/debug/testrun suite run --root "$PWD/fixtures/apps/$app" --report-dir "$RUNNER_TEMP/fixture-goals/$app" || failed=1
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && inputs.package == 'testrun' }}
+        with:
+          name: testrun-linux-x64-fixture-goals-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fixture-goals
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -248,6 +272,15 @@ jobs:
             *)
               cargo nextest run --locked --all-features --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" ;;
           esac
+      - *fixture-node
+      - *fixture-goals
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && inputs.package == 'testrun' }}
+        with:
+          name: testrun-macos-arm64-fixture-goals-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fixture-goals
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

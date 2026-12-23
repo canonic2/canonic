@@ -34,9 +34,14 @@ testrun suite run --root /absolute/testrun/fixtures/apps/terminal
 testrun suite run --root /absolute/testrun/fixtures/apps/mcp
 ```
 
-These three apps copy their source into an isolated goal run. The `node`
-argument defaults to `node`; select an installed executable with
-`--arg node=/absolute/bin/node` when needed.
+These three apps copy their source into an isolated goal run. They use the
+`node` on your `PATH`, which each `testrun.yml` declares with
+`path_lookup: true`. To run the apps with another executable, add
+`--arg node=/absolute/bin/node`; `node` still has to be on your `PATH`.
+
+CI runs these three commands on Linux and macOS with the build under test and
+uploads the reports. Windows CI runs only the Windows browser profile tests, so
+it doesn't cover these goals.
 
 For mobile apps, build and install only the chosen fixture first, then pass
 the exact target ID and installed package. Goals do not discover or install

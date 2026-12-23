@@ -34,6 +34,8 @@ pub(crate) const GOAL_TIMEOUT: Duration = Duration::from_secs(300);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Output a failure reports inline.
 const EVIDENCE_BYTES: usize = 8 * 1024;
+/// Checked text a failure reports inline.
+const ACTUAL_BYTES: usize = 2 * 1024;
 /// Transcript bytes kept as failure evidence.
 const TRANSCRIPT_BYTES: usize = 1024 * 1024;
 /// Changed files a failure lists.
@@ -75,6 +77,9 @@ pub(crate) struct Failure {
     pub(crate) section: Option<String>,
     pub(crate) step: String,
     pub(crate) message: String,
+    /// The text a `contains`, `matches` or `empty` check read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) actual: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) diff: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -147,7 +152,12 @@ impl GoalResult {
         }
         if let Some(failure) = &mut self.failure {
             mask.hide(&mut failure.message);
-            let optional = [&mut failure.diff, &mut failure.output, &mut failure.screen];
+            let optional = [
+                &mut failure.actual,
+                &mut failure.diff,
+                &mut failure.output,
+                &mut failure.screen,
+            ];
             for text in optional.into_iter().flatten() {
                 mask.hide(text);
             }
@@ -167,6 +177,9 @@ impl GoalResult {
         }
         if let Some(evidence) = &mut self.evidence {
             mask.hide(&mut evidence.transcript);
+            if let Some(actual) = &mut evidence.actual {
+                mask.hide(actual);
+            }
             mask.hide_value(&mut evidence.files);
             for program in &mut evidence.programs {
                 mask.hide_value(program);
@@ -188,6 +201,10 @@ pub(crate) struct Evidence {
     /// The output of every program, in order; written as a separate file.
     #[serde(skip)]
     pub(crate) transcript: String,
+    /// The text a failed check read, when the failure shows only part of it;
+    /// written as a separate file.
+    #[serde(skip)]
+    pub(crate) actual: Option<String>,
     /// asciinema v2 recordings of terminal programs; written as files.
     #[serde(skip)]
     pub(crate) casts: Vec<String>,
@@ -217,6 +234,14 @@ enum Latest {
     Session,
 }
 
+/// A terminal or MCP program a goal keeps open.
+#[derive(Clone)]
+struct Program {
+    session: Arc<Session>,
+    /// The goal line that started it.
+    line: usize,
+}
+
 struct Runner<'a> {
     project: &'a CliProject,
     options: &'a Options,
@@ -224,7 +249,13 @@ struct Runner<'a> {
     source: Vec<String>,
     deadline: Instant,
     context: Option<Arc<Context>>,
-    session: Option<Arc<Session>>,
+    /// At most one terminal and one MCP program, in the order they started.
+    programs: Vec<Program>,
+    /// The program steps for either kind act on: the one started or selected
+    /// with `on` last.
+    current: Option<Kind>,
+    /// IDs of the sessions that were ended and whose evidence is kept.
+    ended: std::collections::HashSet<String>,
     browsers: browser::Browsers,
     devices: mobile::Devices,
     /// Whether the step that is running uses a page.
@@ -242,8 +273,6 @@ struct Runner<'a> {
     acknowledged: Vec<usize>,
     leftovers: Vec<crate::isolation::group::Leftover>,
     isolation: Option<Value>,
-    /// The goal line that started the live session.
-    session_line: usize,
     line: usize,
     evidence: Evidence,
     baseline: Option<Fingerprint>,
@@ -303,7 +332,9 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
             .collect(),
         deadline: Instant::now() + timeout,
         context: None,
-        session: None,
+        programs: Vec::new(),
+        current: None,
+        ended: std::collections::HashSet::new(),
         browsers: browser::Browsers::default(),
         devices: mobile::Devices::in_project(
             &options.signing_root,
@@ -322,7 +353,6 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
         acknowledged: Vec::new(),
         leftovers: Vec::new(),
         isolation: None,
-        session_line: 0,
         line: 0,
         evidence: Evidence::default(),
         baseline: None,
@@ -343,9 +373,7 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
     // it stopped.
     let _ = runner.browsers.close().await;
     runner.devices.close().await;
-    if let Some(session) = runner.session.take() {
-        runner.end_session(&session).await;
-    }
+    runner.end_programs().await;
     match outcome {
         Ok(()) => {}
         Err(Stop::Skipped(reason)) => {
@@ -405,10 +433,13 @@ impl Runner<'_> {
                 }
             }
             Latest::Session => {
-                if let Some(session) = &self.session {
+                if let Some(Program { session, .. }) = self.current_program() {
                     failure.output = Some(self.redact(&self.session_tail(session, EVIDENCE_BYTES)));
-                    failure.screen = session.screen_text().map(|s| self.shown(&s));
                 }
+                failure.screen = self
+                    .program(Kind::Terminal)
+                    .and_then(|program| program.session.screen_text())
+                    .map(|s| self.shown(&s));
             }
             Latest::None => {}
         }
@@ -493,9 +524,7 @@ impl Runner<'_> {
                 .failure(self.line, format!("The browser did not close: {message}"))
                 .into());
         }
-        if let Some(session) = self.session.take() {
-            self.end_session(&session).await;
-        }
+        self.end_programs().await;
         self.check_violations()?;
         if ran_all {
             let unused = self.store.unused();
@@ -639,26 +668,43 @@ impl Runner<'_> {
         }
     }
 
-    fn collect_session(&mut self, session: &Session) {
+    fn collect_session(&mut self, Program { session, line }: &Program) {
         // A running program's findings count too: `violation` steps saved
         // from a session that was still running must match on replay.
-        self.collect(self.session_line, &session.live_violations());
+        self.collect(*line, &session.live_violations());
         let exit = session.shared.lock().exit.clone();
         if let Some(exit) = exit {
-            self.collect(self.session_line, &exit.violations);
+            self.collect(*line, &exit.violations);
             self.leftovers.extend(exit.leftovers);
         }
     }
 
     /// Closes a session and keeps its violations, output and recording.
-    async fn end_session(&mut self, session: &Session) {
+    async fn end_session(&mut self, program: &Program) {
+        let session = &program.session;
+        // A program ended by `close` stays open to checks until the goal ends.
+        if self.ended.contains(&session.id) {
+            return;
+        }
         session.close(false).await;
-        self.collect_session(session);
+        // Only now: when the goal's time runs out while it closes, the end of
+        // the goal still collects it.
+        self.ended.insert(session.id.clone());
+        self.collect_session(program);
         let tail = self.session_tail(session, TRANSCRIPT_BYTES);
         let cast = session.shared.lock().transcript.cast();
         self.keep_transcript(&format!("--- {}\n{tail}\n", session.id));
         if let Some(cast) = cast {
             self.evidence.casts.push(cast);
+        }
+    }
+
+    /// Closes every program, the last one started first: it may use an
+    /// earlier one.
+    async fn end_programs(&mut self) {
+        while let Some(program) = self.programs.last().cloned() {
+            self.end_session(&program).await;
+            self.programs.pop();
         }
     }
 
@@ -789,8 +835,19 @@ impl Runner<'_> {
         Ok(self.context().cwd().join(relative))
     }
 
-    fn session(&self, line: usize) -> Result<Arc<Session>, Box<Failure>> {
-        self.session.clone().ok_or_else(|| {
+    fn program(&self, kind: Kind) -> Option<&Program> {
+        self.programs
+            .iter()
+            .find(|program| program.session.kind == kind)
+    }
+
+    fn current_program(&self) -> Option<&Program> {
+        self.current.and_then(|kind| self.program(kind))
+    }
+
+    /// The program a step for either kind acts on.
+    fn current(&self, line: usize) -> Result<Program, Box<Failure>> {
+        self.current_program().cloned().ok_or_else(|| {
             self.failure(
                 line,
                 "This step needs a `terminal` or `mcp` program; start one first, or use `expect` to check a page",
@@ -798,8 +855,28 @@ impl Runner<'_> {
         })
     }
 
-    async fn act(&mut self, line: usize, action: Value) -> Result<Value, Box<Failure>> {
-        let session = self.session(line)?;
+    /// The program a step for one kind acts on, whichever is current.
+    fn session(&self, line: usize, kind: Kind) -> Result<Arc<Session>, Box<Failure>> {
+        self.program(kind)
+            .map(|program| program.session.clone())
+            .ok_or_else(|| {
+                let page = if kind == Kind::Terminal {
+                    ", or use `expect` to check a page"
+                } else {
+                    ""
+                };
+                self.failure(
+                    line,
+                    format!(
+                        "This step needs a program started with `{}`; start one first{page}",
+                        kind.name()
+                    ),
+                )
+            })
+    }
+
+    async fn act(&mut self, line: usize, kind: Kind, action: Value) -> Result<Value, Box<Failure>> {
+        let session = self.session(line, kind)?;
         session
             .act(&action)
             .await
@@ -884,7 +961,7 @@ impl Runner<'_> {
                         (outcome.code, outcome.describe_status())
                     }
                     Latest::Session => {
-                        let session = self.session(line)?;
+                        let session = self.current(line)?.session;
                         let exit = session.shared.lock().exit.clone();
                         match exit {
                             Some(exit) => (exit.code, exit.describe_status()),
@@ -1050,22 +1127,28 @@ impl Runner<'_> {
             }
             StepKind::Wait { condition, within } => self.wait(line, condition, *within).await?,
             StepKind::Type(text) => {
-                self.act(line, json!({"action":"type","text":text})).await?;
+                self.act(line, Kind::Terminal, json!({"action":"type","text":text}))
+                    .await?;
             }
             StepKind::Paste(text) => {
-                self.act(line, json!({"action":"paste","text":text}))
+                self.act(line, Kind::Terminal, json!({"action":"paste","text":text}))
                     .await?;
             }
             StepKind::Press(keys) => {
-                self.act(line, json!({"action":"press","keys":keys}))
+                self.act(line, Kind::Terminal, json!({"action":"press","keys":keys}))
                     .await?;
             }
             StepKind::Resize { cols, rows } => {
-                self.act(line, json!({"action":"resize","cols":cols,"rows":rows}))
-                    .await?;
+                self.act(
+                    line,
+                    Kind::Terminal,
+                    json!({"action":"resize","cols":cols,"rows":rows}),
+                )
+                .await?;
             }
             StepKind::Signal(signal) => {
-                self.act(line, json!({"action":"signal","signal":signal}))
+                let kind = self.current(line)?.session.kind;
+                self.act(line, kind, json!({"action":"signal","signal":signal}))
                     .await?;
             }
             StepKind::Click(element) => {
@@ -1077,12 +1160,16 @@ impl Runner<'_> {
                         )
                         .into());
                 };
-                self.act(line, json!({"action":"click","text":text,"nth":nth}))
-                    .await?;
+                self.act(
+                    line,
+                    Kind::Terminal,
+                    json!({"action":"click","text":text,"nth":nth}),
+                )
+                .await?;
             }
             StepKind::Close => {
-                let session = self.session(line)?;
-                self.end_session(&session).await;
+                let program = self.current(line)?;
+                self.end_session(&program).await;
             }
             StepKind::McpList { what, snapshot } => {
                 self.exchange(
@@ -1146,16 +1233,16 @@ impl Runner<'_> {
                 if !content.is_null() {
                     answer["content"] = content.clone();
                 }
-                self.act(line, answer).await?;
+                self.act(line, Kind::Mcp, answer).await?;
             }
         }
         Ok(())
     }
 
-    /// Violations of the live session, which settle only when it ends.
+    /// Violations of live programs, which settle only when they end.
     fn gather_live_violations(&mut self) {
-        if let Some(session) = self.session.clone() {
-            self.collect_session(&session);
+        for program in self.programs.clone() {
+            self.collect_session(&program);
         }
     }
 
@@ -1215,8 +1302,9 @@ impl Runner<'_> {
     async fn start(&mut self, line: usize, kind: Kind, launch: Launch) -> Step0 {
         self.settle_exit()?;
         self.settle_result()?;
-        if let Some(previous) = self.session.take() {
+        if let Some(previous) = self.program(kind).cloned() {
             self.end_session(&previous).await;
+            self.programs.retain(|program| program.session.kind != kind);
         }
         let context = self.context().clone();
         let id = format!("{}:goal-{}", kind.name(), uuid::Uuid::new_v4());
@@ -1229,12 +1317,17 @@ impl Runner<'_> {
             .map_err(|error| self.failure(line, setup_message(&error)))?;
         self.isolation.get_or_insert_with(|| json!(session.applied));
         self.note_program(line, kind, &argv, &session.env, &session.removed_env);
-        self.session = Some(session);
-        self.session_line = line;
+        self.programs.push(Program { session, line });
+        self.select_program(kind);
+        Ok(())
+    }
+
+    /// Makes the open program of `kind` the one steps act on and read.
+    fn select_program(&mut self, kind: Kind) {
+        self.current = Some(kind);
         self.browsers.select_program();
         self.devices.current = None;
         self.latest = Latest::Session;
-        Ok(())
     }
 
     async fn wait(
@@ -1243,7 +1336,10 @@ impl Runner<'_> {
         condition: &WaitCondition,
         within: Option<Duration>,
     ) -> Step0 {
-        let session = self.session(line)?;
+        let session = match condition {
+            WaitCondition::Notification(_) => self.session(line, Kind::Mcp)?,
+            _ => self.current(line)?.session,
+        };
         let wait = match condition {
             WaitCondition::Text(text) => WaitFor::Text(text.clone()),
             WaitCondition::Regex(pattern) => WaitFor::Regex(
@@ -1272,7 +1368,7 @@ impl Runner<'_> {
 
     async fn exchange(&mut self, line: usize, action: Value, snapshot: Option<&str>) -> Step0 {
         self.settle_result()?;
-        let result = self.act(line, action).await?;
+        let result = self.act(line, Kind::Mcp, action).await?;
         let ok = result["ok"] == true;
         self.last_result = Some((line, result.clone()));
         self.result_checked = false;
@@ -1330,9 +1426,9 @@ impl Runner<'_> {
                     .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()));
             }
             (Stream::Screen, _) => self
-                .session(line)?
+                .session(line, Kind::Terminal)?
                 .screen_text()
-                .ok_or_else(|| self.failure(line, "`screen` needs a terminal program"))?,
+                .unwrap_or_default(),
             (Stream::Result, _) => {
                 let (_, result) = self
                     .last_result
@@ -1350,7 +1446,7 @@ impl Runner<'_> {
                 output_stream(stream, &outcome.stdout, &outcome.stderr)
             }
             (_, Latest::Session) => {
-                let session = self.session(line)?;
+                let session = self.current(line)?.session;
                 let state = session.shared.lock();
                 output_stream(stream, &state.transcript.stdout, &state.transcript.stderr)
             }
@@ -1402,6 +1498,19 @@ impl Runner<'_> {
                 checked.message
             };
             let mut failure = self.failure(line, message);
+            if let (
+                TextCheck::Contains(_) | TextCheck::Matches(_) | TextCheck::Empty,
+                Some(actual),
+            ) = (check, &actual)
+            {
+                // Shortened last, so a cut never leaves part of a secret.
+                let mut text = self.shown(&actual.raw);
+                failure.actual = Some(excerpt(&text, ACTUAL_BYTES));
+                if text.len() > ACTUAL_BYTES {
+                    text.truncate(text.floor_char_boundary(TRANSCRIPT_BYTES));
+                    self.evidence.actual = Some(text);
+                }
+            }
             // A diff splits lines, so secrets are masked before it is made.
             failure.diff = checked.expected.zip(actual).map(|(expected, actual)| {
                 snapshot::diff(&self.goal.mask.apply(&expected), &self.shown(&actual.raw))
@@ -1410,6 +1519,20 @@ impl Runner<'_> {
         }
         Ok(())
     }
+}
+
+/// The start and end of `text` when it is longer than `limit` bytes.
+fn excerpt(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let start = &text[..text.floor_char_boundary(limit / 2)];
+    let end = crate::program::tail(text, limit / 2);
+    let omitted = text.len() - start.len() - end.len();
+    format!(
+        "{start}\n[… {omitted} bytes left out; a report directory keeps more in {} …]\n{end}",
+        crate::suite::report::ACTUAL_FILE
+    )
 }
 
 /// `stdout`, `stderr` or both, for an output stream.
@@ -1569,6 +1692,167 @@ mod tests {
             let message = goal["failure"]["message"].as_str().unwrap();
             assert!(message.contains("`open`"), "{message}");
         }
+    }
+
+    /// An MCP server whose `count` tool says how often this process was called.
+    #[cfg(unix)]
+    const COUNTER: &str = r#"n=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"acme","version":"1.0.0"}}}\n' "$id";;
+    *'"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"count","inputSchema":{"type":"object"}}]}}\n' "$id";;
+    *'"tools/call"'*)
+      n=$((n+1))
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"call %s"}]}}\n' "$id" "$n";;
+  esac
+done
+"#;
+
+    /// Runs goals named with their steps; each has the counter server.
+    #[cfg(unix)]
+    async fn run_goals(root: &Path, goals: &[(&str, &str)]) -> Value {
+        std::fs::create_dir_all(root.join("goals")).unwrap();
+        for (name, steps) in goals {
+            let goal = format!(
+                "{}\n```sh file=server.sh\n{COUNTER}```\n",
+                crate::goal::document(steps)
+            );
+            std::fs::write(root.join("goals").join(name), goal).unwrap();
+        }
+        crate::suite::run(crate::suite::Request {
+            root: root.to_owned(),
+            report_dir: Some(root.join("report")),
+            keep_failed: false,
+            ..crate::suite::Request::default()
+        })
+        .await
+        .unwrap()
+    }
+
+    /// Starting a terminal leaves the MCP session open, and each step reaches
+    /// the program it is for. A second program of one kind replaces the first.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_terminal_and_an_mcp_server_stay_open_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let report = run_goals(
+            &root,
+            &[
+                (
+                    "both.md",
+                    r#"mcp /bin/sh server.sh
+call count
+terminal /bin/sh -c 'printf "Approve? "; read a; echo "Got $a"; exit 3'
+wait text Approve?
+call count
+result contains 'call 2'
+on mcp
+type yes
+press Enter
+on terminal
+wait text 'Got yes'
+wait exit 3
+exit 3
+on mcp
+call count
+result contains 'call 3'
+mcp /bin/sh server.sh
+call count
+result contains 'call 1'
+screen contains 'Got yes'
+"#,
+                ),
+                (
+                    "closed.md",
+                    "terminal /bin/sh -c 'echo once; cat'\nwait text once\nclose\nscreen contains once\nscreen contains twice\n",
+                ),
+                ("missing.md", "mcp /bin/sh server.sh\nscreen contains x\n"),
+                (
+                    "other-close.md",
+                    "terminal /bin/sh -c 'read a; echo \"Got $a\"; exec cat'\nmcp /bin/sh server.sh\nclose\ntype yes\npress Enter\non terminal\nwait text 'Got yes'\nmcp /bin/sh server.sh\non terminal\nsignal TERM\nwait exit\nexit nonzero\ncall count\nresult contains 'call 1'\n",
+                ),
+                (
+                    "unchecked.md",
+                    "terminal /bin/sh -c cat\nrun /bin/sh -c 'exit 3'\non terminal\n",
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(report["goals"][0]["outcome"], "passed", "{report:#}");
+        // A closed terminal can still be checked, and leaves one recording.
+        assert_eq!(report["goals"][1]["failure"]["line"], 6, "{report:#}");
+        let evidence = root.join("report/evidence/goals_closed.md");
+        assert!(evidence.join("terminal-1.cast").exists());
+        assert!(!evidence.join("terminal-2.cast").exists());
+        let message = report["goals"][2]["failure"]["message"].as_str().unwrap();
+        assert!(message.contains("`terminal`"), "{message}");
+        // `close` ends the current program only.
+        assert_eq!(report["goals"][3]["outcome"], "passed", "{report:#}");
+        // Selecting a program doesn't hide a command that failed before it.
+        assert_eq!(report["goals"][4]["failure"]["line"], 3, "{report:#}");
+    }
+
+    /// A failed text check shows what it read, whichever output that was, and
+    /// a long text is kept whole as evidence.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn failed_text_checks_show_what_they_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let report = run_goals(
+            &root,
+            &[
+                (
+                    "a-result.md",
+                    "mcp /bin/sh server.sh\ncall count\nresult contains 'call 9'\n",
+                ),
+                (
+                    "b-negated.md",
+                    "run /bin/sh -c 'echo bad >&2'\n! stderr matches '^b'\n",
+                ),
+                (
+                    "c-file.md",
+                    "run /bin/sh -c 'echo data > a.txt'\nfile a.txt matches '^x'\n",
+                ),
+                (
+                    "d-long.md",
+                    "run /bin/sh -c 'echo first; i=0; while [ $i -lt 1000 ]; do echo middle; i=$((i+1)); done; echo last'\nstdout contains never\n",
+                ),
+            ],
+        )
+        .await;
+        let failure = |index: usize| &report["goals"][index]["failure"];
+        let actual = |index: usize| {
+            failure(index)["actual"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{report:#}"))
+        };
+        assert!(actual(0).contains("call 1"), "{report:#}");
+        assert_eq!(actual(1), "bad\n");
+        assert_eq!(actual(2), "data\n");
+        assert!(failure(2).get("actualPath").is_none(), "{report:#}");
+        let long = actual(3);
+        assert!(long.len() < ACTUAL_BYTES + 200, "{}", long.len());
+        assert!(
+            long.starts_with("first\n") && long.ends_with("last\n"),
+            "{long}"
+        );
+        let whole = std::fs::read_to_string(failure(3)["actualPath"].as_str().unwrap()).unwrap();
+        assert_eq!(whole.lines().count(), 1002);
+        let junit = std::fs::read_to_string(root.join("report/junit.xml")).unwrap();
+        assert!(junit.contains("call 1"), "{junit}");
+    }
+
+    #[test]
+    fn excerpts_keep_whole_characters() {
+        assert_eq!(excerpt("short", 5), "short");
+        let cut = excerpt(&"é".repeat(10), 6);
+        assert!(cut.starts_with("é\n[… 16 bytes"), "{cut}");
+        assert!(cut.ends_with("…]\né"), "{cut}");
     }
 
     /// An unacknowledged violation fails at the line of the program that

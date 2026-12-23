@@ -358,7 +358,7 @@ pub(crate) async fn run(request: Request) -> Result<Value> {
         } else {
             project.root.join(dir)
         };
-        report::link_screenshots(&mut report, &dir, &entries);
+        report::link_evidence(&mut report, &dir, &entries);
         report::write(&dir, &entries, &report)?;
     }
     Ok(report)
@@ -849,6 +849,14 @@ mod tests {
         let written = json!(failed).to_string();
         assert!(written.contains("[SECRET]"), "{written}");
         assert!(!written.contains("hunter2"), "{written}");
+        // The whole text of a failed check is a file of its own.
+        let failed = goal(
+            "run /bin/sh -c 'i=0; while [ $i -lt 500 ]; do echo $TOKEN; i=$((i+1)); done'\nstdout contains never\n",
+        )
+        .await;
+        let actual = failed.evidence.unwrap().actual.unwrap();
+        assert!(actual.contains("[SECRET]"), "{actual}");
+        assert!(!actual.contains("hunter2"), "{actual}");
         // The diff puts a mark before every line of the multi-line secret.
         let failed = goal(
             "run /bin/sh -c 'echo \"$KEY\"'\nstdout == want.txt\n```\n\n```text file=want.txt\nother\n",
