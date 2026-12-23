@@ -75,7 +75,7 @@ pub fn failure(error: &runtime::Error) -> Error {
         ),
         runtime::Error::PathTooLong => Error::new(
             "INVALID_ARGUMENT",
-            "The data root path is too long for a manager socket",
+            "The data root path is too long for a manager socket, whose full path must stay under 104 bytes on macOS or 108 on Linux and Windows. Set TESTRUN_DATA_ROOT to a shorter private folder",
         ),
         runtime::Error::AlreadyRunning => {
             Error::new("OWNER_RUNNING", "Another manager serves this data root")

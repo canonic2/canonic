@@ -126,7 +126,23 @@ impl Store {
     }
 }
 
-pub fn output_path(capture: &Screenshot) -> Result<Option<PathBuf>, Error> {
+/// The file a caller chose for a screenshot.
+#[derive(Clone, Debug)]
+pub struct Output {
+    path: PathBuf,
+    overwrite: bool,
+}
+
+fn output_exists(hint: &'static str) -> Error {
+    let mut error = Error::from("CAPTURE_OUTPUT_EXISTS");
+    error.partial = Some(json!({"hint":hint}));
+    error
+}
+
+const OVERWRITE_HINT: &str =
+    "Set capture.overwrite to true to replace the file, or choose another outputPath.";
+
+pub fn output_path(capture: &Screenshot) -> Result<Option<Output>, Error> {
     let Some(path) = capture.output_path.as_deref() else {
         return Ok(None);
     };
@@ -136,9 +152,16 @@ pub fn output_path(capture: &Screenshot) -> Result<Option<PathBuf>, Error> {
         .map_err(|_| Error::from("CAPTURE_OUTPUT_DIRECTORY_UNAVAILABLE"))?;
     crate::artifacts::check_output_directory(&parent)
         .map_err(|_| Error::from("CAPTURE_OUTPUT_DIRECTORY_UNAVAILABLE"))?;
-    let output = parent.join(name);
-    match std::fs::symlink_metadata(&output) {
-        Ok(_) => Err("CAPTURE_OUTPUT_EXISTS".into()),
+    let output = Output {
+        path: parent.join(name),
+        overwrite: capture.overwrite,
+    };
+    match std::fs::symlink_metadata(&output.path) {
+        Ok(existing) if !existing.is_file() => Err(output_exists(
+            "The path is not a regular file; choose another outputPath.",
+        )),
+        Ok(_) if !capture.overwrite => Err(output_exists(OVERWRITE_HINT)),
+        Ok(_) => Ok(Some(output)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(output)),
         Err(_) => Err("CAPTURE_IO".into()),
     }
@@ -146,10 +169,11 @@ pub fn output_path(capture: &Screenshot) -> Result<Option<PathBuf>, Error> {
 
 pub fn write_screenshot(
     directory: &Path,
-    output: Option<PathBuf>,
+    output: Option<Output>,
     format: Format,
     bytes: &[u8],
 ) -> Result<(Uuid, Value), Error> {
+    let overwrite = output.as_ref().is_some_and(|output| output.overwrite);
     #[cfg(windows)]
     let external = output.is_some();
     write_screenshot_with_io(
@@ -158,6 +182,9 @@ pub fn write_screenshot(
         format,
         bytes,
         |path, bytes| {
+            if overwrite {
+                return crate::artifacts::replace_private(path, bytes);
+            }
             #[cfg(windows)]
             if external {
                 return crate::artifacts::write_private(path, bytes);
@@ -170,7 +197,7 @@ pub fn write_screenshot(
 
 fn write_screenshot_with_io(
     directory: &Path,
-    output: Option<PathBuf>,
+    output: Option<Output>,
     format: Format,
     bytes: &[u8],
     write_artifact: impl FnOnce(&Path, &[u8]) -> crate::error::Result<()>,
@@ -181,11 +208,12 @@ fn write_screenshot_with_io(
         Format::Png => ("png", "image/png"),
         Format::Jpeg => ("jpg", "image/jpeg"),
     };
-    let path = if let Some(output) = output {
-        let parent = output.parent().ok_or("CAPTURE_OUTPUT_PATH_INVALID")?;
+    let overwrite = output.as_ref().is_some_and(|output| output.overwrite);
+    let path = if let Some(Output { path, .. }) = output {
+        let parent = path.parent().ok_or("CAPTURE_OUTPUT_PATH_INVALID")?;
         crate::artifacts::check_output_directory(parent)
             .map_err(|_| Error::from("CAPTURE_OUTPUT_DIRECTORY_UNAVAILABLE"))?;
-        output
+        path
     } else {
         let directory = directory.join("captures");
         if !directory.exists() {
@@ -194,21 +222,25 @@ fn write_screenshot_with_io(
         }
         directory.join(format!("{id}.{extension}"))
     };
+    let replaced = overwrite && std::fs::symlink_metadata(&path).is_ok();
     // The artifact writer only reports CLEANUP_FAILED after publishing.
     let cleanup = match write_artifact(&path, bytes) {
         Ok(()) => None,
         Err(error) if error.code == "CLEANUP_FAILED" => Some(error),
-        Err(_) if std::fs::symlink_metadata(&path).is_ok() => {
-            return Err("CAPTURE_OUTPUT_EXISTS".into());
+        Err(_) if !overwrite && std::fs::symlink_metadata(&path).is_ok() => {
+            return Err(output_exists(OVERWRITE_HINT));
         }
         Err(error) => return Err(Error::caused("CAPTURE_IO", error)),
     };
-    let attachment = json!({
+    let mut attachment = json!({
         "path":path,
         "mimeType":mime,
         "bytes":bytes.len(),
         "sha256":crate::hex::encode(&Sha256::digest(bytes)),
     });
+    if overwrite {
+        attachment["replaced"] = json!(replaced);
+    }
     let synced = sync_directory(path.parent().expect("Capture output parent"));
     let durability_confirmed = synced.is_ok();
     let cleanup_failed = cleanup.is_some();
@@ -239,7 +271,7 @@ pub async fn publish(
     page: Reference,
     frame: Reference,
     capture: &Screenshot,
-    output: Option<PathBuf>,
+    output: Option<Output>,
     bytes: Vec<u8>,
     before: Value,
     after: Value,
@@ -322,6 +354,13 @@ pub async fn compare(
 mod tests {
     use super::*;
 
+    fn new_file(path: &Path) -> Output {
+        Output {
+            path: path.into(),
+            overwrite: false,
+        }
+    }
+
     #[test]
     fn published_screenshot_reports_its_attachment_when_directory_sync_fails() {
         let root = tempfile::tempdir().unwrap();
@@ -331,7 +370,7 @@ mod tests {
         let bytes = b"verified screenshot bytes";
         let error = write_screenshot_with_io(
             root.path(),
-            Some(path.clone()),
+            Some(new_file(&path)),
             Format::Png,
             bytes,
             crate::artifacts::write,
@@ -353,9 +392,14 @@ mod tests {
             crate::hex::encode(&Sha256::digest(bytes))
         );
         assert_eq!(
-            write_screenshot(root.path(), Some(path.clone()), Format::Png, b"replacement")
-                .unwrap_err()
-                .code,
+            write_screenshot(
+                root.path(),
+                Some(new_file(&path)),
+                Format::Png,
+                b"replacement"
+            )
+            .unwrap_err()
+            .code,
             "CAPTURE_OUTPUT_EXISTS"
         );
         assert_eq!(std::fs::read(path).unwrap(), bytes);
@@ -369,7 +413,7 @@ mod tests {
         let bytes = b"verified screenshot bytes";
         let error = write_screenshot_with_io(
             root.path(),
-            Some(path.clone()),
+            Some(new_file(&path)),
             Format::Png,
             bytes,
             |path, bytes| {
@@ -405,6 +449,56 @@ mod tests {
         );
         store.release_unpublished_screenshot(bytes.len(), &Error::from("CAPTURE_OUTPUT_EXISTS"));
         store.reserve(bytes.len()).unwrap();
+    }
+    #[test]
+    fn overwrite_replaces_only_a_regular_file_and_reports_it() {
+        let root = tempfile::tempdir().unwrap();
+        let evidence = root.path().join("evidence");
+        crate::artifacts::directory(&evidence).unwrap();
+        let path = evidence.join("checkout.png");
+        let capture = |path: &Path| Screenshot {
+            output_path: Some(path.to_str().unwrap().into()),
+            overwrite: true,
+            ..Default::default()
+        };
+        for (bytes, replaced) in [(b"first", false), (b"later", true)] {
+            let output = output_path(&capture(&path)).unwrap();
+            let (_, attachment) =
+                write_screenshot(root.path(), output, Format::Png, bytes).unwrap();
+            assert_eq!(attachment["replaced"], replaced);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        assert_eq!(std::fs::read_dir(&evidence).unwrap().count(), 1);
+
+        let failed = write_screenshot_with_io(
+            root.path(),
+            output_path(&capture(&path)).unwrap(),
+            Format::Png,
+            b"unpublished",
+            |_, _| Err(crate::error::Error::new("EVIDENCE_IO", "Fixture failure")),
+            |_| panic!("A failed replacement has nothing to flush"),
+        )
+        .unwrap_err();
+        assert_eq!(failed.code, "CAPTURE_IO");
+        assert!(failed.partial.is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), b"later");
+
+        let directory = evidence.join("directory");
+        std::fs::create_dir(&directory).unwrap();
+        assert_eq!(
+            output_path(&capture(&directory)).unwrap_err().code,
+            "CAPTURE_OUTPUT_EXISTS"
+        );
+        #[cfg(unix)]
+        {
+            let link = evidence.join("link.png");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert_eq!(
+                output_path(&capture(&link)).unwrap_err().code,
+                "CAPTURE_OUTPUT_EXISTS"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), b"later");
+        }
     }
     #[tokio::test]
     async fn css_viewport_resampling_accepts_fractional_dpr_pixel_rounding() {
@@ -540,15 +634,23 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(b["attachment"]["path"], json!(output.as_ref().unwrap()));
+        assert_eq!(
+            b["attachment"]["path"],
+            json!(output.as_ref().unwrap().path)
+        );
+        assert!(b["attachment"].get("replaced").is_none());
         let saved = std::fs::read(&destination).unwrap();
         assert_eq!(
             b["attachment"]["sha256"],
             crate::hex::encode(&Sha256::digest(&saved))
         );
-        assert_eq!(
-            output_path(&capture).unwrap_err().code,
-            "CAPTURE_OUTPUT_EXISTS"
+        let refused = output_path(&capture).unwrap_err();
+        assert_eq!(refused.code, "CAPTURE_OUTPUT_EXISTS");
+        assert!(
+            refused.partial.unwrap()["hint"]
+                .as_str()
+                .unwrap()
+                .contains("capture.overwrite")
         );
         assert_eq!(
             write_screenshot(root.path(), output, Format::Png, b"replacement")

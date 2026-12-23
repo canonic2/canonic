@@ -440,7 +440,9 @@ same actions to retrieve the retained operation; changed actions conflict.
 `operation.settled`, `outcome`, `code` and `result`. A successful submission or
 expired status wait does not establish that an action completed.
 
-Browser batches execute in order and stop on failure, cancellation or timeout.
+A browser batch holds 1 to 8 requests, both as `act` actions and as a
+`browser_send` `batch`. A longer batch is refused before anything runs, so split
+it first. Batches execute in order and stop on failure, cancellation or timeout.
 They keep ordered `results`, `completedActions` and, on failure, `failedIndex`,
 the failing action's `partial` and owned input cleanup. Completed work is never
 rolled back or replayed. There is no implicit screenshot or settling: include a
@@ -689,9 +691,14 @@ with `matches`.
 Set `capture.outputPath` on `page_screenshot` to save the image directly
 in an existing evidence directory. For example, use
 `capture: {format: "png", outputPath: "/path/to/run-evidence/checkout.png"}`.
-The image is written as a new private file. The response reports its actual
-location in `attachment.path`. Relative paths resolve from the caller's
-working directory. Use an absolute approved path with Shield over MCP.
+The image is written as a new private file. If the file exists, the capture
+ends with `CAPTURE_OUTPUT_EXISTS`. Add `overwrite: true` to replace it, for
+example when you retry a step; `attachment.replaced` then reports whether there
+was a file to replace. Only a regular file can be replaced, not a folder or
+link. An earlier capture saved at that path can no longer be compared. The
+response reports the image's actual location in `attachment.path`. Relative
+paths resolve from the caller's working directory. Use an absolute approved path
+with Shield over MCP.
 If the image was published and temporary-file cleanup or the directory flush
 failed, `CAPTURE_IO` includes the attachment and `durabilityConfirmed` in
 the operation result. The durability flag reports whether the directory flush
@@ -4335,9 +4342,11 @@ to see resources, transfers, diagnostics and all operation summaries.
 is true. With `waitMs` and no operation ID, status waits for preparation and then
 the oldest pending operation on the selected browser. If several browsers are
 connected, name one with `targetId`. The snapshot reports `waitExpired` and, if
-it waited on an operation, `waitedOperationId`. A live reply includes the manager's
-`testrunVersion`. If a status poll reports `WAIT_EXPIRED` with `settled: false`,
-the operation is still queued or running. Poll the same ID to check it again.
+it waited on an operation, `waitedOperationId`. When nothing was pending, it
+returns at once with `waitSkipped: "nothing_pending"`. Use `page_wait` to wait
+for a page to change. A live reply includes the manager's `testrunVersion`. If a
+status poll reports `WAIT_EXPIRED` with `settled: false`, the operation is still
+queued or running. Poll the same ID to check it again.
 The CLI uses `browser status --include-details` or `status --include-details`
 for browser details, and `browser status --operation-id` or `status --action-id`
 for an operation result.
