@@ -60,7 +60,9 @@ Each is available through the same `canonic_agent_kit` import.
 The optional `sessions` feature supports Claude Code turns and direct Messages
 API destinations for Anthropic, Kimi Code and Kimi Platform. See
 [Model sessions](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/sessions.md) for choosing an account, receiving output
-and handling client tools. Registration alone requires no model credentials.
+and handling client tools. Use `sessions` for provider discovery, private CLI
+profiles and Messages codecs. Enable `opencode` to render client providers
+and stage a command identity on Unix. Registration alone requires no model credentials.
 
 ## Documentation
 

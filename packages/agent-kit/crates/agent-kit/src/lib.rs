@@ -16,6 +16,8 @@ mod inputs;
 pub use canonic_agent_kit_lint as lint;
 #[cfg(feature = "native-mcp")]
 pub mod native_mcp;
+#[cfg(feature = "opencode")]
+pub mod opencode;
 pub mod permissions;
 mod preflight;
 #[cfg(feature = "relay")]

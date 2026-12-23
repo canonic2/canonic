@@ -10,11 +10,15 @@ description = "Model connections and conversation lifecycle for Canonic Agent Ki
 
 [dependencies]
 getrandom.workspace = true
+http.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { workspace = true, features = ["user"] }
 
 [lints]
 workspace = true
