@@ -1527,11 +1527,7 @@ mod tests {
             engine.forget_workspace(&workspace).unwrap()["forgotten"],
             true
         );
-        while Arc::strong_count(&engine) > 1 {
-            assert!(Instant::now() < deadline, "cleanup worker did not stop");
-            std::thread::yield_now();
-        }
-        drop(engine);
+        crate::workspaces::engine::release(engine);
         assert!(
             !Store::snapshot(&root)
                 .unwrap()

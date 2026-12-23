@@ -20,9 +20,18 @@ rustflags = ["-Zthreads=8"]
 # Debug builds replace ~/.hub/, which holds project manager endpoints, with
 # HUB_TEST_USER_DIR; a short absolute path keeps Unix socket paths in bounds.
 # Tests that need their own per-user directory set it on the child process.
+# A suite run from a Hub terminal or agent must not hand fixture managers to
+# that session's owner or name its workspace, so its variables are emptied; Hub
+# reads an empty one as absent. Fixture state folders hold sockets, so TMPDIR is
+# short whatever the caller's is. Windows does not read it.
 [env]
 MACOSX_DEPLOYMENT_TARGET = "15.0"
 HUB_TEST_USER_DIR = { value = "/tmp/canonic-hub-tests", force = true }
+TMPDIR = { value = "/tmp", force = true }
+_HUB_SESSION_OWNER = { value = "", force = true }
+HUB_WORKSPACE_ID = { value = "", force = true }
+HUB_EXECUTION_ID = { value = "", force = true }
+HUB_COMMAND_ID = { value = "", force = true }
 XDG_CONFIG_HOME = { value = "crates/hub/tests/xdg", relative = true, force = true }
 GIT_CONFIG_GLOBAL = { value = "crates/hub/tests/xdg/git/config", relative = true, force = true }
 HUB_GIT = { value = "crates/hub/tests/xdg/git/run.sh", relative = true, force = true }

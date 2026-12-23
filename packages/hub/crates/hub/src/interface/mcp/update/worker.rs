@@ -112,6 +112,7 @@ pub(super) fn serve(path: &Path) -> Result<()> {
             && boot.owner.parent() == Some(folder.as_path()),
         "foreign bootstrap paths"
     );
+    installation::adopt(&boot.known);
     installation::verify(&boot.image, Instant::now() + BUDGET)?;
     if boot.manager != boot.image {
         installation::verify(&boot.manager, Instant::now() + BUDGET)?;

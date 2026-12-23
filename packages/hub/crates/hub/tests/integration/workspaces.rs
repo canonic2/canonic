@@ -333,6 +333,11 @@ fn call(root: &Path, args: &[&str]) -> Value {
     serde_json::from_slice(&output.stdout).expect("decode Hub JSON envelope")
 }
 
+/// Where a fixture's own manager writes its errors, to report an early exit.
+fn manager_errors(root: &Path) -> PathBuf {
+    user_dir(root).join("fixture-manager.log")
+}
+
 /// Waits until a manager answers its control identity; a `child` that exits
 /// first fails the fixture.
 fn wait_ready(root: &Path, mut child: Option<&mut Child>) {
@@ -344,15 +349,30 @@ fn wait_ready(root: &Path, mut child: Option<&mut Child>) {
         {
             return;
         }
-        if let Some(child) = child.as_deref_mut() {
-            assert!(
-                child.try_wait().expect("observe manager").is_none(),
-                "manager exited before readiness"
-            );
+        if let Some(child) = child.as_deref_mut()
+            && let Some(status) = child.try_wait().expect("observe manager")
+        {
+            let cause = fs::read_to_string(manager_errors(root)).unwrap_or_default();
+            panic!("manager exited before readiness ({status}): {cause}");
         }
         assert!(Instant::now() < deadline, "manager ready within deadline");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Waits until `root`'s manager lease is seen free; false if it is not by
+/// `deadline`.
+fn released(root: &Path, deadline: Instant) -> bool {
+    let Ok(endpoint) = canonic_process_kit::endpoint::Root::explicit(endpoints(root)) else {
+        return false;
+    };
+    while !endpoint.leased().is_ok_and(|leased| !leased) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
 }
 
 struct Manager {
@@ -465,10 +485,11 @@ impl Manager {
                 .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
                 .env("CODEX_HOME", home.join(".codex"));
         }
+        let errors = fs::File::create(manager_errors(&self.root)).expect("create manager log");
         let child = manager
             .args(["manager", "start"])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(errors)
             .spawn()
             .expect("spawn owned manager");
         self.child = Some(child);
@@ -507,8 +528,8 @@ impl Manager {
     }
     fn stop(&mut self) {
         call(&self.root, &["manager", "stop"]);
+        let deadline = Instant::now() + Duration::from_secs(5);
         if let Some(mut child) = self.child.take() {
-            let deadline = Instant::now() + Duration::from_secs(5);
             while child.try_wait().expect("observe manager exit").is_none()
                 && Instant::now() < deadline
             {
@@ -520,6 +541,12 @@ impl Manager {
                 panic!("manager did not shut down");
             }
         }
+        // An automatically started manager has no handle here; its lease ends
+        // with it.
+        assert!(
+            released(&self.root, deadline),
+            "manager kept its lease after stopping"
+        );
     }
 }
 
@@ -550,17 +577,31 @@ impl Drop for Manager {
         let _ = command(&self.root).args(["manager", "stop"]).output();
         drop(self.fixture_owner.take());
         let deadline = Instant::now() + Duration::from_secs(14);
-        if let Ok(endpoint) = canonic_process_kit::endpoint::Root::explicit(endpoints(&self.root)) {
-            while endpoint.leased().is_ok_and(|leased| leased) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
+        released(&self.root, deadline);
         if let Some(child) = self.child.take() {
             let mut child = crate::owned_child::OwnedChild(child);
             while matches!(child.0.try_wait(), Ok(None)) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+    }
+}
+
+/// Fixtures start managers in many ways, so Cargo's checked-in test environment,
+/// not each launch, keeps a hosting Hub session's owner and hints from them.
+#[test]
+fn fixture_managers_never_receive_the_hosting_session() {
+    for name in [
+        "_HUB_SESSION_OWNER",
+        "HUB_WORKSPACE_ID",
+        "HUB_EXECUTION_ID",
+        "HUB_COMMAND_ID",
+    ] {
+        assert_eq!(
+            std::env::var_os(name).as_deref(),
+            Some("".as_ref()),
+            "{name} must be emptied by .cargo/config.toml"
+        );
     }
 }
 

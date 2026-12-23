@@ -2,12 +2,16 @@
 use super::{RESIDENT, Result, WIRE};
 use canonic_mcp_kit::worker::installation as shared;
 use fs2::FileExt;
+use serde::{Deserialize, Serialize};
 pub(super) use shared::{Image, RECEIPT_BYTES};
+#[cfg(unix)]
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::Instant,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 const LIMIT: u64 = 512 * 1024 * 1024;
@@ -113,6 +117,106 @@ pub(super) fn read_newer(anchor: &Path, active_build: &str) -> Result<Option<Ima
     )?)
 }
 
+/// One version of a file's content. Any write, replacement or mode change moves
+/// the change time, which no caller can set, by at least the filesystem's
+/// timestamp step.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Version {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+    size: u64,
+    changed: (i64, i64),
+}
+
+/// An image version this process, or the frontend that launched it, has read.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Known {
+    version: Version,
+    digest: String,
+}
+
+/// Longer than a filesystem's timestamp step. A version read sooner after its
+/// change could share its change time with a later write, so it is not remembered.
+#[cfg(unix)]
+const SETTLED: Duration = Duration::from_secs(1);
+
+/// Images one process remembers: the manager's, the active one and a successor,
+/// with one to spare. A forgotten image is read again.
+const KNOWN: usize = 4;
+static IMAGES: Mutex<Vec<Known>> = Mutex::new(Vec::new());
+
+fn images() -> MutexGuard<'static, Vec<Known>> {
+    IMAGES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What this process has read, for the worker it launches. Reading a large
+/// image takes a good part of the launch budget.
+pub(super) fn known() -> Vec<Known> {
+    images().clone()
+}
+
+/// Accepts what the launching frontend read. Its private bootstrap also names
+/// the digest each image must have, so this trusts it with nothing more.
+pub(super) fn adopt(known: &[Known]) {
+    *images() = known.to_vec();
+}
+
+/// The settled version now at `path`; none on Windows, whose metadata carries no
+/// change time a caller cannot set.
+fn version(path: &Path) -> Option<Version> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = fs::symlink_metadata(path).ok()?;
+        let changed = Duration::new(
+            metadata.ctime().try_into().ok()?,
+            metadata.ctime_nsec().try_into().ok()?,
+        );
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+        if now.checked_sub(changed)? < SETTLED {
+            return None;
+        }
+        Some(Version {
+            path: path.into(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            size: metadata.size(),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+    #[cfg(windows)]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// The digest of an immutable image, read once while its file is unchanged.
+fn image_digest(path: &Path, until: Instant) -> Result<String> {
+    let before = version(path);
+    if let Some(version) = &before
+        && let Some(known) = images().iter().find(|known| known.version == *version)
+    {
+        return Ok(known.digest.clone());
+    }
+    let digest = digest(path, until)?;
+    if let Some(version) = before.filter(|before| version(path).as_ref() == Some(before)) {
+        let mut images = images();
+        images.retain(|known| known.version.path != version.path);
+        if images.len() == KNOWN {
+            images.remove(0);
+        }
+        images.push(Known {
+            version,
+            digest: digest.clone(),
+        });
+    }
+    Ok(digest)
+}
+
 pub(super) fn verify(image: &Image, until: Instant) -> Result<()> {
     let folder = image
         .image
@@ -129,7 +233,7 @@ pub(super) fn verify(image: &Image, until: Instant) -> Result<()> {
         "redirected executable image"
     );
     anyhow::ensure!(
-        digest(&image.image, until)? == image.digest,
+        image_digest(&image.image, until)? == image.digest,
         "executable image changed"
     );
     #[cfg(unix)]
@@ -147,7 +251,7 @@ pub(super) fn verify(image: &Image, until: Instant) -> Result<()> {
 
 pub(super) fn publish(anchor: &Path) -> Result<Image> {
     let anchor = canonic_process_kit::endpoint::local_path(anchor.canonicalize()?)?;
-    let until = Instant::now() + std::time::Duration::from_secs(30);
+    let until = Instant::now() + Duration::from_secs(30);
     let checksum = digest(&anchor, until)?;
     anyhow::ensure!(
         digest(&std::env::current_exe()?, until)? == checksum,
@@ -323,6 +427,49 @@ mod tests {
             digest(&image, Instant::now() + super::super::BUDGET).unwrap(),
             crate::interface::hash::digest(&bytes)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unchanged_image_is_read_once_and_a_changed_one_is_read_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(image_name());
+        let write = |bytes: &[u8]| {
+            let modified = fs::metadata(&path).and_then(|metadata| metadata.modified());
+            let mut file = File::create(&path).unwrap();
+            file.write_all(bytes).unwrap();
+            if let Ok(modified) = modified {
+                file.set_modified(modified).unwrap();
+            }
+        };
+        let read = || {
+            let until = Instant::now() + super::super::BUDGET;
+            while version(&path).is_none() {
+                assert!(Instant::now() < until, "the image did not settle");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            image_digest(&path, Instant::now() + super::super::BUDGET).unwrap()
+        };
+        write(b"first image");
+        let first = read();
+        // A read refuses once its deadline passes, so a success read nothing.
+        let elapsed = Instant::now();
+        assert_eq!(image_digest(&path, elapsed).unwrap(), first);
+        // The same size and modification time do not hide changed content.
+        write(b"other image");
+        assert!(image_digest(&path, elapsed).is_err());
+        let other = read();
+        assert_ne!(other, first);
+        assert_eq!(image_digest(&path, elapsed).unwrap(), other);
+        // A worker given what its frontend read does not read it either.
+        let handed = known();
+        adopt(&[]);
+        assert!(image_digest(&path, elapsed).is_err());
+        adopt(&handed);
+        assert_eq!(image_digest(&path, elapsed).unwrap(), other);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(image_digest(&path, elapsed).is_err());
     }
 
     #[test]

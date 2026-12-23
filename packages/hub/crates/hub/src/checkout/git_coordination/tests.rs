@@ -795,7 +795,7 @@ fn actual_git_failure_retains_directory_checkpoint_and_recovery_retries_safely()
     assert!(pending["workspace"]["git_directory"].is_object());
     assert!(pending["workspace"]["git_receipt"].is_null());
     assert_eq!(std::fs::read(f.source.join(".git/index")).unwrap(), index);
-    drop(engine);
+    crate::workspaces::engine::release(engine);
     std::fs::remove_file(&blocker).unwrap();
     let engine = Arc::new(Engine::open(&root).unwrap());
     engine

@@ -105,6 +105,7 @@ struct Bootstrap {
     frontend_version: String,
     image: installation::Image,
     manager: installation::Image,
+    known: Vec<installation::Known>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -235,6 +236,7 @@ impl Native {
             frontend_version: env!("CARGO_PKG_VERSION").into(),
             image: image.clone(),
             manager: manager.clone(),
+            known: installation::known(),
         };
         let bootstrap = session.join("bootstrap.json");
         let mut file = crate::workspaces::storage::options()
