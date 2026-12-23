@@ -44,7 +44,7 @@ fn registered(root: &Root, project: &workspaces::project::Location) -> Result<Op
         Err(error) if error.code == "workspace_selection" && project.linked_checkout.is_none() => {
             Ok(None)
         }
-        Err(error) => Err(failure(error)),
+        Err(error) => Err(Error::Project(error)),
     }
 }
 
@@ -68,7 +68,7 @@ impl Plan {
         } else {
             "directory"
         };
-        let project = workspaces::project::exact(&root.path).map_err(failure)?;
+        let project = workspaces::project::exact(&root.path).map_err(Error::Project)?;
         let workspace = registered(root, &project)?;
         // Registration needs a manager endpoint. Refuse in the review, before
         // any configuration is written.
@@ -97,7 +97,7 @@ impl Plan {
     }
 
     fn workspace(&self) -> Result<Option<String>> {
-        let project = workspaces::project::exact(&self.root.path).map_err(failure)?;
+        let project = workspaces::project::exact(&self.root.path).map_err(Error::Project)?;
         if self.project_root != project.linked_checkout.is_none() {
             return Err(Error::Stale(
                 "Run setup again because the directory's project changed during review".into(),

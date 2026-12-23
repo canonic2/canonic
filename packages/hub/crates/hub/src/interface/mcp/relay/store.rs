@@ -234,7 +234,9 @@ fn records_full(ledger: &Ledger, now: &Timestamp) -> RpcError {
     }))
 }
 
-fn lock(root: &Path, retry: bool) -> Result<mcp_project::Lease, RpcError> {
+/// Every turn and poll in the project shares this lock, so each caller waits
+/// for it briefly.
+pub(super) fn lock(root: &Path) -> Result<mcp_project::Lease, RpcError> {
     let until = Instant::now() + Duration::from_secs(2);
     loop {
         if let Some(lease) =
@@ -242,13 +244,37 @@ fn lock(root: &Path, retry: bool) -> Result<mcp_project::Lease, RpcError> {
         {
             return Ok(lease);
         }
-        if !retry || Instant::now() >= until {
-            return Err(
-                RpcError::new(-32000, "Agent Task tracking is busy; retry shortly")
-                    .with_data(json!({"retryable":true,"retryAfterMs":100})),
-            );
+        if Instant::now() >= until {
+            return Err(lock_held());
         }
         thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn lock_held() -> RpcError {
+    RpcError::new(-32000, "Agent Task tracking is busy; retry shortly")
+        .with_data(json!({"code":"agent_tasks_busy","retryable":true,"retryAfterMs":100}))
+}
+
+/// Whether [`lock`] gave up, so nothing was read or changed.
+pub(super) fn busy(error: &RpcError) -> bool {
+    error
+        .data
+        .as_ref()
+        .is_some_and(|data| data["code"] == "agent_tasks_busy")
+}
+
+/// Repeats `attempt` while the ledger is busy and `live` holds. An admitted
+/// turn uses this where giving up would cancel the agent or lose its result.
+pub(super) fn patiently<T>(
+    live: impl Fn() -> bool,
+    mut attempt: impl FnMut() -> Result<T, RpcError>,
+) -> Result<T, RpcError> {
+    loop {
+        match attempt() {
+            Err(error) if busy(&error) && live() => {}
+            result => return result,
+        }
     }
 }
 
@@ -393,14 +419,15 @@ fn retire_slot(ledger: &mut Ledger, index: usize) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// `writer` is the ledger's [`lock`].
 pub(super) fn reserve(
+    writer: mcp_project::Lease,
     root: &Path,
     id: &str,
     owner: &str,
     client: &str,
     fingerprint: String,
 ) -> Result<(Snapshot, Option<mcp_project::Lease>), RpcError> {
-    let writer = lock(root, false)?;
     let mut ledger = load(root)?;
     // Inspect an explicit retry before pruning, so an expired, still-retained
     // request cannot silently turn into a fresh admission.
@@ -483,14 +510,15 @@ fn remaining(questions: Value, answered: &BTreeMap<String, Answer>) -> Result<St
     Requests::restore(&Value::Object(questions)).map(State::RichInputRequired)
 }
 
+/// `_writer` is the ledger's [`lock`].
 pub(super) fn manage(
+    _writer: &mcp_project::Lease,
     root: &Path,
     request: &TaskRequest,
     context: &RequestContext,
     owner: Option<&str>,
     interrupt: impl FnOnce(),
 ) -> Result<TaskResult, RpcError> {
-    let _lock = lock(root, false)?;
     let mut ledger = load(root)?;
     let record = ledger
         .get_mut(request.id().as_str())
@@ -569,7 +597,7 @@ pub(super) fn ordinary(
     responses: Option<&Value>,
     interrupt: impl FnOnce(),
 ) -> Result<Snapshot, RpcError> {
-    let _lock = lock(root, true)?;
+    let _lock = lock(root)?;
     let mut ledger = load(root)?;
     let record = ledger.get_mut(id).ok_or_else(task::not_found)?;
     if record.owner != owner {
@@ -614,7 +642,7 @@ pub(super) struct Job {
 
 impl Job {
     pub(super) fn cancel_requested(&self) -> Result<bool, RpcError> {
-        let _lock = lock(&self.root, true)?;
+        let _lock = lock(&self.root)?;
         let ledger = load(&self.root)?;
         Ok(ledger.get(&self.id).ok_or_else(task::not_found)?.cancel)
     }
@@ -676,7 +704,7 @@ impl Job {
         &self,
         edit: impl FnOnce(&mut Record) -> Result<T, RpcError>,
     ) -> Result<T, RpcError> {
-        let _lock = lock(&self.root, true)?;
+        let _lock = lock(&self.root)?;
         let mut ledger = load(&self.root)?;
         let record = ledger.get_mut(&self.id).ok_or_else(task::not_found)?;
         let result = edit(record)?;
@@ -690,12 +718,23 @@ mod tests {
     use super::*;
     use canonic_mcp_kit::elicitation::Request;
 
+    /// Takes the ledger lock and reserves, as an admission does.
+    fn reserve(
+        root: &Path,
+        id: &str,
+        owner: &str,
+        client: &str,
+        fingerprint: String,
+    ) -> Result<(Snapshot, Option<mcp_project::Lease>), RpcError> {
+        super::reserve(lock(root)?, root, id, owner, client, fingerprint)
+    }
+
     #[test]
     fn agent_task_turn_limit_and_retained_result_limit_are_told_apart() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let admit = |index: usize| {
-            super::reserve(
+            reserve(
                 root,
                 &task_id(&format!("{index:032x}")),
                 &"b".repeat(32),
@@ -769,12 +808,50 @@ mod tests {
     }
 
     #[test]
+    fn agent_task_admission_waits_for_a_lock_another_call_holds() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let held = lock(root).unwrap();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                drop(held);
+            });
+            let id = task_id(&"a".repeat(32));
+            let (_, lease) = reserve(root, &id, &"b".repeat(32), "client", "turn".into()).unwrap();
+            assert!(lease.is_some());
+        });
+    }
+
+    #[test]
+    fn agent_task_calls_outlast_a_busy_ledger_until_their_caller_leaves() {
+        let mut attempts = 0;
+        let settled = patiently(
+            || true,
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(lock_held())
+                } else {
+                    Ok(attempts)
+                }
+            },
+        );
+        assert_eq!(settled.unwrap(), 3);
+        let left = patiently(|| false, || Err::<(), _>(lock_held())).unwrap_err();
+        assert!(busy(&left));
+        // Any other failure is final.
+        let failed = patiently(|| true, || Err::<(), _>(unavailable())).unwrap_err();
+        assert!(!busy(&failed));
+    }
+
+    #[test]
     fn agent_task_reopen_reconciles_a_lost_owner_without_reserving_again() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let id = task_id(&"a".repeat(32));
         let owner = "b".repeat(32);
-        let reserve = || super::reserve(root, &id, &owner, "client", "fingerprint".into()).unwrap();
+        let reserve = || self::reserve(root, &id, &owner, "client", "fingerprint".into()).unwrap();
         let (started, lease) = reserve();
         assert!(lease.is_some());
         let (reopened, duplicate) = reserve();
@@ -794,7 +871,7 @@ mod tests {
         let root = directory.path();
         let id = task_id(&"a".repeat(32));
         let (_, prior) = reserve(root, &id, &"b".repeat(32), "client", "first".into()).unwrap();
-        let _writer = lock(root, false).unwrap();
+        let _writer = lock(root).unwrap();
         let mut ledger = load(root).unwrap();
         let record = ledger.get_mut(&id).unwrap();
         assert!(!record.recover(root).unwrap().1);

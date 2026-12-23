@@ -196,6 +196,9 @@ pub(crate) fn follow(checkout: &Path) -> Result<Location> {
     match storage::root_id(&location.state) {
         Ok(id) if id == link.project_id => {}
         Ok(_) => return Err(missing("the folder holds a different Hub project")),
+        // The project is there, in a state format this build can't read. Its
+        // recovery is another Hub build, never moving or removing folders.
+        Err(error) if error.code == "state_version" => return Err(error),
         Err(_) => {
             return Err(missing(
                 "the folder exists but has no readable Hub project state",
@@ -207,6 +210,22 @@ pub(crate) fn follow(checkout: &Path) -> Result<Location> {
         workspace_id: link.workspace_id,
     });
     Ok(location)
+}
+
+/// Whether this process works in `checkout` itself, rather than in another
+/// checkout of its project or in another project.
+#[cfg(target_os = "macos")]
+pub(crate) fn runs_in(checkout: &Path) -> bool {
+    working_directory()
+        .and_then(|directory| locate_canonical(directory, false))
+        .is_ok_and(|location| {
+            let own = location
+                .linked_checkout
+                .map_or(location.root, |linked| linked.path);
+            checkout
+                .canonicalize()
+                .is_ok_and(|checkout| checkout == own)
+        })
 }
 
 /// The project root `checkout`'s link names, or `None` when it has no link,
@@ -601,6 +620,33 @@ mod tests {
             error
                 .message
                 .contains(&format!("not found at {}", expected.display()))
+        );
+    }
+
+    #[test]
+    fn a_link_to_a_project_in_a_newer_state_format_reports_the_format() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().canonicalize().unwrap().join("acme");
+        let checkout = project.join(".gate/worktrees/feature");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let location = Location::at(project);
+        let root_id = storage::test_root_id(&location.state).unwrap();
+        link(&checkout, &location, &root_id, &"1".repeat(32)).unwrap();
+        let marker = location.state.join("format.json");
+        let mut format: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+        format["version"] = (storage::STATE_VERSION + 1).into();
+        std::fs::write(&marker, serde_json::to_vec(&format).unwrap()).unwrap();
+        let error = locate(&checkout, false).unwrap_err();
+        assert_eq!(error.code, "state_version");
+        assert_eq!(error.context["reason"], "newer_format");
+        // Another project's state at the recorded path is still a missing one.
+        format["version"] = storage::STATE_VERSION.into();
+        format["root_id"] = "2".repeat(32).into();
+        std::fs::write(&marker, serde_json::to_vec(&format).unwrap()).unwrap();
+        assert_eq!(
+            locate(&checkout, false).unwrap_err().code,
+            "project_missing"
         );
     }
 

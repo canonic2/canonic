@@ -345,13 +345,7 @@ fn project_choice(root: &Root) -> Result<Option<Vec<String>>> {
     }
     // A link that no longer resolves is reported with its path and fix, as
     // every other Hub command reports it, never guessed past.
-    let project = crate::workspaces::project::linked(&root.path).map_err(|error| {
-        if error.code == "project_missing" {
-            Error::ProjectMissing(error.message)
-        } else {
-            Error::Other(anyhow::anyhow!("{}", error.message))
-        }
-    })?;
+    let project = crate::workspaces::project::linked(&root.path).map_err(Error::Project)?;
     let Some(project) = project.filter(|project| *project != root.path) else {
         return Ok(None);
     };
@@ -1100,9 +1094,13 @@ fn render(result: Result<Value>, json: bool) -> std::process::ExitCode {
             let cancelled = matches!(&error, Error::Other(inner) if inner.is::<Cancelled>());
             let code = if cancelled { "cancelled" } else { error.code() };
             if json {
+                let context = match &error {
+                    Error::Project(error) => json!(error),
+                    _ => json!({"message":error.to_string()}),
+                };
                 println!(
                     "{}",
-                    json!({"version":2,"ok":false,"error":{"code":code,"context":{"message":error.to_string()}}})
+                    json!({"version":2,"ok":false,"error":{"code":code,"context":context}})
                 );
             } else {
                 eprintln!("hub: {error}");

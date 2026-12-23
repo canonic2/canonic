@@ -1524,8 +1524,27 @@ fn a_workspace_checkout_whose_project_is_missing_says_so() {
     let location = project::locate(&project_root, true).unwrap();
     let root_id = storage::test_root_id(&location.state).unwrap();
     project::link(&checkout, &location, &root_id, &"1".repeat(32)).unwrap();
-    fs::rename(&project_root, base_path.join("moved")).unwrap();
     let root = Root::new(checkout, Scope::Project);
+
+    // A project in a newer state format is there; the refusal keeps the
+    // details that tell an MCP session to reconnect.
+    let marker = location.state.join("format.json");
+    let current = fs::read(&marker).unwrap();
+    let mut format: Value = serde_json::from_slice(&current).unwrap();
+    format["version"] = json!(storage::STATE_VERSION + 1);
+    fs::write(&marker, serde_json::to_vec(&format).unwrap()).unwrap();
+    let error = commands::choose(&root, None, None, codex_only)
+        .err()
+        .unwrap();
+    let refusal = super::result(Err(error));
+    assert_eq!(refusal["error"]["code"], "state_version", "{refusal}");
+    assert_eq!(
+        refusal["error"]["context"]["reason"], "newer_format",
+        "{refusal}"
+    );
+    fs::write(&marker, current).unwrap();
+
+    fs::rename(&project_root, base_path.join("moved")).unwrap();
     let error = commands::choose(&root, None, None, codex_only)
         .err()
         .unwrap();

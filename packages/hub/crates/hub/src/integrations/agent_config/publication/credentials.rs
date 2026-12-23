@@ -82,8 +82,7 @@ pub(super) fn default_project(
         return Ok((None, None));
     }
     let root = &effective.snapshot.root;
-    let project = crate::workspaces::project::linked(&root.path)
-        .map_err(|error| Error::Other(anyhow::anyhow!("{}", error.message)))?;
+    let project = crate::workspaces::project::linked(&root.path).map_err(Error::Project)?;
     if let Some(project) = project {
         let mut project = Root::new(project, Scope::Project);
         // Main may use a different source layout from the checkout.
