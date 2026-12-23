@@ -359,6 +359,7 @@ fn prepare_command(
     {
         return Err(Error::new("path_replaced", "managed paths were replaced"));
     }
+    let cwd = command_folder(&workspace.checkout.path, input.cwd.as_deref())?;
     let terminal = prepare_terminal(input.terminal, &root, generation)?;
     let environment = &input.environment;
     let borrowed_plan = Plan {
@@ -403,7 +404,7 @@ fn prepare_command(
             } else {
                 input.argv.clone()
             },
-            cwd: ".".into(),
+            cwd,
             env: BTreeMap::new(),
             inherit_env: Vec::new(),
             expand_arguments: false,
@@ -445,6 +446,31 @@ fn prepare_command(
         paths,
         terminal,
     })
+}
+
+/// Checks a caller's checkout-relative folder and names it in every refusal.
+/// The plan then binds the folder's identity, which launch verifies again.
+fn command_folder(checkout: &std::path::Path, cwd: Option<&str>) -> Result<String> {
+    use std::path::{Component, Path};
+    let Some(cwd) = cwd else {
+        return Ok(".".into());
+    };
+    let refuse = |reason: &str| Err(Error::new("runtime_cwd", format!("cwd {cwd:?} {reason}")));
+    if cwd.is_empty()
+        || Path::new(cwd)
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return refuse("must be a path relative to the checkout, without ..");
+    }
+    match checkout.join(cwd).canonicalize() {
+        Ok(folder) if !folder.starts_with(checkout) => {
+            refuse("leads outside the checkout through a link")
+        }
+        Ok(folder) if !folder.is_dir() => refuse("is not a folder"),
+        Ok(_) => Ok(cwd.to_owned()),
+        Err(error) => refuse(&format!("cannot be opened in the checkout: {error}")),
+    }
 }
 
 fn agent_uses_storage_temp(agent_kind: Option<&str>) -> bool {
@@ -607,6 +633,12 @@ fn command_timeout(input: &AdHoc) -> Result<u64> {
                 "container operations require a bound execution",
             ));
         }
+        if input.cwd.is_some() {
+            return Err(Error::new(
+                "invocation",
+                "cwd selects a folder in the checkout; container operations use the container's own",
+            ));
+        }
         compose.validate()?;
     } else if input.kind == "compose" {
         return Err(Error::new("invocation", "container operation missing"));
@@ -623,7 +655,20 @@ fn agent_kind_format(kind: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
+/// Requests without a `cwd` keep the digest earlier releases computed.
 fn command_request_digest(
+    workspace: &crate::workspaces::model::Workspace,
+    input: &AdHoc,
+    timeout_ms: u64,
+) -> Result<String> {
+    let digest = base_request_digest(workspace, input, timeout_ms)?;
+    match &input.cwd {
+        None => Ok(digest),
+        Some(cwd) => process::digest(&(digest, "cwd", cwd)),
+    }
+}
+
+fn base_request_digest(
     workspace: &crate::workspaces::model::Workspace,
     input: &AdHoc,
     timeout_ms: u64,
@@ -730,6 +775,57 @@ mod tests {
         assert_eq!(timeout(Some(0)).unwrap_err().code, "command_timeout");
     }
 
+    #[test]
+    fn container_operations_refuse_a_checkout_folder() {
+        let container = |cwd: Option<&str>| {
+            command_timeout(&AdHoc {
+                kind: "compose".into(),
+                execution: Some(id().unwrap()),
+                compose: Some(crate::execution::compose::MemberRequest {
+                    target: "stack".into(),
+                    service: Some("api".into()),
+                    steps: vec![crate::execution::compose::MemberStep::Exec(vec![
+                        "true".into(),
+                    ])],
+                }),
+                cwd: cwd.map(str::to_owned),
+                ..exec()
+            })
+        };
+        container(None).unwrap();
+        let error = container(Some("sub")).unwrap_err();
+        assert_eq!(error.code, "invocation");
+        assert!(error.message.starts_with("cwd "), "{error:?}");
+    }
+
+    #[test]
+    fn an_exec_folder_stays_inside_the_checkout_and_refusals_name_it() {
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path().canonicalize().unwrap();
+        let checkout = base.join("checkout");
+        std::fs::create_dir_all(checkout.join("sub/deep")).unwrap();
+        std::fs::create_dir(base.join("outside")).unwrap();
+        std::fs::write(checkout.join("file"), "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(base.join("outside"), checkout.join("link")).unwrap();
+
+        assert_eq!(command_folder(&checkout, None).unwrap(), ".");
+        for inside in [".", "sub", "./sub/deep"] {
+            assert_eq!(command_folder(&checkout, Some(inside)).unwrap(), inside);
+        }
+        let absolute = checkout.join("sub").display().to_string();
+        for refused in ["", "..", "sub/../..", &absolute, "missing", "file"] {
+            let error = command_folder(&checkout, Some(refused)).unwrap_err();
+            assert_eq!(error.code, "runtime_cwd", "{refused}");
+            assert!(error.message.contains(&format!("{refused:?}")), "{error:?}");
+        }
+        #[cfg(unix)]
+        assert_eq!(
+            command_folder(&checkout, Some("link")).unwrap_err().code,
+            "runtime_cwd"
+        );
+    }
+
     /// A recorded exec without a terminal or a deadline.
     fn exec() -> AdHoc {
         AdHoc {
@@ -741,6 +837,7 @@ mod tests {
             request_id: id().unwrap(),
             kind: "exec".into(),
             argv: vec!["true".into()],
+            cwd: None,
             timeout_ms: None,
             execution: None,
             environment: BTreeMap::new(),

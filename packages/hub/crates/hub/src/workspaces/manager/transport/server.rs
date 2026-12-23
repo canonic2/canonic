@@ -540,9 +540,7 @@ fn register_owner(
     handover: bool,
     terminal: bool,
 ) -> Result<Option<String>> {
-    if !crate::workspaces::model::valid_id(execution) {
-        return Err(Error::new("request_id", "invalid execution request ID"));
-    }
+    crate::workspaces::model::check_request_id(execution)?;
     let process = if terminal {
         caller::peer_process(stream).ok().flatten()
     } else {
@@ -968,6 +966,7 @@ fn serve_engine(
     identity
         .capabilities
         .push(super::AGENT_TERMINAL_KIND.into());
+    identity.capabilities.push(super::EXEC_CWD.into());
     identity.capabilities.push(super::REMOVAL_INVENTORY.into());
     identity
         .capabilities

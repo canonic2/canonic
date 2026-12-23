@@ -144,6 +144,7 @@ impl<'a> Launch<'a> {
             input.prompt.as_deref(),
         )?;
         let id = input.request_id.clone().map_or_else(model::id, Ok)?;
+        model::check_request_id(&id)?;
         let path = socket_path(root, &id)?;
         // Preserve replay identity for launches that selected host behavior.
         let legacy_mode: Option<&str> = None;
@@ -335,6 +336,7 @@ impl<'a> Launch<'a> {
             self.root,
             self.workspace,
             &argv,
+            None,
             None,
             None,
             self.config,
@@ -602,6 +604,7 @@ pub(crate) fn open_protocol(
         root,
         launch.workspace,
         &argv,
+        None,
         None,
         None,
         launch.config,
@@ -1826,7 +1829,7 @@ fn replay(path: &Path, digest: &str) -> Result<()> {
         Ok(Some((REPLAY, value))) if value == b"same" => Ok(()),
         Ok(Some((REPLAY, value))) if value == b"different" => Err(Error::new(
             "request_id",
-            "execution ID already names a different terminal request",
+            "request_id already names a different agent start; omit it to start a new agent",
         )),
         Ok(None) => Err(Error::new(
             "terminal_missing",

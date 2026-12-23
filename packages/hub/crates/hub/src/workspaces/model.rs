@@ -52,13 +52,18 @@ pub(crate) fn exact_workspace_id(selector: &str) -> Option<&str> {
 /// Validate user input before discovery or manager startup, and again at admission.
 pub(crate) fn creation_arguments(name: &str, request: &str) -> Result<()> {
     workspace_name(name)?;
-    if !valid_id(request) {
-        return Err(Error::new(
-            "request_id",
-            "request IDs must be 32 lowercase hex digits; omit request_id to generate one automatically",
-        ));
+    check_request_id(request)
+}
+
+/// Validate a caller-supplied retry identity, naming the argument it came from.
+pub(crate) fn check_request_id(request: &str) -> Result<()> {
+    if valid_id(request) {
+        return Ok(());
     }
-    Ok(())
+    Err(Error::new(
+        "request_id",
+        "request IDs must be 32 lowercase hex digits; omit request_id to generate one automatically",
+    ))
 }
 
 pub(crate) fn workspace_name(name: &str) -> Result<()> {
@@ -1040,6 +1045,10 @@ pub(crate) struct AdHoc {
     pub(crate) request_id: String,
     pub(crate) kind: String,
     pub(crate) argv: Vec<String>,
+    /// The folder an exec runs in, relative to the checkout; its root when
+    /// absent. Only managers advertising `hub-exec-cwd-v1` accept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cwd: Option<String>,
     pub(crate) timeout_ms: Option<u64>,
     pub(crate) execution: Option<String>,
     pub(crate) environment: BTreeMap<String, String>,

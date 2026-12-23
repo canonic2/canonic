@@ -532,6 +532,7 @@ fn exec_inner(root: &Path, arguments: &Value, context: &Context, operation: &str
         root,
         &workspace,
         &argv,
+        get.text("cwd").as_deref(),
         get.integer("timeout_ms"),
         get.text("request_id").as_deref(),
         binding.as_deref(),

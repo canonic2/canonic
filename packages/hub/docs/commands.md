@@ -74,9 +74,13 @@ To run the API independently, use `hub process run api -w feature --detach`.
 Keep its execution ID for `hub process stop --execution EXECUTION_ID`.
 
 Target names are positional; `-w` (`--workspace`) selects a stable workspace ID,
-name or `project#workspace`, as it does for every `hub process` command. Without
-it, Hub selects the registered checkout containing the current directory. Select at least one target. Several roots form one
+name or `project#workspace`. Without it, Hub selects the registered checkout
+containing the current directory. Select at least one target. Several roots form one
 execution; failure of one cancels that execution's other work.
+
+Other `hub process` commands take `-w` the same way, with three exceptions:
+`stop` takes either `-w` or `--execution`, `forget` takes an execution ID, and
+`gateway` acts on the whole project.
 
 The foreground client owns its execution. Ctrl+C or a disconnected client
 cancels it. A finite root releases its service references when it finishes.
@@ -97,9 +101,13 @@ execution, as `hub config check` and `hub config plan` do:
 hub process run test -w feature --set-env NODE_ENV=test
 ```
 
-Duplicate, reserved or unsupported names refuse before anything starts. The
-overrides belong to the execution's inputs, so retrying a `--request-id` with
-changed overrides refuses.
+Duplicate, reserved or unsupported names refuse before anything starts.
+
+To retry a run safely when its reply might be lost, pass `--request-id` with
+32 lowercase hexadecimal digits. Repeating the same command with that ID returns
+the original execution instead of starting another. The targets and overrides
+belong to the request, so changing them under the same ID refuses. Without the
+option, Hub generates an ID for each run.
 
 A finite command runs until it exits or you stop it. Set `timeout_ms` to give
 it a deadline in milliseconds. Services have no implicit lifetime timeout.
@@ -150,6 +158,19 @@ Everything after `--` is passed exactly, with no shell and no token expansion.
 The executable is found on the command's `PATH`. A workspace without a `hub.yml` can
 still run exec with its workspace environment.
 
+A command runs at the checkout root. To run it in another folder, pass `--cwd`
+with a path relative to the checkout:
+
+```sh
+hub process exec -w feature --cwd packages/api -- pnpm test
+```
+
+The folder must exist inside the checkout. An absolute path, a path containing
+`..`, or a link that leads outside refuses with `runtime_cwd` before the command
+starts. `--cwd` does not apply to commands inside a Compose container. If the
+project's manager was started by an earlier Hub, the command refuses with
+`manager_upgrade_required`: run `hub manager drain` or let its work finish, then retry.
+
 Every exec has a recorded execution and a native guard. Ordinary human execs
 attach a PTY when stdin, stdout and stderr are all terminals. Redirecting any
 stream uses separate input/output pipes, preserving stderr redirection.
@@ -167,6 +188,27 @@ program exits, and Hub stops descendants still running then, such as Git's
 detached background maintenance. A piped exec returns the program's exit status;
 a recorded-output exec, including MCP `process_exec`, reports
 `job_descendants`. Cancellation and `--timeout-ms` also stop followed descendants.
+
+### Commands that start background processes
+
+When an exec's program exits, Hub stops the background processes it tracks, even
+ones that detached into their own session. A process that detaches before Hub
+observes it can keep running untracked, so don't use an exec to start one you
+want to keep. Choose another way to run it:
+
+- Declare a server or watcher as a service and start it with
+  `hub process run NAME --detach`. You can then follow it with
+  `hub process logs` and end it with `hub process stop`.
+- When a tool starts a helper you don't need, such as a build daemon, use the
+  tool's option to run without it.
+
+Hub's own managers are the exception. A manager that a `hub` command starts
+inside an exec keeps running after Hub verifies that it owns itself.
+
+If a recorded exec reports `job_descendants`, its program succeeded and left
+processes behind, which Hub stopped. `process_escaped` means that a process left
+Hub's supervision. Hub releases the execution once that process exits. If it stays, follow
+[when cleanup is blocked](processes.md#when-cleanup-is-blocked).
 
 ### Exec across one project
 
@@ -190,7 +232,7 @@ own checkout, a closed stdin, the ordinary exec environment and any configured
 write guard. These commands start no configured services. Use `--timeout-ms`
 to give each command its own deadline; there is none by default. This CLI mode
 cannot be combined with `--workspace`, `--execution`, `--target`, `--service`,
-or `--request-id`.
+`--cwd` or `--request-id`.
 
 Human output labels the workspace and summarizes the results. With `--json`,
 `data.results` contains one row per selected workspace with `workspace_id`,

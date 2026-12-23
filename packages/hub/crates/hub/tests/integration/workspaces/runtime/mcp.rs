@@ -862,6 +862,14 @@ fn exec_returns_the_exit_status_and_output_tails() {
         finished["data"]["stderr"],
         json!({"text":"rr","truncated":true})
     );
+    fs::create_dir(runtime.manager.checkout.join("sub")).unwrap();
+    let inside = client.call(
+        "process_exec",
+        json!({"command":["/bin/sh","-c","basename \"$(pwd -P)\""],"cwd":"sub"}),
+    );
+    assert_eq!(inside["data"]["stdout"]["text"], "sub\n", "{inside}");
+    let outside = client.call("process_exec", json!({"command":["true"],"cwd":"../sub"}));
+    assert_eq!(outside["error"]["code"], "runtime_cwd", "{outside}");
     assert!(client.close().success());
 }
 
