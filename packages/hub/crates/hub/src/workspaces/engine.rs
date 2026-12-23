@@ -105,6 +105,22 @@ pub(crate) struct Engine {
     pub(crate) preparation_hook: Mutex<Option<PreparationHook>>,
 }
 
+/// Ends a test's manager so its state can be opened again. A reply can arrive
+/// before the worker that sent it lets go of the engine, and the writer lease
+/// goes with the last holder.
+#[cfg(test)]
+pub(crate) fn release(engine: Arc<Engine>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while Arc::strong_count(&engine) > 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a manager worker did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    drop(engine);
+}
+
 /// Test-only callback a preparation worker runs with the operation it took.
 #[cfg(test)]
 pub(crate) type PreparationHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;

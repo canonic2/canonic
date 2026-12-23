@@ -25,10 +25,12 @@ static INDEPENDENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 #[cfg(test)]
 mod tests;
 
+/// The session owner this process was started under. An empty value names none.
 pub(crate) fn inherited() -> Option<std::ffi::OsString> {
     (!INDEPENDENT.load(std::sync::atomic::Ordering::SeqCst))
         .then(|| std::env::var_os(VARIABLE))
         .flatten()
+        .filter(|owner| !owner.is_empty())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

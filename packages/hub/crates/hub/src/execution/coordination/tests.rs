@@ -1533,7 +1533,7 @@ fn stop_of_a_previous_execution_distinguishes_pending_exit_from_blocked_cleanup(
     let f = Fixture::new();
     let (execution, generation) = f.failed_node();
     f.retain_uncertainty(&execution, &generation);
-    drop(f.engine);
+    crate::workspaces::engine::release(f.engine);
     let engine = Arc::new(Engine::open(&f.root).unwrap());
     let request = control::Request {
         control_version: control::VERSION,
@@ -1811,7 +1811,7 @@ esac
     lock(&f.engine.store).unwrap().commit(state).unwrap();
     selection.claim().unwrap();
     f.retain_uncertainty(&execution, &generation);
-    drop(f.engine);
+    crate::workspaces::engine::release(f.engine);
     let engine = Arc::new(Engine::open(&f.root).unwrap());
 
     let replaced = installation.join("previous-docker");

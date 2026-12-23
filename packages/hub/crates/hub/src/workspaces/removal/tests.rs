@@ -58,13 +58,7 @@ impl Fixture {
     }
     /// Simulates manager loss: the old owner's threads end and a new manager opens the root.
     fn restart(&mut self) {
-        let engine = self.engine.take().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Arc::strong_count(&engine) > 1 {
-            assert!(Instant::now() < deadline, "cleanup worker did not stop");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        drop(engine);
+        super::super::engine::release(self.engine.take().unwrap());
         self.engine = Some(Arc::new(Engine::open(&self.root).unwrap()));
     }
     fn crash_at(&self, point: &str) {

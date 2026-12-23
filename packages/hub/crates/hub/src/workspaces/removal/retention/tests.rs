@@ -963,7 +963,7 @@ fn converting_format_16_moves_settled_history_to_segments_and_keeps_it_readable(
         engine,
         workspace,
     } = f;
-    drop(engine);
+    crate::workspaces::engine::release(engine);
     storage::Store::rewrite_as_format(&root, 16);
     assert_eq!(
         storage::Store::snapshot(&root)
@@ -1074,7 +1074,7 @@ fn converting_format_16_preserves_service_history_and_its_logs_above_the_retenti
         engine,
         ..
     } = f;
-    drop(engine);
+    crate::workspaces::engine::release(engine);
     storage::Store::rewrite_as_format(&root, 16);
     let manager = Engine::open(&root).expect("convert and open manager");
     let store = lock(&manager.store).unwrap();

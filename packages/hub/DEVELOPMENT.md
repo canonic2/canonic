@@ -314,8 +314,12 @@ stay in a test-owned folder; release builds ignore it. On Unix,
 `hub setup --scope user` then uses `HOME` as the home folder and refuses the
 account's real one, so set both variables. It also refuses `CODEX_HOME` and
 similar variables that point into the real home. Run these tests with native
-host access. Nextest runs four tests concurrently; acceptance tests create their
-own concurrent clients to exercise actual registration races.
+host access. `.cargo/config.toml` gives every test a short `TMPDIR` and empties
+the variables a hosting Hub session sets, so the suite also runs from a Hub
+terminal or agent. A debug `hub` started outside Cargo still inherits them;
+run it with `env -u _HUB_SESSION_OWNER`. Nextest runs four tests concurrently;
+acceptance tests create their own concurrent clients to exercise actual
+registration races.
 
 Docker acceptance is opt-in through its campaign and required for Compose
 changes. It uses the explicit `desktop-linux` context, Docker Compose and

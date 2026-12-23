@@ -517,7 +517,7 @@ mod tests {
         );
         engine.forget_workspace(&root_id).unwrap();
         assert!(f.project.exists());
-        drop(engine);
+        crate::workspaces::engine::release(engine);
         let engine = Arc::new(Engine::open(&f.state).unwrap());
         let next = f.checkout.with_file_name("next");
         fs::create_dir(&next).unwrap();

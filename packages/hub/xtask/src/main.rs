@@ -40,10 +40,16 @@ Tasks:
       Regenerate config/hub.schema.json and config/hub.local.schema.json
       from the configuration model.";
 
-/// Test settings Hub's Cargo configuration gives every process Cargo starts;
-/// an installed Hub runs with the developer's own environment.
-const TEST_ENVIRONMENT: [&str; 4] = [
+/// Test settings Hub's Cargo configuration gives every process Cargo starts. An
+/// installed Hub runs without them: Cargo has already replaced the developer's
+/// own values, so each falls back to its default.
+const TEST_ENVIRONMENT: [&str; 9] = [
     "HUB_TEST_USER_DIR",
+    "TMPDIR",
+    "_HUB_SESSION_OWNER",
+    "HUB_WORKSPACE_ID",
+    "HUB_EXECUTION_ID",
+    "HUB_COMMAND_ID",
     "XDG_CONFIG_HOME",
     "GIT_CONFIG_GLOBAL",
     "HUB_GIT",
