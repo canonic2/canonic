@@ -102,18 +102,21 @@ pub(crate) fn tls() -> ureq::tls::TlsConfig {
 impl Http {
     /// Reuse the bounded, redirect-disabled transport for host-specific
     /// requests with the same TLS and proxy configuration.
+    #[must_use]
     pub fn agent(&self) -> &ureq::Agent {
         &self.agent
     }
 
     /// An agent that reports HTTP error statuses as responses, follows no
     /// redirects and bounds each whole request by `timeout`.
+    #[must_use]
     pub fn new(timeout: Duration) -> Self {
         Self::with_tls(timeout, "Connection Kit", "connection-kit", tls(), true)
     }
 
     /// Select the registration name, user agent, TLS roots and proxy policy
     /// while retaining bounded requests and disabled redirects.
+    #[must_use]
     pub fn with_tls(
         timeout: Duration,
         client_name: &'static str,
@@ -316,11 +319,16 @@ fn trimmed_path(url: &url::Url) -> String {
 }
 
 /// Loopback authorities accepted by the OAuth client for local development.
+#[must_use]
 pub fn is_loopback(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1")
 }
 
 /// Discover the resource's authorization server (RFC 9728, then RFC 8414).
+///
+/// # Errors
+/// Fails if discovery cannot find usable metadata for this resource or
+/// an endpoint, response or issuer fails validation.
 pub fn discover(
     http: &Http,
     resource: &str,
@@ -480,6 +488,10 @@ fn authorization_server(http: &Http, issuer: &str, local: bool) -> Result<Discov
 }
 
 /// Register a public client dynamically (RFC 7591).
+///
+/// # Errors
+/// Fails if the endpoint is invalid, registration is refused or the
+/// reply cannot identify a usable client.
 pub fn register(http: &Http, endpoint: &str, redirect_uri: &str) -> Result<Client, OAuthError> {
     secure(endpoint)?;
     let body = serde_json::json!({
@@ -533,6 +545,8 @@ fn s256(verifier: &str) -> String {
 }
 
 impl Pkce {
+    /// # Errors
+    /// Fails if the system cannot supply randomness for the verifier.
     pub fn new() -> Result<Self, OAuthError> {
         let verifier = random(32)?;
         let challenge = s256(&verifier);
@@ -544,10 +558,15 @@ impl Pkce {
 }
 
 /// A random URL-safe value for the `state` parameter.
+///
+/// # Errors
+/// Fails if the system cannot supply randomness for the state value.
 pub fn random_state() -> Result<String, OAuthError> {
     Ok(random(32)?.as_str().to_owned())
 }
 
+/// # Errors
+/// Rejects an invalid or insecure authorization endpoint.
 pub fn authorization_url(
     authorization: &Authorization,
     client: &Client,
@@ -696,6 +715,7 @@ pub fn display_account_label(label: &str) -> Option<&str> {
 
 /// Identity lookup is optional: providers need not supply profile information,
 /// and its absence or failure must not prevent an otherwise valid login.
+#[must_use]
 pub fn account(http: &Http, discovery: &Discovery, tokens: &Tokens) -> Option<String> {
     let profile = || {
         let endpoint = discovery.userinfo_endpoint.as_deref()?;
@@ -736,6 +756,9 @@ fn zeroize_json(value: &mut Value) {
     }
 }
 
+/// # Errors
+/// Returns a protocol, provider or transport error if the code exchange
+/// does not produce a usable token response.
 pub fn exchange(
     http: &Http,
     authorization: &Authorization,
@@ -754,6 +777,9 @@ pub fn exchange(
     token_request(http, authorization, client, &pairs)
 }
 
+/// # Errors
+/// Returns a protocol, provider or transport error if the refresh request
+/// does not produce a usable token response.
 pub fn refresh(
     http: &Http,
     authorization: &Authorization,
@@ -778,6 +804,9 @@ pub struct Device {
     pub interval: u64,
 }
 
+/// # Errors
+/// Fails if the device endpoint is invalid, refuses the request or returns
+/// an unusable device challenge.
 pub fn request_device(
     http: &Http,
     endpoint: &str,
@@ -832,6 +861,10 @@ pub enum DevicePoll {
     Approved(Tokens),
 }
 
+/// # Errors
+/// Returns provider, protocol or transport failures other than pending,
+/// slow-down and known temporary outcomes. An uncertain request may
+/// have consumed the device grant.
 pub fn poll_device(
     http: &Http,
     authorization: &Authorization,
@@ -862,6 +895,10 @@ pub fn poll_device(
 
 /// Revoke a token where the server supports revocation; without an endpoint
 /// this does nothing.
+///
+/// # Errors
+/// Fails if the endpoint is invalid or the revocation request fails.
+/// An unsupported token type is treated as complete.
 pub fn revoke(
     http: &Http,
     authorization: &Authorization,

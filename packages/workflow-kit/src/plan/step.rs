@@ -218,7 +218,8 @@ impl Compiler<'_, '_> {
         let mut steps = Vec::with_capacity(raw.len());
         let mut last = 1;
         for item in raw {
-            last = item.referenced.line() as usize;
+            last = usize::try_from(item.referenced.line())
+                .map_err(|_| Error::document("source line exceeds platform limits"))?;
             let step = self
                 .compile(item.value, &names, depth, last)
                 .map_err(|e| e.at(last))?;
@@ -298,8 +299,8 @@ impl Compiler<'_, '_> {
             id,
             line,
             description,
-            kind,
             returns,
+            kind,
         })
     }
 

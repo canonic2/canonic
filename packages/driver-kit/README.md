@@ -5,11 +5,13 @@ apps. `canonic-driver-kit` manages named pages, popups, device connections,
 accessibility matching, input and cleanup. Your application implements the
 transport to an authorized browser runtime or device manager.
 
-Add this source package to a sibling Rust 1.102 project under `packages/`.
+## Add the library
+
+Use Rust 1.102 or newer. Add the dependency to your `Cargo.toml`.
 
 ```toml
 [dependencies]
-canonic-driver-kit = { path = "../driver-kit" }
+canonic-driver-kit = "0.1.0"
 serde_json = "1"
 ```
 

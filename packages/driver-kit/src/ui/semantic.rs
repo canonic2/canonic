@@ -20,6 +20,8 @@ pub enum Target {
         element_ref: String,
     },
 }
+/// # Errors
+/// Requires exactly one of `point` and `element`.
 pub fn validate_pointer(args: &Value) -> Result<()> {
     if args.get("point").is_some() == args.get("element").is_some() {
         return Err(Error::invalid("Supply exactly one of point or element"));
@@ -29,6 +31,8 @@ pub fn validate_pointer(args: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// # Errors
+/// Rejects malformed queries, incomplete references and mixed target forms.
 pub fn parse_target(value: &Value) -> Result<Target> {
     let object = value
         .as_object()
@@ -51,6 +55,10 @@ pub fn parse_target(value: &Value) -> Result<Target> {
 
 /// Partial scope is not traversal truncation: uniqueness can be proved inside
 /// an untruncated frontmost-app scope, but absence on a partial tree stays unknown.
+///
+/// # Errors
+/// Fails when the query is invalid or the observation cannot establish a
+/// single match within its scope.
 pub fn unique(query: &Query, snapshot: &Value) -> Result<Value> {
     let (matches, truncated) = query.find_matches(&snapshot["root"], 8)?;
     let complete = snapshot["truncated"] != true && !truncated;
@@ -129,6 +137,10 @@ fn counterpart<'a>(
 /// in unnamed parts of the screen, while its element stays in place. Any other
 /// change could leave an identical control that belongs to something else, such
 /// as the same button of the row that replaced this one.
+///
+/// # Errors
+/// Rejects a missing, moved or changed element, a different foreground app
+/// or insufficient evidence to confirm the reference.
 pub fn revalidate(old: &Value, fresh: &Value, reference: &str) -> Result<Value> {
     let previous = node(&old["root"], reference).ok_or_else(|| {
         Error::new(
@@ -211,6 +223,9 @@ pub enum Condition {
     },
 }
 
+/// # Errors
+/// Rejects invalid conditions or timeouts, unsupported simulator states
+/// and simulator element waits without explicit partial-tree consent.
 pub fn parse_wait(platform: &str, args: &Value) -> Result<(Vec<Condition>, u64)> {
     let conditions = Vec::<Condition>::deserialize(&args["conditions"])
         .map_err(|_| Error::invalid("Arguments do not match the tool schema"))?;
@@ -248,6 +263,8 @@ pub fn parse_wait(platform: &str, args: &Value) -> Result<(Vec<Condition>, u64)>
 }
 
 impl Condition {
+    /// # Errors
+    /// Rejects invalid matchers, state names and foreground app identifiers.
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::Exists { query } | Self::Gone { query } => query.validate(),
@@ -284,6 +301,9 @@ impl Condition {
             }
         }
     }
+    /// # Errors
+    /// Returns an error for invalid matchers or missing evidence required
+    /// by the condition.
     pub fn evaluate(&self, snapshot: &Value) -> Result<(bool, Value)> {
         let query = match self {
             Self::Exists { query } | Self::Gone { query } => query,

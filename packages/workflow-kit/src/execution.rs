@@ -225,6 +225,7 @@ impl Run<'_> {
 
     /// A pending terminal error, for hosts draining a group of outstanding
     /// receipts before they start more I/O. Polling consumes the failure.
+    #[must_use]
     pub fn failure(&self) -> Option<&Failure> {
         self.failure.as_ref()
     }
@@ -242,6 +243,7 @@ impl Run<'_> {
     }
 
     /// Tickets the host still needs to finish or cancel, including after failure.
+    #[must_use]
     pub fn outstanding(&self) -> Vec<u64> {
         let mut out = Vec::new();
         self.root.outstanding(&mut out);

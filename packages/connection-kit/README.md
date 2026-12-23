@@ -6,11 +6,13 @@ destination, stores the credentials and decides who may use the account.
 `canonic-connection-kit` supplies scoped HTTP and MCP requests, OAuth
 exchanges and adapters for native credential stores.
 
-Add this source package to a sibling Rust 1.102 project under `packages/`.
+## Add the library
+
+Use Rust 1.102 or newer. Add the dependency to your `Cargo.toml`.
 
 ```toml
 [dependencies]
-canonic-connection-kit = { path = "../connection-kit" }
+canonic-connection-kit = "0.1.0"
 ```
 
 Bind a read-only example account with no credentials. This example checks

@@ -132,7 +132,7 @@ async fn credential_echoes_are_rejected_even_when_json_decodes_them_as_scalars()
         .unwrap();
 
     for (token, echoed) in [
-        ("456789", json!(456789)),
+        ("456789", json!(456_789)),
         ("true", json!(true)),
         ("false", json!(false)),
         ("null", json!(null)),

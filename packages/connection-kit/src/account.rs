@@ -75,6 +75,7 @@ impl Account {
     }
 
     /// An opaque native store key independent of any alias.
+    #[must_use]
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -181,6 +182,7 @@ impl Connections {
     }
 
     /// Check permission without touching the operating system's store.
+    #[must_use]
     pub fn allows(&self, alias: &str, op: Operation<'_>) -> bool {
         self.bindings
             .get(alias)
@@ -199,13 +201,12 @@ impl Connections {
             .get(alias)
             .filter(|(_, access)| access.permits(op))
             .ok_or(Error::Denied)?;
-        let secret = match account.authentication {
-            Authentication::Anonymous => None,
-            _ => {
-                let secret = self.store.read(account.id())?.ok_or(Error::Disconnected)?;
-                check_token(&secret.access_token)?;
-                Some(secret)
-            }
+        let secret = if account.authentication == Authentication::Anonymous {
+            None
+        } else {
+            let secret = self.store.read(account.id())?.ok_or(Error::Disconnected)?;
+            check_token(&secret.access_token)?;
+            Some(secret)
         };
         Ok(Grant::new(account, op, secret.as_ref()))
     }

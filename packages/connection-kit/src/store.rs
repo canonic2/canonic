@@ -68,8 +68,15 @@ pub enum StoreError {
 }
 
 pub trait CredentialStore: Send + Sync {
+    /// # Errors
+    /// Reports a locked or unavailable store or a malformed stored secret.
+    /// A missing item returns `Ok(None)`.
     fn read(&self, id: &str) -> Result<Option<Secret>, StoreError>;
+    /// # Errors
+    /// Returns a store error if the credential cannot be encoded or saved.
     fn write(&self, id: &str, secret: &Secret) -> Result<(), StoreError>;
+    /// # Errors
+    /// Returns a store error if the credential cannot be removed.
     fn delete(&self, id: &str) -> Result<(), StoreError>;
 }
 
@@ -77,6 +84,7 @@ pub trait CredentialStore: Send + Sync {
 /// The store never falls back to files or memory. Keep the service name
 /// stable across releases. Use opaque IDs without dot-number suffixes.
 #[cfg(feature = "native")]
+#[must_use]
 pub fn system(service: &'static str) -> Arc<dyn CredentialStore> {
     #[cfg(all(feature = "native", target_os = "macos"))]
     return Arc::new(System(service));

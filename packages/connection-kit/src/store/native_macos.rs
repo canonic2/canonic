@@ -1,5 +1,5 @@
 //! Exercise the production adapter against an explicit disposable keychain.
-use super::*;
+use super::{Arc, Chunked, CredentialStore, SERVICE, macos};
 use security_framework::os::macos::keychain::{
     CreateOptions, KeychainUserInteractionLock, SecKeychain,
 };
@@ -12,6 +12,8 @@ pub struct Control {
 }
 const PASSWORD: &str = "fixture-only-keychain-password";
 impl Control {
+    /// # Panics
+    /// Panics if the system tool cannot lock the fixture keychain.
     pub fn lock(&self) {
         assert!(
             std::process::Command::new("/usr/bin/security")
@@ -23,6 +25,8 @@ impl Control {
                 .success()
         );
     }
+    /// # Panics
+    /// Panics if the fixture password cannot unlock the keychain.
     pub fn unlock(&self) {
         self.chain
             .clone()
@@ -52,6 +56,10 @@ impl Drop for Control {
     }
 }
 
+/// # Panics
+/// Panics if the temporary directory or keychain cannot be created,
+/// or if user interaction cannot be checked and disabled.
+#[must_use]
 pub fn fixture() -> (Arc<dyn CredentialStore>, Control) {
     let directory = tempfile::Builder::new()
         .prefix("acme-keychain-")
@@ -82,6 +90,7 @@ pub fn fixture() -> (Arc<dyn CredentialStore>, Control) {
 #[test]
 #[ignore = "creates and deletes only explicit disposable native keychains"]
 fn native_keychain_recovers_headless_fragment_collisions() {
+    use super::{Entries, part_name, tests};
     use security_framework_sys::base::errSecDuplicateItem;
 
     let (store, control) = fixture();

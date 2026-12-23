@@ -126,7 +126,8 @@ impl Lane {
         if error.is_none() && step.returns.is_some_and(|ty| !ty.accepts(&result)) {
             return Err(step.invalid("step returned the wrong type"));
         }
-        let mut value = json!({"ok":error.is_none(),"error":error});
+        let mut value = json!({"ok":error.is_none()});
+        value["error"] = error.into();
         value["result"] = result;
         ctx.charge(&value).map_err(|e| step.invalid(e))?;
         self.env.results.insert(step.id.clone(), Arc::new(value));
@@ -345,7 +346,7 @@ impl Lane {
                                 Progress::Done(value) => *branch = Branch::Done(value),
                                 Progress::Waiting(None) => parked = true,
                                 Progress::Waiting(Some(t)) => {
-                                    wake = Some(wake.unwrap_or(u64::MAX).min(t))
+                                    wake = Some(wake.unwrap_or(u64::MAX).min(t));
                                 }
                                 other => return Ok(other),
                             }

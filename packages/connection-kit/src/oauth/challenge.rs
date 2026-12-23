@@ -2,6 +2,7 @@
 use super::Challenge;
 
 /// Extract resource metadata, scope and errors from Bearer challenges.
+#[must_use]
 pub fn parse_challenge(header: &str) -> Challenge {
     let mut challenge = Challenge::default();
     let mut bearer = false;

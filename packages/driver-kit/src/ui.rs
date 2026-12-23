@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 pub mod semantic;
 
 /// Shared role vocabulary; unknown native roles remain available for exact queries.
+#[must_use]
 pub fn canonical_role(role: &str) -> &str {
     match role {
         "AXApplication" | "application" => "application",
@@ -62,6 +63,9 @@ pub struct Point {
     pub y: f64,
 }
 /// Shared millisecond bounds for complete mobile gestures at every adapter boundary.
+///
+/// # Errors
+/// Rejects gestures longer than 10 seconds.
 pub fn validate_gesture_duration(duration: u64) -> Result<()> {
     if duration > 10_000 {
         return Err(Error::invalid(
@@ -71,6 +75,8 @@ pub fn validate_gesture_duration(duration: u64) -> Result<()> {
     Ok(())
 }
 impl Point {
+    /// # Errors
+    /// Rejects nonfinite coordinates and values outside the unit square.
     pub fn validate(&self) -> Result<[f64; 2]> {
         if !self.x.is_finite()
             || !self.y.is_finite()
@@ -91,6 +97,8 @@ pub struct Display {
     pub geometry_version: String,
 }
 impl Display {
+    /// # Errors
+    /// Returns `STALE_GEOMETRY` for a different display or capture size.
     pub fn validate(&self, width: u32, height: u32) -> Result<()> {
         if self.display_id != "main" || self.geometry_version != format!("{width}x{height}") {
             return Err(Error::new(
@@ -136,8 +144,8 @@ impl TextMatch {
                 }
                 let regex = regex::RegexBuilder::new(&self.text)
                     .case_insensitive(!self.case_sensitive)
-                    .size_limit(262144)
-                    .dfa_size_limit(1048576)
+                    .size_limit(262_144)
+                    .dfa_size_limit(1_048_576)
                     .build()
                     .map_err(|_| Error::invalid("Invalid or oversized regex pattern"))?;
                 Ok(regex.is_match(value))
@@ -150,6 +158,9 @@ impl TextMatch {
     /// Matches text that may be only the start of a longer value. `None`
     /// means the missing end decides: a substring found in the kept start
     /// matches, and an exact match fails once the needle fits in that start.
+    ///
+    /// # Errors
+    /// Rejects unsupported text modes and invalid or oversized patterns.
     pub fn matches_observed(&self, value: &str, truncated: bool) -> Result<Option<bool>> {
         let matched = self.matches(value)?;
         if !truncated {
@@ -163,6 +174,8 @@ impl TextMatch {
     }
 }
 impl Query {
+    /// # Errors
+    /// Returns an error if a label or value matcher is invalid.
     pub fn matches_node(&self, node: &Value) -> Result<bool> {
         let text = |field: &str| node[field].as_str().unwrap_or_default();
         let structural = self
@@ -187,6 +200,9 @@ impl Query {
         Ok(structural && label == Some(true) && value == Some(true))
     }
     /// Rejects an empty query and invalid text matchers before any observation.
+    ///
+    /// # Errors
+    /// Returns an error for an empty query or an invalid text matcher.
     pub fn validate(&self) -> Result<()> {
         if self.identifier.is_none()
             && self.role.is_none()
@@ -200,6 +216,8 @@ impl Query {
         }
         Ok(())
     }
+    /// # Errors
+    /// Rejects invalid queries and limits outside `1..=200`.
     pub fn find(&self, root: &Value, limit: usize) -> Result<Value> {
         let (matches, truncated) = self.find_matches(root, limit)?;
         Ok(json!({"matches":matches,"truncated":truncated}))
@@ -323,6 +341,8 @@ pub(crate) fn add_node_centers(nodes: &mut [Value], display: &Value) {
         }
     }
 }
+/// # Errors
+/// Rejects invalid PNG headers and dimensions outside `1..=16384`.
 pub fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
     if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
         return Err(Error::new(
@@ -348,6 +368,7 @@ pub fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
     }
     Ok((width, height))
 }
+#[must_use]
 pub fn focused_editable(node: &Value) -> bool {
     node["states"]["focused"].as_bool() == Some(true)
         && matches!(

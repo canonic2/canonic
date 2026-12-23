@@ -24,12 +24,14 @@ impl Error {
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new("INVALID_ARGUMENT", message)
     }
+    #[must_use]
     pub fn details(mut self, details: serde_json::Value) -> Self {
         self.details = Some(details);
         self
     }
 
     /// Identify a refused mobile action without changing its cause or error code.
+    #[must_use]
     pub fn at_action(mut self, index: usize, kind: Option<&str>) -> Self {
         self.message = format!(
             "actions[{index}] ({}) refused: {}",

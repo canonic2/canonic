@@ -18,8 +18,12 @@ serde-saphyr = { version = "3.0", default-features = false, features = ["deseria
 [dev-dependencies]
 tempfile = "3.27"
 
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
 [lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 unreachable_pub = "warn"
 
 [lints.rustdoc]
@@ -27,8 +31,7 @@ broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
 [lints.clippy]
-all = { level = "warn", priority = -1 }
-too_many_lines = "warn"
+pedantic = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 mod_module_files = "warn"
 

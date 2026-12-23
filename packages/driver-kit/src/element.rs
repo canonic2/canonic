@@ -12,7 +12,7 @@
 //! a container an element whose frame holds the target's.
 use crate::locator::Locator;
 use serde_json::{Value, json};
-use std::fmt;
+use std::fmt::{self, Write};
 
 /// Roles a step can name; a typo fails when the goal loads.
 pub const ROLES: &[&str] = &[
@@ -161,6 +161,10 @@ pub struct Element {
 impl Element {
     /// Build a selector from already separated parts. The first container
     /// is nearest the element. Positions start at one.
+    ///
+    /// # Errors
+    /// Rejects an invalid position, role, missing required name, excessive
+    /// nesting or a selector that cannot be compiled.
     pub fn new(
         target: Part,
         containers: Vec<Part>,
@@ -205,6 +209,7 @@ impl Element {
 
     /// The text and match number to click in a terminal, which has no roles,
     /// containers or frames.
+    #[must_use]
     pub fn plain(&self) -> Option<(&str, u32)> {
         if !self.containers.is_empty() || self.frame.is_some() {
             return None;
@@ -217,11 +222,13 @@ impl Element {
         Some((text, self.nth.unwrap_or(1)))
     }
 
+    #[must_use]
     pub fn nth(&self) -> Option<u32> {
         self.nth
     }
 
     /// Every visible match, before `nth` picks one.
+    #[must_use]
     pub fn matches(&self) -> Locator {
         Locator::Visible {
             locator: Box::new(self.any()),
@@ -229,6 +236,7 @@ impl Element {
     }
 
     /// The matches whether or not they are visible.
+    #[must_use]
     pub fn any(&self) -> Locator {
         self.containers
             .iter()
@@ -239,6 +247,7 @@ impl Element {
     }
 
     /// The element the step acts on.
+    #[must_use]
     pub fn locator(&self) -> Locator {
         match self.nth {
             Some(nth) => Self::pick(self.matches(), nth - 1),
@@ -248,6 +257,7 @@ impl Element {
 
     /// The element whether or not it is visible, such as a file input a page
     /// hides behind its own button.
+    #[must_use]
     pub fn locator_any(&self) -> Locator {
         match self.nth {
             Some(nth) => Self::pick(self.any(), nth - 1),
@@ -256,6 +266,7 @@ impl Element {
     }
 
     /// Match `index` of `matches`, from 0.
+    #[must_use]
     pub fn pick(matches: Locator, index: u32) -> Locator {
         Locator::Nth {
             locator: Box::new(matches),
@@ -265,6 +276,9 @@ impl Element {
 
     /// How a phone finds this element: queries for the target and for each
     /// container, the nearest first. A phone's screen has no frames.
+    ///
+    /// # Errors
+    /// Rejects selectors scoped to a browser frame.
     pub fn mobile(&self) -> Result<MobileElement, String> {
         if self.frame.is_some() {
             return Err("a phone's screen has no frames; leave out `in frame`".to_owned());
@@ -281,6 +295,7 @@ impl Element {
     }
 
     /// The frame element itself, by its title, name or label.
+    #[must_use]
     pub fn frame_locator(name: &str) -> Locator {
         let name = css_string(name);
         let selector = ["title", "name", "aria-label"]
@@ -382,6 +397,7 @@ impl Part {
 
 impl Kind {
     /// The element kind specified by a literal keyword.
+    #[must_use]
     pub fn keyword(keyword: &str) -> Option<Self> {
         match keyword {
             "text" => Some(Self::Text),
@@ -406,6 +422,9 @@ impl Kind {
 impl Name {
     /// Build an exact, uninterpreted name. Slashes in a literal name
     /// never become a pattern.
+    ///
+    /// # Errors
+    /// Rejects an empty or whitespace-only name.
     pub fn literal(text: &str) -> Result<Self, String> {
         if text.trim().is_empty() {
             return Err("an element's name cannot be empty".to_owned());
@@ -417,6 +436,9 @@ impl Name {
     }
 
     /// Build a pattern after the host has validated the regular expression.
+    ///
+    /// # Errors
+    /// Rejects an empty pattern.
     pub fn pattern(source: &str) -> Result<Self, String> {
         if source.is_empty() {
             return Err("a pattern cannot be empty".to_owned());
@@ -443,7 +465,7 @@ fn css_string(text: &str) -> String {
     let mut quoted = String::from("\"");
     for c in text.chars() {
         if matches!(c, '"' | '\\' | '>') || c.is_control() {
-            quoted.push_str(&format!("\\{:x} ", u32::from(c)));
+            let _ = write!(quoted, "\\{:x} ", u32::from(c));
         } else {
             quoted.push(c);
         }
@@ -518,7 +540,7 @@ pub fn quote_word(word: &str) -> String {
             '"' => quoted.push_str("\\\""),
             '$' if reference => quoted.push_str("\\$"),
             c if c.is_control() && (c as u32) < 0x80 => {
-                quoted.push_str(&format!("\\x{:02x}", c as u32));
+                let _ = write!(quoted, "\\x{:02x}", u32::from(c));
             }
             c => quoted.push(c),
         }

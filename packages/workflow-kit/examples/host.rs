@@ -16,11 +16,11 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-pub fn packing_list() -> Result<Value> {
+fn packing_list() -> Result<Value> {
     let plan = Workflow::parse(include_str!("portable.yml"))?;
     let mut run = plan.start(Map::new(), &[Capability::Node, Capability::Python].into())?;
     let start = Instant::now();
-    let elapsed = || start.elapsed().as_millis() as u64;
+    let elapsed = || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     loop {
         match run.poll(elapsed())? {
             Event::Dispatch(request) => {
@@ -42,7 +42,7 @@ pub fn packing_list() -> Result<Value> {
                 let data = script::Prepared::new(language, &source, &input, request.ticket.into())?;
                 let deadline = start
                     + Duration::from_millis(request.deadline_ms.ok_or("script needs a deadline")?);
-                let output = invoke(binary, data, deadline)?;
+                let output = invoke(binary, &data, deadline)?;
                 run.complete(request.ticket, elapsed(), Completion::Success(output))?;
             }
             Event::Waiting { until_ms } => std::thread::sleep(Duration::from_millis(
@@ -56,7 +56,7 @@ pub fn packing_list() -> Result<Value> {
     }
 }
 
-fn invoke(binary: &str, script: script::Prepared, deadline: Instant) -> Result<Value> {
+fn invoke(binary: &str, script: &script::Prepared, deadline: Instant) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join(format!("program.{}", script.extension));
     std::fs::write(&path, &script.source)?;

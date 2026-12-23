@@ -40,7 +40,7 @@ struct App {
     requested: String,
     /// The target ID the manager reports for the device.
     target: String,
-    app: String,
+    identifier: String,
     /// Whether this run made the device's connection, and so disconnects it.
     owned: bool,
     held: Arc<OwnedMutexGuard<()>>,
@@ -104,6 +104,7 @@ impl Refusal {
         }
     }
 
+    #[must_use]
     pub fn qualify(&self, mut message: String) -> String {
         if self.uncertain {
             message.push_str("; the device may have received part of the input");
@@ -170,14 +171,17 @@ impl<B: Backend> Devices<B> {
         self.current = None;
     }
 
+    #[must_use]
     pub fn current(&self) -> Option<&str> {
         self.current.as_deref()
     }
 
+    #[must_use]
     pub fn on_device(&self) -> bool {
         self.current.is_some()
     }
 
+    #[must_use]
     pub fn has(&self, name: &str) -> bool {
         self.apps.contains_key(name)
     }
@@ -227,6 +231,10 @@ impl<B: Backend> Devices<B> {
     }
 
     /// Connects `target`, installs `install` when given, and starts `app`.
+    ///
+    /// # Errors
+    /// Fails if the session cannot acquire the device or the manager rejects
+    /// connection, installation or launch.
     pub async fn open(
         &mut self,
         name: &str,
@@ -288,7 +296,7 @@ impl<B: Backend> Devices<B> {
         let opened = App {
             requested: target.to_owned(),
             target: resolved.clone(),
-            app: app.to_owned(),
+            identifier: app.to_owned(),
             owned,
             held,
         };
@@ -324,12 +332,19 @@ impl<B: Backend> Devices<B> {
     }
 
     /// Quits the current app and starts it again.
+    ///
+    /// # Errors
+    /// Fails without a selected app or if the manager cannot confirm the restart.
     pub async fn restart(&mut self) -> Result<(), Refusal> {
         let app = self.app()?;
-        self.act(restart_action(&app.target, &app.app)).await
+        self.act(restart_action(&app.target, &app.identifier)).await
     }
 
     /// Sends one action to the current device.
+    ///
+    /// # Errors
+    /// Fails without a selected app or when the device rejects the action or
+    /// reports an incomplete batch. Check `uncertain` before retrying.
     pub async fn act(&mut self, action: Value) -> Result<(), Refusal> {
         let target = self.app()?.target;
         let result = self
@@ -342,10 +357,16 @@ impl<B: Backend> Devices<B> {
     }
 
     /// Looks at the current app's screen.
+    ///
+    /// # Errors
+    /// Fails without a selected app or when the manager cannot supply its UI tree.
     pub async fn look(&mut self) -> Result<Screen, Refusal> {
         let app = self.app()?;
         let found = self
-            .call("ui_snapshot", snapshot_request(&app.target, &app.app))
+            .call(
+                "ui_snapshot",
+                snapshot_request(&app.target, &app.identifier),
+            )
             .await?;
         let path = found["artifactPath"]
             .as_str()
@@ -361,6 +382,9 @@ impl<B: Backend> Devices<B> {
     }
     /// Looks until `done` holds for the matches or `deadline` passes, then
     /// returns the last matches.
+    ///
+    /// # Errors
+    /// Returns a refusal if a screen observation fails during polling.
     pub async fn poll(
         &mut self,
         element: &MobileElement,
@@ -380,6 +404,9 @@ impl<B: Backend> Devices<B> {
         }
     }
 
+    /// # Errors
+    /// Fails without a selected app or when capture fails, has the wrong media
+    /// type or produces an unreadable file.
     pub async fn screenshot(&mut self) -> Result<Vec<u8>, Refusal> {
         let target = self.app()?.target;
         let observed = self
@@ -405,6 +432,9 @@ impl<B: Backend> Devices<B> {
     /// Transfer ownership to another open app or release the last connection.
     /// Borrowed devices stay connected. Cancelling this wait does not cancel
     /// the underlying disconnect.
+    ///
+    /// # Errors
+    /// Reports a failed disconnect or uncertain completion of the cleanup task.
     pub async fn close_app(&mut self, name: &str) -> Result<(), Refusal> {
         if self.current.as_deref() == Some(name) {
             self.current = None;
@@ -430,6 +460,9 @@ impl<B: Backend> Devices<B> {
     }
 
     /// Try every owned connection and report the first disconnection failure.
+    ///
+    /// # Errors
+    /// Returns the first failure encountered while releasing owned devices.
     pub async fn close(&mut self) -> Result<(), Refusal> {
         let mut result = Ok(());
         while let Some(name) = self.apps.keys().next().cloned() {
@@ -439,6 +472,7 @@ impl<B: Backend> Devices<B> {
     }
 }
 
+#[must_use]
 pub fn restart_action(target: &str, app: &str) -> Value {
     let mut action = json!({"action":"app_restart","appId":app});
     // Physical iOS launches through CoreDevice; its adapter refuses
@@ -473,6 +507,7 @@ fn snapshot_request(target: &str, app: &str) -> Value {
 }
 
 /// Every element in the tree, depth first.
+#[must_use]
 pub fn nodes(root: &Value) -> Vec<&Value> {
     let mut stack = vec![root];
     let mut all = Vec::new();
@@ -538,6 +573,7 @@ fn inside(inner: &Value, outer: &Value) -> bool {
 
 /// The shown matches of `element`, after its containers and `nth`. Each
 /// carries the `center` a tap takes.
+#[must_use]
 pub fn find(screen: &Screen, element: &MobileElement) -> Vec<Value> {
     let all = nodes(&screen.root);
     // The farthest container first: each nearer one must lie within it.
@@ -580,16 +616,19 @@ pub fn find(screen: &Screen, element: &MobileElement) -> Vec<Value> {
 }
 
 /// Whether a switch or check box is on.
+#[must_use]
 pub fn checked(node: &Value) -> bool {
     node["states"]["checked"] == true
         || (node["states"]["selected"] == true && node["role"] == "switch")
         || matches!(node["value"].as_str(), Some("1" | "true" | "on" | "On"))
 }
 
+#[must_use]
 pub fn enabled(node: &Value) -> bool {
     node["states"]["enabled"] != false && node["states"]["disabled"] != true
 }
 
+#[must_use]
 pub fn describe(node: &Value) -> String {
     let role = node["role"].as_str().unwrap_or("element");
     match node["label"].as_str().filter(|label| !label.is_empty()) {
@@ -654,7 +693,7 @@ mod tests {
             let app = App {
                 requested: "device:acme".into(),
                 target: "device:acme".into(),
-                app: "com.acme.first".into(),
+                identifier: "com.acme.first".into(),
                 owned,
                 held,
             };
@@ -663,7 +702,7 @@ mod tests {
             devices.apps.insert(
                 "second".into(),
                 App {
-                    app: "com.acme.second".into(),
+                    identifier: "com.acme.second".into(),
                     owned: false,
                     ..app
                 },

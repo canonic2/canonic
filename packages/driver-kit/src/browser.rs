@@ -95,6 +95,7 @@ impl Refusal {
     }
 
     /// Adds to `message` that input may have been sent.
+    #[must_use]
     pub fn qualify(&self, mut message: String) -> String {
         if self.uncertain {
             message.push_str("; the page may have received part of the input");
@@ -104,6 +105,7 @@ impl Refusal {
 
     /// Whether the page replaced its document before anything happened, so
     /// the request can be made again.
+    #[must_use]
     pub fn replaced(&self) -> bool {
         !self.uncertain
             && matches!(
@@ -148,6 +150,10 @@ impl<B: Backend> Browsers<B> {
     }
 
     /// Adopt an additional page such as a popup from one of our connections.
+    ///
+    /// # Errors
+    /// Rejects empty or reused names, invalid or duplicate page references,
+    /// and connections that this run does not own.
     pub fn attach(&mut self, name: &str, page: Page) -> Result<(), String> {
         if name.is_empty()
             || !page.reference.is_object()
@@ -192,6 +198,10 @@ impl<B: Backend> Browsers<B> {
     }
 
     /// Open a fresh session. A failed start also releases the connection.
+    ///
+    /// # Errors
+    /// Fails on invalid session settings, a connection failure or a missing
+    /// initial page before the startup deadline.
     pub async fn open(
         &mut self,
         name: &str,
@@ -243,6 +253,9 @@ impl<B: Backend> Browsers<B> {
     }
 
     /// Closes every browser.
+    ///
+    /// # Errors
+    /// Reports failure to release the run's browser connections.
     pub async fn close(&mut self) -> Result<(), String> {
         self.pages.clear();
         self.current = None;
@@ -257,6 +270,8 @@ impl<B: Backend> Browsers<B> {
         }
     }
 
+    /// # Errors
+    /// Reports a refused page close or failure to release its last connection.
     pub async fn close_page(&mut self, name: &str) -> Result<(), String> {
         if self.current.as_deref() == Some(name) {
             self.current = None;
@@ -280,10 +295,11 @@ impl<B: Backend> Browsers<B> {
         self.owners
             .close_connection(&self.pool, page.connection)
             .await
-            .map(|_| ())
             .map_err(|error| error.message)
     }
 
+    /// # Errors
+    /// Returns `NO_PAGE` when no open page is selected.
     pub fn page(&self) -> Result<Page, Refusal> {
         self.current
             .as_ref()
@@ -299,7 +315,7 @@ impl<B: Backend> Browsers<B> {
             .ok_or("invalid browser timeout")?;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let wait = left.min(Duration::from_secs(30)).as_millis().max(1) as u64;
+            let wait = left.as_millis().clamp(1, 30_000);
             let status = self
                 .call(connection, "browser_status", json!({"waitMs":wait}))
                 .await
@@ -345,6 +361,10 @@ impl<B: Backend> Browsers<B> {
     }
 
     /// Makes one request to `page` and waits for its result.
+    ///
+    /// # Errors
+    /// Returns a refusal for invalid page requests or a failed browser operation.
+    /// Check `uncertain` before deciding whether another attempt is safe.
     pub async fn send(
         &self,
         page: &Page,
@@ -359,6 +379,10 @@ impl<B: Backend> Browsers<B> {
     }
 
     /// Makes one request to a browser and waits for its result.
+    ///
+    /// # Errors
+    /// Rejects invalid requests, timeouts and foreign connections. A transport
+    /// or receipt failure can leave the operation's outcome uncertain.
     pub async fn request(
         &self,
         connection: Uuid,
@@ -386,7 +410,7 @@ impl<B: Backend> Browsers<B> {
             .call(
                 connection,
                 "browser_send",
-                json!({"request":request,"timeoutMs":timeout.as_millis().max(1) as u64}),
+                json!({"request":request,"timeoutMs":timeout.as_millis().max(1)}),
             )
             .await
             .map_err(refused)?;
@@ -486,6 +510,10 @@ impl<B: Backend> Browsers<B> {
 
     /// Makes a request about `element`, again if its document is replaced
     /// before anything happened.
+    ///
+    /// # Errors
+    /// Fails if the target cannot be resolved or the browser refuses the
+    /// request. A lost reply can leave the outcome uncertain.
     pub async fn about(
         &self,
         element: &Element,
@@ -504,6 +532,10 @@ impl<B: Backend> Browsers<B> {
     }
 
     /// Waits until exactly one visible match meets `condition`.
+    ///
+    /// # Errors
+    /// Returns a refusal if the condition cannot be confirmed by the deadline
+    /// or the browser cannot observe the page.
     pub async fn wait(
         &self,
         element: &Element,
@@ -516,6 +548,10 @@ impl<B: Backend> Browsers<B> {
     }
 
     /// Acts on the one visible match.
+    ///
+    /// # Errors
+    /// Fails if the element cannot be resolved or the action fails. An
+    /// uncertain outcome means the input may already have reached the page.
     pub async fn act(
         &self,
         element: &Element,
@@ -532,6 +568,10 @@ impl<B: Backend> Browsers<B> {
     }
 
     /// Presses a key wherever the page's focus is.
+    ///
+    /// # Errors
+    /// Returns a refusal if no page is selected or the key press cannot be
+    /// confirmed by the deadline.
     pub async fn press(&self, key: &str, deadline: Instant) -> Result<(), Refusal> {
         let page = self.page()?;
         retry_replaced(deadline, || async {
@@ -578,6 +618,8 @@ impl<B: Backend> Browsers<B> {
         ))
     }
 
+    /// # Errors
+    /// Fails if the active page cannot be captured or its attachment is unreadable.
     pub async fn screenshot(&self, timeout: Duration) -> Result<Vec<u8>, Refusal> {
         let page = self.page()?;
         let request = json!({"operation":"page_screenshot","capture":{}});
@@ -597,6 +639,9 @@ impl<B: Backend> Browsers<B> {
 
     /// The dialogs `page` is waiting on: each one's reference and its type,
     /// message and default prompt.
+    ///
+    /// # Errors
+    /// Fails for a foreign connection or if the browser status request fails.
     pub async fn dialogs(
         &self,
         connection: Uuid,

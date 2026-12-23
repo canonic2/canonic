@@ -21,12 +21,13 @@ outputs:
   truck: ${{ steps.route.result }}
 ```
 
-This source package uses Rust 1.102 and edition 2024. In a sibling project
-under `packages/`, add it as a path dependency.
+## Add the library
+
+Use Rust 1.102 or newer. Add the dependency to your `Cargo.toml`.
 
 ```toml
 [dependencies]
-canonic-workflow-kit = { path = "../workflow-kit" }
+canonic-workflow-kit = "0.1.0"
 ```
 
 - [Write a workflow](docs/format.md) covers inputs, variables, calls, loops and effects.

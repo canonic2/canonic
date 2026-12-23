@@ -145,14 +145,14 @@ steps:
 #[test]
 fn independent_branches_join_in_source_order_and_tickets_are_single_use() {
     let workflow = Workflow::parse(
-        r#"
+        r"
 version: 1
 steps:
   - id: group
     parallel:
       - [{id: left, run: [one]}]
       - [{id: right, run: [two]}]
-"#,
+",
     )
     .unwrap();
     let mut run = workflow.start(Map::new(), workflow.required()).unwrap();
@@ -191,7 +191,7 @@ fn action_policy_rejects_control_steps_and_records_only_known_failures() {
         assert!(Workflow::parse(&source).is_err(), "accepted {fields}");
     }
     let flow = Workflow::parse(
-        r#"version: 1
+        r"version: 1
 steps:
   - id: check
     run: [inventory]
@@ -202,7 +202,7 @@ steps:
     then:
       - id: reason
         set: ${{ steps.check.error }}
-"#,
+",
     )
     .unwrap();
     let mut run = flow.start(Map::new(), flow.required()).unwrap();
@@ -220,7 +220,7 @@ steps:
 #[test]
 fn only_known_transient_failures_retry_and_uncertain_writes_stop() {
     let workflow = Workflow::parse(
-        r#"
+        r"
 version: 1
 steps:
   - id: send
@@ -229,7 +229,7 @@ steps:
     on_error: continue
   - id: after
     set: ${{ steps.send.ok }}
-"#,
+",
     )
     .unwrap();
     let mut run = workflow.start(Map::new(), workflow.required()).unwrap();
@@ -310,13 +310,13 @@ fn a_cancelled_or_denied_question_is_never_accepted() {
 #[test]
 fn waiting_for_approval_does_not_hide_another_branch_timer() {
     let plan = Workflow::parse(
-        r#"version: 1
+        r"version: 1
 steps:
   - id: group
     parallel:
       - [{id: ask, approve: Continue}]
       - [{id: wait, wait_ms: 10}, {id: read, run: [read]}]
-"#,
+",
     )
     .unwrap();
     let mut run = plan.start(Map::new(), plan.required()).unwrap();
@@ -340,7 +340,7 @@ steps:
 #[test]
 fn local_calls_have_their_own_inputs_and_do_not_expose_inner_steps() {
     let doc = Workflow::parse(
-        r#"
+        r"
 version: 1
 workflows:
   select:
@@ -357,7 +357,7 @@ steps:
       record:
         value: ${{ steps.inner.result[0] }}
 outputs: [ '${{ steps.inner.result }}', '${{ steps.outer.result }}' ]
-"#,
+",
     )
     .unwrap();
     let mut run = doc.start(Map::new(), &BTreeSet::new()).unwrap();

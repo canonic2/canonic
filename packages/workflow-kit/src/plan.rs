@@ -43,6 +43,7 @@ pub enum Type {
 }
 
 impl Type {
+    #[must_use]
     pub fn accepts(self, value: &Value) -> bool {
         match self {
             Self::String => value.is_string(),
@@ -243,7 +244,9 @@ impl Workflow {
         };
         let doc: Document = serde_saphyr::from_str_with_options(source, options).map_err(|e| {
             Error::at(
-                e.location().map_or(1, |loc| loc.line() as usize),
+                e.location()
+                    .and_then(|loc| usize::try_from(loc.line()).ok())
+                    .unwrap_or(1),
                 format!("invalid workflow: {e}"),
             )
         })?;
@@ -349,34 +352,44 @@ impl Workflow {
         })
     }
 
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
+    #[must_use]
     pub fn description(&self) -> &str {
         &self.description
     }
+    #[must_use]
     pub fn tags(&self) -> &[String] {
         &self.tags
     }
+    #[must_use]
     pub fn connections(&self) -> &BTreeSet<String> {
         &self.connections
     }
+    #[must_use]
     pub fn secrets(&self) -> &BTreeSet<String> {
         &self.secrets
     }
+    #[must_use]
     pub fn triggers(&self) -> &[Trigger] {
         &self.triggers
     }
+    #[must_use]
     pub fn fixtures(&self) -> &[String] {
         &self.fixtures
     }
+    #[must_use]
     pub fn inputs(&self) -> &BTreeMap<String, Input> {
         &self.root.inputs
     }
     /// The source lines and fixed destinations to authorize before dispatch.
+    #[must_use]
     pub fn targets(&self) -> &[(usize, Target)] {
         &self.targets
     }
+    #[must_use]
     pub fn required(&self) -> &BTreeSet<Capability> {
         &self.required
     }

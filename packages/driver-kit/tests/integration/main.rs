@@ -8,6 +8,7 @@ use canonic_driver_kit::{
 };
 use serde_json::{Value, json};
 use std::{
+    future::ready,
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -42,12 +43,23 @@ impl Transport {
 
 impl browser::Backend for Transport {
     type Engine = ();
-    async fn connect(&self, _: &str, _: &Path, _: Uuid, _: ()) -> Result<()> {
-        self.note("connect")
+    fn connect(
+        &self,
+        _: &str,
+        _: &Path,
+        _: Uuid,
+        (): (),
+    ) -> impl Future<Output = Result<()>> + Send {
+        ready(self.note("connect"))
     }
-    async fn call(&self, _: &str, op: &str, args: Value, _: Uuid) -> Result<Value> {
-        self.note(op)?;
-        Ok(match op {
+    fn call(
+        &self,
+        _: &str,
+        op: &str,
+        args: Value,
+        _: Uuid,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        ready(self.note(op).map(|()| match op {
             "browser_status" if args["operationId"] == "input" && self.replace_at.is_some() => {
                 if self.replace_at == Some(self.count("browser_send")) {
                     json!({"operation":{"settled":true,"outcome":"refused","code":"DOCUMENT_CHANGED"}})
@@ -67,28 +79,27 @@ impl browser::Backend for Transport {
             }
             "browser_send" => json!({"operation":{"id":"input"}}),
             _ => panic!("unexpected operation {op}"),
-        })
+        }))
     }
     fn active(&self, _: &str) -> bool {
         self.count("connect") > self.count("release") + self.count("close")
     }
-    async fn close_connection(&self, _: &str, _: Uuid) -> Result<()> {
-        self.note("release")
+    fn close_connection(&self, _: &str, _: Uuid) -> impl Future<Output = Result<()>> + Send {
+        ready(self.note("release"))
     }
-    async fn close(&self, _: &str) -> Result<()> {
-        self.note("close")
+    fn close(&self, _: &str) -> impl Future<Output = Result<()>> + Send {
+        ready(self.note("close"))
     }
 }
 
 impl device::Backend for Transport {
-    async fn call(&self, op: &str, args: Value) -> Result<Value> {
-        self.note(op)?;
-        Ok(match op {
+    fn call(&self, op: &str, args: Value) -> impl Future<Output = Result<Value>> + Send {
+        ready(self.note(op).map(|()| match op {
             "connect" => json!({"targetId":args["targetId"],"reused":self.borrowed}),
             "act" => json!({"status":"completed"}),
             "app_uninstall" | "app_install" | "disconnect" => json!({}),
             _ => panic!("unexpected operation {op}"),
-        })
+        }))
     }
 }
 
@@ -260,9 +271,9 @@ async fn devices_serialize_owners_and_release_on_cancellation() {
 async fn unknown_device_ownership_never_disconnects_and_release_errors_are_visible() {
     struct Incomplete;
     impl device::Backend for Incomplete {
-        async fn call(&self, op: &str, _: Value) -> Result<Value> {
+        fn call(&self, op: &str, _: Value) -> impl Future<Output = Result<Value>> + Send {
             assert_eq!(op, "connect");
-            Ok(json!({"targetId":"android:missing"}))
+            ready(Ok(json!({"targetId":"android:missing"})))
         }
     }
     let mut phones = Devices::new(Incomplete);
@@ -313,7 +324,7 @@ fn device_positions_count_only_visible_matches() {
     selector.nth = Some(2);
     assert_eq!(device::find(&tree, &selector), matches[1..]);
     selector.nth = Some(0);
-    assert!(device::find(&tree, &selector).is_empty());
+    assert_eq!(device::find(&tree, &selector), Vec::<Value>::new());
 }
 
 #[test]

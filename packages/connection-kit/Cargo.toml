@@ -41,6 +41,10 @@ dbus-secret-service = { optional = true, version = "4.1", features = ["crypto-ru
 tempfile = "3.27"
 tokio = { version = "1.53.3", features = ["macros", "rt"] }
 
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
 [lints.rust]
 unsafe_code = "deny"
 unreachable_pub = "warn"
@@ -50,8 +54,7 @@ broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
 [lints.clippy]
-all = { level = "warn", priority = -1 }
-too_many_lines = "warn"
+pedantic = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 mod_module_files = "warn"
 

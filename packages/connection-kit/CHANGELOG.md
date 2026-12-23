@@ -1,5 +1,10 @@
 # Connection Kit changelog
 
-## Unreleased
+## 0.1.0
 
-- Named connections, OAuth clients and native credential stores.
+- Bind named accounts to specific endpoints, HTTP methods and MCP tools.
+  Resolve the current credential when an authorized request runs.
+- Support OAuth discovery, client registration, authorization code and
+  device flows, refresh and revocation.
+- Store credentials in memory or through the native adapters for macOS,
+  Windows and Linux.

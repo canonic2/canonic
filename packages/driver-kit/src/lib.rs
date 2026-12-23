@@ -1,7 +1,7 @@
 //! Browser and mobile device drivers for a host's authorized transports.
 //! Use the same element descriptions for web content and native accessibility trees.
 /// Maximum duration accepted from the host for one driver request.
-const MAX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(86_400);
+const MAX_TIMEOUT: std::time::Duration = std::time::Duration::from_hours(24);
 
 pub mod browser;
 pub mod browser_reference;

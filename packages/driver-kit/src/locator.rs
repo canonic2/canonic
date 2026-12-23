@@ -81,6 +81,9 @@ pub enum Locator {
     },
 }
 impl Locator {
+    /// # Errors
+    /// Rejects invalid roles, malformed selectors and selectors exceeding
+    /// the compiler's depth or size limits.
     pub fn selector(&self) -> Result<String, &'static str> {
         let result = self.compile(0)?;
         if result.len() > 8192 {
@@ -179,6 +182,7 @@ impl Locator {
     }
 
     /// The selector of the `within` parent this locator searches.
+    #[must_use]
     pub fn scope(&self) -> Option<String> {
         match self {
             Self::Within { parent, .. } => parent.selector().ok(),
@@ -190,6 +194,7 @@ impl Locator {
     }
 
     /// Elements to suggest when nothing matched, and the text to rank them by.
+    #[must_use]
     pub fn nearby(&self) -> Option<(String, &str)> {
         match self {
             Self::Role {
@@ -215,6 +220,9 @@ impl Locator {
         }
     }
 
+    /// # Errors
+    /// Rejects references from another frame or document and selectors that
+    /// cannot be compiled within the size bounds.
     pub fn scoped_selector(
         &self,
         frame: crate::browser_reference::Reference,

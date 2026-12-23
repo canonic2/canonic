@@ -33,6 +33,7 @@ pub enum Language {
 }
 
 impl Language {
+    #[must_use]
     pub fn program(self) -> &'static str {
         match self {
             Self::Node => "node",
@@ -531,7 +532,7 @@ fn text(value: Value) -> Result<String, String> {
 fn argv(data: Value) -> Result<Vec<String>, String> {
     let argv: Vec<String> =
         serde_json::from_value(data).map_err(|_| "command arguments must resolve to strings")?;
-    if argv.first().is_none_or(|v| v.is_empty()) || argv.iter().any(|s| s.contains('\0')) {
+    if argv.first().is_none_or(String::is_empty) || argv.iter().any(|s| s.contains('\0')) {
         return Err("invalid command argument or executable".into());
     }
     Ok(argv)

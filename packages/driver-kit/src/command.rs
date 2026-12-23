@@ -4,7 +4,7 @@
 //! when they look like a regular expression, shell syntax or a template.
 use crate::element::{Element, Kind, Name, Part};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
@@ -14,6 +14,7 @@ pub enum Surface {
 
 impl Surface {
     /// Check the operation even when its arguments depend on earlier results.
+    #[must_use]
     pub fn supports(self, operation: &str) -> bool {
         match operation {
             "open" | "on" | "close" | "goto" | "press" | "fill" | "expect" | "read"
@@ -37,8 +38,10 @@ impl Surface {
             (Self::Device, "tap") => "click",
             _ => operation,
         };
-        serde_json::from_value(json!({(key):arguments}))
-            .map_err(|_| format!("invalid arguments for {operation}"))
+        serde_json::from_value(Value::Object(
+            [(key.to_owned(), arguments)].into_iter().collect(),
+        ))
+        .map_err(|_| format!("invalid arguments for {operation}"))
     }
 }
 
