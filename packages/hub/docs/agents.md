@@ -843,6 +843,29 @@ running agent the session started. Whether your MCP client shows the notificatio
 its model depends on the client; clients without subscriptions can read the
 resource or `task_show` instead.
 
+### Keep files an agent hands over
+
+An agent's temporary folder (`TMPDIR`) goes away when its turn or terminal
+ends. For files someone reads later, such as a review report or a pull request
+body, there is a folder that stays: `.hub/local/artifacts/` in the workspace's
+checkout. On macOS, agents started with `agent_start`, `agent_run` or
+`hub agent start` receive its path as `HUB_ARTIFACTS_DIR`. A terminal command
+such as `hub -w 'acme#api' -- codex` doesn't set the variable. Ask the agent to write there and name the file's absolute
+path in its report:
+
+```text
+Write your full review to $HUB_ARTIFACTS_DIR/review.md and name its absolute
+path in your done report.
+```
+
+All agents in the workspace share the folder, so use distinct file names. Git
+ignores it, and Hub deletes nothing in it while the checkout exists. Removing
+the workspace deletes it with a checkout Hub created. A folder you attached
+yourself keeps it, so delete those files when you no longer need them. Copy
+anything you want to keep before you remove the workspace.
+
+### What reports can do
+
 Reports are information and never grant approval. Terminal messages can reach
 native prompts by default; the agent host interprets the submitted text under
 its own permissions. The project's `agent_input.block_on_prompt` setting can
@@ -1079,6 +1102,7 @@ one. A retry with a request ID older than that refuses with
 | Code | Meaning |
 | --- | --- |
 | `agent_capability` | The adapter or host cannot do this; use the terminal command |
+| `workspace_artifacts` | Hub couldn't prepare the [folder for handoff files](#keep-files-an-agent-hands-over). Correct the folder the message names, then start the agent again |
 | `agent_unavailable` | The host cannot be reached or replied in a way Hub cannot use |
 | `agent_not_found` | The workspace has no agent with that ID |
 | `agent_terminal_stop` | The ID is a live agent terminal. Use the returned `process_stop` action |

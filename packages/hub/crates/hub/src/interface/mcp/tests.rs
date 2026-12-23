@@ -937,7 +937,14 @@ fn instructions_name_only_published_tools() {
         .collect();
     for word in words.iter().filter(|word| word.contains('_')) {
         assert!(
-            ["next_cursor", "invalid_cursor", "_total", "_tool"].contains(word)
+            [
+                "next_cursor",
+                "invalid_cursor",
+                "_total",
+                "_tool",
+                "HUB_ARTIFACTS_DIR"
+            ]
+            .contains(word)
                 || catalog.get(word).is_some()
                 || catalog
                     .tools()

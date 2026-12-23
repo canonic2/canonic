@@ -397,6 +397,7 @@ with their own port variables:
 | `HUB_GENERATION_ID` | This run of the service or command |
 | `HUB_EXECUTION_ID` | The execution, for [commands that have one](commands.md#environment-and-binding) |
 | `HUB_CONFIG_DIR`, `HUB_DATA_DIR`, `HUB_CACHE_DIR` | The workspace's own folders, described below |
+| `HUB_ARTIFACTS_DIR` | For agents Hub starts: [the folder for files they hand over](agents.md#keep-files-an-agent-hands-over) |
 
 ## Keep tool state per workspace
 

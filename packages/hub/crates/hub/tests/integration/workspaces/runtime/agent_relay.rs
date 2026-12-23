@@ -572,6 +572,32 @@ fn agent_relay_and_its_execution_agree_on_how_the_run_ended() {
 }
 
 #[test]
+fn agent_relay_keeps_handoff_files_after_the_turn() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        // A caller's own value never reaches the agent.
+        &[("PATH", &path), ("HUB_ARTIFACTS_DIR", "/acme/other")],
+    );
+    let done = parent.call(
+        "agent_run",
+        json!({"kind":"codex","prompt":"Leave a report"}),
+    );
+    let review = std::path::PathBuf::from(done["data"]["text"].as_str().unwrap());
+    let artifacts = runtime.manager.checkout.join(".hub/local/artifacts");
+    assert_eq!(
+        review.canonicalize().unwrap(),
+        artifacts.canonicalize().unwrap().join("review.md"),
+        "{done}"
+    );
+    assert!(parent.close().success());
+    runtime.wait(|status| status["state"] == "stopped");
+    assert_eq!(fs::read_to_string(&review).unwrap(), "No findings");
+}
+
+#[test]
 fn agent_relay_ordinary_legacy_relays_accept_and_decline_and_releases_on_disconnect() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = fixture_path(&runtime);
