@@ -1,5 +1,41 @@
 # Testrun changelog
 
+## 0.28.0
+
+### YAML workflows
+
+- Write tests as `.yml` or `.yaml` workflows in `goals/`, next to Markdown goals. Workflows take typed inputs, pass results between steps, and support conditions, loops, parallel branches and reusable local workflows. Run them with `testrun suite run` or `suite_run`.
+- Combine Node, Python and shell scripts, commands, MCP tools, HTTP requests, browsers, devices and terminals in one workflow.
+- Give a workflow a test account through `TESTRUN_CONNECTION_<NAME>` and a program its secrets through `TESTRUN_SECRET_<NAME>`. Known secrets are masked in text evidence.
+- Existing `.yml` and `.yaml` files inside your goal paths are now read as workflows. Move unrelated YAML elsewhere.
+
+### Goals and reports
+
+- Keep a goal's MCP session open while it uses a terminal, so you can approve something at a prompt and then check it over MCP.
+- Failed `contains`, `matches` and `empty` checks show the text they read. Long text is saved as evidence and named by `actualPath`.
+- Reusing a report directory replaces the evidence of the goals that ran and keeps the rest.
+
+### Browsers
+
+- When a locator is ambiguous, matches nothing or never becomes ready, the failure lists the matches or similar elements, what the element was waiting for and what covered it.
+- An action that ends before sending any input reports `dispatchCompleted: false`, so you can correct it and send it again.
+- Replace an existing screenshot file with `overwrite: true` in `capture`.
+- A `status` wait with nothing pending returns at once with `waitSkipped`.
+- Page reads and snapshots use their whole byte limit, so less text is cut off.
+
+### Devices
+
+- A slow first simulator boot has time to finish. Repeat `connect` to keep waiting, or `disconnect` to stop the boot and shut the simulator down.
+- Reads that name a device released while idle connect it again with its previous settings. Reads over MCP don't reconnect after a `disconnect`, start a simulator or install a runner.
+- Read one Android app's screen with an `app` scope or `--app-id`. If another app is in front, the read returns `APP_NOT_FOREGROUND` and names it.
+- Element references stay valid while only unnamed parts of the screen change. A refused reference says what changed.
+- Collect live iPhone log samples of up to 30 seconds, and keep the lines already read when you stop one early. A source that fails reports why.
+
+### Command line
+
+- `testrun mcp serve --check --json` is documented as the way to print every tool's complete input schema.
+- A data root path that is too long for the manager's socket is refused with the limit and how to set a shorter one.
+
 ## 0.27.0
 
 ### Several items in one call
