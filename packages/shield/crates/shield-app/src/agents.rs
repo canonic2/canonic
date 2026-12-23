@@ -419,6 +419,11 @@ pub(crate) trait AgentAdapter: Sync {
     fn abstain(&self, _event: Event) -> Value {
         serde_json::json!({})
     }
+    /// Whether explicit policy's matched Allow answers the host's prompt. Other
+    /// hosts get the neutral reply and apply their own permissions.
+    fn approves_policy_allow(&self) -> bool {
+        false
+    }
     fn completion(&self, event: &str, note: Option<&str>) -> Value;
     fn hook_group(&self, command: &str) -> Value;
     /// A native argv hook when the host supports launching without a shell.

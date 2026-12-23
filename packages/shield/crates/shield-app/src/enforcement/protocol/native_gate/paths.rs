@@ -68,6 +68,7 @@ pub(super) struct ProjectReads<'a> {
     access: crate::location::ReadAccess<'a>,
     paths: crate::configuration::AccessPaths,
     explicit_access: bool,
+    guards_settings: bool,
     managed: std::cell::OnceCell<crate::agents::hub_workspace::ManagedRoots>,
     writable: std::cell::OnceCell<Vec<PathBuf>>,
 }
@@ -94,6 +95,7 @@ impl<'a> ProjectReads<'a> {
             access: crate::location::ReadAccess::new(root, cwd, paths.clone()),
             paths,
             explicit_access: false,
+            guards_settings: false,
             managed: std::cell::OnceCell::new(),
             writable: std::cell::OnceCell::new(),
         }
@@ -102,6 +104,16 @@ impl<'a> ProjectReads<'a> {
     pub(super) fn with_explicit_access(mut self, enabled: bool) -> Self {
         self.explicit_access = enabled;
         self
+    }
+
+    /// The same roots, with writes of Shield's policy and of agents' settings
+    /// protected whatever the access lists say.
+    pub(super) fn guarding_settings(&self) -> Self {
+        Self {
+            guards_settings: true,
+            ..Self::approved(self.root, self.cwd, self.paths.clone())
+        }
+        .with_explicit_access(self.explicit_access)
     }
 
     fn denies(&self, path: &Path, descendants: bool) -> Option<&str> {
@@ -1419,6 +1431,16 @@ pub(super) fn recursive_read(path: &str, cwd: &Path, guard: Guard<'_>, search: &
 // The shared read rule decides reads inside approved read roots. The fixed
 // protections own changes to policy and settings and reads outside them.
 fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
+    if matches!(access, Access::Write | Access::Restore)
+        && guard
+            .project_reads
+            .is_some_and(|reads| reads.guards_settings)
+        && (explicit_policy(path).is_some()
+            || protected_path(path, guard.cache)
+            || agent_settings(path))
+    {
+        return Protection::Blocked;
+    }
     if access.reads_content()
         && guard
             .project_reads
@@ -1637,6 +1659,36 @@ fn submitted_path(s: &str, cwd: &Path) -> PathBuf {
 
 fn absolute(s: &str, cwd: &Path) -> PathBuf {
     lexical_path(&submitted_path(s, cwd))
+}
+
+/// A project file that registers an agent's hooks, MCP servers or command
+/// rules or can turn them off, in any checkout, or a folder holding one, such
+/// as `.agents`. Any case matches: a volume may open `Hooks.json` as
+/// `hooks.json`, and a file that doesn't exist yet has no stored case.
+fn agent_settings(path: &Path) -> bool {
+    let parts: Vec<_> = path.components().map(Component::as_os_str).collect();
+    crate::agents::ADAPTERS
+        .iter()
+        .flat_map(|agent| {
+            let spec = agent.spec();
+            [spec.hooks_path, spec.mcp_path.unwrap_or(".mcp.json")]
+                .into_iter()
+                .chain(spec.settings_paths.iter().copied())
+                .chain(spec.prefix_rules_path)
+        })
+        .any(|file| {
+            let file: Vec<_> = Path::new(file)
+                .components()
+                .map(Component::as_os_str)
+                .collect();
+            (1..=file.len()).any(|length| {
+                parts.len() >= length
+                    && parts[parts.len() - length..]
+                        .iter()
+                        .zip(&file)
+                        .all(|(left, right)| left.eq_ignore_ascii_case(right))
+            })
+        })
 }
 
 fn protected_path(path: &Path, cache: Option<&Path>) -> bool {

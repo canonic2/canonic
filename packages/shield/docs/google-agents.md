@@ -71,14 +71,33 @@ post-tool events. Shield uses it to associate completion with its decision.
 Gemini and older Antigravity payloads leave the tool-call ID absent.
 
 Gemini returns native `ask` decisions; a headless run waits for confirmation
-without returning the requested content. Antigravity uses `auto_approve` for a
-fully modeled policy Allow and `force_ask` for Ask. On Antigravity CLI 1.5.27,
-headless checks confirm `auto_approve` approves a default write prompt while
-honoring explicit `permissions.ask` rules, `allow` delegates to native permissions
-(which Shield also uses when abstaining on unmodeled tools, passive schema v2
-allowances, or disabled enforcement, because an empty `{}` reply denies the
-call), `force_ask` rejects unavailable headless approval, and `deny` blocks the
-call with the hook reason. On the tested Antigravity CLI 1.5.1,
+without returning the requested content.
+
+When policy allows a call, Shield approves it for Antigravity, which then runs
+it without its own prompt. With `schema_version: 2`, that covers calls a rule
+allows, and reads and file edits in approved folders. Antigravity keeps its own
+prompt for:
+
+- a call no rule or approved folder covers;
+- a shell command that writes files, unless a rule allows it;
+- a command Shield can read only in part, such as one that runs another program
+  in a container;
+- a call that names one of Shield's policy files, or an agent's hook, MCP or
+  settings files, such as `.agents/hooks.json`, as a file to change.
+
+In its own auto mode, Antigravity can run these calls without asking.
+
+If a rule allows a command such as `git switch`, that command runs without a
+prompt even when the branch brings different versions of the protected files.
+
+Shield replies `auto_approve` for an approved call and `force_ask` for Ask. On
+Antigravity CLI 1.5.27, headless checks confirm `auto_approve` approves a
+default write prompt while honoring explicit
+`permissions.ask` rules, `allow` delegates to native permissions (which Shield
+also uses for unmodeled tools, calls no rule decides under schema v2, or
+disabled enforcement, because an empty `{}` reply denies the call), `force_ask`
+rejects unavailable headless approval, and `deny` blocks the call with the hook
+reason. On the tested Antigravity CLI 1.5.1,
 `--dangerously-skip-permissions` bypasses `force_ask` while native Deny still
 blocks. [Google hook reference](https://antigravity.google/docs/hooks/)
 
