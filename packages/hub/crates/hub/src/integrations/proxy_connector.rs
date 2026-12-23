@@ -15,7 +15,6 @@ use std::{
 use ureq::{
     Agent,
     http::{Request, StatusCode, Uri, header},
-    tls::{Certificate, RootCerts},
 };
 
 use crate::{
@@ -138,13 +137,11 @@ impl Connector {
         let bearer = zeroize::Zeroizing::new(format!("Bearer {trimmed}"));
         let mut credential = header::HeaderValue::from_str(&bearer)?;
         credential.set_sensitive(true);
-        let roots = match registration.root_ca {
-            Some(path) => RootCerts::from([Certificate::from_pem(&std::fs::read(path)?)?]),
-            None => RootCerts::WebPki,
-        };
         let edge = agent(EDGE_WAIT)
             .https_only(true)
-            .tls_config(crate::integrations::tls::ureq().root_certs(roots).build())
+            .tls_config(crate::integrations::tls::proxy(
+                registration.root_ca.as_deref(),
+            )?)
             .build()
             .new_agent();
         let mut random = [0; 16];

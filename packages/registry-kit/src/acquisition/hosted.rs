@@ -6,7 +6,7 @@ use super::AcquisitionError;
 use crate::{names, source};
 use std::{
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -105,7 +105,12 @@ impl Client {
     /// connection and its deadlines and establishment belong to one request.
     /// Proxies are disabled, so the chain needs no proxy connectors.
     fn agent(&self, deadline: Instant) -> Result<ureq::Agent, AcquisitionError> {
-        let mut tls = ureq::tls::TlsConfig::builder();
+        // A host application's process-wide rustls provider is independent
+        // of the one used for registry acquisition.
+        static PROVIDER: LazyLock<Arc<rustls::crypto::CryptoProvider>> =
+            LazyLock::new(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+        let mut tls = ureq::tls::TlsConfig::builder()
+            .unversioned_rustls_crypto_provider(Arc::clone(&PROVIDER));
         if let Some(roots) = self.roots.clone() {
             tls = tls.root_certs(roots);
         }

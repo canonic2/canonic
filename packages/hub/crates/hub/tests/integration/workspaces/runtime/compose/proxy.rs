@@ -381,18 +381,31 @@ fn verify(routed: &Routed, edge: &Edge, urls: &[String; 2], paypal_key: Option<&
 
 #[test]
 fn hub_proxy_connector_refuses_an_untrusted_edge() {
-    let runtime = Runtime::new(json!({"version":2}));
     let directory = TempDir::new().unwrap();
     let (other_certificate, _) = edge_certificate(directory.path());
+    let (_, config) = fixture_tls(aws_lc_rs::default_provider());
+    assert_connector_refuses(&other_certificate, config);
+}
+
+#[test]
+fn hub_proxy_connector_refuses_a_classical_only_edge() {
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+    let (ca, config) = fixture_tls(provider);
+    assert_connector_refuses(&ca, config);
+}
+
+fn assert_connector_refuses(ca: &Path, config: Arc<rustls::ServerConfig>) {
+    let runtime = Runtime::new(json!({"version":2}));
+    let directory = TempDir::new().unwrap();
     let token = directory.path().join("grant.token");
     fs::write(&token, GRANT_TOKEN).unwrap();
-    let (_, config) = fixture_tls();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let origin = format!(
         "https://localhost:{}",
         listener.local_addr().unwrap().port()
     );
-    let mut connector = Connector::start(&runtime, &origin, &token, &other_certificate);
+    let mut connector = Connector::start(&runtime, &origin, &token, ca);
     listener.set_nonblocking(true).unwrap();
     let mut stream = accept_connector(&listener, &mut connector);
     stream.set_nonblocking(false).unwrap();
@@ -411,10 +424,10 @@ fn hub_proxy_connector_refuses_an_untrusted_edge() {
     connector.assert_refused("edge TLS verification failed");
 }
 
-fn fixture_tls() -> (PathBuf, Arc<rustls::ServerConfig>) {
+fn fixture_tls(provider: rustls::crypto::CryptoProvider) -> (PathBuf, Arc<rustls::ServerConfig>) {
     let tls = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/auth-tls");
     let config = Arc::new(
-        rustls::ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        rustls::ServerConfig::builder_with_provider(Arc::new(provider))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
@@ -453,7 +466,7 @@ fn hub_proxy_connector_polls_again_after_a_truncated_delivery() {
     let directory = TempDir::new().unwrap();
     let token = directory.path().join("grant.token");
     fs::write(&token, GRANT_TOKEN).unwrap();
-    let (ca, config) = fixture_tls();
+    let (ca, config) = fixture_tls(aws_lc_rs::default_provider());
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let origin = format!(
@@ -481,6 +494,15 @@ fn hub_proxy_connector_polls_again_after_a_truncated_delivery() {
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         assert_eq!(line, format!("POST {POLL_PATH} HTTP/1.1\r\n"));
+        let connection = &reader.get_ref().conn;
+        assert_eq!(
+            connection.protocol_version(),
+            Some(rustls::ProtocolVersion::TLSv1_3)
+        );
+        assert_eq!(
+            connection.negotiated_key_exchange_group().unwrap().name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
         let mut length = None;
         loop {
             line.clear();

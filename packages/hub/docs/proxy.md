@@ -5,6 +5,10 @@ workspaces. A controller project owns the public gateway. Hub manages the local
 service and its port. The local workspace runtime is verified on macOS.
 For browser access on your own machine, see [local browser routes](routing.md).
 
+The CLI requires TLS 1.3 with X25519MLKEM768 hybrid key exchange for HTTPS
+connections to the controller and edge. If you run your own proxy, enable that
+group at each TLS terminator. A custom CA changes certificate trust only.
+
 ## Sign in and choose a hosted project
 
 Sign in to Canonic with `hub proxy login`. Hub opens a browser, or prints a

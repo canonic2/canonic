@@ -156,17 +156,16 @@ impl Drop for Server {
     }
 }
 
-#[expect(
-    deprecated,
-    reason = "the loopback fixture matches the ring provider ureq's client uses; post-quantum key exchange is out of scope"
-)]
 fn tls_config() -> rustls::ServerConfig {
     let cert = CertificateDer::from_pem_slice(include_bytes!("fixtures/server.pem"))
         .expect("fixture certificate");
     let key = PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/server-key.pem"))
         .expect("fixture key");
-    rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
+    // A successful request proves the client offered hybrid exchange.
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
         .expect("fixture TLS versions")
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)
