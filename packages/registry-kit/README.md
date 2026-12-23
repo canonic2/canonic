@@ -11,7 +11,7 @@ Registry Kit requires Rust 1.102 or newer. Add the dependency to your applicatio
 
 ```toml
 [dependencies]
-canonic-registry-kit = "0.7.1"
+canonic-registry-kit = "0.8.0"
 ```
 
 The optional `test-support` feature provides signed registry and HTTPS fixtures

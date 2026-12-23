@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+
+- **Breaking:** `AcquisitionError::Response` now has `status` and `encoding` fields, and its message names the HTTP status and any `Content-Encoding` the host sent. Match it as `AcquisitionError::Response { .. }`.
+- Update the locked `cc` build dependency to 1.15.0.
+
 ## 0.7.2
 
 - Update the HTTPS client to ureq 3.6, and update locked dependencies including Rustls 0.23.49.
