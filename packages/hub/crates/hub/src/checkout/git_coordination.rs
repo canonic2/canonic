@@ -310,6 +310,13 @@ impl Engine {
                 .expect("directory checkpoint"),
             recover,
         )?;
+        // Part of creating the branch: a resumed later step finds the receipt
+        // and leaves whatever upstream the user has chosen since.
+        if let Some(selection) = &operation.attach().selection
+            && let Some(base) = selection.bases.get("git")
+        {
+            git::track_upstream(intent, base)?;
+        }
         self.git_checkpoint(operation, |saved| saved.git_receipt = Some(receipt.clone()))?;
         workspace.git_receipt = Some(receipt);
         Ok(())

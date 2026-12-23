@@ -53,7 +53,9 @@ pub(super) fn summary(
         retained.push("checkout");
     }
     if *borrowed {
-        retained.push("borrowed checkout and branches");
+        retained.push(
+            "borrowed checkout and branches (Hub registered this folder but did not create it)",
+        );
     }
     if !selection.branches {
         retained.push("branches");
@@ -64,11 +66,36 @@ pub(super) fn summary(
     if !selection.history {
         retained.push("workspace record and history");
     }
-    Some(
-        json!({"workspace_id":workspace.id,"name":workspace.name,"address":address,"kind":"cleanup",
+    let mut summary = json!({"workspace_id":workspace.id,"name":workspace.name,"address":address,"kind":"cleanup",
         "digest":digest,"confirmation_required":true,"selection":selection,"targets":targets,
-        "retained":retained,"data_root":root.join("workspaces").join(&workspace.data_id)}),
-    )
+        "retained":retained,"data_root":root.join("workspaces").join(&workspace.data_id)});
+    // Keeping the checkout is the caller's choice, not something to finish.
+    if *borrowed
+        && selection.worktree
+        && let Some(action) = gate_removal(workspace, selection.branches)
+    {
+        summary["next_actions"] = json!([action]);
+    }
+    Some(summary)
+}
+
+/// Gate's own reviewed removal of an attached linked Gate worktree. Attaching
+/// gave Hub no authority to delete it; Gate checks that it created this exact
+/// worktree, protects uncommitted work and asks for its own confirmation.
+fn gate_removal(workspace: &Workspace, branches: bool) -> Option<Value> {
+    let receipt = workspace.gate_receipt.as_ref()?;
+    let checkout = &receipt.location.path;
+    if *checkout == receipt.source || !checkout.exists() {
+        return None;
+    }
+    let quoted = |path: &Path| crate::interface::output::shell_quote(&path.to_string_lossy());
+    let flag = if branches { " --remove-branch" } else { "" };
+    Some(json!({
+        "server":"gate","tool":"worktree_remove_preview",
+        "arguments":{"project":receipt.source,"path":checkout,"remove_branch":branches},
+        "command":format!("gate worktree remove {} --project {}{flag}", quoted(checkout), quoted(&receipt.source)),
+        "prerequisites":"Only when the checkout is no longer needed: finish this removal first, then review Gate's preview and call worktree_remove with the same arguments for ordinary confirmation."
+    }))
 }
 
 /// Whether a removed workspace still holds anything this inventory would delete.

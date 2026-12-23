@@ -103,8 +103,15 @@ or base defaults change.
 Fetching uses native system/user Git transport configuration for credentials,
 proxies and URL rewrites, with terminal prompting disabled. Configure credentials
 before creating a workspace. Hub disables Git hooks, recursive submodule fetching
-and automatic maintenance. It does not pull or move the main workspace's branch,
-or set the feature branch's publishing upstream to the integration branch.
+and automatic maintenance. It does not pull or move the main workspace's branch.
+
+A new branch created from the remote branch of the same name, such as `review`
+from `origin/review`, tracks that remote branch, so `git pull` and `git push`
+work without further setup. A branch started from the integration branch or any
+other revision gets no upstream, and a local branch that already existed keeps
+its own configuration. When several remotes have a branch of that name, name the
+one to track: `hub workspace create review --from origin/review`, or
+`--repo-from a=origin/review` in a Gate checkout.
 
 Hub records a checkout beside the project relative to it, such as
 `../acme-feature`, and one inside it relative to the project root. Move the
@@ -270,8 +277,8 @@ The result lists each path as `cloned` or `copied`, or says why it was skipped:
 | Outcome | Meaning |
 | --- | --- |
 | `missing` | The pattern matched nothing in the source |
-| `not_ignored` | The source does not ignore the path as a whole, or the prepared destination would treat it as untracked work; Hub does not copy it |
-| `destination_exists` | The new checkout already has that path; nothing is overwritten |
+| `not_ignored` | The new checkout does not have the path, and Hub did not copy it: the source does not ignore it as a whole, or the new checkout would treat it as untracked work |
+| `destination_exists` | The new checkout already has that path; nothing is overwritten. For a path that comes with the checkout, such as a committed file, the message says so and names its Gate repository |
 | `unsupported_kind` | The path is not a file, folder or symlink |
 | `failed` | The copy failed; the message says why |
 | `cancelled` | The creation was cancelled before this path was copied |
@@ -529,7 +536,9 @@ recorded by then returns `gate_source_busy` or, when the limit passed between
 two steps, `wait_expired`; nothing was deleted, so repeat it. A recorded removal keeps
 waiting until it finishes or you cancel it with `hub operation cancel ID`.
 
-A `gate_timeout` error names the Gate CLI operation and reports the elapsed time. If the removal
+A `gate_timeout` error names the Gate CLI operation and reports the elapsed time.
+When checking a remote times out, it also names the repository; that check only
+reads settings, so repeat the command. If the removal
 preview times out before Hub records an operation, retry the preview. If
 confirmed deletion times out, inspect the saved operation with
 `hub operation show ID`, then repeat the removal and confirm it with the same
@@ -562,7 +571,11 @@ exists and creates it from the configured or remote default base where absent.
 Each repository independently selects its remote and branch. Occupied branches refuse;
 Hub never resets them. You can attach the Gate main checkout or a ready linked
 worktree. Either attachment stays borrowed, so removing its Hub workspace
-registration preserves the checkout and its branches.
+registration preserves the checkout and its branches. For a linked worktree, the
+removal review shows the `gate worktree remove` command that deletes it, unless
+you keep the checkout with `--keep checkout`. Run that
+command after removing the workspace; Gate reviews the deletion and asks for its
+own confirmation.
 An initialized Gate worktree without `hub.yml` also selects this provider.
 Use `--provider gate` to select it explicitly, or `hub init --provider gate`
 to create a `hub.yml`. The project configuration's provider and an explicit flag take precedence

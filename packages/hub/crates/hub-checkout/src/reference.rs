@@ -251,6 +251,12 @@ fn resolve_with(
                 "local PR branch differs from its head commit; reconcile it before creating the workspace",
             ));
         }
+        // The pinned head came from the PR's own ref. Refresh its branch too, so
+        // a new local branch can track it. A closed PR's branch may be gone;
+        // the checkout needs only the head, so that refuses nothing.
+        if !no_fetch && local.is_none() && metadata["head"]["ref"] == branch.as_str() {
+            let _ = git::base::refresh(&git, entry, remote, &branch);
+        }
         return Ok(Some(Resolved {
             name: folder(&branch)?,
             branch,

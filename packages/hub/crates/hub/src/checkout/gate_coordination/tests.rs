@@ -1985,6 +1985,16 @@ fn removed_by_gate_under_an_older_path(f: &Fixture, unmerged: bool) -> (Arc<Engi
     (engine, operation.workspace_id)
 }
 
+fn whole_workspace() -> CleanupSelection {
+    CleanupSelection {
+        discard_changes: false,
+        worktree: true,
+        branches: true,
+        data: true,
+        history: true,
+    }
+}
+
 fn confirmed_cleanup(engine: &Arc<Engine>, workspace: &str, selection: CleanupSelection) -> Value {
     let preview = engine
         .dispatch(Action::Cleanup {
@@ -2618,6 +2628,191 @@ fn creation_copies_a_path_several_patterns_match_once() {
         fs::read_to_string(f.target.join("deps/lib")).unwrap(),
         "dependency\n"
     );
+}
+
+#[test]
+fn a_listed_path_the_checkout_provides_names_its_repository() {
+    use crate::checkout::copy::Outcome;
+    let f = Fixture::new();
+    fs::write(f.source.join("draft"), "untracked\n").unwrap();
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    let (op, _) = engine
+        .reserve_gate_with_content(
+            "review".into(),
+            &f.source,
+            &f.target,
+            "review",
+            &[format!("a={}", f.git.commit)],
+            &id().unwrap(),
+            None,
+            vec!["draft".into(), "tracked".into()],
+        )
+        .unwrap();
+    engine.work(&op.id, &op.generation_id, true).unwrap();
+    let copies = lock(&engine.store).unwrap().state.workspaces[&op.workspace_id]
+        .copies
+        .clone()
+        .unwrap();
+    // `not_ignored` stays for a path that is absent from the new checkout.
+    assert_eq!(copies[0].outcome, Outcome::NotIgnored, "{copies:?}");
+    assert!(!f.target.join("draft").exists());
+    assert_eq!(copies[1].outcome, Outcome::DestinationExists, "{copies:?}");
+    assert_eq!(
+        copies[1].message.as_deref(),
+        Some("the checkout provides it from repository a")
+    );
+}
+
+#[test]
+fn a_gate_branch_created_from_its_remote_branch_tracks_it_until_removal() {
+    let f = Fixture::new();
+    git(&f.git.source, &["remote", "add", "origin", "/unused"]);
+    git(
+        &f.git.source,
+        &["update-ref", "refs/remotes/origin/review", &f.git.commit],
+    );
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    let (op, _) = engine
+        .reserve_gate_selected(
+            "review".into(),
+            &f.source,
+            &f.target,
+            "review",
+            &["a=refs/remotes/origin/review".into()],
+            &id().unwrap(),
+            None,
+            Vec::new(),
+            Some(&crate::checkout::base::Request {
+                caller: f.source.clone(),
+                no_fetch: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    engine.work(&op.id, &op.generation_id, true).unwrap();
+    assert_eq!(
+        git(&f.git.source, &["config", "branch.review.remote"]),
+        "origin"
+    );
+    assert_eq!(
+        git(&f.git.source, &["config", "branch.review.merge"]),
+        "refs/heads/review"
+    );
+    let done = confirmed_cleanup(&engine, &op.workspace_id, whole_workspace());
+    assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+    assert_eq!(git(&f.git.source, &["branch", "--list", "review"]), "");
+    let config = git(&f.git.source, &["config", "--local", "--list"]);
+    assert!(!config.contains("branch.review."), "{config}");
+}
+
+#[test]
+fn a_gate_branch_that_appeared_before_creation_keeps_its_own_upstream() {
+    let f = Fixture::new();
+    let source = &f.git.source;
+    git(source, &["remote", "add", "origin", "/unused"]);
+    let tracking = "refs/remotes/origin/review";
+    git(source, &["update-ref", tracking, &f.git.commit]);
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    let (op, _) = engine
+        .reserve_gate_selected(
+            "review".into(),
+            &f.source,
+            &f.target,
+            "review",
+            &[format!("a={}", f.git.commit)],
+            &id().unwrap(),
+            None,
+            Vec::new(),
+            Some(&crate::checkout::base::Request {
+                caller: f.source.clone(),
+                no_fetch: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    // Someone else creates the branch at the same commit; Gate then reuses it.
+    git(source, &["branch", "--no-track", "review", &f.git.commit]);
+    git(source, &["config", "branch.review.remote", "fork"]);
+    engine.work(&op.id, &op.generation_id, true).unwrap();
+    assert_eq!(git(source, &["config", "branch.review.remote"]), "fork");
+    let config = git(source, &["config", "--local", "--list"]);
+    assert!(!config.contains("branch.review.merge"), "{config}");
+}
+
+#[test]
+fn an_attached_gate_worktree_explains_its_retention_and_hands_deletion_to_gate() {
+    let f = Fixture::new();
+    let intent = gate::create_intent(&f.source, &f.target, "review").unwrap();
+    gate::prepare(&intent).unwrap();
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    let attach = |name: &str, checkout: &Path| {
+        let request = id().unwrap();
+        engine
+            .dispatch(Action::Attach {
+                name: name.into(),
+                project: f.source.clone(),
+                checkout: checkout.to_owned(),
+                request_id: request.clone(),
+                gate: true,
+                initial: None,
+            })
+            .unwrap();
+        let attached = settle(&engine, &request);
+        attached["workspace"]["id"].as_str().unwrap().to_owned()
+    };
+    let review = |workspace: &str, selection: CleanupSelection| {
+        engine
+            .dispatch(Action::Cleanup {
+                workspace: workspace.into(),
+                selection,
+                confirm: None,
+                request_id: id().unwrap(),
+            })
+            .unwrap()
+    };
+    let reason =
+        "borrowed checkout and branches (Hub registered this folder but did not create it)";
+    // Gate cannot remove the main checkout, so nothing is offered for it. It
+    // comes first because attaching another folder registers it as well.
+    let main = review(&attach("root", &f.source), whole_workspace());
+    assert_eq!(main["retained"][0], reason);
+    assert!(main["next_actions"].is_null(), "{main}");
+    let workspace = attach("linked", &f.target);
+    let linked = review(&workspace, whole_workspace());
+    assert_eq!(linked["retained"][0], reason);
+    assert!(linked["targets"]["checkout"].is_null(), "{linked}");
+    let action = &linked["next_actions"][0];
+    assert_eq!(action["server"], "gate");
+    assert_eq!(action["tool"], "worktree_remove_preview");
+    assert_eq!(
+        action["arguments"],
+        json!({"project":f.source,"path":f.target.canonicalize().unwrap(),"remove_branch":true})
+    );
+    let cli = <crate::interface::cli::Cli as clap::Parser>::try_parse_from([
+        "hub",
+        "workspace",
+        "remove",
+        "linked",
+    ])
+    .unwrap();
+    let plain = crate::interface::output::Style::plain(true);
+    let text = crate::interface::output::cleanup_review(&cli.command, &linked, plain);
+    assert!(
+        text.contains(
+            "to delete the kept checkout and its branches too, run gate worktree remove "
+        ),
+        "{text}"
+    );
+    // What the caller chose to keep is not offered for deletion.
+    let mut selection = whole_workspace();
+    selection.branches = false;
+    let kept = review(&workspace, selection.clone());
+    assert_eq!(kept["next_actions"][0]["arguments"]["remove_branch"], false);
+    let command = kept["next_actions"][0]["command"].as_str().unwrap();
+    assert!(!command.contains("--remove-branch"), "{command}");
+    selection.worktree = false;
+    assert!(review(&workspace, selection)["next_actions"].is_null());
+    assert!(f.target.exists());
 }
 
 #[test]

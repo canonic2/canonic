@@ -155,7 +155,7 @@ pub fn reference_remote(root: &Path, repo: &str, remote: &str) -> Result<String>
         root,
         &["remote", "show", "-r", repo, remote],
         None,
-        30,
+        process::DEADLINE,
     )?;
     if value["repo"] != repo || value["remote"] != remote {
         return Err(Error::new(
@@ -973,8 +973,21 @@ fn branch_created(
 }
 
 pub fn ignored_paths(root: &Path, paths: &[String], source: &Path) -> Result<BTreeSet<String>> {
+    explain_paths(root, paths, source).map(|paths| paths.eligible)
+}
+
+/// Gate's answer for a set of checkout paths.
+#[derive(Default)]
+pub struct Explained {
+    /// Paths no repository owns, or that every owner ignores.
+    pub eligible: BTreeSet<String>,
+    /// The repositories that own each remaining path.
+    pub owners: BTreeMap<String, Vec<String>>,
+}
+
+pub fn explain_paths(root: &Path, paths: &[String], source: &Path) -> Result<Explained> {
     if paths.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok(Explained::default());
     }
     let executable = process::executable()?;
     // Several copy patterns can match one path; Gate answers each input line,
@@ -1004,7 +1017,7 @@ pub fn ignored_paths(root: &Path, paths: &[String], source: &Path) -> Result<BTr
     let results = data["paths"]
         .as_array()
         .ok_or_else(|| Error::new("gate_capability", "Gate explain lacks path results"))?;
-    let mut eligible = BTreeSet::new();
+    let mut explained = Explained::default();
     for result in results {
         let path = result["path"]
             .as_str()
@@ -1022,7 +1035,10 @@ pub fn ignored_paths(root: &Path, paths: &[String], source: &Path) -> Result<BTr
             .as_bool()
             .ok_or_else(|| Error::new("gate_protocol", "Gate explain ignored state is missing"))?;
         if owners.is_empty() || ignored {
-            eligible.insert(path.into());
+            explained.eligible.insert(path.into());
+        } else {
+            let owners = owners.iter().filter_map(Value::as_str).map(str::to_owned);
+            explained.owners.insert(path.into(), owners.collect());
         }
     }
     if !remaining.is_empty() {
@@ -1031,7 +1047,27 @@ pub fn ignored_paths(root: &Path, paths: &[String], source: &Path) -> Result<BTr
             "Gate explain did not classify every requested path",
         ));
     }
-    Ok(eligible)
+    Ok(explained)
+}
+
+/// Makes each branch Gate created track the same-named remote branch it was
+/// created from. A branch Gate did not report creating is left alone.
+pub fn track_upstreams(
+    receipt: &Receipt,
+    bases: &BTreeMap<String, crate::base::Resolved>,
+) -> Result<()> {
+    use super::git::{Git, upstream};
+    let git = Git::installed()?;
+    for (id, source) in &receipt.branch_sources {
+        let Some(base) = bases.get(id).filter(|_| source.created) else {
+            continue;
+        };
+        let repository = &source.entry.path;
+        if let Some(remote) = upstream::remote(&git, repository, &receipt.branch, base)? {
+            upstream::track(&git, repository, &receipt.branch, &remote)?;
+        }
+    }
+    Ok(())
 }
 
 pub struct Removal {
