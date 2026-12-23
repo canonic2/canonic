@@ -1300,7 +1300,9 @@ fn check_commands(
             } => {
                 example["executable"] = json!(executable);
                 example["arguments"] = json!(arguments);
-                Some(arguments.as_slice())
+                // Setting other variables through `env` launches the same
+                // command, so it is not another allowed vector.
+                Some(after.launched_arguments().unwrap_or(arguments))
             }
             Input::Shell {
                 source, dialect, ..
@@ -1387,7 +1389,7 @@ fn command_check_evidence(
         if expected == policy::Decision::Allow {
             evidence.push_str(" Check the executable and argument selectors. Use an object with a `glob` key for an executable pattern.");
             match input {
-                Input::Argv { .. } => evidence.push_str(" To check an explicit `command_environment` assignment, use a Bash or POSIX shell sample with `NAME=value COMMAND` or `env NAME=value COMMAND`."),
+                Input::Argv { .. } => evidence.push_str(" To check an explicit `command_environment` assignment, launch the command through `env NAME=value`, or use a Bash or POSIX shell sample with `NAME=value COMMAND`."),
                 Input::Shell { .. } if winner.is_none() => evidence.push_str(" Check that Bash or POSIX shell analysis can inspect the launch and any assignments."),
                 _ => {}
             }

@@ -117,6 +117,20 @@ impl Evaluation {
             .then_some(request.arguments.as_slice())
     }
 
+    /// The arguments of the command an argv wrapper finally launches.
+    #[must_use]
+    pub fn launched_arguments(&self) -> Option<&[String]> {
+        let CoverageReport::Shell(report) = &self.analysis_coverage else {
+            return None;
+        };
+        report
+            .operations
+            .iter()
+            .filter_map(Operation::request)
+            .find(|request| crate::shell::argv_source(request).is_none())
+            .map(|request| request.arguments.as_slice())
+    }
+
     #[must_use]
     pub fn sensitive_sources(&self) -> Vec<&str> {
         match &self.analysis_coverage {

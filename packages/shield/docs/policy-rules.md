@@ -715,6 +715,12 @@ the whole request: with a rule that denies `sudo`,
 child shell has its own review, except for the `env` forms in
 [environment assignments](#environment-assignments).
 
+A request submitted as an argument list, such as
+`["timeout", "5", "acme", "test"]`, gets the same decision as the shell command
+`timeout 5 acme test` when it starts with `env`, `nice`, `nohup`, `timeout` or
+`gtimeout`. A rule that allows only the wrapper doesn't allow the command it
+launches.
+
 Unknown options leave a child shell's script unread, and an unread script asks.
 zsh accepts only `-c`, `-e`, `-u`, `-v`, `-x`, `-l` and `-f`. Its script is read
 with POSIX rules only when it contains none of the syntax that zsh handles
@@ -777,7 +783,8 @@ for the launched command that requires environment evidence, such as
 Add `command_environment` to an argv rule's `requirements` to explicitly
 allow assignments that would otherwise ask, such as a reviewed value of a
 variable that Shield or a pack treats as code, in `NAME=value COMMAND` and
-`env NAME=value COMMAND` Bash and POSIX shell requests. When the rule
+`env NAME=value COMMAND` Bash and POSIX shell requests, and in argument lists
+that start with `env`. When the rule
 matches, it checks every submitted assignment, and its `on_unmet` decides any
 it does not cover. Each variable name maps to one constraint. Use `exact` for a literal
 value, including the empty string, or `within: {root: read}` for a path within

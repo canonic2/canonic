@@ -37,6 +37,7 @@ use report::ReportCoverage;
 pub(crate) use report::{
     ArgumentRewrite, Coverage, Operation, PolicyRequest, Report, SourceUnit, TrustGap,
 };
+pub(crate) use wrappers::argv_source;
 pub use wrappers::literal_launcher_offset;
 
 /// Programs whose arguments are another command line that argv policy alone
@@ -159,6 +160,7 @@ pub fn analyze_versioned_with_working_files(
         evaluator,
         checkpoint,
         working_files,
+        true,
     )?
     .into_value()
 }
@@ -177,6 +179,7 @@ pub(crate) fn analyze_versioned_report_with_working_files(
     evaluator: &Evaluator,
     checkpoint: &dyn Fn() -> Result<(), Error>,
     working_files: Option<&crate::location::WorkingFiles>,
+    known_cwd: bool,
 ) -> Result<Report, Error> {
     checkpoint()?;
     validate_version(dialect_version)?;
@@ -255,6 +258,7 @@ pub(crate) fn analyze_versioned_report_with_working_files(
     let host_home = working_files.and_then(|files| files.shell_home.as_ref());
     let spelling = working_files.and_then(|files| files.shell_folder.as_ref());
     let mut state = State::for_request(cwd, spelling, environment, host_home, dialect);
+    state.cwd_unknown = !known_cwd;
     let decision = analysis.visit(&tree, &mut state, 0)?;
     checkpoint()?;
     let result = Report::new(
@@ -1057,6 +1061,7 @@ impl Analysis<'_> {
                 wrapper,
                 depth,
                 CommandContext {
+                    external: context.external,
                     operand_state: context.operand_state,
                     assignments: assignments.as_mut(),
                     ..Default::default()
@@ -1173,6 +1178,7 @@ impl Analysis<'_> {
                 depth,
                 LiteralLaunch {
                     piped,
+                    external: context.external,
                     env_wrapper,
                     assignments,
                     list_execution_candidate: context.direct_list_command && wrapper.is_none(),
@@ -1355,9 +1361,12 @@ impl Analysis<'_> {
             && crate::location::text_creates_no_names(&words[0], &words[1..]);
         // Logical `cd .` changes to `$PWD` by name, so after a possible
         // mutation it is a fresh target like any other.
-        let same_directory =
-            !state.cwd_unknown && !state.filesystem_unknown && same_directory(words, &request.cwd);
-        let directory_change = words[0] == "cd" && !same_directory;
+        // A program launched by env or nohup is never the shell's own `cd`.
+        let same_directory = !launch.external
+            && !state.cwd_unknown
+            && !state.filesystem_unknown
+            && same_directory(words, &request.cwd);
+        let directory_change = words[0] == "cd" && !launch.external && !same_directory;
         let target_directory = if directory_change && !self.trusted_launch_script {
             cwd::resolve(
                 words,
@@ -2346,6 +2355,7 @@ impl Analysis<'_> {
             CommandContext {
                 assignments: context.assignments.as_deref_mut(),
                 bypass_functions: true,
+                external: !parent_builtin || context.external,
                 ..context
             },
         );
@@ -2620,6 +2630,8 @@ impl<'a> AssignmentReview<'a> {
 #[derive(Default)]
 struct CommandContext<'a, 'b> {
     bypass_functions: bool,
+    /// Another program launches this command, so it names no shell builtin.
+    external: bool,
     direct_list_command: bool,
     /// Why this command's form is outside execution trust, when it is.
     form_gap: Option<TrustGap>,
@@ -2630,6 +2642,7 @@ struct CommandContext<'a, 'b> {
 #[derive(Default)]
 struct LiteralLaunch<'a, 'b> {
     piped: bool,
+    external: bool,
     list_execution_candidate: bool,
     form_gap: Option<TrustGap>,
     /// The reason an env launcher yields to this command, when it does.
@@ -2638,7 +2651,8 @@ struct LiteralLaunch<'a, 'b> {
 }
 
 fn wrapper_offset(words: &[structure::Word]) -> Option<Wrapper> {
-    wrappers::offset(words)
+    // An empty name launches nothing Shield can decide.
+    wrappers::offset(words).filter(|wrapper| words[wrapper.offset].literal.as_deref() != Some(""))
 }
 
 fn positional_words(
@@ -2935,6 +2949,7 @@ fn opaque_executable(executable: &str) -> bool {
                 | "nohup"
                 | "nice"
                 | "timeout"
+                | "gtimeout"
                 | "stdbuf"
                 | "xargs"
                 | "ssh"

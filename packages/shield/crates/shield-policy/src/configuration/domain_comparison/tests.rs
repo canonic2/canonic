@@ -680,6 +680,46 @@ fn all_context_equivalence_and_one_way_changes_include_unmatched_contexts() {
 }
 
 #[test]
+fn removing_an_env_rule_never_proves_a_relation() {
+    let allow = rule("test", "exact", &["test"], Decision::Allow);
+    let env = |decision: &str, arguments: Value| {
+        json!({"id":"env","decision":decision,"conditions":{
+            "domain":"argv","executable":"env","arguments":arguments}})
+    };
+    let after = [(
+        Scope::Project,
+        snapshot(Scope::Project, json!([allow.clone()])),
+    )];
+    for (decision, arguments) in [
+        ("ask", json!({"kind":"any"})),
+        (
+            "ask",
+            json!({"kind":"exact","values":["ACME_MODE=1","acme","test"]}),
+        ),
+        ("allow", json!({"kind":"any"})),
+        ("deny", json!({"kind":"any"})),
+    ] {
+        let before = [(
+            Scope::Project,
+            snapshot(
+                Scope::Project,
+                json!([allow.clone(), env(decision, arguments)]),
+            ),
+        )];
+        for report in [
+            compare_policy(&before, &after).unwrap(),
+            result(&before, &after),
+        ] {
+            assert_eq!(report.relation, Relation::Unknown);
+            assert_eq!(
+                report.incomplete_reason,
+                Some(partition::Incomplete::LaunchedCommands)
+            );
+        }
+    }
+}
+
+#[test]
 fn adding_only_a_directory_option_is_never_reported_equivalent() {
     let rows = [rule("install", "exact", &["install"], Decision::Allow)];
     let captured = |options: &[Value]| {

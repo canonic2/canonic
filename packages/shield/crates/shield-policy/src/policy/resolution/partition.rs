@@ -37,6 +37,9 @@ pub(crate) enum Incomplete {
     /// A declared directory option rewrites commands before matching, which
     /// the partitions of written commands do not model.
     DirectoryOptions,
+    /// An `env` request also takes the decision of the command it launches,
+    /// which the partitions of written commands do not model.
+    LaunchedCommands,
     StrictWitnessNotFound,
     PartitionBudget,
     EvaluationBudget,
