@@ -787,6 +787,8 @@ impl Server {
                         request_id: get.text("request_id"),
                         config: None,
                         tags: crate::features::tracing::tags_from_json(arguments)?,
+                        resume: get.text("resume"),
+                        end_on_done: arguments["end_on_done"] == true,
                     },
                     || context.check().is_err(),
                 );

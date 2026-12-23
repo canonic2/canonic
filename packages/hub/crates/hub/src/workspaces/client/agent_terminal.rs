@@ -1,8 +1,10 @@
 //! Live agent terminals and local operator attachment.
 
 pub(crate) mod control;
+pub(crate) mod conversation;
 pub(crate) mod detached;
 mod display;
+mod lifetime;
 mod permission_observation;
 pub(crate) mod relay_feed;
 pub(crate) mod wait;
@@ -53,6 +55,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use lifetime::Lifetime;
+
 const RETAINED_BYTES: usize = 64 * 1024;
 const CLOSED_SESSION_SWEEP_THRESHOLD: usize = 16;
 const WRITE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -88,7 +92,7 @@ type SessionsById = BTreeMap<SessionKey, Slot>;
 #[derive(Default)]
 pub(crate) struct Sessions(Mutex<SessionsById>);
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Start {
     pub workspace: String,
     pub kind: String,
@@ -101,6 +105,12 @@ pub(crate) struct Start {
         skip_serializing_if = "crate::features::tracing::Tags::is_empty"
     )]
     pub tags: crate::features::tracing::Tags,
+    /// The ended execution, or the Claude Code session, to continue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
+    /// End the terminal after the agent's done report instead of keeping it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub end_on_done: bool,
 }
 
 struct Launch<'a> {
@@ -109,6 +119,8 @@ struct Launch<'a> {
     kind: &'a str,
     requested_model: Option<&'a str>,
     tags: &'a crate::features::tracing::Tags,
+    resume: Option<&'a str>,
+    end_on_done: bool,
     config: Option<&'a Path>,
     argv: Vec<String>,
     pending_prompt: Option<&'a str>,
@@ -162,12 +174,21 @@ impl<'a> Launch<'a> {
         if !input.tags.is_empty() {
             digest = crate::interface::hash::digest(&serde_json::to_vec(&(digest, &input.tags))?);
         }
+        if input.resume.is_some() || input.end_on_done {
+            digest = crate::interface::hash::digest(&serde_json::to_vec(&(
+                digest,
+                &input.resume,
+                input.end_on_done,
+            ))?);
+        }
         Ok(Self {
             root,
             workspace: &input.workspace,
             kind: &input.kind,
             requested_model: input.model.as_deref(),
             tags: &input.tags,
+            resume: input.resume.as_deref(),
+            end_on_done: input.end_on_done,
             config: input.config.as_deref(),
             argv: invocation.argv,
             pending_prompt: invocation.pending_prompt,
@@ -193,8 +214,15 @@ impl<'a> Launch<'a> {
         if let Some(mode) = permission_mode {
             mode.extend(&mut result);
         }
+        let lifetime = self.lifetime();
+        lifetime.describe(&mut result);
+        result["lifetime_detail"] = json!(lifetime.detail());
         crate::features::tracing::terminal_identity(self.root, &self.id, &mut result);
         result
+    }
+
+    fn lifetime(&self) -> Lifetime {
+        Lifetime::new(self.end_on_done, terminal_turn_observable(self.kind))
     }
 
     /// The start result for a replay of the terminal another process owns,
@@ -212,23 +240,29 @@ impl<'a> Launch<'a> {
         Listener::bind(self.path.clone())
     }
 
-    /// The launch setup, with the permission mode Hub selected for the adapter
-    /// already among its arguments.
-    fn prepare(
-        &self,
-        state: &model::Registry,
-    ) -> Result<(TerminalSetup, Option<Selection>, PathBuf)> {
-        use crate::features::agents::{adapter, prepare_publication};
+    /// The workspace to launch in, once its checkout is verified.
+    fn registered<'s>(&self, state: &'s model::Registry) -> Result<&'s model::Workspace> {
         let registered = state.workspaces.get(self.workspace).ok_or_else(|| {
             Error::new(
                 "workspace_missing",
                 "the selected workspace is no longer registered",
             )
         })?;
-        let checkout = registered.checkout.path.clone();
         if let Some(operation) = state.operations.get(&registered.operation_id) {
             crate::execution::coordination::verify_checkout(registered, operation)?;
         }
+        Ok(registered)
+    }
+
+    /// The launch setup, with the permission mode Hub selected for the adapter
+    /// already among its arguments.
+    fn prepare(
+        &self,
+        state: &model::Registry,
+        registered: &model::Workspace,
+    ) -> Result<(TerminalSetup, Option<Selection>, PathBuf)> {
+        use crate::features::agents::{adapter, prepare_publication};
+        let checkout = registered.checkout.path.clone();
         prepare_publication(self.root, registered, self.kind);
         let program = installed_program(&self.argv[0])?;
         let adapter = adapter(self.kind)?;
@@ -263,6 +297,12 @@ impl<'a> Launch<'a> {
         check_terminal_cancellation(cancelled)?;
         // Reserve the ID before preparing launch configuration.
         let listener = self.listen()?;
+        // Held until the terminal is admitted, so the snapshot shows every
+        // conversation that is already open.
+        let _turn = self
+            .resume
+            .map(|_| conversation::turn(self.root, cancelled))
+            .transpose()?;
         let state = storage::Store::snapshot(self.root)?;
         if state.executions.executions.contains_key(&self.id)
             || state
@@ -315,6 +355,9 @@ impl<'a> Launch<'a> {
         cancelled: Option<&(dyn Fn() -> bool + Sync)>,
         trace: &mut Option<crate::features::tracing::Capture>,
     ) -> Result<(Session, Operator)> {
+        let registered = self.registered(state)?;
+        let conversation =
+            conversation::arguments(self.root, state, registered, self.kind, self.resume)?;
         let (
             TerminalSetup {
                 program,
@@ -325,13 +368,13 @@ impl<'a> Launch<'a> {
             },
             permission_mode,
             checkout,
-        ) = self.prepare(state)?;
+        ) = self.prepare(state, registered)?;
         // Task changes count from the terminal's start.
         let task =
             load_task(self.root, state, self.workspace).map(|document| TaskWatch::new(&document));
         let mut argv = self.argv.clone();
         argv[0] = program;
-        argv.splice(1..1, arguments);
+        argv.splice(1..1, arguments.into_iter().chain(conversation));
         check_terminal_cancellation(cancelled)?;
         let output_scope =
             crate::features::pagination::scope("agent_terminal_read", &model::id()?)?;
@@ -373,6 +416,7 @@ impl<'a> Launch<'a> {
                 tracker: Tracker::new(
                     Provider::from_id(self.kind).and_then(|p| p.report_grace(Instant::now())),
                 ),
+                lifetime: self.lifetime(),
                 ..State::default()
             }),
             stream,
@@ -599,7 +643,7 @@ pub(crate) fn open_protocol(
     let launch = Launch::new(root, input)?;
     let state = storage::Store::snapshot(root)?;
     check_terminal_cancellation(Some(cancelled))?;
-    let (setup, permission_mode, checkout) = launch.prepare(&state)?;
+    let (setup, permission_mode, checkout) = launch.prepare(&state, launch.registered(&state)?)?;
     // Task changes count from the turn's start.
     let task = load_task(root, &state, launch.workspace).map(|task| TaskWatch::new(&task));
     let feed = relay_feed::serve(
@@ -736,6 +780,7 @@ struct State {
     tracker: Tracker,
     /// When `agent interrupt` last pressed the interrupt key.
     interrupted: Option<Instant>,
+    lifetime: Lifetime,
 }
 
 impl State {
@@ -1063,6 +1108,7 @@ impl Terminal {
                 observation["question"] = control::describe(&question);
             }
         }
+        state.lifetime.describe(&mut observation);
         // Inspection and replay can request the launch selection directly.
         if request["permission_mode"] == true
             && let Some(mode) = &self.permission_mode
@@ -1142,6 +1188,7 @@ impl Terminal {
                 error
             })?;
             provider.submitted(&mut state.tracker, now);
+            state.lifetime.take_over("newer_turn");
             control::Keyboard::take(self, &mut state)
         };
         let sent = self.send(DATA, &bytes);
@@ -1221,22 +1268,28 @@ impl Sessions {
     ) -> Result<Value> {
         let launch = Launch::new(root, input)?;
         let key = (root.to_path_buf(), launch.id.clone());
-        let permission_mode =
-            if let Some(reservation) = self.reserve(key.clone(), &launch.digest)? {
-                let (session, operator) = launch.open(cancelled)?;
-                thread::Builder::new().spawn(move || operator.serve(None))?;
-                // Read before publishing: a sweep may retire a slot whose
-                // terminal has already closed.
-                let mode = session.terminal.permission_mode.clone();
-                reservation.publish(session);
-                mode
-            } else {
-                // A replay reports the selection its live terminal launched with.
-                self.sessions()
-                    .get(&key)
-                    .and_then(|slot| slot.session.as_ref()?.terminal.permission_mode.clone())
-            };
-        Ok(launch.result(permission_mode.as_ref()))
+        let terminal = if let Some(reservation) = self.reserve(key.clone(), &launch.digest)? {
+            let (session, operator) = launch.open(cancelled)?;
+            thread::Builder::new().spawn(move || operator.serve(None))?;
+            // Read before publishing: a sweep may retire a slot whose
+            // terminal has already closed.
+            let terminal = Arc::clone(&session.terminal);
+            reservation.publish(session);
+            Some(terminal)
+        } else {
+            self.sessions()
+                .get(&key)
+                .and_then(|slot| Some(Arc::clone(&slot.session.as_ref()?.terminal)))
+        };
+        // A replay reports the live terminal, not what this call would launch.
+        let mode = terminal
+            .as_ref()
+            .and_then(|terminal| terminal.permission_mode.as_ref());
+        let mut result = launch.result(mode);
+        if let Some(terminal) = &terminal {
+            terminal.state().lifetime.describe(&mut result);
+        }
+        Ok(result)
     }
 
     fn terminal(&self, root: &Path, id: &str) -> Result<Arc<Terminal>> {
@@ -1681,12 +1734,16 @@ fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
         let events = task_changes(root, &terminal.workspace, &execution, &mut task);
         let mut state = terminal.state();
         for event in events {
+            let unavailable = state.capture_unavailable();
+            state.lifetime.report(&event, unavailable.as_ref());
             state.journal.push(event);
         }
         if closed {
             state.sealed = true;
             return;
         }
+        drop(state);
+        terminal.end_if_done(|execution| super::end_execution(root, execution, "completed"));
     }
 }
 
@@ -2049,6 +2106,7 @@ fn handshake(
     // too so CLI terminals (which resume capture automatically on detach)
     // cannot rescan pre-attachment reports or leak pre-attachment excerpts.
     state.reset_observation(false);
+    state.lifetime.take_over("operator_attached");
     state.operator = Some(Arc::clone(&stream));
     Ok(Some(Admitted::Operator(stream)))
 }
@@ -2096,6 +2154,7 @@ fn end_attachment(terminal: &Terminal, stream: &UnixStream) {
     let _ = stream.shutdown(Shutdown::Both);
     let mut state = terminal.state();
     state.operator = None;
+    state.lifetime.take_over("operator_attached");
     if state.capture_paused {
         return;
     }
@@ -2513,16 +2572,25 @@ mod tests {
         let input = Start {
             workspace: "acme".into(),
             kind: "claude".into(),
-            model: None,
-            prompt: None,
             request_id: Some("cccccccccccccccccccccccccccccccc".into()),
-            config: None,
-            tags: crate::features::tracing::Tags::default(),
+            ..Start::default()
         };
         let legacy = crate::interface::hash::digest(
             &serde_json::to_vec(&json!(["acme", "claude", null, ["claude"], null, null])).unwrap(),
         );
         assert_eq!(Launch::new(root, &input).unwrap().digest, legacy);
+        // A retry that asks for something else is a different request.
+        let resumed = Start {
+            resume: Some("d".repeat(32)),
+            ..input.clone()
+        };
+        let one_shot = Start {
+            end_on_done: true,
+            ..input
+        };
+        let digests = [&resumed, &one_shot].map(|input| Launch::new(root, input).unwrap().digest);
+        assert!(!digests.contains(&legacy));
+        assert_ne!(digests[0], digests[1]);
     }
 
     #[test]

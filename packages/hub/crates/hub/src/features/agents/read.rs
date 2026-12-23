@@ -7,6 +7,7 @@ use super::{
     state,
 };
 use crate::execution::graph::Execution;
+use crate::execution::process::model::Plan;
 use crate::features::pagination;
 use crate::features::task;
 use crate::features::task::model::Document;
@@ -17,6 +18,7 @@ use canonic_mcp_kit::page::{Builder, Limits, Position, Request as PageRequest};
 use serde_json::{Value, json};
 use std::ops::Bound;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Host observations one `agent list --refresh` makes.
 const REFRESHES: usize = 2;
@@ -238,31 +240,31 @@ pub(crate) fn live_terminal<'a>(state: &'a Registry, id: &str) -> Option<&'a Exe
 /// Whether `execution` is a foreground `agent_run` turn admitted over protocol
 /// pipes rather than an interactive PTY terminal.
 pub(crate) fn is_relayed_execution(state: &Registry, execution: &Execution) -> bool {
-    let Some(node) = execution.roots.get("command") else {
-        return false;
-    };
-    let is_pipe = |plan: &crate::execution::process::model::Plan| {
+    command_plan(state, execution).is_some_and(|plan| {
         plan.services
             .get("command")
             .and_then(|service| service.terminal.as_ref())
             .is_some_and(|terminal| terminal.size.pipe)
-    };
+    })
+}
+
+/// The launch plan of `execution`'s command, live or ended.
+pub(crate) fn command_plan(state: &Registry, execution: &Execution) -> Option<Arc<Plan>> {
+    let node = execution.roots.get("command")?;
     if let Some(plan) = state.node_plans.get(node) {
-        return is_pipe(plan);
+        return Some(Arc::clone(plan));
     }
     #[cfg(unix)]
     {
-        state
-            .runs
-            .get(node)
-            .and_then(|run| {
-                crate::execution::process::plan::load(&run.plan_path, &run.plan_digest).ok()
-            })
-            .is_some_and(|plan| is_pipe(&plan))
+        let run = state.runs.get(node)?;
+        // An ended run's temporary folder may already be gone.
+        crate::execution::process::plan::load_retained(&run.plan_path, &run.plan_digest)
+            .ok()
+            .map(Arc::new)
     }
     #[cfg(not(unix))]
     {
-        false
+        None
     }
 }
 
@@ -410,7 +412,7 @@ pub(crate) fn end_reason(reason: Option<&str>) -> Option<&'static str> {
 }
 
 /// An ended agent terminal as `agent show` reports it.
-fn ended_view(state: &Registry, execution: &Execution) -> Value {
+fn ended_view(root: &Path, state: &Registry, execution: &Execution) -> Value {
     let mut view = json!({
         "source": "terminal",
         "kind": execution.agent_kind,
@@ -435,7 +437,32 @@ fn ended_view(state: &Registry, execution: &Execution) -> Value {
     {
         view["exit_code"] = json!(code);
     }
+    #[cfg(target_os = "macos")]
+    add_resume(root, state, execution, &mut view);
+    #[cfg(not(target_os = "macos"))]
+    let _ = root;
     view
+}
+
+/// Adds to an ended terminal's `view` how to continue its conversation, if it
+/// recorded one.
+#[cfg(target_os = "macos")]
+fn add_resume(root: &Path, state: &Registry, execution: &Execution, view: &mut Value) {
+    use crate::workspaces::{client::agent_terminal::conversation, project};
+    let Some(kind) = &execution.agent_kind else {
+        return;
+    };
+    if conversation::recorded(state, execution).is_none() {
+        return;
+    }
+    let (id, workspace) = (&execution.id, &execution.workspace_id);
+    view["resume_command"] = json!(project::command(
+        root,
+        &format!("agent start {kind} -w {workspace} --resume {id}")
+    ));
+    view["resume_tool"] = json!({"tool":"agent_start","arguments":{
+        "workspace":workspace,"kind":kind,"resume":id,
+    }});
 }
 
 /// `inspect` over `state`, which tests can hold executions in that only a
@@ -526,7 +553,7 @@ pub(in crate::features::agents) fn inspect_registry(
                 value
             }
             Entry::Terminal(execution) if execution.phase.finished() => {
-                ended_view(recorded, execution)
+                ended_view(root, recorded, execution)
             }
             Entry::Terminal(execution) => terminal_view(root, state, execution),
         };

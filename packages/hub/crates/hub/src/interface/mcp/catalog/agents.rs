@@ -15,6 +15,8 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
             "prompt",
             "model",
             "host",
+            "resume",
+            "end_on_done",
             "request_id",
             "tags",
         ],
@@ -206,6 +208,11 @@ fn schema(tool: &str, field: &str) -> Value {
         "resume" if tool == AGENT_RUN => text(
             "Single-use token from a completed resumable relay turn on this connection. Use the same workspace and kind with a new prompt.",
         ),
+        "resume" => text(
+            "Continue the conversation of an ended Claude Code terminal, by its execution ID, or a Claude Code session ID saved for this workspace's folder.",
+        ),
+        "end_on_done" => json!({"type":"boolean",
+            "description":"End the terminal once the agent's own done report is saved and that turn settles, unless someone attaches or sends new input first; the terminal stays open by default."}),
         "measure" if tool == AGENT_RUN => json!({
             "type":"boolean","description":"Save a project report for this foreground turn. Omit to inherit from the verified caller relay or use the project default."
         }),

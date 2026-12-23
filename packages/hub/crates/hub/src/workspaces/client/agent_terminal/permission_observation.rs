@@ -25,6 +25,9 @@ pub(super) fn read(path: &Path, timeout: Duration, report: &mut Value) -> bool {
         "permission_mode",
         "permission_mode_reason",
         "permission_mode_detail",
+        "lifetime",
+        "lifetime_state",
+        "lifetime_reason",
     ] {
         if let Some(value) = observed.get(field) {
             report[field] = value.clone();

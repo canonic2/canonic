@@ -110,6 +110,13 @@ in `pending_prompt`, deliver it only after the terminal is ready. Check
 `Provider::capabilities` before offering a control. An installed executable
 alone tells you little about a particular running session.
 
+To continue a Claude Code conversation later, choose its ID yourself: add
+`claude::session::start(id)` to the launch, before the prompt, with a new
+lowercase UUID, and `resume(id)` to the launch that continues it.
+Claude Code continues a conversation only from the folder it belongs to. Call
+`claude::session::folders` first: it returns the folders recorded for that
+conversation in the user's profile, or none when nothing was saved.
+
 For an observed Claude Code or Codex terminal, feed the observed portion of
 your retained byte buffer to `terminal::stream::Tracker::observe`. Pass its
 absolute start offset and the length before the latest append. Drain transitions

@@ -1,4 +1,4 @@
-use super::*;
+use super::{super::Lifetime, *};
 use crate::{execution::process::terminal::read_frame, features::agents::milestones::Journal};
 use std::{net::Shutdown, os::unix::net::UnixStream, path::PathBuf, sync::Mutex};
 
@@ -246,6 +246,14 @@ fn an_answer_moves_to_the_named_option_before_it_submits() {
         .collect();
     // The free-text field is not something to choose.
     assert_eq!(labels, ["CSV", "JSON Lines", "Chat about this"]);
+    // An answer is new input, so the done report before it ends nothing.
+    let mut done = Event::new("agent.report", Source::Report, json!({"kind": "done"}));
+    done.occurred_at += 1;
+    {
+        let mut state = terminal.state();
+        state.lifetime = Lifetime::new(true, true);
+        state.lifetime.report(&done, None);
+    }
     let mut highlighted = 0;
     let (result, keys) = with_agent(
         &terminal,
@@ -270,6 +278,9 @@ fn an_answer_moves_to_the_named_option_before_it_submits() {
         "{result}"
     );
     assert_eq!(keys, [DOWN, DOWN, DOWN, ENTER].map(<[u8]>::to_vec));
+    let mut lifetime = json!({});
+    terminal.state().lifetime.describe(&mut lifetime);
+    assert_eq!(lifetime["lifetime_reason"], "newer_turn", "{lifetime}");
 }
 
 #[test]

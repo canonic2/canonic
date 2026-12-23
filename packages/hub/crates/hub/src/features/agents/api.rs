@@ -72,6 +72,12 @@ pub enum Command {
         /// Explicit non-secret locator of a running host, such as `unix:///path/to/control.sock`.
         #[arg(long)]
         host: Option<String>,
+        /// Continue the conversation of an ended Claude Code terminal, by its execution ID, or a Claude Code session ID saved for this workspace's folder.
+        #[arg(long, value_name = "ID", conflicts_with = "host")]
+        resume: Option<String>,
+        /// End the terminal once the agent's own done report is saved and that turn settles, unless someone attaches or sends new input first.
+        #[arg(long, requires = "background", conflicts_with = "host")]
+        end_on_done: bool,
         /// 32 lowercase hexadecimal digits; a retry with the same input returns the same request.
         #[arg(long)]
         request_id: Option<String>,
@@ -235,8 +241,7 @@ impl Command {
                 shield_mode,
                 host,
                 request_id,
-                background: _,
-                tags: _,
+                ..
             } => {
                 super::shield::validate_mode(shield_mode.as_deref())?;
                 Ok((
@@ -362,6 +367,8 @@ pub(crate) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
             background: true,
             shield_mode: text("shield_mode"),
             host: text("host"),
+            resume: text("resume"),
+            end_on_done: value["end_on_done"] == true,
             request_id: text("request_id"),
             tags: value["tags"]
                 .as_object()

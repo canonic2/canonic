@@ -67,6 +67,16 @@ fn agent(out: &mut String, agent: &Value) {
             }
             out.push('\n');
         }
+        if agent["lifetime"] == "until_done" {
+            let _ = write!(out, "  ends on done  {}", text(&agent["lifetime_state"]));
+            if let Some(reason) = agent["lifetime_reason"].as_str() {
+                let _ = write!(out, " ({reason})");
+            }
+            out.push('\n');
+        }
+        if let Some(resume) = agent["resume_command"].as_str() {
+            let _ = writeln!(out, "  resume        {resume}");
+        }
         return;
     }
     let _ = writeln!(
@@ -175,6 +185,9 @@ pub(crate) fn render(data: &Value) -> String {
                 text(&data["execution"]),
                 text(&data["attach_command"])
             );
+            if let Some(lifetime) = data["lifetime_detail"].as_str() {
+                let _ = writeln!(out, "{lifetime}");
+            }
             if let Some(prompt) = data["pending_prompt"].as_str() {
                 let _ = write!(out, "Pending prompt (not delivered)\n{prompt}");
             }

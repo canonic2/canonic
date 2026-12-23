@@ -145,16 +145,18 @@ struct AgentTerminal<'a> {
 
 /// Asks the manager to end an execution this client owns and to record why. A
 /// stop recorded earlier keeps its own reason. Without a manager that accepts
-/// `reason`, closing the owner channel still ends the execution.
-fn end_execution(root: &Path, execution: &str, reason: &str) {
-    let _ = request(
+/// `reason`, closing the owner channel still ends the execution. Returns
+/// whether the manager accepted the stop.
+fn end_execution(root: &Path, execution: &str, reason: &str) -> bool {
+    request(
         root,
         Action::StopExecution {
             execution: execution.to_owned(),
             reason: Some(reason.into()),
         },
         false,
-    );
+    )
+    .is_ok()
 }
 
 /// Admits a shell command and attaches to its terminal socket with the token.
@@ -265,7 +267,9 @@ fn admit_shell(
         // Dropping the owner records a lost client, so give the real reason first.
         match error.code.as_str() {
             "agent_execution_failed" | "agent_stopped" => {}
-            "request_cancelled" => end_execution(root, &request_id, "interrupt"),
+            "request_cancelled" => {
+                end_execution(root, &request_id, "interrupt");
+            }
             _ => {
                 end_execution(root, &request_id, "terminal_unopened");
                 error.context.insert("execution".into(), json!(request_id));
