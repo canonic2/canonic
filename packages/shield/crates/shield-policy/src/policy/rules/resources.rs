@@ -35,7 +35,7 @@ pub(crate) trait Resources {
     fn predicate_evidence(&self, _key: &str) -> Option<Value> {
         None
     }
-    /// Explain an unavailable location check for a single explicit file target.
+    /// Explain the first target whose location check is unavailable.
     fn unavailable_file_evidence(
         &self,
         _key: &str,

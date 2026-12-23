@@ -1163,15 +1163,12 @@ impl Observer {
                         Descendants::Visible => !excluded.strip_prefix(&path).is_ok_and(|relative| {
                             relative.components().any(|part| matches!(part, Component::Normal(name) if name.as_encoded_bytes().starts_with(b".")))
                         }),
-                        // Absence proves nothing once an earlier operation in the
-                        // same request may have created the excluded path; without
-                        // this, `mkdir .ssh && ls -Ra` would pass on stale absence.
+                        // Only what exists now counts, also when an earlier
+                        // operation in the request could create an excluded path:
+                        // the walk reads no file through a link it meets, and an
+                        // operation bringing in outside content is decided on its own.
                         Descendants::Present => match self.present(&excluded) {
-                            Ok(true) => true,
-                            Ok(false) if self.filesystem_unknown() => {
-                                return Ok(Some(Unavailable("exclusions_unverified")));
-                            }
-                            Ok(false) => false,
+                            Ok(present) => present,
                             Err(()) => return Ok(Some(Unavailable("exclusions_unverified"))),
                         },
                     };
@@ -1534,33 +1531,37 @@ impl crate::policy::rules::resources::Resources for Observer {
         patterns: &dyn Provider,
     ) -> Option<Value> {
         let targets = self.targets.get_or_init(|| self.collect());
-        let [target] = targets.items.as_slice() else {
-            return None;
-        };
         if !targets.complete {
             return None;
         }
         // The original predicate already observed these paths. Reuse its
         // request-local observations to identify which check failed.
-        let unavailable =
-            |selector: &Value| match self.check_path(selector, target, patterns, None).ok()? {
-                Some(PathCheckFailure::Unavailable(code)) => Some(code),
-                _ => None,
-            };
-        let quantified = |item: &Value| unavailable(item.get("all").or_else(|| item.get("any"))?);
-        let code = match key {
-            "targets" => predicate
-                .as_array()
-                .map_or_else(|| std::slice::from_ref(predicate), Vec::as_slice)
-                .iter()
-                .filter(|item| item["action"] == target.action)
-                .find_map(quantified),
-            "sources" if target.role == "source" => quantified(predicate),
-            "destination" if target.role == "destination" || target.role == "replacement" => {
-                unavailable(predicate)
-            }
+        let unavailable = |selector: &Value, target: &Target| match self
+            .check_path(selector, target, patterns, None)
+            .ok()?
+        {
+            Some(PathCheckFailure::Unavailable(code)) => Some(code),
             _ => None,
-        }?;
+        };
+        let quantified = |item: &Value, target: &Target| {
+            unavailable(item.get("all").or_else(|| item.get("any"))?, target)
+        };
+        let (target, code) = targets.items.iter().find_map(|target| {
+            let code = match key {
+                "targets" => predicate
+                    .as_array()
+                    .map_or_else(|| std::slice::from_ref(predicate), Vec::as_slice)
+                    .iter()
+                    .filter(|item| item["action"] == target.action)
+                    .find_map(|item| quantified(item, target)),
+                "sources" if target.role == "source" => quantified(predicate, target),
+                "destination" if target.role == "destination" || target.role == "replacement" => {
+                    unavailable(predicate, target)
+                }
+                _ => None,
+            }?;
+            Some((target, code))
+        })?;
         let path = reported(&target.path, &self.cwd)?;
         let evidence = serde_json::json!({"resource":{"kind":"file","path":path,"code":code}});
         crate::json::fits(&evidence, 1024).then_some(evidence)

@@ -350,7 +350,9 @@ exclusions still fail policy. A missing recursive search directory is also
 checked against excluded subtrees it could cover. A path is treated as absent
 only when nothing earlier in the same command could create it; otherwise the
 refusal names the path, and running the read as its own command lets Shield
-check it. When the refusal says an earlier `cd` can fail, the path exists in only
+check it. This applies to the paths you name. Searching or listing a folder that
+exists is decided the same way after another command that changes files as on its
+own. When the refusal says an earlier `cd` can fail, the path exists in only
 some of the folders the read may run in: join the two with `&&`, or use an
 absolute path.
 
@@ -362,8 +364,10 @@ files inside it, or narrow the path. For `nl`, name the files to number.
 
 For a blocked search or read, filesystem access failures, invalid directory
 components, unresolved links and unverifiable absences have separate messages
-that name the operand. Correct or drop the named path, or fix its access or link,
-before retrying. Correcting one operand does not approve other paths or
+that name the operand. So does a path Shield cannot compare with the rule's
+allowed or excluded paths, for example because an excluded path is a broken
+link. Correct or drop the named path, or fix the access or link, before
+retrying. Correcting one operand does not approve other paths or
 unsupported options.
 
 If the message asks for a rewrite, submit the supported literal form it names.

@@ -31,13 +31,11 @@ pub(super) fn collect(
                 .map(|failure| json!(failure)))
         }
         ("targets" | "sources" | "destination", _) => Ok(facts.locations.and_then(|locations| {
-            if unavailable && matches!(facts.input, Input::File { .. }) {
-                locations
-                    .unavailable_file_evidence(key, predicate, patterns)
-                    .or_else(|| locations.predicate_evidence(key))
-            } else {
-                locations.predicate_evidence(key)
-            }
+            locations.predicate_evidence(key).or_else(|| {
+                unavailable
+                    .then(|| locations.unavailable_file_evidence(key, predicate, patterns))
+                    .flatten()
+            })
         })),
         // Name the variables the rule needed, so guidance can say which
         // reported values decide it. The names are rule text, not values.

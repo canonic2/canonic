@@ -1707,6 +1707,83 @@ fn ripgrep_missing_operands_allow_within_bounds_and_preserve_other_guards() {
 
 #[test]
 #[cfg(unix)]
+fn folder_walks_after_a_file_change_decide_as_alone_and_name_unverified_exclusions() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let rule = |executable: &str, requirements: Option<Value>| {
+        let mut rule = json!({"id":format!("run-{executable}"),"decision":"allow",
+            "conditions":{"domain":"argv","executable":executable,"arguments":{"kind":"any"}}});
+        if let Some(requirements) = requirements {
+            rule["requirements"] = requirements;
+            rule["on_unmet"] = json!({"decision":"deny","message":"Use approved paths."});
+        }
+        rule
+    };
+    let walk = json!({"targets":{"action":"read","all":{"within":{"root":"read"},
+        "exclude":[{"root":"project","path":"docs/.aws"},{"root":"project","path":"app/.aws"},
+            {"root":"project","path":"loop/.aws"}]}}});
+    let rules = crate::policy::rules::document(&[
+        rule("touch", None),
+        rule("head", None),
+        rule("rg", Some(walk.clone())),
+        rule("grep", Some(walk.clone())),
+        rule("find", Some(walk)),
+    ])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: custom.json\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(root.path(), &bundle);
+    fs::create_dir_all(root.path().join("docs")).unwrap();
+    fs::create_dir_all(root.path().join("app/.aws")).unwrap();
+    fs::write(root.path().join("README.md"), "Acme").unwrap();
+    let walks = |folder: &str| {
+        [
+            format!("rg -il acme {folder} -g '!node_modules'"),
+            format!("grep -rn acme {folder}"),
+            format!("find {folder} -name '*.md'"),
+        ]
+    };
+    for agent in ["codex", "claude"] {
+        for walk in walks("docs") {
+            for source in [walk.clone(), format!("touch note.md && {walk} | head -50")] {
+                assert_permitted(&call(root.path(), agent, &source), agent);
+            }
+        }
+        // An excluded folder that exists still blocks the walk.
+        for walk in walks("app") {
+            for source in [walk.clone(), format!("touch note.md && {walk} | head -50")] {
+                let value = call(root.path(), agent, &source);
+                assert_eq!(denial_decision(&value), "deny", "{source}: {value}");
+            }
+        }
+    }
+    // A link to itself leaves the excluded path under it unresolvable.
+    std::os::unix::fs::symlink("loop", root.path().join("loop")).unwrap();
+    for agent in ["codex", "claude"] {
+        for walk in walks("docs").into_iter().chain(walks("docs README.md")) {
+            let value = call(root.path(), agent, &walk);
+            assert_eq!(denial_decision(&value), "deny", "{walk}: {value}");
+            let summary = value["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap();
+            for text in [summary, reason(&value)] {
+                assert!(
+                    text.contains(
+                        "File target `docs` could not be checked against the rule's excluded paths"
+                    ),
+                    "{walk}: {value}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn grep_and_nl_read_verified_absences_and_name_operands_they_cannot_check() {
     use std::os::unix::fs::symlink;
     let root = assert_fs::TempDir::new().unwrap();
