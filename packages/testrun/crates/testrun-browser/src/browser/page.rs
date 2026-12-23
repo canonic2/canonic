@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use canonic_driver_kit::locator::Locator;
+pub use canonic_driver_kit_core::locator::Locator;
 
 /// Whether `source` is a JavaScript regular expression, which a locator's
 /// `regex` and a URL matcher take without flags.

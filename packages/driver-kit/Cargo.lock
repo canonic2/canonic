@@ -101,13 +101,46 @@ checksum = "175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e"
 name = "canonic-driver-kit"
 version = "0.1.0"
 dependencies = [
+ "canonic-driver-kit-browser",
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-device",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-browser"
+version = "0.1.0"
+dependencies = [
+ "canonic-driver-kit-core",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-core"
+version = "0.1.0"
+dependencies = [
  "canonic-mcp-kit",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-device"
+version = "0.1.0"
+dependencies = [
+ "canonic-driver-kit-core",
  "regex",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
- "uuid",
 ]
 
 [[package]]

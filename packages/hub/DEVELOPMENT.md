@@ -540,7 +540,7 @@ Credential Manager with uniquely scoped fixture entries, run the first
 command from `packages/connection-kit/` and the second from `packages/hub/`.
 
 ```sh
-cargo nextest run --locked --lib --run-ignored only native_credential_store_round_trips
+cargo nextest run --locked -p canonic-connection-kit-store --lib --run-ignored only native_credential_store_round_trips
 cargo nextest run --locked --test integration --run-ignored only windows_credential_manager
 ```
 

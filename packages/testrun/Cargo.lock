@@ -392,6 +392,22 @@ name = "canonic-connection-kit"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "canonic-connection-kit-oauth",
+ "canonic-connection-kit-store",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "ureq",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "canonic-connection-kit-oauth"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
  "getrandom 0.4.4",
  "regex",
  "rustls",
@@ -405,16 +421,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "canonic-connection-kit-store"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "canonic-driver-kit"
 version = "0.1.0"
 dependencies = [
+ "canonic-driver-kit-browser",
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-device",
+]
+
+[[package]]
+name = "canonic-driver-kit-browser"
+version = "0.1.0"
+dependencies = [
+ "canonic-driver-kit-core",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-core"
+version = "0.1.0"
+dependencies = [
  "canonic-mcp-kit",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-device"
+version = "0.1.0"
+dependencies = [
+ "canonic-driver-kit-core",
  "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -530,7 +586,7 @@ version = "0.27.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
- "canonic-driver-kit",
+ "canonic-driver-kit-core",
  "canonic-mcp-kit",
  "canonic-process-kit",
  "canonic-testrun-browser-wire",
@@ -632,7 +688,8 @@ name = "canonic-testrun-foundation"
 version = "0.27.0"
 dependencies = [
  "base64 0.23.1",
- "canonic-driver-kit",
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-device",
  "canonic-mcp-kit",
  "canonic-process-kit",
  "dirs",
@@ -757,8 +814,27 @@ dependencies = [
 name = "canonic-workflow-kit"
 version = "0.1.0"
 dependencies = [
+ "canonic-workflow-kit-core",
+ "canonic-workflow-kit-scripts",
  "serde",
  "serde-saphyr",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "canonic-workflow-kit-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "canonic-workflow-kit-scripts"
+version = "0.1.0"
+dependencies = [
+ "canonic-workflow-kit-core",
  "serde_json",
  "thiserror 2.0.21",
 ]

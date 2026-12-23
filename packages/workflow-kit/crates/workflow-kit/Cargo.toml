@@ -1,0 +1,28 @@
+[package]
+name = "canonic-workflow-kit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+description = "Typed YAML workflows and host-driven execution"
+
+[dependencies]
+canonic-workflow-kit-core.workspace = true
+canonic-workflow-kit-scripts.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+[lints]
+workspace = true

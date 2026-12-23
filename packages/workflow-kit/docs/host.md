@@ -96,8 +96,8 @@ A missing, malformed or duplicate return record is an error. The marker
 separates output streams and carries no authority. Check the exit status,
 impose process and output limits and apply the host's isolation policy.
 
-[The sample host](../examples/host.rs) runs only [the bundled packing
-example](../examples/portable.yml) with two fixed interpreter names.
+[The sample host](../crates/workflow-kit/examples/host.rs) runs only [the bundled packing
+example](../crates/workflow-kit/examples/portable.yml) with two fixed interpreter names.
 
 ## Limits
 

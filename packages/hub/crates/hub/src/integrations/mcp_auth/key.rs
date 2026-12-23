@@ -125,7 +125,7 @@ pub(crate) fn canonical_resource(raw: &str) -> Result<String> {
     Ok(text)
 }
 
-pub(crate) use canonic_connection_kit::oauth::is_loopback;
+pub(crate) use canonic_connection_kit_oauth::is_loopback;
 
 pub(crate) fn valid_project_id(id: &str) -> bool {
     id.len() == 36

@@ -37,6 +37,18 @@ fn orders() -> Result<Connections, Error> {
 }
 ```
 
+## Choose a component
+
+The main library includes all components. For a smaller dependency,
+use the component that provides the API you need.
+
+| Crate | Use |
+| --- | --- |
+| `canonic-connection-kit-oauth` | Discover providers and handle OAuth exchanges without native storage |
+| `canonic-connection-kit-store` | Use memory or native credential storage without an HTTP client |
+
+## Guides
+
 - [Connection guide](docs/README.md) covers storage, requests and sign-in.
 - [Development](DEVELOPMENT.md) describes the crate, features and checks.
 - [License](LICENSE) and [changelog](CHANGELOG.md)

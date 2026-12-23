@@ -1,59 +1,51 @@
-[package]
-name = "canonic-connection-kit"
+[workspace]
+members = [
+    "crates/connection-kit",
+    "crates/connection-kit-oauth",
+    "crates/connection-kit-store",
+]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.102"
 publish = ["crates-io"]
 license-file = "LICENSE"
-description = "Named connections, OAuth clients and native credential stores"
 repository = "https://github.com/canonic2/canonic"
-include = ["/src", "/tests", "/examples", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
-[dependencies]
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-thiserror = "2.0"
+[workspace.dependencies]
+canonic-connection-kit-oauth = { path = "crates/connection-kit-oauth", version = "=0.1.0" }
+canonic-connection-kit-store = { path = "crates/connection-kit-store", version = "=0.1.0", default-features = false }
+
 base64 = "0.23"
+core-foundation = "0.10"
+dbus-secret-service = { version = "4.1", features = ["crypto-rust", "vendored"] }
 getrandom = "0.4"
-keyring = { optional = true, version = "3.6", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 regex = "1.13"
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+security-framework = "3.7"
+security-framework-sys = "2.17"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 sha2 = "0.11"
+tempfile = "3.27"
+thiserror = "2.0"
+tokio = { version = "1.53.3", features = ["macros", "rt"] }
 ureq = { version = "~3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 url = "2.5.9"
 zeroize = { version = "1.8", features = ["serde"] }
 
-[features]
-default = ["native"]
-native = ["dep:keyring", "dep:core-foundation", "dep:security-framework", "dep:security-framework-sys", "dep:dbus-secret-service"]
-test-support = ["native", "dep:tempfile"]
-
-[target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = { version = "0.10", optional = true }
-security-framework = { version = "3.7", optional = true }
-security-framework-sys = { version = "2.17", optional = true }
-tempfile = { version = "3.27", optional = true }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-dbus-secret-service = { optional = true, version = "4.1", features = ["crypto-rust", "vendored"] }
-
-[dev-dependencies]
-tempfile = "3.27"
-tokio = { version = "1.53.3", features = ["macros", "rt"] }
-
-[[test]]
-name = "integration"
-path = "tests/integration/main.rs"
-
-[lints.rust]
+[workspace.lints.rust]
 unsafe_code = "deny"
 unreachable_pub = "warn"
 
-[lints.rustdoc]
+[workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 mod_module_files = "warn"

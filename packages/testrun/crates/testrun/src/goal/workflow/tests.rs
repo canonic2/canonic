@@ -24,7 +24,8 @@ projects:
         ),
     )
     .unwrap();
-    let example = include_str!("../../../../../../workflow-kit/examples/portable.yml");
+    let example =
+        include_str!("../../../../../../workflow-kit/crates/workflow-kit/examples/portable.yml");
     std::fs::write(root.join("goals/labels.yml"), example).unwrap();
     let report = run(Request {
         root,
@@ -524,8 +525,8 @@ fn bundled_editor_schema_accepts_the_examples_and_rejects_ambiguous_steps() {
     use canonic_workflow_kit::{SCHEMA, Workflow};
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
     for source in [
-        include_str!("../../../../../../workflow-kit/examples/portable.yml"),
-        include_str!("../../../../../../workflow-kit/examples/reminders.yml"),
+        include_str!("../../../../../../workflow-kit/crates/workflow-kit/examples/portable.yml"),
+        include_str!("../../../../../../workflow-kit/crates/workflow-kit/examples/reminders.yml"),
         include_str!("../../../../../fixtures/apps/cli/goals/workflow.yml"),
         include_str!("../../../../../fixtures/apps/terminal/goals/workflow.yml"),
         include_str!("../../../../../fixtures/apps/mcp/goals/workflow.yml"),

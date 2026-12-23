@@ -1,42 +1,42 @@
-[package]
-name = "canonic-driver-kit"
+[workspace]
+members = [
+    "crates/driver-kit",
+    "crates/driver-kit-core",
+    "crates/driver-kit-browser",
+    "crates/driver-kit-device",
+]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.102"
 publish = ["crates-io"]
 license-file = "LICENSE"
-description = "Browser and device sessions, actions and observations"
 repository = "https://github.com/canonic2/canonic"
-include = ["/src", "/tests", "/examples", "/docs", "/third-party", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
-[features]
-mcp = ["dep:canonic-mcp-kit"]
+[workspace.dependencies]
+canonic-driver-kit-core = { path = "crates/driver-kit-core", version = "=0.1.0" }
+canonic-driver-kit-browser = { path = "crates/driver-kit-browser", version = "=0.1.0" }
+canonic-driver-kit-device = { path = "crates/driver-kit-device", version = "=0.1.0" }
 
-[dependencies]
+canonic-mcp-kit = { path = "../mcp-kit", version = "0.34.0" }
+regex = "1.13"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
-canonic-mcp-kit = { path = "../mcp-kit", version = "0.34.0", optional = true }
-regex = "1.13"
 tokio = { version = "1.53.3", features = ["sync", "time", "rt"] }
 uuid = { version = "1.24", features = ["v4", "serde"] }
 
-[dev-dependencies]
-tokio = { version = "1.53.3", features = ["macros", "test-util"] }
-
-[[test]]
-name = "integration"
-path = "tests/integration/main.rs"
-
-[lints.rust]
+[workspace.lints.rust]
 unsafe_code = "forbid"
 unreachable_pub = "warn"
 
-[lints.rustdoc]
+[workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 mod_module_files = "warn"
