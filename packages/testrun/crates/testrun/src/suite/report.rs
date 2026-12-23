@@ -8,6 +8,25 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
 
+/// The evidence file with the text a failed check read.
+pub(crate) const ACTUAL_FILE: &str = "actual.txt";
+const RESULT_FILE: &str = "result.json";
+const SCREEN_FILE: &str = "screen.txt";
+const OUTPUT_FILE: &str = "output.txt";
+const DIFF_FILE: &str = "diff.txt";
+const TRANSCRIPT_FILE: &str = "transcript.txt";
+/// Evidence files with one fixed name, which a later run replaces.
+const EVIDENCE_FILES: &[&str] = &[
+    ACTUAL_FILE,
+    RESULT_FILE,
+    SCREEN_FILE,
+    OUTPUT_FILE,
+    DIFF_FILE,
+    TRANSCRIPT_FILE,
+];
+/// Where `result.json` lists the recordings and pictures saved beside it.
+const MEDIA_KEY: &str = "media";
+
 /// The suite summary every surface returns.
 pub(crate) fn summary(
     project: &CliProject,
@@ -66,7 +85,8 @@ pub(crate) fn summary(
 }
 
 /// Writes JUnit, CTRF, the summary and the evidence of goals that failed,
-/// need a review or took a screenshot under `dir`.
+/// need a review or took a screenshot under `dir`. Evidence an earlier run
+/// left for these goals is replaced.
 pub(crate) fn write(dir: &Path, entries: &[Entry], summary: &Value) -> Result<()> {
     let io = |error: std::io::Error| {
         Error::new(
@@ -75,6 +95,10 @@ pub(crate) fn write(dir: &Path, entries: &[Entry], summary: &Value) -> Result<()
         )
     };
     std::fs::create_dir_all(dir).map_err(io)?;
+    // Every folder is cleared before any is written: two goals can share one.
+    for entry in entries {
+        clear(&dir.join("evidence").join(slug(&entry.goal))).map_err(io)?;
+    }
     std::fs::write(dir.join("junit.xml"), junit(entries, summary)).map_err(io)?;
     std::fs::write(
         dir.join("ctrf.json"),
@@ -94,48 +118,95 @@ pub(crate) fn write(dir: &Path, entries: &[Entry], summary: &Value) -> Result<()
         }
         let evidence = dir.join("evidence").join(slug(&entry.goal));
         std::fs::create_dir_all(&evidence).map_err(io)?;
+        let media = entry.result.evidence.as_ref().map_or_else(Vec::new, media);
         let mut result = json!(entry.result);
         host_home.apply_paths_to(&mut result);
+        // Tells a later run which recordings and pictures it can replace.
+        result[MEDIA_KEY] = media.iter().map(|(name, _)| json!(name)).collect();
         std::fs::write(
-            evidence.join("result.json"),
+            evidence.join(RESULT_FILE),
             serde_json::to_vec_pretty(&result).unwrap_or_default(),
         )
         .map_err(io)?;
         for (name, content) in [
-            ("screen.txt", failure.and_then(|f| f.screen.as_ref())),
-            ("output.txt", failure.and_then(|f| f.output.as_ref())),
-            ("diff.txt", failure.and_then(|f| f.diff.as_ref())),
+            (SCREEN_FILE, failure.and_then(|f| f.screen.as_ref())),
+            (OUTPUT_FILE, failure.and_then(|f| f.output.as_ref())),
+            (DIFF_FILE, failure.and_then(|f| f.diff.as_ref())),
         ] {
             if let Some(content) = content {
                 std::fs::write(evidence.join(name), content).map_err(io)?;
             }
         }
         if let Some(kept) = &entry.result.evidence {
+            if let Some(actual) = &kept.actual {
+                std::fs::write(evidence.join(ACTUAL_FILE), actual).map_err(io)?;
+            }
             if !kept.transcript.is_empty() {
-                std::fs::write(evidence.join("transcript.txt"), &kept.transcript).map_err(io)?;
+                std::fs::write(evidence.join(TRANSCRIPT_FILE), &kept.transcript).map_err(io)?;
             }
-            for (index, cast) in kept.casts.iter().enumerate() {
-                std::fs::write(evidence.join(format!("terminal-{}.cast", index + 1)), cast)
-                    .map_err(io)?;
-            }
-            for screenshot in &kept.screenshots {
-                let name = format!("{}.png", screenshot.name);
-                std::fs::write(evidence.join(name), &screenshot.png).map_err(io)?;
-            }
+        }
+        for (name, content) in media {
+            std::fs::write(evidence.join(name), content).map_err(io)?;
         }
     }
     Ok(())
 }
 
-/// Points each review that asks about a screenshot at the file `write` puts
-/// it in. A goal that stopped before taking it leaves the review without one.
-pub(crate) fn link_screenshots(summary: &mut Value, dir: &Path, entries: &[Entry]) {
+/// The recordings and pictures of a goal, with their file names.
+fn media(evidence: &crate::goal::run::Evidence) -> Vec<(String, &[u8])> {
+    let casts = evidence.casts.iter().enumerate();
+    let casts =
+        casts.map(|(index, cast)| (format!("terminal-{}.cast", index + 1), cast.as_bytes()));
+    let pictures = evidence.screenshots.iter();
+    let pictures = pictures.map(|shot| (format!("{}.png", shot.name), shot.png.as_slice()));
+    casts.chain(pictures).collect()
+}
+
+/// Removes the evidence an earlier run wrote to `folder`, and the folder when
+/// nothing else is in it. Files the run didn't write stay.
+fn clear(folder: &Path) -> std::io::Result<()> {
+    let files = match std::fs::read_dir(folder) {
+        Ok(files) => files,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let earlier: Value = std::fs::read(folder.join(RESULT_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let media = earlier[MEDIA_KEY].as_array().cloned().unwrap_or_default();
+    let mut empty = true;
+    for file in files {
+        let file = file?;
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        let ours =
+            EVIDENCE_FILES.contains(&name.as_ref()) || media.iter().any(|kept| *kept == *name);
+        if ours && !file.file_type()?.is_dir() {
+            std::fs::remove_file(file.path())?;
+        } else {
+            empty = false;
+        }
+    }
+    if empty {
+        std::fs::remove_dir(folder)?;
+    }
+    Ok(())
+}
+
+/// Points the summary at the evidence files `write` creates: the whole text a
+/// failed check read, and the screenshot each review asks about. A goal that
+/// stopped before taking it leaves the review without one.
+pub(crate) fn link_evidence(summary: &mut Value, dir: &Path, entries: &[Entry]) {
     let goals = summary["goals"].as_array_mut().into_iter().flatten();
     for (item, entry) in goals.zip(entries) {
         let Some(kept) = &entry.result.evidence else {
             continue;
         };
         let evidence = dir.join("evidence").join(slug(&entry.goal));
+        if kept.actual.is_some() {
+            item["failure"]["actualPath"] = json!(evidence.join(ACTUAL_FILE));
+        }
         for review in item["reviews"].as_array_mut().into_iter().flatten() {
             let Some(name) = review["screenshot"].as_str() else {
                 continue;
@@ -192,6 +263,7 @@ fn failure_text(entry: &Entry) -> String {
         text.push_str(&format!("step: {}\n", failure.step));
     }
     for (label, value) in [
+        ("actual", &failure.actual),
         ("diff", &failure.diff),
         ("screen", &failure.screen),
         ("output", &failure.output),
@@ -574,7 +646,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let entries = [passed];
         let mut summary = json!({"goals":[{"reviews":entries[0].result.reviews}]});
-        link_screenshots(&mut summary, dir.path(), &entries);
+        link_evidence(&mut summary, dir.path(), &entries);
         write(dir.path(), &entries, &summary).unwrap();
         let file = dir.path().join("evidence/goals_page.md/saved.png");
         assert_eq!(std::fs::read(&file).unwrap(), b"png");
@@ -588,6 +660,72 @@ mod tests {
                 .get("screenshotPath")
                 .is_none()
         );
+    }
+
+    /// A reused report directory holds only the latest evidence of the goals
+    /// that ran, and keeps files Testrun didn't write.
+    #[test]
+    fn a_reused_report_replaces_earlier_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |goal: &str| dir.path().join("evidence").join(slug(goal));
+        let failed = |goal: &str| {
+            let failure = Failure {
+                output: Some("earlier".into()),
+                screen: Some("earlier".into()),
+                ..Failure::default()
+            };
+            let mut entry = entry(goal, "failed", Some(failure));
+            entry.result.evidence = Some(crate::goal::run::Evidence {
+                transcript: "earlier".into(),
+                actual: Some("earlier".into()),
+                casts: vec!["{}".into()],
+                screenshots: vec![crate::goal::run::browser::Screenshot {
+                    name: "failure".into(),
+                    png: b"png".to_vec(),
+                }],
+                ..Default::default()
+            });
+            entry
+        };
+        let run = |entries: &[Entry]| write(dir.path(), entries, &json!({})).unwrap();
+        run(&[
+            failed("goals/a.md"),
+            failed("goals/b.md"),
+            failed("goals/other.md"),
+            failed("goals/noted.md"),
+        ]);
+        for name in ["comparison.png", "notes.txt", "terminal-manual.cast"] {
+            std::fs::write(folder("goals/noted.md").join(name), "mine").unwrap();
+        }
+
+        let mut review = entry("goals/a.md", "review", None);
+        review.result.evidence = Some(crate::goal::run::Evidence {
+            transcript: "latest".into(),
+            ..Default::default()
+        });
+        run(&[
+            review,
+            entry("goals/b.md", "passed", None),
+            entry("goals/noted.md", "passed", None),
+        ]);
+        let files = |goal: &str| {
+            let mut names: Vec<String> = std::fs::read_dir(folder(goal))
+                .unwrap()
+                .map(|file| file.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(files("goals/a.md"), ["result.json", "transcript.txt"]);
+        let transcript = folder("goals/a.md").join("transcript.txt");
+        assert_eq!(std::fs::read_to_string(transcript).unwrap(), "latest");
+        assert!(!folder("goals/b.md").exists());
+        assert_eq!(
+            files("goals/noted.md"),
+            ["comparison.png", "notes.txt", "terminal-manual.cast"]
+        );
+        // A goal this run left out keeps its evidence.
+        assert_eq!(files("goals/other.md").len(), 7);
     }
 
     #[test]

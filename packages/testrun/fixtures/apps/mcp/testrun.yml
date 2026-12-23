@@ -4,6 +4,10 @@ projects:
     root: .
     kind: cli
     cli:
+      binaries:
+        node:
+          path: node
+          path_lookup: true
       fixtures:
         source:
           tree: .

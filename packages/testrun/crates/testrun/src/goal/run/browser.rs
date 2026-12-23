@@ -723,10 +723,15 @@ impl Runner<'_> {
     }
 
     fn select(&mut self, line: usize, name: &str) -> Step0 {
-        let program = self.session.as_ref().map(|session| session.kind.name());
-        if program == Some(name) {
-            self.browsers.select_program();
-            self.devices.current = None;
+        let program = self
+            .programs
+            .iter()
+            .map(|program| program.session.kind)
+            .find(|kind| kind.name() == name);
+        if let Some(kind) = program {
+            // `exit` reads the selected program from here on.
+            self.settle_exit()?;
+            self.select_program(kind);
         } else if self.browsers.pages.contains_key(name) {
             self.browsers.current = Some(name.to_owned());
             self.devices.current = None;

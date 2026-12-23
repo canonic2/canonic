@@ -339,7 +339,7 @@ fn parse_words(goal: &mut Goal, line: usize, words: &[Word]) -> Result<(), Synta
             && !goal.steps.iter().any(|step| step.kind.starts(name))
         {
             return Err(error(format!(
-                "nothing named `{name}` starts before this step; open a page `as {name}`, or use `on terminal` after a `terminal` step"
+                "nothing named `{name}` starts before this step; open a page `as {name}`, or use `on terminal` or `on mcp` after that step"
             )));
         }
         StepKind::Page(step)

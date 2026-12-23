@@ -312,6 +312,25 @@ running over Streamable HTTP. Every exchange must succeed unless a
 asserts a message the server sent on its own, and `answer accept JSON`,
 `answer decline` or `answer cancel` answers the server's next elicitation.
 
+The session stays open while the goal uses a terminal, so you can approve
+something at a prompt and then check it over MCP:
+
+```text
+mcp acme mcp serve
+call request_access '{"name":"Ada"}'
+terminal acme review
+wait text 'Allow Ada?'
+type y
+press Enter
+wait exit 0
+call list_members
+result contains Ada
+```
+
+A goal has one terminal and one MCP session at a time. Another `terminal` step
+closes the earlier terminal, and another `mcp` step ends the earlier session
+and starts a new one.
+
 ## Test a page in a browser
 
 `open` starts a browser and loads a page. The steps after it use what a person
@@ -386,9 +405,17 @@ on owner
 expect text 'New request'
 ```
 
-A page without `as` is called `browser`. `on terminal` and `on mcp` return to
-the program. `click`, `press` and `close` act on whichever you used last; steps
-such as `wait`, `type` and `screen` always use the program.
+A page without `as` is called `browser`. `on terminal` and `on mcp` switch to
+the terminal or the MCP server. What you started or switched to last decides
+where these steps go:
+
+| Steps | Use |
+| --- | --- |
+| `close` | The current page, app, terminal or MCP server |
+| `click`, `press` | The current page or app, otherwise the terminal |
+| `wait`, `signal`, `exit`, `stdout`, `stderr`, `output` | The terminal or MCP server you started or switched to last; after `run`, `exit` and the output checks read that command |
+| `type`, `paste`, `resize`, `screen` | Always the terminal |
+| `list`, `call`, `request`, `answer`, `expect notification` | Always the MCP server |
 
 ### Follow a new tab or popup
 
@@ -701,6 +728,14 @@ changed and removed files, findings, leftovers, the output transcript and
 terminal recordings. Evidence is redacted like compared output, and no
 evidence file or finding shows your home directory: paths under it appear as
 `[HOST_HOME]`. The summary names the shard only when you ran one.
+
+When a `contains`, `matches` or `empty` check fails, `actual` in the failure
+shows the text it read. For a long text it shows the start and the end, and
+`actualPath` names the evidence file with up to 1 MiB of it.
+
+You can use the same report directory again. Each run replaces the reports and
+the evidence of the goals it ran. Evidence of goals it didn't run stays, and so
+do files you added.
 
 Goals are reported by their path relative to the project root, whether you
 named them relatively or with an absolute path, so the baseline matches
