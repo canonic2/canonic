@@ -52,6 +52,8 @@ pub(crate) const VERIFIED_MAIN_CHECKOUT: &str = "verified_main_checkout";
 /// `argument_paths` selections that resolve a linked worktree's Git file and
 /// accept repository folders in a verified main checkout.
 pub(crate) const ARGUMENT_PATH_GIT_FILE: &str = "argument-path-git-file-v1";
+/// `argument_paths` selections that resolve from the folder another option names.
+pub(crate) const ARGUMENT_PATH_FOLDER: &str = "argument-path-folder-v1";
 
 /// An unmet requirement branch never grants what its requirement guards.
 pub(crate) fn validate_unmet(decision: Decision) -> Result<(), Error> {
@@ -860,6 +862,9 @@ fn argument_path_capabilities(value: &Value, result: &mut BTreeSet<String>) {
     }
     if operands.get("accept").is_some() || any_child_has_key(options, "accept") {
         result.insert(ARGUMENT_PATH_GIT_FILE.into());
+    }
+    if operands.get("relative_to").is_some() || any_child_has_key(options, "relative_to") {
+        result.insert(ARGUMENT_PATH_FOLDER.into());
     }
 }
 

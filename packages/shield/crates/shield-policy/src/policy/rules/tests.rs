@@ -410,6 +410,230 @@ fn argument_paths_validate_declared_values_and_do_not_claim_runtime_footprints()
     assert!(document(&[row]).is_err());
 }
 
+/// Allows `acme` when its paths, resolved from `--cwd` or `-d`, are in the project.
+fn folder_rule() -> Value {
+    let inside = json!({"path":{"within":{"root":"project"}}});
+    let from_folder = json!({"path":{"within":{"root":"project"}},"relative_to":["--cwd","-d"]});
+    json!({"id":"folder","decision":"allow",
+        "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}},
+        "requirements":{"argument_paths":{
+            "grammar":{"kind":"options","prefix":[],"flags":[],"values":["--cwd","-d","--config"],"operands":true,
+                "unknown_options":"refuse"},
+            "options":{"--cwd":inside,"-d":inside,"--config":from_folder},
+            "operands":from_folder}},
+        "on_unmet":{"decision":"ask"}})
+}
+
+#[test]
+fn argument_paths_resolve_from_the_folder_another_option_names() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("packages/example")).unwrap();
+    let absolute = root.join("acme.config.mjs").to_str().unwrap().to_owned();
+    let folder = root.join("packages/example").to_str().unwrap().to_owned();
+    let evaluator = prepared(vec![folder_rule()]);
+    let mut request = Request {
+        executable: "acme".into(),
+        arguments: vec![],
+        cwd: root.to_string_lossy().into_owned(),
+        project: root.to_string_lossy().into_owned(),
+    };
+    for (arguments, expected) in [
+        (
+            vec![
+                "--cwd",
+                "packages/example",
+                "--config",
+                "../../acme.config.mjs",
+            ],
+            Decision::Allow,
+        ),
+        (
+            vec!["--config=../../acme.config.mjs", "-d", &folder],
+            Decision::Allow,
+        ),
+        (
+            vec!["--cwd=packages/example", "../../notes.txt"],
+            Decision::Allow,
+        ),
+        (
+            vec!["--cwd=packages/example", "--config", &absolute],
+            Decision::Allow,
+        ),
+        (vec!["--config", "acme.config.mjs"], Decision::Allow),
+        // Outside the project from that folder, or from the request's.
+        (
+            vec![
+                "--cwd=packages/example",
+                "--config",
+                "../../../acme.config.mjs",
+            ],
+            Decision::Ask,
+        ),
+        (
+            vec!["--cwd=packages/example", "../../../notes.txt"],
+            Decision::Ask,
+        ),
+        (vec!["--config", "../../acme.config.mjs"], Decision::Ask),
+        // The folder option keeps its own check.
+        (vec!["--cwd", "..", "--config", &absolute], Decision::Ask),
+        // Tools differ on which folder applies.
+        (
+            vec![
+                "--cwd=packages",
+                "-d",
+                "packages/example",
+                "--config",
+                "acme.config.mjs",
+            ],
+            Decision::Ask,
+        ),
+        (
+            vec![
+                "--cwd=packages",
+                "--cwd=packages",
+                "--config",
+                "acme.config.mjs",
+            ],
+            Decision::Ask,
+        ),
+        (vec!["--cwd=", "--config", "acme.config.mjs"], Decision::Ask),
+    ] {
+        request.arguments = arguments.iter().map(|word| (*word).into()).collect();
+        assert_eq!(
+            evaluator.evaluate(&request).unwrap().decision,
+            expected,
+            "{arguments:?}"
+        );
+    }
+}
+
+#[test]
+fn argument_path_folders_need_their_capability_and_a_grammar_that_finds_them() {
+    let row = folder_rule();
+    let mut source = document(std::slice::from_ref(&row)).unwrap();
+    assert!(
+        source["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("argument-path-folder-v1"))
+    );
+    source["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|capability| capability != "argument-path-folder-v1");
+    source["rules"] = json!([row]);
+    let error = CustomRules::from_yaml(&source.to_string()).err().unwrap();
+    assert!(
+        error.to_string().contains("argument-path-folder-v1"),
+        "{error}"
+    );
+    for (pointer, value) in [
+        ("/options/--config/relative_to", json!([])),
+        ("/options/--config/relative_to", json!("--cwd")),
+        ("/options/--config/relative_to", json!(["--cwd", "--cwd"])),
+        ("/options/--config/relative_to", json!(["--folder"])),
+        ("/options/--config/relative_to", json!(["--config"])),
+        (
+            "/options/--cwd",
+            row["requirements"]["argument_paths"]["options"]["--config"].clone(),
+        ),
+        ("/grammar/unknown_options", json!("skip")),
+        // A prefix word could take the folder option before it is parsed.
+        ("/grammar/prefix", json!([{"glob":"*"}])),
+        ("/grammar/prefix", json!(["--cwd=.."])),
+    ] {
+        let mut invalid = row.clone();
+        *invalid["requirements"]["argument_paths"]
+            .pointer_mut(pointer)
+            .unwrap() = value.clone();
+        assert!(document(&[invalid]).is_err(), "{pointer}: {value}");
+    }
+    // The folder needs its own check.
+    let mut unchecked = row;
+    unchecked["requirements"]["argument_paths"]["options"]
+        .as_object_mut()
+        .unwrap()
+        .remove("-d");
+    assert!(document(&[unchecked]).is_err());
+}
+
+#[test]
+fn argument_paths_apply_makes_directory_options_once() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("sub/sub")).unwrap();
+    let inside = json!({"path":{"within":{"root":"project"}}});
+    let evaluator = prepared(vec![json!({"id":"make","decision":"allow",
+        "conditions":{"domain":"argv","executable":"make","arguments":{"kind":"any"}},
+        "requirements":{"argument_paths":{
+            "grammar":{"kind":"options","prefix":[],"flags":[],"values":["-C","--directory","-f"],"operands":false},
+            "options":{"-C":inside,"--directory":inside,
+                "-f":{"path":{"within":{"root":"project"}},"relative_to":["-C","--directory"]}}}},
+        "on_unmet":{"decision":"ask"}})]);
+    for (arguments, expected) in [
+        (vec!["-C", "sub", "-f", "../Makefile"], Decision::Allow),
+        (
+            vec!["-C", "sub", "--directory=sub", "-f", "../../Makefile"],
+            Decision::Allow,
+        ),
+        (vec!["-C", "sub", "-f", "../../Makefile"], Decision::Ask),
+        (
+            vec!["--directory=sub", "-f", "../../Makefile"],
+            Decision::Ask,
+        ),
+    ] {
+        let request = Request {
+            executable: "make".into(),
+            arguments: arguments.iter().map(|word| (*word).into()).collect(),
+            cwd: root.to_string_lossy().into_owned(),
+            project: root.to_string_lossy().into_owned(),
+        };
+        assert_eq!(
+            evaluator.evaluate(&request).unwrap().decision,
+            expected,
+            "{arguments:?}"
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn argument_paths_check_a_linked_folder_both_ways_a_tool_may_join_it() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("a/b/c")).unwrap();
+    std::os::unix::fs::symlink(root.join("a/b/c"), root.join("link")).unwrap();
+    let inside = json!({"path":{"within":{"root":"project"}}});
+    let evaluator = prepared(vec![json!({"id":"linked","decision":"allow",
+        "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}},
+        "requirements":{"argument_paths":{
+            "grammar":{"kind":"options","prefix":[],"flags":[],"values":["--cwd","--config"],"operands":false},
+            "options":{"--cwd":inside,
+                "--config":{"path":{"within":{"root":"project"}},"relative_to":["--cwd"]}}}},
+        "on_unmet":{"decision":"ask"}})]);
+    for (config, expected) in [
+        ("acme.config.mjs", Decision::Allow),
+        ("../acme.config.mjs", Decision::Allow),
+        // Following the link stays inside; joining as text leaves the project.
+        ("../../acme.config.mjs", Decision::Ask),
+    ] {
+        let request = Request {
+            executable: "acme".into(),
+            arguments: ["--cwd", "link", "--config", config]
+                .map(str::to_owned)
+                .to_vec(),
+            cwd: root.to_string_lossy().into_owned(),
+            project: root.to_string_lossy().into_owned(),
+        };
+        assert_eq!(
+            evaluator.evaluate(&request).unwrap().decision,
+            expected,
+            "{config}"
+        );
+    }
+}
+
 #[test]
 fn fallback_requirements_never_outrank_their_packs_regular_rules() {
     let root = assert_fs::TempDir::new().unwrap();

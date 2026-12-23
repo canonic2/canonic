@@ -445,17 +445,23 @@ fn argument_paths(
         directory = Some(path);
     }
     // Make processes every directory switch before it uses the other paths.
-    let mut check_from_final_directory = |path: Option<&str>, selection: &Value| {
-        if let Some(base) = &directory {
-            let path = path.and_then(|path| super::directories::literal_path(base, path));
-            check(path.as_deref().and_then(Path::to_str), Some(selection))
-        } else {
-            check(path, Some(selection))
+    let mut check_from_folder = |path: Option<&str>, selection: &Value| {
+        // Chained directory options already set the base.
+        let records = parsed.records.iter().filter(|record| !chains(&record.name));
+        let base = directory.as_deref();
+        let Some(paths) = resolved_paths(path, selection, records, cwd, base) else {
+            return check(None, Some(selection));
+        };
+        for path in &paths {
+            if let Some(code) = check(Some(path), Some(selection))? {
+                return Ok(Some(code));
+            }
         }
+        Ok(None)
     };
     for record in parsed.records.iter().filter(|record| !chains(&record.name)) {
         if let Some(selection) = options.get(&record.name)
-            && let Some(code) = check_from_final_directory(record.value.as_deref(), selection)?
+            && let Some(code) = check_from_folder(record.value.as_deref(), selection)?
         {
             return Ok(Some(code));
         }
@@ -465,12 +471,69 @@ fn argument_paths(
             let Some(operand) = operand else {
                 return Ok(Some("argument_mismatch"));
             };
-            if let Some(code) = check_from_final_directory(Some(operand), selection)? {
+            if let Some(code) = check_from_folder(Some(operand), selection)? {
                 return Ok(Some(code));
             }
         }
     }
     Ok(unknown.then_some("evidence_unavailable"))
+}
+
+/// The paths an argument may name, all of which have to pass, or `None` when
+/// its folder is unknown. The folder comes from an option in the selection's
+/// `relative_to`, or from the final `directory` of chained options.
+fn resolved_paths<'a>(
+    path: Option<&str>,
+    selection: &Value,
+    records: impl Iterator<Item = &'a argument_rules::Record>,
+    cwd: &Path,
+    directory: Option<&Path>,
+) -> Option<Vec<String>> {
+    let path = path?;
+    let folder = if Path::new(path).is_absolute() {
+        None
+    } else {
+        named_folder(&selection["relative_to"], records, directory.unwrap_or(cwd)).ok()?
+    };
+    let Some(base) = folder.as_deref().or(directory) else {
+        return Some(vec![path.to_owned()]);
+    };
+    let joined = super::directories::literal_path(base, path)?;
+    let joined = joined.to_str()?;
+    let mut paths = vec![joined.to_owned()];
+    // Joining as text drops `..` before following links. Tools do either.
+    if folder.is_some() {
+        let text = super::directories::lexical(joined);
+        if text != Path::new(joined) {
+            paths.push(text.to_str()?.to_owned());
+        }
+    }
+    Some(paths)
+}
+
+/// The folder set by the one option in `names` a command uses, resolved from
+/// `base`. Tools differ on which of several folders applies, so a repeated
+/// option is an error, as is a folder that isn't a plain path.
+fn named_folder<'a>(
+    names: &Value,
+    records: impl Iterator<Item = &'a argument_rules::Record>,
+    base: &Path,
+) -> Result<Option<std::path::PathBuf>, ()> {
+    let Some(names) = names.as_array() else {
+        return Ok(None);
+    };
+    let mut used = records.filter(|record| names.iter().any(|name| *name == record.name));
+    match (used.next(), used.next()) {
+        (None, _) => Ok(None),
+        (Some(record), None) => record
+            .value
+            .as_deref()
+            .and_then(|folder| super::directories::literal_path(base, folder))
+            .filter(|folder| folder.is_absolute())
+            .map(Some)
+            .ok_or(()),
+        _ => Err(()),
+    }
 }
 
 /// Every operand, or one entry per `operand_indices` index: `None` when absent.

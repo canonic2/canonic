@@ -427,6 +427,35 @@ in the grammar when one must be supplied. These checks do not constrain implicit
 configuration, build scripts, imports or runtime file access. The rule still
 needs its own execution decision and `on_unmet` branch.
 
+Relative paths resolve from the folder the command runs in. For a tool that
+resolves them from a folder another option names, list that option and its
+aliases in `relative_to`. This requires `argument-path-folder-v1`. Here
+`acme --cwd packages/example --config ../../acme.config.mjs` reads a file at the
+project root:
+
+```yaml
+argument_paths:
+  grammar:
+    kind: options
+    prefix: []
+    flags: []
+    values: [--cwd, -d, --config]
+    operands: false
+  options:
+    --cwd: {path: {within: {root: project}}}
+    -d: {path: {within: {root: project}}}
+    --config:
+      path: {within: {root: project}}
+      relative_to: [--cwd, -d]
+```
+
+Each listed option needs its own path check, as above, without `relative_to`.
+The grammar must refuse unknown options, and its prefix can only hold literal
+words that are not options. A relative path stays unverified when the command
+uses more than one listed option, or when the folder isn't a plain path. If the
+folder is a link, the path has to pass whether the tool follows the link before
+or after it applies `..`.
+
 With `argument-path-indices-v1`, add `operand_indices: [0]` beside `operands`
 to check only the first parsed positional operand, such as the script in
 `node FILE status`. Indices are zero-based after prefix and option parsing;
