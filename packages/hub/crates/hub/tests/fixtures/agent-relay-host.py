@@ -264,6 +264,14 @@ elif kind == "codex":
         wait_for_operator("report")
         report("progress", "tests pass")
         wait_for_operator(kind)
+    if prompt == "Leave a report":
+        review = pathlib.Path(os.environ["HUB_ARTIFACTS_DIR"], "review.md")
+        review.write_text("No findings")
+        send({"method": "item/completed", "params": {"threadId": "fixture-thread", "turnId": turn_id,
+             "item": {"type": "agentMessage", "text": str(review)}}})
+        send({"method": "turn/completed", "params": {"threadId": "fixture-thread",
+             "turn": {"id": turn_id, "status": "completed"}}})
+        sys.exit(0)
     if prompt == "Work until released":
         pathlib.Path("relay-turn-started").touch()
         wait_for_operator(kind)

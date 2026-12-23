@@ -594,6 +594,12 @@ fn stage_shell_secrets(
 }
 
 fn command_environment(plan: &mut Plan, input: &AdHoc) -> Result<()> {
+    // An agent's temporary folder is gone once it ends; this one is not.
+    let artifacts = input
+        .agent_kind
+        .is_some()
+        .then(|| crate::workspaces::project::prepare_artifacts(&plan.checkout.path))
+        .transpose()?;
     let environment = &mut plan
         .services
         .get_mut("command")
@@ -602,6 +608,12 @@ fn command_environment(plan: &mut Plan, input: &AdHoc) -> Result<()> {
         .environment;
     shield::strip_launch_environment(environment);
     environment.insert("HUB_EXECUTION_ID".into(), input.request_id.clone());
+    if let Some(artifacts) = artifacts {
+        environment.insert(
+            "HUB_ARTIFACTS_DIR".into(),
+            artifacts.to_string_lossy().into(),
+        );
+    }
     if environment
         .iter()
         .map(|(key, value)| key.len() + value.len() + 2)

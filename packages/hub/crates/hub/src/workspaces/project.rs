@@ -16,6 +16,9 @@ pub(crate) const STATE: &str = ".hub/local/state";
 /// A workspace link, relative to its checkout.
 const LINK: &str = ".hub/local/workspace.json";
 const LINK_VERSION: u32 = 1;
+/// Where a checkout's agents keep files for others, relative to the checkout.
+#[cfg(unix)]
+const ARTIFACTS: &str = ".hub/local/artifacts";
 /// Characters of the project ID in its endpoint directory name.
 #[cfg(unix)]
 const ENDPOINT_ID: usize = 16;
@@ -336,6 +339,26 @@ pub(crate) fn ensure_unlinked_elsewhere(checkout: &Path, project_root: &Path) ->
         .context
         .insert("project".into(), serde_json::json!(linked));
     Err(error)
+}
+
+/// Creates and returns `checkout`'s artifacts folder. It is part of the
+/// checkout, so agents may write there without another grant, and it lasts as
+/// long as the checkout does.
+#[cfg(unix)]
+pub(crate) fn prepare_artifacts(checkout: &Path) -> Result<PathBuf> {
+    let folder = Path::new(ARTIFACTS);
+    crate::integrations::mcp_project::prepare_local(checkout)
+        .and_then(|()| crate::integrations::mcp_project::ensure_directory(checkout, folder))
+        .map_err(|error| {
+            Error::new(
+                "workspace_artifacts",
+                format!(
+                    "Hub could not prepare {} for the agent's handoff files: {error}. .hub/local must be a folder only you can access, with a .gitignore of *, and artifacts a folder inside it; correct that and start the agent again",
+                    checkout.join(folder).display()
+                ),
+            )
+        })?;
+    Ok(checkout.join(folder))
 }
 
 /// Deletes `checkout`'s link when it names `workspace_id`; a missing link or
@@ -699,6 +722,33 @@ mod tests {
         for folder in [linked, &base] {
             assert_eq!(locate(folder, true).unwrap(), Location::at(folder.clone()));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_artifacts_folder_is_private_ignored_and_never_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().canonicalize().unwrap();
+        let folder = prepare_artifacts(&checkout).unwrap();
+        assert_eq!(folder, checkout.join(".hub/local/artifacts"));
+        let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let ignore = std::fs::read(checkout.join(".hub/local/.gitignore")).unwrap();
+        assert_eq!(ignore, b"*\n");
+        // Another launch keeps what is there.
+        std::fs::write(folder.join("review.md"), "No findings").unwrap();
+        prepare_artifacts(&checkout).unwrap();
+        assert!(folder.join("review.md").exists());
+
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(temp.path(), &folder).unwrap();
+        let error = prepare_artifacts(&checkout).unwrap_err();
+        assert_eq!(error.code, "workspace_artifacts");
+        assert!(
+            error.message.contains(folder.to_str().unwrap()),
+            "{error:?}"
+        );
     }
 
     #[test]

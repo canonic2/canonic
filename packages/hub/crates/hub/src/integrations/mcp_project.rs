@@ -225,7 +225,8 @@ pub(crate) fn checked(root: &Path, relative: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn ensure_directory(root: &Path, relative: &Path) -> Result<()> {
+/// Creates the missing folders of `relative` under `root`, owner-private.
+pub(crate) fn ensure_directory(root: &Path, relative: &Path) -> Result<()> {
     let mut current = PathBuf::new();
     for part in relative.components() {
         current.push(part);

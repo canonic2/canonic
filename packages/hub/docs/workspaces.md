@@ -519,7 +519,7 @@ Type the workspace's address to confirm. By default it deletes:
 
 | Resource | Deleted when |
 | --- | --- |
-| Managed checkout folder | Hub can verify ownership and the checkout has no worktree lock, tracked edits, or untracked files outside Git's ignore rules. Ignored files such as a workspace `.env` are deleted along with the folder. |
+| Managed checkout folder | Hub can verify ownership and the checkout has no worktree lock, tracked edits, or untracked files outside Git's ignore rules. Ignored files such as a workspace `.env` and the [files agents handed over](agents.md#keep-files-an-agent-hands-over) are deleted along with the folder. |
 | Branches the workspace created | The source HEAD or a fetched remote default includes the changes, or a remote-tracking branch contains the tip. No worktree will have it checked out after removal. |
 | Data, temporary files, named volumes and finished command history | They belong to this workspace's receipts |
 
