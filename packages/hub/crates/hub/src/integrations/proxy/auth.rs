@@ -20,7 +20,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use ureq::tls::{Certificate, RootCerts};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -66,15 +65,11 @@ impl Controller {
         let directory = home.dir().join("state/proxy");
         home.private_dir(&directory)?;
         let lock = directory.join(format!("{credential}.lock"));
-        let roots = match ca {
-            Some(path) => RootCerts::from([Certificate::from_pem(&std::fs::read(path)?)?]),
-            None => RootCerts::WebPki,
-        };
         let http = Http::with_tls(
             WAIT,
             "Hub",
             "hub",
-            crate::integrations::tls::ureq().root_certs(roots).build(),
+            crate::integrations::tls::proxy(ca)?,
             false,
         );
         Ok(Self {
