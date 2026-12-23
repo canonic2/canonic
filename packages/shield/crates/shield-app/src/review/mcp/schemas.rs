@@ -912,10 +912,11 @@ fn rule_inventory() -> Vec<Definition> {
         ),
         (
             "policy_evaluate",
-            "Preview a request's policy decision without executing or authorizing it",
+            "Preview what a hook would decide for a request, without executing or authorizing it",
             || {
                 object(
-                    json!({"input":input(),"context":context(),"candidate_id":id()}),
+                    json!({"input":input(),"context":context(),"candidate_id":id(),
+                        "details":{"type":"boolean","description":"Return the full evaluation, with pack inventory and shell analysis"}}),
                     &["input", "context"],
                 )
             },

@@ -153,6 +153,65 @@ fn policy_propose_checks_command_environment_in_both_shell_forms() {
     assert_eq!(checkpoint().policy_revision, before);
 }
 
+#[test]
+fn policy_propose_counts_shell_fetches_a_web_rule_allows() {
+    let (root, context, connection) = fixture();
+    let rule = json!({"id":"allow-registry","decision":"allow","conditions":{"domain":"web",
+        "action":"fetch","method":{"one_of":["GET","HEAD"]},
+        "url":{"schemes":["https"],"hosts":["registry.example.com"]},
+        "request_fields":{"/client":{"exact":"shell"},"/redirects":{"exact":"none"}}}});
+    let check = |input: Value, expected: &str| json!({"input":input,"context":{"cwd":root.path()},"expected":expected});
+    let shell = |source: &str, expected: &str| {
+        check(
+            json!({"kind":"shell","source":source,"dialect":"bash","original_input":{}}),
+            expected,
+        )
+    };
+    let propose = |checks: Value| {
+        invoke(
+            &context,
+            &connection,
+            "policy_propose",
+            json!({"change":{"kind":"rule_add","rule":rule},"command_checks":checks}),
+        )
+    };
+    let boundary = shell("curl -s https://other.example.com/", "ask");
+    let proposed = propose(json!([
+        shell("curl -s https://registry.example.com/one", "allow"),
+        shell("curl -I https://registry.example.com/two", "allow"),
+        boundary,
+    ]));
+    assert_eq!(proposed["data"]["status"], "pending", "{proposed}");
+
+    // Two spellings of one command are still one vector.
+    let repeated = propose(json!([
+        shell("curl -s https://registry.example.com/one", "allow"),
+        shell("curl -s 'https://registry.example.com/one'", "allow"),
+        boundary,
+    ]));
+    assert!(
+        repeated["error"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("two different allowed argument vectors")),
+        "{repeated}"
+    );
+
+    let argv = |path: &str| {
+        check(
+            json!({"kind":"argv","executable":"curl","original_input":{},
+                "arguments":["-s", format!("https://registry.example.com/{path}")]}),
+            "allow",
+        )
+    };
+    let refused = propose(json!([argv("one"), argv("two"), boundary]));
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("Use a Bash or POSIX shell sample")),
+        "{refused}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn policy_propose_checks_absolute_executables_and_explicit_environment() {
@@ -321,11 +380,11 @@ fn policy_propose_reports_the_deciding_pack_without_a_superseded_shell_requireme
             "input":preview["input"],"context":preview["context"]
         }),
     );
-    let selected = report["data"]["explanation"]["matches"]
+    let selected = report["data"]["rules"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|rule| rule["rule_id"] == "inspect" && rule["applied"] == true)
+        .find(|rule| rule["rule_id"] == "inspect")
         .unwrap();
     let owner = selected["rule_ref"]["pack_selector"]
         .as_str()
@@ -542,15 +601,13 @@ fn reported_node_options_ask_takes_precedence_over_trusted_bash_allow() {
                 "context":{"cwd":context.project_root,"environment":{"NODE_OPTIONS":reported}}}),
         );
         assert_eq!(result["data"]["decision"], decision, "{result}");
-        let matches = result["data"]["explanation"]["matches"]
+        let matches = result["data"]["rules"]
             .as_array()
             .expect("argv match evidence");
         assert!(
-            matches.iter().any(|row| {
-                row["rule_id"] == applied_rule
-                    && row["decision"] == decision
-                    && row["applied"] == true
-            }),
+            matches
+                .iter()
+                .any(|row| { row["rule_id"] == applied_rule && row["decision"] == decision }),
             "{result}"
         );
     }

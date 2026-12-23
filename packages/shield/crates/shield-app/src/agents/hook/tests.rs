@@ -5781,7 +5781,6 @@ fn native_shell_rules_match_complete_input_like_mcp_diagnostics() {
             &|| Ok(()),
         );
         assert_eq!(diagnostic["data"]["decision"], "deny", "{diagnostic}");
-        assert_eq!(diagnostic["data"]["explanation"]["decision"], "deny");
         let mut host = json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"exact","session_id":"test","cwd":root.path(),"tool_input":original});
         assert_eq!(
             translate(root.path(), "codex", &serde_json::to_vec(&host).unwrap())["hookSpecificOutput"]
@@ -6176,7 +6175,7 @@ fn gate_inspection_of_project_policy_uses_read_effects_in_both_hooks() {
             "policy_evaluate",
             &json!({"input":{"kind":"shell","source":source,
                 "dialect":"posix",
-                "original_input":{"command":source}}, "context":{"cwd":cwd}}),
+                "original_input":{"command":source}}, "context":{"cwd":cwd},"details":true}),
             &|| Ok(()),
         )["data"]
             .clone()
@@ -6336,11 +6335,11 @@ fn explicit_policy_keeps_scope_permissions_passive_and_asks_for_selected_effects
     );
     assert_eq!(diagnostic["data"]["decision"], "ask", "{diagnostic}");
     assert!(
-        diagnostic["data"]["explanation"]["matches"]
+        diagnostic["data"]["rules"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|rule| { rule["rule_id"] == "review-policy-edit" && rule["applied"] == true }),
+            .any(|rule| rule["rule_id"] == "review-policy-edit"),
         "{diagnostic}"
     );
     let ask = claude_session_call(&root, source, "explicit-fixture", Some(&token));
@@ -7431,7 +7430,7 @@ fn compound_interpreter_guidance_matches_native_hooks_and_policy_evaluate() {
         } else {
             assert!(action.is_none(), "{diagnostic}");
             assert!(
-                diagnostic["data"]["explanation"]["guidance"][0]["message"]
+                diagnostic["data"]["guidance"][0]["message"]
                     .as_str()
                     .is_some_and(|message| message.contains("cannot inspect the code")),
                 "{diagnostic}"
@@ -7486,7 +7485,7 @@ fn trusted_pipeline_stage_and_environment_preview_match_native_hooks() {
     assert_eq!(preview(json!({}))["data"]["decision"], "allow");
     let unreported = preview(Value::Null);
     assert_eq!(unreported["data"]["decision"], "ask", "{unreported}");
-    let message = unreported["data"]["explanation"]["guidance"][0]["message"]
+    let message = unreported["data"]["guidance"][0]["message"]
         .as_str()
         .unwrap_or_default();
     for fragment in ["`NODE_OPTIONS`", "reported no environment"] {

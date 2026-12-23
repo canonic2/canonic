@@ -404,6 +404,9 @@ pub enum PolicyCommand {
         /// The current policy by default; select a proposal's instead.
         #[arg(long)]
         proposal_id: Option<String>,
+        /// Return the full evaluation, with pack inventory and shell analysis.
+        #[arg(long)]
+        details: bool,
     },
     /// Compare the current policy with a proposal's, or a proposal's two sides, without changing anything.
     Compare {

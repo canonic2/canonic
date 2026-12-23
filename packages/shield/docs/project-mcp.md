@@ -1023,8 +1023,10 @@ different allowed argument vectors and one Ask or Deny boundary. When every Allo
 rule in the proposal has `exact` arguments, and it adds, updates or configures no
 pack, one allowed vector is enough; fill the other samples with boundaries. Samples
 that can't meet this are refused before preparation starts. A shell sample
-contributes its child argument vector when one command's assignments are
-covered by a [command environment rule](policy-rules.md#allow-explicit-environment-assignments).
+contributes the arguments of its only command, or of the one command whose
+assignments a [command environment rule](policy-rules.md#allow-explicit-environment-assignments)
+covers. Web rules decide `curl` and `wget` only in shell samples, so use those
+to check a web fetch rule.
 Use `input.kind: shell` with `source`, `dialect` and `original_input` to test
 both literal prefix assignments and `env` launches. `context.environment`
 describes inherited environment for predicates that use it. For an executable
@@ -1115,6 +1117,22 @@ project or, for a command, in an approved write path, one of the project's Hub
 worktrees or the enrolled agent's temporary folder, where agent hooks also
 decide commands.
 
+For shell and file input, the preview also applies the fixed protections an
+agent hook applies after policy, such as the review of reads from the agent's
+own settings folder. When one overrides the rules, `data.decision` is what the
+hook would decide, and `data.protection` holds:
+
+- `code`: the [refusal code](hook-refusal-codes.md#files-and-git) the hook uses.
+- `decision`: `ask` when a person can approve the request, `deny` when the hook
+  refuses it.
+- `policy_decision`: what the rules alone decide.
+- `group`: the kind of path the request reaches, when Shield can name it.
+
+A rule can't change these results. The preview assumes the conversation's
+default [session mode](session-modes.md), and checks a recursive file request
+as a search of file contents. `policy_compare` and `command_checks` test the
+rules alone.
+
 `data.next_action` warns when a preview can't match the live hook:
 
 - `context.cwd` is in another Shield project. The preview applies this
@@ -1165,8 +1183,14 @@ write access path outside it, where commands are decided as in the project.
 Supply the environment available for the request you are investigating. The result depends on that project's
 active policy; `git status` is not universally allowed.
 
-Read `data.decision` for the policy result and the returned matching-rule and
-requirement evidence for its explanation. Keep `candidate_id` if you want to
+Read `data.decision` for the result. `rules` lists the rules that decided it,
+`competing_rules` the other matching rules, `unmet_requirements` the checks that
+failed, and `guidance` what a rule's author suggests instead. When the rules
+decide anything but Allow, `summary` explains it in a sentence or two. Shell
+input adds `commands`, with the same fields for each command or file effect. Lists hold up to 8 entries,
+and the `_total` fields count them all. Pass `details: true` (CLI
+`shield policy evaluate --details`) for the full evaluation, with its request,
+requirement evidence, pack inventory and shell analysis. Keep `candidate_id` if you want to
 inspect rules from that same snapshot. Changing the arguments or cwd may change
 the result. This diagnostic does not run Git or supply permission for a later
 tool call. When active policy allows the request, submit it through the normal

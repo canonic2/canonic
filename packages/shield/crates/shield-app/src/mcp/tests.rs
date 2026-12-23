@@ -696,10 +696,11 @@ fn policy_evaluate_package_scripts_accept_empty_original_input_and_omitted_envir
 fn evaluation_is_connection_local_and_never_executes_input() {
     for _ in 0..2 {
         let (server, project) = fixture(None);
-        let shell = evaluation(
+        let mut shell = evaluation(
             &project,
             &json!({"kind":"shell","source":"acme read; sh -c 'acme write'","dialect":"posix","dialect_version":null,"original_input":{"command":"acme"}}),
         );
+        shell["details"] = json!(true);
         let mut messages = initialize(&json!({}), "Acme").to_vec();
         messages.extend([
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),

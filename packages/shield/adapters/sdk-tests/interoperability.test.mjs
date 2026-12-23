@@ -88,7 +88,7 @@ test('official SDK negotiates lifecycle and validates all decisions with strict 
     assert.deepEqual(JSON.parse(report.content[1].text).data, report.structuredContent.data);
     assert.match(report.content[0].text, /preview|records/);
     if (decision === 'allow') {
-      const braces = await client.callTool({ name: 'policy_evaluate', arguments: shell(root, 'acme re{a..a}d', 'bash') });
+      const braces = await client.callTool({ name: 'policy_evaluate', arguments: { ...shell(root, 'acme re{a..a}d', 'bash'), details: true } });
       assert.equal(braces.isError, false);
       assert.equal(data(braces).decision, 'ask');
       assert.ok(data(braces).analysis_coverage.operations.some(operation =>
@@ -119,7 +119,7 @@ test('dense evaluation completes with a legacy one-millisecond timeout argument'
 test('official SDK shell previews preserve decisions and reject context claims', async t => {
   for (const decision of ['allow', 'ask', 'deny']) {
     const { client, root } = await fixture(t, decision);
-    const report = await client.callTool({ name: 'policy_evaluate', arguments: shell(root, 'acme read; (acme read)', 'posix') });
+    const report = await client.callTool({ name: 'policy_evaluate', arguments: { ...shell(root, 'acme read; (acme read)', 'posix'), details: true } });
     assert.equal(report.isError, false);
     assert.equal(report.structuredContent.schema_version, 1);
     assert.equal(data(report).decision, decision);

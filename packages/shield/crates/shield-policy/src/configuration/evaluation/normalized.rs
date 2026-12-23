@@ -94,27 +94,29 @@ impl Evaluation {
         ))
     }
 
+    /// The arguments of the one command a shell source checks: the one whose
+    /// assignments a rule covers, or else its only command.
     #[must_use]
-    pub fn command_environment_arguments(&self) -> Option<&[String]> {
+    pub fn checked_arguments(&self) -> Option<&[String]> {
+        fn only<'a>(
+            mut requests: impl Iterator<Item = &'a policy::Request>,
+        ) -> Option<&'a [String]> {
+            let request = requests.next()?;
+            requests
+                .next()
+                .is_none()
+                .then_some(request.arguments.as_slice())
+        }
         let CoverageReport::Shell(report) = &self.analysis_coverage else {
             return None;
         };
-        let mut requests = report.operations.iter().filter_map(|operation| {
-            if operation
-                .evaluation()?
+        let covered = report.operations.iter().filter(|operation| {
+            operation
                 .evaluation()
-                .allows_command_environment()
-            {
-                operation.request()
-            } else {
-                None
-            }
+                .is_some_and(|found| found.evaluation().allows_command_environment())
         });
-        let request = requests.next()?;
-        requests
-            .next()
-            .is_none()
-            .then_some(request.arguments.as_slice())
+        only(covered.filter_map(Operation::request))
+            .or_else(|| only(report.operations.iter().filter_map(Operation::request)))
     }
 
     /// The arguments of the command an argv wrapper finally launches.

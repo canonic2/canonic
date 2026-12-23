@@ -223,6 +223,33 @@ fn matches_text(rule: &Value, filter: &str) -> bool {
         || contains(&rule["conditions"]["executable"])
 }
 
+/// Whether the lowercase `id` is one that a pack rule with an invocation group
+/// decides under, such as `w1-status`. Refusals and previews name those IDs.
+fn generates(doc: &Value, rule: &Value, id: &str) -> bool {
+    let named = |value: &Value, name: &str| {
+        value
+            .as_str()
+            .is_some_and(|text| text.to_lowercase() == name)
+    };
+    let Some((head, body)) = id.split_once('-') else {
+        return false;
+    };
+    let group = rule["invocation"]
+        .as_str()
+        .and_then(|name| doc["invocations"][name]["id_prefix"].as_str());
+    let numbered = group.is_some_and(|prefix| {
+        head.strip_prefix(&prefix.to_lowercase())
+            .is_some_and(|number| number.parse::<u64>().is_ok())
+    });
+    numbered
+        && match rule["command_set"].as_str() {
+            Some(set) => doc["command_sets"][set]
+                .as_object()
+                .is_some_and(|members| members.values().any(|member| named(member, body))),
+            None => named(&rule["id"], body),
+        }
+}
+
 fn shared_page(
     source: &Value,
     metadata: &Value,
@@ -302,7 +329,7 @@ fn rule_page(
                     .flatten()
                     .find(|row| row["id"] == rule.id)
                     .ok_or(Error::Missing)?;
-                if !selected(raw) {
+                if !selected(raw) && !filter.is_some_and(|filter| generates(doc, raw, filter)) {
                     return Ok(None);
                 }
                 let pack = &metadata["installed"][position];

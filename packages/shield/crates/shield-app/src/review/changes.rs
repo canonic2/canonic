@@ -1315,7 +1315,7 @@ fn check_commands(
                     !before.sensitive_sources().is_empty() || !after.sensitive_sources().is_empty();
                 example["source"] = json!(if private { "[REDACTED]" } else { source });
                 example["dialect"] = json!(dialect);
-                after.command_environment_arguments()
+                after.checked_arguments()
             }
             _ => return Err(Error::Invalid("unsupported command check input")),
         };
@@ -1393,6 +1393,7 @@ fn command_check_evidence(
         if expected == policy::Decision::Allow {
             evidence.push_str(" Check the executable and argument selectors. Use an object with a `glob` key for an executable pattern.");
             match input {
+                Input::Argv { executable, .. } if crate::http_client::is_client(executable) => evidence.push_str(" Web rules decide curl and wget only in shell samples. Use a Bash or POSIX shell sample."),
                 Input::Argv { .. } => evidence.push_str(" To check an explicit `command_environment` assignment, launch the command through `env NAME=value`, or use a Bash or POSIX shell sample with `NAME=value COMMAND`."),
                 Input::Shell { .. } if winner.is_none() => evidence.push_str(" Check that Bash or POSIX shell analysis can inspect the launch and any assignments."),
                 _ => {}

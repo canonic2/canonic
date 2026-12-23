@@ -108,7 +108,7 @@ const NAMED_FIELDS: [&str; 8] = [
     "expires_at",
     "pack_updates",
     "direct_total",
-    "data.normalized_request.server",
+    "data.mcp_match.server",
 ];
 
 #[test]

@@ -42,6 +42,7 @@ mod native_gate;
 pub(crate) use native_gate::disabled as disabled_protection;
 pub(crate) use native_gate::git_scope_check;
 pub(crate) use native_gate::mandatory_read_allowed;
+pub(crate) use native_gate::{Protected, preview as preview_protection};
 
 #[cfg(test)]
 mod tests;
