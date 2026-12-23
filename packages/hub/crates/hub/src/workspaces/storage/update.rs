@@ -1181,7 +1181,7 @@ mod tests {
             let (_temp, root, operations) = store();
             let mut store = Store::open(&root).unwrap();
             store.background_checkpoints = background;
-            store.compact_retry_at = usize::MAX;
+            store.compact_from = Some(usize::MAX);
             report(
                 &mut store,
                 &operations[0],
@@ -1202,7 +1202,7 @@ mod tests {
             });
             assert_eq!(replaced.unwrap_err().code, "state_tracking");
             assert!(store.poisoned);
-            store.compact_retry_at = 0;
+            store.compact_from = None;
             let second = store.update(|_| panic!("a poisoned store must refuse before editing"));
             let second: Result<()> = second;
             assert_eq!(second.unwrap_err().code, "recovery_required");

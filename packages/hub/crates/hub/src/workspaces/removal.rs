@@ -730,6 +730,12 @@ impl Engine {
         } else {
             None
         };
+        // The removal is committed too, and opening the manager retries this.
+        if let Err(error) = lock(&self.store)
+            .and_then(|mut store| retention::commit_removed(&mut store, &workspace.id, false))
+        {
+            eprintln!("hub manager: finished work kept in the registry for now: {error}");
+        }
         let mut result = self.operation(request)?;
         if let Some(error) = unlinked {
             result["link_warning"] = json!({"code":error.code,"message":error.message,

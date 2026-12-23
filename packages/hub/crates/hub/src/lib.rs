@@ -1129,7 +1129,7 @@ pub(crate) fn envelope_waiting(
     }
 }
 
-/// Workspace commands, with live progress and typed confirmation of destructive requests.
+/// Workspace commands, with live progress and confirmation of destructive requests.
 fn workspace(
     cli: &Cli,
     wait: Option<&workspaces::Wait<'_>>,
@@ -1769,7 +1769,27 @@ fn batch_digest_confirmed(
             .iter()
             .all(|(_, single): &(_, Cli)| !workspaces::outlives_command(&single.command, wait))
             .then_some(state_root);
-        batch::run_commands(shared, work, wait)
+        if cli.json || !io::stdout().is_terminal() {
+            return batch::run_commands(shared, work, wait);
+        }
+        // Each workspace's steps as they start; the results follow at the end.
+        let steps = std::sync::Mutex::new(BTreeMap::new());
+        let report = |label: &str, value: &Value| {
+            let Some(step) = workspaces::removal_step(value) else {
+                return;
+            };
+            let mut steps = steps
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if steps.insert(label.to_owned(), step) != Some(step) {
+                let _ = writeln!(
+                    io::stdout().lock(),
+                    "  {}: {step}",
+                    crate::escape_controls(label)
+                );
+            }
+        };
+        batch::run_reporting(shared, work, wait, Some(&report))
     };
 
     if let Some(provided) = confirm {
@@ -1786,28 +1806,28 @@ fn batch_digest_confirmed(
     }
 
     if !cli.json && output::interactive() {
-        let style = output::Style::detect();
+        let say = |line: &str| {
+            let _ = writeln!(io::stdout().lock(), "{line}");
+        };
         loop {
+            say(&format!("Checking {} workspaces...", resolved.len()));
             let previews = preview_all()?;
             let (combined, plan, _) = build_plan(&previews)?;
             if plan["confirmation_required"] != true {
                 return Ok(preview_envelope(previews));
             }
             let (text, _) = batch::render(&plan);
-            let _ = writeln!(io::stdout().lock(), "{text}");
-            let prompt_target = plan["address"].as_str().unwrap_or("confirm");
-            if !output::confirm(prompt_target, style)
+            say(&text);
+            if !output::confirm(&cli.command, &plan)
                 .map_err(|error| workspaces::Error::new("prompt", error.to_string()))?
             {
                 return Ok(json!({"cancelled_by_user": true}));
             }
+            say("Checking that nothing changed...");
             let fresh = preview_all()?;
             let (fresh_combined, _, per_item) = build_plan(&fresh)?;
             if fresh_combined != combined {
-                let _ = writeln!(
-                    io::stdout().lock(),
-                    "\nThis changed since you reviewed it. Review it again:\n"
-                );
+                say("\nThis changed since you reviewed it. Review it again:\n");
                 continue;
             }
             return Ok(apply_items(per_item));
@@ -1848,6 +1868,7 @@ fn workspace_chosen(
         // What changed between the review and the confirmation is shown and
         // asked again; the confirmation always covers what is deleted.
         loop {
+            let _ = writeln!(io::stdout().lock(), "Checking the workspace...");
             let plan = workspaces::command(cli, &mut print)?;
             // A preview that needs no confirmation, such as a removal that is
             // already complete, is the result.
@@ -1856,12 +1877,12 @@ fn workspace_chosen(
             }
             let (text, _) = output::render_result(cli, &cli.command, &plan, style);
             let _ = writeln!(io::stdout().lock(), "{text}");
-            let address = plan["address"].as_str().unwrap_or_default();
-            if !output::confirm(address, style)
+            if !output::confirm(&cli.command, &plan)
                 .map_err(|error| workspaces::Error::new("prompt", error.to_string()))?
             {
                 return Ok((json!({"cancelled_by_user":true}), None));
             }
+            let _ = writeln!(io::stdout().lock(), "Checking that nothing changed...");
             let digest = plan["digest"].as_str().map(str::to_owned);
             let mut confirmed = cli.clone();
             match &mut confirmed.command {

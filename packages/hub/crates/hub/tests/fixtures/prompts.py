@@ -13,9 +13,10 @@ import time
 for mode, title, answer in [
     ("path-default", b"Checkoutpath", b"\r"),
     ("path-cancel", b"Checkoutpath", b"\x1b"),
-    ("typed-exact", b"Type", b"acme#feature\r"),
-    ("typed-wrong", b"Type", b"other\r"),
-    ("typed-cancel", b"Type", b"\x03"),
+    ("delete-chosen", b"Remove2workspaces?", b"\x1b[B\r"),
+    ("delete-default", b"Remove2workspaces?", b"\r"),
+    ("delete-escape", b"Remove2workspaces?", b"\x1b"),
+    ("delete-interrupt", b"Remove2workspaces?", b"\x03"),
     ("path-interrupt", b"Checkoutpath", b"\x03"),
     ("unsupported", b"", b""),
     ("tiny-initial", b"", b""),

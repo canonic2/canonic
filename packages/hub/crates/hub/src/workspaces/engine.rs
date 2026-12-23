@@ -480,6 +480,9 @@ impl Engine {
             &store.state,
         );
         storage::history::delete_orphans(&store.root, &store.state);
+        if let Err(error) = super::removal::retention::archive_removed(&mut store) {
+            eprintln!("hub manager: removed workspaces' history kept in the registry: {error}");
+        }
         let pins = super::manager::admission::Pins::new(admission);
         store.pin_owned_work(&pins, manager_id.clone())?;
         Ok(Self {

@@ -559,22 +559,27 @@ impl Engine {
             }
         }
         self.finish_selected(op, workspace)?;
-        if data.is_some() {
-            self.retire_command_history(op, workspace)?;
-        }
-        Ok(())
+        self.retire_command_history(op, workspace, data.is_some())
     }
 
-    /// Finished command history goes with the data it shares generation folders
-    /// with, once the removal completed without failures.
-    fn retire_command_history(&self, op: &Operation, workspace: &Workspace) -> Result<()> {
+    /// Finished command history leaves the registry with its workspace. It is
+    /// deleted with the data it shares generation folders with, once the
+    /// removal completed without failures; otherwise it is kept as history,
+    /// whose volume receipts a repeated removal reads.
+    fn retire_command_history(
+        &self,
+        op: &Operation,
+        workspace: &Workspace,
+        data: bool,
+    ) -> Result<()> {
         let folders = {
             let mut store = lock(&self.store)?;
             let saved = &store.state.operations[&op.id];
-            if saved.phase != Phase::Succeeded || saved.detail.is_some() {
+            if saved.phase != Phase::Succeeded {
                 return Ok(());
             }
-            super::retention::commit_all(&mut store, &workspace.id)?
+            let delete = data && saved.detail.is_none();
+            super::retention::commit_removed(&mut store, &workspace.id, delete)?
         };
         super::retention::delete_folders(&folders);
         Ok(())

@@ -100,8 +100,28 @@ pub(crate) fn run_commands(
     items: Vec<(String, Cli)>,
     wait: Option<&workspaces::Wait<'_>>,
 ) -> Value {
+    run_reporting(state_root, items, wait, None)
+}
+
+/// Receives an item's name and one of its progress observations, from the
+/// thread running that item.
+pub(crate) type Report<'a> = &'a (dyn Fn(&str, &Value) + Sync);
+
+/// [`run_commands`], passing each item's progress to `report`.
+pub(crate) fn run_reporting(
+    state_root: Option<&Path>,
+    items: Vec<(String, Cli)>,
+    wait: Option<&workspaces::Wait<'_>>,
+    report: Option<Report<'_>>,
+) -> Value {
     let outcomes = parallel_map(state_root, items, |(item, single)| {
-        ItemOutcome::from_workspace_result(item, workspaces::command_waiting(&single, None, wait))
+        let result = if let Some(report) = report {
+            let mut progress = |value: &Value| report(&item, value);
+            workspaces::command_waiting(&single, Some(&mut progress), wait)
+        } else {
+            workspaces::command_waiting(&single, None, wait)
+        };
+        ItemOutcome::from_workspace_result(item, result)
     });
     envelope(outcomes)
 }

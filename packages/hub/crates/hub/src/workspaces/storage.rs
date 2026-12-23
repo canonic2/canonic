@@ -576,8 +576,10 @@ pub(crate) struct Store {
     checkpoint_bytes: usize,
     /// Bytes of the current journal, checkpoint included.
     journal_bytes: usize,
-    /// After a failed compaction, defer retries by [`COMPACT_AFTER`] entries.
-    compact_retry_at: usize,
+    /// The entry count from which compaction runs whatever the journal's size:
+    /// at once for a [renewed](Self::renew_checkpoint) checkpoint, or
+    /// [`COMPACT_AFTER`] entries after a failure. Without it, size decides.
+    compact_from: Option<usize>,
     /// Workspaces whose committed entries dropped history references; their
     /// segments are rewritten once those entries are durable, so a refused or
     /// lost commit never names a bundle a rewrite erased.
@@ -795,7 +797,7 @@ impl Store {
             entries: 0,
             checkpoint_bytes: 0,
             journal_bytes: 0,
-            compact_retry_at: 0,
+            compact_from: None,
             history_due: std::collections::BTreeSet::new(),
             lease: None,
             instance_lease: None,
@@ -1021,7 +1023,7 @@ impl Store {
             },
             checkpoint_bytes,
             journal_bytes,
-            compact_retry_at: 0,
+            compact_from: None,
             history_due: std::collections::BTreeSet::new(),
             registry_path,
             journal_path,
@@ -1100,17 +1102,26 @@ impl Store {
                 }
             }
         }
-        if self.background.is_none()
-            && self.entries > 1
-            && self.entries >= self.compact_retry_at
-            && compaction_due(self.journal_bytes, self.checkpoint_bytes, &self.state)
-        {
+        let due = self.compact_from.map_or_else(
+            || compaction_due(self.journal_bytes, self.checkpoint_bytes, &self.state),
+            |entries| self.entries >= entries,
+        );
+        if self.background.is_none() && self.entries > 1 && due {
+            self.compact_from = None;
             if self.background_checkpoints {
                 self.start_checkpoint();
             } else {
                 self.compact();
             }
         }
+    }
+
+    /// Starts a new journal once the registry dropped records its opening
+    /// checkpoint still holds. Every command without a manager replays that
+    /// checkpoint, so waiting for the tail to outgrow it would keep them slow.
+    pub(crate) fn renew_checkpoint(&mut self) {
+        self.compact_from.get_or_insert(0);
+        self.compact_if_due();
     }
 
     fn can_checkpoint(&self) -> bool {
@@ -1233,7 +1244,7 @@ impl Store {
                 self.entries = 1;
                 self.checkpoint_bytes = bytes;
                 self.journal_bytes = bytes;
-                self.compact_retry_at = 0;
+                self.compact_from = None;
             }
             Err(error) => self.retry_compaction_later(error),
         }
@@ -1241,7 +1252,7 @@ impl Store {
 
     fn retry_compaction_later(&mut self, error: impl std::fmt::Display) {
         eprintln!("hub: journal compaction failed: {error}");
-        self.compact_retry_at = self.entries.saturating_add(COMPACT_AFTER);
+        self.compact_from = Some(self.entries.saturating_add(COMPACT_AFTER));
     }
 
     /// Saves the snapshot of the committed state, then replaces the journal
@@ -1343,7 +1354,6 @@ impl Store {
                 self.entries = self.entries + 1 - background.entries;
                 self.journal_bytes = self.journal_bytes + checkpoint - background.bytes;
                 self.checkpoint_bytes = checkpoint;
-                self.compact_retry_at = 0;
             }
             Ok(Err(error)) => self.retry_compaction_later(error),
             Err(_) => self.retry_compaction_later("the checkpoint thread panicked"),

@@ -1,4 +1,4 @@
-//! The everyday CLI for people: defaults, addresses, text output and typed confirmation.
+//! The everyday CLI for people: defaults, addresses, text output and confirmation prompts.
 
 use super::*;
 use std::{io::Read, sync::mpsc};
@@ -496,7 +496,32 @@ fn terminal_text(raw: &str) -> String {
 }
 
 #[test]
-fn a_terminal_asks_for_the_typed_address_before_deleting_data() {
+fn a_terminal_removes_several_workspaces_only_after_delete_is_chosen() {
+    let mut manager = Manager::new();
+    manager.attach();
+    let second = manager.project.with_file_name("second-checkout");
+    fs::create_dir(&second).unwrap();
+    call(
+        &manager.root,
+        &["workspace", "attach", "second", second.to_str().unwrap()],
+    );
+    let remove = ["workspace", "remove", "project#acme", "project#second"];
+    let prompt = "Remove 2 workspaces?";
+    let (declined, code) = answered(&manager, &manager.project, &remove, prompt, "");
+    assert_eq!(code, Some(130), "{declined}");
+    assert!(declined.contains("Checking 2 workspaces..."), "{declined}");
+    assert!(
+        declined.trim_end().ends_with("Nothing was deleted."),
+        "{declined}"
+    );
+    let removed = on_terminal(&manager, &manager.project, &remove, prompt, "\x1b[B");
+    assert!(removed.contains("2/2 succeeded"), "{removed}");
+    assert!(second.exists());
+    manager.stop();
+}
+
+#[test]
+fn a_terminal_deletes_data_only_after_delete_is_chosen() {
     let mut manager = Manager::new();
     let id = manager.attach()["data"]["workspace"]["id"]
         .as_str()
@@ -512,8 +537,8 @@ fn a_terminal_asks_for_the_typed_address_before_deleting_data() {
         &manager,
         &manager.project,
         &["workspace", "remove", "-w", "project#acme"],
-        "Type project#acme to delete; Esc cancels",
-        "acme",
+        "Remove project#acme?",
+        "",
     );
     assert_eq!(code, Some(130), "{removal}");
     assert!(
@@ -521,19 +546,19 @@ fn a_terminal_asks_for_the_typed_address_before_deleting_data() {
         "{removal}"
     );
     assert!(data.join("counter").exists());
-    // The prompt summarizes the inventory; any other answer deletes nothing.
+    // The review summarizes the inventory; Enter alone deletes nothing.
     let (declined, code) = answered(
         &manager,
         &manager.project,
         &["workspace", "data-reset", "-w", "project#acme"],
-        "Type project#acme to delete; Esc cancels",
-        "acme",
+        "Delete the data of project#acme?",
+        "",
     );
     assert_eq!(code, Some(130), "{declined}");
     assert!(declined.contains("data reset  project#acme"), "{declined}");
     assert!(declined.contains("workspace data (1 entry)"), "{declined}");
     assert!(
-        declined.contains("Type project#acme to delete; Esc cancels"),
+        declined.contains("Delete the data of project#acme?"),
         "{declined}"
     );
     assert!(
@@ -541,13 +566,13 @@ fn a_terminal_asks_for_the_typed_address_before_deleting_data() {
         "{declined}"
     );
     assert!(data.join("counter").exists());
-    // Typing the address deletes exactly the inventory that was shown.
+    // Choosing Delete deletes exactly the inventory that was shown.
     let confirmed = on_terminal(
         &manager,
         &manager.project,
         &["workspace", "data-reset", "-w", "project#acme"],
-        "Type project#acme to delete; Esc cancels",
-        "project#acme",
+        "Delete the data of project#acme?",
+        "\x1b[B",
     );
     assert!(
         confirmed

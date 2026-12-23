@@ -476,6 +476,166 @@ fn retirement_deletes_only_a_generation_folder_its_receipt_names() {
     assert!(generations.join(&unprepared).exists());
 }
 
+/// Asserts that a removed workspace's finished work is history only.
+#[cfg(target_os = "macos")]
+fn assert_archived(state: &Registry, workspace: &str, executions: &[&String]) {
+    let live = |id: &&String| state.executions.executions.contains_key(*id);
+    assert_eq!(executions.iter().filter(|id| live(id)).count(), 0);
+    assert!(state.runs.values().all(|run| run.workspace_id != workspace));
+    assert!(
+        state
+            .node_plans
+            .values()
+            .all(|plan| plan.workspace_id != workspace)
+    );
+    for execution in executions {
+        assert!(state.history.contains_key(*execution), "{execution} lost");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_removal_that_keeps_or_cannot_delete_data_archives_its_finished_work() {
+    use crate::workspaces::model::CleanupSelection;
+    use std::os::unix::fs::PermissionsExt;
+
+    for deletes_data in [false, true] {
+        let f = Fixture::new();
+        let (service, command) = (f.run("web"), f.command());
+        // A folder that refuses to lose its file leaves the deletion partial.
+        let stuck = f
+            .root
+            .join("workspaces")
+            .join(&f.workspace)
+            .join("data/stuck");
+        fs::create_dir_all(&stuck).unwrap();
+        fs::write(stuck.join("value"), "kept").unwrap();
+        let allow = |mode| fs::set_permissions(&stuck, fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o500);
+        let cleanup = |confirm| {
+            f.engine
+                .dispatch(Action::Cleanup {
+                    workspace: f.workspace.clone(),
+                    selection: CleanupSelection {
+                        data: true,
+                        ..CleanupSelection::default()
+                    },
+                    confirm,
+                    request_id: id().unwrap(),
+                })
+                .unwrap()
+        };
+        let removal = if deletes_data {
+            cleanup(cleanup(None)["digest"].as_str().map(str::to_owned))
+        } else {
+            f.engine
+                .dispatch(Action::Remove {
+                    workspace: f.workspace.clone(),
+                    discard_changes: false,
+                    delete_checkout: false,
+                    confirm: None,
+                    request_id: id().unwrap(),
+                })
+                .unwrap()
+        };
+        let operation = removal["operation"]["id"].as_str().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // The records move in the commit after the one that settles the removal.
+        while !lock(&f.engine.store)
+            .unwrap()
+            .state
+            .executions
+            .executions
+            .is_empty()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "finished work stayed in the registry: {}",
+                f.engine.operation(operation).unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        allow(0o700);
+        let done = f.engine.operation(operation).unwrap();
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        if deletes_data {
+            assert_eq!(done["operation"]["detail"], "cleanup_partial", "{done}");
+        }
+        assert!(stuck.join("value").exists());
+        let store = lock(&f.engine.store).unwrap();
+        assert_archived(&store.state, &f.workspace, &[&service, &command]);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn opening_the_manager_archives_what_an_earlier_hub_left_of_a_removed_workspace() {
+    use crate::workspaces::model::{Cleanup, Tombstone};
+
+    let f = Fixture::new();
+    let (service, command) = (f.run("web"), f.command());
+    f.age(&command, 1, 30);
+    let (root, workspace) = (f.root.clone(), f.workspace.clone());
+    {
+        let mut store = lock(&f.engine.store).unwrap();
+        let generation = store.state.executions.executions[&service].roots["web"].clone();
+        store
+            .update(|state| {
+                // The command borrowed the service, which can move only after it.
+                state
+                    .executions
+                    .executions
+                    .get_mut(&command)
+                    .unwrap()
+                    .service_references
+                    .insert(generation);
+                let request = id().unwrap();
+                let removed = state.workspaces[&workspace].clone();
+                let mut operation = super::super::cleanup_operation(
+                    state,
+                    &removed,
+                    &request,
+                    &f.engine.manager_id,
+                )?;
+                operation.phase = Phase::Succeeded;
+                operation.cleanup = Some(Cleanup {
+                    kind: "remove".into(),
+                    delete_checkout: false,
+                    discard_changes: false,
+                    digest: None,
+                    inventory: None,
+                    results: BTreeMap::new(),
+                });
+                state.operations.insert(request.clone(), operation);
+                state.requests.insert(request.clone(), request.clone());
+                let removed = state.workspaces.get_mut(&workspace).unwrap();
+                removed.removal = Some(Tombstone {
+                    operation_id: request,
+                    removed_at: 1,
+                    checkout: "retained".into(),
+                });
+                Ok(())
+            })
+            .unwrap();
+    }
+    let Fixture { _temp, engine, .. } = f;
+    drop(Arc::into_inner(engine).expect("the only engine"));
+    let journal = || fs::read(root.join("journal.jsonl")).unwrap();
+    let before = journal().len();
+
+    drop(Engine::open(&root).expect("reopen"));
+    let state = storage::Store::snapshot(&root).expect("state");
+    assert_archived(&state, &workspace, &[&service, &command]);
+    let after = journal();
+    assert!(
+        after.len() * 2 < before,
+        "the journal still replays the archived work: {} of {before} bytes",
+        after.len()
+    );
+    drop(Engine::open(&root).expect("reopen again"));
+    assert_eq!(journal(), after, "nothing is left to archive");
+}
+
 #[test]
 fn opening_the_manager_deletes_only_owned_generation_folders_no_record_names() {
     let temp = assert_fs::TempDir::new().expect("temporary directory");
