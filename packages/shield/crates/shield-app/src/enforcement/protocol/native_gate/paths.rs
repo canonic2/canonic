@@ -15,6 +15,7 @@ pub(crate) fn git_scope_check(root: &Path, cwd: &Path, arguments: &[String]) -> 
         cache: None,
         working_files: None,
         project_reads: None,
+        wildcards_expanded: false,
     };
     match output_protection(&request, root, cwd, true, guard).0 {
         Protection::None => "clear_at_preparation",
@@ -29,6 +30,9 @@ pub(super) struct Guard<'a> {
     pub(super) cache: Option<&'a Path>,
     pub(super) working_files: Option<&'a crate::location::WorkingFiles>,
     pub(super) project_reads: Option<&'a ProjectReads<'a>>,
+    /// The shell analysis is complete, so it expanded every wildcard and its
+    /// operations carry the files each one matches.
+    pub(super) wildcards_expanded: bool,
 }
 
 impl Guard<'_> {
@@ -355,6 +359,12 @@ pub(super) fn inspected(
     access: Access,
 ) -> Inspection {
     let mut restorations = Restorations::default();
+    let guard = Guard {
+        wildcards_expanded: value["coverage"]
+            .as_str()
+            .is_some_and(|coverage| coverage != "partial"),
+        ..guard
+    };
     let finding = inspect_recorded(value, root, cwd, true, guard, access, &mut restorations);
     Inspection {
         finding,
@@ -1027,6 +1037,7 @@ fn inspected_access(
     value: &Value,
     fallback: Access,
     gate_context: Option<(&Path, &Path)>,
+    guard: Guard<'_>,
 ) -> Access {
     let input = |operator: &Value| {
         if operator == "<" || operator == "<<" || operator == "<<-" || operator == "<<<" {
@@ -1040,9 +1051,15 @@ fn inspected_access(
     } else if value["coverage"] == "redirection" {
         input(&value["redirection"]["operator"])
     } else if let Some(words) = value["words"].as_array() {
-        let literals: Option<Vec<&str>> =
-            words.iter().map(|word| word["literal"].as_str()).collect();
-        literals
+        let known: Option<Vec<&str>> = words
+            .iter()
+            .map(|word| {
+                word["literal"]
+                    .as_str()
+                    .or_else(|| readable_wildcard(word, guard))
+            })
+            .collect();
+        known
             .and_then(|words| {
                 let (executable, arguments) = words.split_first()?;
                 Some(access(
@@ -1056,6 +1073,26 @@ fn inspected_access(
     } else {
         fallback
     }
+}
+
+/// An absolute shell wildcard inside a folder the agent may only read, such as
+/// its session output, once the analysis expanded it. It classifies the command
+/// like an explicit filename there, and the operation carries the real names.
+/// Unexpanded, it could be any number of files, which some readers write to.
+fn readable_wildcard<'a>(word: &'a Value, guard: Guard<'_>) -> Option<&'a str> {
+    let raw = word["raw"].as_str()?;
+    let path = Path::new(raw);
+    (guard.wildcards_expanded
+        && path.is_absolute()
+        && raw.contains(['*', '?', '['])
+        && !raw.contains(['$', '`', '\'', '"', '\\', '{', '}', '(', ')', '<', '>'])
+        && guard.working_files.is_some_and(|scope| {
+            scope
+                .read
+                .iter()
+                .any(|root| lexical_path(path).starts_with(root))
+        }))
+    .then_some(raw)
 }
 
 fn inspect(
@@ -1103,7 +1140,7 @@ fn inspect_recorded(
             if let Some(level) = unchecked(value, root, cwd, cwd_known, guard) {
                 return (level, None);
             }
-            let access = inspected_access(value, access, cwd_known.then_some((root, cwd)));
+            let access = inspected_access(value, access, cwd_known.then_some((root, cwd)), guard);
             let named = named_files(&value["request"], cwd, guard);
             let output = output_recorded(
                 &value["request"],
@@ -1546,6 +1583,7 @@ pub(crate) fn read_allowed(
             cache,
             working_files: None,
             project_reads: Some(&project_reads),
+            wildcards_expanded: false,
         },
         Access::Read,
     ) == Protection::None
@@ -1639,6 +1677,7 @@ mod portable_policy_guards {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         for policy in [
             ".config/shield/config.yml",
@@ -1706,6 +1745,7 @@ mod portable_policy_guards {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         for policy in [
             "policy/custom.yml",
@@ -1754,6 +1794,7 @@ mod portable_policy_guards {
                     cache: Some(&cache),
                     working_files: None,
                     project_reads: Some(&reads),
+                    wildcards_expanded: false,
                 };
                 assert_eq!(classify(&target, guard, Access::Read), expected);
                 assert_eq!(classify(&target, guard, Access::Write), Protection::Blocked);
@@ -1796,6 +1837,7 @@ mod portable_policy_guards {
                 cache: None,
                 working_files: None,
                 project_reads: Some(&reads),
+                wildcards_expanded: false,
             };
             for target in [&state, &cache] {
                 for access in [Access::Read, Access::Search, Access::Listing, Access::Diff] {
@@ -1819,6 +1861,7 @@ mod portable_policy_guards {
             .with_explicit_access(explicit);
             let guard = Guard {
                 project_reads: Some(&reads),
+                wildcards_expanded: false,
                 ..guard
             };
             assert_eq!(
@@ -1838,6 +1881,7 @@ mod portable_policy_guards {
             cache: None,
             working_files: None,
             project_reads: Some(&reads),
+            wildcards_expanded: false,
         };
         let state = ".shield/state";
         let protected_executable = ".shield/state/rg";
@@ -1898,6 +1942,7 @@ mod portable_policy_guards {
             cache: None,
             working_files: None,
             project_reads: Some(&reads),
+            wildcards_expanded: false,
         };
         for base in [&root, &alias] {
             for (path, access, expected) in [
@@ -1949,6 +1994,7 @@ mod portable_policy_guards {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         for (reference, destination, blocked) in [
             ("relative-reference", destination.as_str(), true),
@@ -1991,6 +2037,7 @@ mod portable_policy_guards {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         for (reference, targets, blocked) in [
             (".shield/config.yml", vec!["one", "two"], false),
@@ -2016,6 +2063,7 @@ mod portable_policy_guards {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         let path = root
             .path()
@@ -2033,6 +2081,7 @@ mod portable_policy_guards {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         for name in [
             "authority/registration/acme.json",
@@ -2299,6 +2348,7 @@ mod historical_skills {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         for relative in [
             ".claude/skills/shield",
@@ -2345,6 +2395,7 @@ mod editable_skills {
             cache: None,
             working_files: Some(&scope),
             project_reads: None,
+            wildcards_expanded: false,
         };
         assert_eq!(
             classify(&skills.join("new/SKILL.md"), guard, Access::Write),
@@ -2393,6 +2444,7 @@ mod codex_configuration {
                 cache: None,
                 working_files,
                 project_reads: Some(&reads),
+                wildcards_expanded: false,
             };
             for base in [&root, &sibling] {
                 let config = base.join(".codex/config.toml");
@@ -2456,6 +2508,7 @@ mod codex_configuration {
             cache: None,
             working_files: None,
             project_reads: Some(&reads),
+            wildcards_expanded: false,
         };
         assert_eq!(
             classify(&config, guard, Access::Read),
@@ -2467,6 +2520,7 @@ mod codex_configuration {
                 Guard {
                     cache: Some(&config),
                     project_reads: None,
+                    wildcards_expanded: false,
                     ..guard
                 },
                 Access::Write
@@ -2490,6 +2544,7 @@ mod codex_configuration {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         for executable in ["cat", "touch"] {
             let request = serde_json::json!({"executable":executable,"arguments":[config]});
@@ -2511,6 +2566,7 @@ mod windows_tests {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         for path in [
             r"C:\Acme\.SHIELD\ReVieW\state.json",

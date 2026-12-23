@@ -17,6 +17,7 @@ fn hub_allowing_presets_are_operator_routes_even_in_terminal_wrappers() {
         cache: None,
         working_files: None,
         project_reads: None,
+        wildcards_expanded: false,
     };
     for (source, refused) in [
         (
@@ -226,6 +227,7 @@ fn base64_option_paths_preserve_native_protection() {
                 cache: None,
                 working_files: None,
                 project_reads: None,
+                wildcards_expanded: false,
             },
             paths::Access::Write,
         );
@@ -297,6 +299,7 @@ fn grep_searches_and_auxiliary_reads_preserve_native_protection() {
                 cache: None,
                 working_files: None,
                 project_reads: None,
+                wildcards_expanded: false,
             },
             paths::Access::Write,
         );
@@ -369,6 +372,7 @@ fn shell_diff_checks_excluded_descendants_of_directory_operands() {
                 cache: None,
                 working_files: None,
                 project_reads: Some(&reads),
+                wildcards_expanded: false,
             },
             paths::Access::Write,
         );
@@ -784,6 +788,7 @@ fn native_dialect_sequences_preserve_protected_access_and_opaque_refusals() {
                 cache: None,
                 working_files: None,
                 project_reads: None,
+                wildcards_expanded: false,
             },
             paths::Access::Write,
         );

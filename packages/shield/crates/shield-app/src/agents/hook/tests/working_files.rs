@@ -152,6 +152,82 @@ fn explicit_session_policy_replacement_keeps_reviewed_reads_and_adds_web_request
 }
 
 #[cfg(unix)]
+#[test]
+fn approved_session_folders_admit_shell_working_directories() {
+    // Keep the fixture outside the host adapter's approved temporary roots.
+    if !crate::test_support::isolated_home(concat!(
+        module_path!(),
+        "::approved_session_folders_admit_shell_working_directories"
+    )) {
+        return;
+    }
+    for agent in ["codex", "claude"] {
+        let (_root, context, _) = review::session_grants::native_fixture_for_agent(agent);
+        let root = Path::new(&context.project_root);
+        fs::write(
+            crate::layout::config_file(root),
+            "schema_version: 2\npacks: []\nrules: rules.yml\n",
+        )
+        .unwrap();
+        let rules = crate::policy::rules::document(&[
+            json!({"id":"cat","decision":"allow","conditions":{"domain":"argv","executable":"cat","arguments":{"kind":"any"}},
+                "requirements":{"targets":{"action":"read","all":{"within":{"root":"read"}}}},"on_unmet":{"decision":"deny"}}),
+        ])
+        .unwrap()
+        .to_string();
+        fs::write(crate::layout::bundle(root).join("rules.yml"), rules).unwrap();
+        let external = assert_fs::TempDir::new().unwrap();
+        let parent = external.path().canonicalize().unwrap();
+        let folder = |name: &str| {
+            let path = parent.join(name);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("note.txt"), "Acme note").unwrap();
+            path
+        };
+        let [granted, read_only, sibling] = ["checkout", "reference", "checkout-other"].map(folder);
+        let decide = |cwd: &Path, session: &str| {
+            let mut host = native_host(
+                root,
+                agent,
+                "PreToolUse",
+                "Bash",
+                &json!({"command":"cat note.txt"}),
+            );
+            if agent == "codex" {
+                host["tool_input"]["workdir"] = json!(cwd);
+            } else {
+                host["cwd"] = json!(cwd);
+            }
+            host["session_id"] = json!(session);
+            translate(root, agent, &serde_json::to_vec(&host).unwrap())
+        };
+        let refused = |cwd: &Path, session: &str| {
+            let reply = decide(cwd, session);
+            assert_eq!(denial_decision(&reply), "deny", "{agent} {cwd:?}: {reply}");
+            assert!(reason(&reply).contains("working directory"), "{reply}");
+        };
+        refused(&granted, "acme-session");
+        let change = |access: &str, path: &Path| json!({"kind":"access_path_add","access":access,"path":path});
+        let proposed = review::session_grants::propose(
+            &context,
+            &json!({"changes":[change("read", &granted),change("write", &granted),change("read", &read_only)]}),
+        )
+        .unwrap();
+        let grant =
+            review::session_grants::apply(&context, &proposed["apply_arguments"], true).unwrap();
+        assert_eq!(grant["grant_status"], "active");
+        assert_eq!(decide(&granted, "acme-session"), json!({}), "{agent}");
+        // A shell can write to its folder without naming a file there.
+        refused(&read_only, "acme-session");
+        refused(&sibling, "acme-session");
+        refused(&granted, "another-conversation");
+        review::session_grants::revoke(&context, &json!({"grant_id":grant["grant_id"]}), true)
+            .unwrap();
+        refused(&granted, "acme-session");
+    }
+}
+
+#[cfg(unix)]
 fn approve_and_replace_read_grant(
     context: &review::Context,
     reference: &str,
@@ -1888,6 +1964,73 @@ fn wildcards_in_working_files_decide_like_their_literal_paths() {
     deny_fixture_reads(&fixture.project, &[runs.to_str().unwrap()]);
     let denied = cat(&format!("{scratch}/acme-run/*.txt"), true);
     assert_ne!(denied["decision"], "allow", "{denied}");
+}
+
+#[cfg(unix)]
+#[test]
+fn wildcards_in_session_output_inside_the_agents_folder_decide_like_their_literal_paths() {
+    let mut fixture = ScopedWorkingFiles::new();
+    let config = fixture.scratch.parent().unwrap().join("agent-config");
+    let sessions = config.join("projects/acme");
+    let output = sessions.join("current/tool-results");
+    let other = sessions.join("other/tool-results");
+    for folder in [&output, &other] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("one.txt"), "acme").unwrap();
+        fs::write(folder.join("two.txt"), "acme").unwrap();
+    }
+    fs::write(sessions.join("current.jsonl"), "{}").unwrap();
+    fs::write(config.join("settings.json"), "{}").unwrap();
+    std::os::unix::fs::symlink(&other, output.join("linked")).unwrap();
+    fixture.scope.read = vec![sessions.join("current")];
+    fixture.scope.protected.push(config.clone());
+    let shell = |source: &str| {
+        fixture.evaluate(
+            &json!({"kind":"shell","dialect":"bash","source":source}),
+            true,
+        )
+    };
+    let current = output.display();
+    for source in [
+        format!("cat {current}/*.txt"),
+        format!("cat {current}/one.txt {current}/t*.txt"),
+        format!("cat {}/*/one.txt", sessions.join("current").display()),
+        format!("rg acme {current}/*.txt"),
+        format!("cat {current}/*.txt | rg acme"),
+    ] {
+        let value = shell(&source);
+        assert_eq!(value["decision"], "allow", "{source}: {value}");
+    }
+    for source in [
+        // Another session, the transcript, settings and links out stay closed.
+        format!("cat {}/*.txt", other.display()),
+        format!("cat {}/*/tool-results/one.txt", sessions.display()),
+        format!("cat {}/current*", sessions.display()),
+        format!("cat {current}/*/../../../../other/tool-results/one.txt"),
+        format!("cat {current}/linked/*.txt"),
+        format!("cat {current}/link*/one.txt"),
+        format!("cat {}/*.json", config.display()),
+        // A command that may write is refused, as with explicit names.
+        format!("rm {current}/*.txt"),
+        format!("acme-tool {current}/*.txt"),
+        format!("cat note.txt > {current}/*.txt"),
+    ] {
+        let value = shell(&source);
+        assert_ne!(value["decision"], "allow", "{source}: {value}");
+    }
+    // Some readers write to a second operand, so a wildcard Shield can't expand
+    // here stays a possible write, and an expanded one counts its real files.
+    let scratch = fixture.scratch.display();
+    for source in [
+        format!("rm {current}/*.txt"),
+        format!("uniq {current}/*.txt"),
+        format!("uniq {current}/[n-u]*.txt"),
+        format!("cat {current}/[k-m]*/one.txt"),
+        format!("touch {scratch}/new; uniq {current}/*.txt"),
+    ] {
+        let refused = shell(&source);
+        assert_eq!(refused["code"], "protected-access", "{source}: {refused}");
+    }
 }
 
 #[test]

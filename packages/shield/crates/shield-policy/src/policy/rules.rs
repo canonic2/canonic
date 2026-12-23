@@ -324,7 +324,6 @@ impl Rule {
     fn validate_execution_trust(&self) -> Result<(), Error> {
         let arguments = &self.conditions["arguments"];
         let operands = &arguments["operands"];
-        let cwd = &self.conditions["cwd"];
         let launches_program = self.launches_program();
         let bounded_operands = arguments["kind"] == "options" && operands.is_object();
         // With nothing parsed before it, the first operand is the tool's first
@@ -344,14 +343,13 @@ impl Rule {
                 let paths = &predicates["argument_paths"];
                 let operand = &paths["operands"];
                 (operand["kind"] == "file"
-                    && (operand["path"]["within"]["root"] == "project"
-                        || operand["path"]["exact"]["root"] == "project")
+                    && in_writable_scope(&operand["path"])
                     && (paths.get("operand_indices").is_none()
                         || paths["operand_indices"] == json!([0]) && first_operand_runs))
                     .then(|| argument_rules::same_operand_layout(arguments, &paths["grammar"]))
             })
             .collect();
-        let project_file_operands = bounded_operands && file_layouts.contains(&true);
+        let checked_file_operands = bounded_operands && file_layouts.contains(&true);
         let operation = match arguments["kind"].as_str() {
             Some("exact") => arguments["values"].as_array(),
             Some("sequence")
@@ -371,12 +369,12 @@ impl Rule {
             .get("match")
             .or_else(|| arguments["rest"].get("match"));
         // An option-only prefix such as -c can leave the code itself in the
-        // operand. Require a fixed operation token or check the operand as a project file.
+        // operand. Require a fixed operation token or check the operand as a file.
         // Only here does a file check's layout matter: a rule bounded some other
         // way can keep a file check with its own grammar, as earlier versions allowed.
         if let Some(tokens) = operation
             && operand_matcher.is_some_and(|matcher| agent_outputs::literals(matcher).is_none())
-            && !project_file_operands
+            && !checked_file_operands
             && !tokens
                 .iter()
                 .filter_map(agent_outputs::literals)
@@ -391,7 +389,7 @@ impl Rule {
                 if bounded_operands && !file_layouts.is_empty() {
                     "trust_execution argument_paths need the same prefix and option parsing as the rule's arguments"
                 } else {
-                    "trust_execution with nonliteral operands needs a literal script or subcommand, or a matching argument_paths check with operands.kind: file and a path inside the project; operand_indices can only be [0], with no prefix or options and parse: stop_at_operand"
+                    "trust_execution with nonliteral operands needs a literal script or subcommand, or a matching argument_paths check with operands.kind: file and a path inside the project or an approved write folder; operand_indices can only be [0], with no prefix or options and parse: stop_at_operand"
                 },
             ));
         }
@@ -408,16 +406,13 @@ impl Rule {
             .is_some_and(|names| {
                 !names.is_empty() && names.iter().all(|name| !name.is_empty() && name != "--")
             });
-        let scoped_operand = project_file_operands && operands["min"].as_u64().unwrap_or(0) > 0;
-        // The launched program runs where its launcher puts it, so its
-        // launcher may also run from an approved writable folder.
-        let cwd_root = |root: &str| cwd["within"]["root"] == root || cwd["exact"]["root"] == root;
+        let scoped_operand = checked_file_operands && operands["min"].as_u64().unwrap_or(0) > 0;
         if self.trust_execution != Some(true)
             || self.conditions["domain"] != "argv"
             || self.decision != Decision::Allow
             || self.fallback.is_some()
             || agent_outputs::literals(&self.conditions["executable"]).is_none()
-            || !(cwd_root("project") || launches_program && cwd_root("write"))
+            || !in_writable_scope(&self.conditions["cwd"])
             || !operation.is_some_and(|tokens| {
                 tokens
                     .iter()
@@ -426,7 +421,7 @@ impl Rule {
             || !(names_operation || scoped_operand)
         {
             return Err(Error::Contract(
-                "trust_execution requires an Allow argv rule with a literal executable, project cwd and bounded operation grammar",
+                "trust_execution requires an Allow argv rule with a literal executable, a cwd inside the project or an approved write folder, and a bounded operation grammar",
             ));
         }
         Ok(())
@@ -1346,6 +1341,15 @@ impl Rule {
         rank(&merged(&self.conditions, requirements))
             .max(rank(&merged(requirements, &self.conditions)))
     }
+}
+
+/// Whether a path predicate stays in the project or an approved write folder. An
+/// agent can already change and run the project's code, so a script in another
+/// folder it may write, such as its scratch folder, adds nothing.
+fn in_writable_scope(path: &Value) -> bool {
+    ["project", "write"]
+        .iter()
+        .any(|root| path["within"]["root"] == *root || path["exact"]["root"] == *root)
 }
 
 fn rank(value: &Value) -> u8 {

@@ -127,15 +127,21 @@ impl AgentAdapter for ClaudeCode {
             .extend(super::working_files::skill_directories(candidates));
         if let Some(config) = config {
             scope.skills.extend(artifacts::memory(project, &config));
-            scope.read.extend(artifacts::root(host, project, &config));
+            let started = self.session_dir(host, &|name| std::env::var_os(name));
+            let session = artifacts::session_folder(project, started);
+            scope.read.extend(artifacts::root(host, &session, &config));
         }
         scope
     }
     fn preview_read_roots(&self, project: &Path, request: &str) -> Vec<std::path::PathBuf> {
-        super::working_files::configuration("CLAUDE_CONFIG_DIR", ".claude")
-            .map_or_else(Vec::new, |config| {
-                artifacts::named_roots(project, &config, request)
-            })
+        super::working_files::configuration("CLAUDE_CONFIG_DIR", ".claude").map_or_else(
+            Vec::new,
+            |config| {
+                let started = self.session_dir(&Value::Null, &|name| std::env::var_os(name));
+                let session = artifacts::session_folder(project, started);
+                artifacts::named_roots(&session, &config, request)
+            },
+        )
     }
     fn spec(&self) -> &'static AgentSpec {
         &SPEC

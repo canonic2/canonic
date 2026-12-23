@@ -59,8 +59,21 @@ pub(super) fn memory(project: &Path, config: &Path) -> Vec<PathBuf> {
         })
 }
 
+/// The folder Claude keys a session's output by: the one the session started
+/// in, which can be a subfolder of the project. A folder that belongs to
+/// another project, or to none, counts as the project itself.
+pub(super) fn session_folder(project: &Path, started: Option<PathBuf>) -> PathBuf {
+    started
+        .filter(|folder| {
+            crate::mcp_io::session_project(folder)
+                .is_some_and(|owner| project.canonicalize().is_ok_and(|project| owner == project))
+        })
+        .unwrap_or_else(|| project.to_path_buf())
+}
+
 /// The current session's output folder (`tool-results`, `subagents`,
 /// `workflows`), read-only. The transcript beside it is not included.
+/// `project` is the session's [`session_folder`].
 pub(super) fn root(host: &Value, project: &Path, config: &Path) -> Option<PathBuf> {
     let session = super::text(&host["session_id"], 128)?;
     if !session
@@ -214,6 +227,87 @@ mod tests {
         host["session_id"] = json!("acme-session");
         host["transcript_path"] = json!(project.join("forged.jsonl"));
         assert_eq!(root(&host, &project, &config), None);
+    }
+
+    #[test]
+    fn a_session_started_in_a_subfolder_reads_its_own_output() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        let parent = temp.path().canonicalize().unwrap();
+        let config = parent.join("claude");
+        let project = parent.join("acme");
+        let nested = project.join("packages/web");
+        let other = parent.join("other");
+        for folder in [&project, &other] {
+            std::fs::create_dir(folder).unwrap();
+            let empty =
+                crate::configuration::Bundle::capture("schema_version: 1\npacks: []\n", &[], None)
+                    .unwrap();
+            crate::review::mcp::initialize_fixture(folder, &empty);
+        }
+        std::fs::create_dir_all(&nested).unwrap();
+        // Claude names the folder after the one the session started in.
+        let output = |start: &Path| {
+            let directory = config.join("projects").join(project_key(start).unwrap());
+            let folder = directory.join("acme-session");
+            std::fs::create_dir_all(folder.join("tool-results")).unwrap();
+            let host = json!({"session_id":"acme-session",
+                "transcript_path":directory.join("acme-session.jsonl")});
+            (host, folder)
+        };
+        let read = |host: &Value, start: Option<&Path>| {
+            let folder = session_folder(&project, start.map(Path::to_path_buf));
+            root(host, &folder, &config)
+        };
+        let (host, folder) = output(&nested);
+        assert_eq!(read(&host, Some(&nested)), Some(folder));
+        assert_eq!(read(&host, None), None);
+        let (host, folder) = output(&project);
+        assert_eq!(read(&host, Some(&project)), Some(folder.clone()));
+        assert_eq!(read(&host, None), Some(folder));
+        // A session of another project supplies nothing here.
+        let (host, _) = output(&other);
+        assert_eq!(read(&host, Some(&other)), None);
+    }
+
+    #[test]
+    fn the_adapter_finds_the_folder_the_session_started_in() {
+        if !crate::test_support::isolated_home_with(
+            concat!(
+                module_path!(),
+                "::the_adapter_finds_the_folder_the_session_started_in"
+            ),
+            false,
+            |home| {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command
+                    .env(
+                        "CLAUDE_PROJECT_DIR",
+                        home.canonicalize().unwrap().join("acme/web"),
+                    )
+                    .env_remove("CLAUDE_CONFIG_DIR");
+                command
+            },
+        ) {
+            return;
+        }
+        let nested = PathBuf::from(std::env::var_os("CLAUDE_PROJECT_DIR").unwrap());
+        let project = nested.parent().unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        let empty =
+            crate::configuration::Bundle::capture("schema_version: 1\npacks: []\n", &[], None)
+                .unwrap();
+        crate::review::mcp::initialize_fixture(project, &empty);
+        let sessions = project
+            .with_file_name(".claude/projects")
+            .join(project_key(&nested).unwrap());
+        let folder = sessions.join("acme-session");
+        std::fs::create_dir_all(&folder).unwrap();
+        let host = json!({"session_id":"acme-session",
+            "transcript_path":sessions.join("acme-session.jsonl")});
+        let claude = crate::agents::find("claude").unwrap();
+        assert!(claude.working_files(&host, project).read.contains(&folder));
+        let request = format!("cat {}", folder.join("tool-results/one.txt").display());
+        assert_eq!(claude.preview_read_roots(project, &request), vec![folder]);
     }
 
     #[test]

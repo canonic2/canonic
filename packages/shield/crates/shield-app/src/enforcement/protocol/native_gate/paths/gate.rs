@@ -178,6 +178,7 @@ mod tests {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         let level = |arguments: &[&str]| {
             let operation =
@@ -229,6 +230,7 @@ mod tests {
             cache: None,
             working_files: None,
             project_reads: None,
+            wildcards_expanded: false,
         };
         for (root, cwd) in [(&alias, &physical), (&physical, &alias)] {
             let operation = json!({"cwd":cwd,"request":{"executable":"gate",

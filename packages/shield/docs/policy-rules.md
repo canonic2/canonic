@@ -866,8 +866,8 @@ decides the request, such as a broad review rule a tool-specific pack replaces.
 Set `trust_execution: true` on an Allow rule when you want Shield to permit
 the code run by a matching invocation, including its imports and child
 processes. The rule needs a literal executable, a working directory inside the
-project, and an argument grammar that checks the complete command. A policy
-file using this field declares `trust-execution-v1`.
+project or an approved write folder, and an argument grammar that checks the
+complete command. A policy file using this field declares `trust-execution-v1`.
 
 Use literal arguments or finite choices for fixed tokens. To use a pattern
 matcher in a sequence tail or an options grammar's operands, include a fixed
@@ -876,8 +876,12 @@ with a character other than `-`. The grammar's count limits still apply.
 
 An options grammar can also use a pattern matcher with an `argument_paths`
 check that requires every operand to be an existing regular file in the
-project. Declare `kind: file` on the path operand selection and use the same
-prefix and option parsing in both grammars. If the prefix is empty or only `--`,
+project (`root: project`) or in any approved write folder, including the agent's
+temporary folders (`root: write`). A shared temporary folder such as `/tmp` can
+also hold files the agent didn't write, so match a narrower path when that
+matters. Declare `kind: file` on the path operand selection and use the same
+prefix and option parsing in both grammars. If the prefix is empty or only
+`--`,
 require at least one checked operand. At the top level, omitting a parser
 setting is equivalent to supplying its default. The path grammar can use
 `operands: true` when the rule's argument grammar already sets the operand
@@ -988,8 +992,7 @@ Some commands run another program you name, such as
 program as its own request, and asks when no rule covers it. To trust what a
 launcher runs, end the rule's grammar where the program starts with
 `operands: true` and `parse: stop_at_operand`, and set `trust_execution: true`.
-The prefix must still name the operation and every option must be listed. The
-working directory can be inside the project or an approved writable folder.
+The prefix must still name the operation and every option must be listed.
 
 This rule trusts programs started with `docker exec` on the `acme` context:
 
