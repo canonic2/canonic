@@ -201,6 +201,7 @@ pub(in crate::workspaces) fn ad_hoc(
     root: &Path,
     workspace: &str,
     argv: &[String],
+    cwd: Option<&str>,
     timeout_ms: Option<u64>,
     request_id: Option<&str>,
     binding: Option<&str>,
@@ -209,7 +210,7 @@ pub(in crate::workspaces) fn ad_hoc(
     compose: Option<&crate::execution::compose::MemberRequest>,
 ) -> Result<(Value, u8)> {
     let (execution, action) = ad_hoc_action(
-        root, workspace, argv, timeout_ms, request_id, binding, config, compose,
+        root, workspace, argv, cwd, timeout_ms, request_id, binding, config, compose,
     )?;
     let (result, owner) = super::super::manager::transport::begin_execution(root, action)?;
     follow(root, workspace, &execution, result, &owner, stream, false)
@@ -224,6 +225,7 @@ pub(in crate::workspaces) fn ad_hoc_action(
     root: &Path,
     workspace: &str,
     argv: &[String],
+    cwd: Option<&str>,
     timeout_ms: Option<u64>,
     request_id: Option<&str>,
     binding: Option<&str>,
@@ -253,6 +255,7 @@ pub(in crate::workspaces) fn ad_hoc_action(
             request_id: execution.clone(),
             kind: if compose.is_some() { "compose" } else { "exec" }.into(),
             argv: argv.to_vec(),
+            cwd: cwd.map(str::to_owned),
             timeout_ms,
             execution: binding.map(str::to_owned),
             environment,

@@ -1268,13 +1268,19 @@ fn process_work() -> Vec<Tool> {
         ),
         tool(
             "process_exec",
-            "Run one program in a workspace's environment and return its exit status and output.",
+            "Run one program in a workspace's environment and return its exit status and output; when it exits, Hub stops the descendants it tracks, detached ones included.",
             &[
                 (
                     "command",
                     nonempty_strings("Program and arguments, passed exactly."),
                 ),
                 workspace(),
+                (
+                    "cwd",
+                    text(
+                        "Folder to run in, relative to the checkout and inside it; defaults to the checkout root. Excludes target and service.",
+                    ),
+                ),
                 (
                     "target",
                     text("Owned Compose target; requires execution and service."),

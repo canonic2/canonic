@@ -266,6 +266,7 @@ fn execute_one(
         root,
         &selector,
         options.argv,
+        None,
         options.timeout_ms,
         None,
         None,

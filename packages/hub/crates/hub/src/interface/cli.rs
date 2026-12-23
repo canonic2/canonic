@@ -635,8 +635,9 @@ impl Command {
 }
 
 /// Services and commands running for a workspace, and the project's gateway.
-/// Every command but `gateway` selects its workspace with `-w`, defaulting to
-/// the workspace whose checkout contains the current directory.
+/// Commands select their workspace with `-w`, defaulting to the workspace whose
+/// checkout contains the current directory. `gateway` acts on the project,
+/// `forget` names an execution, and `stop` takes `-w` or `--execution`.
 #[derive(Debug, Clone, Subcommand)]
 pub enum ProcessCommand {
     /// Freeze an owned Compose group or member, retaining its containers and memory.
@@ -645,6 +646,7 @@ pub enum ProcessCommand {
         selection: ContainerSelection,
         #[arg(long)]
         timeout_ms: Option<u64>,
+        /// Retry identity: 32 lowercase hex digits. Repeating it returns the same operation.
         #[arg(long)]
         request_id: Option<String>,
     },
@@ -656,6 +658,7 @@ pub enum ProcessCommand {
         wait_ready: bool,
         #[arg(long)]
         timeout_ms: Option<u64>,
+        /// Retry identity: 32 lowercase hex digits. Repeating it returns the same operation.
         #[arg(long)]
         request_id: Option<String>,
     },
@@ -688,6 +691,8 @@ pub enum ProcessCommand {
         /// Include private captured output with a failed run.
         #[arg(long)]
         show_private: bool,
+        /// Retry identity: 32 lowercase hex digits, generated when omitted. Repeating it with
+        /// the same targets returns the original execution instead of starting another.
         #[arg(long)]
         request_id: Option<String>,
         /// Override a top-level environment value; repeat for multiple keys.
@@ -708,13 +713,18 @@ pub enum ProcessCommand {
         /// Internal Compose service name; requires --target and --execution.
         #[arg(long, requires = "target")]
         service: Option<String>,
+        /// Folder to run in, relative to the checkout and inside it; defaults to the checkout root.
+        #[arg(long, value_name = "PATH", conflicts_with = "target")]
+        cwd: Option<String>,
         /// Deadline in milliseconds; none by default.
         #[arg(long)]
         timeout_ms: Option<u64>,
+        /// Retry identity: 32 lowercase hex digits, generated when omitted. Repeating it with
+        /// the same command returns the original execution instead of running it again.
         #[arg(long)]
         request_id: Option<String>,
         /// Run in every registered workspace of the selected project.
-        #[arg(long, conflicts_with_all = ["workspace", "execution", "target", "service", "request_id"])]
+        #[arg(long, conflicts_with_all = ["workspace", "execution", "target", "service", "cwd", "request_id"])]
         all_workspaces: bool,
         /// List the selected workspaces and checkout availability without running the command.
         #[arg(long, requires = "all_workspaces")]
@@ -742,6 +752,7 @@ pub enum ProcessCommand {
         wait_ready: bool,
         #[arg(long)]
         timeout_ms: Option<u64>,
+        /// Retry identity: 32 lowercase hex digits. Repeating it returns the same restart.
         #[arg(long)]
         request_id: Option<String>,
     },
@@ -753,7 +764,8 @@ pub enum ProcessCommand {
         /// Cancel only these exact executions, preserving other service owners; repeat for several.
         #[arg(long, conflicts_with = "workspace", value_name = "EXECUTION")]
         execution: Vec<String>,
-        /// Retry this exact workspace-wide stop without selecting later executions.
+        /// Retry this exact workspace-wide stop, by its 32 lowercase hex digits, without
+        /// selecting later executions.
         #[arg(long, conflicts_with = "execution")]
         request_id: Option<String>,
         /// Deliberately terminate the execution hosting this caller, if selected.
@@ -1493,7 +1505,18 @@ mod tests {
             &["-w", "acme", "--all-workspaces"],
             &["--all-workspaces", "--workspace=acme"],
             &["--all-workspaces", "--request-id", "id"],
+            &["--all-workspaces", "--cwd", "sub"],
             &["--all-workspaces", "--execution", "id"],
+            &[
+                "--execution",
+                "id",
+                "--target",
+                "stack",
+                "--service",
+                "api",
+                "--cwd",
+                "sub",
+            ],
             &[
                 "--all-workspaces",
                 "--execution",

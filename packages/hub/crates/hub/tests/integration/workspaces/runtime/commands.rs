@@ -1081,6 +1081,90 @@ fn execs_follow_descendants_that_start_their_own_session_or_process_group() {
 }
 
 #[test]
+fn piped_and_recorded_execs_run_in_a_selected_checkout_folder() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let folder = runtime.manager.checkout.join("sub");
+    fs::create_dir(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let exec = |options: &[&str]| {
+        let mut args = vec!["process", "exec", "--workspace", "acme"];
+        args.extend_from_slice(options);
+        args.extend(["--", "/bin/sh", "-c", "pwd -P | tee where"]);
+        run_hub(&runtime, &args)
+    };
+    let piped = exec(&["--cwd", "sub"]);
+    assert_eq!(
+        String::from_utf8_lossy(&piped.stdout).trim(),
+        folder.to_str().unwrap(),
+        "{}",
+        String::from_utf8_lossy(&piped.stderr)
+    );
+    fs::remove_file(folder.join("where")).unwrap();
+
+    let request = "0000000000000000000000000000c3d0";
+    let recorded = json_output(&exec(&["--json", "--request-id", request, "--cwd", "sub"]));
+    assert_eq!(recorded["data"]["command"]["exit_code"], 0, "{recorded}");
+    assert_eq!(
+        fs::read_to_string(folder.join("where")).unwrap().trim(),
+        folder.to_str().unwrap()
+    );
+    // The folder is part of the request, so another one is not a retry.
+    let elsewhere = json_output(&exec(&["--json", "--request-id", request]));
+    assert_eq!(
+        elsewhere["error"]["code"], "request_conflict",
+        "{elsewhere}"
+    );
+
+    let missing = json_output(&exec(&["--json", "--cwd", "missing"]));
+    assert_eq!(missing["error"]["code"], "runtime_cwd", "{missing}");
+    assert!(missing.to_string().contains("missing"), "{missing}");
+}
+
+#[test]
+fn a_hub_manager_started_by_a_recorded_exec_outlives_it_while_other_descendants_stop() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let mut shared = Runtime::new(json!({"version":2,"services":{"worker":{
+        "kind":"process","command":["/bin/sleep","300"],"ready":{"exec":{"command":["/usr/bin/true"]}}
+    }}}));
+    shared.manager.stop();
+    let start = format!(
+        "{} --json process run worker --workspace acme --detach > shared.json",
+        shell_hub(&shared.manager.root)
+    );
+    let exec = |script: &str| json_output(&exec_detaching(&runtime, &["--json"], script));
+
+    let clean = exec(&start);
+    assert_eq!(clean["data"]["command"]["exit_code"], 0, "{clean}");
+    assert_eq!(clean["data"]["command"]["failure"], Value::Null, "{clean}");
+    assert_eq!(
+        clean["data"]["command"]["cleanup_errors"],
+        json!([]),
+        "{clean}"
+    );
+    assert_eq!(
+        shared.wait(|status| status["state"] == "running")["state"],
+        "running"
+    );
+    assert_eq!(shared.stop()["state"], "stopped");
+    shared.manager.stop();
+
+    // The transfer covers the manager alone: a child left beside it is stopped.
+    let mixed = exec(&format!("{start}; sleep 300 & echo $! > left; exit 0"));
+    assert_eq!(
+        mixed["data"]["command"]["failure"], "command: job_descendants",
+        "{mixed}"
+    );
+    assert!(!alive(
+        &fs::read_to_string(runtime.manager.checkout.join("left")).unwrap()
+    ));
+    assert_eq!(
+        shared.wait(|status| status["state"] == "running")["state"],
+        "running"
+    );
+    assert_eq!(shared.stop()["state"], "stopped");
+}
+
+#[test]
 fn cancelling_an_exec_stops_descendants_in_their_own_session() {
     use nix::{
         sys::signal::{Signal, kill},
@@ -1896,6 +1980,19 @@ fn malformed_command_requests_and_output_reads_refuse_before_any_effect() {
             "request_id",
         ),
         (
+            vec![
+                "--json",
+                "process",
+                "run",
+                "paths",
+                "-w",
+                "acme",
+                "--request-id",
+                "short",
+            ],
+            "request_id",
+        ),
+        (
             exec(&["--timeout-ms", "0", "--", "/bin/true"]),
             "command_timeout",
         ),
@@ -1915,6 +2012,12 @@ fn malformed_command_requests_and_output_reads_refuse_before_any_effect() {
     ] {
         let output = json_output(&run_hub(&runtime, &args));
         assert_eq!(output["error"]["code"], code, "{args:?}: {output}");
+        if code == "request_id" {
+            assert!(
+                output.to_string().contains("32 lowercase hex digits"),
+                "{output}"
+            );
+        }
     }
     let ran = json_output(&run_hub(
         &runtime,

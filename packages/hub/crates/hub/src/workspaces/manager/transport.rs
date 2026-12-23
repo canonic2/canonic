@@ -36,6 +36,8 @@ const PROCESS_RESTART: &str = "hub-process-restart-v1";
 const PROCESS_LIST_RUNNING: &str = "hub-process-list-running-v1";
 /// The manager records an agent terminal's kind on its execution.
 const AGENT_TERMINAL_KIND: &str = "hub-agent-terminal-kind-v1";
+/// The manager runs an exec in a folder below the checkout root.
+const EXEC_CWD: &str = "hub-exec-cwd-v1";
 const EXACT_WORKSPACE: &str = "hub-exact-workspace-v1";
 /// The manager computes removal and data-reset inventories using unpinned Gate
 /// Git targets and archived generation temporary folders.
@@ -2023,6 +2025,7 @@ fn begin_compatible_execution(
         let (manager, requires) = requirements()?;
         envelope.requires = requires;
         fit_agent_kind(envelope, &manager, agent_kind.as_ref());
+        require_exec_cwd(envelope, &manager)?;
         Ok::<_, Error>(manager)
     };
     let mut manager = select(envelope)?;
@@ -2037,8 +2040,8 @@ fn begin_compatible_execution(
         opened = deliver(envelope);
     }
     if refreshed(&opened, root, &mut envelope.requires[0]) {
-        // Another manager now serves; an agent kind fits only its capabilities.
-        if agent_kind.is_some() {
+        // Another manager now serves; these fields fit only its capabilities.
+        if agent_kind.is_some() || selects_exec_cwd(envelope) {
             manager = select(envelope)?;
         }
         opened = deliver(envelope);
@@ -2069,6 +2072,29 @@ fn fit_agent_kind(envelope: &mut Request, manager: &Identity, kind: Option<&Valu
     } else {
         input.remove("agent_kind");
     }
+}
+
+fn selects_exec_cwd(envelope: &Request) -> bool {
+    envelope.payload.pointer("/action/input/cwd").is_some()
+}
+
+/// Requires the capability an exec's `cwd` needs. Running at the checkout root
+/// instead would run the command somewhere the caller did not ask for, so an
+/// earlier manager refuses before anything is sent.
+fn require_exec_cwd(envelope: &mut Request, manager: &Identity) -> Result<()> {
+    if !selects_exec_cwd(envelope) {
+        return Ok(());
+    }
+    if !manager.capabilities.iter().any(|cap| cap == EXEC_CWD) {
+        let mut error = upgrade_required(
+            manager,
+            "this manager is from an earlier Hub that can't run a command in a chosen folder; run hub manager drain or let its work finish, then retry",
+        );
+        error.context.insert("request_sent".into(), json!(false));
+        return Err(error);
+    }
+    envelope.requires.push(EXEC_CWD.into());
+    Ok(())
 }
 
 pub(crate) fn mutation(action: &Action) -> bool {

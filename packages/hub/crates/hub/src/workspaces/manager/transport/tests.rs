@@ -413,6 +413,7 @@ fn agent_terminal_kind_reaches_only_managers_that_record_it() {
         request_id: id().unwrap(),
         kind: "exec".into(),
         argv: vec!["claude".into()],
+        cwd: None,
         timeout_ms: None,
         execution: None,
         environment: std::collections::BTreeMap::new(),
@@ -449,6 +450,43 @@ fn agent_terminal_kind_reaches_only_managers_that_record_it() {
     );
     assert_eq!(request.payload["action"]["input"]["agent_kind"], "claude");
     assert_eq!(request.requires, ["state", AGENT_TERMINAL_KIND]);
+}
+
+#[test]
+fn an_exec_cwd_is_sent_only_to_managers_that_honor_it() {
+    let request = |cwd: Option<&str>| {
+        let mut input = json!({
+            "workspace":"acme", "request_id":id().unwrap(), "kind":"exec",
+            "argv":["true"], "environment":{},
+        });
+        if let Some(cwd) = cwd {
+            input["cwd"] = json!(cwd);
+        }
+        let input = serde_json::from_value(input).unwrap();
+        envelope(
+            None,
+            Payload::Action(Action::AdHoc { input }),
+            vec!["state".into()],
+        )
+        .unwrap()
+    };
+    let manager =
+        |capabilities: Vec<String>| Identity::new("1.0.0".into(), VERSION, capabilities).unwrap();
+    let earlier = manager(vec![]);
+
+    let error = require_exec_cwd(&mut request(Some("sub")), &earlier).unwrap_err();
+    assert_eq!(error.code, "manager_upgrade_required");
+    assert_eq!(error.context["request_sent"], false);
+
+    let mut accepted = request(Some("sub"));
+    require_exec_cwd(&mut accepted, &manager(vec![EXEC_CWD.into()])).unwrap();
+    assert_eq!(accepted.requires, ["state", EXEC_CWD]);
+
+    // Without a folder the request stays one an earlier manager accepts.
+    let mut plain = request(None);
+    require_exec_cwd(&mut plain, &earlier).unwrap();
+    assert_eq!(plain.requires, ["state"]);
+    assert!(plain.payload["action"]["input"].get("cwd").is_none());
 }
 
 #[test]

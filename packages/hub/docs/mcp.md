@@ -821,7 +821,9 @@ Legacy hosts use server-originated forms while the original request stays open.
 - `process_exec` runs one program in the workspace's environment and returns its exit
   status with the end of its stdout and stderr (`output_bytes`, 16 KiB by
   default). It waits until the program exits or the call is cancelled; pass
-  `timeout_ms` to set a deadline.
+  `timeout_ms` to set a deadline and `cwd` to run in a folder of the checkout.
+  When the program exits, Hub stops the descendants it tracks; see
+  [commands that start background processes](commands.md#commands-that-start-background-processes).
 - `process_stop` needs exactly one of `workspace` and `execution`; without either it
   returns `invocation`. With `workspace` it stops every execution of that workspace,
   including ones started in a terminal. Only workspace-wide stop accepts

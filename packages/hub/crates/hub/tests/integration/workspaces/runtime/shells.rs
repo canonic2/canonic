@@ -683,6 +683,21 @@ fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
     format!("{}:/usr/bin:/bin", tools.display())
 }
 
+/// The schema bounds the length; the refusal explains the digits.
+fn assert_malformed_agent_request_id_is_explained(client: &mut Client) {
+    let malformed = client.call(
+        "agent_start",
+        json!({"kind":"claude","request_id":"0123456789abcdefx123456789abcdef"}),
+    );
+    assert_eq!(malformed["error"]["code"], "request_id", "{malformed}");
+    assert!(
+        malformed
+            .to_string()
+            .contains("request IDs must be 32 lowercase hex digits"),
+        "{malformed}"
+    );
+}
+
 fn assert_agent_terminal_start(runtime: &Runtime, client: &mut Client) -> (String, String) {
     let missing_host = format!(
         "unix://{}",
@@ -714,6 +729,7 @@ fn assert_agent_terminal_start(runtime: &Runtime, client: &mut Client) -> (Strin
         client.call("agent_start", modified)["error"]["code"],
         "request_id"
     );
+    assert_malformed_agent_request_id_is_explained(client);
     let page = await_agent_terminal_page(client, execution, |page| {
         terminal_output_contains(page, "argument: --help; touch escaped")
     });

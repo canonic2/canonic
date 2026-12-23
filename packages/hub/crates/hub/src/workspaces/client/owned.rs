@@ -189,6 +189,7 @@ pub(crate) fn exec<'a>(
     root: &'a Path,
     workspace: &str,
     argv: &[String],
+    cwd: Option<&str>,
     timeout_ms: Option<u64>,
     request_id: Option<&str>,
     binding: Option<&str>,
@@ -196,7 +197,7 @@ pub(crate) fn exec<'a>(
     compose: Option<&crate::execution::compose::MemberRequest>,
 ) -> Result<(Value, Owned, TailReader<'a>)> {
     let (execution, action) = targets::ad_hoc_action(
-        root, workspace, argv, timeout_ms, request_id, binding, config, compose,
+        root, workspace, argv, cwd, timeout_ms, request_id, binding, config, compose,
     )?;
     let (result, channel) = super::super::manager::transport::begin_execution(root, action)?;
     Ok((result, Owned { execution, channel }, TailReader::new(root)))
