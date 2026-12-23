@@ -20,9 +20,11 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
                 format!("`{path}` is outside the approved folders. Additional folder access requires your approval.")
             } else if let Some(detail) = crate::agent_message::resource_failure(diagnostics) {
                 detail
-            } else if crate::agent_message::applied_checks(diagnostics).any(|check| check["code"] == "evidence_unavailable") {
-                "A required check could not be completed. This is a verification failure, not evidence that additional permission would resolve it.".into()
-            } else if crate::agent_message::applied_checks(diagnostics).next().is_some_and(|check| check["status"] != "met") {
+            } else if let Some(check) = crate::agent_message::unverified(diagnostics) {
+                let command = crate::agent_message::checked_command(diagnostics, check)
+                    .map_or_else(String::new, |command| format!(" for {command}"));
+                format!("A required check could not be completed{command}. This is a verification failure, not evidence that additional permission would resolve it.")
+            } else if crate::agent_message::applied_checks(diagnostics).any(|check| check["status"] != "met") {
                 format!("{} The request did not meet the required checks.", crate::agent_message::failure(diagnostics).unwrap_or_default())
             } else {
                 crate::agent_message::denial_detail(diagnostics).unwrap_or_else(|| "The active policy does not allow this request. The matching rule is available through rule_list.".into())

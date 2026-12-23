@@ -394,12 +394,22 @@ pub(in crate::policy) struct ResultSet {
     pub(in crate::policy) operands: Vec<String>,
     /// Options whose value failed its match, in grammar order.
     mismatched: Vec<(String, Value)>,
+    /// The first option the grammar does not declare, when it can be named.
+    /// Later words can be its values, so none of them is recorded.
+    unknown: Option<String>,
 }
 impl ResultSet {
     fn fail(&mut self, code: &'static str) {
         if !self.failures.contains(&code) {
             self.failures.push(code);
         }
+    }
+
+    fn undeclared(&mut self, name: &str) {
+        if !self.failures.contains(&"unknown_option") {
+            self.unknown = crate::agent_message::option_name(name).map(str::to_owned);
+        }
+        self.fail("unknown_option");
     }
 
     pub(in crate::policy) fn evidence(&self, grammar: &Value) -> Value {
@@ -414,6 +424,9 @@ impl ResultSet {
             "required_any":if any_missing {any.iter().take(4).collect::<Vec<_>>()}else{vec![]},
             "truncated":self.records.len()>16 || missing.len()>4 || any_missing && any.len()>4
                 || self.mismatched.len()>4});
+        if let Some(name) = &self.unknown {
+            evidence["unknown_option"] = name.as_str().into();
+        }
         if !self.mismatched.is_empty() {
             evidence["mismatched_options"] = self
                 .mismatched
@@ -787,7 +800,7 @@ fn option(
             let name = format!("-{}", char::from(arg.as_bytes()[offset]));
             offset += 1;
             let Some(spec) = grammar.get(&name) else {
-                result.fail("unknown_option");
+                result.undeclared(&name);
                 break;
             };
             if spec.arity == 0 && !setting(settings, "short_clusters")? {
@@ -827,7 +840,7 @@ fn consume(
     result: &mut ResultSet,
 ) {
     let Some(spec) = grammar.get(name) else {
-        result.fail("unknown_option");
+        result.undeclared(name);
         return;
     };
     if spec.arity == 0 && attached.is_some() {

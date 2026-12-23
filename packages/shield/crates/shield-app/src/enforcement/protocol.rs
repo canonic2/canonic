@@ -855,9 +855,7 @@ fn decision_details(
         "decision":policy,"host_decision":host_decision,"disposition":value["disposition"],"mode":value["mode"],"mode_reason":value["mode_reason"],"integration":value["integration"],"mcp_match":value["mcp_match"],"host_context_complete":value["host_context_complete"],"code":value["code"],"approval":value["approval"],"authorization":value["authorization"],"execution":"unobserved"});
     if value["code"] == "policy-deny"
         && value["outside_path"]["path"].is_null()
-        && let Some(check) = value["diagnostics"]["requirement_checks"]
-            .as_array()
-            .and_then(|checks| checks.iter().find(|c| c["code"] == "evidence_unavailable"))
+        && let Some(check) = crate::agent_message::unverified(&value["diagnostics"])
     {
         // Keep the decisive predicate even if storage drops the full evaluation.
         details["verification"] = json!({
