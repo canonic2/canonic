@@ -64,6 +64,18 @@ and handling client tools. Use `sessions` for provider discovery, private CLI
 profiles and Messages codecs. Enable `opencode` to render client providers
 and stage a command identity on Unix. Registration alone requires no model credentials.
 
+Pass your own instructions, launch options and stdin to Claude Code or
+use a native process directly for a private JSON protocol. Applications
+can supply an ACP agent or a Messages endpoint outside the built-in catalogs.
+
+[Manage agent conversations](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/conversations.md)
+covers multi-session ACP, observing native frames, delegation, portable
+handoffs, direct model tool calls and OpenCode server operations.
+
+[Connect models, client tools and MCP servers](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/gateway.md)
+shows how to translate Messages requests and streaming responses, review
+MCP tools across servers and register a host of your own.
+
 ## Documentation
 
 - [Quick start](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/getting-started.md) prints a proposed registration.

@@ -84,6 +84,37 @@ authorization before continuing. The application owns deadlines and retries.
 Dropping or cancelling a run ends its process group and reaps the direct child.
 Descendants that create a separate process group need external supervision.
 
+Use `Agent::args` for trusted native arguments. They follow the provider's
+launch arguments and carry over to a continuation. For example, pass
+`["--append-system-prompt-file", "/path/to/instructions"]` for Claude Code
+and keep the file available for the lifetime of the conversation. For Codex
+foreground runs, `Agent::codex_base_instructions` sets thread instructions
+separately from user text. An external supervisor can set
+`relay::LaunchOptions::codex_base_instructions` for the same behavior.
+
+## Run another ACP agent
+
+For a CLI that speaks Agent Client Protocol v1, supply an `AcpConfig` in
+place of a built-in provider. Choose a unique ID for continuations and a
+display name you trust on approval screens.
+
+```rust
+use canonic_agent_kit::runtime::{AcpConfig, Agent};
+
+let acme = AcpConfig {
+    id: "acme",
+    name: "Acme CLI",
+    launch_args: &["serve", "--acp"],
+    elicitation_form: true,
+};
+let agent = Agent::new(acme, "/opt/acme/bin/acme", "/work/project")
+    .args(["--profile", "review"]);
+```
+
+Use `agent.run` for foreground turns. The same configuration works with
+`relay::Launch::new` on your transport.
+Custom ACP agents have no registered terminal observer or implied workspace trust.
+
 ## Keep a terminal open
 
 For Claude Code and Codex on Unix, call `agent.start()?` to open a private
@@ -216,8 +247,22 @@ under its existing module name, for example `canonic_agent_kit::skills::Adapter`
 
 ## Use your own supervisor
 
-The `runtime` feature includes `relay` and `terminal`. For an existing
-supervisor, implement `runtime::Transport`. Start `runtime::Frames` on
+The `runtime` feature includes `relay` and `terminal`. Prepare a foreground
+turn with `relay::Launch` when your application owns the child. This uses
+the same model and provider for the command and the protocol handshake.
+
+1. Call `relay::Launch::new(provider, prompt, options)` with a
+   `terminal::Provider` or `relay::AcpConfig`. Start with
+   `relay::LaunchOptions::default()` for a new turn. For a follow-up, check
+   the owner, account and checkout before passing `Turn::resumable()` in
+   `options.resume`. Agent Kit checks the provider and session ID.
+2. Add `launch.arguments()` to your trusted command and start it with
+   private pipes. Keep your own settings, environment and permission policy.
+3. Call `launch.start(&client, execution, checkout)` with the admitted
+   execution ID and checkout to obtain the turn, reader and initialization
+   message. Send the message only after the reader is running.
+
+Implement `runtime::Transport` for your connection. Start `runtime::Frames` on
 the private output, use `runtime::send` for initialization and responses,
 and call `runtime::drive` for each poll. Close the stream before joining
 the reader. Use `runtime::Input` over a terminal tracker to share the
@@ -226,6 +271,7 @@ same screen and input checks. If you render the screen, set `question` when
 that is still changing.
 
 For lower-level control, the `relay` feature alone exposes the protocol.
+You can also supply arguments and protocol inputs independently.
 
 1. Select a `terminal::Provider`. Use `relay::launch_arguments` to prepare its
    arguments and launch it in the authorized checkout with private pipes.

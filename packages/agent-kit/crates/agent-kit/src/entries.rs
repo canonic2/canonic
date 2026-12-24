@@ -3,7 +3,7 @@
 
 use crate::{Error, Format, Result, document};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// An environment variable value as the host should receive it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +110,127 @@ pub fn encode(host: &str, alias: &str, connection: &Connection<'_>) -> Result<Va
             headers,
             oauth,
         } => Ok(encode_http(host, url, headers, *oauth)),
+    }
+}
+
+/// A stdio or HTTP entry for T3 Code's environment settings. Use environment
+/// references for private values. The encoder never reads the environment.
+///
+/// # Errors
+/// Rejects unsupported names, working directories and callback settings.
+pub fn t3(alias: &str, connection: &Connection<'_>) -> Result<Value> {
+    t3_name(alias)?;
+    let schema = Schema {
+        http: Http::Url,
+        ..Schema::STANDARD
+    };
+    match connection {
+        Connection::Stdio {
+            command,
+            args,
+            cwd: None,
+            env,
+        } => schema
+            .encode_stdio(alias, command, args, None, env)
+            .map_err(Error::invalid),
+        Connection::Http {
+            url,
+            headers,
+            oauth: None,
+        } => Ok(schema.encode_http(url, headers, None)),
+        _ => Err(Error::invalid("Unsupported T3 Code connection settings")),
+    }
+}
+
+fn t3_name(alias: &str) -> Result<()> {
+    if matches!(alias, "t3-code" | "t3-code-direct")
+        || !alias.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        || alias.len() > 48
+        || !alias
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+    {
+        return Err(Error::invalid("Invalid T3 Code server name"));
+    }
+    Ok(())
+}
+
+/// Effective T3 Code configuration. Server entries remain private, unresolved
+/// native data. A host must still review each connection before using it.
+#[derive(Default)]
+pub struct T3Settings {
+    pub enabled_servers: BTreeMap<String, Value>,
+    pub disabled_skills: BTreeSet<String>,
+}
+
+impl T3Settings {
+    /// Resolve one project's overrides on a copy of the environment. A full
+    /// replacement never inherits another endpoint's headers or credentials.
+    ///
+    /// # Errors
+    /// Refuses unknown toggles, conflicting transports and malformed settings.
+    pub fn resolve(settings: &Value, project: Option<&str>) -> Result<Self> {
+        let invalid = || Error::invalid("Invalid T3 Code settings");
+        if !settings.is_object() {
+            return Err(invalid());
+        }
+        let mut view = Self::default();
+        view.servers(settings, false)?;
+        if let Some(skills) = settings.get("disabledSkills") {
+            for skill in skills.as_array().ok_or_else(invalid)? {
+                view.disabled_skills
+                    .insert(skill.as_str().ok_or_else(invalid)?.into());
+            }
+        }
+        if let (Some(id), Some(projects)) = (project, settings.get("projectSettingsOverrides"))
+            && let Some(overrides) = projects.as_object().ok_or_else(invalid)?.get(id)
+        {
+            if !overrides.is_object() {
+                return Err(invalid());
+            }
+            view.servers(overrides, true)?;
+            if let Some(skills) = overrides.get("disabledSkills") {
+                for (name, hidden) in skills.as_object().ok_or_else(invalid)? {
+                    if hidden.as_bool().ok_or_else(invalid)? {
+                        view.disabled_skills.insert(name.clone());
+                    } else {
+                        view.disabled_skills.remove(name);
+                    }
+                }
+            }
+        }
+        view.enabled_servers
+            .retain(|_, entry| entry["enabled"] != false);
+        Ok(view)
+    }
+
+    fn servers(&mut self, layer: &Value, project: bool) -> Result<()> {
+        let Some(servers) = layer.get("mcpServers") else {
+            return Ok(());
+        };
+        let invalid = || Error::invalid("Invalid T3 Code server settings");
+        for (name, value) in servers.as_object().ok_or_else(invalid)? {
+            t3_name(name)?;
+            let fields = value.as_object().ok_or_else(invalid)?;
+            if fields.get("enabled").is_some_and(|flag| !flag.is_boolean()) {
+                return Err(invalid());
+            }
+            if project && fields.len() == 1 && fields.contains_key("enabled") {
+                self.enabled_servers.get_mut(name).ok_or_else(invalid)?["enabled"]
+                    .clone_from(&value["enabled"]);
+                continue;
+            }
+            let ((Some(transport), None) | (None, Some(transport))) =
+                (fields.get("url"), fields.get("command"))
+            else {
+                return Err(invalid());
+            };
+            if transport.as_str().is_none_or(|s| s.trim().is_empty()) {
+                return Err(invalid());
+            }
+            self.enabled_servers.insert(name.clone(), value.clone());
+        }
+        Ok(())
     }
 }
 

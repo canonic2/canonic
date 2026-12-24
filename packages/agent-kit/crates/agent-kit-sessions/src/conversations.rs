@@ -34,7 +34,8 @@ impl Conversation {
     }
 
     /// The upstream session ID is independent of the client handle and alias.
-    pub(crate) fn upstream_id(&self) -> &str {
+    #[must_use]
+    pub fn upstream_id(&self) -> &str {
         &self.0
     }
 }

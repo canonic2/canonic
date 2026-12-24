@@ -29,6 +29,7 @@ enum Phase {
 pub(super) struct CodexRelay {
     phase: Phase,
     prompt: String,
+    base_instructions: Option<String>,
     model: Option<String>,
     resume: Option<String>,
     session: Option<String>,
@@ -43,11 +44,12 @@ impl CodexRelay {
         vec!["app-server".into(), "--listen".into(), "stdio://".into()]
     }
 
-    pub(super) fn new(start: ProtocolStart) -> Self {
+    pub(super) fn new(start: ProtocolStart, base_instructions: Option<String>) -> Self {
         let usage = Usage::codex(start.resume.is_some());
         Self {
             phase: Phase::Initialize,
             prompt: start.prompt,
+            base_instructions,
             model: start.model,
             resume: start.resume,
             session: None,
@@ -88,6 +90,9 @@ impl CodexRelay {
                 }
                 ctx.send(&json!({"method":"initialized"}))?;
                 let mut params = json!({});
+                if let Some(instructions) = self.base_instructions.take() {
+                    params["baseInstructions"] = Value::String(instructions);
+                }
                 if let Some(model) = self.model.take() {
                     params["model"] = json!(model);
                 }

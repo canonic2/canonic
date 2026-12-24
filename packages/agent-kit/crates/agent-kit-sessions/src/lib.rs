@@ -4,14 +4,22 @@ mod claude;
 mod connection;
 mod conversations;
 mod direct;
+pub mod inference;
+pub use inference::proxy;
 pub mod messages;
 mod models;
+mod process;
+pub mod sse;
 
-pub use claude::{ClaudeCode, Event, PendingProfile, ProfileError, Turn};
+pub use claude::{
+    ClaudeCode, ClaudeDecoder, ClaudeOptions, ClaudeRequest, Event, PendingProfile, ProfileError,
+    SystemPrompt, Turn,
+};
 pub use connection::{Auth, Connection, Endpoint};
 pub use conversations::{Conversation, Conversations, Lease, OpenError, Selection};
 pub use direct::Direct;
 pub use models::ModelList;
+pub use process::{Exchange, InputMode, Limits, NativeProcess};
 
 /// Errors contain no prompt, credential, provider diagnostic or child output.
 #[derive(Debug, thiserror::Error)]
@@ -20,7 +28,7 @@ pub enum Error {
     Configuration,
     #[error("sign in to a Claude subscription with claude auth login")]
     Login,
-    #[error("cannot run Claude Code")]
+    #[error("cannot run native agent")]
     Process,
     #[error("provider did not return a valid result")]
     Response,

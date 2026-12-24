@@ -47,9 +47,13 @@ impl AdapterConfig {
         }
     }
 
-    pub(super) fn build(self, start: ProtocolStart) -> Box<dyn RelayProtocol> {
+    pub(super) fn build(
+        self,
+        start: ProtocolStart,
+        base_instructions: Option<String>,
+    ) -> Box<dyn RelayProtocol> {
         match self {
-            Self::Codex => Box::new(CodexRelay::new(start)),
+            Self::Codex => Box::new(CodexRelay::new(start, base_instructions)),
             Self::Claude => Box::new(ClaudeRelay::new(start)),
             Self::Acp(config) => Box::new(AcpRelay::new(config, start)),
         }

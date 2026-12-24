@@ -296,12 +296,7 @@ impl Runs {
             let mut resumes = self.resumes.lock().unwrap_or_else(PoisonError::into_inner);
             let index = resumes
                 .iter()
-                .position(|(key, resume)| {
-                    key == token
-                        && resume.root == root
-                        && resume.workspace == workspace
-                        && resume.kind == kind
-                })
+                .position(|(key, resume)| key == token && resume.belongs_to(root, workspace, kind))
                 .ok_or_else(|| Error::new("agent_relay_resume", "The relay continuation is unknown, used or belongs to another connection, workspace or agent kind"))?;
             let (_, resume) = resumes.remove(index).expect("located resume");
             (index, resume)
@@ -526,7 +521,7 @@ impl RunInput {
 
     fn new(root: PathBuf, arguments: &Value) -> workspaces::Result<Self> {
         let prompt = arguments["prompt"].as_str().expect("validated prompt");
-        if prompt.trim().is_empty() || prompt.len() > 128 * 1024 {
+        if canonic_agent_kit::terminal::validate(None, Some(prompt)).is_err() {
             return Err(Error::new(
                 "invalid_arguments",
                 "The relay prompt must contain text and hold at most 128 KiB",

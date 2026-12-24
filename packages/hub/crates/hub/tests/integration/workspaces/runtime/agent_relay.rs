@@ -1174,6 +1174,21 @@ fn agent_start_reports_a_guard_failure_before_its_terminal_opens() {
 }
 
 #[test]
+fn agent_relay_keeps_claude_user_text_separate_from_launch_options() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut caller = connect(&runtime, &path);
+    let prompt = "  Review the change.\n--model is part of this message.  ";
+    let result = caller.call(
+        "agent_run",
+        json!({"kind":"claude", "model":"fixture-echo", "prompt":prompt}),
+    );
+    assert_eq!(result["data"]["outcome"], "completed", "{result}");
+    assert_eq!(result["data"]["text"], prompt, "{result}");
+    assert!(caller.close().success());
+}
+
+#[test]
 fn agent_relay_task_input_is_bound_to_the_starting_connection_and_consumed_once() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = fixture_path(&runtime);

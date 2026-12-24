@@ -93,7 +93,8 @@ component decides independently which hosts it supports.
   The shared document API dispatches reads and edits against the same snapshot.
 - **Sessions** keeps provider rules in `connection.rs`, HTTPS request construction
   in `direct.rs`, and model aliases in `models.rs`. Conversation leases live in
-  `conversations.rs`. Claude Code starts and reads each turn in `claude/turn.rs`.
+  `conversations.rs`. `process.rs` owns bounded native exchanges. Claude Code
+  configures launches in `claude/launch.rs` and decodes events in `claude/turn.rs`.
 - **Skills** selects hosts and capabilities in `lib.rs`. Native rendering belongs
   in `render.rs`, portable file checks in `output.rs`, and install paths and
   readers in `destinations.rs`.
@@ -110,7 +111,7 @@ cargo nextest run --locked -p canonic-agent-kit --test components
 cargo nextest run --locked -p canonic-agent-kit --features full --test components
 cargo nextest run --locked -p canonic-agent-kit-skills --test rendering
 cargo nextest run --locked -p canonic-agent-kit-lint --test diagnostics
-cargo nextest run --locked -p canonic-agent-kit-sessions --lib -E 'test(/^(claude|direct|models|messages|conversations)::/)'
+cargo nextest run --locked -p canonic-agent-kit-sessions --lib -E 'test(/^(claude|direct|process)::/)'
 cargo nextest run --locked -p canonic-agent-kit --features opencode --lib opencode::
 ```
 

@@ -637,7 +637,7 @@ impl ProtocolSession {
 pub(crate) fn open_protocol(
     root: &Path,
     input: &Start,
-    arguments: impl IntoIterator<Item = String>,
+    protocol: &canonic_agent_kit::relay::Launch,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<ProtocolSession> {
     let launch = Launch::new(root, input)?;
@@ -659,7 +659,7 @@ pub(crate) fn open_protocol(
     )?;
     let argv = std::iter::once(setup.program)
         .chain(setup.arguments)
-        .chain(arguments)
+        .chain(protocol.arguments())
         .collect::<Vec<_>>();
     let (execution, stream, owner) = admit_shell(
         root,

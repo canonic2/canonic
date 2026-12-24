@@ -71,7 +71,8 @@ pub(crate) const PROVIDER: Integration = Integration {
     capabilities: crate::terminal::launch_capabilities,
     #[cfg(feature = "relay")]
     protocol: crate::relay::AdapterConfig::Acp(crate::relay::AcpConfig {
-        surface: &SURFACE,
+        id: SURFACE.id,
+        name: SURFACE.name,
         launch_args: &["--acp"],
         elicitation_form: true,
     }),
