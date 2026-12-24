@@ -323,7 +323,32 @@ impl Rule {
             && arguments["parse"] == "stop_at_operand"
     }
 
+    /// Trust in the code a site serves, for a shell that runs it directly.
+    fn validate_download_trust(&self) -> Result<(), Error> {
+        let names_host = std::iter::once(&self.conditions)
+            .chain(self.requirements.as_ref())
+            .any(|predicates| {
+                predicates["url"]["hosts"]
+                    .as_array()
+                    .is_some_and(|hosts| !hosts.is_empty())
+            });
+        if self.trust_execution != Some(true)
+            || self.decision != Decision::Allow
+            || self.fallback.is_some()
+            || self.conditions["action"] != "fetch"
+            || !names_host
+        {
+            return Err(Error::Contract(
+                "trust_execution on a web rule requires an Allow fetch rule that names its hosts",
+            ));
+        }
+        Ok(())
+    }
+
     fn validate_execution_trust(&self) -> Result<(), Error> {
+        if self.conditions["domain"] == "web" {
+            return self.validate_download_trust();
+        }
         let arguments = &self.conditions["arguments"];
         let operands = &arguments["operands"];
         let launches_program = self.launches_program();
@@ -668,7 +693,14 @@ impl Rule {
             result.insert("fallback-rules-v1".into());
         }
         if self.trust_execution.is_some() {
-            result.insert("trust-execution-v1".into());
+            result.insert(
+                if domain == "web" {
+                    "trust-downloaded-code-v1"
+                } else {
+                    "trust-execution-v1"
+                }
+                .into(),
+            );
         }
         if let Some(agents) = &self.agents {
             result.insert("agent-outputs-v1".into());

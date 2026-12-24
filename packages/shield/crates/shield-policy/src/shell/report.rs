@@ -1,8 +1,8 @@
 //! Typed raw shell evidence. JSON is only a compatibility/display boundary.
-use super::{Dialect, provenance, redirection, structure};
+use super::{Dialect, download::Download, provenance, redirection, structure};
 use crate::{
     configuration::CandidateEvaluation,
-    effects,
+    effects, http_client,
     policy::{Decision, Request, resolution::normalized::Input},
 };
 use serde::{Serialize, ser::SerializeStruct};
@@ -90,6 +90,14 @@ impl Report {
             }
             Dialect::Unsupported => false,
         }
+    }
+    /// Whether running downloaded code is the only thing this analysis refuses.
+    pub(crate) fn refuses_only_downloads(&self) -> bool {
+        self.decision == Decision::Deny
+            && self.operations.iter().all(|operation| {
+                operation.decision != Decision::Deny
+                    || operation.coverage == Coverage::DownloadedCode
+            })
     }
     pub(crate) fn mark_unsupported(&mut self) {
         self.unsupported = true;
@@ -441,6 +449,8 @@ pub(crate) enum Coverage {
     ControlTransfer,
     IndirectExecution,
     UnvalidatedFindExec,
+    /// A shell or interpreter runs downloaded output as it arrives.
+    DownloadedCode,
     PossibleBraceExpansion,
     PossibleExpansionMutation,
     Coprocess,
@@ -471,9 +481,16 @@ pub(crate) struct Operation {
     pub(crate) dialect: Dialect,
     pub(super) data: Data,
     private_input: bool,
+    /// The command prints what it downloads where its reader can receive it.
+    pub(super) prints_download: bool,
 }
 impl Operation {
     pub(super) fn new(coverage: Coverage, decision: Decision, data: Data) -> Self {
+        let prints_download = matches!(&data, Data::Invocation { request, .. }
+        if http_client::prints_download(
+            &request.executable,
+            &request.arguments.iter().map(String::as_str).collect::<Vec<_>>(),
+        ));
         Self {
             span: None,
             coverage,
@@ -483,7 +500,13 @@ impl Operation {
             dialect: Dialect::Unsupported,
             data,
             private_input: false,
+            prints_download,
         }
+    }
+    /// Replaces what the known arguments alone suggest.
+    pub(super) fn printing_download(mut self, prints: bool) -> Self {
+        self.prints_download = prints;
+        self
     }
     pub(super) fn at(mut self, span: structure::Span) -> Self {
         self.span = Some(span);
@@ -503,6 +526,38 @@ impl Operation {
             Data::Invocation { request, .. } => Some(request),
             _ => None,
         }
+    }
+    /// Whether the command prints what it downloads, and whether the web rule
+    /// deciding this one fetch trusts the content as code.
+    pub(super) fn download(&self) -> Option<Download> {
+        let Data::Invocation {
+            request,
+            evaluation,
+            detail,
+        } = &self.data
+        else {
+            return None;
+        };
+        if !self.prints_download {
+            return None;
+        }
+        let arguments: Vec<_> = request.arguments.iter().map(String::as_str).collect();
+        let trusted = matches!(
+            detail.as_ref(),
+            Invocation::Literal {
+                policy_request: Some(policy_request),
+                context: Facts { environment_known: Some(true), .. },
+                ..
+            } if matches!(policy_request.as_ref(), PolicyRequest::Normalized(Input::Web { .. }))
+        ) && self.decision == Decision::Allow
+            && evaluation.evaluation().allows_trusted_execution()
+            && http_client::fetch(&request.executable, &arguments).is_some()
+            && http_client::prints_only_body(&arguments);
+        Some(if trusted {
+            Download::Trusted
+        } else {
+            Download::Untrusted
+        })
     }
     pub(crate) fn evaluation(&self) -> Option<&CandidateEvaluation> {
         match &self.data {

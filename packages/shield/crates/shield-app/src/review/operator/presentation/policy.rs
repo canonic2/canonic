@@ -420,7 +420,11 @@ pub(super) fn rule(rule: &Value) -> String {
 pub(super) fn rule_conditions(rule: &Value) -> String {
     let mut text = conditions(&rule["conditions"]);
     if rule["trust_execution"] == true {
-        text.push_str(" · trusts the code run by the matched command");
+        text.push_str(if rule["conditions"]["domain"] == "web" {
+            " · trusts downloaded code to run in a shell"
+        } else {
+            " · trusts the code run by the matched command"
+        });
     }
     if let Some(set) = rule["command_set"].as_str() {
         let _ = write!(text, " · commands in {set}");

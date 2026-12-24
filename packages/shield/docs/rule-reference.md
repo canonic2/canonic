@@ -54,7 +54,7 @@ operator identity, or cache root. A saved edit applies to the next request.
 | `fallback` | Pack-only `true`; lets this rule yield to regular decisions from other packs. Its `requirements` don't make it more specific, so the pack's own regular rules still decide the forms they name. |
 | `invocation`, `command_set` | Pack-only references to shared definitions; `command_set` requires `invocation`. |
 | `when` | Pack-only activation tests on declared settings. |
-| `trust_execution` | Optional `true` on a bounded Allow argv rule. See [trusted execution](policy-rules.md#trust-a-bounded-command-that-executes-code) and [launched programs](policy-rules.md#trust-programs-a-command-launches). |
+| `trust_execution` | Optional `true` on a bounded Allow argv rule, or on an Allow web `fetch` rule that names its hosts. See [trusted execution](policy-rules.md#trust-a-bounded-command-that-executes-code), [launched programs](policy-rules.md#trust-programs-a-command-launches) and [downloads run as code](policy-rules.md#downloads-run-as-code). |
 | `agents` | Agent-specific outputs; see [Codex prefix rules](policy-rules.md#codex-prefix-rules). |
 
 Guidance messages are at most 512 UTF-8 bytes. Alternatives contain one to three
@@ -617,6 +617,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `docker-isolated-bind-v1` | A `docker_isolated_bind` requirement checks a Docker image invocation and its single read-only project file bind. |
 | `local-http-requests-v1` | The web `request` action selects a method and URL for a supported loopback HTTP request. |
 | `local-http-hostname-resolution-v1` | A web `request` rule explicitly accepts hostname resolution for one local curl endpoint. |
+| `trust-downloaded-code-v1` | A web `fetch` rule sets `trust_execution` to trust code from its hosts. |
 | `graphql-v1` | Parsed inline GitHub GraphQL query predicates and finite selection models. |
 | `graphql-mutations-v1` | GraphQL predicates with `operation: mutation`. |
 | `graphql-subtree-v1` | Query-root fields with unrestricted descendant selections. |

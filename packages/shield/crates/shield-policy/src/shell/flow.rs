@@ -2,7 +2,7 @@
 use super::structure::Node;
 use super::{
     Analysis, Coverage, Data, Decision, Dialect, Error, LiteralLaunch, Operation, State, bindings,
-    control, may_change_files, positional_words, structure, taint,
+    control, may_change_files, positional_words, redirection, structure, taint,
 };
 
 impl Analysis<'_> {
@@ -106,6 +106,7 @@ impl Analysis<'_> {
                 words,
                 redirections,
             } => {
+                let start = self.operations.len();
                 let before = state.directories();
                 let decision = if matches!(self.dialect, Dialect::Powershell | Dialect::Cmd) {
                     // The PowerShell parser admits only a whole native command
@@ -118,8 +119,18 @@ impl Analysis<'_> {
                         .ok_or(Error::Contract("unresolved PowerShell native argument"))?;
                     self.literal_command(*span, &words, state, depth, LiteralLaunch::default())?
                 } else {
-                    self.simple_command(*span, words, redirections, state, depth)?
+                    let downloaded = state.stdin_download;
+                    if !matches!(
+                        redirection::analyze(redirections).stdin,
+                        redirection::Target::Inherited { descriptor: 0 }
+                    ) {
+                        state.stdin_download = None;
+                    }
+                    let decision = self.simple_command(*span, words, redirections, state, depth)?;
+                    state.stdin_download = downloaded;
+                    decision
                 };
+                self.discard_saved_output(node, start);
                 if !redirections.is_empty() {
                     state.include_failure(&before);
                 }
@@ -175,8 +186,13 @@ impl Analysis<'_> {
             Node::Decorated { body, .. } => self.visit(body, state, depth + 1),
             Node::Redirected { body, redirections } => {
                 let before = state.directories();
+                let start = self.operations.len();
                 let redirects = self.redirections(redirections, &[], state, depth)?;
+                let inherited = state.stdin_download;
+                state.stdin_download = self.redirected_download(redirections, inherited);
                 let decision = self.visit(body, state, depth + 1)?;
+                state.stdin_download = inherited;
+                self.discard_saved_output(node, start);
                 state.include_failure(&before);
                 Ok(redirects.max(decision))
             }
@@ -234,8 +250,12 @@ impl Analysis<'_> {
             // Only a simple command directly after the pipe is known
             // to read it; groups and subshells are not modeled.
             rhs.stdin_pipe = matches!(right, Node::Command { .. });
+            let start = self.operations.len();
             let a = self.isolated(left, &mut lhs, depth + 1)?;
+            rhs.stdin_download = self.downloaded(operator, left, start);
             let b = self.isolated(right, &mut rhs, depth + 1)?;
+            rhs.stdin_download = state.stdin_download;
+            self.discard_saved_output(right, start);
             if rhs.stopped && self.dialect == Dialect::Bash {
                 state.variables.clear();
                 state.environment_unknown = true;

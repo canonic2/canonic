@@ -49,6 +49,8 @@ request, Shield returns Ask. To reject a form, match it with Deny or an unmet
 requirement that returns Deny.
 
 Shield checks protected operations first, then project custom rules, then packs.
+It also refuses to [run code as it downloads](policy-rules.md#downloads-run-as-code)
+unless a rule trusts the site or allows that exact request.
 
 Within custom rules and within each pack, more specific matches win. An exact
 argument list ranks above an unconstrained command rule. Ties resolve Deny,

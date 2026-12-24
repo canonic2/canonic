@@ -8,6 +8,7 @@ mod budget;
 mod cmd;
 mod control;
 mod cwd;
+mod download;
 mod expansion;
 mod find_exec;
 mod flow;
@@ -57,6 +58,9 @@ const MAX_NESTED_BYTES: usize = 65_536;
 type Evaluated = (CandidateEvaluation, Option<PolicyRequest>);
 /// A launched program and its descendants under a trusting rule's Allow.
 const TRUSTED_LAUNCH: &str = "trusted-launched-program";
+/// A shell or interpreter that runs exactly what a trusted download printed.
+const TRUSTED_DOWNLOAD: &str = "trusted-download";
+use download::Download;
 use report::{Data, Facts as ReportFacts, Invocation, Parent as SourceParent, Transition};
 use serde_json::{Value, json};
 use state::{FunctionBinding, State, may_change_files, state_effect, taint};
@@ -232,6 +236,7 @@ pub(crate) fn analyze_versioned_report_with_working_files(
             direct_execution.map(RootArgv::StandaloneLiteral)
         },
         trusted_launch_script: false,
+        container: false,
         checkpoint,
         context,
         directories: crate::location::directory::Directories::new(),
@@ -391,6 +396,8 @@ struct Analysis<'a> {
     root_argv: Option<RootArgv>,
     /// Commands run by a trusted launched program, outside the host's view.
     trusted_launch_script: bool,
+    /// The traversal is inside a command that a container runs.
+    container: bool,
     /// Where the visited command may run instead, if an earlier `cd` can fail.
     other_folders: Vec<std::path::PathBuf>,
     checkpoint: &'a dyn Fn() -> Result<(), Error>,
@@ -562,6 +569,7 @@ impl Analysis<'_> {
             && redirection::analyze(redirections).stdin
                 == (redirection::Target::Inherited { descriptor: 0 });
         let redirects = self.redirections(redirections, words, state, depth)?;
+        state.stdin_download = self.redirected_download(redirections, state.stdin_download);
         if words.is_empty() {
             // A redirect can be allowed on its own while an empty command
             // still asks. Keep this Ask in the split proof even without a row.
@@ -1127,6 +1135,13 @@ impl Analysis<'_> {
                 .function_calls(words, bindings, state, depth, context.operand_state)?
                 .max(expansions));
         }
+        let downloaded = wrapper
+            .is_none()
+            .then(|| self.runs_download(words, state))
+            .flatten();
+        if downloaded == Some(Download::Untrusted) {
+            expansions = expansions.max(self.refuse_download(span)?);
+        }
         let literal: Option<Vec<_>> = words.iter().map(|word| word.literal.clone()).collect();
         let Some(words) = literal else {
             self.complete = false;
@@ -1177,6 +1192,13 @@ impl Analysis<'_> {
         let assignments = context
             .assignments
             .filter(|_| !resolved[0].resolved && !control::special_builtin(&words[0]));
+        // Inside a group, function or `eval`, another command may have read part
+        // of the download first.
+        let trusted_download = downloaded == Some(Download::Trusted)
+            && piped
+            && !context.external
+            && !state.environment_unknown
+            && download::plain_stdin_launch(&words);
         Ok(self
             .literal_command(
                 span,
@@ -1185,6 +1207,7 @@ impl Analysis<'_> {
                 depth,
                 LiteralLaunch {
                     piped,
+                    trusted_download,
                     external: context.external,
                     env_wrapper,
                     assignments,
@@ -1194,6 +1217,14 @@ impl Analysis<'_> {
                 },
             )?
             .max(expansions))
+    }
+
+    /// Refuse a command that runs downloaded output as it arrives.
+    fn refuse_download(&mut self, span: structure::Span) -> Result<Decision, Error> {
+        self.record(
+            Operation::new(Coverage::DownloadedCode, Decision::Deny, Data::Empty {}).at(span),
+        )?;
+        Ok(Decision::Deny)
     }
 
     /// The request up to its first unknown argument, which is what a bound on
@@ -1223,6 +1254,12 @@ impl Analysis<'_> {
         let request = self
             .known_prefix(words)
             .ok_or(Error::Contract("known executable required"))?;
+        // An unknown word may still be followed by an option for the output.
+        let arguments: Vec<_> = words[1..]
+            .iter()
+            .map(|word| word.literal.as_deref().unwrap_or_default())
+            .collect();
+        let prints_download = crate::http_client::prints_download(&request.executable, &arguments);
         let evaluation = self.evaluator.evaluate_unknown_arguments(
             &request,
             self.checkpoint,
@@ -1284,7 +1321,8 @@ impl Analysis<'_> {
                     }),
                 },
             )
-            .at(span),
+            .at(span)
+            .printing_download(prints_download),
         )?;
         Ok(decision)
     }
@@ -1428,6 +1466,9 @@ impl Analysis<'_> {
         {
             evaluation.allow_checked_fallback(reason, reason);
         }
+        if launch.trusted_download && evaluation.evaluation().trusted_exec_fallback() {
+            evaluation.allow_checked_fallback(TRUSTED_DOWNLOAD, TRUSTED_DOWNLOAD);
+        }
         let trusted_node = self.direct_node == Some(span)
             && !self.evaluator.effective().explicit_access()
             && opaque
@@ -1441,8 +1482,11 @@ impl Analysis<'_> {
             && policy_request.is_none()
             && interpreter
             && evaluation.evaluation().allows_trusted_execution();
-        let needs_review =
-            opaque && !trusted_node && !trusted_execution && launch.env_wrapper.is_none();
+        let needs_review = opaque
+            && !trusted_node
+            && !trusted_execution
+            && !launch.trusted_download
+            && launch.env_wrapper.is_none();
         let interpreter_needs_review =
             needs_review && evaluation.decision == Decision::Allow && interpreter;
         let trust_gap = if !needs_review || !interpreter || unknown_context {
@@ -2265,6 +2309,21 @@ impl Analysis<'_> {
         launch: &State,
         depth: usize,
     ) -> Result<Decision, Error> {
+        let outer = self.container;
+        self.container |= nested.namespace == "container";
+        let result = self.container_children(nested, effects, span, launch, depth);
+        self.container = outer;
+        result
+    }
+
+    fn container_children(
+        &mut self,
+        nested: &crate::effects::NestedExecution,
+        effects: Option<&crate::effects::Hints>,
+        span: structure::Span,
+        launch: &State,
+        depth: usize,
+    ) -> Result<Decision, Error> {
         let indirect = self.tool_nested(effects, span, launch, depth + 1, None)?;
         if nested.namespace == "container"
             && let Some(offset) = wrappers::literal_launcher_offset(&nested.argv)
@@ -2657,8 +2716,14 @@ struct CommandContext<'a, 'b> {
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about how one command is launched"
+)]
 struct LiteralLaunch<'a, 'b> {
     piped: bool,
+    /// The command runs only what a trusted download printed.
+    trusted_download: bool,
     external: bool,
     list_execution_candidate: bool,
     form_gap: Option<TrustGap>,

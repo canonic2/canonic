@@ -4,6 +4,7 @@ use crate::{configuration::Bundle, review};
 use std::fs;
 mod automatic_mcp;
 mod completion_history;
+mod downloaded_code;
 mod google;
 mod mcp_connections;
 #[cfg(unix)]
