@@ -546,8 +546,8 @@ pub(crate) struct GrepRequest<'a> {
     pub(crate) reads: Vec<&'a str>,
     /// The `-e` and `--regexp` values given before any operand.
     patterns: Vec<&'a str>,
-    /// `--` came before the first operand, which then is no option.
-    ended_options: bool,
+    /// How an unknown first operand reads; `--` before it rules out an option.
+    leading: UnknownPattern,
     recursive: bool,
     pattern_given: bool,
     complete: bool,
@@ -590,9 +590,7 @@ pub(crate) fn grep_unknown_patterns(
         if !leading.is_some_and(|text| std::ptr::eq(text, argument)) {
             return None;
         }
-        if !request.ended_options {
-            found = UnknownPattern::UnlessOption;
-        }
+        found = request.leading;
     }
     (request.complete && !unknown.is_empty()).then_some(found)
 }
@@ -637,7 +635,7 @@ pub(crate) fn grep_parse<'a>(arguments: &'a [String], cwd: Option<&Path>) -> Gre
         operands: Vec::new(),
         reads: Vec::new(),
         patterns: Vec::new(),
-        ended_options: false,
+        leading: UnknownPattern::UnlessOption,
         recursive: false,
         pattern_given: false,
         complete: cfg!(any(unix, windows)),
@@ -653,7 +651,9 @@ pub(crate) fn grep_parse<'a>(arguments: &'a [String], cwd: Option<&Path>) -> Gre
         request.complete &= !late || !names_a_path(cwd, argument);
         if argument == "--" {
             options = false;
-            request.ended_options = !late;
+            if !late {
+                request.leading = UnknownPattern::Certain;
+            }
         } else if let Some(long) = argument.strip_prefix("--") {
             let (given, attached) = long
                 .split_once('=')
