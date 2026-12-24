@@ -588,6 +588,14 @@ enum Descendants {
     /// Only entries that exist now, as in a walk that lists without creating.
     Present,
 }
+/// Whether a `find` invocation is a modeled metadata-only listing.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum FindAccess {
+    #[default]
+    Other,
+    Listing,
+}
+
 #[derive(Default)]
 struct Targets {
     items: Vec<Target>,
@@ -598,6 +606,9 @@ struct Targets {
     /// A fixed stream transformer proves the complete read/write footprint,
     /// including the absence of either action when it uses a standard stream.
     exhaustive_actions: bool,
+    /// Cached `find` listing classification, reused across target checks
+    /// without reparsing its arguments for each path.
+    find_access: FindAccess,
     /// Failed search observations, bounded by operands and without raw OS errors.
     unavailable: Vec<(PathBuf, &'static str)>,
     /// The first option or test that left the model incomplete, when known.
@@ -2166,7 +2177,10 @@ mod tests {
             ("rg", &["--include=*.rs", "Acme"], "--include"),
             ("rg", &["Acme", "-"], "-"),
             ("find", &[".", "-newermt", "2026-12-13 00:00"], "-newermt"),
+            ("find", &[".", "-newerct", "2026-12-13 00:00"], "-newerct"),
+            ("find", &[".", "-newertm", "ref"], "-newertm"),
             ("find", &[".", "-name", "x", "-delete"], "-delete"),
+            ("find", &[".", "-newer", "ref", "-delete"], "-delete"),
         ] {
             assert_eq!(
                 evidence(&argv(executable, args), None),
@@ -2180,6 +2194,37 @@ mod tests {
             Some(serde_json::json!({"unmodeled":"-L","stdin":"pipe"}))
         );
         assert_eq!(evidence(&argv("rg", &["Acme"]), Some(&piped)), None);
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn find_reference_file_tests_add_nonrecursive_read_targets() {
+        let cwd = crate::test_support::absolute("/acme/project");
+        let cwd = Path::new(cwd.as_ref());
+        let targets = targets::collect(
+            &argv(
+                "find",
+                &["src", "-newer", "ref.txt", "-newerma", "other.txt"],
+            ),
+            cwd,
+            true,
+            true,
+            false,
+        );
+        assert!(targets.complete);
+        assert!(targets.find_access == FindAccess::Listing);
+        assert_eq!(
+            targets
+                .items
+                .iter()
+                .map(|t| (t.action, t.recursive, t.path.clone()))
+                .collect::<Vec<_>>(),
+            [
+                ("read", true, cwd.join("src")),
+                ("read", false, cwd.join("ref.txt")),
+                ("read", false, cwd.join("other.txt")),
+            ]
+        );
     }
 
     #[test]
@@ -2457,17 +2502,27 @@ mod tests {
     fn find_with_an_action_is_not_classified_as_a_metadata_listing() {
         let temp = assert_fs::TempDir::new().unwrap();
         let root = temp.path().canonicalize().unwrap();
+        fs::create_dir(root.join("src")).unwrap();
         fs::write(root.join("record.txt"), "example").unwrap();
         let root = root.to_str().unwrap();
         let paths = crate::configuration::AccessPaths {
             deny_read: vec!["record.txt".into()],
             ..Default::default()
         };
-        for (args, excluded) in [
-            (&[".", "-print"][..], false),
+        for (args, excluded, complete) in [
+            (&[".", "-print"][..], false, true),
+            (&["src", "-newer", "record.txt"], false, true),
+            // A timestamp test leaves the walk incomplete, while the sibling
+            // reference remains a stat-only timestamp lookup.
+            (
+                &["src", "-newer", "record.txt", "-newermt", "2026-12-13"],
+                false,
+                false,
+            ),
             (
                 &[".", "-type", "f", "-exec", "wc", "-l", "{}", "+"][..],
                 true,
+                false,
             ),
         ] {
             let input = Input::Argv {
@@ -2477,6 +2532,11 @@ mod tests {
             };
             let request = Observer::new(&input, root, root, None).with_access_paths(&paths);
             assert_eq!(request.excluded_access().is_some(), excluded, "{args:?}");
+            assert_eq!(
+                request.targets.get().unwrap().complete,
+                complete,
+                "{args:?}"
+            );
         }
     }
 

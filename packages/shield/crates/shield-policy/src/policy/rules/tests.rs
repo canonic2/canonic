@@ -2425,8 +2425,14 @@ fn find_walks_check_present_exclusions_and_fail_actions() {
     let dir = assert_fs::TempDir::new().unwrap();
     let root = dir.path().canonicalize().unwrap();
     std::fs::create_dir_all(root.join("src/nested")).unwrap();
+    std::fs::write(root.join("item"), "Acme").unwrap();
     let outside = assert_fs::TempDir::new().unwrap();
+    let outside_ref = outside.path().join("ref");
+    std::fs::write(&outside_ref, "Outside").unwrap();
     std::os::unix::fs::symlink(outside.path(), root.join("escape")).unwrap();
+    std::os::unix::fs::symlink(&outside_ref, root.join("escape-file")).unwrap();
+    std::os::unix::fs::symlink("absent-target", root.join("dangling-ref")).unwrap();
+    let outside_ref = outside_ref.to_string_lossy().into_owned();
     let evaluator = prepared(vec![
         json!({"id":"walk","decision":"allow","conditions":{"domain":"argv","executable":"find","arguments":{"kind":"any"}},"requirements":{"targets":{"action":"read","all":{"within":{"root":"project"},"exclude":[{"root":"project","path":".aws"}]}}},"on_unmet":{"decision":"deny"}}),
     ]);
@@ -2478,11 +2484,32 @@ fn find_walks_check_present_exclusions_and_fail_actions() {
             (&["-L", "escape"], Decision::Deny),
             (&["-L", "src", "-delete"], Decision::Deny),
             (&["src", "-name"], Decision::Deny),
-            (&["src", "-newer", "item"], Decision::Deny),
+            (
+                &["src", "-maxdepth", "1", "-newer", "item"],
+                Decision::Allow,
+            ),
+            (&["src", "-anewer", "item"], Decision::Allow),
+            (&["src", "-cnewer", "item"], Decision::Allow),
+            (&["src", "-Bnewer", "item"], Decision::Allow),
+            (&["src", "-mnewer", "item"], Decision::Allow),
+            (&["src", "-newer", "missing"], Decision::Allow),
+            (
+                &["src", "-newerma", "item", "!", "-newermB", "src/nested"],
+                Decision::Allow,
+            ),
+            (&["src", "-newer", &outside_ref], Decision::Deny),
+            (&["src", "-newer", "escape-file"], Decision::Deny),
+            (&["src", "-newer", "dangling-ref"], Decision::Deny),
+            (&["src", "-newer"], Decision::Deny),
+            (&["src", "-newer", ""], Decision::Deny),
+            (&["src", "-newermt", "2026-12-13"], Decision::Deny),
+            (&["src", "-newertm", "item"], Decision::Deny),
+            (&["src", "-newer", "item", "-delete"], Decision::Deny),
             (&["escape"], Decision::Deny),
         ],
     );
-    // A walk reaches an exclusion only once it exists.
+    // A walk reaches an exclusion only once it exists; a reference-file test
+    // checks its own path without walking children.
     std::fs::create_dir(root.join(".aws")).unwrap();
     cases(
         &mut req,
@@ -2490,6 +2517,9 @@ fn find_walks_check_present_exclusions_and_fail_actions() {
             (&["."], Decision::Deny),
             (&["src"], Decision::Allow),
             (&[".aws"], Decision::Deny),
+            (&["src", "-newer", "."], Decision::Allow),
+            (&["src", "-newer", ".aws"], Decision::Deny),
+            (&["src", "-newer", ".aws/credentials"], Decision::Deny),
         ],
     );
 }
@@ -3608,6 +3638,14 @@ fn fixed_text_filters_bind_each_file_and_reject_effectful_programs() {
     ]);
     for (executable, arguments, expected) in [
         ("sed", vec!["-n", "1,20p", "item"], Decision::Allow),
+        ("sed", vec!["-n", "/acme/{n;p;}", "item"], Decision::Allow),
+        (
+            "sed",
+            vec!["-n", "1{r .aws/config\n}", "item"],
+            Decision::Deny,
+        ),
+        ("sed", vec!["-n", "1{w out\n}", "item"], Decision::Deny),
+        ("sed", vec!["-n", "1{e id}", "item"], Decision::Deny),
         (
             "awk",
             vec!["-F:", "{print $1, $2}", "item"],

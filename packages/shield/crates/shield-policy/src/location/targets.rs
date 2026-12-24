@@ -1105,25 +1105,39 @@ pub(super) fn metadata_issue(metadata: &std::io::Result<fs::Metadata>) -> Option
 // A find walk lists the names of existing entries below each start point.
 // Start points follow their own links, which can only widen the checked
 // footprint. Link-following walks (-H, -L, -follow) may list names below a
-// linked folder, but read no contents, so they stay listings. Actions, output
-// files and reference-file tests are unmodeled.
+// linked folder, but read no contents, so they stay listings. Reference-file
+// tests read only metadata from each named reference path; actions, output
+// files and timestamp -newerXt tests stay unmodeled.
 fn find_argv(arguments: &[String], cwd: &Path) -> Targets {
     let syntax = find_syntax(arguments.iter().map(String::as_str));
     let mut complete = syntax.listing && cfg!(any(unix, windows));
+    let items = syntax
+        .starts
+        .into_iter()
+        .map(|start| (start, true, Descendants::Present))
+        .chain(
+            syntax
+                .references
+                .into_iter()
+                .map(|reference| (reference, false, Descendants::All)),
+        )
+        .map(|(operand, recursive, descendants)| Target {
+            action: "read",
+            role: "source",
+            path: super::join_operand(cwd, operand, &mut complete),
+            recursive,
+            descendants,
+            follow: true,
+        })
+        .collect();
     Targets {
-        items: syntax
-            .starts
-            .into_iter()
-            .map(|start| Target {
-                action: "read",
-                role: "source",
-                path: super::join_operand(cwd, start, &mut complete),
-                recursive: true,
-                descendants: Descendants::Present,
-                follow: true,
-            })
-            .collect(),
+        items,
         complete,
+        find_access: if syntax.listing {
+            super::FindAccess::Listing
+        } else {
+            super::FindAccess::Other
+        },
         unmodeled: syntax
             .unmodeled
             .and_then(crate::agent_message::option_name)
@@ -1142,11 +1156,29 @@ pub(super) fn find_metadata_listing(arguments: &[String]) -> bool {
 
 struct FindSyntax<'a> {
     starts: Vec<&'a str>,
+    references: Vec<&'a str>,
     listing: bool,
     launches: bool,
     /// The first option, test or action outside the listing model. Later ones
     /// can be the values of an unlisted test.
     unmodeled: Option<&'a str>,
+}
+
+/// Reference-file timestamp tests whose argument names a file `find` stats.
+/// Timestamp-string tests (`-newerXt`, such as `-newermt`) stay unmodeled.
+fn find_reference_test(argument: &str) -> bool {
+    if matches!(
+        argument,
+        "-newer" | "-anewer" | "-cnewer" | "-Bnewer" | "-mnewer"
+    ) {
+        return true;
+    }
+    argument.strip_prefix("-newer").is_some_and(|suffix| {
+        matches!(
+            suffix.as_bytes(),
+            [b'a' | b'B' | b'c' | b'm', b'a' | b'B' | b'c' | b'm']
+        )
+    })
 }
 
 fn find_syntax<'a>(arguments: impl Iterator<Item = &'a str>) -> FindSyntax<'a> {
@@ -1175,10 +1207,16 @@ fn find_syntax<'a>(arguments: impl Iterator<Item = &'a str>) -> FindSyntax<'a> {
     {
         starts.push(start);
     }
+    let mut references = Vec::new();
     let listed = |list: &str, argument: &str| list.split_whitespace().any(|p| p == argument);
     while let Some(argument) = rest.next() {
         if listed(VALUED, argument) {
             complete &= rest.next().is_some();
+        } else if find_reference_test(argument) {
+            match rest.next() {
+                Some(reference) if !reference.is_empty() => references.push(reference),
+                _ => complete = false,
+            }
         } else {
             launches |= matches!(argument, "-exec" | "-execdir" | "-ok" | "-okdir");
             if !listed(NULLARY, argument) {
@@ -1192,6 +1230,7 @@ fn find_syntax<'a>(arguments: impl Iterator<Item = &'a str>) -> FindSyntax<'a> {
     }
     FindSyntax {
         starts,
+        references,
         listing: complete,
         launches,
         unmodeled,
