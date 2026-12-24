@@ -115,6 +115,22 @@ export function writeTarget(directory, product, target, { calls, extra = {}, ser
   return { folder, archive: path.join(folder, archive), sha256 };
 }
 
+/** An attestation of the candidate run over every file now beside `file`. */
+export function attestation(product, file, certificate = {}) {
+  const folder = path.dirname(file);
+  const repository = `https://github.com/${product.repository}`;
+  return {
+    certificate: {
+      buildConfigURI: `${repository}/.github/workflows/${product.workflow}@refs/heads/main`,
+      runInvocationURI: `${repository}/actions/runs/${RUN}/attempts/1`,
+      ...certificate,
+    },
+    subjects: fs.readdirSync(folder).map(name => ({
+      name, digest: { sha256: createHash('sha256').update(fs.readFileSync(path.join(folder, name))).digest('hex') },
+    })),
+  };
+}
+
 /**
  * A fake of github.mjs serving `run` and recording what it was asked.
  * `compare` is the status of every compare, or a function of its route.
@@ -124,6 +140,7 @@ export function writeTarget(directory, product, target, { calls, extra = {}, ser
 export function fakeGithub(product, {
   run = candidateRun(product), compare = 'ahead', artifacts, writeArtifacts,
   ciRuns = [ciRun(product, { event: 'push' })], ci = ciRun(product),
+  attestations = file => [attestation(product, file)],
 } = {}) {
   const calls = [];
   const inRepository = repository => {
@@ -155,6 +172,12 @@ export function fakeGithub(product, {
     watch(id, repository) {
       inRepository(repository);
       calls.push(['watch', id]);
+      return id === ci.id ? ci : run;
+    },
+    attestations(file, repository) {
+      inRepository(repository);
+      calls.push(['attestations', path.basename(file)]);
+      return attestations(file);
     },
     download(id, pattern, directory, repository) {
       inRepository(repository);

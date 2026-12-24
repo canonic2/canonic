@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { archiveName } from './product.mjs';
+import { verifyProvenance } from './provenance.mjs';
 
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const COMMIT = /^[a-f0-9]{40}$/;
@@ -102,9 +103,8 @@ export function testedCommit({ product, commit, github, log = console.log }) {
     log(`Dispatched ${product.ci} run ${id} on main.`);
   }
   log(`Waiting for ${product.ci} run ${id}`);
-  github.watch(id, repo);
-  const run = github.api(`actions/runs/${id}`, repo);
-  if (run.status !== 'completed' || run.conclusion !== 'success') {
+  const run = github.watch(id, repo);
+  if (run.conclusion !== 'success') {
     throw new Error(`${product.ci} run ${id} did not pass. Fix it or rerun its failed jobs at ${run.html_url}, then run this again.`);
   }
   checkCommit(run.head_sha);
@@ -125,53 +125,99 @@ export function readState(work) {
 }
 
 /**
+ * Pins `work` to one run. run.json appears complete or not at all, and one
+ * that already exists is never replaced, which a rename would do.
+ */
+function saveState(work, state) {
+  fs.mkdirSync(work, { recursive: true });
+  const draft = path.join(work, `run.json.${process.pid}`);
+  try {
+    fs.writeFileSync(draft, `${JSON.stringify(state)}\n`, { flush: true });
+    fs.linkSync(draft, path.join(work, 'run.json'));
+  } finally {
+    fs.rmSync(draft, { force: true });
+  }
+}
+
+/** How to go on after the saved run failed. */
+function recovery({ product, version, id, work }) {
+  // Like the CLI's own path, the package's is relative to the repository root.
+  const root = path.resolve(import.meta.dirname, '..', '..');
+  const candidate = `node tools/release/cli.mjs candidate ${path.relative(root, product.dir)} ${version}`;
+  return [
+    'After a transient failure, rerun its failed jobs and resume it:',
+    `  gh run rerun ${id} -R ${product.repository} --failed`,
+    `  ${candidate}`,
+    'A rerun repeats the same commit and workflow. After a source or release tooling fix, start a new candidate',
+    `from the main tip, or from --commit SHA. It keeps ${work} as ${keptDirectory(work, id)}:`,
+    `  ${candidate} --new`,
+  ].join('\n');
+}
+
+function keptDirectory(work, id) {
+  return `${work}-run-${id}`;
+}
+
+/**
  * Builds, or adopts, the candidate for `version` and downloads its
  * artifacts. A saved run is reused; `runId` adopts an existing run;
  * otherwise a new build-only run is dispatched from main for `commit`,
  * default the main tip, once product CI has passed on it (testedCommit).
  * A run builds the commit it was given, so commits that land on main after
- * it change nothing.
+ * it change nothing. `fresh` replaces a saved run, whose folder is set aside
+ * only once its successor is known.
  */
-export async function fetchCandidate({ product, version, runId, commit, github, log = console.log }) {
+export async function fetchCandidate({ product, version, runId, commit, fresh = false, github, log = console.log }) {
   checkVersion(version);
   if (commit !== undefined) checkCommit(commit);
   const repo = product.repository;
   const work = workDirectory(product, version);
-  fs.mkdirSync(work, { recursive: true });
-  const saved = readState(work);
+  const previous = readState(work);
+  const saved = fresh ? null : previous;
+  const kept = fresh && previous ? keptDirectory(work, previous.run) : null;
+  if (kept && fs.existsSync(kept)) throw new Error(`Move ${kept} aside first: --new keeps run ${previous.run} there.`);
+  const save = state => {
+    if (kept) {
+      fs.renameSync(work, kept);
+      log(`Kept candidate run ${previous.run} in ${kept}.`);
+    }
+    saveState(work, state);
+  };
   if (saved && runId !== undefined && saved.run !== runId) {
-    throw new Error(`${path.join(work, 'run.json')} records run ${saved.run}. Move ${work} aside to use run ${runId}.`);
+    throw new Error(`${path.join(work, 'run.json')} records run ${saved.run}. Add --new to set it aside and use run ${runId}.`);
   }
   if (saved && commit !== undefined && saved.commit !== commit) {
-    throw new Error(`${path.join(work, 'run.json')} records commit ${saved.commit}. Move ${work} aside to build ${commit}.`);
+    throw new Error(`${path.join(work, 'run.json')} records commit ${saved.commit}. Add --new to set it aside and build ${commit}.`);
   }
+  // Before a dispatch, so a folder that cannot be created costs no run.
+  fs.mkdirSync(work, { recursive: true });
   let id = saved?.run ?? runId;
   let built = saved?.commit ?? commit;
-  const dispatching = id === undefined;
-  if (dispatching) {
+  if (id === undefined) {
     built = testedCommit({ product, commit: built, github, log });
     id = github.dispatch(product.workflow, { version, commit: built }, repo);
     log(`Dispatched ${product.title} ${version} candidate run ${id} for ${built}.`);
-  }
-  let run = github.api(`actions/runs/${id}`, repo);
-  // An adopted run without --commit is taken to build its own main tip.
-  built ??= run.head_sha;
-  if (!saved) {
+    // Saved before the first read, which can fail: a rerun then resumes this
+    // run instead of dispatching another. GitHub names a run only after it
+    // starts, so its name is checked once it finishes.
+    save({ commit: built, run: id });
+  } else if (!saved) {
     // run.json pins this folder to one run, so only a candidate of this
     // product and version may be saved; a mistyped --run must not stick.
-    // A run this call just dispatched is ours, and GitHub names it only
-    // after it starts, so its name is checked once it finishes.
-    const problem = !dispatching && candidateProblem(run, { product, version, finished: false });
+    const adopted = github.api(`actions/runs/${id}`, repo);
+    const problem = candidateProblem(adopted, { product, version, finished: false });
     if (problem) throw new Error(problem);
-    fs.writeFileSync(path.join(work, 'run.json'), `${JSON.stringify({ commit: built, run: id })}\n`, { flag: 'wx' });
+    // An adopted run without --commit is taken to build its own main tip.
+    built ??= adopted.head_sha;
+    save({ commit: built, run: id });
   }
-  if (run.status !== 'completed') {
-    log(`Waiting for ${run.html_url}`);
-    github.watch(id, repo);
-    run = github.api(`actions/runs/${id}`, repo);
-  }
+  log(`Following https://github.com/${repo}/actions/runs/${id}`);
+  const run = github.watch(id, repo);
   const problem = candidateProblem(run, { product, version });
-  if (problem) throw new Error(`${problem} Inspect ${run.html_url}; rerun failed jobs there, then run this again.`);
+  if (problem) {
+    const next = run.conclusion === 'success' ? '' : `\n${recovery({ product, version, id, work })}`;
+    throw new Error(`${problem} Inspect ${run.html_url}.${next}`);
+  }
   const artifacts = path.join(work, 'artifacts');
   if (!fs.existsSync(artifacts)) {
     const download = fs.mkdtempSync(path.join(work, 'download-'));
@@ -184,7 +230,8 @@ export async function fetchCandidate({ product, version, runId, commit, github, 
     throw new Error(`${artifacts} should hold exactly ${wanted.join(', ')}.`);
   }
   for (const target of product.targets) {
-    await verifyTarget(path.join(artifacts, `${product.name}-${target}`), { name: product.name, version, target, commit: built });
+    const { file } = await verifyTarget(path.join(artifacts, `${product.name}-${target}`), { name: product.name, version, target, commit: built });
+    if (product.attested) await verifyProvenance(file, { product, run: id, github });
   }
   log(`${product.title} ${version} candidate: run ${id} at ${built}, ${product.targets.length} targets verified in ${artifacts}.`);
   return { work, artifacts, run: id, commit: built };

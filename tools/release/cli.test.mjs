@@ -35,7 +35,7 @@ test('a package folder supplies the product and options override it', t => {
     {
       dir: undefined, name: 'widget', title: 'Widget', repository: 'example/acme', workflow: 'cd-widget.yml',
       ci: 'ci-widget.yml', binary: 'bin/widget', optional: [], share: 'share/widget', targets: product.targets,
-      mcpServer: undefined, afterInstall: [{ run: ['{binary}', 'publish-runner'], platforms: ['darwin'] }],
+      mcpServer: undefined, afterInstall: [{ run: ['{binary}', 'publish-runner'], platforms: ['darwin'] }], attested: true,
     });
   assert.equal(product.targets.length, 6);
   assert.deepEqual(afterInstallCommands(product, '/b/widget', 'darwin'), [['/b/widget', 'publish-runner']]);

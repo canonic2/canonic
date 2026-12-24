@@ -32,13 +32,15 @@ describes the product; these options override it:
                        installed executable; repeatable
 
 Commands:
-  candidate PACKAGE VERSION [--commit SHA] [--run ID]
+  candidate PACKAGE VERSION [--commit SHA] [--run ID] [--new]
       Build the signed candidate for VERSION from SHA, a commit on main
       with successful product CI (default: the main tip, after running
       product CI on main when it has not passed there), in a build-only
       release run, or adopt run ID (built from SHA, default its own main
       tip); wait for it and download and verify it into
-      PACKAGE/dist/release/VERSION/.
+      PACKAGE/dist/release/VERSION/. Running it again resumes the run saved
+      there. --new sets that folder aside as VERSION-run-ID and starts over,
+      for a fix that a rerun of the saved run cannot pick up.
   install PACKAGE --candidate VERSION [--prefix DIR] [--with NAME]
       Install this host's target from that candidate into DIR/bin, default
       ~/.local/bin, after checking its signature against the trusted keys in
@@ -58,6 +60,7 @@ export async function main(argv, { root = ROOT, github = defaultGithub, env = pr
     options: {
       ...PRODUCT_OPTIONS,
       run: { type: 'string' },
+      new: { type: 'boolean' },
       candidate: { type: 'string' },
       prefix: { type: 'string' },
       with: { type: 'string', multiple: true },
@@ -82,7 +85,7 @@ export async function main(argv, { root = ROOT, github = defaultGithub, env = pr
   switch (command) {
     case 'candidate':
       await fetchCandidate({
-        product, version, github, log, commit: values.commit,
+        product, version, github, log, commit: values.commit, fresh: values.new,
         runId: values.run === undefined ? undefined : checkRunId(values.run),
       });
       return;
@@ -115,7 +118,7 @@ export function publish({ product, version, github, log }) {
   const id = github.dispatch(product.workflow, { version, commit: state.commit, candidate_run: String(state.run) }, repo);
   log(`Publishing candidate run ${state.run} as ${product.title} ${version} in run ${id}.`);
   const result = github.watch(id, repo);
-  if (result?.conclusion && result.conclusion !== 'success') throw new Error('Publication failed in run ' + id);
+  if (result.conclusion !== 'success') throw new Error('Publication failed in run ' + id);
   const release = github.api(`releases/tags/${product.name}/v${version}`, repo);
   if (release.draft || release.prerelease || release.target_commitish !== state.commit) {
     throw new Error(`${product.name}/v${version} is not a published release of ${state.commit}.`);
