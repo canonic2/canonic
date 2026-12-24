@@ -501,12 +501,12 @@ fn inspection_surfaces_version_requirements_per_scope() {
         project
             .inspect("opencode", false)
             .detail
-            .contains("OpenCode 1.x")
+            .contains("select opencode explicitly")
     );
     assert!(
         user.inspect("opencode", false)
             .detail
-            .contains("OpenCode 1.x")
+            .contains("select opencode explicitly")
     );
     assert!(
         project

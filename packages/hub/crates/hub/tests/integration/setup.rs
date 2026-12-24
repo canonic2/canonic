@@ -1265,7 +1265,7 @@ fn doctor_reports_detected_agent_hosts() {
         opencode["project_selection_reason"]
             .as_str()
             .unwrap()
-            .contains("OpenCode 1.x")
+            .contains("select opencode explicitly")
     );
     let auggie = hosts
         .iter()

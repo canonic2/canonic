@@ -264,6 +264,7 @@ fn prepare_selection(
     }
     let mut desired = next_registration(previous.as_ref(), fresh, &approved, choice);
     let handed_over = handed_over(previous.as_ref(), choice, handover);
+    check_handed_over_plugin(previous.as_ref(), &handed_over)?;
     // Reconcile as if Shield never recorded the handed-over installations,
     // so it leaves their native entries alone.
     let mut planned = previous.clone();
@@ -501,6 +502,29 @@ fn next_registration(
 }
 
 /// The direct installations transferred to the selected publisher.
+/// Hub publishes the current `OpenCode` plugin and keeps a file with other
+/// contents, so an outdated direct installation can't pass to it unchanged.
+pub(in crate::review) fn check_handed_over_plugin(
+    previous: Option<&Registration>,
+    handed_over: &[String],
+) -> Result<(), Error> {
+    let id = "opencode";
+    let outdated = handed_over.iter().any(|agent| agent == id)
+        && previous
+            .and_then(|registration| registration.agents.get(id))
+            .zip(agents::find(id))
+            .is_some_and(|(installed, adapter)| {
+                let current = adapter.hook_group("");
+                installed.groups.values().any(|group| *group != current)
+            });
+    if outdated {
+        return Err(Error::Invalid(
+            "Shield's OpenCode plugin is out of date. Update it with `shield mcp setup --agent opencode`, then run this setup again.",
+        ));
+    }
+    Ok(())
+}
+
 pub(in crate::review) fn handed_over(
     previous: Option<&Registration>,
     choice: IntegrationChoice,

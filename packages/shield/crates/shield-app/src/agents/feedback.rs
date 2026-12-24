@@ -168,14 +168,20 @@ pub(super) fn invalid_policy_mcp(message: &str) -> Reply {
     }
 }
 
-fn approval(adapter: &dyn AgentAdapter) -> Reply {
+fn approval(action: &str) -> Reply {
     Reply {
         decision: Decision::Ask,
         agent_context: None,
-        reason: format!(
-            "Shield: approval required. {}",
-            adapter.spec().approval_action
-        ),
+        reason: format!("Shield: approval required. {action}"),
+    }
+}
+
+/// The question a native prompt ends with. `OpenCode` 2 prompts, while its
+/// adapter's own action explains that version 1 cannot.
+fn question(adapter: &dyn AgentAdapter) -> &'static str {
+    match adapter.approval(super::Event::Before) {
+        NativeApproval::Fallback => "Allow this request?",
+        _ => adapter.spec().approval_action,
     }
 }
 
@@ -243,7 +249,7 @@ fn unsupported(adapter: &dyn AgentAdapter, approval: NativeApproval, operation: 
             agent_context: None,
             reason: format!(
                 "Shield: approval required for {name}. Shield cannot check what this tool does. {}",
-                adapter.spec().approval_action
+                question(adapter)
             ),
         };
     }
@@ -329,13 +335,10 @@ fn approval_prompt(
     receipt: &Value,
     operation: &Value,
 ) -> Reply {
-    let mut value = approval(adapter);
+    let mut value = approval(question(adapter));
     let guidance = &receipt["diagnostics"]["guidance"][0];
     if let Some(detail) = guidance["message"].as_str() {
-        value.reason = format!(
-            "Shield: approval required. {detail} {}",
-            adapter.spec().approval_action
-        );
+        value.reason = format!("Shield: approval required. {detail} {}", question(adapter));
     }
     let offer = draft(
         root,
@@ -362,6 +365,7 @@ fn approval_prompt(
 fn web_review(
     root: &Path,
     adapter: &dyn AgentAdapter,
+    native: NativeApproval,
     receipt: &Value,
     operation: &Value,
     session: &str,
@@ -378,7 +382,11 @@ fn web_review(
     let Ok(crate::review::web_reviews::Offer::Pending { id, proposal }) =
         crate::review::web_reviews::offer(root, adapter.spec().id, session, &change)
     else {
-        return Some(approval(adapter));
+        return Some(approval(if native == NativeApproval::Fallback {
+            adapter.spec().approval_action
+        } else {
+            question(adapter)
+        }));
     };
     let mut offer = web_offer(
         guidance,
@@ -469,8 +477,7 @@ fn asked(
 ) -> Reply {
     let guidance = &receipt["diagnostics"]["guidance"][0];
     let entry = receipt["history"]["request_id"].as_str();
-    let mut value = approval(adapter);
-    value.reason = format!("Shield: approval required. {action}");
+    let mut value = approval(action);
     // The same review route is available to native agents on the initial Ask.
     let offer = draft(root, adapter, guidance, operation, None, entry);
     let mut detail = receipt["diagnostics"]["message"].as_str();
@@ -487,7 +494,7 @@ fn asked(
         && let Some(detail) = detail
     {
         let host = if adapter.spec().id == "opencode" {
-            " OpenCode V1 cannot prompt from its tool hook."
+            " OpenCode 1 cannot prompt from its tool hook."
         } else {
             ""
         };
@@ -736,7 +743,9 @@ fn response(
     if receipt["decision"] == "ask" || receipt["code"] == "approval-required" {
         // A deny-asks session refuses the Ask without a prompt.
         let held = held(receipt);
-        if !held && let Some(reply) = web_review(root, adapter, receipt, operation, session) {
+        if !held
+            && let Some(reply) = web_review(root, adapter, approval, receipt, operation, session)
+        {
             return Some(reply);
         }
         return rewrite(receipt).or_else(|| {
@@ -940,7 +949,7 @@ fn sensitive_prompt(
             agent_context: None,
             reason: format!(
                 "Shield: approval required. This reads the agent's own configuration folder{path}, which may hold credentials. {}",
-                adapter.spec().approval_action
+                question(adapter)
             ),
         });
     }
@@ -971,7 +980,7 @@ fn sensitive_prompt(
             agent_context: None,
             reason: format!(
                 "Shield: approval required. This Git command can replace Shield's policy files or private state, or its writes to them cannot be determined.{settings}{target} {}",
-                adapter.spec().approval_action
+                question(adapter)
             ),
         });
     }

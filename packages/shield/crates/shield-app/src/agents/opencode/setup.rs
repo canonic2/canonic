@@ -1,5 +1,5 @@
-//! Portable owned plugin bytes and the V1 MCP entry; other plugins stay owned
-//! by the host/user. Runtime V2 configuration is not interpreted as V1.
+//! Portable owned plugin bytes and the project MCP entry; other plugins stay
+//! owned by the host/user.
 use crate::{agents::setup::HookGroups, review::Error};
 use serde_json::{Value, json};
 
@@ -20,7 +20,33 @@ pub(super) fn plugin() -> String {
             "import { parseJSON } from '../enforcement-response/json.mjs';\n",
             "",
         );
-    format!("// Shield owned OpenCode V1 plugin; protocol 1.\n{transport}\n{json}\n{plugin}")
+    format!("// Shield owned OpenCode plugin; protocol 1.\n{transport}\n{json}\n{plugin}")
+}
+
+/// The plugin earlier releases published, which supports `OpenCode` 1 only.
+const EARLIER_PLUGIN: &str = "53dbf512adbf8c2dcd26ece837b7c4d50008cef0bbf02fcfde56656f359b031d";
+
+pub(super) fn digest(source: &str) -> String {
+    use std::fmt::Write;
+    let mut hash = String::with_capacity(64);
+    for byte in ring::digest::digest(&ring::digest::SHA256, source.as_bytes()).as_ref() {
+        write!(hash, "{byte:02x}").expect("writing to a string");
+    }
+    hash
+}
+
+/// Whether a Hub definition's `plugin` is the source of, or the reference to,
+/// the earlier plugin.
+pub(crate) fn earlier(value: &Value) -> bool {
+    value.as_str().map_or_else(
+        || *value == json!({"adapter":"shield-opencode-v1","sha256":EARLIER_PLUGIN}),
+        |source| digest(source) == EARLIER_PLUGIN,
+    )
+}
+
+/// Whether Shield generated a Hub definition's `plugin`.
+pub(crate) fn generated(value: &Value) -> bool {
+    value.as_str() == Some(&plugin()) || earlier(value)
 }
 
 fn source(groups: &HookGroups) -> Result<Option<&str>, Error> {
@@ -60,17 +86,22 @@ pub(super) fn merge(
     Ok(source(new)?.unwrap_or_default().into())
 }
 
+const V2_SHIELD: &str = "OpenCode already defines a server named shield under mcp.servers, which it would use instead; remove or rename it";
+
+fn defines_v2_shield(value: &Value) -> bool {
+    value["mcp"]["servers"].get("shield").is_some()
+}
+
+pub(super) fn diagnose_mcp(source: &str, diagnostics: &mut Vec<&'static str>) {
+    if document(Some(source)).is_ok_and(|value| defines_v2_shield(&value)) {
+        diagnostics.push(V2_SHIELD);
+    }
+}
+
 fn document(source: Option<&str>) -> Result<Value, Error> {
     let value = super::super::setup::parse(source)?;
-    if !value.is_object()
-        || value
-            .get("mcp")
-            .is_some_and(|value| !value.is_object() || value.get("servers").is_some())
-        || value.get("plugins").is_some()
-    {
-        return Err(Error::Invalid(
-            "OpenCode V1 requires an object mcp map; V2 plugins configuration is unsupported",
-        ));
+    if !value.is_object() || value.get("mcp").is_some_and(|value| !value.is_object()) {
+        return Err(Error::Invalid("OpenCode requires an object mcp map"));
     }
     Ok(value)
 }
@@ -115,6 +146,9 @@ pub(super) fn merge_mcp(
     };
     let old = old.map(decode).transpose()?;
     let new = new.map(decode).transpose()?;
+    if new.is_some() && defines_v2_shield(&value) {
+        return Err(Error::Invalid(V2_SHIELD));
+    }
     let map = value
         .as_object_mut()
         .expect("checked object")

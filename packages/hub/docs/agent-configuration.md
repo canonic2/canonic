@@ -3,7 +3,7 @@
 MCP `setup` and `setup_preview` return a short result on quiet repeats.
 The default is just `state: unchanged`. Use `compact: false` for
 the standard summary. Use `setup_preview` with `details: true` for the inventory. Hub
-verifies Shield’s OpenCode V1 reference against its packaged SHA-256 digest
+verifies Shield’s OpenCode plugin reference against its packaged SHA-256 digest
 offline. Upgrade Hub before publishing a referenced adapter.
 
 Setup keeps optional native login skips in the detailed review.
@@ -88,9 +88,10 @@ installed agents that support the configuration. Unsupported agents are reported
 Detection checks PATH without running agents or identifying their versions.
 `hub doctor --json` lists catalog surfaces and their scope or version
 restrictions. Use `--agent ID` for hosts that
-need explicit selection. Hub's `opencode` adapter targets OpenCode 1.x. Configure
-OpenCode 2.x in its own settings. Hub refuses to publish into a file that already
-uses the 2.x server map. Select `augment-cli` for Auggie 1.x prerelease at project
+need explicit selection, such as `opencode`. Hub adds its servers under `mcp` in
+`opencode.json`, which OpenCode 1 and 2 both read, and keeps an OpenCode 2
+`mcp.servers` map as it is. It refuses a server name that map already defines,
+because OpenCode 2 would use that one instead. Select `augment-cli` for Auggie 1.x prerelease at project
 scope. Auggie 0.x uses Hub's `--scope user` path.
 
 Claude Code and Copilot CLI read the same project file, `.mcp.json`. Setup
@@ -266,15 +267,15 @@ report them as edits, and a later change Hub publishes to that server keeps
 them. Approvals Hub wrote before you selected Shield are withdrawn by the next
 setup.
 
-For OpenCode V1, Hub publishes both Shield's MCP entry in `opencode.json` and
+For OpenCode, Hub publishes both Shield's MCP entry in `opencode.json` and
 its portable enforcement plugin in `.opencode/plugins/shield.js` (or
 `$XDG_CONFIG_HOME/opencode/plugins/shield.js`, defaulting to
 `~/.config/opencode/plugins/shield.js`, for user scope) when `.hub/mcp/shield.yml`
 declares an OpenCode plugin hook. Restart OpenCode and check `shield status` and
 `shield doctor`. With an older `.hub/mcp/shield.yml` that omits the OpenCode
 plugin hook, Hub publishes the MCP connection only and warns that MCP access
-alone does not enforce tool calls; refresh Shield's Hub definition with
-`shield mcp setup --agent hub` or install Shield's OpenCode plugin directly.
+alone does not enforce tool calls; add the plugin with
+`shield mcp setup --agent opencode`.
 
 ### Access to the project's other workspaces
 

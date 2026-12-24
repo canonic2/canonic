@@ -921,14 +921,12 @@ fn opencode_plugin_entries<'a>(
     };
     let hooks: Vec<_> = hooks.collect();
     if hooks.len() > 1 {
-        return Err(refuse(
-            "at most one OpenCode V1 plugin hook per server".into(),
-        ));
+        return Err(refuse("at most one OpenCode plugin hook per server".into()));
     }
     let hook = hooks[0];
     let Some(plugin) = hook.plugin.as_deref() else {
         return Err(refuse(
-            "OpenCode V1 requires a plugin module rather than a shell command hook".into(),
+            "OpenCode requires a plugin module rather than a shell command hook".into(),
         ));
     };
     for event in &hook.events {

@@ -81,11 +81,13 @@ pub(super) fn server_change(
     if !options.remove
         && destination.surfaces.iter().any(|host| host == "opencode")
         && let Some(source) = before.as_deref()
-        && crate::entries::opencode_v2_file(source, destination.format)?
+        && crate::entries::opencode_v2_defines(source, destination.format, &context.product)?
     {
-        return Err(Error::selection(
-            "OpenCode 2.x configuration uses mcp.servers; configure it manually instead of using OpenCode 1.x setup",
-        ));
+        return Err(Error::Conflict(format!(
+            "OpenCode already defines a server named {} under mcp.servers in {}, which it would use instead; remove or rename it before setup",
+            context.product,
+            destination.path.display()
+        )));
     }
     let desired = (!options.remove).then_some(destination.entry);
     // One edit yields both the observed entry and the reviewed result.

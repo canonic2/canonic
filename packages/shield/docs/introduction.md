@@ -78,7 +78,7 @@ the intercepted tools, platform verification, and setup and approval steps.
 | [Codex](claude-project.md#codex-approval-handling) | A matching Shield Ask offers an exact request review when the Shield connection supports it; other requests follow Codex's own sandbox and approvals. Projects with legacy policy use a saved default mode instead. |
 | [Gemini CLI and Antigravity CLI](google-agents.md) | Ordinary tool approval uses the host's native prompt. Policy changes use a separate confirmation flow when supported by the client. |
 | [Copilot CLI](copilot-cli.md) | Prompt mode refuses Ask when it cannot show a prompt. |
-| [OpenCode V1](opencode.md) | The plugin uses a standing Ask decision, Deny by default. |
+| [OpenCode](opencode.md) | OpenCode 2 presents its own prompt. OpenCode 1 can't prompt, so Ask is refused by default. |
 
 Other agents can use Shield's MCP tools, but Shield does not check their
 requests. See [agents without hooks](project-review.md#agents-without-hooks).

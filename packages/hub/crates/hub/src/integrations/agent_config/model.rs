@@ -366,7 +366,14 @@ pub(crate) struct Hook {
     pub(crate) status_message: Option<String>,
 }
 
-// The only artifact resolver is this binary's offline, versioned copy. Legacy
+/// Shield plugins a definition can name, with their adapter ID. The first
+/// supports `OpenCode` 1 only and stays for projects whose Shield still names it.
+const SHIELD_PLUGINS: [(&str, &str); 2] = [
+    ("shield-opencode-v1", include_str!("shield-opencode-v1.mjs")),
+    ("shield-opencode-v2", include_str!("shield-opencode-v2.mjs")),
+];
+
+// The only artifact resolver is this binary's offline, versioned copies. Legacy
 // source still goes through the same validation and publication review.
 fn plugin_source<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -380,33 +387,44 @@ fn plugin_source<'de, D: serde::Deserializer<'de>>(
     if let Value::String(source) = value {
         return Ok(Some(source));
     }
-    let source = include_str!("shield-opencode-v1.mjs");
-    let mut digest = String::with_capacity(64);
-    for byte in Sha256::digest(source.as_bytes()) {
-        write!(digest, "{byte:02x}").map_err(serde::de::Error::custom)?;
+    for (adapter, source) in SHIELD_PLUGINS {
+        let mut digest = String::with_capacity(64);
+        for byte in Sha256::digest(source.as_bytes()) {
+            write!(digest, "{byte:02x}").map_err(serde::de::Error::custom)?;
+        }
+        if value == json!({"adapter":adapter,"sha256":digest}) {
+            return Ok(Some(source.to_owned()));
+        }
     }
-    if value != json!({"adapter":"shield-opencode-v1","sha256":digest}) {
-        return Err(serde::de::Error::custom(
-            "unknown plugin or digest mismatch, check the publisher version",
-        ));
-    }
-    Ok(Some(source.to_owned()))
+    Err(serde::de::Error::custom(
+        "unknown plugin or digest mismatch, check the publisher version",
+    ))
 }
 
 #[cfg(test)]
 #[test]
 fn shield_adapter_requires_the_bundled_digest() {
-    let mut hook = json!({"events":["pre_tool_use"], "plugin":{
-        "adapter":"shield-opencode-v1",
-        "sha256":"53dbf512adbf8c2dcd26ece837b7c4d50008cef0bbf02fcfde56656f359b031d"
-    }});
-    let parsed: Hook = serde_json::from_value(hook.clone()).unwrap();
-    assert_eq!(
-        parsed.plugin.as_deref(),
-        Some(include_str!("shield-opencode-v1.mjs"))
-    );
-    hook["plugin"]["sha256"] = json!("wrong");
-    assert!(serde_json::from_value::<Hook>(hook).is_err());
+    let (v1, v2) = (SHIELD_PLUGINS[0].1, SHIELD_PLUGINS[1].1);
+    // Shield's own tests pin the same digests.
+    for (adapter, sha256, source) in [
+        (
+            "shield-opencode-v1",
+            "53dbf512adbf8c2dcd26ece837b7c4d50008cef0bbf02fcfde56656f359b031d",
+            v1,
+        ),
+        (
+            "shield-opencode-v2",
+            "6b28063ee73677f004e52ea45fd15ef6871dc3c4c023894cac63849c1bbc7100",
+            v2,
+        ),
+    ] {
+        let mut hook =
+            json!({"events":["pre_tool_use"], "plugin":{"adapter":adapter,"sha256":sha256}});
+        let parsed: Hook = serde_json::from_value(hook.clone()).unwrap();
+        assert_eq!(parsed.plugin.as_deref(), Some(source));
+        hook["plugin"]["sha256"] = json!("wrong");
+        assert!(serde_json::from_value::<Hook>(hook).is_err());
+    }
 }
 
 /// Most hooks one server can declare.
