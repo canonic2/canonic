@@ -1,11 +1,18 @@
 //! Native callback regressions with real files and isolated agent homes.
 use super::*;
+mod copilot;
 mod host_scopes;
 
 #[test]
 #[ignore = "run by parent with isolated agent configuration homes"]
 fn automatic_mcp_matching_host_scope_fixture() {
     host_scopes::check();
+}
+
+#[test]
+#[ignore = "run by parent with isolated agent configuration homes"]
+fn automatic_mcp_matching_copilot_fixture() {
+    copilot::check();
 }
 
 fn accept_admin_review(
@@ -88,6 +95,7 @@ fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
     for fixture in [
         "automatic_mcp_matching_callbacks_fixture",
         "automatic_mcp_matching_antigravity_fixture",
+        "automatic_mcp_matching_copilot_fixture",
         "automatic_mcp_explicit_policy_fixture",
         "automatic_mcp_explicit_policy_binding_drift_fixture",
         "claude_accept_edits_leaves_unverified_mcp_allow_to_host_fixture",

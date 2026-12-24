@@ -117,7 +117,7 @@ fn copilot_reused_shell_context_and_unknown_arguments_do_not_gain_known_cwd() {
 }
 
 #[test]
-fn copilot_file_search_and_mcp_limits_stay_explicit() {
+fn copilot_file_search_and_unmodeled_tool_limits_stay_explicit() {
     let path = std::env::temp_dir().join("copilot-fixture.txt");
     let host = envelope("create", json!({"path":path,"file_text":"fixture"}));
     assert_eq!(
@@ -139,8 +139,6 @@ fn copilot_file_search_and_mcp_limits_stay_explicit() {
         2
     );
     for tool in [
-        "acme-fixture_echo",
-        "prod-db-read",
         "shield-unknown",
         "apply_patch",
         "web_fetch",
@@ -152,6 +150,16 @@ fn copilot_file_search_and_mcp_limits_stay_explicit() {
     }
     let host = envelope("shield-status", json!({}));
     assert_eq!(Copilot.request(&host).unwrap().shield_tool, Some("status"));
+}
+
+#[test]
+fn copilot_unattributed_mcp_names_keep_host_permissions() {
+    for tool in ["acme-fixture_echo", "prod-db-read"] {
+        let host = envelope(tool, json!({}));
+        let request = Copilot.request(&host).unwrap();
+        assert!(request.operation.is_none(), "{tool}");
+        assert!(request.shield_tool.is_none(), "{tool}");
+    }
 }
 
 #[test]

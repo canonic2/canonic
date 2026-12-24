@@ -77,8 +77,13 @@ impl Observation {
     }
 
     pub(super) fn disable(&mut self, alias: &str) {
+        self.refuse(alias, "MCP server is disabled in host settings");
+    }
+
+    /// Refuse calls to an observed server for a reason its host's rules give.
+    pub(super) fn refuse(&mut self, alias: &str, reason: &'static str) {
         if let Some(entry) = self.entries.get_mut(alias) {
-            entry.transport = Err("MCP server is disabled in host settings");
+            entry.transport = Err(reason);
         }
     }
 
@@ -275,6 +280,31 @@ pub(super) fn project_layers(root: &Path, cwd: &Path) -> Result<Vec<PathBuf>, Er
     Ok(layers)
 }
 
+/// Every folder a host reads project MCP files in when it loads them from the
+/// working directory up to the repository root: the enrolled root's parents
+/// from that root down, then the enrolled root down to `cwd`.
+pub(super) fn repository_layers(root: &Path, cwd: &Path) -> Result<Vec<PathBuf>, Error> {
+    let layers = project_layers(root, cwd)?;
+    let parents = repository_parents(root).into_iter().rev();
+    Ok(parents.map(Path::to_owned).chain(layers).collect())
+}
+
+/// The enrolled root's parents up to its repository root, nearest first; none
+/// when the root is itself a repository root or no parent holds `.git`.
+pub(super) fn repository_parents(root: &Path) -> Vec<&Path> {
+    if root.join(".git").exists() {
+        return Vec::new();
+    }
+    let mut parents = Vec::new();
+    for parent in root.ancestors().skip(1) {
+        parents.push(parent);
+        if parent.join(".git").exists() {
+            return parents;
+        }
+    }
+    Vec::new()
+}
+
 pub(super) fn shadowed(alias: &str, scope: &'static str) -> Error {
     Error::McpBinding {
         alias: alias.to_owned(),
@@ -333,6 +363,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn repository_parents_stop_at_the_repository_root() {
+        let repository = assert_fs::TempDir::new().unwrap();
+        let top = repository.path();
+        let root = top.join("acme/service");
+        fs::create_dir_all(top.join(".git")).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(repository_parents(&root), [top.join("acme").as_path(), top]);
+        let none: [&Path; 0] = [];
+        assert_eq!(repository_parents(top), none);
+        let alone = assert_fs::TempDir::new().unwrap();
+        assert_eq!(repository_parents(alone.path()), none);
     }
 
     #[test]

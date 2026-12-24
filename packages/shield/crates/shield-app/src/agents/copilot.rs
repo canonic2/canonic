@@ -5,6 +5,7 @@ use crate::{enforcement::protocol::NativeApproval, review::Error};
 use serde_json::{Value, json};
 use std::path::Path;
 
+mod mcp_scopes;
 mod setup;
 #[cfg(test)]
 mod tests;
@@ -80,10 +81,15 @@ impl AgentAdapter for Copilot {
         let shield_tool = tool
             .strip_prefix("shield-")
             .filter(|name| crate::review::mcp::is_tool(name));
-        // The host flattens MCP alias/tool identity with '-'. Do not guess a
-        // bound connection from that lossy delimiter or reuse another adapter's
-        // namespace. Shield's own canonical tools retain their confirmation.
         let operation = if shield_tool.is_some() {
+            // Shield's own canonical tools retain their confirmation.
+            None
+        } else if tool.starts_with("shield-") {
+            // Shield's server has no other tools.
+            return None;
+        } else if tool.contains('-') {
+            // Copilot's own tools have no `-`; it joins an MCP server's name
+            // and tool with one. `request_for_project` finds the server.
             None
         } else {
             tools::operation(tool, input, cwd)?.into_operation()
@@ -119,6 +125,49 @@ impl AgentAdapter for Copilot {
             harmless: false,
             session_mode: crate::review::session_modes::Mode::Default,
         })
+    }
+    /// An MCP call's server comes from the project's and the user's Copilot
+    /// MCP files. A call no configured server identifies keeps Copilot's
+    /// permissions.
+    fn request_for_project<'a>(
+        &self,
+        host: &'a Value,
+        event: Event,
+        project: &Path,
+    ) -> Option<Request<'a>> {
+        let mut request = self.request_for_event(host, event)?;
+        if request.shield_tool.is_none() && request.tool.contains('-') {
+            use super::hook::missing_folder;
+            // Copilot loaded MCP files from every folder down to its working
+            // folder. Once that folder is deleted, the nearest one left in the
+            // project stands in for it, for the call and its completion, so
+            // the files that remain still count. Outside the project the
+            // hook decides an MCP call from the project root.
+            if let Some(folder) = missing_folder::surviving(project, &request.cwd) {
+                request.cwd = folder.into();
+            }
+            let cwd = if missing_folder::is_gone(&request.cwd) {
+                project
+            } else {
+                Path::new(request.cwd.as_ref())
+            };
+            request.operation = match mcp_scopes::discover(project, cwd) {
+                Ok(observed) => mcp_scopes::operation(&observed, request.tool, request.input),
+                // The hook reads the files again and gives the reason.
+                Err(_) if event == Event::Before => {
+                    mcp_scopes::unidentified(request.tool, request.input)
+                }
+                Err(_) => None,
+            };
+        }
+        Some(request)
+    }
+    fn discover_mcp(
+        &self,
+        root: &Path,
+        cwd: &Path,
+    ) -> Result<Option<super::mcp_scopes::Observation>, Error> {
+        mcp_scopes::discover(root, cwd).map(Some)
     }
     fn working_file_categories(&self) -> &'static [&'static str] {
         &["temporary", "skills"]
