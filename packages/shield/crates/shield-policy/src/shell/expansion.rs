@@ -50,6 +50,30 @@ pub(super) fn mentioned<'a>(raw: &str, names: &'a BTreeSet<String>) -> Option<&'
     })
 }
 
+/// The first word `blamed` selects, for guidance no narrower rewrite covers.
+/// A word that request redaction would change, such as `--token="acme$x"`, or
+/// that inline code cannot show is described without its source.
+pub(super) fn unresolved_word(
+    words: &[Word],
+    blamed: impl Fn(&Word) -> bool,
+) -> Option<ArgumentRewrite> {
+    let at = words.iter().position(blamed)?;
+    // Redaction reads names such as `TOKEN=` at the start of a word, which
+    // quotes would hide.
+    let unquoted: Vec<_> = words[..=at]
+        .iter()
+        .map(|word| word.raw.replace(['"', '\''], ""))
+        .collect();
+    let mut shown = serde_json::json!(unquoted);
+    crate::evidence::redact(&mut shown);
+    let word = &words[at];
+    let safe = shown[at] == unquoted[at] && !word.raw.chars().any(|c| c.is_control() || c == '`');
+    Some(ArgumentRewrite::Unresolved {
+        word: safe.then(|| word.raw.clone()),
+        substitution: !word.substitutions.is_empty(),
+    })
+}
+
 /// The name in a word whose only expansion is `$name` or `${name}`.
 fn only_variable(raw: &str) -> Option<&str> {
     let (before, reference) = raw.split_once('$')?;

@@ -54,7 +54,7 @@ operator identity, or cache root. A saved edit applies to the next request.
 | `fallback` | Pack-only `true`; lets this rule yield to regular decisions from other packs. Its `requirements` don't make it more specific, so the pack's own regular rules still decide the forms they name. |
 | `invocation`, `command_set` | Pack-only references to shared definitions; `command_set` requires `invocation`. |
 | `when` | Pack-only activation tests on declared settings. |
-| `trust_execution` | Optional `true` on a bounded Allow argv rule, or on an Allow web `fetch` rule that names its hosts. See [trusted execution](policy-rules.md#trust-a-bounded-command-that-executes-code), [launched programs](policy-rules.md#trust-programs-a-command-launches) and [downloads run as code](policy-rules.md#downloads-run-as-code). |
+| `trust_execution` | Optional `true` on an Allow argv rule with bounded arguments, or on an Allow web `fetch` rule that names its hosts. It adds trust in the code the command runs. Bounded arguments are `exact`, `sequence` with `rest.kind` `none` or `each`, or `options` with `operands` `false` or a matcher and without `unknown_options: skip`. See [trusted execution](policy-rules.md#trust-a-bounded-command-that-executes-code), [launched programs](policy-rules.md#trust-programs-a-command-launches) and [downloads run as code](policy-rules.md#downloads-run-as-code). |
 | `agents` | Agent-specific outputs; see [Codex prefix rules](policy-rules.md#codex-prefix-rules). |
 
 Guidance messages are at most 512 UTF-8 bytes. Alternatives contain one to three

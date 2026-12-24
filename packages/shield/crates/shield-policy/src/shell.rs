@@ -1345,7 +1345,15 @@ impl Analysis<'_> {
             state.brace_expansion = None;
             state.variables.clear();
             state.defined_functions.clear();
-            self.record(Operation::new(Coverage::Opaque, Decision::Ask, Data::Empty {}).at(span))?;
+            let rewrite = expansion::unresolved_word(words, |word| word.literal.is_none());
+            self.record(
+                Operation::new(
+                    Coverage::Opaque,
+                    Decision::Ask,
+                    Data::Unresolved { rewrite },
+                )
+                .at(span),
+            )?;
             return Ok(expansions.max(Decision::Ask));
         };
         // A wrapper launches the real command itself, so the pipe is not
@@ -1484,7 +1492,10 @@ impl Analysis<'_> {
                                     })
                             })
                             .or_else(|| grep_pattern::rewrite(words, &self.context.cwd))
-                            .or_else(|| expansion::unresolved_variable(words, operands)),
+                            .or_else(|| expansion::unresolved_variable(words, operands))
+                            .or_else(|| {
+                                expansion::unresolved_word(words, |word| word.literal.is_none())
+                            }),
                     }),
                 },
             )
@@ -2699,14 +2710,18 @@ impl Analysis<'_> {
             )?;
             decision = Decision::Ask;
         }
-        if words.iter().any(|word| expansion::may_mutate(word, state)) {
+        if let Some(rewrite) =
+            expansion::unresolved_word(words, |word| expansion::may_mutate(word, state))
+        {
             state.variables.clear();
             state.environment_unknown = true;
             self.complete = false;
             self.record(Operation::new(
                 Coverage::PossibleExpansionMutation,
                 Decision::Ask,
-                Data::Empty {},
+                Data::Unresolved {
+                    rewrite: Some(rewrite),
+                },
             ))?;
             decision = Decision::Ask;
         }

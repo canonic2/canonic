@@ -793,6 +793,78 @@ fn argument_path_indices_cannot_leave_dynamic_execution_inputs_unchecked() {
 }
 
 #[test]
+fn a_refused_trusted_rule_names_the_condition_it_fails() {
+    let mut trusted = rule(json!({"kind":"exact","values":["check"]}));
+    trusted["trust_execution"] = json!(true);
+    trusted["conditions"]["cwd"] = json!({"exact":{"root":"project"}});
+    assert!(document(std::slice::from_ref(&trusted)).is_ok());
+    let options =
+        json!({"kind":"options","prefix":["check"],"flags":[],"values":[],"operands":true});
+    let mut skipping = options.clone();
+    skipping["unknown_options"] = json!("skip");
+    for (field, value, expected) in [
+        (
+            "arguments",
+            json!({"kind":"prefix","values":["check"]}),
+            "arguments.kind: prefix accepts any trailing arguments",
+        ),
+        (
+            "arguments",
+            json!({"kind":"any"}),
+            "arguments.kind: any accepts every argument",
+        ),
+        (
+            "arguments",
+            json!({"kind":"sequence","prefix":["check"],"rest":{"kind":"any"}}),
+            "arguments.rest accepts any trailing arguments",
+        ),
+        (
+            "arguments",
+            options,
+            "arguments.operands: true accepts any operands",
+        ),
+        (
+            "arguments",
+            skipping,
+            "arguments.operands: true and arguments.unknown_options: skip accept any operands",
+        ),
+        (
+            "arguments",
+            json!({"kind":"sequence","prefix":[{"regex":"^check$"}],"rest":{"kind":"none"}}),
+            "literal arguments.prefix tokens",
+        ),
+        (
+            "arguments",
+            json!({"kind":"exact","values":[]}),
+            "names the operation",
+        ),
+        (
+            "executable",
+            json!({"regex":"^acme$"}),
+            "literal conditions.executable",
+        ),
+        (
+            "cwd",
+            json!({"within":{"root":"read"}}),
+            "conditions.cwd to be exact or within the project or write root",
+        ),
+    ] {
+        let mut row = trusted.clone();
+        row["conditions"][field] = value;
+        let error = document(&[row]).unwrap_err().to_string();
+        assert!(error.contains(expected), "{expected}: {error}");
+        assert_eq!(
+            error.contains("sequence with rest.kind none or each"),
+            expected.contains("accept"),
+            "{error}"
+        );
+    }
+    trusted["decision"] = json!("ask");
+    let error = document(&[trusted]).unwrap_err().to_string();
+    assert!(error.contains("requires decision: allow"), "{error}");
+}
+
+#[test]
 #[cfg(unix)]
 fn argument_paths_follow_symlinks_and_preserve_native_component_order() {
     let dir = assert_fs::TempDir::new().unwrap();
@@ -2941,7 +3013,7 @@ fn uninspectable_shell_parts_explain_their_decision_to_agents() {
         (
             "cat \"$(acme-unlisted)\"",
             "ask",
-            Some("`cat \"$(acme-unlisted)\"` has words or control flow"),
+            Some("`cat \"$(acme-unlisted)\"` uses `\"$(acme-unlisted)\"`, whose output"),
         ),
         ("eval \"echo hi\"", "ask", Some("`eval \"echo hi\"`")),
         ("F=acme.txt; cat $F", "allow", None),
@@ -2956,9 +3028,9 @@ fn uninspectable_shell_parts_explain_their_decision_to_agents() {
         (
             "PATH=/tmp/bin cat",
             "ask",
-            Some("`PATH=/tmp/bin cat` sets `PATH` (changes which programs a command finds)"),
+            Some("This command sets `PATH` (changes which programs a command finds)"),
         ),
-        ("NODE_ENV=\"$ACME\" cat", "ask", Some("sets environment")),
+        ("NODE_ENV=\"$ACME\" cat", "ask", Some("sets `NODE_ENV`")),
         // A value known only when it runs cannot be written in instead.
         (
             "cat & pid=$!; cat",

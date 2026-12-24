@@ -349,6 +349,7 @@ impl Rule {
         if self.conditions["domain"] == "web" {
             return self.validate_download_trust();
         }
+        self.execution_trust_scope()?;
         let arguments = &self.conditions["arguments"];
         let operands = &arguments["operands"];
         let launches_program = self.launches_program();
@@ -434,24 +435,44 @@ impl Rule {
                 !names.is_empty() && names.iter().all(|name| !name.is_empty() && name != "--")
             });
         let scoped_operand = checked_file_operands && operands["min"].as_u64().unwrap_or(0) > 0;
-        if self.trust_execution != Some(true)
-            || self.conditions["domain"] != "argv"
-            || self.decision != Decision::Allow
-            || self.fallback.is_some()
-            || agent_outputs::literals(&self.conditions["executable"]).is_none()
-            || !in_writable_scope(&self.conditions["cwd"])
-            || !operation.is_some_and(|tokens| {
-                tokens
-                    .iter()
-                    .all(|token| agent_outputs::literals(token).is_some())
-            })
-            || !(names_operation || scoped_operand)
+        let Some(tokens) = operation else {
+            return Err(Error::Contract(unbounded_grammar(arguments)));
+        };
+        if !tokens
+            .iter()
+            .all(|token| agent_outputs::literals(token).is_some())
         {
             return Err(Error::Contract(
-                "trust_execution requires an Allow argv rule with a literal executable, a cwd inside the project or an approved write folder, and a bounded operation grammar",
+                "trust_execution requires literal arguments.prefix tokens: use strings, exact or one_of, not a pattern",
+            ));
+        }
+        if !(names_operation || scoped_operand) {
+            return Err(Error::Contract(
+                "trust_execution requires arguments.values or arguments.prefix to start with a nonempty literal that names the operation, such as a subcommand or script, or a matching argument_paths file check with operands.min of at least 1",
             ));
         }
         Ok(())
+    }
+
+    /// The first requirement outside the argument grammar that keeps a rule
+    /// from trusting execution.
+    fn execution_trust_scope(&self) -> Result<(), Error> {
+        let gap = if self.trust_execution != Some(true) {
+            "trust_execution can only be true; omit it otherwise"
+        } else if self.conditions["domain"] != "argv" {
+            "trust_execution applies only to argv rules and web fetch rules"
+        } else if self.decision != Decision::Allow {
+            "trust_execution requires decision: allow"
+        } else if self.fallback.is_some() {
+            "trust_execution cannot be used on a fallback rule"
+        } else if agent_outputs::literals(&self.conditions["executable"]).is_none() {
+            "trust_execution requires a literal conditions.executable: use a string, exact or one_of, not a pattern"
+        } else if !in_writable_scope(&self.conditions["cwd"]) {
+            "trust_execution requires conditions.cwd to be exact or within the project or write root"
+        } else {
+            return Ok(());
+        };
+        Err(Error::Contract(gap))
     }
 
     fn validate_conditions(&self) -> Result<(), Error> {
@@ -1377,6 +1398,36 @@ impl Rule {
         };
         rank(&merged(&self.conditions, requirements))
             .max(rank(&merged(requirements, &self.conditions)))
+    }
+}
+
+/// Names the selector that leaves a trusted rule's arguments open, then the
+/// grammars `trust_execution` accepts.
+fn unbounded_grammar(arguments: &Value) -> &'static str {
+    macro_rules! unbounded {
+        ($cause:literal) => {
+            concat!(
+                "trust_execution requires bounded arguments, and ",
+                $cause,
+                ". Use kind exact, sequence with rest.kind none or each, or options with operands false or a matcher and without unknown_options: skip. Or omit trust_execution, which only adds trust in the code the command runs"
+            )
+        };
+    }
+    match arguments["kind"].as_str() {
+        Some("prefix") => unbounded!("arguments.kind: prefix accepts any trailing arguments"),
+        Some("any") => unbounded!("arguments.kind: any accepts every argument"),
+        Some("risk_tokens") => {
+            unbounded!("arguments.kind: risk_tokens does not check every argument")
+        }
+        Some("sequence") => unbounded!("arguments.rest accepts any trailing arguments"),
+        // Skipping unknown options is only valid with open operands.
+        Some("options") if arguments["unknown_options"] == "skip" => {
+            unbounded!(
+                "arguments.operands: true and arguments.unknown_options: skip accept any operands and options"
+            )
+        }
+        Some("options") => unbounded!("arguments.operands: true accepts any operands"),
+        _ => unbounded!("conditions.arguments has no argument grammar"),
     }
 }
 
