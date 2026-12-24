@@ -115,6 +115,9 @@ jobs:
               (cd ../.. && python3 -B -m unittest discover -s .github/scripts -p test_release_notes.py)
               cargo package --list --locked ;;
           esac
+      - name: Check release notices
+        if: inputs.package == 'shield'
+        run: cargo xtask check-notices
       - &fixture-node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: inputs.package == 'testrun'

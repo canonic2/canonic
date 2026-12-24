@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::Result;
 use crate::archive::{files_below, slash_path};
-use crate::process::output;
+use crate::process::{output, run};
 
 const FIRST_PARTY: &[&str] = &[
     "canonic-shield",
@@ -256,9 +256,60 @@ pub fn stage_notices(
     ))
 }
 
+/// `cargo xtask check-notices`: stages the notices of every release target,
+/// as its release build does, without building Shield.
+pub fn check(package: &Path, targets: &[&str]) -> Result<()> {
+    // Without a target, Cargo downloads the crates of every platform.
+    run(Command::new("cargo")
+        .args(["fetch", "--locked"])
+        .current_dir(package))?;
+    let sysroot = PathBuf::from(output(
+        Command::new("rustc")
+            .args(["--print", "sysroot"])
+            .current_dir(package),
+    )?);
+    // Platform-only crates differ, so report every target before failing.
+    let mut failures = Vec::new();
+    for target in targets {
+        let stage = tempfile::tempdir()
+            .map_err(|error| format!("cannot create a notices folder: {error}"))?;
+        let graph = metadata(package, target)?;
+        match stage_notices(package, stage.path(), &graph, &sysroot) {
+            Ok((_, count)) => println!("{target}: {count} notices"),
+            Err(error) => failures.push(format!("{target}: {error}")),
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dependency_without_a_license_file_is_reported_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let graph = json!({
+            "packages": [
+                {"id": "root", "name": "canonic-shield", "version": "1.2.3", "source": null},
+                {"id": "acme", "name": "acme", "version": "1.0.0", "source": "registry+acme",
+                    "manifest_path": root.path().join("Cargo.toml")}
+            ],
+            "resolve": {"root": "root", "nodes": [
+                {"id": "root", "deps": [{"pkg": "acme", "dep_kinds": [{"kind": null}]}]},
+                {"id": "acme", "deps": []}
+            ]}
+        });
+        let stage = root.path().join("stage");
+        assert_eq!(
+            stage_notices(root.path(), &stage, &graph, root.path()).unwrap_err(),
+            "Missing notices: acme 1.0.0"
+        );
+    }
 
     #[test]
     fn uses_the_license_from_the_matching_locked_upstream_release() {

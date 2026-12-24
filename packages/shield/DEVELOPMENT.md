@@ -160,6 +160,12 @@ builds and smoke-tests the archive, and writes it with its `.sha256` and a
 `candidate.json` naming the commit. `cargo nextest run --locked --package xtask`
 runs the packaging tests.
 
+After changing dependencies, run `cargo xtask check-notices`. It downloads the
+locked crates and checks that every dependency of every release target has the
+license notices its archive needs, without building Shield. Shield CI runs it on
+every change. When `Cargo.lock`, `scripts/` or `xtask/` change, CI also builds
+the Windows x64 distribution executable and checks it for publisher paths.
+
 macOS jobs use fresh NoMac CI VMs. The Intel compiler, build task and archive
 smoke checks run under Rosetta on Apple Silicon; this is not native Intel
 hardware qualification. The ARM64 package builds and runs natively.

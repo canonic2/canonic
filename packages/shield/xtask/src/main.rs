@@ -30,6 +30,9 @@ Tasks:
   release-build VERSION TARGET --output DIR
       Build, package and check one release candidate for TARGET on its
       native runner: the archive, its .sha256 and candidate.json in DIR.
+  check-notices
+      Check that every dependency of every release target has the license
+      notices its archive needs, without building Shield.
   {linux}
   {sign}
   install [--company-signed | --unsigned] [--prefix DIR] [-- CARGO_ARGS...]
@@ -67,6 +70,8 @@ fn main() -> ExitCode {
         Some("release") => Options::parse_with(rest, &["only", "artifacts", "commit"], &[])
             .and_then(|options| publish::main(&options)),
         Some("release-build") => release_build(rest),
+        Some("check-notices") => Options::parse(rest, &[])
+            .and_then(|_| notices::check(&package_root(), release::TARGETS)),
         Some("linux-release") => Options::parse_with(rest, &["output", "cache"], &["sign"])
             .and_then(|options| linux::main(&options.positional, &options, options.flag("sign"))),
         Some("linux-sign") => Options::parse_with(rest, &["sha256"], &[])

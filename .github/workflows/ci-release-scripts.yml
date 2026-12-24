@@ -13,6 +13,7 @@ on:
       - '.github/workflows/ci-release-scripts.yml'
       - 'release/**'
       - 'tools/release/**'
+      - 'tools/docker/linux-release/**'
       - 'packages/*/release.json'
   workflow_dispatch:
   workflow_call:
@@ -44,3 +45,6 @@ jobs:
           tools/release/candidate.test.mjs tools/release/install.test.mjs tools/release/cli.test.mjs
           tools/release/signing-key.test.mjs
           .github/scripts/cli_release_workflow.test.mjs .github/scripts/testrun-qualification.test.mjs
+      - name: Run Linux release verifier tests
+        working-directory: tools/docker/linux-release
+        run: node --test
