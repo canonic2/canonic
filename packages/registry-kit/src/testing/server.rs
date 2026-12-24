@@ -162,15 +162,17 @@ impl Drop for Server {
 
 #[cfg(test)]
 #[test]
-fn hybrid_only_fetcher_refuses_classical_exchange() {
+fn classical_exchange_requires_explicit_compatibility() {
     let server = Server::with_group(rustls::crypto::aws_lc_rs::kx_group::X25519);
     let key = super::SigningKey::generate();
     let source = crate::source::Source::signed(server.url(), &key.public_hex(), "acme").unwrap();
     server.set("artifact", Response::ok(b"test".to_vec()));
     let fetcher = Server::fetcher(Duration::from_secs(2));
-    assert_eq!(fetcher.read(&source, "artifact", 8).unwrap(), b"test");
+    assert!(fetcher.read(&source, "artifact", 8).is_err());
+    let compatible = fetcher.allow_classical_tls();
+    assert_eq!(compatible.read(&source, "artifact", 8).unwrap(), b"test");
     assert!(
-        fetcher
+        compatible
             .require_hybrid_tls()
             .read(&source, "artifact", 8)
             .is_err()

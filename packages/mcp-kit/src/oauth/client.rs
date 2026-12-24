@@ -2,8 +2,8 @@
 //! optional registration hook, client authentication and redirect rules.
 
 use super::{
-    AuthorizationServerError, AuthorizationServerOptions, ClientAssertionPool, jose, scope_list,
-    store::Digest, wire,
+    AuthorizationServerError, AuthorizationServerOptions, ClientAssertionPool, SigningAlgorithm,
+    jose, scope_list, store::Digest, wire,
 };
 use crate::http::auth::MAX_GRANT_IDENTITY_BYTES;
 use serde_json::Value;
@@ -251,7 +251,7 @@ pub(super) fn configured_clients(
                 .client_jwks
                 .get(&client.client_id)
                 .and_then(|bytes| jose::key_set(bytes).ok())
-                .filter(|keys| !keys.is_empty())
+                .filter(|keys| usable_keys(keys, &options.client_assertion_algorithms))
                 .ok_or(AuthorizationServerError::Client(index))?;
             Some(ClientKeys::Inline(keys.into()))
         } else {
@@ -398,6 +398,7 @@ pub(super) fn from_document(
     client_id: &str,
     document: &[u8],
     grants: DocumentClientGrants,
+    algorithms: &[SigningAlgorithm],
 ) -> Result<Client, &'static str> {
     if document.len() > MAX_CLIENT_DOCUMENT_BYTES {
         return Err("The client metadata document is too large");
@@ -417,9 +418,10 @@ pub(super) fn from_document(
     let (auth, keys) = match document.get("token_endpoint_auth_method") {
         None => (ClientAuth::None, None),
         Some(method) if method == "none" => (ClientAuth::None, None),
-        Some(method) if method == "private_key_jwt" => {
-            (ClientAuth::PrivateKeyJwt, Some(document_keys(&document)?))
-        }
+        Some(method) if method == "private_key_jwt" => (
+            ClientAuth::PrivateKeyJwt,
+            Some(document_keys(&document, algorithms)?),
+        ),
         Some(_) => {
             return Err("The client metadata document has an unsupported authentication method");
         }
@@ -442,12 +444,19 @@ pub(super) fn from_document(
     })
 }
 
-fn document_keys(document: &Value) -> Result<ClientKeys, &'static str> {
+fn usable_keys(keys: &[jose::Key], algorithms: &[SigningAlgorithm]) -> bool {
+    keys.iter().any(|key| algorithms.contains(&key.algorithm()))
+}
+
+fn document_keys(
+    document: &Value,
+    algorithms: &[SigningAlgorithm],
+) -> Result<ClientKeys, &'static str> {
     let invalid = "The client metadata document needs one valid jwks or jwks_uri";
     match (document.get("jwks"), document.get("jwks_uri")) {
         (Some(jwks), None) => jose::key_set_value(jwks)
             .ok()
-            .filter(|keys| !keys.is_empty())
+            .filter(|keys| usable_keys(keys, algorithms))
             .map(|keys| ClientKeys::Inline(keys.into()))
             .ok_or(invalid),
         (None, Some(uri)) => uri

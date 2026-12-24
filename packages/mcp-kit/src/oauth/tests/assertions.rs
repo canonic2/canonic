@@ -281,13 +281,28 @@ fn error(response: &Response) -> (u16, String) {
     )
 }
 
-#[cfg(feature = "ml-dsa")]
-#[test]
-fn ml_dsa_issuer_requires_matching_public_keys_and_signatures() {
+pub(super) fn ml_dsa_fixture() -> (Value, impl Fn(&str, &Value) -> String) {
     use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair};
     let pair = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
     let jwk = json!({"kty":"AKP", "alg":"ML-DSA-65", "kid":"next",
         "pub":wire::base64url(pair.public_key().as_ref()), "key_ops":["verify"]});
+    let sign = move |typ: &str, claims: &Value| {
+        jwt(
+            &json!({"alg":"ML-DSA-65","typ":typ,"kid":"next"}),
+            claims,
+            |input| {
+                let mut signature = vec![0; ML_DSA_65_SIGNING.signature_len()];
+                pair.sign(input, &mut signature).unwrap();
+                signature
+            },
+        )
+    };
+    (jwk, sign)
+}
+
+#[test]
+fn ml_dsa_issuer_requires_matching_public_keys_and_signatures() {
+    let (jwk, sign) = ml_dsa_fixture();
     for change in [
         json!({"priv":"unused"}),
         json!({"alg":null}),
@@ -303,17 +318,9 @@ fn ml_dsa_issuer_requires_matching_public_keys_and_signatures() {
         );
     }
     let mut issuers = trusted();
-    issuers[0].algorithms = vec![SigningAlgorithm::MlDsa65];
+    issuers[0] = TrustedIssuer::new(IDP);
     let (server, provider) = enterprise_with_issuers(options(), MemoryStore::new(), issuers);
-    let token = jwt(
-        &json!({"alg":"ML-DSA-65","typ":"oauth-id-jag+jwt","kid":"next"}),
-        &claims(&json!({})),
-        |input| {
-            let mut signature = vec![0; ML_DSA_65_SIGNING.signature_len()];
-            pair.sign(input, &mut signature).unwrap();
-            signature
-        },
-    );
+    let token = sign("oauth-id-jag+jwt", &claims(&json!({})));
     assert_eq!(enterprise().0.present(&token, &[]).status, 400);
     assert_eq!(
         server

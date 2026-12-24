@@ -42,6 +42,10 @@ impl AuthorizationServer {
         let assertion = form
             .get("client_assertion")
             .and_then(|token| Assertion::parse(token, self.issuer(), now))
+            .filter(|assertion| {
+                self.client_assertion_algorithms
+                    .contains(&assertion.algorithm)
+            })
             .ok_or(Failure::Invalid)?;
         if form
             .get("client_id")
@@ -107,10 +111,6 @@ impl<'a> Assertion<'a> {
             return None;
         }
         let algorithm = SigningAlgorithm::parse(header.get("alg")?.as_str()?)?;
-        // The private_key_jwt client metadata advertises only these algorithms.
-        if !SigningAlgorithm::CLIENT.contains(&algorithm) {
-            return None;
-        }
         let claims = &compact.claims;
         let client_id = claims.get("sub")?.as_str()?;
         let audience = jose::single_audience(claims.get("aud")?)?;

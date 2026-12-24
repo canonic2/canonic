@@ -40,7 +40,8 @@ pub const ID_JAG_TYPE: &str = "oauth-id-jag+jwt";
 /// The most trusted issuers.
 pub const MAX_TRUSTED_ISSUERS: usize = 16;
 /// The largest assertion, in bytes.
-pub const MAX_ASSERTION_BYTES: usize = 8 * 1024;
+/// The 12 KiB bound includes room for a base64url ML-DSA-65 signature.
+pub const MAX_ASSERTION_BYTES: usize = 12 * 1024;
 /// The largest key set an issuer may serve, in bytes.
 pub const MAX_KEY_SET_BYTES: usize = 64 * 1024;
 /// The most keys in one key set.
@@ -64,12 +65,17 @@ pub enum SigningAlgorithm {
     /// ECDSA on P-256 with SHA-256.
     Es256,
     /// Pure ML-DSA-65 with the empty context (RFC 9964).
-    #[cfg(feature = "ml-dsa")]
     MlDsa65,
 }
 
 impl SigningAlgorithm {
-    pub(super) const CLIENT: [Self; 2] = [Self::Rs256, Self::Es256];
+    pub(super) fn valid_list(algorithms: &[Self]) -> bool {
+        !algorithms.is_empty()
+            && algorithms
+                .iter()
+                .enumerate()
+                .all(|(at, algorithm)| !algorithms[..at].contains(algorithm))
+    }
 
     /// The JWA name.
     #[must_use]
@@ -77,20 +83,14 @@ impl SigningAlgorithm {
         match self {
             Self::Rs256 => "RS256",
             Self::Es256 => "ES256",
-            #[cfg(feature = "ml-dsa")]
             Self::MlDsa65 => "ML-DSA-65",
         }
     }
 
     pub(super) fn parse(name: &str) -> Option<Self> {
-        [
-            Self::Rs256,
-            Self::Es256,
-            #[cfg(feature = "ml-dsa")]
-            Self::MlDsa65,
-        ]
-        .into_iter()
-        .find(|algorithm| algorithm.name() == name)
+        [Self::Rs256, Self::Es256, Self::MlDsa65]
+            .into_iter()
+            .find(|algorithm| algorithm.name() == name)
     }
 }
 
@@ -107,12 +107,12 @@ pub struct TrustedIssuer {
 }
 
 impl TrustedIssuer {
-    /// Trusts `issuer` with RS256 and ES256 and no tenant.
+    /// Trusts `issuer` with ML-DSA-65 only and no tenant.
     #[must_use]
     pub fn new(issuer: impl Into<String>) -> Self {
         Self {
             issuer: issuer.into(),
-            algorithms: vec![SigningAlgorithm::Rs256, SigningAlgorithm::Es256],
+            algorithms: vec![SigningAlgorithm::MlDsa65],
             tenant: None,
         }
     }
@@ -216,17 +216,12 @@ pub(super) fn validate(
         ));
     }
     for (index, trusted) in issuers.iter().enumerate() {
-        let algorithms = &trusted.algorithms;
         let valid = auth::Location::parse(&trusted.issuer).is_some()
             && trusted.issuer != own
             && !issuers[..index]
                 .iter()
                 .any(|other| other.issuer == trusted.issuer)
-            && !algorithms.is_empty()
-            && algorithms
-                .iter()
-                .enumerate()
-                .all(|(at, algorithm)| !algorithms[..at].contains(algorithm))
+            && SigningAlgorithm::valid_list(&trusted.algorithms)
             && trusted.tenant.as_deref().is_none_or(identifier);
         if !valid {
             return Err(AuthorizationServerError::TrustedIssuer(index));

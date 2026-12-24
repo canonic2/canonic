@@ -68,13 +68,70 @@ fn invalid_client(response: &Response) {
 }
 
 #[test]
+fn default_client_policy_requires_ml_dsa_for_issuance_and_revocation() {
+    let (key, signer) = assertions::ml_dsa_fixture();
+    let mut options = private_client(key_set(&[key, ec_jwk("partner-1")]));
+    options.client_assertion_algorithms =
+        AuthorizationServerOptions::new(ISSUER, SIGN_IN).client_assertion_algorithms;
+    let harness = at_test_time(harness_with(options, MemoryStore::new()));
+    let metadata = harness.metadata();
+    for endpoint in ["token", "revocation"] {
+        assert_eq!(
+            metadata[format!("{endpoint}_endpoint_auth_signing_alg_values_supported")],
+            json!(["ML-DSA-65"])
+        );
+    }
+
+    let sign = |id| signer("JWT", &claims(MACHINE, ISSUER, id, T + 300));
+    let mut long_claims = claims(MACHINE, ISSUER, "long", T + 300);
+    long_claims["extra"] = json!("x".repeat(3000));
+    let long = signer("JWT", &long_claims);
+    assert!(long.len() > 8 * 1024 && long.len() <= MAX_ASSERTION_BYTES);
+    assert_eq!(machine(&harness, &long).status, 200);
+    long_claims["extra"] = json!("x".repeat(6000));
+    let oversized = signer("JWT", &long_claims);
+    assert!(oversized.len() > MAX_ASSERTION_BYTES);
+    invalid_client(&machine(&harness, &oversized));
+
+    let legacy = test_client_assertion(MACHINE, ISSUER, "old", T + 300);
+    invalid_client(&machine(&harness, &legacy));
+    let issued = machine(&harness, &sign("issue"));
+    assert_eq!(issued.status, 200);
+    let body = json_body(&issued);
+    let access = body["access_token"].as_str().unwrap();
+    invalid_client(&revoke(&harness, access, &legacy));
+    assert_eq!(revoke(&harness, access, &sign("revoke")).status, 200);
+    assert!(harness.grant(access).is_err());
+}
+
+#[test]
+fn client_algorithm_policy_must_be_nonempty_and_unique() {
+    let alg = SigningAlgorithm::MlDsa65;
+    for algorithms in [vec![], vec![alg, alg]] {
+        let mut config = options();
+        config.client_assertion_algorithms = algorithms;
+        assert!(matches!(
+            AuthorizationServer::new(
+                config,
+                &resource(),
+                Arc::new(MemoryStore::new()),
+                Arc::new(SignIn::default()),
+            ),
+            Err(AuthorizationServerError::ClientAssertionAlgorithms)
+        ));
+    }
+}
+
+#[test]
 fn a_configured_private_key_client_requires_a_usable_public_key_set() {
     let empty = private_client(key_set(&[]));
     let mut missing = private_client(test_client_jwks());
     missing.client_jwks.clear();
     let mut with_secret = private_client(test_client_jwks());
     with_secret.clients[2].secret = Some(MACHINE_SECRET.to_owned());
-    for options in [empty, missing, with_secret] {
+    let mut incompatible = private_client(test_client_jwks());
+    incompatible.client_assertion_algorithms = vec![SigningAlgorithm::MlDsa65];
+    for options in [empty, missing, with_secret, incompatible] {
         let server = AuthorizationServer::new(
             options,
             &resource(),
@@ -348,6 +405,21 @@ fn replay_capacity_visits_only_due_records() {
 }
 
 #[test]
+fn incompatible_inline_client_is_refused_before_sign_in() {
+    let keys = json!({"jwks": {"keys": [ec_jwk("partner-1")]}});
+    let mut config = options();
+    config.client_assertion_algorithms =
+        AuthorizationServerOptions::new(ISSUER, SIGN_IN).client_assertion_algorithms;
+    let mut strict = harness_with(config, MemoryStore::new());
+    strict.server = strict.server.with_resolver(document(&keys, None));
+    assert_eq!(strict.authorize(&document_authorize()).status, 400);
+
+    let mut compatible = harness();
+    compatible.server = compatible.server.with_resolver(document(&keys, None));
+    compatible.start(&document_authorize());
+}
+
+#[test]
 fn inline_document_keys_authenticate_for_machine_and_enterprise_grants() {
     let keys =
         json!({"jwks": {"keys": [ec_jwk("partner-1")]}, "grant_types": ["client_credentials"]});
@@ -395,13 +467,13 @@ fn inline_document_keys_authenticate_for_machine_and_enterprise_grants() {
         &json!({"typ": "JWT"}),
         &merged(
             claims(DOCUMENT, ISSUER, "enterprise", T + 300),
-            &json!({"padding": "x".repeat(5840)}),
+            &json!({"padding": "x".repeat(8800)}),
         ),
     );
     let identity = rs256(
         &json!({}),
         &assertions::claims(
-            &json!({"client_id": DOCUMENT, "jti": "enterprise", "padding": "x".repeat(5535)}),
+            &json!({"client_id": DOCUMENT, "jti": "enterprise", "padding": "x".repeat(8495)}),
         ),
     );
     assert!(client.len() <= MAX_ASSERTION_BYTES && identity.len() <= MAX_ASSERTION_BYTES);

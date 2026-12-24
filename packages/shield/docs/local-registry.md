@@ -299,7 +299,9 @@ relative artifact paths. The key is Ed25519; the detached signature covers the
 exact catalog bytes. The catalog adds `registry_id`, integer `sequence` and
 UTC `expires_at` metadata.
 
-Enrollment verifies ordinary TLS, presents the origin/key for operator review,
+For HTTPS, configure TLS 1.3 with X25519MLKEM768 on the registry host.
+Shield checks the certificate and hostname and requires hybrid key exchange.
+Enrollment presents the origin/key for operator review,
 and retains that key and registry identity. Acquisition verifies signatures,
 expiry and retained monotonic sequence/digest checkpoints before using releases.
 Artifacts must match signed digests. Redirects, unsafe paths, unsigned metadata

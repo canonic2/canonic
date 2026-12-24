@@ -39,7 +39,7 @@ impl Client {
     pub(crate) fn new(timeout: Duration, roots: Option<ureq::tls::RootCerts>) -> Self {
         Self {
             timeout: timeout.min(super::MAX_DEADLINE),
-            require_hybrid: false,
+            require_hybrid: true,
             roots,
         }
     }
