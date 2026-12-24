@@ -27,8 +27,8 @@ lists the commands and options.
 
 ## Describe a product
 
-`PACKAGE/release.json` holds what differs between products. Every field has
-a command-line option of the same name that overrides it:
+`PACKAGE/release.json` holds what differs between products. Every field
+except `attested` has a command-line option of the same name that overrides it:
 
 | Field | Option | Default | Meaning |
 | --- | --- | --- | --- |
@@ -43,6 +43,7 @@ a command-line option of the same name that overrides it:
 | `targets` | `--targets A,B` | the six Rust targets | Targets the candidate holds |
 | `mcpServer` | `--mcp-server ARGS` | none | Arguments that start its MCP server, such as `["mcp", "serve"]`, which `install` checks |
 | `afterInstall` | `--after-install` | none | Commands the installed executable runs to register itself |
+| `attested` | none | `true` | Whether the workflow attests its artifacts; `false` skips the provenance check |
 
 Each `afterInstall` step is `{ "run": [PROGRAM, ARGS...], "platforms": [...] }`,
 where `{binary}` stands for the installed executable and `platforms`, when
@@ -77,7 +78,9 @@ with its `.sha256` and `candidate.json` in each.
    executables. The run signs the
    [Windows executables](../../release/windows/README.md), signs the Linux
    archives with Cosign and attests every artifact. The command waits for the run, then
-   downloads and checks every target's artifact. Pass `--run ID` to adopt a
+   downloads and checks every target's artifact. Besides the checksums and
+   records, it uses `gh attestation verify` to confirm that the saved run of
+   the product's release workflow on `main` produced every file. Pass `--run ID` to adopt a
    candidate run that was dispatched another way, with `--commit` when it
    built a commit older than the `main` tip it ran from.
 3. **Install.** `install PACKAGE --candidate VERSION` installs this host's
@@ -107,23 +110,30 @@ with its `.sha256` and `candidate.json` in each.
    `gh release view NAME/vVERSION -R REPOSITORY`.
 
 If a candidate run fails, inspect it with
-`gh run view RUN_ID -R REPOSITORY --log-failed`, fix the cause, and rerun the
-failed jobs with `gh run rerun RUN_ID -R REPOSITORY --failed`. Then rerun
-`candidate`, which resumes the saved run. A source fix needs a new commit and
-a new candidate. Move `PACKAGE/dist/release/VERSION/` aside first, since it
-records the old run.
+`gh run view RUN_ID -R REPOSITORY --log-failed`. How to continue depends on
+the cause:
+
+- **A transient failure:** rerun the failed jobs with
+  `gh run rerun RUN_ID -R REPOSITORY --failed`, then rerun `candidate`, which
+  resumes the saved run.
+- **A fix to the source or the release tooling:** land it on `main` and run
+  `candidate PACKAGE VERSION --new`, with `--commit SHA` to build a commit
+  other than the `main` tip. A rerun can't pick up the fix, because it repeats
+  the run's own commit and workflow. Once the new run is dispatched, the old
+  folder is kept as `PACKAGE/dist/release/VERSION-run-RUN_ID/`.
 
 Candidate artifacts stay available for the repository's Actions retention
 period. A candidate whose artifacts have expired cannot be published; build
-a new one.
+a new one with `--new`.
 
 ## Local state
 
 Each candidate lives in the package's ignored `PACKAGE/dist/release/VERSION/`
 folder:
 
-- `run.json`: the candidate's commit and run ID. Once written, it pins the
-  folder to that run.
+- `run.json`: the candidate's commit and run ID, saved as soon as the run is
+  dispatched. It pins the folder to that run until `--new` sets the folder
+  aside.
 - `artifacts/NAME-TARGET/`: one folder per target, as the workflow uploads
   it. Each holds the archive, its `.sha256` file and `candidate.json`
   (`version`, `target`, `commit`, `archive`, `sha256`). macOS folders also hold
@@ -196,6 +206,7 @@ Both repositories keep identical copies of this folder.
 - `cli.mjs`: the command-line entry point.
 - `product.mjs`: reading `release.json` and the options, target names.
 - `candidate.mjs`: candidate runs, local state, artifact checks and admission.
+- `provenance.mjs`: the attestation check that ties a download to its run.
 - `install.mjs`: signature verification and installation.
 - `mcp.mjs`: the MCP startup check.
 - `github.mjs`: the `gh` calls.

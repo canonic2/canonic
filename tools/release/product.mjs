@@ -66,6 +66,7 @@ export function loadProduct(root, spec, options = {}) {
     targets: options.targets ? options.targets.split(',') : config.targets ?? DEFAULT_TARGETS,
     mcpServer: options['mcp-server']?.trim().split(/\s+/) ?? config.mcpServer,
     afterInstall: options['after-install']?.map(parseAfterInstall) ?? config.afterInstall ?? [],
+    attested: config.attested ?? true,
   };
   if (!/^[\w.-]+\/[\w.-]+$/.test(product.repository ?? '')) {
     throw new Error(`Set "repository" (OWNER/NAME) in ${file} or pass --repository.`);
@@ -80,6 +81,7 @@ export function loadProduct(root, spec, options = {}) {
       !(Array.isArray(product.mcpServer) && product.mcpServer.length && product.mcpServer.every(arg => typeof arg === 'string' && arg))) {
     throw new Error(`"mcpServer" in ${file} lists the arguments that start ${product.binary}'s MCP server.`);
   }
+  if (typeof product.attested !== 'boolean') throw new Error(`"attested" in ${file} is true or false.`);
   for (const step of product.afterInstall) {
     if (!Array.isArray(step.run) || !step.run.length || !step.run.every(arg => typeof arg === 'string')) {
       throw new Error(`Each afterInstall step needs a "run" list of strings in ${file}.`);
