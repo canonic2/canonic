@@ -59,7 +59,13 @@ impl Report {
             ReportCoverage::Partial
         } else if matches!(structure, structure::Node::Command { .. })
             && !operations.iter().any(|op| {
-                op.coverage.literal_environment() || op.coverage == Coverage::ComparedOutput
+                op.coverage.literal_environment()
+                    || matches!(
+                        op.coverage,
+                        Coverage::ComparedOutput
+                            | Coverage::UnknownSearchPattern
+                            | Coverage::ShellAssignment
+                    )
             })
         {
             ReportCoverage::SingleLiteralInvocation
@@ -440,6 +446,10 @@ pub(crate) enum Coverage {
     /// A `test` that only compares the quoted output of commands decided on
     /// their own.
     ComparedOutput,
+    /// A `grep` whose unknown words can only be the text to search for.
+    UnknownSearchPattern,
+    /// A variable assigned in the request names the program to run.
+    AssignedProgram,
     BackgroundJobKill,
     UnchangedWorkingDirectory,
     ObservedWorkingDirectoryChange,
@@ -753,7 +763,13 @@ pub(super) enum Data {
 }
 pub(crate) enum ArgumentRewrite {
     QuoteGrepGlob(String),
-    ListFiles(String),
+    ListFiles {
+        pattern: String,
+        /// An earlier part of the request may change what the pattern matches.
+        files_changed: bool,
+    },
+    /// The quoted pattern that grep could read as an option.
+    MarkPattern(String),
     ResolveVariable(String),
     QuoteVariable(String),
 }

@@ -426,7 +426,7 @@ impl Analysis<'_> {
             && !resolved
                 .iter()
                 .any(|word| super::glob::pattern(word).is_some_and(|word| word.contains("**/")))
-            && let Some(files) = self.pathnames(&resolved, state)?
+            && let Some(files) = self.pathnames(&resolved, false, state)?
             && files.iter().all(|word| word.literal.is_some())
         {
             let files = files.into_iter().map(|word| word.literal).collect();
@@ -528,7 +528,12 @@ impl Analysis<'_> {
                     variable: variable.into(),
                 },
             ))?;
-        } else if !values.is_empty() && bindings::inherited_name(variable, self.clients.reported) {
+        } else if !values.is_empty()
+            && matches!(
+                self.binding_reach(variable, state),
+                bindings::Reach::Programs
+            )
+        {
             // Like a plain assignment, a binding of an exported name reaches
             // every command launched in or after the loop, such as HOME
             // selecting a client's configuration file.

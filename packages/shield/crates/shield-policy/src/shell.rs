@@ -13,6 +13,7 @@ mod expansion;
 mod find_exec;
 mod flow;
 mod glob;
+mod grep_pattern;
 mod history;
 mod native;
 mod node;
@@ -486,11 +487,13 @@ fn inert_redirection(redirect: &structure::Redirection) -> Option<Coverage> {
 impl Analysis<'_> {
     /// Expand unquoted pathname patterns as the shell will, from the folder
     /// it lists now. A word stays unresolved when an earlier part of the
-    /// request may have changed the files or the working folder, or when its
-    /// matches cannot be established.
+    /// request may have changed the files it matches or the working folder,
+    /// when its matches cannot be established, or when Bash and zsh list
+    /// different files and what receives them is not `reads_only`.
     fn pathnames(
         &self,
         words: &[structure::Word],
+        reads_only: bool,
         state: &State,
     ) -> Result<Option<Vec<structure::Word>>, Error> {
         let [directory] = state.cwd_paths.as_slice() else {
@@ -498,10 +501,7 @@ impl Analysis<'_> {
         };
         if !matches!(self.dialect, Dialect::Bash | Dialect::Posix)
             || state.cwd_unknown
-            || state.filesystem_unknown
-            || self
-                .working_files
-                .is_some_and(|scope| scope.filesystem_unknown)
+            || self.names_changed(state)
             || !words.iter().any(|word| glob::pattern(word).is_some())
         {
             return Ok(None);
@@ -512,46 +512,195 @@ impl Analysis<'_> {
             cwd,
             self.evaluator.access_paths().clone(),
         );
+        let folders = crate::location::glob::Folders {
+            cwd,
+            access: &access,
+            scope: self.working_files,
+            created: &state.created,
+            checkpoint: self.checkpoint,
+        };
         // A grep filter the shell would replace with file names is almost
         // never meant; keep the rewrite that quotes it.
         let grep_filter = expansion::quoted_grep_globs(words).is_some();
         let mut size = directory.physical.len() + self.context.project.len();
         let mut result = Vec::with_capacity(words.len());
+        let mut readings = [Vec::new(), Vec::new()];
+        let mut shells_differ = false;
+        let resolve = |word: &structure::Word, path: String| {
+            let mut resolved = word.clone();
+            resolved.literal = Some(path);
+            resolved.resolved = true;
+            resolved
+        };
         for word in words {
             let paths = match glob::pattern(word) {
                 Some(pattern) if glob::default_settings(self.clients.reported, pattern) => {
-                    crate::location::glob::expand(
-                        pattern,
-                        cwd,
-                        &access,
-                        self.working_files,
-                        self.checkpoint,
-                    )?
+                    folders.expand(pattern)?
                 }
                 _ => None,
             };
+            // Either shell passes some of the listed files. Reading more of
+            // them is the wider request, unless a name acts as an option.
+            let paths = paths.filter(|paths| {
+                paths.readings.is_none()
+                    || reads_only && !paths.words.iter().any(|path| path.starts_with('-'))
+            });
             let Some(paths) = paths else {
                 size += word.raw.len();
                 result.push(word.clone());
+                for reading in &mut readings {
+                    reading.push(word.clone());
+                }
                 continue;
             };
-            if grep_filter && paths.first().is_some_and(|path| *path != word.raw) {
+            if grep_filter && paths.words.first().is_some_and(|path| *path != word.raw) {
                 return Ok(None);
             }
-            for path in paths {
-                size += path.len();
-                let mut resolved = word.clone();
-                resolved.literal = Some(path);
-                resolved.resolved = true;
-                result.push(resolved);
+            shells_differ |= paths.readings.is_some();
+            let passed = paths
+                .readings
+                .unwrap_or_else(|| [paths.words.clone(), paths.words.clone()]);
+            for (reading, passed) in readings.iter_mut().zip(passed) {
+                reading.extend(passed.into_iter().map(|path| resolve(word, path)));
             }
+            size += paths.words.iter().map(String::len).sum::<usize>();
+            result.extend(paths.words.into_iter().map(|path| resolve(word, path)));
             // Past the request bounds the pattern keeps its review and
             // explicit-filename guidance instead of failing validation.
             if result.len() > 257 || size > 65_536 {
                 return Ok(None);
             }
         }
+        if shells_differ {
+            // A rule about exact arguments can restrict one shell's list and
+            // not the files of both, so the strictest decision counts.
+            let mut strictest = self.words_decision(&result, state)?;
+            for reading in readings {
+                let decision = self.words_decision(&reading, state)?;
+                if decision > strictest {
+                    strictest = decision;
+                    result = reading;
+                }
+            }
+        }
         Ok(Some(result))
+    }
+
+    /// Policy's decision for a command written as `words`. One with an
+    /// unresolved word is decided elsewhere.
+    fn words_decision(
+        &self,
+        words: &[structure::Word],
+        state: &State,
+    ) -> Result<Option<Decision>, Error> {
+        let literal: Option<Vec<_>> = words.iter().map(|word| word.literal.clone()).collect();
+        let Some((executable, arguments)) = literal.as_deref().and_then(<[String]>::split_first)
+        else {
+            return Ok(None);
+        };
+        let request = Request {
+            executable: executable.clone(),
+            arguments: arguments.to_vec(),
+            ..self.context.clone()
+        };
+        let evaluation = self.contextual_argv(&request, state, &LiteralLaunch::default())?;
+        Ok(Some(evaluation.decision))
+    }
+
+    /// Whether an earlier part of the request, other than a literal output it
+    /// names, may have changed which files a folder holds.
+    fn names_changed(&self, state: &State) -> bool {
+        state.names_unknown
+            || self
+                .working_files
+                .is_some_and(|scope| scope.filesystem_unknown)
+    }
+
+    /// What binding `name` to a value reaches besides this shell's later words.
+    fn binding_reach(&self, name: &str, state: &State) -> bindings::Reach {
+        // The shell sets `_` again for every command.
+        if name == "_" {
+            return bindings::Reach::Shell;
+        }
+        let observed = self
+            .clients
+            .reported
+            .map(|environment| environment.contains_key(name))
+            .or_else(|| {
+                let files = self.working_files?;
+                let names = files.nonempty_environment.as_ref()?;
+                Some(names.contains(name) || files.empty_environment.contains(name))
+            });
+        if bindings::shell_setting(name)
+            || bindings::dynamic_variable(name)
+            || state.exported.contains(name)
+            || observed == Some(true)
+            || self.evaluator.code_variable(name).is_some()
+        {
+            bindings::Reach::Programs
+        } else if observed.is_none() && name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            bindings::Reach::Unknown
+        } else {
+            bindings::Reach::Shell
+        }
+    }
+
+    /// Bind assignments that launch no command. Literal values that only this
+    /// shell's later words use are allowed; any other needs the user's review.
+    fn shell_assignments(
+        &mut self,
+        words: &[structure::Word],
+        state: &mut State,
+    ) -> Result<Decision, Error> {
+        use bindings::Reach;
+        let literal = AssignmentReview::literal(words);
+        let names = literal.iter().flat_map(|review| &review.values);
+        let reach = if literal.is_some() {
+            names
+                .clone()
+                .map(|(name, _)| self.binding_reach(name, state))
+                .max()
+                .unwrap_or(Reach::Shell)
+        } else {
+            Reach::Programs
+        };
+        state.environment_unknown |= reach != Reach::Shell;
+        bindings::assignments(words, state, self.dialect, false)?;
+        if reach == Reach::Programs {
+            self.complete = false;
+            return Ok(Decision::Ask);
+        }
+        state
+            .assigned
+            .extend(names.map(|(name, _)| (*name).to_owned()));
+        state.command_outcomes();
+        Ok(Decision::Allow)
+    }
+
+    /// Ask when an assignment in this request names the program to run.
+    fn assigned_program(
+        &mut self,
+        span: structure::Span,
+        program: Option<&structure::Word>,
+        state: &State,
+    ) -> Result<Decision, Error> {
+        let Some(variable) =
+            program.and_then(|word| expansion::mentioned(&word.raw, &state.assigned))
+        else {
+            return Ok(Decision::Allow);
+        };
+        self.complete = false;
+        self.record(
+            Operation::new(
+                Coverage::AssignedProgram,
+                Decision::Ask,
+                Data::Variable {
+                    variable: variable.to_owned(),
+                },
+            )
+            .at(span),
+        )?;
+        Ok(Decision::Ask)
     }
 
     fn simple_command(
@@ -607,10 +756,9 @@ impl Analysis<'_> {
                 .at(span),
             )?;
             if prefix == words.len() {
-                self.complete = false;
-                state.environment_unknown = true;
-                bindings::assignments(words, state, self.dialect, false)?;
-                return Ok(expansions.max(redirects).max(Decision::Ask));
+                let decision = self.shell_assignments(words, state)?;
+                self.operations[assignment_operation].decision = decision;
+                return Ok(expansions.max(redirects).max(decision));
             }
             let mut launch = state.clone();
             launch.environment_unknown = true;
@@ -649,9 +797,7 @@ impl Analysis<'_> {
             }
             // The temporary bindings end with the launch, while its filesystem
             // effects can invalidate observations used by subsequent commands.
-            if launch.filesystem_unknown {
-                state.filesystem_mutation();
-            }
+            state.subshell_effects(&launch);
             let assignment_decision =
                 self.prefix_assignments(assignment_operation, assignments.as_ref());
             return Ok(decision
@@ -945,7 +1091,7 @@ impl Analysis<'_> {
             )?;
         }
         if actions.contains(&"write") {
-            state.output_opening();
+            state.output_file(&std::path::Path::new(&self.context.cwd).join(path));
         }
         Ok(decision)
     }
@@ -1038,7 +1184,11 @@ impl Analysis<'_> {
         let piped = std::mem::take(&mut state.stdin_pipe);
         let written = words;
         let mut resolved = positional_words(written, state, self.dialect, self.checkpoint)?;
-        if let Some(expanded) = self.pathnames(&resolved, state)? {
+        let reads_only = resolved
+            .first()
+            .and_then(|word| word.literal.as_deref())
+            .is_some_and(|name| crate::location::inspects_only(name, None));
+        if let Some(expanded) = self.pathnames(&resolved, reads_only, state)? {
             resolved = expanded;
         }
         let words = resolved.as_slice();
@@ -1056,17 +1206,18 @@ impl Analysis<'_> {
                         .is_some_and(|name| state.functions.contains_key(name)))
         });
         let piped = piped && wrapper.is_none();
-        if context.assignments.is_none()
-            && context.operand_state.is_none()
-            && let Some(decision) = self.output_comparison(span, words, state, depth, piped)?
-        {
-            return Ok(decision);
+        let program = self.assigned_program(span, written.first(), state)?;
+        let plain = context.assignments.is_none() && context.operand_state.is_none();
+        if plain && let Some(decision) = self.output_comparison(span, words, state, depth, piped)? {
+            return Ok(decision.max(program));
         }
-        let mut expansions = self.expansions(
-            &words[..wrapper.map_or(words.len(), |wrapper| wrapper.offset)],
-            state,
-            depth,
-        )?;
+        let mut expansions = self
+            .expansions(
+                &words[..wrapper.map_or(words.len(), |wrapper| wrapper.offset)],
+                state,
+                depth,
+            )?
+            .max(program);
         let mut env_wrapper = None;
         if let Some(wrapper) = wrapper {
             let mut assignments = wrapper.env_assignments(written, &words[wrapper.offset]);
@@ -1145,7 +1296,6 @@ impl Analysis<'_> {
         }
         let literal: Option<Vec<_>> = words.iter().map(|word| word.literal.clone()).collect();
         let Some(words) = literal else {
-            self.complete = false;
             // An unresolved executable can change shell state. Opaque operands
             // of a known literal name do not themselves change parent cwd/env;
             // command/process substitutions run in isolated shell environments.
@@ -1156,6 +1306,12 @@ impl Analysis<'_> {
                     provenance::kill_targets(words, context.operand_state.unwrap_or(state))
                 {
                     return Ok(expansions.max(self.background_kill(span, words, state, &targets)?));
+                }
+                if plain
+                    && let Some(decision) =
+                        self.unknown_search_pattern(span, words, state, piped)?
+                {
+                    return Ok(expansions.max(decision));
                 }
                 let decision = self.unknown_arguments(
                     span,
@@ -1178,6 +1334,7 @@ impl Analysis<'_> {
                 state.command_outcomes();
                 return Ok(expansions.max(decision));
             }
+            self.complete = false;
             state.unknown_cwd(false);
             state.filesystem_mutation();
             state.command_outcomes();
@@ -1317,8 +1474,13 @@ impl Analysis<'_> {
                                     .iter()
                                     .filter(|word| expansion::grep_filter(word).is_none())
                                     .find_map(glob::pattern)
-                                    .map(|pattern| ArgumentRewrite::ListFiles(pattern.to_owned()))
+                                    .map(|pattern| ArgumentRewrite::ListFiles {
+                                        pattern: pattern.to_owned(),
+                                        files_changed: state.filesystem_unknown
+                                            || self.names_changed(state),
+                                    })
                             })
+                            .or_else(|| grep_pattern::rewrite(words, &self.context.cwd))
                             .or_else(|| expansion::unresolved_variable(words, operands)),
                     }),
                 },
@@ -1652,6 +1814,37 @@ impl Analysis<'_> {
             state.command_outcomes();
         }
         Ok(decision.max(indirect))
+    }
+
+    /// Policy's answer for `written`, whose arguments are `words` with source
+    /// text in place of each unknown value, when it is the same for any such
+    /// value. The caller knows that no unknown word names a path.
+    fn evaluated_for_any_value(
+        &self,
+        words: &[structure::Word],
+        written: &Request,
+        state: &State,
+        piped: bool,
+    ) -> Result<Option<CandidateEvaluation>, Error> {
+        let evaluation = self.contextual_argv(
+            written,
+            state,
+            &LiteralLaunch {
+                piped,
+                ..Default::default()
+            },
+        )?;
+        let unknown: Vec<_> = words
+            .iter()
+            .skip(1)
+            .enumerate()
+            .filter(|(_, word)| word.literal.is_none())
+            .map(|(index, _)| index)
+            .collect();
+        let same = self
+            .evaluator
+            .ignores_values(written, &unknown, self.checkpoint)?;
+        Ok(same.then_some(evaluation))
     }
 
     fn contextual_argv(

@@ -1,6 +1,7 @@
 //! Indexed scope postings and invocation dispatch; authority remains in the resolver.
 mod invocations;
 mod mcp;
+mod unknown_values;
 mod workspace;
 use crate::policy::{
     CustomRules, Decision, Error, Pack, Request,

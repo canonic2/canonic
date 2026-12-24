@@ -652,11 +652,15 @@ impl Snapshot {
         if let Some(files) = &mut working_files {
             files.node_options =
                 std::env::var_os("NODE_OPTIONS").is_some_and(|value| !value.is_empty());
-            files.observe_environment(std::env::vars_os().filter_map(|(name, value)| {
-                (!value.is_empty())
-                    .then(|| name.into_string().ok())
-                    .flatten()
-            }));
+            let names = |empty: bool| {
+                std::env::vars_os().filter_map(move |(name, value)| {
+                    (value.is_empty() == empty)
+                        .then(|| name.into_string().ok())
+                        .flatten()
+                })
+            };
+            files.observe_environment(names(false));
+            files.empty_environment = names(true).collect();
         }
         let context = policy::resolution::normalized::Context {
             cwd: cwd.into(),

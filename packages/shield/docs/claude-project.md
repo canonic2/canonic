@@ -459,6 +459,20 @@ check one by one, Shield treats `$f` as unknown; narrow the wildcard or pass it
 to the command directly, as in `cat src/*.ts`.
 An `exit` without a status or with a number, as in `cargo test || exit 1`,
 needs no approval of its own unless a rule names it.
+A wildcard is checked as the files it matches. When an earlier part of the
+command may have changed those files, as in `cp a.md docs/ && cat docs/*.md`,
+run the command with the wildcard on its own. Writing to a file the wildcard
+can't match, as in `echo done > build.log; cat docs/*.md`, needs no change. `**/`
+matches one folder level in Bash and any depth in zsh, so Shield checks the
+files of both for commands that only read, such as `cat`, `wc` and `grep`.
+Write the paths out for other commands, or when `**/` covers a large folder such
+as `node_modules`, which Shield can't list in full.
+A variable set to a literal value, as in `f=docs/notes.md; cat "$f"`, needs no
+approval, and the commands that use it are checked with its value. Shield asks
+when the variable is already part of the environment, configures the shell or a
+program, such as `PATH` or `HOME`, or names the program to run.
+When Shield can't know a variable's value, `grep` can still search for it: write
+`grep -e "$name" notes.md`, with quotes and `-e`. The paths are checked as usual.
 A variable joined to other text, such as `logs/$name`, resolves without quotes
 when its value has no spaces or wildcards and the script leaves `IFS` unchanged.
 Quote the word, as in `"logs/$name"`, when the value can contain them. Put
