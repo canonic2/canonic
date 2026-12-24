@@ -938,16 +938,72 @@ fn working_folder_changes_keep_allowed_commands_allowed() {
         "claude",
     );
     let search = search.replace(" &&", ";");
-    let reply = decide(&root, &format!("printf x > new.txt; {search}"));
+    assert_permitted(
+        &decide(&root, &format!("printf x > new.txt; {search}")),
+        "claude",
+    );
+    // This path leaves the project only if the `cd` fails.
+    assert_permitted(
+        &decide(&root, "cd packages/app; cat ../../note.txt"),
+        "claude",
+    );
+    let reply = decide(&root, "cd packages/app || cat ../../note.txt");
     assert_eq!(denial_decision(&reply), "deny", "{reply}");
-    let text = reply.to_string();
-    assert!(text.contains("`item.txt`"), "{reply}");
-    assert!(text.contains("earlier `cd`"), "{reply}");
-    assert!(!text.contains("could create it"), "{reply}");
+    // A rule that requires a project folder also covers one that is missing.
+    for (cwd, command) in [
+        (&root, "cd packages/missing && acme-project-only run"),
+        (&app, "cd packages/app && acme-project-only run"),
+    ] {
+        assert_permitted(&decide(cwd, command), "claude");
+    }
+    for command in [
+        "cd packages/missing; acme-project-only run",
+        "cd ../missing && acme-project-only run",
+        "cd note.txt && acme-project-only run",
+    ] {
+        let reply = decide(&root, command);
+        assert_ne!(denial_decision(&reply), "allow", "{command}: {reply}");
+    }
     // An unresolved `cd` is described as a folder, not as a program.
-    let reply = decide(&root, "cd ./missing");
+    let reply = decide(&root, "cd \"-x\"");
     let text = reply.to_string();
     assert!(text.contains("folder Shield could not resolve"), "{reply}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cd_to_a_missing_folder_names_the_folder_it_was_resolved_from() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    scoped_project(&root);
+    let app = root.join("packages/app");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir(root.join("docs")).unwrap();
+    let decide = |command: &str| {
+        let mut host = native_host(
+            &root,
+            "claude",
+            "PreToolUse",
+            "Bash",
+            &json!({"command":command}),
+        );
+        host["cwd"] = json!(app);
+        translate(&root, "claude", &serde_json::to_vec(&host).unwrap())
+    };
+    for (command, expected) in [
+        ("cd packages/app; cat note.txt", "drop the `cd`".to_owned()),
+        (
+            "cd docs; cat note.txt",
+            format!("Use `{}` instead", root.join("docs").display()),
+        ),
+        ("cd ../missing && cat note.txt", "does not exist".into()),
+    ] {
+        let reply = decide(command);
+        assert_ne!(denial_decision(&reply), "allow", "{command}: {reply}");
+        let text = reply.to_string();
+        assert!(text.contains(&expected), "{command}: {reply}");
+        assert!(text.contains(app.to_str().unwrap()), "{command}: {reply}");
+    }
 }
 
 #[cfg(unix)]
@@ -964,8 +1020,9 @@ fn an_unresolved_cd_is_explained_beside_a_later_rules_own_guidance() {
     let config = "schema_version: 1\npacks: []\nrules: rules.yml\n";
     let bundle = Bundle::capture(config, &[], Some(&rules)).unwrap();
     review::mcp::initialize_fixture(&root, &bundle);
-    let text = shell_tool(&root, "claude", "cd ./missing && cat note.txt").to_string();
-    assert!(text.contains("folder Shield could not resolve"), "{text}");
+    let text = shell_tool(&root, "claude", "cd ./missing; cat note.txt").to_string();
+    assert!(text.contains("where that folder does not exist"), "{text}");
+    assert!(text.contains(root.to_str().unwrap()), "{text}");
 }
 
 #[cfg(unix)]
@@ -1009,35 +1066,34 @@ fn relative_cd_before_denied_read_allows_resolved_and_explains_unresolved() {
     );
     assert_permitted(&resolved, "claude");
 
-    for (cwd, command) in [
-        (
-            modules.as_path(),
-            "cd ../../../missing && grep -n \"name(\" one.ts".to_owned(),
-        ),
-        (
-            modules.as_path(),
-            format!(
-                "cd ../../../missing && grep -n \"name(\" '{}'",
-                pages.join("one.ts").display()
-            ),
-        ),
-        (
-            root.join("alias").as_path(),
-            "cd .. && grep -n \"name(\" one.ts".to_owned(),
-        ),
+    // The agent is told which folder a missing target was resolved from.
+    let resolved_from = format!(
+        "resolved from `{}`, where that folder does not exist",
+        modules.display()
+    );
+    let unresolved = "earlier `cd`";
+    let search = "grep -n \"name(\"";
+    let absolute = pages.join("one.ts").display().to_string();
+    let alias = root.join("alias");
+    for (cwd, folder, file, context) in [
+        (&modules, "../../../missing", "one.ts", &*resolved_from),
+        (&modules, "../../../missing", &absolute, &resolved_from),
+        (&alias, "..", "one.ts", unresolved),
     ] {
+        let command = format!("cd {folder} && {search} '{file}'");
         let reply = decide(cwd, &command);
         assert_eq!(denial_decision(&reply), "deny", "{command}: {reply}");
         let output = &reply["hookSpecificOutput"];
-        for field in ["permissionDecisionReason", "additionalContext"] {
-            let text = output[field].as_str().unwrap_or_default();
-            assert!(text.contains("`grep`"), "{command} {field}: {text}");
-            assert!(text.contains("earlier `cd`"), "{command} {field}: {text}");
-            assert!(text.contains("absolute paths"), "{command} {field}: {text}");
-            assert!(
-                !text.contains("verification failure"),
-                "{command} {field}: {text}"
-            );
+        let reason = output["permissionDecisionReason"]
+            .as_str()
+            .unwrap_or_default();
+        for expected in ["`grep`", unresolved, "absolute paths"] {
+            assert!(reason.contains(expected), "{command}: {reason}");
+        }
+        let text = output["additionalContext"].as_str().unwrap_or_default();
+        assert!(text.contains(context), "{command}: {text}");
+        for text in [reason, text] {
+            assert!(!text.contains("verification failure"), "{command}: {text}");
         }
     }
 

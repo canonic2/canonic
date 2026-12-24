@@ -12,7 +12,8 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         }
         "unsupported-shell" => "The selected shell uses a dialect Shield cannot inspect (unsupported-shell).".into(),
         _ if code == "request-rewrite" || crate::agent_message::rewrite_detail(diagnostics).is_some() =>
-            "The command cannot run in this form.".into(),
+            crate::agent_message::cwd_failure(diagnostics)
+                .unwrap_or_else(|| "The command cannot run in this form.".into()),
         "policy-deny" => {
             if let Some(detail) = crate::agent_message::location_failure(diagnostics) {
                 detail

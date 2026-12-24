@@ -65,7 +65,7 @@ const TRUSTED_DOWNLOAD: &str = "trusted-download";
 use download::Download;
 use report::{Data, Facts as ReportFacts, Invocation, Parent as SourceParent, Transition};
 use serde_json::{Value, json};
-use state::{FunctionBinding, State, may_change_files, state_effect, taint};
+use state::{FunctionBinding, State, may_change_files, only_reads, state_effect, taint};
 use std::{collections::BTreeMap, rc::Rc};
 use structure::Node;
 use words::literal_words;
@@ -1045,7 +1045,10 @@ impl Analysis<'_> {
                     Decision::Ask,
                     Data::Redirection {
                         redirection: redirect.clone(),
-                        context: Some(ReportFacts::cwd(!state.cwd_unknown)),
+                        context: Some(
+                            ReportFacts::cwd(!state.cwd_unknown)
+                                .cwd_cause_cd(state.cwd_unknown_from_cd),
+                        ),
                     },
                 )
                 .at(redirect.span),
@@ -1580,13 +1583,14 @@ impl Analysis<'_> {
                 words,
                 state,
                 self.clients.cdpath_empty,
+                &request.project,
                 &self.directories,
                 self.checkpoint,
             )?
         } else {
-            None
+            cwd::Target::default()
         };
-        let resolved_directory = target_directory.is_some();
+        let resolved_directory = target_directory.directory.is_some();
         let syntax_check = launch.assignments.is_none()
             && !self.clients.node_preload
             && crate::location::node_check_file(
@@ -1689,13 +1693,18 @@ impl Analysis<'_> {
             self.complete &= interpreter_needs_review && !unknown_context;
             decision = decision.max(Decision::Ask);
         }
-        let transition = target_directory.as_ref().map(|target| Transition {
-            cwd_success: target.physical.clone(),
-            cwd_failure: request.cwd.clone(),
-            logical_cwd_success: target.logical.clone(),
-        });
+        let transition = target_directory
+            .directory
+            .as_ref()
+            .map(|target| Transition {
+                cwd_success: target.physical.clone(),
+                cwd_failure: request.cwd.clone(),
+                logical_cwd_success: target.logical.clone(),
+            });
         let coverage = if same_directory {
             Coverage::UnchangedWorkingDirectory
+        } else if resolved_directory && target_directory.missing.is_some() {
+            Coverage::MissingWorkingDirectoryChange
         } else if resolved_directory {
             Coverage::ObservedWorkingDirectoryChange
         } else if resolved_transfer && decision == Decision::Allow {
@@ -1728,7 +1737,7 @@ impl Analysis<'_> {
                     .cloned()
                     .collect()
             });
-        let operation = Operation::new(
+        let mut operation = Operation::new(
             coverage,
             decision,
             Data::Invocation {
@@ -1755,6 +1764,9 @@ impl Analysis<'_> {
             },
         )
         .at(span);
+        operation
+            .missing_folder
+            .clone_from(&target_directory.missing);
         if let Some(review) = launch.assignments {
             review.guidance_from_launch = operation.command_environment_ask().is_some();
         }

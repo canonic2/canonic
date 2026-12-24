@@ -290,12 +290,13 @@ fn reported_environment_names_keep_their_assignment_review() {
 #[test]
 fn an_assignment_does_not_confirm_an_earlier_folder_change() {
     let project = Project::new(&[]);
-    let report = project.analyze("cd src; f=one.rs && cat \"$f\"");
+    // Not a command that only reads, which is checked in the new folder alone.
+    let report = project.analyze("cd src; f=one.rs && touch \"$f\"");
     let folders: std::collections::BTreeSet<_> = report["operations"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|operation| operation["request"]["executable"] == "cat")
+        .filter(|operation| operation["request"]["executable"] == "touch")
         .map(|operation| operation["cwd"].to_string())
         .collect();
     assert_eq!(folders.len(), 2, "{report}");

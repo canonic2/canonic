@@ -316,6 +316,13 @@ pub fn location_failure(explanation: &Value) -> Option<String> {
         Some("within") => format!("is outside the location required by the rule ({scope})"),
         _ => return None,
     };
+    if let Some(folder) = location["failed_cd_folder"].as_str() {
+        let folder = display_location_path(folder, LOCATION_ROOT_BYTES)
+            .map_or_else(|| "the original folder".into(), |path| format!("`{path}`"));
+        return Some(format!(
+            "If the earlier `cd` fails, this command runs in {folder}, where {subject} {requirement}. Join it to that `cd` with `&&`, or use an absolute path."
+        ));
+    }
     let settings = match location["root"].as_str() {
         Some("read") => {
             " See `access_paths.read` and `access_paths.write` for additional read roots."

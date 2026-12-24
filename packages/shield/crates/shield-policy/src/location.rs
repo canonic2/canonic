@@ -1071,7 +1071,9 @@ impl Observer {
         let Some(path) = self.observed(&self.cwd, true) else {
             return Ok(Some("evidence_unavailable"));
         };
-        if !path.is_dir() {
+        // A folder that does not exist is checked where it would be created: the
+        // command runs there only once something has made it.
+        if !path.is_dir() && self.present(&path) != Ok(false) {
             self.unverified.set(true);
             return Ok(Some("evidence_unavailable"));
         }

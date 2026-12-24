@@ -270,6 +270,16 @@ impl Evaluation {
                         {
                             evidence.insert("cwd_cause".into(), serde_json::json!("cd"));
                         }
+                        if operation.after_failed_cd
+                            && let Some(location) = item
+                                .evidence
+                                .as_mut()
+                                .and_then(|evidence| evidence.get_mut("location"))
+                                .and_then(serde_json::Value::as_object_mut)
+                        {
+                            location
+                                .insert("failed_cd_folder".into(), operation.cwd.as_str().into());
+                        }
                         item
                     }),
             );
@@ -297,7 +307,7 @@ impl Evaluation {
                     .evaluation()
                     .is_some_and(|evaluation| !evaluation.evaluation().trusted_exec_fallback())
         });
-        let candidates: Vec<_> = analysis
+        let candidates = analysis
             .operations
             .iter()
             .filter(|operation| operation.decision == self.decision)
@@ -318,7 +328,11 @@ impl Evaluation {
                     self.separate_interpreter,
                 )
                 .map(|(rank, message, alternatives)| (rank, operation, message, alternatives))
-            })
+            });
+        // First, so that it explains the later command whose folder it decides.
+        let candidates: Vec<_> = failing_cd(analysis, self.decision)
+            .into_iter()
+            .chain(candidates)
             .collect();
         let Some(chosen) = candidates.iter().min_by_key(|(rank, operation, ..)| {
             (*rank, operation.coverage != Coverage::BackgroundJobKill)
@@ -343,20 +357,7 @@ impl Evaluation {
             } else if assignment_source {
                 format!("This command {message}.")
             } else {
-                let excerpt = analysis
-                    .source_units
-                    .get(operation.source_unit)
-                    .zip(operation.span())
-                    .and_then(|(unit, (start, end))| unit.source.get(start..end))
-                    .map(|part| {
-                        if self.separate_interpreter {
-                            part.to_owned()
-                        } else {
-                            part.split_whitespace().collect::<Vec<_>>().join(" ")
-                        }
-                    })
-                    .filter(|part| !part.is_empty() && part.chars().count() <= MAX_EXCERPT_CHARS);
-                excerpt.map_or_else(
+                excerpt(analysis, operation, self.separate_interpreter).map_or_else(
                     || format!("Part of this command {message}."),
                     |part| format!("`{part}` {message}."),
                 )
@@ -410,6 +411,131 @@ fn reference(operation: &Operation) -> String {
         None => format!("shell:{}:null-null", operation.source_unit),
     }
 }
+
+/// The operation's source when it is short enough to show, on one line unless
+/// `verbatim`.
+fn excerpt(analysis: &Report, operation: &Operation, verbatim: bool) -> Option<String> {
+    analysis
+        .source_units
+        .get(operation.source_unit)
+        .zip(operation.span())
+        .and_then(|(unit, (start, end))| unit.source.get(start..end))
+        .map(|part| {
+            if verbatim {
+                part.to_owned()
+            } else {
+                part.split_whitespace().collect::<Vec<_>>().join(" ")
+            }
+        })
+        .filter(|part| !part.is_empty() && part.chars().count() <= MAX_EXCERPT_CHARS)
+}
+
+/// The guidance for a `cd` to a missing folder that leaves a later command,
+/// decided as `decision`, running in an unknown folder. An Ask on the `cd`
+/// itself has its own reason, and a denial that would stand in any folder names
+/// its rule.
+fn failing_cd(
+    analysis: &Report,
+    decision: Decision,
+) -> Option<(u8, &Operation, String, Vec<String>)> {
+    let denied = decision == Decision::Deny;
+    let for_the_folder = |operation: &Operation| {
+        operation.cwd_unknown_from_cd()
+            && operation.evaluation().is_some_and(|evaluation| {
+                evaluation
+                    .evaluation()
+                    .requirement_checks
+                    .iter()
+                    .any(|check| check.applied && check.code == "evidence_unavailable")
+            })
+    };
+    if denied
+        && !analysis
+            .operations
+            .iter()
+            .filter(|operation| operation.decision == Decision::Deny)
+            .all(for_the_folder)
+    {
+        return None;
+    }
+    analysis
+        .operations
+        .iter()
+        .enumerate()
+        .find_map(|(index, operation)| {
+            (operation.missing_folder.is_some()
+                && (denied || operation.decision == Decision::Allow)
+                && analysis.operations[index + 1..].iter().any(|later| {
+                    later.source_unit == operation.source_unit
+                        && later.decision == decision
+                        && later.cwd_unknown_from_cd()
+                }))
+            .then_some(operation)
+        })
+        .map(|operation| {
+            let continues = operation.decision == Decision::Allow;
+            let (message, alternatives) = missing_folder_reason(operation, continues);
+            (if denied { 1 } else { 2 }, operation, message, alternatives)
+        })
+}
+
+/// Why a `cd` whose own folder is unresolved asks.
+fn unresolved_folder_reason(operation: &Operation) -> (String, Vec<String>) {
+    if operation.missing_folder.is_some() {
+        return missing_folder_reason(operation, false);
+    }
+    (
+        "changes to a folder Shield could not resolve, so the user decides where the commands after it run".into(),
+        vec!["Check that the folder exists, then use its absolute path. If an earlier command in this request may create, move or link folders, run that command separately first.".into()],
+    )
+}
+
+/// Says where a `cd` was resolved and that its folder does not exist, with the
+/// likely correction. `continues` when a later command runs regardless.
+fn missing_folder_reason(operation: &Operation, continues: bool) -> (String, Vec<String>) {
+    use crate::agent_message::{LOCATION_PATH_BYTES, display_location_path};
+    use std::path::{Component, Path};
+
+    let shown = |path| display_location_path(path, LOCATION_PATH_BYTES);
+    let operand = operation
+        .request()
+        .and_then(|request| request.arguments.last())
+        .map_or(Path::new(""), Path::new);
+    let mut message = match shown(&operation.cwd) {
+        Some(cwd) if !operand.is_absolute() => {
+            format!("was resolved from `{cwd}`, where that folder does not exist")
+        }
+        _ => "names a folder that does not exist".to_owned(),
+    };
+    if continues {
+        message.push_str(", and a later command runs even if it fails");
+    }
+    let named: std::path::PathBuf = operand
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .collect();
+    if !operand.is_absolute() && Path::new(&operation.cwd).ends_with(&named) {
+        message.push_str(
+            ". The shell may already be in that folder: drop the `cd`, or use an absolute path",
+        );
+    } else if let Some(folder) = operation
+        .missing_folder
+        .as_ref()
+        .and_then(|missing| missing.from_project.as_deref())
+        .and_then(shown)
+    {
+        message.push_str(". Use `");
+        message.push_str(folder);
+        message.push_str("` instead");
+    }
+    let alternative = if continues {
+        "Correct the folder, and join the commands that need it to the `cd` with `&&`."
+    } else {
+        "Correct the folder, or create it in a separate command first."
+    };
+    (message, vec![alternative.into()])
+}
+
 fn launcher(operation: &Operation) -> Option<&str> {
     operation
         .request()
@@ -493,11 +619,10 @@ fn reason(
             vec!["For recurring trusted commands, use the pack's execution setting if available or review a bounded rule with trust_execution. For a one-off, request one-time approval.".into()],
         ),
         // Guidance for a later command cannot explain why its folder is unknown.
-        C::Partial if operation.request().is_some_and(|request| request.executable == "cd") => (
-            2,
-            "changes to a folder Shield could not resolve, so the user decides where the commands after it run".into(),
-            vec!["Check that the folder exists, then use its absolute path. If an earlier command in this request may create, move or link folders, run that command separately first.".into()],
-        ),
+        C::Partial if operation.request().is_some_and(|request| request.executable == "cd") => {
+            let (message, alternatives) = unresolved_folder_reason(operation);
+            (2, message, alternatives)
+        }
         _ if authored && !denied && operation.coverage != C::LiteralArgv => return None,
         C::IndirectExecution if operation.has_unresolved_docker_entrypoint() => (
             0,
