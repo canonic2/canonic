@@ -3,7 +3,10 @@
 The `canonic-hub` Cargo package provides the `hub` executable.
 `rust-toolchain.toml` pins Rust nightly-2026-11-09 (rustc 1.102) with rustfmt, Clippy and llvm-tools.
 Cargo.lock pins the dependencies; rustfmt uses its defaults. Run Cargo from
-this package, where rustup selects the pinned toolchain.
+this package, where rustup selects the pinned toolchain. Every build
+needs nightly, because `.cargo/config.toml` passes `-Zthreads`. On Windows, Hub
+also enables Process Kit's `owned-command` feature, which uses an unstable
+standard-library API to run stdio MCP servers in a job.
 
 The root `Cargo.toml` defines the Cargo workspace, including its members,
 shared package settings, shared dependencies, lints and profiles.

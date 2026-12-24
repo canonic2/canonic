@@ -19,7 +19,7 @@ use std::{
 const ROLE: &str = "windows_integrity::integrity_role";
 
 /// This process's mandatory label as `whoami` reports it, for the result file.
-fn label() -> String {
+pub(super) fn label() -> String {
     let output = Command::new("whoami").arg("/groups").output().unwrap();
     // The line reads `Mandatory Label\High Mandatory Level ...`.
     String::from_utf8_lossy(&output.stdout)

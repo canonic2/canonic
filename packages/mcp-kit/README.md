@@ -19,7 +19,13 @@ The `ml-dsa` feature remains an alias for `authorization-server`. Exhaustive
 matches must handle `SigningAlgorithm::MlDsa65`.
 
 The library is published on crates.io as `canonic-mcp-kit`. You need Rust
-1.102 or newer.
+1.102 or newer. Until Rust 1.102 reaches the stable channel, build with a nightly
+toolchain; `nightly-2026-11-09` is known to work on macOS, Linux and Windows.
+
+On Windows, the `worker-process` feature brings in Process Kit, and Process Kit
+0.11 needs nightly there whatever the Rust version. Full protection of the
+[standard streams](docs/guides/stdio.md#protect-the-standard-streams) on Windows
+depends on that feature.
 
 ```sh
 cargo add canonic-mcp-kit serde_json

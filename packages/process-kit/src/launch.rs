@@ -8,10 +8,10 @@ use std::{
     process::{Command, ExitStatus, Stdio},
 };
 
+#[cfg(all(windows, feature = "owned-command"))]
+pub use crate::windows::{OwnedJob, spawn_owned_command};
 #[cfg(windows)]
-pub use crate::windows::{
-    OwnedJob, OwnedTree, spawn_owned_command, spawn_owned_pipe_tree, spawn_owned_stdio_tree,
-};
+pub use crate::windows::{OwnedTree, spawn_owned_pipe_tree, spawn_owned_stdio_tree};
 
 /// Redirect the Windows Rust/Win32 and CRT standard streams while retaining
 /// non-inherited private copies for a protocol driver. Call before any I/O.
@@ -309,6 +309,13 @@ impl Launcher for Service {
         // Activation doesn't execute the manager as a client child. The registration
         // supplies its environment; no caller variables are forwarded to the service.
         command.env_clear();
+        // systemctl finds the user manager through its runtime directory, which
+        // logind always creates at this path.
+        #[cfg(target_os = "linux")]
+        command.env(
+            "XDG_RUNTIME_DIR",
+            format!("/run/user/{}", nix::unistd::geteuid()),
+        );
         if cfg!(windows) {
             // schtasks itself needs the system directories.
             for name in ["SystemRoot", "windir"] {

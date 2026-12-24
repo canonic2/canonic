@@ -23,7 +23,8 @@ stdio::serve(server, catalog, std::io::BufReader::new(protocol.input), protocol.
 On Unix, afterwards standard input reads end of input and standard output goes
 to stderr, for your code and every child it starts. Windows with `worker-process`
 enabled redirects both native and CRT standard streams through Process Kit and
-retains non-inherited protocol handles. Without that feature Windows keeps the
+retains non-inherited protocol handles; see its
+[toolchain requirement](worker-replacement.md). Without that feature Windows keeps the
 standard handles in place, so code reachable from a request must never print to
 standard output.
 
