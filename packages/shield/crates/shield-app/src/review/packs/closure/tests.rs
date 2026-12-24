@@ -382,7 +382,8 @@ fn builtin_tracking_root_acquires_and_selects_a_verified_new_release() {
     let (_root, mut context) = crate::review::tests::enrolled();
     let server = Server::new();
     let key = SigningKey::generate();
-    let source = Source::pinned(server.url(), "main", &key.public_hex(), "acme")
+    // Exercise built-in scope with the fixture's own trust root.
+    let source = Source::pinned(server.url(), "acme", &key.public_hex(), "acme")
         .expect("pinned fixture source");
     let registered = Effective::merge(("main", &source), &Registrations::default(), None)
         .expect("built-in fixture");
@@ -402,7 +403,7 @@ fn builtin_tracking_root_acquires_and_selects_a_verified_new_release() {
         entries.push(json!({"id":"acme/inspect","version":version,"path":path,"sha256":digest}));
         if previous.is_none() {
             previous = Some((
-                json!({"id":"acme/inspect","version":version,"digest":digest,"source_identity":"main","source":source,"direct":true,"pinned":false}),
+                json!({"id":"acme/inspect","version":version,"digest":digest,"source_identity":source.identity(),"source":source,"direct":true,"pinned":false}),
                 bytes,
             ));
         }
@@ -450,8 +451,8 @@ fn builtin_tracking_root_acquires_and_selects_a_verified_new_release() {
         pin: None,
         level: (),
     }];
-    let selected = resolution::resolve(&roots, &releases, &BTreeSet::from(["main".into()]))
-        .expect("tracking update");
+    let enrolled = BTreeSet::from([source.identity().to_owned()]);
+    let selected = resolution::resolve(&roots, &releases, &enrolled).expect("tracking update");
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].release.version.to_string(), "2.0.0");
     assert!(selected[0].direct);
