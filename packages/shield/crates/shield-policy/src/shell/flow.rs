@@ -605,6 +605,7 @@ impl Analysis<'_> {
             Data::Expression {
                 syntax: syntax.into(),
                 words: words.to_vec(),
+                rewrite: super::expansion::unresolved_word(words, |word| word.literal.is_none()),
             },
         ))?;
         Ok(decision)

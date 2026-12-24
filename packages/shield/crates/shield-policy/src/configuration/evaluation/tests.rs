@@ -5,6 +5,7 @@ use crate::configuration::Candidate;
 use serde_json::{Value, json};
 
 mod launched_commands;
+mod shell_messages;
 
 fn snapshot(selections: &[(&str, &str, Decision, &str)], custom: Option<&str>) -> Snapshot {
     let packs: Vec<_> = selections.iter().map(|(id,version,decision,operation)| {

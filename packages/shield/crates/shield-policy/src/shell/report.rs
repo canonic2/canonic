@@ -692,12 +692,40 @@ impl Operation {
         (source, false)
     }
     pub(crate) fn argument_rewrite(&self) -> Option<&ArgumentRewrite> {
-        if let Data::Invocation { detail, .. } = &self.data
-            && let Invocation::Bound { rewrite, .. } = detail.as_ref()
-        {
-            return rewrite.as_ref();
+        match &self.data {
+            Data::Invocation { detail, .. } => match detail.as_ref() {
+                Invocation::Bound { rewrite, .. } => rewrite.as_ref(),
+                _ => None,
+            },
+            Data::Unresolved { rewrite } | Data::Expression { rewrite, .. } => rewrite.as_ref(),
+            _ => None,
         }
-        None
+    }
+    /// The variables this operation assigns for the command it launches: its
+    /// assignment prefix, or the NAME=value words `env` reads before `launched`.
+    pub(crate) fn assigned_names(&self, launched: Option<&str>) -> Vec<&str> {
+        fn name(word: &str) -> Option<&str> {
+            let (name, _) = word.split_once('=')?;
+            let name = name.strip_suffix('+').unwrap_or(name);
+            super::words::identifier(name).then_some(name)
+        }
+        match &self.data {
+            Data::Assignments { assignments, .. } => assignments
+                .iter()
+                .filter_map(|word| name(&word.raw))
+                .collect(),
+            Data::Invocation { request, .. }
+                if matches!(request.executable.as_str(), "env" | "/usr/bin/env") =>
+            {
+                request
+                    .arguments
+                    .iter()
+                    .take_while(|argument| Some(argument.as_str()) != launched)
+                    .filter_map(|argument| name(argument))
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
     }
     pub(crate) fn cwd_unknown_from_cd(&self) -> bool {
         match &self.data {
@@ -769,9 +797,14 @@ pub(super) enum Data {
     Expression {
         syntax: String,
         words: Vec<structure::Word>,
+        rewrite: Option<ArgumentRewrite>,
     },
     Syntax {
         syntax: &'static str,
+    },
+    /// Words that keep a command from being read; serialized like `Empty`.
+    Unresolved {
+        rewrite: Option<ArgumentRewrite>,
     },
     Empty {},
 }
@@ -786,6 +819,13 @@ pub(crate) enum ArgumentRewrite {
     MarkPattern(String),
     ResolveVariable(String),
     QuoteVariable(String),
+    /// Another word only the shell can resolve.
+    Unresolved {
+        /// Its source, unless that could show a credential.
+        word: Option<String>,
+        /// It runs a command for its value.
+        substitution: bool,
+    },
 }
 
 /// Why shell analysis withheld execution trust and the reported environment

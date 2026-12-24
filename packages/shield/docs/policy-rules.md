@@ -996,6 +996,24 @@ processes. The rule needs a literal executable, a working directory inside the
 project or an approved write folder, and an argument grammar that checks the
 complete command. A policy file using this field declares `trust-execution-v1`.
 
+These argument grammars are bounded:
+
+| `arguments.kind` | Accepted when |
+| --- | --- |
+| `exact` | Always |
+| `sequence` | `rest.kind` is `none` or `each` |
+| `options` | `operands` is `false` or a matcher, and `unknown_options` is not `skip` |
+
+`options` can also use `operands: true` with `parse: stop_at_operand` to
+[trust the program a command launches](#trust-programs-a-command-launches).
+`any`, `prefix` and `risk_tokens` leave arguments unchecked, so Shield refuses
+them with `trust_execution` and names the field to change.
+
+A plain Allow rule accepts any of these grammars. `trust_execution` only adds
+trust in the code the command runs. Leave it out when Shield already allows the
+command with the plain rule, and add it when Shield still asks because it
+can't inspect that code.
+
 Use literal arguments or finite choices for fixed tokens. To use a pattern
 matcher in a sequence tail or an options grammar's operands, include a fixed
 token such as a script or subcommand whose choices are all nonempty and start

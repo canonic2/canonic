@@ -230,9 +230,39 @@ pub fn failure(explanation: &Value) -> Option<String> {
             "location_excluded" => "An affected path is excluded by the rule.",
             "evidence_unavailable" => "A required fact could not be verified.",
             "field_missing" => "A required field is missing.",
-            _ => "A rule requirement is unmet.",
+            _ => return Some(unmet_requirement(check)),
         }
         .into(),
+    )
+}
+
+/// Names the requirement and its rule, and where to read what it accepts.
+/// The observed value stays out: it can be an argument or environment value.
+fn unmet_requirement(check: &Value) -> String {
+    let path = check["predicate_path"].as_str().unwrap_or_default();
+    let requirement = path
+        .strip_prefix("/requirements/")
+        .or_else(|| {
+            path.strip_prefix("/requires_any/")?
+                .split_once('/')
+                .map(|(_, key)| key)
+        })
+        .filter(|key| {
+            !key.is_empty()
+                && key.len() <= 64
+                && key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })
+        .map_or_else(
+            || "A requirement".to_owned(),
+            |key| format!("The `{key}` requirement"),
+        );
+    identifier(&check["rule_ref"]["rule_id"], false).map_or_else(
+        || format!("{requirement} of the matching rule is unmet."),
+        |rule| {
+            format!(
+                "{requirement} of rule `{rule}` is unmet. Call rule_list with query `{rule}` to see what it accepts."
+            )
+        },
     )
 }
 
@@ -746,6 +776,32 @@ mod tests {
             }]});
             assert_eq!(failure(&explanation).unwrap(), "/owner must be acme.");
         }
+    }
+
+    #[test]
+    fn a_requirement_without_its_own_message_is_named_with_its_rule() {
+        let mut explanation = json!({"requirement_checks":[{
+            "code":"predicate_mismatch", "status":"failed",
+            "predicate_path":"/requirements/environment",
+            "rule_ref":{"rule_id":"read-environment"},
+            "evidence":{"environment":{"ACME_HOME":"PRIVATE"}}
+        }]});
+        assert_eq!(
+            failure(&explanation).unwrap(),
+            "The `environment` requirement of rule `read-environment` is unmet. Call rule_list with query `read-environment` to see what it accepts."
+        );
+        let check = &mut explanation["requirement_checks"][0];
+        check["predicate_path"] = json!("/requires_any/1/arguments");
+        check["rule_ref"] = Value::Null;
+        assert_eq!(
+            failure(&explanation).unwrap(),
+            "The `arguments` requirement of the matching rule is unmet."
+        );
+        explanation["requirement_checks"][0]["predicate_path"] = json!("/requirements/PRIVATE`");
+        assert_eq!(
+            failure(&explanation).unwrap(),
+            "A requirement of the matching rule is unmet."
+        );
     }
 
     #[test]

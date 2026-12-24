@@ -12,6 +12,8 @@ use crate::{
 use serde::Serialize;
 
 const MAX_EXCERPT_CHARS: usize = 120;
+const MAX_OPERAND_CHARS: usize = 160;
+const MAX_NAMED_VARIABLES: usize = 3;
 const RUN_SEPARATELY: &str = "Run it as a separate command in the same working directory and environment, and preserve the original order and conditions.";
 
 pub(super) fn can_show_standalone(source: &str) -> bool {
@@ -307,6 +309,14 @@ impl Evaluation {
                     .evaluation()
                     .is_some_and(|evaluation| !evaluation.evaluation().trusted_exec_fallback())
         });
+        let sources = analysis.sensitive_sources();
+        let private = |operation: &Operation| {
+            operation.private_input()
+                || analysis
+                    .source_units
+                    .get(operation.source_unit)
+                    .is_some_and(|unit| sources.contains(&unit.source.as_str()))
+        };
         let candidates = analysis
             .operations
             .iter()
@@ -326,6 +336,11 @@ impl Evaluation {
                     authored,
                     denied,
                     self.separate_interpreter,
+                    if private(operation) {
+                        Source::Private
+                    } else {
+                        Source::Shown
+                    },
                 )
                 .map(|(rank, message, alternatives)| (rank, operation, message, alternatives))
             });
@@ -340,13 +355,8 @@ impl Evaluation {
             return;
         };
         let (rank, operation, message, alternatives) = chosen;
-        let sources = analysis.sensitive_sources();
         let render = |rank, operation: &Operation, message: &str, alternatives: &[String]| {
-            let private = operation.private_input()
-                || analysis
-                    .source_units
-                    .get(operation.source_unit)
-                    .is_some_and(|unit| sources.contains(&unit.source.as_str()));
+            let private = private(operation);
             let (assignment_source, assignment_arguments) =
                 operation.assignment_quotes(&analysis.operations);
             let message = if operation.command_environment_ask().is_some() {
@@ -357,10 +367,8 @@ impl Evaluation {
             } else if assignment_source {
                 format!("This command {message}.")
             } else {
-                excerpt(analysis, operation, self.separate_interpreter).map_or_else(
-                    || format!("Part of this command {message}."),
-                    |part| format!("`{part}` {message}."),
-                )
+                let subject = subject(operation, analysis, private, self.separate_interpreter);
+                format!("{subject} {message}.")
             };
             item(
                 rank,
@@ -410,24 +418,6 @@ fn reference(operation: &Operation) -> String {
         Some((start, end)) => format!("shell:{}:{start}-{end}", operation.source_unit),
         None => format!("shell:{}:null-null", operation.source_unit),
     }
-}
-
-/// The operation's source when it is short enough to show, on one line unless
-/// `verbatim`.
-fn excerpt(analysis: &Report, operation: &Operation, verbatim: bool) -> Option<String> {
-    analysis
-        .source_units
-        .get(operation.source_unit)
-        .zip(operation.span())
-        .and_then(|(unit, (start, end))| unit.source.get(start..end))
-        .map(|part| {
-            if verbatim {
-                part.to_owned()
-            } else {
-                part.split_whitespace().collect::<Vec<_>>().join(" ")
-            }
-        })
-        .filter(|part| !part.is_empty() && part.chars().count() <= MAX_EXCERPT_CHARS)
 }
 
 /// The guidance for a `cd` to a missing folder that leaves a later command,
@@ -558,6 +548,181 @@ fn unwrapped(wrapper: &Operation, operations: &[Operation]) -> bool {
             && inner.span().is_some_and(|(s, e)| s > start && e <= end)
     })
 }
+/// `text` cut to at most `max` characters, after a whole word when one fits:
+/// part of a long word could show part of a credential.
+fn shorten(text: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    const CUT: &str = " …";
+    if text.chars().count() <= max {
+        return text.into();
+    }
+    let end = text
+        .char_indices()
+        .nth(max - CUT.chars().count())
+        .map_or(text.len(), |(end, _)| end);
+    let kept = &text[..end];
+    let kept = kept.rsplit_once(' ').map_or(kept, |(words, _)| words);
+    format!("{kept}{CUT}").into()
+}
+/// The program a wrapper or an assignment prefix finally launches.
+fn launched<'a>(operation: &Operation, operations: &'a [Operation]) -> Option<&'a str> {
+    let (start, end) = operation.span()?;
+    operations
+        .iter()
+        .filter(|inner| {
+            inner.source_unit == operation.source_unit
+                && inner.span().is_some_and(|(s, e)| s >= start && e <= end)
+                && launcher(inner).is_none()
+        })
+        .find_map(|inner| inner.request())
+        .map(|request| request.executable.as_str())
+}
+/// Whether the message names environment variables. It then leaves the source
+/// out, whose values can hold credentials.
+fn sets_environment(operation: &Operation, operations: &[Operation]) -> bool {
+    matches!(
+        operation.coverage,
+        Coverage::AssignmentPrefix | Coverage::CodeEnvironment | Coverage::Partial
+    ) && assignment_reason(operation, operations).is_some()
+}
+/// Names the variables an operation sets and the program that reads them.
+fn assignment_reason(operation: &Operation, operations: &[Operation]) -> Option<String> {
+    let launched = launched(operation, operations);
+    let names = operation.assigned_names(launched);
+    if names.is_empty() {
+        return None;
+    }
+    let shown: Vec<_> = names
+        .iter()
+        .take(MAX_NAMED_VARIABLES)
+        .map(|name| format!("`{}`", shorten(name, 64)))
+        .collect();
+    let variables = listed(&shown, names.len());
+    Some(match launched.and_then(program_name) {
+        Some(program) => {
+            format!("sets {variables} before running `{program}`, so the user decides")
+        }
+        None => {
+            format!("sets {variables}, which can change what the command does, so the user decides")
+        }
+    })
+}
+/// Joins the shown items and counts the rest of `total`.
+fn listed(shown: &[String], total: usize) -> String {
+    let more = total - shown.len();
+    let text = shown.join(", ");
+    if more == 0 {
+        text
+    } else {
+        format!("{text} and {more} more")
+    }
+}
+/// An executable's file name, when a message can show it.
+fn program_name(executable: &str) -> Option<&str> {
+    let name = executable.rsplit('/').next()?;
+    (!name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b)))
+    .then_some(name)
+}
+/// How a message refers to the operation: its source when that can be shown.
+fn subject(
+    operation: &Operation,
+    analysis: &Report,
+    private: bool,
+    exact_whitespace: bool,
+) -> String {
+    let source = analysis
+        .source_units
+        .get(operation.source_unit)
+        .zip(operation.span())
+        .and_then(|(unit, (start, end))| unit.source.get(start..end));
+    let excerpt = source
+        .map(|part| {
+            if exact_whitespace {
+                part.to_owned()
+            } else {
+                part.split_whitespace().collect::<Vec<_>>().join(" ")
+            }
+        })
+        .filter(|part| !part.is_empty())
+        // Private sources are masked where they appear whole, which a
+        // shortened one would escape.
+        .filter(|part| !private || part.chars().count() <= MAX_EXCERPT_CHARS)
+        .filter(|_| !sets_environment(operation, &analysis.operations));
+    match excerpt {
+        Some(part) => format!("`{}`", shorten(&part, MAX_EXCERPT_CHARS)),
+        None if operation.source_unit == 0 && source == Some(analysis.source.trim()) => {
+            "This command".into()
+        }
+        None => "Part of this command".into(),
+    }
+}
+/// Whether a message can quote words of the operation's source.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Shown,
+    Private,
+}
+fn rewrite(message: &str, alternative: &str) -> (u8, String, Vec<String>) {
+    (1, message.to_owned(), vec![alternative.to_owned()])
+}
+/// Names the word that keeps Shield from reading a command, and what to write.
+fn unresolved_reason(operation: &Operation, source: Source) -> (u8, String, Vec<String>) {
+    match operation.argument_rewrite() {
+        Some(ArgumentRewrite::QuoteGrepGlob(quoted)) => rewrite(
+            "has an unquoted grep wildcard that the shell may expand before grep sees it",
+            &format!("Use `{quoted}` to pass the wildcard literally to grep, then retry."),
+        ),
+        Some(ArgumentRewrite::MarkPattern(pattern)) => rewrite(
+            &format!(
+                "passes `{pattern}` where grep reads a value that starts with `-` as an option"
+            ),
+            &format!("Put `-e {pattern}` before any path, then retry."),
+        ),
+        Some(ArgumentRewrite::ResolveVariable(name)) => rewrite(
+            &format!(
+                "uses the shell variable `${name}`, whose value Shield cannot determine before it runs"
+            ),
+            "If the value is known before the command runs, supply it as a quoted literal.",
+        ),
+        Some(ArgumentRewrite::QuoteVariable(name)) => rewrite(
+            &format!("uses `${name}` without quotes, so the shell may split or expand its value"),
+            &format!(
+                "If the value is one argument, use `\"${name}\"`. Otherwise write the arguments out."
+            ),
+        ),
+        Some(ArgumentRewrite::Unresolved {
+            word,
+            substitution: true,
+        }) => rewrite(
+            &format!(
+                "uses {}, whose output Shield cannot know before it runs",
+                word.as_deref()
+                    .filter(|_| source == Source::Shown)
+                    .map_or_else(
+                        || "a command substitution".into(),
+                        |word| format!("`{}`", shorten(word, MAX_OPERAND_CHARS)),
+                    ),
+            ),
+            "Use literal arguments: run the inner command separately first, then retry with its output.",
+        ),
+        Some(ArgumentRewrite::Unresolved {
+            word: Some(word), ..
+        }) if source == Source::Shown => rewrite(
+            &format!(
+                "uses `{}`, which Shield cannot resolve before it runs",
+                shorten(word, MAX_OPERAND_CHARS)
+            ),
+            "Use literal arguments in its place.",
+        ),
+        _ => rewrite(
+            "has words or control flow that Shield cannot resolve before it runs",
+            "Use literal arguments and separate simple commands, without command substitution, computed names or shell functions.",
+        ),
+    }
+}
 fn run_directly(name: Option<&str>) -> String {
     match name {
         Some(name) if !["eval","xargs"].contains(&name) => format!("Run each command directly as its own simple command, without `{name}`, sh -c, eval, xargs or find -exec."),
@@ -576,6 +741,7 @@ fn wildcard_reason(pattern: &str, files_changed: bool, denied: bool) -> (u8, Str
             "List the intended files, then retry with explicit filenames. If the program should receive the pattern itself, quote it.",
         )
     };
+    let pattern = shorten(pattern, MAX_OPERAND_CHARS);
     // After a Deny only another form can pass; an Ask can be approved as is.
     (
         if denied { 1 } else { 3 },
@@ -589,10 +755,9 @@ fn reason(
     authored: bool,
     denied: bool,
     separate_interpreter: bool,
+    source: Source,
 ) -> Option<(u8, String, Vec<String>)> {
     use Coverage as C;
-    let rewrite =
-        |message: &str, alternative: &str| (1, message.to_owned(), vec![alternative.to_owned()]);
     if let Some(ArgumentRewrite::ListFiles {
         pattern,
         files_changed,
@@ -636,36 +801,30 @@ fn reason(
             vec!["Download it to a file, read the file, then run it as a separate command. If the user trusts the site, they can add a web rule for it with `trust_execution: true`.".into()],
         ),
         C::UnvalidatedFindExec => (0, "uses a find command whose child invocation or file inputs Shield could not validate".into(), vec!["List files with `find PATH -type f -print`, then run the intended command directly with explicit file paths, for example `wc -l FILE…`.".into()]),
-        C::Partial if launcher.is_some() && unwrapped(operation,operations) => (2,format!("runs its command through `{}`, so the user decides",launcher.unwrap_or_default()),vec![]),
+        C::Partial if launcher.is_some() && unwrapped(operation,operations) => (
+            2,
+            assignment_reason(operation, operations).unwrap_or_else(|| {
+                format!("runs its command through `{}`, so the user decides", launcher.unwrap_or_default())
+            }),
+            vec![],
+        ),
         C::Partial if launcher.is_some() => (0,"runs further commands that Shield cannot inspect".into(),vec![run_directly(launcher)]),
         C::ShellAssignment => rewrite("sets a shell variable that later commands may inherit","Write the value directly in each command instead of assigning a variable."),
         C::AssignedProgram => rewrite("runs a program named by a variable that this request assigns","Write the program's name directly in the command."),
         C::LoopExecutionSetting => rewrite("changes executable lookup through the loop's PATH binding","Use a loop variable that does not change executable lookup."),
         C::Opaque | C::OpaqueExpression | C::OpaqueArguments | C::PossibleExpansionMutation | C::PossibleBraceExpansion | C::FunctionCall | C::ControlTransfer => {
-            match operation.argument_rewrite() {
-                Some(ArgumentRewrite::QuoteGrepGlob(quoted)) => rewrite(
-                    "has an unquoted grep wildcard that the shell may expand before grep sees it",
-                    &format!("Use `{quoted}` to pass the wildcard literally to grep, then retry."),
-                ),
-                Some(ArgumentRewrite::MarkPattern(pattern)) => rewrite(
-                    &format!("passes `{pattern}` where grep reads a value that starts with `-` as an option"),
-                    &format!("Put `-e {pattern}` before any path, then retry."),
-                ),
-                Some(ArgumentRewrite::ResolveVariable(name)) => rewrite(
-                    &format!("uses the shell variable `${name}`, whose value Shield cannot determine before it runs"),
-                    "If the value is known before the command runs, supply it as a quoted literal.",
-                ),
-                Some(ArgumentRewrite::QuoteVariable(name)) => rewrite(
-                    &format!("uses `${name}` without quotes, so the shell may split or expand its value"),
-                    &format!("If the value is one argument, use `\"${name}\"`. Otherwise write the arguments out."),
-                ),
-                _ => rewrite("has words or control flow that Shield cannot resolve before it runs","Use literal arguments and separate simple commands, without command substitution, computed names or shell functions."),
-            }
+            unresolved_reason(operation, source)
         }
         C::Partial => (2,"runs a program whose effects Shield cannot inspect, so the user decides".into(),vec![]),
-        C::AssignmentPrefix => (2,"sets environment variables that can change what the command does, so the user decides".into(),vec![]),
+        C::AssignmentPrefix => (
+            2,
+            assignment_reason(operation, operations).unwrap_or_else(|| {
+                "sets environment variables that can change what the command does, so the user decides".into()
+            }),
+            vec![],
+        ),
         C::CodeEnvironment if operation.assignment_guidance_from_launch() => return None,
-        C::CodeEnvironment => (2, code_environment(operation.code_variables()), vec![
+        C::CodeEnvironment => (2, code_environment(operation.code_variables(), launched(operation, operations)), vec![
             "If the variable is not needed, run the command without it. For a recurring reviewed value, a rule's command_environment requirement can cover it.".into(),
         ]),
         C::ComputedAssignment => (2,"sets a shell variable from a value known only when it runs, so the user decides".into(),vec![]),
@@ -780,7 +939,7 @@ fn command_environment_reason(
     let code_variables = operation.uncovered_code_variables();
     if !code_variables.is_empty() {
         message.push_str(". Shield also reviews this command because it ");
-        message.push_str(&code_environment(code_variables));
+        message.push_str(&code_environment(code_variables, None));
     }
     if operation.coverage == Coverage::Partial {
         message.push_str(". Shell analysis also requires review for this launch");
@@ -791,10 +950,15 @@ fn command_environment_reason(
     }
     (2, message, alternatives)
 }
-/// Names each code variable an assignment sets, who treats it as code and why.
-fn code_environment(variables: &[policy::rules::code_variables::Match]) -> String {
+/// Names the code variables an assignment sets, who treats each as code and
+/// why, and the program that reads them.
+fn code_environment(
+    variables: &[policy::rules::code_variables::Match],
+    launched: Option<&str>,
+) -> String {
     let named: Vec<_> = variables
         .iter()
+        .take(MAX_NAMED_VARIABLES)
         .map(|variable| {
             let owner = if variable.source == policy::rules::code_variables::BUILT_IN_SOURCE {
                 String::new()
@@ -808,9 +972,12 @@ fn code_environment(variables: &[policy::rules::code_variables::Match]) -> Strin
             )
         })
         .collect();
+    let program = launched
+        .and_then(program_name)
+        .map_or_else(|| "the command".into(), |name| format!("`{name}`"));
     format!(
-        "sets {}, which can change what the command runs, so the user decides",
-        named.join(", ")
+        "sets {}, which can change what {program} runs, so the user decides",
+        listed(&named, variables.len())
     )
 }
 /// Names what kept a launch from execution trust or from the environment and

@@ -181,12 +181,12 @@ impl Serialize for Operation {
             Data::Variable { variable } => {
                 fields.serialize_entry("variable", &Private::new(variable, private))?;
             }
-            Data::Expression { syntax, words } => {
+            Data::Expression { syntax, words, .. } => {
                 fields.serialize_entry("syntax", syntax)?;
                 fields.serialize_entry("words", words)?;
             }
             Data::Syntax { syntax } => fields.serialize_entry("syntax", syntax)?,
-            Data::Empty {} => {}
+            Data::Unresolved { .. } | Data::Empty {} => {}
         }
         fields.end()
     }

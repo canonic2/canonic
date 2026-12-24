@@ -248,7 +248,7 @@ fn preparation_tasks_refuse_invalid_rules_before_creating_a_task() {
             2,
             json!({"kind":"rule_add","rule":rule}),
             json!([]),
-            "trust_execution requires an Allow argv rule",
+            "arguments.rest accepts any trailing arguments",
         ),
         (
             3,
