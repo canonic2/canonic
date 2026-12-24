@@ -1,6 +1,10 @@
 //! Branch state, function binding identity and conservative mutation invalidation.
 use super::{Dialect, assignment, bindings, structure::Node};
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    rc::Rc,
+};
 
 #[derive(Clone, Default)]
 #[expect(
@@ -20,6 +24,11 @@ pub(super) struct State {
     /// A mutation may have linked, renamed or removed a path. A literal `mkdir`
     /// or an opened output adds only real directories and files.
     pub(super) links_changed: bool,
+    /// A change behind `filesystem_unknown` may have added, renamed or removed
+    /// names other than those in `created`.
+    pub(super) names_unknown: bool,
+    /// Resolved files that opening a literal output may have created.
+    pub(super) created: BTreeSet<PathBuf>,
     /// A literal `mkdir` ran, so a missing `cd` target may exist by then.
     pub(super) directories_created: bool,
     /// Every mutation behind `filesystem_unknown` was a literal sed edit in
@@ -28,13 +37,16 @@ pub(super) struct State {
     pub(super) edits_only: bool,
     pub(super) environment_unknown: bool,
     pub(super) functions: BTreeMap<String, Vec<FunctionBinding>>,
-    pub(super) defined_functions: std::collections::BTreeSet<String>,
+    pub(super) defined_functions: BTreeSet<String>,
     // None is unknown, not an empty argument list. Individual unknown operands
     // preserve the indices of known operands without guessing field splitting.
     pub(super) positionals: Option<Vec<Option<String>>>,
     pub(super) arg0: Option<String>,
     pub(super) variables: BTreeMap<String, super::provenance::Binding>,
-    pub(super) exported: std::collections::BTreeSet<String>,
+    /// Variables a plain assignment set without an approval of its own, which
+    /// therefore cannot name a program.
+    pub(super) assigned: BTreeSet<String>,
+    pub(super) exported: BTreeSet<String>,
     pub(super) locals: Vec<BTreeMap<String, bindings::Saved>>,
     /// The next simple command reads a pipe as its standard input. It is taken
     /// by that command, so nested launches and later commands never inherit it.
@@ -117,6 +129,9 @@ impl State {
         self.cwd_success = Some(success);
         self.cwd_failure = Some(failure);
         self.links_changed |= other.links_changed;
+        self.names_unknown |= other.names_unknown;
+        self.created.extend(other.created.iter().cloned());
+        self.assigned.extend(other.assigned.iter().cloned());
         self.directories_created |= other.directories_created;
         self.edits_only = (self.edits_only || !self.filesystem_unknown)
             && (other.edits_only || !other.filesystem_unknown);

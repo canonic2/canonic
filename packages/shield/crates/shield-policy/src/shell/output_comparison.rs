@@ -2,8 +2,7 @@
 //! `test "$(git rev-parse HEAD)" = abc1234`, decided by the commands inside.
 use super::structure::{Span, Word};
 use super::{
-    Analysis, Coverage, Data, Decision, Error, Invocation, LiteralLaunch, Operation, ReportFacts,
-    Request, State, budget,
+    Analysis, Coverage, Data, Decision, Error, Invocation, Operation, ReportFacts, Request, State,
 };
 
 impl Analysis<'_> {
@@ -28,7 +27,7 @@ impl Analysis<'_> {
             return Ok(None);
         }
         // The source text stands in for the output, which is known only when
-        // the command runs. The bound finds a rule the output could match.
+        // the command runs, so no rule may depend on it.
         let written = Request {
             arguments: words[1..]
                 .iter()
@@ -36,22 +35,12 @@ impl Analysis<'_> {
                 .collect(),
             ..known.clone()
         };
-        let evaluation = self.contextual_argv(
-            &written,
-            state,
-            &LiteralLaunch {
-                piped,
-                ..Default::default()
-            },
-        )?;
-        if evaluation.decision != Decision::Allow
-            || !self
-                .evaluator
-                .evaluate_unknown_arguments(&known, self.checkpoint, true)?
-                .unmatched_fallback()
-        {
+        let Some(evaluation) = self
+            .evaluated_for_any_value(words, &written, state, piped)?
+            .filter(|evaluation| evaluation.decision == Decision::Allow)
+        else {
             return Ok(None);
-        }
+        };
         let mut decision = Decision::Allow;
         for word in words {
             if word.literal.is_some() {
@@ -65,11 +54,6 @@ impl Analysis<'_> {
                 decision = decision.max(nested);
             }
         }
-        budget::measure(
-            &evaluation,
-            budget::MAX_EVIDENCE_BYTES.saturating_sub(self.evidence_bytes),
-            self.checkpoint,
-        )?;
         self.record(
             Operation::new(
                 Coverage::ComparedOutput,

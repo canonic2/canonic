@@ -48,6 +48,9 @@ pub struct WorkingFiles {
     pub node_options: bool,
     /// Names observed with nonempty values. Missing observation differs from an empty environment.
     pub nonempty_environment: Option<Arc<BTreeSet<String>>>,
+    /// Names observed with empty values. The shell still exports what a request
+    /// assigns to them.
+    pub empty_environment: BTreeSet<String>,
     /// The shell analyzer found one plain text-filter invocation, so no other
     /// operation in the request can create an input first.
     pub sole_operation: bool,

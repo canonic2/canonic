@@ -922,6 +922,17 @@ impl Evaluator {
         Ok(evaluation)
     }
 
+    /// Whether policy decides `request` the same for any value of the
+    /// arguments at `unknown`, none of which names a path.
+    pub(crate) fn ignores_values(
+        &self,
+        request: &Request,
+        unknown: &[usize],
+        checkpoint: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        self.plan.ignores_values(request, unknown, checkpoint)
+    }
+
     pub(crate) fn evaluate_unknown_arguments(
         &self,
         request: &Request,

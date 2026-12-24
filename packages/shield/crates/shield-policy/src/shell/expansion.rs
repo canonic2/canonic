@@ -2,6 +2,7 @@
 
 use super::{Dialect, Error, State, report::ArgumentRewrite, structure::Word};
 use shield_shell_syntax::Fragment;
+use std::collections::BTreeSet;
 
 pub(super) const DEFAULT_IFS: &str = " \t\n";
 const GLOB: [char; 3] = ['*', '?', '['];
@@ -26,31 +27,63 @@ pub(super) fn unresolved_variable(words: &[Word], state: &State) -> Option<Argum
         .then(|| ArgumentRewrite::QuoteVariable(name.to_owned()))
 }
 
+/// The text of one double-quoted word whose only expansion is a variable.
+pub(super) fn quoted_variable(word: &Word) -> Option<&str> {
+    only_variable(&word.raw)?;
+    match word.fragments.as_slice() {
+        [fragment] if fragment.kind == "double-quoted" && word.substitutions.is_empty() => {
+            word.raw.strip_prefix('"')?.strip_suffix('"')
+        }
+        _ => None,
+    }
+}
+
+/// The first of `names` that source text expands.
+pub(super) fn mentioned<'a>(raw: &str, names: &'a BTreeSet<String>) -> Option<&'a str> {
+    raw.split('$').skip(1).find_map(|reference| {
+        let reference = reference.trim_start_matches(['{', '!', '#']);
+        let end = reference
+            .bytes()
+            .take_while(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
+            .count();
+        names.get(&reference[..end]).map(String::as_str)
+    })
+}
+
 /// The name in a word whose only expansion is `$name` or `${name}`.
 fn only_variable(raw: &str) -> Option<&str> {
     let (before, reference) = raw.split_once('$')?;
     let (name, after) = if let Some(braced) = reference.strip_prefix('{') {
         braced.split_once('}')?
     } else {
-        reference.split_at(
-            reference
-                .bytes()
-                .take_while(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
-                .count(),
-        )
+        let end = reference
+            .bytes()
+            .take_while(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
+            .count();
+        let (name, after) = reference.split_at(end);
+        // zsh expands even a quoted `$name[@]` to several words.
+        if continues_expansion(after) {
+            return None;
+        }
+        (name, after)
     };
     let plain = |text: &str| !text.contains(['$', '`', '\\', '\'']);
     (name.len() <= 128 && super::words::identifier(name) && plain(before) && plain(after))
         .then_some(name)
 }
 
+/// Whether a word names the system's `grep`.
+pub(super) fn names_grep(word: &Word) -> bool {
+    matches!(
+        word.literal.as_deref(),
+        Some("grep" | "/bin/grep" | "/usr/bin/grep")
+    )
+}
+
 /// Suggest literal quoting when grep filters are the only unresolved arguments.
 pub(super) fn quoted_grep_globs(words: &[Word]) -> Option<String> {
     let (command, arguments) = words.split_first()?;
-    if !matches!(
-        command.literal.as_deref()?,
-        "grep" | "/bin/grep" | "/usr/bin/grep"
-    ) {
+    if !names_grep(command) {
         return None;
     }
     let end = arguments

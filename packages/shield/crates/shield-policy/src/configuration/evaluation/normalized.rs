@@ -448,12 +448,27 @@ fn reason(
     use Coverage as C;
     let rewrite =
         |message: &str, alternative: &str| (1, message.to_owned(), vec![alternative.to_owned()]);
-    if let Some(ArgumentRewrite::ListFiles(pattern)) = operation.argument_rewrite() {
+    if let Some(ArgumentRewrite::ListFiles {
+        pattern,
+        files_changed,
+    }) = operation.argument_rewrite()
+    {
+        let (cause, alternative) = if *files_changed {
+            (
+                "whose files an earlier part of this request may change",
+                "Run the command with the wildcard on its own, or name the files.",
+            )
+        } else {
+            (
+                "whose files Shield could not list",
+                "List the intended files, then retry with explicit filenames. If the program should receive the pattern itself, quote it.",
+            )
+        };
         // After a Deny only another form can pass; an Ask can be approved as is.
         return Some((
             if denied { 1 } else { 3 },
-            format!("uses the shell wildcard `{pattern}`, whose files Shield could not list"),
-            vec!["List the intended files, then retry with explicit filenames. If the program should receive the pattern itself, quote it.".into()],
+            format!("uses the shell wildcard `{pattern}`, {cause}"),
+            vec![alternative.into()],
         ));
     }
     if !denied && let Some((check, name)) = operation.command_environment_ask() {
@@ -496,12 +511,17 @@ fn reason(
         C::Partial if launcher.is_some() && unwrapped(operation,operations) => (2,format!("runs its command through `{}`, so the user decides",launcher.unwrap_or_default()),vec![]),
         C::Partial if launcher.is_some() => (0,"runs further commands that Shield cannot inspect".into(),vec![run_directly(launcher)]),
         C::ShellAssignment => rewrite("sets a shell variable that later commands may inherit","Write the value directly in each command instead of assigning a variable."),
+        C::AssignedProgram => rewrite("runs a program named by a variable that this request assigns","Write the program's name directly in the command."),
         C::LoopExecutionSetting => rewrite("changes executable lookup through the loop's PATH binding","Use a loop variable that does not change executable lookup."),
         C::Opaque | C::OpaqueExpression | C::OpaqueArguments | C::PossibleExpansionMutation | C::PossibleBraceExpansion | C::FunctionCall | C::ControlTransfer => {
             match operation.argument_rewrite() {
                 Some(ArgumentRewrite::QuoteGrepGlob(quoted)) => rewrite(
                     "has an unquoted grep wildcard that the shell may expand before grep sees it",
                     &format!("Use `{quoted}` to pass the wildcard literally to grep, then retry."),
+                ),
+                Some(ArgumentRewrite::MarkPattern(pattern)) => rewrite(
+                    &format!("passes `{pattern}` where grep reads a value that starts with `-` as an option"),
+                    &format!("Put `-e {pattern}` before any path, then retry."),
                 ),
                 Some(ArgumentRewrite::ResolveVariable(name)) => rewrite(
                     &format!("uses the shell variable `${name}`, whose value Shield cannot determine before it runs"),

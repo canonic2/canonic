@@ -544,9 +544,57 @@ pub(crate) struct GrepRequest<'a> {
     operands: Vec<&'a str>,
     /// Pattern and exclusion files read besides the searched paths.
     pub(crate) reads: Vec<&'a str>,
+    /// The `-e` and `--regexp` values given before any operand.
+    patterns: Vec<&'a str>,
+    /// `--` came before the first operand, which then is no option.
+    ended_options: bool,
     recursive: bool,
     pattern_given: bool,
     complete: bool,
+}
+
+/// How grep reads an argument whose value is known only when it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnknownPattern {
+    /// It can only be the text to search for.
+    Certain,
+    /// It is the text to search for, unless its value starts with `-`.
+    UnlessOption,
+}
+
+/// How grep reads the arguments at `unknown`, when it can take all of them as
+/// search text. Their text in `arguments` stands in for the values.
+pub(crate) fn grep_unknown_patterns(
+    arguments: &[String],
+    unknown: &[usize],
+    cwd: &Path,
+) -> Option<UnknownPattern> {
+    let request = grep_parse(arguments, Some(cwd));
+    let leading = request
+        .operands
+        .first()
+        .filter(|_| !request.pattern_given)
+        .copied();
+    let mut found = UnknownPattern::Certain;
+    for index in unknown {
+        // The parser returns slices of `arguments`, so identity tells equal
+        // words apart.
+        let argument = arguments.get(*index)?.as_str();
+        if request
+            .patterns
+            .iter()
+            .any(|text| std::ptr::eq(*text, argument))
+        {
+            continue;
+        }
+        if !leading.is_some_and(|text| std::ptr::eq(text, argument)) {
+            return None;
+        }
+        if !request.ended_options {
+            found = UnknownPattern::UnlessOption;
+        }
+    }
+    (request.complete && !unknown.is_empty()).then_some(found)
 }
 
 impl<'a> GrepRequest<'a> {
@@ -559,7 +607,13 @@ impl<'a> GrepRequest<'a> {
     /// Records what a valued option changes; other values shape output only.
     fn valued(&mut self, name: &str, value: Option<&'a str>) {
         match (name, value) {
-            ("regexp", _) => self.pattern_given = true,
+            ("regexp", value) => {
+                self.pattern_given = true;
+                // POSIXLY_CORRECT makes an option after an operand a path.
+                if self.operands.is_empty() {
+                    self.patterns.extend(value);
+                }
+            }
             ("file", Some(file)) => {
                 self.pattern_given = true;
                 if file != "-" {
@@ -582,6 +636,8 @@ pub(crate) fn grep_parse<'a>(arguments: &'a [String], cwd: Option<&Path>) -> Gre
     let mut request = GrepRequest {
         operands: Vec::new(),
         reads: Vec::new(),
+        patterns: Vec::new(),
+        ended_options: false,
         recursive: false,
         pattern_given: false,
         complete: cfg!(any(unix, windows)),
@@ -597,6 +653,7 @@ pub(crate) fn grep_parse<'a>(arguments: &'a [String], cwd: Option<&Path>) -> Gre
         request.complete &= !late || !names_a_path(cwd, argument);
         if argument == "--" {
             options = false;
+            request.ended_options = !late;
         } else if let Some(long) = argument.strip_prefix("--") {
             let (given, attached) = long
                 .split_once('=')

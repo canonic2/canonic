@@ -2944,9 +2944,10 @@ fn uninspectable_shell_parts_explain_their_decision_to_agents() {
             Some("`cat \"$(acme-unlisted)\"` has words or control flow"),
         ),
         ("eval \"echo hi\"", "ask", Some("`eval \"echo hi\"`")),
+        ("F=acme.txt; cat $F", "allow", None),
         // An exported or zsh-tied name would reach later commands.
         (
-            "F=acme.txt; cat $F",
+            "path=/tmp/bin; cat acme.txt",
             "ask",
             Some("Write the value directly"),
         ),

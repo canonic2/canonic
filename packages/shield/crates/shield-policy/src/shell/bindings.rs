@@ -1,7 +1,6 @@
 //! Known environment bindings at explicit process boundaries; no ambient reads.
 
 use super::{Dialect, Error, State, assignment, structure::Word, wrapper_offset};
-use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Saved {
@@ -80,18 +79,45 @@ pub(super) fn dynamic_variable(name: &str) -> bool {
     )
 }
 
-/// Whether binding `name` may change a variable that launched commands inherit.
-///
-/// Names the host reported as environment are inherited. Because a report may
-/// be partial, any name with an uppercase letter may also be exported, and the
-/// lowercase proxy names and zsh's array ties to PATH-like settings are read by
-/// clients and shells as well.
-pub(super) fn inherited_name(name: &str, reported: Option<&BTreeMap<String, String>>) -> bool {
-    reported.is_some_and(|environment| environment.contains_key(name))
-        || name.bytes().any(|byte| byte.is_ascii_uppercase())
+/// What binding a variable can change besides the shell's own later words,
+/// from the least to the most.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Reach {
+    /// Nothing else: launched programs do not inherit it.
+    Shell,
+    /// The host did not say whether the name is exported.
+    Unknown,
+    /// Launched programs inherit it, or it changes how the shell works.
+    Programs,
+}
+
+/// Names that configure the shell itself, are tied to a setting in zsh, or are
+/// commonly exported in lowercase for clients to read.
+pub(super) fn shell_setting(name: &str) -> bool {
+    name.starts_with("BASH_")
+        || name.starts_with("LC_")
         || matches!(
             name,
-            "http_proxy"
+            "IFS"
+                | "PWD"
+                | "OLDPWD"
+                | "CDPATH"
+                | "FPATH"
+                | "MANPATH"
+                | "MODULE_PATH"
+                | "GLOBIGNORE"
+                | "GLOBSORT"
+                | "EXECIGNORE"
+                | "POSIXLY_CORRECT"
+                | "LANG"
+                | "LANGUAGE"
+                | "OPTIND"
+                | "NULLCMD"
+                | "READNULLCMD"
+                | "PROMPT_COMMAND"
+                | "TMPPREFIX"
+                | "STTY"
+                | "http_proxy"
                 | "https_proxy"
                 | "all_proxy"
                 | "no_proxy"
@@ -101,10 +127,13 @@ pub(super) fn inherited_name(name: &str, reported: Option<&BTreeMap<String, Stri
                 | "fpath"
                 | "manpath"
                 | "module_path"
+                | "argv"
+                | "dirstack"
         )
 }
 
 pub(super) fn loop_value(name: &str, value: Option<String>, state: &mut State) {
+    state.assigned.remove(name);
     if let Some(value) = value.filter(|_| !dynamic_variable(name)) {
         state.variables.insert(name.into(), value.into());
     } else {

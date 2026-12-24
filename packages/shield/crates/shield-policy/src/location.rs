@@ -517,6 +517,8 @@ pub(crate) fn inspects_only(executable: &str, arguments: Option<&[String]>) -> b
     targets::inspects_only(executable, arguments)
 }
 
+pub(crate) use targets::{UnknownPattern, grep_unknown_patterns};
+
 /// Source paths of modeled operations that can both read and write files.
 #[must_use]
 pub fn mixed_read_paths(executable: &str, arguments: &[&str], cwd: &Path) -> Vec<(PathBuf, bool)> {

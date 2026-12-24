@@ -316,7 +316,6 @@ fn command_environment_covers_exact_assignments_for_both_shell_forms() {
         "env -- -u HOME acme inspect",
         "env ACME_MODE='test mode' 'unsupported-name=other' acme inspect",
         "env ACME_MODE='test mode' -u HOME acme inspect",
-        "ACME_MODE='test mode'",
         "ACME_MODE='test mode' nice acme inspect",
     ] {
         assert_eq!(

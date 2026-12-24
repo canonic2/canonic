@@ -2,6 +2,7 @@ use super::*;
 
 mod command_environment;
 mod downloaded_code;
+mod shell_words;
 mod trusted_execution;
 mod trusted_launch;
 
@@ -3231,13 +3232,17 @@ fn static_quoted_variables_track_assignments_and_forget_unknown_changes() {
         "operation=write; read operation; acme \"$operation\"",
         "operation=write; operation=$unknown; acme \"$operation\"",
         "operation=write; if acme read; then operation=read; fi; acme \"$operation\"",
-        "operation=read; operation=write acme \"$operation\"",
         "f() { acme \"$1\"; }; operation=write f \"$operation\"",
-        "operation=read; (operation=write); acme \"$operation\"",
         "f() { acme \"$10\"; }; f write",
         "operation=write; sh -c 'acme \"$operation\"'",
     ] {
         assert_eq!(preview(source)["decision"], "ask", "{source}");
+    }
+    for source in [
+        "operation=read; operation=write acme \"$operation\"",
+        "operation=read; (operation=write); acme \"$operation\"",
+    ] {
+        assert_eq!(preview(source)["decision"], "allow", "{source}");
     }
 }
 
@@ -4331,11 +4336,14 @@ fn known_assignment_expansions_are_sequential_without_field_splitting() {
     for source in [
         "part='write extra'; next=$part; acme \"$next\"",
         "next=$unknown; acme \"$next\"",
-        "part=read; part=write acme \"$part\"",
         "part=write; next=$part sh -c 'acme read'; acme \"$next\"",
     ] {
         assert_eq!(preview(source)["decision"], "ask", "{source}");
     }
+    assert_eq!(
+        preview("part=read; part=write acme \"$part\"")["decision"],
+        "allow"
+    );
     let result = preview("number=$((1+1)); acme \"$number\"");
     assert!(
         result["operations"]
@@ -4370,15 +4378,30 @@ fn abrupt_exits_preserve_reachable_state_and_inspect_isolated_successors() {
             "{source}"
         );
     }
-    for source in [
-        "part=read; f() { return; part=write; }; f; acme \"$part\"",
-        "part=read; f() { if acme read; then part=write; return; fi; part=read; }; f; acme \"$part\"",
-        "part=read; for value in one; do break; part=write; done; acme \"$part\"",
-        "part=read; for value in one; do continue; part=write; done; acme \"$part\"",
-        "part=read; f() { return \"$unknown\"; part=write; }; f; acme \"$part\"",
+    for (source, decision) in [
+        (
+            "part=read; f() { return; part=write; }; f; acme \"$part\"",
+            "ask",
+        ),
+        (
+            "part=read; f() { if acme read; then part=write; return; fi; part=read; }; f; acme \"$part\"",
+            "ask",
+        ),
+        (
+            "part=read; for value in one; do break; part=write; done; acme \"$part\"",
+            "allow",
+        ),
+        (
+            "part=read; for value in one; do continue; part=write; done; acme \"$part\"",
+            "allow",
+        ),
+        (
+            "part=read; f() { return \"$unknown\"; part=write; }; f; acme \"$part\"",
+            "ask",
+        ),
     ] {
         let result = preview(source);
-        assert_eq!(result["decision"], "ask", "{source}");
+        assert_eq!(result["decision"], decision, "{source}");
         assert!(
             !result["operations"]
                 .as_array()

@@ -167,9 +167,8 @@ impl State {
     /// bound to its current directory, with the same rename exposure as the
     /// starting directory.
     pub(super) fn filesystem_mutation(&mut self) {
-        self.filesystem_unknown = true;
+        self.output_opening();
         self.links_changed = true;
-        self.edits_only = false;
     }
 
     /// A literal sed edit in place that creates nothing: later names observed
@@ -191,16 +190,35 @@ impl State {
     /// nothing, so an existing `cd` target still names the same folder.
     pub(super) fn output_opening(&mut self) {
         self.filesystem_unknown = true;
+        self.names_unknown = true;
         self.edits_only = false;
     }
 
-    /// What a finished subshell, started from this state, did to the filesystem.
-    pub(super) fn subshell_effects(&mut self, subshell: &Self) {
-        if subshell.links_changed {
-            self.filesystem_mutation();
-        } else if subshell.filesystem_unknown {
-            self.output_opening();
+    /// Open the output at `path`, which adds at most that one name.
+    pub(super) fn output_file(&mut self, path: &Path) {
+        self.filesystem_unknown = true;
+        self.edits_only = false;
+        if path.exists() {
+            return;
         }
+        // Writing through a dangling link creates the file it points to.
+        if path.is_symlink() {
+            self.names_unknown = true;
+        } else {
+            self.created.insert(crate::location::resolve_existing(path));
+        }
+    }
+
+    /// What a finished subshell or launch, started from this state, did to the
+    /// filesystem.
+    pub(super) fn subshell_effects(&mut self, subshell: &Self) {
+        if subshell.filesystem_unknown {
+            self.filesystem_unknown = true;
+            self.edits_only = false;
+        }
+        self.links_changed |= subshell.links_changed;
+        self.names_unknown |= subshell.names_unknown;
+        self.created.extend(subshell.created.iter().cloned());
         self.directories_created |= subshell.directories_created;
     }
 }
