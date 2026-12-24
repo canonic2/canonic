@@ -36,8 +36,38 @@ pub(super) async fn connected() -> Mcp {
     let result = mcp
         .tool("connect", json!({"targetId":format!("android:{serial}")}))
         .await;
-    assert_eq!(result["ok"], true, "{result}");
+    mcp.assert_connected(&result);
     mcp
+}
+
+#[tokio::test]
+async fn a_failed_first_connect_reports_the_manager_log() {
+    let mut mcp = Mcp::start_named("Acme-failed-startup").await;
+    // The manager can't replace a folder with its own record, so it exits.
+    let root = mcp._directory.data_root();
+    std::fs::create_dir_all(root.join("owner.json")).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let result = mcp
+        .tool("connect", json!({"targetId":"android:Acme-failed-startup"}))
+        .await;
+    assert_eq!(result["code"], "OWNER_FAILED", "{result}");
+    let failure = || {
+        *std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            mcp.assert_connected(&result);
+        }))
+        .unwrap_err()
+        .downcast::<String>()
+        .unwrap()
+    };
+    let log = std::fs::read_to_string(root.join("owner.log")).unwrap();
+    assert!(!log.trim().is_empty());
+    let reported = failure();
+    assert!(reported.contains("OWNER_FAILED"), "{reported}");
+    assert!(reported.contains(log.trim()), "{reported}");
+    // A missing log leaves the original error readable.
+    std::fs::remove_file(root.join("owner.log")).unwrap();
+    let reported = failure();
+    assert!(reported.contains("OWNER_FAILED"), "{reported}");
 }
 
 /// Fail close at the real evidence-publication boundary, independently of radios.

@@ -1968,6 +1968,21 @@ async fn recovery_answers_at_once_while_a_release_is_slow() {
         .unwrap();
     assert_eq!(pending["state"], "pending", "{pending}");
     assert!(started.elapsed() < Duration::from_secs(5));
+    // The releasing actor serves no requests; status still says it isn't closed.
+    fixture
+        .until(|_| {
+            storage::read::<Value>(&actor.join("state.json"))
+                .unwrap()
+                .is_some_and(|state| state["state"] == "closing")
+        })
+        .await;
+    let status = fixture
+        .cli(&acme, "status", json!({"targetId":device}))
+        .await
+        .unwrap();
+    assert_eq!(status["state"], "releasing", "{status}");
+    assert_eq!(status["health"]["state"], "recovering", "{status}");
+    assert_eq!(status["health"]["closed"], false, "{status}");
     let operation = pending["operationId"].as_str().unwrap().to_owned();
     let record = fixture
         .service
