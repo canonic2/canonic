@@ -11,6 +11,8 @@ pub(super) struct State {
     pub(super) stopped: bool,
     pub(super) brace_expansion: Option<bool>,
     pub(super) cwd_unknown: bool,
+    /// Every path that made `cwd_unknown` true came from an unresolved `cd`.
+    pub(super) cwd_unknown_from_cd: bool,
     pub(super) cwd_paths: Vec<super::cwd::Directory>,
     pub(super) cwd_success: Option<super::cwd::Set>,
     pub(super) cwd_failure: Option<super::cwd::Set>,
@@ -86,6 +88,13 @@ impl State {
             state.exported.insert("HOME".into());
         }
         state
+    }
+
+    /// Mark the working directory unknown; keep `cd` attribution only when no
+    /// other source already made or now makes the folder unknown.
+    pub(super) fn unknown_cwd(&mut self, from_cd: bool) {
+        self.cwd_unknown_from_cd = from_cd && (!self.cwd_unknown || self.cwd_unknown_from_cd);
+        self.cwd_unknown = true;
     }
 
     pub(super) fn join(&mut self, other: &Self) {
@@ -226,14 +235,19 @@ fn apply_state_effect(executable: &str, arguments: Option<&[String]>, state: &mu
         state.positionals = None;
     }
     match executable {
-        "cd" | "pushd" | "popd" => {
-            state.cwd_unknown = true;
+        "cd" => {
+            state.unknown_cwd(true);
+            state.variables.remove("PWD");
+            state.variables.remove("OLDPWD");
+        }
+        "pushd" | "popd" => {
+            state.unknown_cwd(false);
             state.variables.remove("PWD");
             state.variables.remove("OLDPWD");
         }
         "eval" | "source" | "." => {
             state.brace_expansion = None;
-            state.cwd_unknown = true;
+            state.unknown_cwd(false);
             state.environment_unknown = true;
             state.variables.clear();
             state.exported.clear();
@@ -257,7 +271,9 @@ fn apply_state_effect(executable: &str, arguments: Option<&[String]>, state: &mu
                     | "trap"
             ) =>
         {
-            state.cwd_unknown |= bindings::unknown_builtin(name);
+            if bindings::unknown_builtin(name) {
+                state.unknown_cwd(false);
+            }
             state.brace_expansion = None;
             state.environment_unknown = true;
             state.variables.clear();
@@ -384,13 +400,13 @@ fn bindings_effect(node: &Node, state: &mut State) {
             }
             if words[0].literal.is_none() {
                 state.brace_expansion = None;
-                state.cwd_unknown = true;
+                state.unknown_cwd(false);
                 state.environment_unknown = true;
                 state.variables.clear();
             } else if let Some(name) = words[0].literal.as_deref() {
                 state_effect(name, None, state);
             } else {
-                state.cwd_unknown = true;
+                state.unknown_cwd(false);
                 state.environment_unknown = true;
             }
         }
@@ -432,7 +448,7 @@ fn bindings_effect(node: &Node, state: &mut State) {
             }
         }
         Node::Opaque { .. } => {
-            state.cwd_unknown = true;
+            state.unknown_cwd(false);
             state.environment_unknown = true;
         }
         Node::Expression { .. } => state.environment_unknown = true,

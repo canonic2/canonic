@@ -90,7 +90,7 @@ impl Analysis<'_> {
             Node::Opaque { span } => {
                 self.complete = false;
                 state.brace_expansion = None;
-                state.cwd_unknown = true;
+                state.unknown_cwd(false);
                 state.filesystem_mutation();
                 state.command_outcomes();
                 state.environment_unknown = true;

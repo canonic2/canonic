@@ -905,13 +905,21 @@ impl Evaluator {
                 ..Default::default()
             }),
         };
-        self.evaluate_written(
+        let mut evaluation = self.evaluate_written(
             request,
             checkpoint,
             false,
             ArgvOrigin::Shell(None),
             (&context, None),
-        )
+        )?;
+        // Foreign commands (such as `docker exec`) run outside the host's
+        // filesystem, not from an unknown local working directory.
+        for check in &mut evaluation.evaluation_mut().requirement_checks {
+            if check.evidence.as_ref() == Some(&serde_json::json!({"cwd_unknown": true})) {
+                check.evidence = None;
+            }
+        }
+        Ok(evaluation)
     }
 
     pub(crate) fn evaluate_unknown_arguments(

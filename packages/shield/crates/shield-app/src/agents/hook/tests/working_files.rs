@@ -970,6 +970,113 @@ fn an_unresolved_cd_is_explained_beside_a_later_rules_own_guidance() {
 
 #[cfg(unix)]
 #[test]
+fn relative_cd_before_denied_read_allows_resolved_and_explains_unresolved() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let modules = root.join("packages/a/src/modules");
+    let pages = root.join("packages/b/src/pages");
+    fs::create_dir_all(&modules).unwrap();
+    fs::create_dir_all(pages.join("two")).unwrap();
+    for file in ["one.ts", "two/three.tsx", "two/four.tsx"] {
+        fs::write(pages.join(file), "name(acme)\n").unwrap();
+    }
+    std::os::unix::fs::symlink(&modules, root.join("alias")).unwrap();
+    let rules = crate::policy::rules::document(&[json!({
+        "id":"read-grep","decision":"allow",
+        "conditions":{"domain":"argv","executable":"grep","arguments":{"kind":"any"}},
+        "requirements":{"targets":{"action":"read","all":{"within":{"root":"read"}}}},
+        "on_unmet":{"decision":"deny","message":"Search approved paths."}
+    })])
+    .unwrap()
+    .to_string();
+    let config = "schema_version: 1\npacks: []\nrules: rules.yml\n";
+    let bundle = Bundle::capture(config, &[], Some(&rules)).unwrap();
+    review::mcp::initialize_fixture(&root, &bundle);
+    let decide = |cwd: &Path, command: &str| {
+        let mut host = native_host(
+            &root,
+            "claude",
+            "PreToolUse",
+            "Bash",
+            &json!({"command": command}),
+        );
+        host["cwd"] = json!(cwd);
+        translate(&root, "claude", &serde_json::to_vec(&host).unwrap())
+    };
+    let resolved = decide(
+        &modules,
+        "cd ../../../b/src/pages && grep -n \"name(\" -B4 -A14 one.ts two/three.tsx two/four.tsx",
+    );
+    assert_permitted(&resolved, "claude");
+
+    for (cwd, command) in [
+        (
+            modules.as_path(),
+            "cd ../../../missing && grep -n \"name(\" one.ts".to_owned(),
+        ),
+        (
+            modules.as_path(),
+            format!(
+                "cd ../../../missing && grep -n \"name(\" '{}'",
+                pages.join("one.ts").display()
+            ),
+        ),
+        (
+            root.join("alias").as_path(),
+            "cd .. && grep -n \"name(\" one.ts".to_owned(),
+        ),
+    ] {
+        let reply = decide(cwd, &command);
+        assert_eq!(denial_decision(&reply), "deny", "{command}: {reply}");
+        let output = &reply["hookSpecificOutput"];
+        for field in ["permissionDecisionReason", "additionalContext"] {
+            let text = output[field].as_str().unwrap_or_default();
+            assert!(text.contains("`grep`"), "{command} {field}: {text}");
+            assert!(text.contains("earlier `cd`"), "{command} {field}: {text}");
+            assert!(text.contains("absolute paths"), "{command} {field}: {text}");
+            assert!(
+                !text.contains("verification failure"),
+                "{command} {field}: {text}"
+            );
+        }
+    }
+
+    // A subshell `cd` does not affect the parent; an independent `env -C`
+    // wrapper must not blame the subshell's `cd`.
+    for command in [
+        "env -C . grep -n \"name(\" one.ts",
+        "(cd ./missing); env -C . grep -n \"name(\" one.ts",
+    ] {
+        let reply = decide(&pages, command);
+        assert_eq!(denial_decision(&reply), "deny", "{command}: {reply}");
+        let output = &reply["hookSpecificOutput"];
+        for field in ["permissionDecisionReason", "additionalContext"] {
+            let text = output[field].as_str().unwrap_or_default();
+            assert!(
+                text.contains("working directory is unknown"),
+                "{command} {field}: {text}"
+            );
+            assert!(!text.contains("earlier `cd`"), "{command} {field}: {text}");
+        }
+    }
+
+    // A foreign container command runs outside the host filesystem and must
+    // not report a local unknown working directory.
+    let foreign = decide(&pages, "docker exec acme grep -n \"name(\" /data/one.ts");
+    assert_eq!(denial_decision(&foreign), "deny", "{foreign}");
+    let output = &foreign["hookSpecificOutput"];
+    for field in ["permissionDecisionReason", "additionalContext"] {
+        let text = output[field].as_str().unwrap_or_default();
+        assert!(
+            !text.contains("working directory is unknown"),
+            "{field}: {text}"
+        );
+        assert!(!text.contains("earlier `cd`"), "{field}: {text}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn approved_nested_workdirs_keep_launch_policy_and_path_permissions() {
     let fixture = assert_fs::TempDir::new().unwrap();
     let root = fixture.path().canonicalize().unwrap();
@@ -1063,6 +1170,100 @@ fn commands_reaching_an_approved_write_root_name_the_working_recovery() {
             assert!(message.contains("outside-folder access"), "{message}");
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_approved_folder_fallback_denial_offers_recovery_without_persistent_cd() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let parent = fixture.path().canonicalize().unwrap();
+    let root = parent.join("project");
+    let write = parent.join("acme-registry");
+    for path in [&root, &write] {
+        fs::create_dir(path).unwrap();
+    }
+    let pack = json!({
+        "schema_version": 2,
+        "kind": "pack",
+        "id": "acme/fallback",
+        "version": "1.0.0",
+        "description": "Acme fallback fixture",
+        "license": "MIT",
+        "maintainers": ["Acme"],
+        "engines": {"shield": env!("CARGO_PKG_VERSION")},
+        "capabilities": ["argument-rules-v1", "fallback-rules-v1", "location-v1", "structured-rules-v1"],
+        "rules": [
+            {
+                "id": "npm-test",
+                "decision": "allow",
+                "reason": "Run project npm test.",
+                "conditions": {
+                    "domain": "argv",
+                    "executable": "npm",
+                    "arguments": {"kind": "exact", "values": ["test"]},
+                    "cwd": {"within": {"root": "project"}}
+                }
+            },
+            {
+                "id": "unclassified-argv",
+                "decision": "deny",
+                "fallback": true,
+                "reason": "No rule classifies this form.",
+                "conditions": {"domain": "argv", "executable": {"one_of": ["npm", "git"]}, "arguments": {"kind": "any"}}
+            }
+        ]
+    })
+    .to_string();
+    let config = json!({
+        "schema_version": 1,
+        "packs": [{"id": "acme/fallback", "version": "1.0.0", "path": "fallback.yml"}],
+        "access_paths": {"write": [write]}
+    })
+    .to_string();
+    let bundle = Bundle::capture(&config, &[pack], None).unwrap();
+    review::mcp::initialize_fixture(&root, &bundle);
+    let reply = shell_tool(
+        &root,
+        "claude",
+        &format!("npm --prefix '{}' test", write.display()),
+    );
+    assert_eq!(denial_decision(&reply), "deny", "{reply}");
+    let context = reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        context.contains("already an approved write folder"),
+        "{context}"
+    );
+    assert!(
+        context.contains(&format!("cd '{}' &&", write.display())),
+        "{context}"
+    );
+    assert!(context.contains("/add-dir"), "{context}");
+    assert!(context.contains("working directory"), "{context}");
+    assert!(context.contains("declared directory option"), "{context}");
+    assert!(!context.contains("after `cd"), "{context}");
+
+    // Both offered recoveries actually pass under the same policy: same-call
+    // `cd '<folder>' && npm test`, and running `npm test` with `cwd = <folder>`.
+    assert_permitted(
+        &shell_tool(
+            &root,
+            "claude",
+            &format!("cd '{}' && npm test", write.display()),
+        ),
+        "claude",
+    );
+    let mut host = native_host(
+        &root,
+        "claude",
+        "PreToolUse",
+        "Bash",
+        &json!({"command": "npm test"}),
+    );
+    host["cwd"] = json!(write);
+    let in_approved = translate(&root, "claude", &serde_json::to_vec(&host).unwrap());
+    assert_permitted(&in_approved, "claude");
 }
 
 #[test]

@@ -679,6 +679,18 @@ impl Operation {
         }
         None
     }
+    pub(crate) fn cwd_unknown_from_cd(&self) -> bool {
+        match &self.data {
+            Data::Invocation { detail, .. } => match detail.as_ref() {
+                Invocation::Literal { context, .. }
+                | Invocation::Bound { context, .. }
+                | Invocation::Kill { context, .. } => context.cwd_unknown_from_cd,
+                Invocation::Foreign { .. } => false,
+            },
+            Data::File { context, .. } => context.cwd_unknown_from_cd,
+            _ => false,
+        }
+    }
     pub(crate) fn policy_request(&self) -> Option<&PolicyRequest> {
         match &self.data {
             Data::Invocation { detail, .. } => match detail.as_ref() {
@@ -801,6 +813,8 @@ pub(super) struct Transition {
 #[derive(Serialize)]
 pub(super) struct Facts {
     pub(super) cwd_known: bool,
+    #[serde(skip)]
+    pub(super) cwd_unknown_from_cd: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) environment_known: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -812,10 +826,15 @@ impl Facts {
     pub(super) fn cwd(known: bool) -> Self {
         Self {
             cwd_known: known,
+            cwd_unknown_from_cd: false,
             environment_known: None,
             arguments_known: None,
             namespace: None,
         }
+    }
+    pub(super) fn cwd_cause_cd(mut self, from_cd: bool) -> Self {
+        self.cwd_unknown_from_cd = !self.cwd_known && from_cd;
+        self
     }
     pub(super) fn environment(mut self, known: bool) -> Self {
         self.environment_known = Some(known);

@@ -45,10 +45,17 @@ impl Directory {
 pub(super) struct Set {
     pub(super) paths: Vec<Directory>,
     pub(super) unknown: bool,
+    pub(super) unknown_from_cd: bool,
 }
 
 impl Set {
     pub(super) fn join(&mut self, other: &Self) {
+        self.unknown_from_cd = match (self.unknown, other.unknown) {
+            (true, true) => self.unknown_from_cd && other.unknown_from_cd,
+            (true, false) => self.unknown_from_cd,
+            (false, true) => other.unknown_from_cd,
+            (false, false) => false,
+        };
         self.unknown |= other.unknown;
         if self.unknown {
             self.paths.clear();
@@ -83,6 +90,7 @@ impl Set {
         if self.paths.len() > MAX_ALTERNATIVES {
             self.paths.clear();
             self.unknown = true;
+            self.unknown_from_cd = false;
         }
     }
 }
@@ -114,11 +122,13 @@ impl State {
         Set {
             paths: self.cwd_paths.clone(),
             unknown: self.cwd_unknown,
+            unknown_from_cd: self.cwd_unknown_from_cd,
         }
     }
 
     pub(super) fn set_directories(&mut self, directories: Set) {
         self.cwd_unknown = directories.unknown;
+        self.cwd_unknown_from_cd = directories.unknown && directories.unknown_from_cd;
         self.cwd_paths = directories.paths;
     }
 
@@ -418,14 +428,17 @@ pub(super) fn leading_folder(tree: &Node) -> Option<PathBuf> {
 
 pub(super) fn change(state: &mut State, target: Option<Directory>) {
     let before = state.directories();
+    let unknown_from_cd = !state.cwd_unknown || state.cwd_unknown_from_cd;
     let success = target.map_or_else(
         || Set {
             paths: vec![],
             unknown: true,
+            unknown_from_cd,
         },
         |path| Set {
             paths: vec![path],
             unknown: false,
+            unknown_from_cd: false,
         },
     );
     let mut failure = before.clone();

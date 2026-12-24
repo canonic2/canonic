@@ -18,7 +18,9 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
                 detail
             } else if let Some(path) = receipt["outside_path"]["path"].as_str() {
                 format!("`{path}` is outside the approved folders. Additional folder access requires your approval.")
-            } else if let Some(detail) = crate::agent_message::resource_failure(diagnostics) {
+            } else if let Some(detail) = crate::agent_message::resource_failure(diagnostics)
+                .or_else(|| crate::agent_message::cwd_failure(diagnostics))
+            {
                 detail
             } else if let Some(check) = crate::agent_message::unverified(diagnostics) {
                 let command = crate::agent_message::checked_command(diagnostics, check)

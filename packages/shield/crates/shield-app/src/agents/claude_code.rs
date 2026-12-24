@@ -106,6 +106,16 @@ impl AgentAdapter for ClaudeCode {
     fn working_file_categories(&self) -> &'static [&'static str] {
         &["temporary", "session_tool_results", "skills", "memory"]
     }
+    fn approved_folder_recovery(&self, folder: &str, posix: bool) -> String {
+        if posix {
+            format!(
+                "Claude Code does not keep a standalone `cd` outside its working directories; run `cd '{folder}' && ...` in the same call, use a declared directory option, or ask the user to add the folder with `/add-dir` and then run with that folder as the working directory, so Shield decides it like a project command."
+            )
+        } else {
+            "Ask the user to add the folder with `/add-dir` and run with that folder as the working directory, or use a declared directory option, so Shield decides it like a project command."
+                .to_owned()
+        }
+    }
     /// Claude gives hooks the folder whose settings it loaded; the hook
     /// input's `cwd` instead follows the agent's `cd`.
     fn session_dir(
