@@ -4,9 +4,10 @@ use super::fixtures::*;
 use canonic_process_kit::{
     Error, client,
     core::{Admission, Explicit},
-    endpoint::{Lease, Root},
+    endpoint::{Endpoint, Lease, Root},
     frame,
     launch::Launcher,
+    net::Stream,
     owner,
     protocol::{self, Code, Reply, Request},
     recovery, server,
@@ -88,6 +89,21 @@ fn bounded(result: std::io::Result<()>) {
     }
 }
 
+/// Accept the next probe that carries a request. A slow host can use up a
+/// probe's I/O limit before it writes one, and the client then abandons it.
+fn accept_probe(endpoint: &Endpoint<'_>) -> (Stream, protocol::Control) {
+    wait(|| {
+        let (mut stream, _) = endpoint.listener().accept().ok()?;
+        stream.set_nonblocking(false).unwrap();
+        bounded(stream.set_read_timeout(Some(Duration::from_secs(1))));
+        match frame::read_json(&mut stream, frame::DEFAULT_LIMIT) {
+            Ok(probe) => Some((stream, probe)),
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => None,
+            Err(error) => panic!("unreadable probe: {error:?}"),
+        }
+    })
+}
+
 #[test]
 fn connect_or_start_retries_dropped_and_timed_out_identity_probes_before_replacement() {
     for timeout in [false, true] {
@@ -102,10 +118,7 @@ fn connect_or_start_retries_dropped_and_timed_out_identity_probes_before_replace
             opts.io = Duration::from_millis(50);
             client::connect(&caller_root, Some(caller_launch.as_ref()), &opts)
         });
-        let (mut first, _) = wait(|| endpoint.listener().accept().ok());
-        first.set_nonblocking(false).unwrap();
-        bounded(first.set_read_timeout(Some(Duration::from_secs(1))));
-        let probe: protocol::Control = frame::read_json(&mut first, frame::DEFAULT_LIMIT).unwrap();
+        let (first, probe) = accept_probe(&endpoint);
         assert_eq!(probe.action, "identity");
         // A retained silent stream exceeds io; closing it models a lost reply.
         let first = if timeout {
@@ -114,10 +127,7 @@ fn connect_or_start_retries_dropped_and_timed_out_identity_probes_before_replace
             drop(first);
             None
         };
-        let (mut second, _) = wait(|| endpoint.listener().accept().ok());
-        second.set_nonblocking(false).unwrap();
-        bounded(second.set_read_timeout(Some(Duration::from_secs(1))));
-        let retry: protocol::Control = frame::read_json(&mut second, frame::DEFAULT_LIMIT).unwrap();
+        let (second, retry) = accept_probe(&endpoint);
         assert_eq!(retry.action, "identity");
         assert_eq!(probe.request_id, retry.request_id);
         assert!(launch.children.lock().unwrap().is_empty());

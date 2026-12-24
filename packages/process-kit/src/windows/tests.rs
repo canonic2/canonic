@@ -334,21 +334,15 @@ fn a_forged_sid_for_another_account_fails_the_peer_comparison() {
     assert!(!is_user(&Sid(forged)));
 }
 
-#[test]
-fn pending_socket_deletion_respects_connection_and_readiness_budgets() {
-    use crate::{client, endpoint};
+/// Start deleting `path` and keep the deletion pending while the handle lives.
+fn hold_deletion(path: &Path) -> File {
     use windows_sys::Win32::Storage::FileSystem::{FILE_DISPOSITION_INFO, FileDispositionInfo};
 
-    let temporary = tempfile::tempdir().unwrap();
-    let root = endpoint::Root::explicit(temporary.path().join("acme")).unwrap();
-    let lease = endpoint::Lease::acquire(&root, Duration::ZERO).unwrap();
-    let _endpoint = lease.bind(true).unwrap();
-    let path = root.socket(true);
     let pending = OpenOptions::new()
         .access_mode(DELETE | FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&path)
+        .open(path)
         .unwrap();
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: the handle has DELETE access; the pointer and size describe
@@ -367,11 +361,74 @@ fn pending_socket_deletion_respects_connection_and_readiness_budgets() {
         OpenOptions::new()
             .access_mode(FILE_READ_ATTRIBUTES)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&path)
+            .open(path)
             .unwrap_err()
             .raw_os_error(),
         i32::try_from(ERROR_ACCESS_DENIED).ok()
     );
+    pending
+}
+
+/// A launcher whose failure shows that a client reached it.
+struct Refuse;
+impl crate::launch::Launcher for Refuse {
+    fn start(&self) -> crate::Result<()> {
+        Err(crate::Error::Worker)
+    }
+}
+
+#[test]
+fn connect_or_start_reports_a_denial_that_outlasts_the_owner() {
+    use crate::{Error, client, endpoint};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = endpoint::Root::explicit(temporary.path().join("acme")).unwrap();
+    let lease = endpoint::Lease::acquire(&root, Duration::ZERO).unwrap();
+    let endpoint = lease.bind(true).unwrap();
+    let _pending = hold_deletion(&root.socket(true));
+    drop(endpoint);
+    drop(lease);
+    let result = client::connect(&root, Some(&Refuse), &client::Options::default());
+    assert!(
+        matches!(&result, Err(Error::Io(e)) if e.raw_os_error() == i32::try_from(ERROR_ACCESS_DENIED).ok()),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn connect_or_start_outlasts_a_slow_socket_deletion() {
+    use crate::{Error, client, endpoint};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = endpoint::Root::explicit(temporary.path().join("acme")).unwrap();
+    let lease = endpoint::Lease::acquire(&root, Duration::ZERO).unwrap();
+    let endpoint = lease.bind(true).unwrap();
+    let pending = hold_deletion(&root.socket(true));
+    let caller_root = root.clone();
+    let caller = std::thread::spawn(move || {
+        client::connect(&caller_root, Some(&Refuse), &client::Options::default())
+    });
+    // Longer than one path retry, as when the deleting process is descheduled.
+    std::thread::sleep(DELETION_SETTLE * 4);
+    let waited = !caller.is_finished();
+    drop(pending);
+    drop(endpoint);
+    drop(lease);
+    // Reaching the launcher shows the client waited for the old owner.
+    let result = caller.join().unwrap();
+    assert!(matches!(result, Err(Error::Worker)), "{result:?}");
+    assert!(waited);
+}
+
+#[test]
+fn pending_socket_deletion_respects_connection_and_readiness_budgets() {
+    use crate::{client, endpoint};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = endpoint::Root::explicit(temporary.path().join("acme")).unwrap();
+    let lease = endpoint::Lease::acquire(&root, Duration::ZERO).unwrap();
+    let _endpoint = lease.bind(true).unwrap();
+    let _pending = hold_deletion(&root.socket(true));
     let budget = Duration::from_millis(5);
     let started = Instant::now();
     let result = endpoint::connect(&root, true, budget);

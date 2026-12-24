@@ -467,6 +467,13 @@ fn open_until(path: &Path, write_security: bool, until: Instant) -> io::Result<F
 /// denial a prompt error.
 const DELETION_SETTLE: Duration = Duration::from_millis(100);
 
+/// Whether opening or connecting to a socket failed as it does while the
+/// socket is being deleted. A lasting permission denial looks the same.
+pub(crate) fn deletion_pending(error: &io::Error) -> bool {
+    error.raw_os_error() == i32::try_from(ERROR_ACCESS_DENIED).ok()
+        || error.raw_os_error() == Some(WSAEINVAL)
+}
+
 /// Sleep with capped backoff before another attempt, unless `deadline` passed.
 fn settle(deadline: Instant, delay: &mut Duration) -> bool {
     let remaining = deadline.saturating_duration_since(Instant::now());
