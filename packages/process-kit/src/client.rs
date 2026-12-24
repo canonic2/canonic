@@ -186,6 +186,11 @@ pub fn connect_versioned(
                 pause_replacement(&mut delay, deadline)?;
                 continue;
             }
+            // The next identity probe decides whether the refusal is lasting.
+            Err(error) if socket_closing(&error) => {
+                pause_replacement(&mut delay, deadline)?;
+                continue;
+            }
             Err(Error::OutcomeUnknown(id)) if id == "version-retire" => {
                 // Version retirement is idempotent and incarnation-checked.
                 // Reobserve identity before retrying; product work is never sent.
@@ -249,6 +254,20 @@ fn pause_replacement(delay: &mut Duration, deadline: Instant) -> Result<()> {
     Ok(())
 }
 
+/// Whether a connection was refused as Windows refuses it while an owner
+/// deletes its socket. The refusal precedes any request, so retrying is safe.
+pub(crate) fn socket_closing(error: &Error) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(error, Error::Io(error) if crate::windows::deletion_pending(error))
+    }
+    #[cfg(unix)]
+    {
+        let _ = error;
+        false
+    }
+}
+
 pub(crate) fn connect_until(
     root: &Root,
     launcher: Option<&dyn Launcher>,
@@ -267,7 +286,9 @@ fn observe_until(
     let started = Instant::now();
     let mut delay = Duration::from_millis(2);
     let mut child: Option<Launched> = None;
+    let mut refused_unheld = false;
     loop {
+        let refused_before = std::mem::take(&mut refused_unheld);
         if Instant::now() >= deadline {
             return Err(Error::Starting);
         }
@@ -340,6 +361,18 @@ fn observe_until(
                 pause_replacement(&mut delay, deadline)?;
             }
             Err(Error::OutcomeUnknown(id)) if launcher.is_some() && id == "readiness" => {
+                pause_replacement(&mut delay, deadline)?;
+            }
+            // An owner unpublishes its socket before releasing its lease. It
+            // can release between this probe and the lease check, so only a
+            // second consecutive refusal without a holder is lasting.
+            Err(error) if launcher.is_some() && socket_closing(&error) => {
+                if !root.leased()? {
+                    if refused_before {
+                        return Err(error);
+                    }
+                    refused_unheld = true;
+                }
                 pause_replacement(&mut delay, deadline)?;
             }
             Err(error) => return Err(error),
