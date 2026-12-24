@@ -1,5 +1,11 @@
 # Shield changelog
 
+## 0.93.0
+
+- Verify both ML-DSA-65 and Ed25519 signatures on the built-in pack catalog. Shield refuses an update if either signature is missing or invalid.
+- Use Shield with OpenCode 2. OpenCode handles its own permission prompts.
+- Refuse commands that run code as it downloads.
+
 ## 0.92.0
 
 ### MCP server
