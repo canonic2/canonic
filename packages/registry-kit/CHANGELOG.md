@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0
+
+- HTTPS downloads now require TLS 1.3 with X25519MLKEM768. A registry that only supports conventional key exchange will fail to connect by default.
+- Use a separate `Fetcher::new(timeout).allow_classical_tls()` for a registry that needs conventional key exchange. Certificate and hostname checks still apply. Call `require_hybrid_tls()` to restore the default.
+
 ## 0.9.0
 
 - Use `dual_signed_catalog` with an independently verified ML-DSA-65 public key to require both Ed25519 and ML-DSA-65 signatures over the same catalog bytes.

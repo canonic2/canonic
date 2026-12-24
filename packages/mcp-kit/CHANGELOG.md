@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.36.0
+
+- The `authorization-server` feature now includes ML-DSA-65 verification. New trusted issuers and `private_key_jwt` clients require ML-DSA-65 signatures by default. The `ml-dsa` feature remains available as an alias.
+- For interoperability, explicitly allow RS256 or ES256 in `TrustedIssuer::algorithms` or the new `AuthorizationServerOptions::client_assertion_algorithms` field. Update struct literals and exhaustive matches when upgrading. Client metadata and inline keys are checked against the selected algorithms before sign-in.
+- Identity and client assertions can each be up to 12 KiB to accommodate larger signatures.
+
 ## 0.35.0
 
 - Enable the optional `ml-dsa` feature and select `SigningAlgorithm::MlDsa65` for an enterprise issuer to verify ML-DSA-65 assertions with its AKP public keys. Existing issuer defaults and client authentication algorithms are unchanged.
