@@ -11,6 +11,9 @@ macOS requires version 15 or later on Intel and Apple Silicon.
 
 <a id="install-from-the-terminal"></a>
 
+The installer uses OpenSSL 3.5+ or Node.js 24.6+ to verify the ML-DSA-65
+release signature before extracting the archive. Install either tool first.
+
 On macOS or Linux, run:
 
 ```sh
@@ -24,7 +27,7 @@ irm -UseBasicParsing https://canonic.sh/testrun/install.ps1 | iex
 ```
 
 The installer selects the archive for your host and checks its SHA-256 against
-the Canonic release manifest before extracting it. On macOS and Linux it links
+the signed Canonic release manifest before extracting it. On macOS and Linux it links
 the command into `~/.local/bin` and prints a reminder if that directory is missing
 from your PATH. On Windows it adds Testrun to your user PATH. Open a new
 PowerShell window to pick up the change.

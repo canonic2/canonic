@@ -12,6 +12,9 @@ from a terminal or coding agent.
 
 ### Install
 
+The installer uses OpenSSL 3.5+ or Node.js 24.6+ to verify the ML-DSA-65
+release signature before extracting the archive. Install either tool first.
+
 On macOS or Linux, run this in a terminal.
 
 ```sh
