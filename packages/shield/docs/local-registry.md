@@ -152,9 +152,10 @@ Project registrations are the `registries` [setting](policy-files.md#settings):
 `registries` key committed in `config.yml` shares them. A project registration
 overrides the same user alias. A project default takes precedence over the user
 default. The reserved `main` alias pins
-`https://canonic2.github.io/shield-registry/` and the release signing key in the
-binary; it installs no implicit policy. The signed main catalog is published
-through GitHub Pages. A network-supplied public key cannot replace the pinned root.
+`https://canonic2.github.io/shield-registry/` and the Ed25519 and ML-DSA-65
+public keys in the binary. Shield requires both signatures on the same catalog
+before acquiring packs. The registry installs no implicit policy. A key
+received over the network cannot replace either pinned key.
 
 ```sh
 shield registry add acme /path/to/local-registry
