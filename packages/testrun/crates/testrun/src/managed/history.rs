@@ -246,7 +246,7 @@ impl Caller {
                             json!({"state":"opening","message":waiting.message,"waitingFor":waiting})
                         }
                         state => {
-                            json!({"state":"recovering","phase":state.as_ref().map(|s|&s["state"]),"message":"Testrun is restoring the connection; no input was repeated"})
+                            json!({"state":"recovering","closed":false,"phase":state.as_ref().map(|s|&s["state"]),"message":"Testrun is restoring the connection; no input was repeated"})
                         }
                     }
                 }

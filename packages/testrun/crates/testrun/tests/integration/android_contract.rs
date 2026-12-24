@@ -268,6 +268,17 @@ impl Mcp {
         )
         .unwrap()
     }
+    /// Fail with the manager's log, which is deleted with this test's workspace.
+    #[track_caller]
+    fn assert_connected(&self, result: &Value) {
+        assert_eq!(
+            result["ok"],
+            true,
+            "{result}\nmanager log:\n{}",
+            std::fs::read_to_string(self._directory.data_root().join("owner.log"))
+                .unwrap_or_else(|error| format!("unavailable: {error}"))
+        );
+    }
     async fn target_status(&mut self) -> Value {
         let target = self
             .status_target
