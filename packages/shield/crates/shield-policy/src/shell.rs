@@ -26,6 +26,7 @@ mod structure;
 mod words;
 mod wrappers;
 
+pub use crate::policy::rules::code_variables::selects_program;
 use crate::{
     configuration::{CandidateEvaluation, Evaluator},
     policy::{

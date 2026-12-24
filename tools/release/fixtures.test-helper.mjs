@@ -16,6 +16,11 @@ export const COMMIT = 'b'.repeat(40);
 export const RUN = 4242;
 export const REPOSITORY = 'example/acme';
 
+/** An MCP server's reply to the release check's `initialize` request. */
+export const initializeReply = (name, version) => JSON.stringify({
+  jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name, version } },
+});
+
 /** Example release.json files: one plain binary, one with resources. */
 export const CONFIGS = {
   acme: {
@@ -78,9 +83,10 @@ export function ciRun(product, overrides = {}) {
 
 /**
  * Writes the artifact folder for `target`, its archive holding an executable
- * at `product.binary` that prints VERSION and records each call in `calls`.
+ * at `product.binary` that records each call in `calls`, runs the shell line
+ * `serve` and prints VERSION.
  */
-export function writeTarget(directory, product, target, { calls, extra = {} } = {}) {
+export function writeTarget(directory, product, target, { calls, extra = {}, serve = '' } = {}) {
   const folder = path.join(directory, `${product.name}-${target}`);
   const archive = archiveName(product.name, VERSION, target);
   const windows = target.endsWith('-msvc');
@@ -90,7 +96,7 @@ export function writeTarget(directory, product, target, { calls, extra = {} } = 
     const executable = path.join(build, top, product.binary + (windows ? '.exe' : ''));
     fs.mkdirSync(path.dirname(executable), { recursive: true });
     const record = calls ? `echo "$@" >> '${calls}'\n` : '';
-    fs.writeFileSync(executable, `#!/bin/sh\n${record}echo "${product.name} ${VERSION}"\n`, { mode: 0o755 });
+    fs.writeFileSync(executable, `#!/bin/sh\n${record}${serve}\necho "${product.name} ${VERSION}"\n`, { mode: 0o755 });
     for (const [file, text] of Object.entries(extra)) {
       fs.mkdirSync(path.dirname(path.join(build, top, file)), { recursive: true });
       fs.writeFileSync(path.join(build, top, file), text);

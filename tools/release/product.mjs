@@ -24,6 +24,7 @@ export const PRODUCT_OPTIONS = {
   optional: { type: 'string' },
   share: { type: 'string' },
   targets: { type: 'string' },
+  'mcp-server': { type: 'string' },
   'after-install': { type: 'string', multiple: true },
 };
 
@@ -63,6 +64,7 @@ export function loadProduct(root, spec, options = {}) {
     optional: options.optional?.split(',') ?? config.optional ?? [],
     share: pick('share'),
     targets: options.targets ? options.targets.split(',') : config.targets ?? DEFAULT_TARGETS,
+    mcpServer: options['mcp-server']?.trim().split(/\s+/) ?? config.mcpServer,
     afterInstall: options['after-install']?.map(parseAfterInstall) ?? config.afterInstall ?? [],
   };
   if (!/^[\w.-]+\/[\w.-]+$/.test(product.repository ?? '')) {
@@ -73,6 +75,10 @@ export function loadProduct(root, spec, options = {}) {
   }
   if (!Array.isArray(product.optional) || !product.optional.every(file => /^\w[\w.-]*$/.test(file) && file !== path.basename(product.binary))) {
     throw new Error(`"optional" in ${file} lists file names of executables beside ${product.binary}.`);
+  }
+  if (product.mcpServer !== undefined &&
+      !(Array.isArray(product.mcpServer) && product.mcpServer.length && product.mcpServer.every(arg => typeof arg === 'string' && arg))) {
+    throw new Error(`"mcpServer" in ${file} lists the arguments that start ${product.binary}'s MCP server.`);
   }
   for (const step of product.afterInstall) {
     if (!Array.isArray(step.run) || !step.run.length || !step.run.every(arg => typeof arg === 'string')) {

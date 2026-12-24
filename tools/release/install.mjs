@@ -12,6 +12,7 @@ import { SETTINGS, configuredPublisher, verifySigned } from '../../release/windo
 import { extractZip, windowsPackageRoot } from '../../release/windows/zip.mjs';
 import { readState, verifyTarget, workDirectory } from './candidate.mjs';
 import { verifyRelease } from './manifest.mjs';
+import { checkMcpServer } from './mcp.mjs';
 import { afterInstallCommands, hostTarget } from './product.mjs';
 
 /** Trusted signing settings from the environment or the root's ignored .env. */
@@ -158,6 +159,13 @@ export async function installCandidate({
     const reported = run(staged, ['--version'], `${product.binary} --version`);
     if (!reported.split(/\s+/).includes(version)) {
       throw new Error(`The candidate reports "${reported.trim()}", not ${version}.`);
+    }
+    if (product.mcpServer) {
+      const server = await checkMcpServer(staged, product.mcpServer);
+      if (server.version !== version) {
+        throw new Error(`The candidate's MCP server reports ${server.name} ${server.version}, not ${version}.`);
+      }
+      log(`The candidate's MCP server answered initialize as ${server.name} ${server.version}.`);
     }
     if (product.share) {
       replace(path.join(extracted, top, product.share), path.join(prefix, product.share), path.join(stage, 'previous-share'));

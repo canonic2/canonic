@@ -376,7 +376,10 @@ Protected-path checks resolve existing symlink targets, including ancestors of n
 Agent shell tools cannot run Shield's operator actions or launch its
 `mcp serve` startup sequence under another name, such as a copy, a build or an
 unknown program. Gate, Hub, Testrun and Workbench `mcp serve` commands follow
-ordinary policy. Help-only requests
+ordinary policy. You can set variables in front of them, as in
+`TESTRUN_DATA_ROOT=/tmp/acme testrun mcp serve`, except ones that change which
+program or code runs, such as `LD_PRELOAD` or any name containing `PATH`. Set
+them directly: Shield refuses the same launch through `env`. Help-only requests
 follow ordinary policy and protected-path checks. Use the registered
 Shield MCP tools to propose changes and request approval.
 Under explicit policy, Shield passes unmatched requests to the host. Deny

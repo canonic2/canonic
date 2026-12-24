@@ -251,6 +251,57 @@ fn gate_explain_and_other_mcp_servers_follow_ordinary_policy() {
     }
 }
 
+/// #918: a startup check may isolate another product's server with variables.
+/// One that can put another program or other code behind the name keeps the
+/// refusal, and so does a copy of Shield whatever the variables are.
+#[test]
+fn other_mcp_servers_follow_ordinary_policy_with_isolated_state() {
+    for schema in [1, 2] {
+        let project = Project::new(schema);
+        let root = &project.root;
+        let state = quoted(&project.scratch);
+        fs::create_dir(root.join("bin")).unwrap();
+        fs::write(root.join("bin/testrun"), "Acme Testrun fixture").unwrap();
+        fs::copy(std::env::current_exe().unwrap(), root.join("bin/hub")).unwrap();
+        let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"acme","version":"1"}}}"#;
+        for source in [
+            format!("printf '%s\\n' '{initialize}' | ./bin/testrun mcp serve | head -c 300"),
+            format!(
+                "(cat requests.jsonl; sleep 15) | TESTRUN_DATA_ROOT={state} TESTRUN_BROWSER_ROOT={state}/browser bin/testrun mcp serve"
+            ),
+            format!("export TESTRUN_DATA_ROOT={state}; ./bin/testrun mcp serve"),
+            "export TESTRUN_DATA_ROOT='/tmp/run[1]=trial'; ./bin/testrun mcp serve".into(),
+            format!("HOME={state} ./bin/testrun mcp serve"),
+        ] {
+            let receipt = project.shell(root, &source);
+            assert_ne!(receipt["code"], "operator-cli", "{source}: {receipt}");
+        }
+        // Shield can't read this value, so the user decides.
+        let receipt = project.shell(
+            root,
+            "export LD_PRELOAD=$(pwd)/acme.so; ./bin/testrun mcp serve",
+        );
+        assert_ne!(receipt["decision"], "allow", "{receipt}");
+        for source in [
+            "PATH=./bin testrun mcp serve",
+            "Path=./bin testrun mcp serve",
+            "LD_PRELOAD=./acme.so ./bin/testrun mcp serve",
+            "DYLD_INSERT_LIBRARIES=./acme.dylib ./bin/testrun mcp serve",
+            "BASH_ENV=./acme.sh ./bin/testrun mcp serve",
+            "export LD_PRELOAD=./acme.so; ./bin/testrun mcp serve",
+            "export LD_PRELOAD+=./acme.so; ./bin/testrun mcp serve",
+            "BASH_ALIASES[testrun]=./bin/hub; testrun mcp serve",
+            "TESTRUN_DATA_ROOT=/tmp/acme ./bin/hub mcp serve",
+            "HOME=./bin; ~/hub mcp serve",
+            "ACME=1 shield mcp serve",
+            "ACME=1 acme-unresolved mcp serve",
+        ] {
+            let receipt = project.shell(root, source);
+            assert_eq!(receipt["code"], "operator-cli", "{source}: {receipt}");
+        }
+    }
+}
+
 /// #506: a branch switch in a checkout outside the project cannot change the
 /// project's policy files.
 #[test]
