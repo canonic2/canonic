@@ -96,6 +96,15 @@ fn matches(pattern: &str, name: &str) -> bool {
     rest.ends_with(last)
 }
 
+/// Whether assigning `name` can change which program a command starts or the
+/// code loaded into it, unlike the configuration and helpers it uses later.
+#[must_use]
+pub fn selects_program(name: &str) -> bool {
+    BUILT_IN.iter().any(|(pattern, reason)| {
+        ![CONFIGURATION, HELPER].contains(reason) && matches(pattern, name)
+    })
+}
+
 /// Who treats `name` as code: Shield's built-in variables, then the first
 /// selected pack that declares it.
 pub(crate) fn classify<'a>(

@@ -594,10 +594,22 @@ pub(super) fn operator_route(value: &Value, cwd: &Path) -> Option<&'static str> 
     route(value, cwd, !resolution_changes(value))
 }
 
-/// Whether any command in the request can change which file a program name
-/// runs: an assignment such as `PATH=`, or a word that names `PATH`, defines
-/// an alias or a function. Only the analyzed commands' own words count, not
-/// evaluation details.
+/// Whether `NAME=value` can change which program a later word runs or the code
+/// loaded into it. Text that isn't one plain variable counts.
+fn assignment_may_select_program(text: &str) -> bool {
+    text.split_once('=')
+        .filter(|_| crate::shell::assignment(text))
+        .is_none_or(|(name, _)| {
+            name.to_ascii_uppercase().contains("PATH") || crate::shell::selects_program(name)
+        })
+}
+
+/// Whether any command in the request can change which program a name runs or
+/// the code loaded into it: an assignment such as `PATH=`, alone or as a word
+/// of `export`, or a word that names `PATH`, sets a table entry such as
+/// `BASH_ALIASES[name]=`, or defines an alias or a function. Only the analyzed
+/// commands' own words count, not evaluation details. A word the analyzer
+/// can't read isn't here; ordinary policy asks about its command.
 fn resolution_changes(value: &Value) -> bool {
     match value {
         Value::Object(fields) => {
@@ -607,20 +619,26 @@ fn resolution_changes(value: &Value) -> bool {
                 .flatten()
                 .chain(std::iter::once(&value["executable"]))
                 .filter_map(Value::as_str);
-            value["assignments"]
-                .as_array()
-                .is_some_and(|assignments| !assignments.is_empty())
-                || words.into_iter().any(|word| {
-                    word.to_ascii_uppercase().contains("PATH")
-                        || word.contains("()")
-                        || ["alias", "function", "set-alias", "new-alias", "hash"]
-                            .iter()
-                            .any(|name| word.eq_ignore_ascii_case(name))
+            value["assignments"].as_array().is_some_and(|assignments| {
+                assignments.iter().any(|assignment| {
+                    assignment["raw"]
+                        .as_str()
+                        .is_none_or(assignment_may_select_program)
                 })
-                || fields
-                    .iter()
-                    .filter(|(key, _)| key.as_str() != "evaluation")
-                    .any(|(_, nested)| resolution_changes(nested))
+            }) || words.into_iter().any(|word| {
+                word.to_ascii_uppercase().contains("PATH")
+                    || word.contains("()")
+                    || word.split_once('=').is_some_and(|(name, _)| {
+                        name.ends_with(']')
+                            || crate::shell::selects_program(name.trim_end_matches('+'))
+                    })
+                    || ["alias", "function", "set-alias", "new-alias", "hash"]
+                        .iter()
+                        .any(|name| word.eq_ignore_ascii_case(name))
+            }) || fields
+                .iter()
+                .filter(|(key, _)| key.as_str() != "evaluation")
+                .any(|(_, nested)| resolution_changes(nested))
         }
         Value::Array(values) => values.iter().any(resolution_changes),
         _ => false,
@@ -666,8 +684,8 @@ const LAUNCH_DEPTH: usize = 16;
 /// The recovery route of one literal launch: the operator CLI, a possible
 /// copy of its MCP server, or a Hub start that reaches Shield's terminal
 /// confirmation. Looks through `env`, Hub's forwarded command and PTY carriers.
-/// `plain`: the launch sets no environment, so `program` resolves as the hook
-/// sees it.
+/// `plain`: nothing in the request changes how `program` resolves, so the hook
+/// sees the file that will run.
 fn launch_route(
     program: &str,
     arguments: &[&str],

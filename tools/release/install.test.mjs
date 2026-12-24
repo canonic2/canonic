@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { workDirectory } from './candidate.mjs';
-import { COMMIT, RUN, VERSION, fixtureProduct, temporary, writeTarget } from './fixtures.test-helper.mjs';
+import { COMMIT, CONFIGS, RUN, VERSION, fixtureProduct, initializeReply, temporary, writeTarget } from './fixtures.test-helper.mjs';
 import { checkEntries, installCandidate } from './install.mjs';
 
 const LINUX = 'x86_64-unknown-linux-gnu';
@@ -16,14 +16,14 @@ const quiet = () => {};
  * A downloaded candidate for this product's Linux x64 target, a fake Cosign
  * that accepts or refuses every signature, and the paths a test checks.
  */
-function setup(t, name, { cosign = 0, extra } = {}) {
+function setup(t, name, { cosign = 0, extra, serve, config } = {}) {
   const root = temporary(t);
-  const subject = fixtureProduct(root, name);
+  const subject = fixtureProduct(root, name, config);
   const work = workDirectory(subject, VERSION);
   fs.mkdirSync(path.join(work, 'artifacts'), { recursive: true });
   fs.writeFileSync(path.join(work, 'run.json'), JSON.stringify({ commit: COMMIT, run: RUN }));
   const calls = path.join(root, 'calls.log');
-  const target = writeTarget(path.join(work, 'artifacts'), subject, LINUX, { calls, extra });
+  const target = writeTarget(path.join(work, 'artifacts'), subject, LINUX, { calls, extra, serve });
   const tools = path.join(root, 'tools');
   fs.mkdirSync(tools);
   fs.writeFileSync(path.join(tools, 'cosign'), `#!/bin/sh\necho "$@" >> '${path.join(root, 'cosign.log')}'\nexit ${cosign}\n`, { mode: 0o755 });
@@ -161,6 +161,32 @@ test('a Windows candidate installs only with the trusted profile\'s signature on
   assert.deepEqual(verified, [['acme.exe', publisherId], ['acme-helper.exe', publisherId]]);
   assert.deepEqual(fs.readdirSync(bin).sort(), ['acme-helper.exe', 'acme.exe']);
   assert.match(fs.readFileSync(installed, 'utf8'), /^#!\/bin\/sh/);
+});
+
+test('a candidate whose MCP server does not answer as this version is not installed', async t => {
+  const reply = version => `[ "$1" = mcp ] && echo '${initializeReply('acme', version)}' && exit`;
+  const candidate = serve => {
+    const fixture = setup(t, 'acme', { serve, config: { ...CONFIGS.acme, mcpServer: ['mcp', 'serve'] } });
+    const installed = path.join(fixture.prefix, 'bin', 'acme');
+    fs.mkdirSync(path.dirname(installed), { recursive: true });
+    fs.writeFileSync(installed, 'previous');
+    return { ...fixture, installed };
+  };
+  for (const [serve, expected] of [
+    [reply('9.9.9'), /MCP server reports acme 9\.9\.9, not 1\.2\.3/],
+    ['[ "$1" = mcp ] && exit 3', /MCP server failed its startup check: it stopped with status 3/],
+  ]) {
+    const { install, installed } = candidate(serve);
+    await assert.rejects(install(), expected);
+    assert.equal(fs.readFileSync(installed, 'utf8'), 'previous');
+    assert.deepEqual(fs.readdirSync(path.dirname(installed)), ['acme']);
+  }
+
+  const { install, installed, calls } = candidate(reply(VERSION));
+  const lines = [];
+  await install({ log: line => lines.push(line) });
+  assert.match(lines[0], /MCP server answered initialize as acme 1\.2\.3/);
+  assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['--version', 'mcp serve', `register ${installed}`]);
 });
 
 test('a product with resources replaces them, and platform-only steps skip other hosts', async t => {

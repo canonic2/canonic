@@ -26,6 +26,8 @@ describes the product; these options override it:
   --optional A,B       executables beside it that install adds on request
   --share PATH         resource folder installed under PREFIX/share
   --targets A,B        release targets (default: the six Rust targets)
+  --mcp-server ARGS    arguments that start its MCP server, which install
+                       checks (default: no check)
   --after-install CMD  '[PLATFORMS:] PROGRAM ARGS', {binary} for the
                        installed executable; repeatable
 

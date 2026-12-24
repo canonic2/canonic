@@ -41,6 +41,7 @@ a command-line option of the same name that overrides it:
 | `optional` | `--optional A,B` | none | Executables beside `binary` that `install` adds on request |
 | `share` | `--share` | none | Resource folder installed under `PREFIX/share` |
 | `targets` | `--targets A,B` | the six Rust targets | Targets the candidate holds |
+| `mcpServer` | `--mcp-server ARGS` | none | Arguments that start its MCP server, such as `["mcp", "serve"]`, which `install` checks |
 | `afterInstall` | `--after-install` | none | Commands the installed executable runs to register itself |
 
 Each `afterInstall` step is `{ "run": [PROGRAM, ARGS...], "platforms": [...] }`,
@@ -85,8 +86,12 @@ with its `.sha256` and `candidate.json` in each.
    then the signature against your trusted keys: `codesign` against the
    Developer ID fingerprint on macOS, `cosign verify-blob` against the public
    key on Linux, Authenticode against `CANONIC_WINDOWS_SIGNING_PUBLISHER_ID`
-   on Windows. It checks that the binary reports the version, installs the
-   `share` folder when there is one, then runs the `afterInstall` steps. A
+   on Windows. It checks that the binary reports the version. When the product
+   has an `mcpServer`, it starts that server with its own temporary home folder,
+   requires it to answer `initialize` with the version and stop within
+   30 seconds, stops whatever is left of it, and prints the reply's name and
+   version. It then installs the `share` folder when there is one and runs the
+   `afterInstall` steps. A
    failed check leaves the installed binary untouched. `--with NAME` also
    installs one of the product's `optional` executables. One that is already
    in that `bin` is updated with the product, so the two keep one version.
@@ -192,6 +197,7 @@ Both repositories keep identical copies of this folder.
 - `product.mjs`: reading `release.json` and the options, target names.
 - `candidate.mjs`: candidate runs, local state, artifact checks and admission.
 - `install.mjs`: signature verification and installation.
+- `mcp.mjs`: the MCP startup check.
 - `github.mjs`: the `gh` calls.
 
 The tests run with `node --test tools/release/*.test.mjs`.

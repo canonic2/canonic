@@ -42,8 +42,7 @@ jobs:
         run: >-
           node --test release/macos/signing.test.mjs release/macos/archive.test.mjs release/linux/sign.test.mjs
           release/windows/signing.test.mjs release/windows/archive.test.mjs
-          tools/release/candidate.test.mjs tools/release/install.test.mjs tools/release/cli.test.mjs
-          tools/release/signing-key.test.mjs
+          tools/release/*.test.mjs
           .github/scripts/cli_release_workflow.test.mjs .github/scripts/testrun-qualification.test.mjs
       - name: Run Linux release verifier tests
         working-directory: tools/docker/linux-release

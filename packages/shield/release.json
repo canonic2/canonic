@@ -3,5 +3,6 @@
   "repository": "canonic2/canonic",
   "workflow": "cd-shield.yml",
   "binary": "shield",
+  "mcpServer": ["mcp", "serve", "--skills-only"],
   "afterInstall": [{ "run": ["{binary}", "mcp", "serve", "--publish-installation", "{binary}"] }]
 }

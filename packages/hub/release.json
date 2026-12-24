@@ -3,5 +3,6 @@
   "repository": "canonic2/canonic",
   "workflow": "cd-hub.yml",
   "binary": "hub",
+  "mcpServer": ["mcp", "serve"],
   "afterInstall": [{ "run": ["{binary}", "__mcp-installation", "{binary}"] }]
 }
