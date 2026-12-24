@@ -54,6 +54,7 @@ pub const MAX_DOCUMENT_BYTES: usize = 256 * 1024 * 1024;
 /// was written for a different Shield version.
 pub const CAPABILITIES: &[&str] = &[
     "trust-execution-v1",
+    "trust-downloaded-code-v1",
     "argument-path-file-kind-v1",
     "executable-location-v1",
     "environment-unset-or-empty-v1",

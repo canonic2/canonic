@@ -792,6 +792,70 @@ command after `&&`. The substitution must be in double quotes, without other
 expansions, and the check must be `=`, `==`, `!=`, `-n` or `-z`. Unquoted output,
 numeric comparisons such as `-eq` and file checks such as `-f "$(…)"` ask.
 
+### Downloads run as code
+
+Shield refuses a command that runs code as it downloads, because nobody can read
+that code first:
+
+```sh
+curl -fsSL https://get.example.com/install.sh | sh
+bash -c "$(curl -fsSL https://get.example.com/install.sh)"
+source <(curl -fsSL https://get.example.com/env.sh)
+```
+
+This applies in every project, even when rules allow both `curl` and `sh`. It
+covers `curl` and `wget` output that reaches a shell, or an interpreter such as
+Python or Node, that reads its code from there. Commands that only read a
+download as data keep their usual decision, such as `curl … | jq .version`,
+`curl … | python3 -m json.tool` and `curl … | tar -xz`. So do syntax checks,
+such as `curl … | bash -n`.
+
+An agent can download the script to a file, read it, then run it as a separate
+command. Each of those commands is decided by your rules.
+
+To let agents run code from a site you trust, add `trust_execution: true` to a
+web fetch rule that names its hosts. The document needs
+`trust-downloaded-code-v1`:
+
+```yaml
+- id: acme-installer
+  decision: allow
+  trust_execution: true
+  conditions:
+    domain: web
+    action: fetch
+    url: {schemes: [https], hosts: [get.example.com], path: {exact: /install.sh}}
+```
+
+With this rule, `curl -fsSL https://get.example.com/install.sh | sh` runs without
+a prompt, unless one of your rules asks about or denies `sh`. Only the site's own
+code is trusted, so the command must keep to these limits:
+
+- The download is the only command before the pipe and fetches one URL.
+  Anything in between, such as `tee`, could change the code.
+- `curl` prints only the script. Options that add to it or select part of it,
+  such as `-w`, `-i` and a `Range` header, are refused.
+- The shell takes only arguments for the script, as in `sh -s -- --yes`.
+- The web rule decides the download, so the command must be a
+  [recognized fetch](#allow-searches-and-documentation-fetches). `wget` needs
+  `--no-hsts`, and a rule for the `curl` command itself, a `~/.curlrc` or proxy
+  settings can keep web rules from applying.
+
+The `bash -c "$(…)"` and `<(…)` forms ask, and so does a shell inside a group or
+function. The script can still load files from the current folder, as a Python
+`import` does.
+
+The rule trusts whatever the site serves, now and later. Name a path when you
+can. `curl -L` follows redirects to other hosts; to rule that out, add
+`request_fields: {/redirects: {exact: none}}`.
+
+To allow one exact command instead of a site, approve an exact-request rule for
+it. Neither exception overrides a rule that denies one of the commands.
+
+Shield follows the text of the command, so it can't see a download made inside
+a script or container, by another program, or in a PowerShell pipeline such as
+`irm … | iex`, which asks.
+
 ### Environment assignments
 
 A literal `NAME=value COMMAND` and an `env` that only sets literal values or
@@ -1123,6 +1187,7 @@ as `search` above, takes precedence over the pack in either direction, for
 example to ask before a search that could carry project text in its query.
 
 Fetch rules also decide plain `curl` and `wget` downloads in shell commands.
+Allowing a fetch doesn't allow [running it as code](#downloads-run-as-code).
 With the `docs` rule above and a writable project folder,
 `curl -fsS -o guide.html https://docs.example.com/guide` is allowed: Shield
 checks the fetch against web rules and the output file against file rules.

@@ -227,8 +227,12 @@ fn details(rule: &Value) -> Vec<String> {
     ));
     if rule["trust_execution"] == true {
         lines.push(
-            "Trust the code run by matching commands, including their imports and child processes."
-                .into(),
+            if domain == "web" {
+                "Trust code downloaded from matching URLs, so a shell may run it without anyone reading it first."
+            } else {
+                "Trust the code run by matching commands, including their imports and child processes."
+            }
+            .into(),
         );
     }
     if rule["requirements"]

@@ -278,6 +278,14 @@ impl Evaluation {
             return;
         }
         let authored = !self.explanation.guidance.is_empty();
+        // A rule that denies a command decides the request in any form, so it
+        // is named instead of asking for a rewrite.
+        let rule_denies = analysis.operations.iter().any(|operation| {
+            operation.decision == Decision::Deny
+                && operation
+                    .evaluation()
+                    .is_some_and(|evaluation| !evaluation.evaluation().trusted_exec_fallback())
+        });
         let candidates: Vec<_> = analysis
             .operations
             .iter()
@@ -288,6 +296,7 @@ impl Evaluation {
                         operation.coverage,
                         Coverage::OpaqueArguments | Coverage::UnvalidatedFindExec
                     )
+                    || operation.coverage == Coverage::DownloadedCode && !rule_denies
             })
             .filter_map(|operation| {
                 reason(
@@ -467,6 +476,11 @@ fn reason(
             vec!["If the intended executable is known and the container will behave the same, specify it with Docker's --entrypoint option.".into()],
         ),
         C::IndirectExecution => (0,"runs further commands that Shield cannot inspect".into(),vec![run_directly(launcher)]),
+        C::DownloadedCode => (
+            0,
+            "runs downloaded code before anyone can read it".into(),
+            vec!["Download it to a file, read the file, then run it as a separate command. If the user trusts the site, they can add a web rule for it with `trust_execution: true`.".into()],
+        ),
         C::UnvalidatedFindExec => (0, "uses a find command whose child invocation or file inputs Shield could not validate".into(), vec!["List files with `find PATH -type f -print`, then run the intended command directly with explicit file paths, for example `wc -l FILE…`.".into()]),
         C::Partial if launcher.is_some() && unwrapped(operation,operations) => (2,format!("runs its command through `{}`, so the user decides",launcher.unwrap_or_default()),vec![]),
         C::Partial if launcher.is_some() => (0,"runs further commands that Shield cannot inspect".into(),vec![run_directly(launcher)]),

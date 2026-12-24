@@ -326,7 +326,7 @@ fn rule() -> Value {
         json!({"id":{"type":"string","minLength":1,"maxLength":128},"decision":{"enum":["allow","ask","deny"]},"conditions":{"anyOf":[reference("conditions"),reference("historical_conditions")]},"requirements":reference("requirements"),"on_unmet":object(json!({"decision":{"enum":["ask","deny"]},"message":message,"alternatives":alternatives}),&["decision"]),"reason":string(4096),"guidance":reference("guidance"),"agents":agent_outputs(),"expires_at":{"type":"string"},"historical_matcher":reference("historical_matcher"),"historical_normalized":reference("historical_normalized")}),
         &["id", "decision", "conditions"],
     );
-    rule["properties"]["trust_execution"] = json!({"const":true,"description":"Trust the code run by the bounded argv rule without granting host access."});
+    rule["properties"]["trust_execution"] = json!({"const":true,"description":"On a bounded argv rule, trust the code its command runs. On a web fetch rule that names its hosts, trust code from them that is piped straight into a shell or interpreter. Grants no host access."});
     rule["if"] = json!({"required":["historical_normalized"]});
     rule["then"] = json!({"properties":{"conditions":reference("historical_conditions")},"not":{"anyOf":[{"required":["historical_matcher"]},{"required":["requirements"]},{"required":["on_unmet"]},{"required":["guidance"]},{"required":["agents"]}]}});
     rule["else"] = json!({"properties":{"conditions":reference("conditions"),"reason":nonempty(4096),"expires_at":{"type":"string","format":"date-time"}}});

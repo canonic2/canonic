@@ -12,7 +12,7 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         }
         "unsupported-shell" => "The selected shell uses a dialect Shield cannot inspect (unsupported-shell).".into(),
         _ if code == "request-rewrite" || crate::agent_message::rewrite_detail(diagnostics).is_some() =>
-            "The command could not be checked in this form.".into(),
+            "The command cannot run in this form.".into(),
         "policy-deny" => {
             if let Some(detail) = crate::agent_message::location_failure(diagnostics) {
                 detail
@@ -214,7 +214,7 @@ mod tests {
                 reply.reason
             );
             assert!(
-                reply.reason.contains("could not be checked"),
+                reply.reason.contains("cannot run in this form"),
                 "{}",
                 reply.reason
             );

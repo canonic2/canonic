@@ -37,6 +37,9 @@ pub(super) struct State {
     /// The next simple command reads a pipe as its standard input. It is taken
     /// by that command, so nested launches and later commands never inherit it.
     pub(super) stdin_pipe: bool,
+    /// The download feeding the pipe every command here reads unless it
+    /// redirects its input, wrapped and nested launches included.
+    pub(super) stdin_download: Option<super::download::Download>,
 }
 
 #[derive(Clone)]

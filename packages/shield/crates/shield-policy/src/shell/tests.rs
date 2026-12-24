@@ -1,6 +1,7 @@
 use super::*;
 
 mod command_environment;
+mod downloaded_code;
 mod trusted_execution;
 mod trusted_launch;
 
@@ -1568,6 +1569,7 @@ fn curl_launched_fetch_uses_web_policy() {
         direct_node: None,
         root_argv: None,
         trusted_launch_script: false,
+        container: false,
         other_folders: Vec::new(),
         checkpoint: &|| Ok(()),
         context: request.clone(),

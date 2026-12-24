@@ -549,6 +549,7 @@ impl Evaluator {
             && analysis.decision == Decision::Deny
             && !analysis.operations.iter().any(|operation| {
                 operation.decision == Decision::Deny
+                    && operation.coverage != crate::shell::Coverage::DownloadedCode
                     && operation.request().is_none_or(|launched| {
                         launched.executable != request.executable
                             || launched.arguments != request.arguments
@@ -604,7 +605,15 @@ impl Evaluator {
                 true,
             )
         };
-        let analysis = analyze(source)?;
+        let mut analysis = analyze(source)?;
+        // An exact Allow reviewed this whole command, so it also accepts the
+        // download it runs. Every other Deny stays.
+        if value.decision == Decision::Allow
+            && value.explanation.reason == "matched-exact-request"
+            && analysis.refuses_only_downloads()
+        {
+            analysis.decision = Decision::Ask;
+        }
         // Proves that the extracted interpreter command is allowed on its own.
         let allowed_alone = |source: &str| -> Result<bool, Error> {
             // The new tool envelope is unknown. Compare the other exact-match

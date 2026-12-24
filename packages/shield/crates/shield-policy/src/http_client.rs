@@ -80,6 +80,78 @@ fn fetch_slots<'a>(executable: &str, arguments: &[&'a str]) -> Option<Vec<Option
     }
 }
 
+/// Whether an output path is standard output.
+pub(crate) fn prints_to(path: &str) -> bool {
+    matches!(path, "-" | "/dev/stdout" | "/dev/fd/1")
+}
+
+/// Whether a recognized [`fetch`] prints the whole response body and nothing
+/// else: `-w` and `-i` add text, and a header can select part of the body.
+pub(crate) fn prints_only_body(arguments: &[&str]) -> bool {
+    !arguments.iter().any(|argument| {
+        if let Some(option) = argument.strip_prefix("--") {
+            matches!(
+                option,
+                "include" | "head" | "write-out" | "header" | "spider"
+            )
+        } else {
+            argument.starts_with('-') && argument.contains(['i', 'I', 'w', 'H'])
+        }
+    })
+}
+
+/// Whether curl or wget, under any path, prints a response body it downloads.
+/// Unlike [`fetch`], this covers every option: an unknown one is assumed to
+/// leave the output alone.
+pub(crate) fn prints_download(executable: &str, arguments: &[&str]) -> bool {
+    // Short options that take a value, other than the output.
+    let (values, output) = match executable.rsplit('/').next() {
+        Some("curl") => ("AbcCdDeEFhHKmPQrtTuUwxXyYz", 'o'),
+        Some("wget") => ("aABDeiIloPQRtTUwX", 'O'),
+        _ => return false,
+    };
+    let curl = output == 'o';
+    // curl prints unless told otherwise; wget saves a file.
+    let mut prints = curl;
+    let mut position = 0;
+    while let Some(argument) = arguments.get(position) {
+        position += 1;
+        if let Some(option) = argument.strip_prefix("--") {
+            let (name, attached) = option
+                .split_once('=')
+                .map_or((option, None), |(name, value)| (name, Some(value)));
+            if name == if curl { "output" } else { "output-document" } {
+                let value = attached.or_else(|| arguments.get(position).copied());
+                position += usize::from(attached.is_none());
+                prints = value.is_some_and(prints_to);
+            } else if curl && matches!(name, "remote-name" | "remote-name-all") {
+                prints = false;
+            }
+        } else if let Some(flags) = argument.strip_prefix('-') {
+            for (index, flag) in flags.char_indices() {
+                let attached = &flags[index + flag.len_utf8()..];
+                if flag == output {
+                    let value = if attached.is_empty() {
+                        position += 1;
+                        arguments.get(position - 1).copied()
+                    } else {
+                        Some(attached)
+                    };
+                    prints = value.is_some_and(prints_to);
+                    break;
+                }
+                if curl && flag == 'O' {
+                    prints = false;
+                } else if values.contains(flag) {
+                    position += usize::from(attached.is_empty());
+                    break;
+                }
+            }
+        }
+    }
+    prints
+}
+
 /// Whether web rules can decide this program's fetches.
 #[must_use]
 pub fn is_client(executable: &str) -> bool {
