@@ -13,8 +13,11 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+/// Without Unix job control the key is ordinary input: Windows also reports a
+/// character typed with `AltGr` this way.
 pub(super) fn key(event: &Event) -> bool {
-    matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press
+    cfg!(unix)
+        && matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press
         && k.code == KeyCode::Char('z')
         && k.modifiers == (KeyModifiers::CONTROL | KeyModifiers::ALT))
 }

@@ -369,10 +369,35 @@ retains typed file references, and decoding accepts schema 1 paste/image snapsho
 Report read/decode failures with `report_restore_failure`; failed writes retry
 after five seconds while preserving memory. Hosts
 choose storage keys and finish the current Save before honoring Quit.
-`editor_command` resolves supplied VISUAL/EDITOR values; `run_editor` is an
-explicit foreground adapter using a private temporary file. Wrap foreground work
-in `TerminalSession::handoff` and handle operation and reacquisition errors.
-GUI scheduling, process cancellation and real agent integration remain host duties.
+
+Two foreground adapters open the draft in an editor through a private temporary
+file, wait for the editor to exit and remove the file:
+
+- `run_editor` gives a command line to a POSIX shell. `editor_command` resolves
+  supplied VISUAL/EDITOR values for it.
+- `run_editor_program` starts an executable with its arguments directly. Use it on
+  Windows, or wherever the host already has separate arguments. The draft's path
+  is added as the last argument, so spaces in it need no quoting.
+
+```rust,no_run
+use canonic_tui_kit::composer::{EditorRequest, EditorResult, run_editor_program};
+use std::{io, path::Path};
+
+fn edit(request: &EditorRequest) -> io::Result<EditorResult> {
+    let arguments = ["--wait".to_owned()];
+    let drafts = std::env::temp_dir();
+    run_editor_program(request, Path::new("code.cmd"), &arguments, &drafts, 1024 * 1024)
+}
+```
+
+On Windows, name a batch launcher with its extension, such as `code.cmd`. Give an
+editor that returns at once the option that makes it wait, such as `--wait`. An
+editor that exits with an error or saves an empty file returns
+`EditorResult::Failed`, and the draft stays unchanged.
+
+Wrap foreground work in `TerminalSession::handoff` and handle operation and
+reacquisition errors. GUI scheduling, process cancellation and real agent
+integration remain host duties.
 
 ## Multiline editing and focus
 
@@ -866,12 +891,15 @@ leaves the terminal released. Empty idle Composer quit retains its existing
 two-press protection. Externally delivered SIGTSTP follows the same release/stop/
 foreground-return path. Full-screen return repaints at the current window size
 with the same draft, caret and active view. SIGSTOP cannot be intercepted for
-cleanup; use SIGTSTP when requesting suspension externally.
+cleanup; use SIGTSTP when requesting suspension externally. Windows has no job
+control, so there Ctrl-Alt-Z is ordinary input.
 
 On resize the host reserves fresh rows below reflowed content. Old live rows may
 remain as terminal reflow artifacts. Below 20 columns or three live rows, the
-region shows a size warning and ignores confirmation. Starting too small,
-unknown capabilities, pipes or a missing cursor report use numbered plain input;
+region shows a size warning and ignores confirmation. A Windows console needs no
+`TERM`; other terminals must set it, and `TERM=dumb` turns the live region off
+everywhere. Starting too small, unknown capabilities, pipes or a missing cursor
+report use numbered plain input;
 empty input and EOF choose nothing. Plain reviews display supplied scopes;
 questions collect typed answers and require final `send`. Chat without cursor
 control reports its retained draft and ends without sending it. A host without
