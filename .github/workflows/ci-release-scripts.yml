@@ -42,4 +42,5 @@ jobs:
           node --test release/macos/signing.test.mjs release/macos/archive.test.mjs release/linux/sign.test.mjs
           release/windows/signing.test.mjs release/windows/archive.test.mjs
           tools/release/candidate.test.mjs tools/release/install.test.mjs tools/release/cli.test.mjs
+          tools/release/signing-key.test.mjs
           .github/scripts/cli_release_workflow.test.mjs .github/scripts/testrun-qualification.test.mjs
