@@ -455,7 +455,16 @@ queueing. Set client budgets for the calls and queue waits the product supports.
 kill-on-close job assigned at process creation. It returns the root `Child`
 and an `OwnedJob` guard. Retain the guard for as long as the command and its
 descendants may run. This API uses the standard library's command lookup,
-environment and standard streams.
+environment and standard streams. It needs the `owned-command` Cargo feature
+and a nightly toolchain, because the standard library's process attributes are
+unstable:
+
+```sh
+cargo add canonic-process-kit --features owned-command
+```
+
+The two launches below need neither. Use them on stable Rust when you can supply
+an absolute executable and a complete environment.
 
 `launch::spawn_owned_pipe_tree` and `launch::spawn_owned_stdio_tree` are
 Windows-only launches returning `launch::OwnedTree`. Supply a `Command` with an
@@ -508,8 +517,10 @@ block. Embedded NULs and invalid environment names are refused before launch.
 The client reaps it on a dedicated thread while alive; `start_reaped()` returns
 the join handle when the caller needs its exit result. An OS registration owns
 the manager when `Service` activates it; registration/removal stay with the
-product. Linux activation may need a custom `Launcher` that explicitly supplies
-the user's session-bus environment; none is inherited automatically.
+product. The registration supplies the manager's environment; none of the
+client's variables reach it. On Linux, activation reaches your systemd user
+manager through `/run/user/<uid>`; implement `Launcher` yourself if that
+manager uses another runtime directory.
 
 `Service` has `Launchd(String)`, `Systemd(String)` and `ScheduledTask(String)`
 variants. Activating a variant on a different platform returns `Unsupported`.

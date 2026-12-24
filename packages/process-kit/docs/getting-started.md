@@ -6,7 +6,8 @@ echo request and prints the reply.
 ## Before you begin
 
 You need Rust 1.102 or newer on macOS, Linux or Windows 10 version 1803 or
-later, and a Rust application named `acme`.
+later, and a Rust application named `acme`. Until Rust 1.102 reaches the stable
+channel, build with a nightly toolchain such as `nightly-2026-11-09`.
 
 ## 1. Add the library
 

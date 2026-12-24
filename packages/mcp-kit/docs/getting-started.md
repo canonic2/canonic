@@ -4,7 +4,9 @@ Build an MCP server that offers one tool, `acme_status`, over stdio.
 
 ## Before you begin
 
-You need Rust 1.102 or newer and a Rust package for the server.
+You need Rust 1.102 or newer and a Rust package for the server. Until Rust 1.102
+reaches the stable channel, build with a nightly toolchain such as
+`nightly-2026-11-09`.
 
 ## 1. Add the library
 

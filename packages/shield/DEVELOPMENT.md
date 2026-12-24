@@ -209,7 +209,7 @@ powershell -NoProfile -File scripts/build-windows.ps1 -Architecture arm64
 
 An x64 Windows host can cross-build ARM64; it does not need to run the ARM64
 executable. Native ARM64 development hosts can use an ARM64 developer terminal.
-Both builds include MCP Kit, Registry Kit and TUI Kit. Process Kit is not used.
+Both builds include MCP Kit, Process Kit, Registry Kit and TUI Kit.
 
 The outputs are `target/x86_64-pc-windows-msvc/release/shield.exe` and
 `target/aarch64-pc-windows-msvc/release/shield.exe`, respectively. The checked-in

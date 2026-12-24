@@ -9,6 +9,11 @@ description = "Per-user background process lifetime, local IPC and detached star
 repository = "https://github.com/canonic2/canonic"
 include = ["/src", "/tests", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
+[features]
+# Windows `launch::spawn_owned_command`. It uses an unstable standard-library
+# API, so enabling it requires a nightly toolchain on Windows.
+owned-command = []
+
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

@@ -11,7 +11,8 @@ cargo add canonic-mcp-kit --features worker-process
 cargo add canonic-process-kit
 ```
 
-The API is available on macOS, Linux and Windows. Your native process adapter
+The API is available on macOS, Linux and Windows. On Windows, Process Kit 0.11
+needs a nightly toolchain; `nightly-2026-11-09` is known to work. Your native process adapter
 owns executable authentication, private channel I/O, frontend-death detection
 and exact process cleanup. The library supplies the MCP/controller composition;
 it does not supply a universal process launcher or resource migration service.

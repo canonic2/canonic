@@ -11,7 +11,12 @@ supplies the request handler and decides which resources keep the manager alive.
 
 Process Kit is published on crates.io as `canonic-process-kit`. It supports
 macOS, Linux and Windows 10 version 1803 or later, and requires Rust 1.102 or
-newer.
+newer. Until Rust 1.102 reaches the stable channel, build with a nightly
+toolchain; `nightly-2026-11-09` is known to work on every supported platform.
+
+On Windows, the optional `owned-command` feature uses an unstable
+standard-library API, so it needs nightly whatever the Rust version. Everything
+else in the library uses stable APIs.
 
 Add the library and `serde_json`, which carries request and reply bodies in the
 manager/client example:

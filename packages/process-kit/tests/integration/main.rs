@@ -12,6 +12,7 @@ mod generations;
 mod lifecycle;
 mod processes;
 mod recovery;
+mod services;
 mod transfer;
 mod transport;
 mod upgrades;

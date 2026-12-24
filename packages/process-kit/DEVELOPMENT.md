@@ -23,5 +23,19 @@ Run `cargo sweep` on its own, to free space, while no build or test run uses
 These commands are independent. Tests use one integration binary, temporary
 Acme roots, real sockets and locks, and the test binary itself for process
 fixtures. Socket/process/signal tests require host access when sandboxed.
-Preserve Cargo caches. Never use default user roots, real login registrations
-or another user's resources in tests.
+Preserve Cargo caches. Never use default user roots, a product's login
+registrations or another user's resources in tests.
+
+`services::registered_service_starts_a_ready_manager_and_leaves_no_registration`
+checks activation through the host's real service manager: launchd, a systemd
+user manager or Task Scheduler. It is ignored by default because it creates a
+registration in your login. The registration has a unique name, points at a
+temporary root and is removed when the test ends:
+
+```sh
+cargo nextest run --locked --all-features --test integration --run-ignored only 'services::'
+```
+
+The `owned-command` feature holds the only code that uses an unstable
+standard-library API. Keep unstable APIs out of the default features, so
+applications can build the library with stable Rust.
