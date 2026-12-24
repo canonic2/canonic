@@ -272,6 +272,14 @@ fn transfer_quiescence_resumes_or_retires_the_real_driver_without_drain_cleanup(
     });
     fixtures::ready(&root);
     for action in ["prepare", "abort", "prepare", "commit"] {
+        if action == "commit" {
+            // A client can read its reply before the worker releases the
+            // request's permit, and commit refuses until that work settles.
+            fixtures::wait(|| {
+                let fence = handler.fence.lock().unwrap();
+                fence.as_ref().unwrap().ready().then_some(())
+            });
+        }
         let reply = canonic_process_kit::client::control(
             &root,
             &fixtures::control(&root, action),
