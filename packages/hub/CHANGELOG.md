@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.93.0
+
+- Configure OpenCode 1 and 2 with the same project setup. Hub preserves existing OpenCode 2 server definitions and reports naming conflicts before writing changes.
+- Publish the Shield integration for OpenCode 2 and verify the bundled plugin digest during setup.
+
 ## 0.92.0
 
 - Breaking change: `hub proxy` requires TLS 1.3 with X25519MLKEM768 hybrid key exchange for the controller and edge. The hosted service supports it. If you run your own proxy, enable that group at each TLS terminator before upgrading Hub.
