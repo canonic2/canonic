@@ -84,6 +84,7 @@ impl State {
             // A different PWD may be stale or name this folder through a link.
             aliased: logical.is_none() && (reported.is_some() || spelling.is_some()),
             logical: logical.cloned(),
+            after_failed_cd: false,
         });
         // Shells set IFS at startup rather than importing it from the environment.
         state
@@ -312,6 +313,25 @@ pub(super) fn taint(node: &Node, state: &mut State) {
 /// [`changes_files`] judges commands by name, which a function can shadow.
 pub(super) fn may_change_files(node: &Node, state: &State) -> bool {
     !state.functions.is_empty() || changes_files(node)
+}
+
+/// Whether `node` is one command that only reads files or prints text, so
+/// running it in an unexpected folder changes nothing.
+pub(super) fn only_reads(node: &Node, state: &State) -> bool {
+    let Node::Command { words, .. } = node else {
+        return false;
+    };
+    let Some(name) = words.first().and_then(|word| word.literal.as_deref()) else {
+        return false;
+    };
+    let literals: Option<Vec<_>> = words[1..].iter().map(|word| word.literal.clone()).collect();
+    let reads = matches!(name, ":" | "true" | "false" | "pwd" | "echo")
+        || crate::location::inspects_only(name, literals.as_deref())
+        || literals.is_some_and(|literals| {
+            let arguments: Vec<_> = literals.iter().map(String::as_str).collect();
+            crate::location::text_read_only(name, &arguments)
+        });
+    reads && !state.environment_unknown && !may_change_files(node, state)
 }
 
 /// Whether running `node` may create, link, rename or remove a file. Unknown

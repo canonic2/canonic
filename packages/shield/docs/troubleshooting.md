@@ -381,7 +381,9 @@ check it. This applies to the paths you name. Searching or listing a folder that
 exists is decided the same way after another command that changes files as on its
 own. When the refusal says an earlier `cd` can fail, the path exists in only
 some of the folders the read may run in: join the two with `&&`, or use an
-absolute path.
+absolute path. When it says a `cd` names a folder that does not exist, check the
+folder it was resolved from: the shell may already be inside the folder you
+named, so drop the `cd` or use an absolute path.
 
 `grep` without `-r` and `nl` on a directory read none of the files inside it,
 so Shield decides them like other permitted reads and the command reports the

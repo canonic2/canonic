@@ -398,9 +398,106 @@ fn sequential_cd_keeps_success_and_failure_directories_separate() {
                 .all(|operation| operation["context"]["cwd_known"] == true)
         );
     }
+    for source in ["cd ./missing; acme read", "cd ./missing\nacme read"] {
+        let value = analyze(source, root.path());
+        assert!(
+            commands(&value, "acme")
+                .iter()
+                .all(|run| run["context"]["cwd_known"] == false),
+            "{source}: {value}"
+        );
+        assert_ne!(value["decision"], "allow", "{source}: {value}");
+    }
     let failed = analyze("cd ./missing || acme read", root.path());
     assert_eq!(commands(&failed, "acme")[0]["cwd"], base.to_str().unwrap());
     assert_eq!(commands(&failed, "acme")[0]["context"]["cwd_known"], false);
+}
+
+#[test]
+fn a_missing_project_folder_is_where_the_joined_commands_run() {
+    let root = fixture();
+    let base = root.path().canonicalize().unwrap();
+    let value = analyze("cd ./missing/deep && printf x > t.txt", root.path());
+    assert_eq!(value["decision"], "allow", "{value}");
+    assert_eq!(
+        commands(&value, "printf")[0]["cwd"],
+        base.join("missing/deep").to_str().unwrap(),
+        "{value}"
+    );
+    // The folder's own location rules still apply.
+    let value = analyze("cd ./missing && acme read", root.path());
+    assert_eq!(value["decision"], "deny", "{value}");
+    // A file, a folder outside the project, and a name `..` could give a second
+    // meaning are not such folders.
+    let outside = fixture();
+    let outside = outside.path().canonicalize().unwrap();
+    for source in [
+        "cd ./note.txt && printf x > t.txt".to_owned(),
+        "cd ./missing/../other && printf x > t.txt".into(),
+        format!(
+            "cd '{}' && printf x > t.txt",
+            outside.join("missing").display()
+        ),
+    ] {
+        let value = analyze(&source, root.path());
+        assert_ne!(value["decision"], "allow", "{source}: {value}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_folder_behind_a_link_out_of_the_project_stays_unresolved() {
+    let root = fixture();
+    let outside = fixture();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("out")).unwrap();
+    std::os::unix::fs::symlink("nowhere", root.path().join("dangling")).unwrap();
+    for source in [
+        "cd ./out/missing && printf x > t.txt",
+        "cd ./dangling && printf x > t.txt",
+    ] {
+        let value = analyze(source, root.path());
+        assert_ne!(value["decision"], "allow", "{source}: {value}");
+    }
+}
+
+#[test]
+fn reads_after_a_cd_to_an_existing_folder_are_checked_only_there() {
+    let root = fixture();
+    let base = root.path().canonicalize().unwrap();
+    let sub = base.join("sub");
+    let folders = |source: &str, name: &str| -> Vec<_> {
+        let value = analyze(source, root.path());
+        commands(&value, name)
+            .iter()
+            .map(|run| Path::new(run["cwd"].as_str().unwrap()).to_path_buf())
+            .collect()
+    };
+    for (source, name) in [
+        ("cd ./sub; cat note.txt", "cat"),
+        ("cd ./sub\nsed -n 1,5p note.txt", "sed"),
+        ("cd ./sub; cat note.txt 2>/dev/null", "cat"),
+        ("cd ./sub; echo start; cat note.txt", "cat"),
+    ] {
+        assert_eq!(
+            folders(source, name),
+            std::slice::from_ref(&sub),
+            "{source}"
+        );
+    }
+    // Both folders matter when the command changes something, when the shell
+    // got there because something failed, or after a skipped read.
+    for (source, name) in [
+        ("cd ./sub; cat note.txt > copy.txt", "cat"),
+        ("cd ./sub; sed -i s/a/b/ note.txt", "sed"),
+        ("cd ./sub || cat note.txt", "cat"),
+        ("! cd ./sub && cat note.txt", "cat"),
+        ("cd ./sub; cat note.txt; acme read", "acme"),
+    ] {
+        let mut actual = folders(source, name);
+        actual.sort();
+        actual.dedup();
+        assert_eq!(actual, [base.clone(), sub.clone()], "{source}");
+    }
 }
 
 #[test]
@@ -1104,14 +1201,17 @@ fn cd_into_a_folder_created_earlier_in_the_command_resolves_through_its_parent()
         base.join("fresh").to_str().unwrap(),
         "{value}"
     );
-    // A missing folder without an earlier `mkdir`, one an earlier link may
+    // A missing folder after another file change, one an earlier link may
     // have created (also with unresolved operands, in a heredoc substitution
     // or on another branch), a dangling link with or without a trailing
     // separator, a file ancestor, a logical `..` that Bash may retry
     // physically, and `..` below a missing folder all stay unresolved.
     let target = outside.path().to_str().unwrap();
     for source in [
-        format!("cd '{}' && printf x > t.sh", new.to_str().unwrap()),
+        format!(
+            "printf x > made.txt; cd '{}' && printf x > t.sh",
+            new.to_str().unwrap()
+        ),
         format!("mkdir -p x && ln -s '{target}' made && cd made && printf x > t.sh"),
         format!(
             "mkdir -p x && ln -s '{target}'\"${{RANDOM:0:0}}\" made && cd made && printf x > t.sh"

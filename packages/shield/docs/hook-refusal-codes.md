@@ -166,7 +166,8 @@ inspect or change the relevant settings.
 
 A shell redirect names a relative or unresolved path at a point where Shield
 could not resolve the shell's working folder, so its target is unknown. For
-example, after a `cd` into a folder that does not exist yet, `cd -` without a
+example, after `;` following a `cd` into a folder that does not exist, after a
+`cd` into a missing folder outside the project, `cd -` without a
 known previous folder, `cd` through `CDPATH`, or a `cd` after a command that may
 have moved or linked folders. Use an absolute literal path, or create the folder
 in an earlier command. A `cd` into a folder that only an earlier `mkdir` in the

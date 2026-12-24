@@ -2,7 +2,7 @@
 use super::structure::Node;
 use super::{
     Analysis, Coverage, Data, Decision, Dialect, Error, LiteralLaunch, Operation, State, bindings,
-    control, may_change_files, positional_words, redirection, structure, taint,
+    control, may_change_files, only_reads, positional_words, redirection, structure, taint,
 };
 
 impl Analysis<'_> {
@@ -16,6 +16,11 @@ impl Analysis<'_> {
             && !state.cwd_unknown
             && state.cwd_paths.len() > 1
         {
+            let unlikely = if only_reads(node, state) {
+                state.take_unlikely_folders()
+            } else {
+                super::cwd::Set::default()
+            };
             let mut joined: Option<State> = None;
             let mut decision = Decision::Allow;
             for directory in &state.cwd_paths {
@@ -28,8 +33,14 @@ impl Analysis<'_> {
                     .map(|other| other.physical.clone().into())
                     .collect();
                 let enclosing = std::mem::replace(&mut self.other_folders, others);
+                let start = self.operations.len();
                 let visited = self.visit(node, &mut branch, depth);
                 self.other_folders = enclosing;
+                if directory.after_failed_cd {
+                    for operation in &mut self.operations[start..] {
+                        operation.after_failed_cd = true;
+                    }
+                }
                 decision = decision.max(visited?);
                 if let Some(joined) = &mut joined {
                     joined.join(&branch);
@@ -40,6 +51,7 @@ impl Analysis<'_> {
             if let Some(joined) = joined {
                 *state = joined;
             }
+            state.restore_folders(&unlikely);
             return Ok(decision);
         }
         let previous = self.context.cwd.clone();
@@ -161,6 +173,7 @@ impl Analysis<'_> {
             Node::Decorated { operator, body } if operator == "!" => {
                 let decision = self.visit(body, state, depth + 1)?;
                 std::mem::swap(&mut state.cwd_success, &mut state.cwd_failure);
+                state.expect_failed_cd();
                 Ok(decision)
             }
             Node::Decorated { operator, body } if operator.starts_with("coproc") => {
@@ -205,6 +218,7 @@ impl Analysis<'_> {
                 let a = self.visit(condition, state, depth + 1)?;
                 let mut yes_state = state.outcome(true);
                 let mut no_state = state.outcome(false);
+                no_state.expect_failed_cd();
                 let b = self.visit(yes, &mut yes_state, depth + 1)?;
                 let c = if let Some(no) = no {
                     self.visit(no, &mut no_state, depth + 1)?
@@ -274,6 +288,9 @@ impl Analysis<'_> {
             let success = operator == "&&";
             let skipped = state.outcome(!success);
             let mut branch = state.outcome(success);
+            if !success {
+                branch.expect_failed_cd();
+            }
             let b = self.visit(right, &mut branch, depth + 1)?;
             let mut combined = skipped.clone();
             combined.join(&branch);

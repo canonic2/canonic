@@ -349,7 +349,13 @@ directory by default. A reported nonempty `CDPATH` or source-level environment
 change retains unresolved handling for directory search; `./` targets bypass
 that search. Unreported shell-local directory-search settings are outside the
 shell preview contract.
-`||` retains the failure directory, and `;` checks both possibilities. Logical
+`||` retains the failure directory. After `;` or a new line, a command that only
+reads is checked from the folder `cd` changes to when that folder exists, and
+any other command is checked from both folders, because it would run even if the
+`cd` failed. A `cd` to a project folder that does not exist yet can run, and
+commands joined to it with `&&` are checked as if they ran there. After `;` or
+`||` they need approval, and the message names the folder the `cd` was resolved
+from. Logical
 and physical `-L`/`-P` behavior follows observed symlinks. A plain `cd ../..`
 resolves when both give the same folder; after a `cd` through a link they can
 differ, so use an absolute path there. Unknown environment,

@@ -140,7 +140,9 @@ impl Report {
             || self.operations.iter().any(|operation| {
                 matches!(
                     operation.coverage,
-                    Coverage::UnchangedWorkingDirectory | Coverage::ObservedWorkingDirectoryChange
+                    Coverage::UnchangedWorkingDirectory
+                        | Coverage::ObservedWorkingDirectoryChange
+                        | Coverage::MissingWorkingDirectoryChange
                 )
             })
         {
@@ -453,6 +455,8 @@ pub(crate) enum Coverage {
     BackgroundJobKill,
     UnchangedWorkingDirectory,
     ObservedWorkingDirectoryChange,
+    /// The folder does not exist, so the `cd` fails unless something creates it.
+    MissingWorkingDirectoryChange,
     ResolvedControlTransfer,
     Partial,
     LiteralArgv,
@@ -493,6 +497,10 @@ pub(crate) struct Operation {
     private_input: bool,
     /// The command prints what it downloads where its reader can receive it.
     pub(super) prints_download: bool,
+    /// The command is a `cd` whose folder does not exist.
+    pub(crate) missing_folder: Option<super::cwd::MissingFolder>,
+    /// The check covers the folder the command runs in if an earlier `cd` fails.
+    pub(crate) after_failed_cd: bool,
 }
 impl Operation {
     pub(super) fn new(coverage: Coverage, decision: Decision, data: Data) -> Self {
@@ -511,6 +519,8 @@ impl Operation {
             data,
             private_input: false,
             prints_download,
+            missing_folder: None,
+            after_failed_cd: false,
         }
     }
     /// Replaces what the known arguments alone suggest.
@@ -697,7 +707,11 @@ impl Operation {
                 | Invocation::Kill { context, .. } => context.cwd_unknown_from_cd,
                 Invocation::Foreign { .. } => false,
             },
-            Data::File { context, .. } => context.cwd_unknown_from_cd,
+            Data::File { context, .. }
+            | Data::Redirection {
+                context: Some(context),
+                ..
+            } => context.cwd_unknown_from_cd,
             _ => false,
         }
     }

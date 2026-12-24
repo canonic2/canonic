@@ -42,6 +42,12 @@ impl Directories {
     }
 }
 
+/// Whether a shell can change to this existing folder: looking up `.` needs
+/// the same search permission.
+pub(crate) fn enterable(folder: &str) -> bool {
+    std::fs::metadata(Path::new(folder).join(".")).is_ok()
+}
+
 /// Canonicalizes an existing directory, or resolves a missing tail through
 /// its nearest existing ancestor when allowed. Refuses dangling symlinks,
 /// unreadable or non-directory ancestors, and `..` below a missing component.
