@@ -150,7 +150,14 @@ A workflow that calls a shared release workflow passes the key on with
 
 Use Node 24.6 or newer with ML-DSA-65. Set `CANONIC_RELEASE_ML_DSA_PUBLIC_KEY`
 to the path of an independently reviewed public SPKI PEM. Only the signer
-needs `CANONIC_RELEASE_ML_DSA_PRIVATE_KEY`, the path to the signing key.
+needs a private key. Set either `CANONIC_RELEASE_ML_DSA_PRIVATE_KEY` to a
+PEM path or `CANONIC_RELEASE_ML_DSA_PRIVATE_KEY_REF` to a [1Password file
+reference](https://developer.1password.com/docs/cli/secret-reference-syntax/)
+such as `op://Vault/item-id/release.pem`. Set `CANONIC_ML_DSA_OP_ACCOUNT`
+to select an account if needed. For references in a trusted local `.env`,
+use `node --env-file=.env tools/release/manifest.mjs sign PRODUCT VERSION TARGET FILE REVIEWED_SHA256`.
+The signer reads the file through `op read` in memory. Never expand the
+whole file with `op run` or put private PEM contents in the environment.
 Keep release signing separate from registry signing.
 
 Run `node tools/release/manifest.mjs sign PRODUCT VERSION TARGET FILE REVIEWED_SHA256`
