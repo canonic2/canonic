@@ -29,8 +29,9 @@ pub fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Option<Stri
 }
 
 /// Run a configured editor after the host releases its terminal lease.
-/// The command is trusted host configuration interpreted by the supplied shell;
-/// the temporary path is passed as a separate argument, never interpolated.
+/// The command is trusted host configuration interpreted by the supplied POSIX
+/// shell; the temporary path is passed as a separate argument, never interpolated.
+/// Use [`run_editor_program`] where there is no POSIX shell, as on Windows.
 /// The host owns cancellation/GUI scheduling; this foreground helper waits for exit.
 /// # Errors
 /// Returns temp-file, spawn, wait or read errors. Owned temporary files are cleaned up.
@@ -46,6 +47,41 @@ pub fn run_editor(
             "No VISUAL or EDITOR configured".into(),
         ));
     }
+    let mut editor = Command::new(shell);
+    editor
+        .arg("-c")
+        .arg(format!("{command} \"$1\""))
+        .arg("canonic-editor");
+    edit(request, editor, directory, limit)
+}
+
+/// Run an editor executable without a shell, after the host releases its terminal
+/// lease. The arguments are passed as given, followed by the temporary path as one
+/// more argument, so spaces need no quoting. On Windows, name a batch launcher with
+/// its extension, such as `code.cmd`.
+/// The host owns cancellation/GUI scheduling; this foreground helper waits for exit,
+/// so give an editor that returns at once the option that makes it wait.
+/// # Errors
+/// Returns temp-file, spawn, wait or read errors. Owned temporary files are cleaned up.
+pub fn run_editor_program(
+    request: &EditorRequest,
+    program: &Path,
+    arguments: &[String],
+    directory: &Path,
+    limit: usize,
+) -> io::Result<EditorResult> {
+    let mut editor = Command::new(program);
+    editor.args(arguments);
+    edit(request, editor, directory, limit)
+}
+
+/// Hand the draft to `editor` in an owned temporary file, passed as its last argument.
+fn edit(
+    request: &EditorRequest,
+    mut editor: Command,
+    directory: &Path,
+    limit: usize,
+) -> io::Result<EditorResult> {
     let path = directory.join(format!(
         "canonic-composer-{}-{}.txt",
         std::process::id(),
@@ -65,12 +101,7 @@ pub fn run_editor(
         // Closing makes the bytes visible to the editor process. The file is a
         // short-lived handoff, not durable state, so it receives no storage flush.
         drop(file);
-        let status = Command::new(shell)
-            .arg("-c")
-            .arg(format!("{command} \"$1\""))
-            .arg("canonic-editor")
-            .arg(&path)
-            .status()?;
+        let status = editor.arg(&path).status()?;
         if !status.success() {
             return Ok(EditorResult::Failed(format!("Editor exited with {status}")));
         }

@@ -12,10 +12,7 @@ mod suspend;
 pub use guided::{Check, Checkpoint, Host, Outcome, PickerPrompt, Question, Reply};
 
 fn open(height: u16) -> io::Result<InlineSession> {
-    let term = std::env::var("TERM").unwrap_or_default();
-    // Windows consoles expose cursor operations through the native API and
-    // normally have no TERM. Lease acquisition verifies the actual console.
-    if (term.is_empty() && !cfg!(windows)) || term == "dumb" {
+    if !super::cursor_capable() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "interactive TUI requires a cursor-capable TERM",

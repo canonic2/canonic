@@ -1,6 +1,7 @@
 //! Owns one interactive terminal lease and restores its modes on drop or unwinding.
 
 mod inline;
+mod input;
 pub mod profile;
 pub mod prompts;
 pub use inline::{Capabilities, InlineOptions, InlineSession, PausedInline};
@@ -11,7 +12,7 @@ use crossterm::event::{
 };
 use crossterm::{
     cursor::{Hide, Show},
-    event::{self, DisableBracketedPaste, EnableBracketedPaste, Event},
+    event::{DisableBracketedPaste, EnableBracketedPaste, Event},
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -27,6 +28,13 @@ use std::{
 /// Returns the platform error when dimensions are unavailable.
 pub fn terminal_size() -> io::Result<(u16, u16)> {
     terminal::size()
+}
+
+/// Whether the environment allows cursor control. Windows consoles normally have no
+/// TERM and expose cursor operations natively; acquiring a lease checks the console.
+pub(crate) fn cursor_capable() -> bool {
+    let term = std::env::var("TERM").unwrap_or_default();
+    term != "dumb" && (cfg!(windows) || !term.is_empty())
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -131,6 +139,7 @@ impl TerminalSession {
             // Crossterm caches ANSI support for the process. Enable VT on each
             // lease, including after a handoff restored a non-VT baseline.
             winapi_util::console::set_mode(io::stdout(), output | 0x0004)?;
+            input::forget_held_keys();
         }
         terminal::enable_raw_mode()?;
         session.raw = true;
@@ -171,11 +180,7 @@ impl TerminalSession {
         if self.held.is_none() {
             return Err(io::Error::other("Terminal is closed"));
         }
-        if event::poll(timeout)? {
-            event::read().map(Some)
-        } else {
-            Ok(None)
-        }
+        input::poll(timeout)
     }
     /// Explicitly restore the lease, reporting mode and output errors.
     /// # Errors

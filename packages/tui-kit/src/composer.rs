@@ -14,7 +14,7 @@ pub use paste_burst::PasteBurst;
 mod saved;
 mod work;
 pub use completion::{CompletionItem, CompletionKind, CompletionRequest};
-pub use editor_host::{editor_command, run_editor};
+pub use editor_host::{editor_command, run_editor, run_editor_program};
 pub use handoff::{EditorRequest, EditorResult};
 pub use history::HistoryEntry;
 pub use lifecycle::{InputMode, Intent, QueueSummary};

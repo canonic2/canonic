@@ -1,11 +1,64 @@
 //! Verifies storage decoding, real editor processes and native terminal handoff.
 
-use canonic_tui_kit::composer::{Composer, SavedComposer};
+use canonic_tui_kit::composer::{Composer, EditorResult, SavedComposer, run_editor_program};
 #[cfg(unix)]
 use canonic_tui_kit::{
-    composer::{EditorResult, editor_command, run_editor},
+    composer::{editor_command, run_editor},
     runtime::TerminalSession,
 };
+
+/// Arguments that make this test executable act as an editor.
+pub(super) fn editor_arguments(mode: &str) -> [String; 4] {
+    [
+        "--exact",
+        "composer_host::editor_fixture",
+        "--ignored",
+        mode,
+    ]
+    .map(String::from)
+}
+
+#[test]
+#[ignore = "owned editor subprocess of the direct launcher tests"]
+fn editor_fixture() {
+    let arguments: Vec<_> = std::env::args().collect();
+    let [.., mode, path] = arguments.as_slice() else {
+        panic!("editor arguments: {arguments:?}");
+    };
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "original");
+    assert_eq!(mode, "save", "simulated editor failure");
+    std::fs::write(path, "returned\r\ntext").unwrap();
+}
+
+#[test]
+fn direct_editor_launcher_passes_the_draft_path_and_cleans_success_and_failure() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let directory = root.path().join("Acme drafts");
+    std::fs::create_dir(&directory).unwrap();
+    let editor = std::env::current_exe().unwrap();
+    let mut c = Composer::default();
+    c.set_text("original");
+    let request = c.begin_editor("test editor").unwrap();
+    let run = |program: &std::path::Path, mode: &str| {
+        let result = run_editor_program(
+            &request,
+            program,
+            &editor_arguments(mode),
+            &directory,
+            65_536,
+        );
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
+        result
+    };
+    assert!(run(&root.path().join("missing editor"), "save").is_err());
+    assert!(matches!(
+        run(&editor, "fail").unwrap(),
+        EditorResult::Failed(_)
+    ));
+    let returned = run(&editor, "save").unwrap();
+    assert!(c.finish_editor(&request.ticket, returned));
+    assert_eq!(c.editor().text(), "returned\ntext");
+}
 
 #[test]
 fn storage_round_trip_retains_pastes_and_rejects_truncation_and_unknown_schema() {

@@ -150,11 +150,9 @@ fn measured(demo: &InlineDemo, p: Presentation) -> u16 {
     demo.height(width, p)
 }
 fn open(demo: &InlineDemo, p: Presentation) -> io::Result<InlineSession> {
-    let term = std::env::var("TERM").unwrap_or_default();
     let capable = io::stdin().is_terminal()
         && io::stdout().is_terminal()
-        && term != "dumb"
-        && !term.is_empty()
+        && crate::runtime::cursor_capable()
         && !demo.plain();
     InlineSession::open(InlineOptions {
         height: measured(demo, p),

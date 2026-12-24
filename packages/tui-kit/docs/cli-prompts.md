@@ -112,9 +112,35 @@ They still use the shared components' keyboard and presentation contracts.
 The callback receives the current `InlineSession`; it can pause/resume that
 lease or return `io::ErrorKind::Interrupted` to cancel. It must restore any lease
 it consumes on failure and must not acquire a second one. The shared host adds
-no process signal handlers. Ordinary keyboard suspension releases modes and
+no process signal handlers. On Unix, keyboard suspension releases modes and
 retains component state; Ctrl-Alt-Z suspends, and plain Ctrl-Z does so where it
-is not editor undo.
+is not editor undo. Windows has no job control, so neither key suspends there.
+
+## Paste and symbols on Windows
+
+Windows consoles deliver a paste as separate key presses. `TerminalSession::poll`
+and `InlineSession::poll` combine keys that arrive together into one
+`Event::Paste`, so a line break pasted with other text doesn't confirm a prompt.
+Four or more characters form a paste, and so does any line break that arrives
+with other text. A paste that holds nothing but one line break looks the same as
+Enter and acts like it. On an overloaded computer, a pasted line break can also
+arrive too late to be recognized as part of its paste.
+
+A program that types into your prompts, such as a console test, must send Enter,
+Space and choice digits separately from text. Wait until the prompt has drawn the
+previous keys before sending the next ones; a fixed pause can be too short on a
+busy computer. Otherwise they become part of the pasted text. The same happens to
+an Enter typed while your application is too busy to read input; the prompt stays
+open and a second Enter confirms.
+
+A long paste can take several polls to arrive. `poll` returns `None` in the
+meantime, so your application can keep redrawing. While keys arrive, `poll` can
+take up to about 50 milliseconds longer than its timeout.
+
+Symbols and letters outside ASCII that are typed as Alt codes, such as `€` with
+Alt+0128, arrive as ordinary character presses. ASCII characters and separate
+accents such as `´` are ignored when typed that way, because they can't be told
+apart from keys that an input method or a dead key already used.
 
 If a checkpoint consumes the lease and returns an error, it also owns any final
 settled line. The host cannot print that line after losing the lease.

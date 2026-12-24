@@ -231,6 +231,7 @@ struct Console {
     master: Option<Box<dyn MasterPty + Send>>,
     writer: Option<Box<dyn Write + Send>>,
     reader: Option<JoinHandle<()>>,
+    output: Arc<Mutex<Vec<u8>>>,
 }
 impl Console {
     fn start(root: &Path, args: &[&str], expected: i32) -> (Self, Arc<Mutex<Vec<u8>>>) {
@@ -292,15 +293,57 @@ impl Console {
                 master: Some(pair.master),
                 writer: Some(writer),
                 reader: Some(reader),
+                output: output.clone(),
             },
             output,
         )
     }
 
+    fn drawn(&self) -> usize {
+        self.output.lock().expect("captured output").len()
+    }
+
+    /// Wait until the program has drawn its response to `keys`, or a few seconds for
+    /// keys that change nothing. A busy machine can hold it up longer than any fixed
+    /// pause, and can deliver long text in pieces, so the end of the text must show.
+    fn settle(&self, drawn: usize, keys: &[u8]) {
+        let end = keys
+            .last_chunk::<3>()
+            .filter(|end| end.iter().all(u8::is_ascii_graphic));
+        let limit = Duration::from_secs(if end.is_some() { 10 } else { 3 });
+        let deadline = Instant::now() + limit;
+        let (mut length, mut quiet) = (drawn, Instant::now());
+        let mut shown = end.is_none();
+        while Instant::now() < deadline
+            && (length == drawn || !shown || quiet.elapsed() < Duration::from_millis(150))
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            let output = self.output.lock().expect("captured output");
+            if output.len() != length {
+                (length, quiet) = (output.len(), Instant::now());
+                shown = end.is_none_or(|end| output[drawn..].windows(3).any(|text| text == end));
+            }
+        }
+    }
+
+    /// Send Enter, Space and a leading choice digit apart from other keys, as a
+    /// person types them. Prompts treat keys that arrive together as a paste, which
+    /// chooses and confirms nothing.
     fn send(&mut self, keys: &[u8]) {
-        let writer = self.writer.as_mut().expect("retained console writer");
-        writer.write_all(keys).expect("send console input");
-        writer.flush().expect("flush console input");
+        let digit = usize::from(keys.first().is_some_and(u8::is_ascii_digit));
+        let (choice, rest) = keys.split_at(digit);
+        let alone = |key: &u8| matches!(key, b'\r' | b' ');
+        let parts = std::iter::once(choice).chain(rest.chunk_by(|a, b| !alone(a) && !alone(b)));
+        let mut previous = None;
+        for keys in parts.filter(|part| !part.is_empty()) {
+            if let Some((drawn, sent)) = previous {
+                self.settle(drawn, sent);
+            }
+            previous = Some((self.drawn(), keys));
+            let writer = self.writer.as_mut().expect("retained console writer");
+            writer.write_all(keys).expect("send console input");
+            writer.flush().expect("flush console input");
+        }
     }
 
     fn finish_capture(&mut self) {
@@ -393,18 +436,7 @@ pub(super) fn run(root: &Path, args: &[&str], steps: &[(&str, &[u8])], expected:
                 fs::write(root.join("console-break-request"), "break")
                     .expect("request console break");
             } else {
-                console
-                    .writer
-                    .as_mut()
-                    .expect("retained console writer")
-                    .write_all(keys)
-                    .expect("send prompt response");
-                console
-                    .writer
-                    .as_mut()
-                    .expect("retained console writer")
-                    .flush()
-                    .expect("flush prompt response");
+                console.send(keys);
             }
             step += 1;
             frame_start = bytes.len();
@@ -483,10 +515,9 @@ fn windows_rule_editor_preserves_json_altgr_and_unicode_text() {
     let root = assert_fs::TempDir::new().unwrap();
     let initialized = super::operator::interactive(&root, &["init"], "yes\n");
     assert_eq!(initialized["code"], 0, "{initialized}");
-    // Letters only: Windows sends a symbol the keyboard lacks, such as `€`, as
-    // an Alt code, which text fields drop.
-    let arguments = serde_json::json!(["[Acme]", "{scope}", "@acme", "Ж", "Ω"]);
-    let reason = "Inspect Acme Ж Ω";
+    // Windows sends a symbol the keyboard lacks, such as `€`, as an Alt code.
+    let arguments = serde_json::json!(["[Acme]", "{scope}", "@acme", "€", "Ω"]);
+    let reason = "Inspect Acme € Ω";
     let answers = format!("native-json\nargv\nacme\n{arguments}\nallow\n{reason}\n\nyes\n");
     let changed = super::operator::interactive(&root, &["rule", "add"], &answers);
     assert_eq!(changed["code"], 0, "{changed}");

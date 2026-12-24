@@ -4,7 +4,7 @@ use super::TerminalSession;
 use crate::text::wrapped;
 use crossterm::{
     cursor::{self, Hide, MoveTo},
-    event::{self, Event},
+    event::Event,
     execute, queue,
     style::{Print, ResetColor},
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
@@ -308,15 +308,11 @@ impl InlineSession {
     /// Returns input errors or refuses a stopped session.
     pub fn poll(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
         self.check()?;
-        if event::poll(timeout)? {
-            let event = event::read()?;
-            if matches!(event, Event::Resize(..)) {
-                self.invalidate_anchor();
-            }
-            Ok(Some(event))
-        } else {
-            Ok(None)
+        let event = super::input::poll(timeout)?;
+        if matches!(event, Some(Event::Resize(..))) {
+            self.invalidate_anchor();
         }
+        Ok(event)
     }
     fn clear_owned(&mut self) -> io::Result<()> {
         // Never reuse stale coordinates after the terminal has reflowed its contents.
