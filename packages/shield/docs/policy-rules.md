@@ -394,6 +394,16 @@ cannot establish positive containment. Observations are fresh per request.
 Fixed operations use direct path facts. Bounded search metadata checks are
 described below. These checks are verified on macOS only.
 
+Fixed `find` metadata listings check each start point recursively (existing
+entries only) and each reference path of `-newer`, `-anewer`, `-cnewer`,
+`-Bnewer`, `-mnewer` and file-based `-newerXY` (`X` and `Y` in `a`, `B`, `c`,
+`m`) as a non-recursive read target. For example, `find src -newer package.json`
+checks `src` as a walk and `package.json` as a reference; a reference that is a
+symbolic link is checked where it points. Listing actions such as `-print`,
+`-print0` and `-ls` are modeled, while deletion, command execution (`-exec`,
+`-execdir`, `-ok`, `-okdir`), file-output actions (`-fprint`, etc.) and
+timestamp `-newerXt` forms remain unmodeled.
+
 ### Check paths in command arguments
 
 `argument_paths` checks paths explicitly supplied to a tool without claiming a
@@ -648,7 +658,8 @@ could create them: Shield checks their paths and lets the
 tool return its normal file-not-found error. `nl` also accepts a directory
 operand, which it reports without reading the files inside. Outside or excluded
 paths, dangling symlinks and other unverifiable inputs remain restricted. Sed supports
-scripts of `p`, `d`, `s`, `y`, `w`, `W`, `r` and `R` commands separated by `;` or
+scripts of `p`, `d`, `n`, `N`, `s`, `y`, `w`, `W`, `r` and `R` commands and
+`{…}` blocks (including nested and addressed blocks), separated by `;` or
 newlines, each with an optional numeric, `$` or slash-delimited regex address
 or range, including mixed ranges, escaped slashes, `I`/`M` regex flags and `!`
 inversion. For example, `sed -n '/start/,/end/p' FILE` reads only FILE.
@@ -657,7 +668,8 @@ files. Shield checks the expressions in order as one script.
 `s` accepts the
 `g`, `p`, number, `i`/`I`, `m`/`M` and `w` flags. Files a script writes (`w`,
 `W`, the `w` flag) are write targets and files it reads (`r`, `R`) are read
-targets; a file name runs to the end of its line. In-place editing (`-i`,
+targets; a file name runs to the end of its line, so inside `{…}` a closing
+`}` after one goes on the next line. In-place editing (`-i`,
 `-iSUFFIX`, `--in-place[=SUFFIX]`) makes each input a write target too, plus
 its backup when a suffix is given; when either name is a symbolic link, the
 write target is the link itself, which sed replaces. For `-i WORD`, BSD sed
@@ -690,7 +702,8 @@ or after a `cd` that follows an edit. Run the edit as its own command instead.
 
 Rules decide these targets like any
 other read or write, so an Allow limited to project reads does not cover an
-edit. The `e` command and flag, blocks and GNU's `*` backup
+edit. The `e` command and flag, empty or unbalanced blocks, blocks nested
+deeper than 32 levels, and GNU's `*` backup
 suffixes remain unmodeled; awk supports print statements of
 numeric fields, optionally with `-F`; jq supports expressions that compute only
 from supplied data, such as field lookups, `select`, `map`, `sort_by`, `@tsv`

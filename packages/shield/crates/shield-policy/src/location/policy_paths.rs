@@ -185,7 +185,14 @@ impl Observer {
                     .and_then(|name| name.to_str())
                 {
                     Some("ls" | "stat") => true,
-                    Some("find") => super::targets::find_metadata_listing(arguments),
+                    // Non-recursive `find` targets are reference-file timestamp
+                    // tests (always stat-only); recursive start points are
+                    // metadata-only only when the whole walk is a modeled listing.
+                    Some("find") => {
+                        !target.recursive
+                            || self.targets.get_or_init(|| self.collect()).find_access
+                                == super::FindAccess::Listing
+                    }
                     Some("rg") => super::rg_lists_names(
                         &arguments.iter().map(String::as_str).collect::<Vec<_>>(),
                     ),

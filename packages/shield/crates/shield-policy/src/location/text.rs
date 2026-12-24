@@ -583,40 +583,62 @@ struct SedFiles {
     reads: Vec<String>,
 }
 
-/// Scripts of `p`, `d`, `s`, `y`, `w`, `W`, `r` and `R` commands, each with an
-/// optional numeric or slash-delimited regex address/range, and the files they
-/// name. `e` and the `e` flag run programs; they and blocks are not modeled.
+/// Most nested `{…}` blocks one sed script may open.
+const MAX_SED_BLOCK_DEPTH: usize = 32;
+
+/// Scripts of `p`, `d`, `n`, `N`, `s`, `y`, `w`, `W`, `r` and `R` commands and
+/// `{…}` blocks, each with an optional numeric or slash-delimited regex
+/// address/range, and the files they name. `e`, the `e` flag, empty blocks and
+/// unbalanced braces are not modeled.
 fn sed(script: &str) -> Option<SedFiles> {
     let mut files = SedFiles::default();
     let mut rest = script;
-    let mut commands = 0;
+    let mut depth = 0usize;
+    let mut empty = true;
     loop {
         rest = rest.trim_start_matches([' ', '\t', '\n', ';']);
         if rest.is_empty() {
-            return (commands > 0).then_some(files);
+            return (depth == 0 && !empty).then_some(files);
         }
-        let tail = sed_addresses(rest)?;
-        let mut chars = tail.chars();
-        let after = match chars.next()? {
-            'p' | 'd' => chars.as_str(),
-            'y' => sed_replacement(chars.as_str(), false)?,
-            's' => {
-                let after = sed_replacement(chars.as_str(), true)?;
-                match after.strip_prefix('w') {
-                    Some(name) => sed_file(name, &mut files.writes)?,
-                    None => after,
-                }
+        let after = if let Some(after) = rest.strip_prefix('}') {
+            if depth == 0 || empty {
+                return None;
             }
-            'w' | 'W' => sed_file(chars.as_str(), &mut files.writes)?,
-            'r' | 'R' => sed_file(chars.as_str(), &mut files.reads)?,
-            _ => return None,
+            depth -= 1;
+            after
+        } else {
+            let tail = sed_addresses(rest)?;
+            let mut chars = tail.chars();
+            match chars.next()? {
+                '{' => {
+                    if depth >= MAX_SED_BLOCK_DEPTH {
+                        return None;
+                    }
+                    depth += 1;
+                    empty = true;
+                    rest = chars.as_str();
+                    continue;
+                }
+                'p' | 'd' | 'n' | 'N' => chars.as_str(),
+                'y' => sed_replacement(chars.as_str(), false)?,
+                's' => {
+                    let after = sed_replacement(chars.as_str(), true)?;
+                    match after.strip_prefix('w') {
+                        Some(name) => sed_file(name, &mut files.writes)?,
+                        None => after,
+                    }
+                }
+                'w' | 'W' => sed_file(chars.as_str(), &mut files.writes)?,
+                'r' | 'R' => sed_file(chars.as_str(), &mut files.reads)?,
+                _ => return None,
+            }
         };
         let after = after.trim_start_matches([' ', '\t']);
-        if !(after.is_empty() || after.starts_with([';', '\n'])) {
+        if !(after.is_empty() || after.starts_with([';', '\n', '}'])) {
             return None;
         }
         rest = after;
-        commands += 1;
+        empty = false;
     }
 }
 
@@ -912,8 +934,73 @@ mod tests {
             "/unclosed p",
             "/a/,p",
             "/a\nb/p",
-            "1{p}",
             "1,2,3p",
+        ] {
+            assert!(sed(script).is_none(), "{script}");
+        }
+    }
+
+    #[test]
+    fn sed_blocks_and_next_line_commands_collect_files_and_reject_unsafe_forms() {
+        let max_depth = format!(
+            "{}p{}",
+            "{".repeat(MAX_SED_BLOCK_DEPTH),
+            "}".repeat(MAX_SED_BLOCK_DEPTH)
+        );
+        for script in [
+            "n",
+            "N; s/a/b/",
+            "1{p}",
+            "{n;s/a/b/;}",
+            "/^name = \"acme\"$/{n;s/^version = \"1.0.0\"$/version = \"1.0.1\"/;}",
+            "1,5!{/a/{N;s/x/y/}}",
+            "1{\n  n\n  s/a/b/\n}; $p",
+            "1{s/a/b/w /dev/stdout\n}",
+            max_depth.as_str(),
+        ] {
+            let files = sed(script).unwrap_or_else(|| panic!("{script}"));
+            assert!(
+                files.writes.is_empty() && files.reads.is_empty(),
+                "{script}"
+            );
+        }
+        for (script, writes, reads) in [
+            (
+                "/start/{r head.txt\nw out.txt\n}",
+                vec!["out.txt"],
+                vec!["head.txt"],
+            ),
+            (
+                "1{/a/{R extra.txt\nW part.txt\ns/x/y/gw sub.txt\n}}",
+                vec!["part.txt", "sub.txt"],
+                vec!["extra.txt"],
+            ),
+        ] {
+            let files = sed(script).unwrap_or_else(|| panic!("{script}"));
+            assert_eq!(files.writes, writes, "{script}");
+            assert_eq!(files.reads, reads, "{script}");
+        }
+        let too_deep = format!(
+            "{}p{}",
+            "{".repeat(MAX_SED_BLOCK_DEPTH + 1),
+            "}".repeat(MAX_SED_BLOCK_DEPTH + 1)
+        );
+        for script in [
+            "{}",
+            "1{ ; }",
+            "1{p;{}}",
+            "1{p",
+            "1{p}}",
+            "p}",
+            "1{p;2}",
+            "1}",
+            "}",
+            "1{e id}",
+            "1{s/a/b/e}",
+            "1{/a/{e id}}",
+            "1{w out}",
+            "1{p}p",
+            too_deep.as_str(),
         ] {
             assert!(sed(script).is_none(), "{script}");
         }
@@ -978,11 +1065,15 @@ mod tests {
                 (true, "out.txt".into()),
             ]
         );
+        let block = arguments(&["-e", "1{", "-e", "p", "-e", "}", "notes.txt"]);
+        assert!(read_only("sed", &block));
+        assert_eq!(files("sed", &block).unwrap(), [(false, "notes.txt".into())]);
         for words in [
             &["-n", "-e"][..],
             &["-e", "p", "-e", "s/a/b/e", "notes.txt"],
             &["-e", "p", "-f", "program.sed", "notes.txt"],
-            &["-e", "1{", "-e", "p", "-e", "}", "notes.txt"],
+            &["-e", "1{", "-e", "p", "notes.txt"],
+            &["-e", "1{", "-e", "e id", "-e", "}", "notes.txt"],
             &["-e", "p", "notes.txt", "-e", "e id"],
         ] {
             assert!(files("sed", &arguments(words)).is_none(), "{words:?}");
