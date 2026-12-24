@@ -4,7 +4,9 @@ use crate::{
     claude::session::Conversation,
     runtime::{Input, MESSAGE_BYTES, NotReady, Provider, Result},
     terminal::{
-        AnswerKey, Question, Rendered, ScreenWatch, TerminalBusy, Transition,
+        AnswerKey, Question, ScreenWatch, TerminalBusy, Transition,
+        display::Display,
+        output::Window,
         stream::{Screen, Tracker},
         submission, terminal_invocation,
     },
@@ -35,7 +37,7 @@ pub struct Terminal {
     master: Pty,
     child: Option<Owned>,
     tracker: Tracker,
-    display: Option<vt100::Parser>,
+    display: Option<Display>,
     bytes: Vec<u8>,
     base: u64,
     changed: Option<Instant>,
@@ -58,7 +60,7 @@ impl Agent {
     /// # Errors
     /// Refuses another provider or a malformed ID. Returns launch and PTY errors.
     pub fn start_claude_session(&self, conversation: Conversation<'_>) -> Result<Terminal> {
-        if self.provider != Provider::Claude {
+        if !matches!(self.provider, super::Integration::Builtin(Provider::Claude)) {
             return Err(error("agent_capability", "Expected a Claude Code terminal"));
         }
         let args = conversation
@@ -68,19 +70,28 @@ impl Agent {
     }
 
     fn open(&self, conversation: Option<[String; 2]>) -> Result<Terminal> {
-        if !self.provider.observable() {
+        let super::Integration::Builtin(provider) = self.provider else {
+            return Err(error(
+                "agent_capability",
+                "Custom ACP agents require a foreground turn",
+            ));
+        };
+        if self.codex_instructions.is_some()
+            || self.acp_setup.is_some()
+            || self.claude_inputs.is_some()
+            || self.codex_inputs.is_some()
+            || self.codex_scopes.is_some()
+            || self.codex_model.is_some()
+            || self.codex_workspace.is_some()
+            || !provider.observable()
+        {
             return Err(error(
                 "agent_capability",
                 "This provider needs a foreground turn",
             ));
         }
         let mut command = self.command()?;
-        let args = terminal_invocation(
-            self.provider.id(),
-            self.model.as_deref(),
-            None,
-            MESSAGE_BYTES,
-        )?;
+        let args = terminal_invocation(provider.id(), self.model.as_deref(), None, MESSAGE_BYTES)?;
         let (master, slave) = blocking::open().map_err(io::Error::other)?;
         master
             .resize(pty_process::Size::new(ROWS, COLUMNS))
@@ -88,28 +99,24 @@ impl Agent {
         fcntl(&master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).map_err(io::Error::from)?;
         // The PTY child must lead its own session. Setting a process group
         // before setsid would prevent acquiring the slave as its controlling tty.
-        command.args(&args.argv[1..]);
+        command.args(&args.argv[1..]).args(&self.arguments);
         if let Some(arguments) = conversation {
             command.args(arguments);
         }
-        let child = Owned(
+        let child = Owned::new(
             blocking::Command::from(command)
                 .spawn(slave)
                 .map_err(io::Error::other)?,
         );
         Ok(Terminal {
-            provider: self.provider,
+            provider,
             child: Some(child),
             _settings: self.settings.clone(),
             master,
-            tracker: Tracker::new(self.provider.report_grace(Instant::now())),
-            display: self.provider.screen().map(|_| {
-                vt100::Parser::new(
-                    NonZeroU16::new(ROWS).expect("positive rows"),
-                    NonZeroU16::new(COLUMNS).expect("positive columns"),
-                    0,
-                )
-            }),
+            tracker: Tracker::new(provider.report_grace(Instant::now())),
+            display: provider
+                .screen()
+                .map(|_| Display::new(NonZeroU16::new(ROWS), NonZeroU16::new(COLUMNS), 0)),
             bytes: Vec::new(),
             base: 0,
             changed: None,
@@ -125,6 +132,17 @@ impl Terminal {
         (self.base, &self.bytes)
     }
 
+    /// Page observed bytes by absolute offset. Scope the cursor to this
+    /// instance and poll before reading a live terminal.
+    #[must_use]
+    pub fn window(&self) -> Window<'_> {
+        Window {
+            start: self.base,
+            bytes: &self.bytes,
+            closed: self.child.is_none(),
+        }
+    }
+
     fn input(&self) -> Input<'_> {
         Input {
             provider: self.provider,
@@ -133,7 +151,7 @@ impl Terminal {
             base: self.base,
             changed: self.changed,
             delivering: false,
-            rendered: self.display.as_ref().map(rendered),
+            rendered: self.display.as_ref().map(Display::rendered),
             unavailable: None,
         }
     }
@@ -154,7 +172,7 @@ impl Terminal {
                     self.bytes.extend_from_slice(&block[..n]);
                     self.tracker
                         .observe(self.provider, &self.bytes, self.base, before, || {
-                            self.display.as_ref().map(rendered)
+                            self.display.as_ref().map(Display::rendered)
                         });
                     self.changed = Some(Instant::now());
                     self.awaiting_output = false;
@@ -219,7 +237,7 @@ impl Terminal {
     pub fn question(&self) -> Option<Question> {
         self.provider
             .screen()?
-            .question(&rendered(self.display.as_ref()?).text)
+            .question(&self.display.as_ref()?.rendered().text)
     }
 
     /// Submit one named choice. Only sends Enter on a settled, matching highlight.
@@ -382,15 +400,4 @@ impl Terminal {
     pub fn stop(self) {
         drop(self);
     }
-}
-
-fn rendered(display: &vt100::Parser) -> Rendered {
-    let screen = display.screen();
-    let (rows, columns) = screen.size();
-    Rendered::from_rows((0..rows.get()).map(|row| {
-        (0..columns.get())
-            .filter_map(move |column| screen.cell(row, column))
-            .filter(|cell| !cell.is_wide_continuation())
-            .map(|cell| (cell.contents(), cell.dim()))
-    }))
 }

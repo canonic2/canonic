@@ -1,7 +1,51 @@
 //! `OpenCode` model providers using the Messages protocol. Choose provider IDs,
 //! endpoints, model visibility and credential sources in the host application.
+#[cfg(feature = "relay")]
+pub mod acp;
+#[cfg(feature = "opencode-ai")]
+pub mod ai;
+pub mod api;
+pub mod approval;
+pub mod attachments;
+#[cfg(feature = "relay")]
+mod browser;
+#[cfg(feature = "relay")]
+pub use browser::Denial as BrowserDenial;
+#[cfg(feature = "relay")]
+pub mod claude;
+pub mod cli;
+pub mod commands;
+pub mod compaction;
+pub mod config;
+#[cfg(feature = "sessions")]
+pub mod credentials;
+pub mod decision;
+pub mod definitions;
+mod encoding;
+#[cfg(feature = "sessions")]
+pub mod execution;
+pub mod instructions;
+#[cfg(feature = "relay")]
+pub mod mcp;
+pub mod media;
+pub mod mentions;
+pub mod models;
+pub mod plugins;
+pub mod policy;
+pub mod references;
+pub mod responses;
+pub mod roles;
+#[cfg(feature = "sessions")]
+pub mod sdk;
+#[cfg(feature = "opencode-search")]
+pub mod search;
+pub mod skills;
+pub mod tools;
 #[cfg(unix)]
 mod update;
+pub mod warming;
+#[cfg(feature = "relay")]
+pub mod workers;
 use serde_json::{Value, json};
 #[cfg(unix)]
 pub use update::Update;

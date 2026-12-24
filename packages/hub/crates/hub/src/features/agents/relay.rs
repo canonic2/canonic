@@ -10,7 +10,7 @@ use crate::workspaces::{
     client::agent_terminal::{Start, relay_feed::Feed},
 };
 use canonic_agent_kit::{
-    relay::{self, Client, PrecedingTurn, ProtocolStart, Turn},
+    relay::{self, Client, LaunchOptions, Turn},
     terminal::Provider,
 };
 
@@ -48,13 +48,17 @@ pub(crate) struct Run {
 }
 
 pub(crate) struct Resume {
-    pub(crate) root: PathBuf,
-    pub(crate) workspace: String,
-    pub(crate) kind: String,
-    pub(crate) session: String,
-    pub(super) preceding: Option<PrecedingTurn>,
-    pub(crate) trace_session: Option<String>,
-    pub(super) report_measured: bool,
+    root: PathBuf,
+    workspace: String,
+    native: relay::Resume,
+    trace_session: Option<String>,
+    report_measured: bool,
+}
+
+impl Resume {
+    pub(crate) fn belongs_to(&self, root: &Path, workspace: &str, kind: &str) -> bool {
+        self.root == root && self.workspace == workspace && self.native.kind == kind
+    }
 }
 
 pub(super) fn error(code: &str, message: &str) -> Error {
@@ -142,6 +146,24 @@ fn begin_trace(
     trace
 }
 
+fn foreground_launch(
+    provider: Provider,
+    prompt: impl Into<String>,
+    options: LaunchOptions,
+) -> relay::Result<relay::Launch> {
+    let launch = relay::Launch::new(provider, prompt, options)?;
+    if provider == Provider::Agy {
+        return launch.antigravity_questions();
+    }
+    if provider == Provider::Claude {
+        return launch.claude_inputs(relay::ClaudeInputs {
+            questions: relay::ClaudeQuestions::Choices,
+            plans: relay::ClaudePlans::Off,
+        });
+    }
+    Ok(launch)
+}
+
 impl Run {
     pub(crate) fn start(
         root: &Path,
@@ -165,34 +187,27 @@ impl Run {
         let report_id = measurement.as_ref().map(|capture| capture.id().to_owned());
         let report_has_baseline = provider != Provider::Codex
             || resume.as_ref().is_none_or(|resume| resume.report_measured);
-        let connection = workspaces::client::agent_terminal::open_protocol(
-            root,
-            input,
-            relay::launch_arguments(provider, input.model.as_deref()),
-            &|| stop().is_some(),
-        )
-        .and_then(|session| {
-            let permission_mode = session.permission_mode.clone();
-            let checkout = session.checkout.clone();
-            let (resume, preceding) = resume.map_or((None, None), |resume| {
-                (Some(resume.session), resume.preceding)
+        let options = LaunchOptions {
+            model: input.model.clone(),
+            resume: resume.map(|resume| resume.native),
+            measure,
+            ..LaunchOptions::default()
+        };
+        let connection = foreground_launch(provider, prompt, options)
+            .map_err(protocol_error)
+            .and_then(|launch| {
+                let session = workspaces::client::agent_terminal::open_protocol(
+                    root,
+                    input,
+                    &launch,
+                    &|| stop().is_some(),
+                )?;
+                let permission_mode = session.permission_mode.clone();
+                let (turn, reader, init) =
+                    launch.start(&CLIENT, session.execution.clone(), session.checkout.clone());
+                Connection::new(root, session, provider, reader, Arc::clone(stop))
+                    .map(|io| (io, permission_mode, turn, init))
             });
-            let (turn, reader, init) = Turn::start(
-                provider,
-                &CLIENT,
-                session.execution.clone(),
-                ProtocolStart {
-                    prompt,
-                    model: input.model.clone(),
-                    resume,
-                    preceding,
-                    checkout,
-                    measure,
-                },
-            );
-            Connection::new(root, session, reader, Arc::clone(stop))
-                .map(|io| (io, permission_mode, turn, init))
-        });
         let (io, permission_mode, turn, init) = match connection {
             Ok(connection) => connection,
             Err(mut cause) => {
@@ -240,12 +255,10 @@ impl Run {
         if self.completed != Some(Outcome::Completed) {
             return None;
         }
-        self.turn.resumable().map(|resume| Resume {
+        self.turn.resumable().map(|native| Resume {
             root: self.root.clone(),
             workspace: self.workspace.clone(),
-            kind: resume.kind,
-            session: resume.session,
-            preceding: resume.preceding,
+            native,
             trace_session: self.trace_session.clone(),
             report_measured: self.report_id.is_some(),
         })
@@ -307,6 +320,27 @@ impl Run {
     fn result(&self, outcome: Outcome) -> Value {
         let mut result = json!({"execution":self.io.execution(),"workspace_id":self.workspace,
             "outcome":outcome,"text":self.turn.text()});
+        let failures = self.turn.mcp_startup_failures();
+        if !failures.is_empty() {
+            result["mcp_startup_failures"] = Value::Array(
+                failures
+                    .iter()
+                    .map(|failure| {
+                        json!({"server":failure.server,"environment":failure.environment,
+                        "needs_sign_in":failure.needs_sign_in})
+                    })
+                    .collect(),
+            );
+        }
+        let questions = self.turn.async_questions();
+        if !questions.is_empty() {
+            result["async_questions"] = Value::Array(
+                questions
+                    .iter()
+                    .map(|message| json!({"questions":message.questions()}))
+                    .collect(),
+            );
+        }
         if let Some(report_id) = &self.report_id {
             result["report_id"] = json!(report_id);
         }

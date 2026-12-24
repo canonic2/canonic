@@ -20,12 +20,13 @@ function server(t, script) {
 }
 
 /** Checks `binary` in a separate Node process, which must end by itself. */
-function checkInProcess(t, binary, timeout) {
+function checkInProcess(t, binary, timeout, interruptOnStart = false) {
   const module = pathToFileURL(path.join(import.meta.dirname, 'mcp.mjs')).href;
   const child = spawn(process.execPath, ['--input-type=module', '--eval', `
     import { checkMcpServer } from ${JSON.stringify(module)};
-    await checkMcpServer(${JSON.stringify(binary)}, [], { timeout: ${timeout} })
-      .catch(error => { console.log(error.message); process.exitCode = 1; });`],
+    const pending = checkMcpServer(${JSON.stringify(binary)}, [], { timeout: ${timeout} });
+    if (${interruptOnStart}) process.emit('SIGINT');
+    await pending.catch(error => { console.log(error.message); process.exitCode = 1; });`],
   { stdio: ['ignore', 'pipe', 'inherit'] });
   t.after(() => child.kill('SIGKILL'));
   let output = '';
@@ -92,6 +93,13 @@ test('a server that does not stop in time is stopped with the processes it start
   const pids = readPids(root);
   assert.equal(pids.length, 2);
   await until(() => !pids.some(running));
+});
+
+test('an interruption before the spawn notification cancels the check', async t => {
+  const { binary } = server(t, HANGS);
+  const { status, output } = await checkInProcess(t, binary, 2000, true).closed;
+  assert.equal(status, 1);
+  assert.match(output, /it was interrupted/);
 });
 
 test('interrupting the check stops the server', async t => {

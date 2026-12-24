@@ -1,0 +1,284 @@
+{
+  "200,400,401,404": [
+    "agent.get",
+    "agent.list",
+    "command.list",
+    "config.get",
+    "config.shells",
+    "experimental.blob.content",
+    "experimental.blob.get",
+    "experimental.blob.update",
+    "experimental.flag.get",
+    "experimental.generate.video.get",
+    "experimental.job.list",
+    "experimental.media.get",
+    "experimental.push.device.session.set",
+    "experimental.push.device.update",
+    "experimental.session.instructions.entry.list",
+    "experimental.session.log",
+    "experimental.session.side.create",
+    "experimental.session.side.list",
+    "experimental.session.side.metadata",
+    "form.list",
+    "integration.command.connect",
+    "integration.command.status",
+    "integration.get",
+    "integration.list",
+    "integration.oauth.connect",
+    "integration.oauth.status",
+    "location.get",
+    "mcp.list",
+    "mcp.resource.catalog",
+    "permission.request.list",
+    "permission.saved.list",
+    "plugin.check",
+    "plugin.gui",
+    "plugin.list",
+    "project.update",
+    "pty.get",
+    "pty.list",
+    "pty.update",
+    "reference.list",
+    "session.create",
+    "session.fork",
+    "session.form.get",
+    "session.form.list",
+    "session.get",
+    "session.inbox.list",
+    "session.interrupt",
+    "session.message.get",
+    "session.permission.get",
+    "session.permission.list",
+    "shell.get",
+    "shell.list",
+    "shell.output",
+    "skill.list",
+    "vcs.branch.list",
+    "vcs.get",
+    "vcs.status",
+    "worktree.create",
+    "worktree.list"
+  ],
+  "204,400,401": [
+    "credential.activate",
+    "credential.remove",
+    "credential.update",
+    "debug.location.evict",
+    "experimental.job.cancel",
+    "experimental.push.device.remove",
+    "experimental.push.session.remove",
+    "experimental.space.reset",
+    "experimental.space.subscribe",
+    "experimental.space.unsubscribe",
+    "permission.saved.remove"
+  ],
+  "200,400,401,409": [
+    "credential.create"
+  ],
+  "200,400,401": [
+    "credential.list",
+    "debug.location.list",
+    "event.subscribe",
+    "experimental.blob.list",
+    "experimental.machine.link",
+    "experimental.migration.v1.status",
+    "experimental.push.device.register",
+    "experimental.push.get",
+    "experimental.push.session.set",
+    "experimental.push.settings.set",
+    "experimental.session.stats",
+    "experimental.space.sync",
+    "experimental.space.write",
+    "project.list",
+    "server.info",
+    "session.active",
+    "session.list"
+  ],
+  "200,400,401,500": [
+    "debug.heapDump"
+  ],
+  "200,400,401,403,404,503": [
+    "experimental.artifacts.create",
+    "experimental.artifacts.get",
+    "experimental.artifacts.list",
+    "experimental.artifacts.providers",
+    "experimental.artifacts.update",
+    "experimental.artifacts.view",
+    "experimental.persistentPty.connect",
+    "experimental.persistentPty.connectToken"
+  ],
+  "204,400,401,403,404,503": [
+    "experimental.artifacts.delete"
+  ],
+  "200,400,401,403,404": [
+    "experimental.automation.create",
+    "experimental.automation.get",
+    "experimental.automation.list",
+    "experimental.automation.pause",
+    "experimental.automation.resume",
+    "experimental.automation.run",
+    "experimental.automation.update",
+    "experimental.mcp.app.call",
+    "experimental.mcp.app.resource",
+    "experimental.mcp.client",
+    "experimental.mcp.client.token",
+    "pty.connect",
+    "pty.connect.token"
+  ],
+  "204,400,401,403,404": [
+    "experimental.automation.delete",
+    "experimental.machine.remove"
+  ],
+  "200,400,401,404,503": [
+    "experimental.blob.create",
+    "experimental.fs.write",
+    "experimental.persistentPty.get",
+    "experimental.persistentPty.snapshot",
+    "experimental.usage.limits",
+    "experimental.voice.models",
+    "experimental.voice.session",
+    "fs.find",
+    "fs.list",
+    "fs.read",
+    "model.default",
+    "model.list",
+    "provider.get",
+    "provider.list",
+    "pty.create",
+    "shell.create",
+    "vcs.base",
+    "vcs.diff",
+    "websearch.providers",
+    "websearch.query"
+  ],
+  "204,400,401,404,409": [
+    "experimental.blob.remove",
+    "session.form.cancel",
+    "session.form.reply",
+    "session.inbox.update",
+    "session.revert.commit"
+  ],
+  "200,400,401,403": [
+    "experimental.browser.tunnel",
+    "experimental.machine.file.ticket",
+    "experimental.machine.list",
+    "server.connect",
+    "server.pair"
+  ],
+  "204,400,401,404": [
+    "experimental.config.update",
+    "experimental.fs.unwatch",
+    "experimental.integration.wellknown.add",
+    "experimental.mcp.add",
+    "experimental.mcp.connect",
+    "experimental.mcp.disconnect",
+    "experimental.mcp.remove",
+    "experimental.push.device.session.remove",
+    "experimental.session.instructions.entry.remove",
+    "integration.command.cancel",
+    "integration.connect.external",
+    "integration.connect.key",
+    "integration.oauth.cancel",
+    "integration.oauth.complete",
+    "pty.remove",
+    "session.background",
+    "session.environment",
+    "session.inbox.cancel",
+    "session.move",
+    "session.permission.reply",
+    "session.remove",
+    "session.switchAgent",
+    "session.switchModel",
+    "session.update",
+    "session.view",
+    "shell.remove",
+    "worktree.refresh",
+    "worktree.remove"
+  ],
+  "204,400,401,404,503": [
+    "experimental.fs.watch",
+    "experimental.persistentPty.remove",
+    "experimental.session.wait",
+    "plugin.update"
+  ],
+  "200,400,401,404,422,502,503": [
+    "experimental.generate.decisions",
+    "experimental.generate.image",
+    "experimental.generate.speech",
+    "experimental.generate.text",
+    "experimental.generate.textLegacy",
+    "experimental.generate.transcription",
+    "experimental.generate.video.create"
+  ],
+  "200,400,401,403,404,409": [
+    "experimental.machine.add"
+  ],
+  "200,400,401,403,404,409,503": [
+    "experimental.machine.file.list",
+    "experimental.machine.file.read",
+    "experimental.machine.update"
+  ],
+  "200,400,401,503": [
+    "experimental.persistentPty.create",
+    "experimental.persistentPty.handoff",
+    "experimental.persistentPty.list",
+    "experimental.persistentPty.read"
+  ],
+  "204,400,401,503": [
+    "experimental.persistentPty.shutdown",
+    "location.reload"
+  ],
+  "200,400,401,404,501,503": [
+    "experimental.persistentPty.update"
+  ],
+  "200,400,401,404,500,503": [
+    "experimental.session.asset"
+  ],
+  "200,400,401,404,500": [
+    "experimental.session.contextRaw",
+    "experimental.session.contextUsage",
+    "experimental.session.export",
+    "rpc.call",
+    "session.context",
+    "session.diff",
+    "session.message.list"
+  ],
+  "200,400,401,404,409": [
+    "experimental.session.import",
+    "permission.saved.update",
+    "session.compact",
+    "session.form.create",
+    "session.permission.create",
+    "session.synthetic"
+  ],
+  "204,400,401,404,413": [
+    "experimental.session.instructions.entry.put"
+  ],
+  "204,400,401,404,409,502": [
+    "experimental.session.skill"
+  ],
+  "200,400,401,404,502": [
+    "experimental.skill.file"
+  ],
+  "204,400,401,404,500": [
+    "session.command"
+  ],
+  "200,400,401,404,502,503": [
+    "session.generate"
+  ],
+  "200,400,401,404,409,502": [
+    "session.prompt"
+  ],
+  "204,400,401,404,409,500": [
+    "session.revert.clear"
+  ],
+  "200,400,401,404,409,500": [
+    "session.revert.stage"
+  ],
+  "204,400,401,404,409,503": [
+    "session.shell"
+  ],
+  "204,400,401,404,409,501,503": [
+    "vcs.init"
+  ]
+}

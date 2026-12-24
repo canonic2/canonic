@@ -432,6 +432,12 @@ unexpectedly, for example after a crash, a killed process or a closed terminal,
 its guard channels close and guard cleanup starts. You do not need to run a
 recovery step.
 
+When the private guard records identify another live controller, Hub
+leaves that generation and its resources alone. It reports
+`controller_active` and retries if the controller is still running or its
+identity is unreadable. A changed machine name or a new manager lock
+alone cannot establish that the old controller exited.
+
 The next owner to start settles what the lost owner left: the manager when it
 starts on demand, or the in-process owner that a command which changes
 something opens when no manager runs. It stops the lost owner's processes that

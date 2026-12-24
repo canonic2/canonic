@@ -264,6 +264,12 @@ exit code when available. If Hub can't connect to the agent's terminal within
 10 seconds and no failure is recorded, they return `terminal_unopened` with the
 execution ID. Use `hub process list` in the workspace to inspect that execution.
 
+When Claude Code exits before sending any output to `agent_run`, `detail` can
+explain a launcher usage limit or a refusal to bypass permissions as root.
+If the launcher reports a future reset, `usage_reset_ms` gives the earliest
+one in Unix milliseconds. Hub keeps the launcher's private output out of the
+error and leaves any retry to you.
+
 A relayed agent has no terminal to show its own sign-in or folder trust
 question. When `gemini`, `agy`, `copilot-cli` or `opencode` takes more than a
 minute to open its session, the turn's progress says so. Hub keeps waiting,
@@ -297,13 +303,18 @@ your browser. Acceptance records your consent and carries no form data. The
 requesting server checks completion separately.
 
 The relay also handles Codex command and network approvals, ordinary Claude
-Code tool permission prompts, ACP `session/request_permission` (once-only) for
+Code tool permission prompts, Claude Code multiple-choice questions,
+ACP `session/request_permission` (once-only) for
 `gemini`, `agy`, `copilot-cli` and `opencode`, and ACP `elicitation/create`
 form prompts for `copilot-cli`.
 A turn can ask any number of questions.
 Each acceptance applies to the displayed request
-once. Codex file-change approvals and permission grants, and Claude Code's
-`AskUserQuestion`, require an attended terminal. Hub declines a request it
+once. For Claude Code's `AskUserQuestion`, choose one label or select
+several when offered. For an Antigravity question, select a single
+option or decline to cancel the question. The agent can withdraw a
+pending question. Use an attended terminal for custom answers, leaving
+plan mode, Codex file-change approvals and Codex permission grants.
+Hub declines a request it
 can't relay, and the agent continues without it. Hub also declines a question
 when it or the set of pending questions exceeds 64 KiB, including the input
 shown in a tool approval. The result lists up to 16 of them in
@@ -314,6 +325,18 @@ skips progress messages over 1 MiB, such as a large diff. A longer answer,
 question or result ends the turn with an error that names the limit. A
 parent client might support only some MCP revisions, modes or form schemas.
 Hub reports those capability failures without supplying a decision.
+
+Codex can also ask a question while it continues working. The completed
+`agent_run` result groups these messages in `async_questions`. Each group
+contains `questions` with a title and optional choices. The final answer
+stays in `text`. Use a follow-up on the same thread to answer, or ignore
+the message. These questions never require an approval.
+
+If a Codex MCP server fails to start, check `mcp_startup_failures` on
+the completed run. Each entry names the `server` and its `environment`
+(null for a thread-wide registration). When `needs_sign_in` is true,
+check that server's connection in Codex. Hub leaves sign-in to you.
+Servers that recover during the turn drop off the list.
 
 #### Save and compare run measurements
 
@@ -494,8 +517,9 @@ thread usage, without resuming a thread or changing a turn. Available counters
 stay on the session with partial coverage and an `estimated` marker. Per-model
 measurement spans are slices of that same snapshot; do not add them to the
 session total. Missing billing routes and counters remain unknown. Explicit
-native spawn-call receiver IDs link subagents to
-their launch request. A matching Codex thread in a registered checkout can
+native spawn-call receiver IDs link subagents to their launch request.
+When recent history also reports how that child ended, Hub records its
+outcome separately from the launch. A matching Codex thread in a registered checkout can
 therefore receive a trace even when an editor started it.
 
 For Claude, hooks supply the exact native transcript file. Hub reads bounded

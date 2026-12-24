@@ -76,7 +76,7 @@ pub(crate) const PROVIDER: Integration = Integration {
     observation: Observation::Codex,
     capabilities,
     #[cfg(feature = "relay")]
-    protocol: crate::relay::AdapterConfig::Codex,
+    protocol: crate::relay::AdapterConfig::Codex(crate::relay::CodexInputs::NONE),
 };
 
 /// Codex asks before every tool except those approved here. The entry names

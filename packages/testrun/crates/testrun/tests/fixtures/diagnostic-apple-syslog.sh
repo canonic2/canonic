@@ -31,5 +31,7 @@ printf '%s\n' \
     'Nov 7 10:30:02 Phone runningboardd[8] <Notice>: watchdog com.example.acme' \
     'Nov 7 10:30:03 Phone Other[99] <Notice>: private-neighbor'
 # Keep the producer open under the same PID until Testrun settles the sample.
-printf '%s' "$$" > "$root/apple-hanging-pid"
+# The stop test reads the PID as soon as this file becomes visible.
+printf '%s' "$$" > "$root/apple-hanging-pid.$$"
+/bin/mv "$root/apple-hanging-pid.$$" "$root/apple-hanging-pid"
 exec /bin/sleep 60

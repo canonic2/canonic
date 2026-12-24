@@ -11,7 +11,27 @@
 //!
 //! Missing counters count as zero; coverage says whether a total is complete.
 
+pub mod codex;
+pub mod pricing;
+pub mod quota;
+mod report;
+pub mod trace;
+pub use report::{Bucket, ModelFilter, Report, Selector};
+
 use serde::{Deserialize, Serialize};
+
+/// Nearest-rank percentile of ascending observations. Missing for no
+/// observations or a percentile outside 1 through 100. Sort once per report.
+#[must_use]
+pub fn percentile<T: Copy>(sorted: &[T], percent: u8) -> Option<T> {
+    if !(1..=100).contains(&percent) {
+        return None;
+    }
+    let p = usize::from(percent);
+    let n = sorted.len();
+    let rank = (n / 100) * p + ((n % 100) * p).div_ceil(100);
+    sorted.get(rank.checked_sub(1)?).copied()
+}
 
 /// Canonical agent identifier backed by `crate::SURFACES`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -128,22 +148,47 @@ impl Coverage {
     /// The coverage of several executions together: complete only when every
     /// one is complete and none was omitted, unknown only when none is measured.
     pub fn combined(rows: impl Iterator<Item = Self>, omitted: u64) -> Self {
-        let (mut complete, mut unknown, mut total) = (0, 0, 0);
-        for row in rows {
-            total += 1;
-            match row {
-                Self::Complete => complete += 1,
-                Self::Unknown => unknown += 1,
-                Self::Partial => {}
-            }
+        rows.chain((omitted > 0).then_some(Self::Unknown))
+            .reduce(Self::merge)
+            .unwrap_or(Self::Unknown)
+    }
+
+    fn merge(self, other: Self) -> Self {
+        if self == other { self } else { Self::Partial }
+    }
+}
+
+/// One-pass token totals for a run containing mixed providers. A measured
+/// zero is different from an execution without any usage evidence.
+#[derive(Default)]
+pub struct Summary {
+    coverage: Option<Coverage>,
+    tokens: Normalized,
+}
+
+impl Summary {
+    /// Include one execution and return its measured counts for a detail view.
+    pub fn record(&mut self, agent: Agent, raw: Tokens, coverage: Coverage) -> Option<Normalized> {
+        self.coverage = Some(
+            self.coverage
+                .map_or(coverage, |prior| prior.merge(coverage)),
+        );
+        if coverage == Coverage::Unknown {
+            return None;
         }
-        if unknown == total {
-            Self::Unknown
-        } else if complete == total && omitted == 0 {
-            Self::Complete
-        } else {
-            Self::Partial
-        }
+        let row = Normalized::from_raw(agent, raw);
+        self.tokens.add(&row);
+        Some(row)
+    }
+
+    /// Account for executions omitted by the source before publishing totals.
+    #[must_use]
+    pub fn finish(self, omitted: u64) -> (Coverage, Option<Normalized>) {
+        let coverage = Coverage::combined(self.coverage.into_iter(), omitted);
+        (
+            coverage,
+            (coverage != Coverage::Unknown).then_some(self.tokens),
+        )
     }
 }
 

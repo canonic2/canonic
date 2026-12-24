@@ -77,12 +77,49 @@ a question even when the form has no fields, unless Codex supplies tool
 confirmation metadata. Display the complete request before asking for
 authorization. A clipped progress message can omit details.
 
+Use `Agent::text_limit(bytes)` or `relay::Launch::text_limit(bytes)` to
+choose how much of the answer to retain. The default is 64 KiB. A zero
+limit keeps no answer text. Check `RunResult::text_truncated` or
+`relay::Turn::text_truncated()` before treating the retained prefix as a
+complete answer. Frame limits and private monitoring apply independently.
+
 Check the result's `outcome`, text, token counts and coverage. When the
 provider offers a continuation, `continuation.run("Review the fix")` starts
 a follow-up with the same program, model, environment and checkout. Recheck
 authorization before continuing. The application owns deadlines and retries.
 Dropping or cancelling a run ends its process group and reaps the direct child.
 Descendants that create a separate process group need external supervision.
+
+Use `Agent::args` for trusted native arguments. They follow the provider's
+launch arguments and carry over to a continuation. For example, pass
+`["--append-system-prompt-file", "/path/to/instructions"]` for Claude Code
+and keep the file available for the lifetime of the conversation. For Codex
+foreground runs, `Agent::codex_base_instructions` sets thread instructions
+separately from user text. An external supervisor can set
+`relay::LaunchOptions::codex_base_instructions` for the same behavior.
+
+## Run another ACP agent
+
+For a CLI that speaks Agent Client Protocol v1, supply an `AcpConfig` in
+place of a built-in provider. Choose a unique ID for continuations and a
+display name you trust on approval screens.
+
+```rust
+use canonic_agent_kit::runtime::{AcpConfig, Agent};
+
+let acme = AcpConfig {
+    id: "acme",
+    name: "Acme CLI",
+    launch_args: &["serve", "--acp"],
+    elicitation_form: true,
+};
+let agent = Agent::new(acme, "/opt/acme/bin/acme", "/work/project")
+    .args(["--profile", "review"]);
+```
+
+Use `agent.run` for foreground turns. The same configuration works with
+`relay::Launch::new` on your transport.
+Custom ACP agents have no registered terminal observer or implied workspace trust.
 
 ## Keep a terminal open
 
@@ -95,6 +132,30 @@ Escape on a visibly working screen and leaves the session open. It refuses
 ambiguous screens and choice prompts. Use `stop()` to end the session.
 The most recent 64 KiB of untrusted output is available through `output()`.
 Use foreground turns for structured approvals and results.
+
+### Read a terminal after reconnecting
+
+Poll the live PTY, then call `terminal.window().page(cursor, limit)` with
+an optional absolute byte offset and a limit of at least four bytes.
+The first call can use `None`. A live page keeps a cursor at the end.
+An incomplete final character waits for more bytes or closure. Scope
+the cursor to the authorized terminal and its current incarnation.
+
+If you own the PTY, use `terminal::output::Window` with your retained
+bytes or append observed bytes to `terminal::output::History`. Supply
+byte and line limits or select `Retention::T3` for 5,000 lines and
+8 MiB. A final partial row counts toward the line limit. `read` takes
+the prior page's local cursor and reports eviction with `truncated`.
+Use `close` to finish reading and `reset` to invalidate every prior
+cursor on restart or after private output. Keep the history alive for
+reconnects. This in-memory buffer does not survive process exit.
+
+Raw pages can start inside an escape sequence. Treat the output as
+untrusted. On Unix with `runtime`, feed observed bytes to
+`terminal::display::Display` in order for plain text. Bound the rows,
+columns and scrollback before constructing it. Use `screen` for the
+visible grid or `text` for a tail of complete lines with a byte budget.
+After a gap call `restart` and request a redraw.
 
 ### Observe and answer a choice
 
@@ -233,8 +294,22 @@ under its existing module name, for example `canonic_agent_kit::skills::Adapter`
 
 ## Use your own supervisor
 
-The `runtime` feature includes `relay` and `terminal`. For an existing
-supervisor, implement `runtime::Transport`. Start `runtime::Frames` on
+The `runtime` feature includes `relay` and `terminal`. Prepare a foreground
+turn with `relay::Launch` when your application owns the child. This uses
+the same model and provider for the command and the protocol handshake.
+
+1. Call `relay::Launch::new(provider, prompt, options)` with a
+   `terminal::Provider` or `relay::AcpConfig`. Start with
+   `relay::LaunchOptions::default()` for a new turn. For a follow-up, check
+   the owner, account and checkout before passing `Turn::resumable()` in
+   `options.resume`. Agent Kit checks the provider and session ID.
+2. Add `launch.arguments()` to your trusted command and start it with
+   private pipes. Keep your own settings, environment and permission policy.
+3. Call `launch.start(&client, execution, checkout)` with the admitted
+   execution ID and checkout to obtain the turn, reader and initialization
+   message. Send the message only after the reader is running.
+
+Implement `runtime::Transport` for your connection. Start `runtime::Frames` on
 the private output, use `runtime::send` for initialization and responses,
 and call `runtime::drive` for each poll. Close the stream before joining
 the reader. Use `runtime::Input` over a terminal tracker to share the
@@ -245,6 +320,7 @@ reads a screen that is still changing. After you type into the terminal
 yourself, call `Tracker::input_sent`, so an open dialog has to settle again.
 
 For lower-level control, the `relay` feature alone exposes the protocol.
+You can also supply arguments and protocol inputs independently.
 
 1. Select a `terminal::Provider`. Use `relay::launch_arguments` to prepare its
    arguments and launch it in the authorized checkout with private pipes.

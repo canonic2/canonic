@@ -16,6 +16,10 @@ use canonic_mcp_kit::elicitation::{Action, Request, Response};
 use serde_json::{Value, json};
 use std::time::Instant;
 
+mod input;
+pub(super) use input::Interaction;
+pub use input::{ClaudeInputs, ClaudePlans, ClaudeQuestions};
+
 enum Phase {
     Initialize,
     Starting,
@@ -24,6 +28,7 @@ enum Phase {
 }
 
 pub(super) struct ClaudeRelay {
+    inputs: ClaudeInputs,
     phase: Phase,
     prompt: String,
     session: Option<String>,
@@ -52,8 +57,9 @@ impl ClaudeRelay {
         args
     }
 
-    pub(super) fn new(start: ProtocolStart) -> Self {
+    pub(super) fn new(start: ProtocolStart, inputs: ClaudeInputs) -> Self {
         Self {
+            inputs,
             phase: Phase::Initialize,
             prompt: start.prompt,
             session: None,
@@ -81,14 +87,15 @@ impl RelayProtocol for ClaudeRelay {
     }
 
     fn parse_request(
-        &self,
+        &mut self,
         frame: &Value,
         id: &Value,
         execution: &str,
         url_id: &str,
     ) -> std::result::Result<(Source, Request), &'static str> {
         let session = self.session.as_deref().ok_or(MISMATCH)?;
-        let (question, reply) = parse_claude_request(frame, session, execution, url_id)?;
+        let (question, reply) =
+            parse_claude_request(frame, session, execution, url_id, self.inputs)?;
         Ok((
             Source {
                 id: id.clone(),
@@ -138,7 +145,13 @@ impl RelayProtocol for ClaudeRelay {
                 self.session = Some(bind_session(&mut expected, &frame["session_id"])?);
                 self.phase = Phase::Running;
             }
-            Some("control_cancel_request") => ctx.withdraw(&frame["request_id"]),
+            Some("control_cancel_request")
+                if frame
+                    .get("session_id")
+                    .is_none_or(|id| self.session.as_deref().is_some_and(|bound| id == bound)) =>
+            {
+                ctx.withdraw(&frame["request_id"]);
+            }
             Some("result") if self.session.is_some() => {
                 if frame["session_id"].as_str() != self.session.as_deref() {
                     return Err(error(
@@ -208,6 +221,7 @@ pub(super) fn parse_claude_request(
     session: &str,
     execution: &str,
     url_id: &str,
+    inputs: ClaudeInputs,
 ) -> std::result::Result<(Request, Reply), &'static str> {
     let request = &frame["request"];
     if [frame.get("session_id"), request.get("session_id")]
@@ -238,7 +252,7 @@ pub(super) fn parse_claude_request(
         Some("can_use_tool") => {
             let name = request["tool_name"].as_str().ok_or(INVALID)?;
             if matches!(name, "AskUserQuestion" | "ExitPlanMode") {
-                return Err(UNSUPPORTED);
+                return input::offer(request, execution, inputs);
             }
             let input = &request["input"];
             if !input.is_object() {
@@ -257,17 +271,25 @@ pub(super) fn parse_claude_request(
     }
 }
 
+fn denial(action: Action) -> Value {
+    json!({"behavior":"deny","interrupt":action == Action::Cancel,
+        "message":if action == Action::Cancel {"Operator cancelled"} else {"Operator declined"}})
+}
+
 pub(super) fn format_claude_response(source: Source, answer: &Response) -> Value {
     let result = match source.reply {
         Reply::Mcp(_) => answer.as_value(),
+        Reply::ClaudeInput(input) => input.respond(answer),
         Reply::ClaudePermission(input) => match answer.action {
             Action::Accept => json!({"behavior":"allow","updatedInput":input}),
-            Action::Decline | Action::Cancel => {
-                json!({"behavior":"deny","interrupt":answer.action == Action::Cancel,
-                    "message":if answer.action == Action::Cancel {"Operator cancelled"} else {"Operator declined"}})
-            }
+            Action::Decline | Action::Cancel => denial(answer.action),
         },
-        Reply::CodexCommand | Reply::AcpPermission { .. } => {
+        Reply::CodexCommand
+        | Reply::CodexScoped { .. }
+        | Reply::CodexFile(_)
+        | Reply::CodexQuestions
+        | Reply::AcpQuestion(_)
+        | Reply::AcpPermission { .. } => {
             unreachable!("Claude never produces non-Claude replies")
         }
     };

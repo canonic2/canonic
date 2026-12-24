@@ -68,7 +68,13 @@ fn parse_for(
         }
         TestKind::Claude => {
             let id = frame.get("request_id").unwrap().clone();
-            let (q, reply) = parse_claude_request(frame, session, "execution", "parent-url")?;
+            let (q, reply) = parse_claude_request(
+                frame,
+                session,
+                "execution",
+                "parent-url",
+                ClaudeInputs::default(),
+            )?;
             Ok((Source { id, reply }, q))
         }
     }
@@ -176,6 +182,30 @@ fn native_approvals_apply_to_the_exact_operation_once() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn acp_one_time_confirmations_require_unambiguous_ids_and_display_changed_files() {
+    let mut frame = json!({"method":"session/request_permission","params":{
+        "sessionId":"session","subject":{"type":"command","command":"acme"},
+        "toolCall":{"title":"Review","locations":[{"path":"a"}],"content":[{"type":"diff","path":"b","newText":"change"}]},
+        "options":[{"optionId":"once","kind":"allow_once"}]
+    }});
+    let parse = |frame: &Value| parse_acp_request("Acme", frame, "session", "exec", "url");
+    let (request, _) = parse(&frame).unwrap();
+    let view = request.as_value();
+    let message = view["params"]["message"].as_str().unwrap();
+    for detail in ["acme", r#""path":"a""#, r#""path":"b""#, "change"] {
+        assert!(message.contains(detail));
+    }
+    for option in [
+        json!({"optionId":"once","kind":"reject_once"}),
+        json!({"optionId":"second","kind":"allow_once"}),
+        json!({"optionId":"once","kind":"extension"}),
+    ] {
+        frame["params"]["options"] = json!([{"optionId":"once","kind":"allow_once"}, option]);
+        assert!(parse(&frame).is_err());
     }
 }
 

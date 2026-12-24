@@ -3,7 +3,9 @@
 
 use crate::{Error, Format, Result, document};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub mod t3_tools;
 
 /// An environment variable value as the host should receive it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +113,56 @@ pub fn encode(host: &str, alias: &str, connection: &Connection<'_>) -> Result<Va
             oauth,
         } => Ok(encode_http(host, url, headers, *oauth)),
     }
+}
+
+/// A stdio or HTTP entry for T3 Code's environment settings. Use environment
+/// references for private values. The encoder never reads the environment.
+///
+/// # Errors
+/// Rejects unsupported names, working directories and callback settings.
+pub fn t3(alias: &str, connection: &Connection<'_>) -> Result<Value> {
+    t3_name(alias)?;
+    let schema = Schema {
+        http: Http::Url,
+        ..Schema::STANDARD
+    };
+    match connection {
+        Connection::Stdio {
+            command,
+            args,
+            cwd: None,
+            env,
+        } => schema
+            .encode_stdio(alias, command, args, None, env)
+            .map_err(Error::invalid),
+        Connection::Http {
+            url,
+            headers,
+            oauth: None,
+        } => Ok(schema.encode_http(url, headers, None)),
+        _ => Err(Error::invalid("Unsupported T3 Code connection settings")),
+    }
+}
+
+fn t3_name(alias: &str) -> Result<()> {
+    if matches!(alias, "t3-code" | "t3-code-direct")
+        || !alias.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        || alias.len() > 48
+        || !alias
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+    {
+        return Err(Error::invalid("Invalid T3 Code server name"));
+    }
+    Ok(())
+}
+
+/// Effective T3 Code configuration. Server entries remain private, unresolved
+/// native data. A host must still review each connection before using it.
+#[derive(Default)]
+pub struct T3Settings {
+    pub enabled_servers: BTreeMap<String, Value>,
+    pub disabled_skills: BTreeSet<String>,
 }
 
 /// Encode a stdio MCP server entry in `host`'s native schema.

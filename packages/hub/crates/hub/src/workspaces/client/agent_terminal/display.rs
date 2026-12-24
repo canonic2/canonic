@@ -1,19 +1,17 @@
-//! An agent terminal's screen and recent scrollback as plain text, kept by
-//! replaying its observed output through a terminal emulator.
-
+//! Translate Hub's resize frames and reply budgets for the shared screen.
 use crate::features::agents::api::TERMINAL_TAIL_MAX;
-use canonic_agent_kit::terminal::Rendered;
+use canonic_agent_kit::terminal::{Rendered, display};
 use std::num::NonZeroU16;
 
-/// The most text one read returns. Escaped as JSON it still fits a frame.
 const TEXT_BYTES: usize = 24 * 1024;
-/// Bounds the memory an implausible reported window size could claim.
 const MAX_SIDE: u16 = 1000;
 
-pub(super) struct Display {
-    parser: vt100::Parser,
-    /// Output before this display started was not observed.
-    partial: bool,
+pub(super) struct Display(display::Display);
+
+fn dimensions(size: Option<[u8; 4]>) -> (Option<NonZeroU16>, Option<NonZeroU16>) {
+    let [a, b, c, d] = size.unwrap_or_default();
+    let cells = |bytes| NonZeroU16::new(u16::from_be_bytes(bytes).min(MAX_SIDE));
+    (cells([a, b]), cells([c, d]))
 }
 
 impl Default for Display {
@@ -23,94 +21,29 @@ impl Default for Display {
 }
 
 impl Display {
-    /// An empty display of `size`, encoded as in a resize frame.
     pub(super) fn new(size: Option<[u8; 4]>) -> Self {
-        let [a, b, c, d] = size.unwrap_or_default();
-        let cells = |bytes, default| {
-            NonZeroU16::new(u16::from_be_bytes(bytes).min(MAX_SIDE)).unwrap_or(default)
-        };
-        Self {
-            parser: vt100::Parser::new(
-                cells([a, b], vt100::Parser::DEFAULT_ROWS),
-                cells([c, d], vt100::Parser::DEFAULT_COLS),
-                TERMINAL_TAIL_MAX,
-            ),
-            partial: false,
-        }
+        let (rows, cols) = dimensions(size);
+        Self(display::Display::new(rows, cols, TERMINAL_TAIL_MAX))
     }
 
-    /// Starts over after output that was not observed: what the screen showed
-    /// before it no longer holds.
     pub(super) fn restart(&mut self, size: Option<[u8; 4]>) {
-        *self = Self {
-            partial: true,
-            ..Self::new(size)
-        };
+        let (rows, cols) = dimensions(size);
+        self.0.restart(rows, cols);
     }
 
     pub(super) fn process(&mut self, bytes: &[u8]) {
-        self.parser.process(bytes);
+        self.0.process(bytes);
     }
 
     /// The visible screen, for Agent Kit to judge.
     pub(super) fn rendered(&self) -> Rendered {
-        let screen = self.parser.screen();
-        let (rows, columns) = screen.size();
-        Rendered::from_rows((0..rows.get()).map(|row| {
-            (0..columns.get())
-                .filter_map(move |column| screen.cell(row, column))
-                .filter(|cell| !cell.is_wide_continuation())
-                .map(|cell| (cell.contents(), cell.dim()))
-        }))
+        self.0.rendered()
     }
 
-    /// The visible screen, or its last `tail` lines continued into the
-    /// scrollback, without trailing blank lines. Also returns whether earlier
-    /// output is missing from the text.
     pub(super) fn text(&mut self, tail: Option<usize>) -> (String, bool) {
-        let screen = self.parser.screen_mut();
-        let scrolled = screen.scrollback_len();
-        let mut lines: Vec<_> = rows(screen).collect();
-        while lines.last().is_some_and(String::is_empty) {
-            lines.pop();
-        }
-        let above = tail.map_or(0, |tail| tail.saturating_sub(lines.len()).min(scrolled));
-        if above > 0 {
-            let visible = std::mem::take(&mut lines);
-            while lines.len() < above {
-                let offset = above - lines.len();
-                screen.set_scrollback(offset);
-                lines.extend(rows(screen).take(offset));
-            }
-            screen.set_scrollback(0);
-            lines.extend(visible);
-        }
-        let mut bytes = 0;
-        let kept = lines
-            .iter()
-            .rev()
-            .take(tail.unwrap_or(usize::MAX))
-            .take_while(|line| {
-                bytes += line.len() + 1;
-                bytes <= TEXT_BYTES
-            })
-            .count();
-        let omitted = lines.len() - kept;
-        // A full scrollback has most likely dropped older rows.
-        let missing = scrolled > above || scrolled >= TERMINAL_TAIL_MAX;
-        (
-            lines[omitted..].join("\n"),
-            self.partial || omitted > 0 || missing,
-        )
+        let view = self.0.text(tail, TEXT_BYTES);
+        (view.text, view.truncated)
     }
-}
-
-fn rows(screen: &vt100::Screen) -> impl Iterator<Item = String> + '_ {
-    let (_, cols) = screen.size();
-    screen.rows(0, cols.get()).map(|mut row| {
-        row.truncate(row.trim_end().len());
-        row
-    })
 }
 
 #[cfg(test)]

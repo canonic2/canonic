@@ -1,0 +1,15 @@
+{
+  "name": "execute",
+  "description": "Run",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "code": {"type": "string"},
+      "timeout": {"type": "integer", "minimum": 1},
+      "background": {"type": "boolean"}
+    },
+    "required": ["code"],
+    "additionalProperties": false
+  },
+  "freeform": {"type": "text", "field": "code"}
+}

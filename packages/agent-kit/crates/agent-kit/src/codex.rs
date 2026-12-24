@@ -1,10 +1,46 @@
-//! Codex MCP server approval helpers: JSON split/reattach and occurrence-owned
-//! in-place TOML table patching.
+//! Codex account protocol and MCP server approval helpers.
+#[cfg(feature = "relay")]
+pub mod accounts;
+#[cfg(feature = "relay")]
+pub mod approvals;
+#[cfg(feature = "relay")]
+pub mod history;
+pub mod home;
+#[cfg(feature = "codex-mcp")]
+pub use accounts::mcp;
+#[cfg(feature = "relay")]
+pub mod models;
+#[cfg(feature = "relay")]
+pub mod startup;
+#[cfg(feature = "relay")]
+pub mod threads;
+#[cfg(any(feature = "relay", all(feature = "control", unix)))]
+pub(crate) mod wire;
+#[cfg(feature = "relay")]
+pub mod workspace;
 
 use crate::{Error, Result};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value as TomlValue};
+
+/// Parameters shared by the control socket, foreground turns and account sessions.
+#[cfg(any(feature = "relay", all(feature = "control", unix)))]
+pub(crate) fn initialize(
+    name: &str,
+    version: &str,
+    title: Option<&str>,
+    capabilities: Option<Value>,
+) -> Value {
+    let mut params = json!({"clientInfo":{"name":name,"version":version}});
+    if let Some(title) = title {
+        params["clientInfo"]["title"] = json!(title);
+    }
+    if let Some(capabilities) = capabilities {
+        params["capabilities"] = capabilities;
+    }
+    params
+}
 
 /// Per-tool approval decision represented in Codex's `[mcp_servers.<alias>]` table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

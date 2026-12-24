@@ -1,0 +1,24 @@
+{
+  "model": "offline/sample",
+  "providers": {
+    "offline": {
+      "name": "Offline",
+      "env": [
+        "FIXTURE_PROVIDER_TOKEN"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://model.invalid/v1"
+      },
+      "models": {
+        "sample": {
+          "name": "Sample",
+          "limit": {
+            "context": 64000,
+            "output": 2048
+          }
+        }
+      }
+    }
+  }
+}

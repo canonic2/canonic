@@ -429,6 +429,15 @@ fn copy_tree(from: &Path, to: &Path) {
 
 #[test]
 fn settling_a_copy_leaves_the_original_running_with_its_leases() {
+    settle_copy(false);
+}
+
+#[test]
+fn recovery_waits_for_a_live_controller_even_when_the_new_owner_holds_the_locks() {
+    settle_copy(true);
+}
+
+fn settle_copy(contested: bool) {
     let runtime = Runtime::new(
         json!({"version":2,"services":{"web":web("require('net').createServer().listen(Number(process.env.HTTP_PORT),'127.0.0.1');")}}),
     );
@@ -437,7 +446,8 @@ fn settling_a_copy_leaves_the_original_running_with_its_leases() {
     let lease = runtime.status()["runtime"]["ports"]["HTTP_PORT"].clone();
     let marker = PathBuf::from(lease["directory"]["path"].as_str().unwrap())
         .join(format!("tcp-127.0.0.1-{}.json", lease["port"]));
-    let guard = runtime.saved_node(&start, "web")["services"]["web"]["guard"].clone();
+    let run = runtime.saved_node(&start, "web");
+    let guard = run["services"]["web"]["guard"].clone();
     // Copy the project with its sibling checkout while the service runs.
     let group = runtime.manager.project.parent().unwrap();
     let copy = group.join("copy");
@@ -445,8 +455,30 @@ fn settling_a_copy_leaves_the_original_running_with_its_leases() {
         copy_tree(folder, &copy.join(folder.file_name().unwrap()));
     }
     let copied = copy.join("project/.hub/local/state");
-    // The copy's first mutating command opens its own owner, which settles the
-    // copied records without touching the original's guard or lease.
+    if contested {
+        // Keep the real controller receipt, but hold the replacement lock
+        // so the second manager cannot identify a copy from the file alone.
+        let plan = Path::new(run["plan_path"].as_str().unwrap());
+        let relative = plan
+            .strip_prefix(runtime.manager.root.canonicalize().unwrap())
+            .unwrap();
+        let service = copied.join(relative).with_file_name("web");
+        let lock = fs::File::open(service.join("guard.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let _ = command(&copied)
+            .args(["process", "stop", "-w", "acme"])
+            .output()
+            .unwrap();
+        let held = committed_state(&copied)["runs"][node_id(&start, "web")].clone();
+        assert_eq!(held["cleanup_errors"], json!(["controller_active"]));
+        assert!(held.get("ports_released").is_none());
+        assert_eq!(held["ports"], run["ports"]);
+        assert!(marker.exists());
+        assert_eq!(runtime.status()["state"], "running");
+        drop(lock);
+    }
+    // With the copy verified, the new owner can settle its records without
+    // touching the original's guard or lease.
     let _ = command(&copied)
         .args(["process", "stop", "-w", "acme"])
         .output()
@@ -454,7 +486,9 @@ fn settling_a_copy_leaves_the_original_running_with_its_leases() {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let status = call(&copied, &["workspace", "show", "-w", "acme"]);
-        assert_ne!(status["data"]["state"], "recovery_required", "{status}");
+        if !contested {
+            assert_ne!(status["data"]["state"], "recovery_required", "{status}");
+        }
         if status["data"]["state"] == "stopped" {
             break;
         }

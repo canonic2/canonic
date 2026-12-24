@@ -10,19 +10,34 @@ readme = "../../README.md"
 description = "Owned native agent registration and configuration editing"
 
 [features]
-full = ["native-mcp", "terminal", "control", "lint", "skills", "runtime", "sessions", "opencode"]
-opencode = ["dep:jsonc-parser"]
+full = ["native-mcp", "terminal", "control", "lint", "skills", "runtime", "sessions", "opencode", "history-zstd", "history-sqlite", "workflow-sqlite", "opencode-ai", "opencode-web", "opencode-execute", "opencode-images", "opencode-search", "opencode-projects", "codex-mcp", "t3-links", "t3-attachments", "t3-inbox", "mcp-webhooks"]
+t3-attachments = ["workflow-sqlite", "dep:url"]
+t3-inbox = ["relay", "dep:unicode-segmentation"]
+opencode-projects = ["opencode", "relay", "dep:ring", "dep:tokio"]
+opencode-search = ["opencode", "dep:rusqlite", "dep:time", "dep:unicode-normalization"]
+mcp-webhooks = ["relay", "dep:ring", "dep:time", "dep:url"]
+workflow-sqlite = ["relay", "dep:rusqlite"]
+t3-links = ["relay", "dep:url", "dep:percent-encoding", "dep:pulldown-cmark"]
+codex-mcp = ["relay", "dep:url"]
+opencode-execute = ["opencode", "relay", "dep:rquickjs", "dep:url"]
+opencode-web = ["opencode", "dep:html5gum", "dep:url"]
+opencode-images = ["opencode", "dep:image"]
+opencode-ai = ["opencode", "dep:opencode-ai", "dep:tokio"]
+history-sqlite = ["relay", "dep:rusqlite"]
+history-zstd = ["relay", "dep:zstd"]
+opencode = ["dep:jsonc-parser", "dep:base64", "dep:percent-encoding", "dep:semver", "dep:time", "dep:url", "serde_json/preserve_order"]
 runtime = ["relay", "nix/process", "nix/signal", "nix/poll", "dep:pty-process", "dep:vt100"]
 native-mcp = ["dep:anyhow", "nix/process", "nix/signal", "serde_json/preserve_order"]
 terminal = ["dep:memchr"]
 control = ["terminal", "nix/user", "nix/process", "nix/signal", "nix/poll"]
 lint = ["dep:canonic-agent-kit-lint"]
 skills = ["dep:canonic-agent-kit-skills"]
-relay = ["terminal", "dep:canonic-mcp-kit", "dep:getrandom"]
-sessions = ["dep:canonic-agent-kit-sessions"]
+relay = ["terminal", "dep:base64", "dep:canonic-mcp-kit", "dep:getrandom", "dep:unicode-general-category", "dep:unicode-normalization"]
+sessions = ["dep:canonic-agent-kit-sessions", "dep:tokio"]
 
 [dependencies]
 anyhow = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
 canonic-agent-kit-core = { workspace = true, features = ["cli"] }
 canonic-agent-kit-lint = { workspace = true, optional = true }
 canonic-agent-kit-sessions = { workspace = true, optional = true }
@@ -32,14 +47,30 @@ canonic-tui-kit.workspace = true
 clap.workspace = true
 dirs.workspace = true
 getrandom = { workspace = true, optional = true }
+html5gum = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
 memchr = { workspace = true, optional = true }
+opencode-ai = { workspace = true, optional = true }
+percent-encoding = { workspace = true, optional = true }
+pulldown-cmark = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
+rquickjs = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
+semver = { workspace = true, optional = true }
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+time = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["sync"], optional = true }
 toml_edit.workspace = true
+unicode-general-category = { workspace = true, optional = true }
+unicode-normalization = { workspace = true, optional = true }
+unicode-segmentation = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+zstd = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 jsonc-parser = { workspace = true, optional = true }
@@ -49,3 +80,19 @@ vt100 = { workspace = true, optional = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[[example]]
+name = "opencode_routes"
+required-features = ["opencode"]
+
+[[example]]
+name = "pi_offline"
+required-features = ["relay", "sessions"]
+
+[[example]]
+name = "pi_extension"
+required-features = ["relay", "sessions"]

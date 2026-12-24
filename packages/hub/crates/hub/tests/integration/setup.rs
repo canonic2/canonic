@@ -1352,6 +1352,8 @@ fn setup_hook_repair_preview_preserves_files_and_refuses_removal_conflicts() {
 fn doctor_reports_detected_agent_hosts() {
     let root = TestProject::new();
     let path = installed(&root, &["codex", "opencode", "auggie"]);
+    fs::create_dir(path.join("gemini")).unwrap();
+    std::os::unix::fs::symlink("kimi", path.join("kimi")).unwrap();
     let report = command(&root, &["doctor", "--json"])
         .env("PATH", &path)
         .assert()
@@ -1367,6 +1369,19 @@ fn doctor_reports_detected_agent_hosts() {
     assert_eq!(detected("codex"), Some(json!(true)));
     assert_eq!(detected("claude"), Some(json!(false)));
     assert_eq!(detected("opencode"), Some(json!(true)));
+    let status =
+        |id: &str| hosts.iter().find(|host| host["id"] == id).unwrap()["cli_status"].clone();
+    assert_eq!(status("codex"), "detected");
+    assert_eq!(status("opencode"), "detected");
+    assert_eq!(status("claude"), "missing");
+    assert_eq!(status("gemini"), "not_executable");
+    assert_eq!(status("kimi"), "unverified");
+    assert_eq!(status("copilot-vscode"), "no_command");
+    assert!(
+        !serde_json::to_string(hosts)
+            .unwrap()
+            .contains(path.to_str().unwrap())
+    );
     let opencode = hosts.iter().find(|host| host["id"] == "opencode").unwrap();
     assert!(
         opencode["project_selection_reason"]

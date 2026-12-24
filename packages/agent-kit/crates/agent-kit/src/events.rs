@@ -4,6 +4,8 @@ use crate::usage::{Outcome, model_label};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod codex;
+
 #[derive(
     Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum,
 )]
@@ -228,6 +230,7 @@ pub struct Spawn<'a> {
 pub fn codex_spawn<'a>(row: &'a Value, session: &str) -> Option<Spawn<'a>> {
     let item = &row["item"];
     if item["type"] != "collabAgentToolCall"
+        || row.get("threadId").is_some_and(|parent| parent != session)
         || item["tool"] != "spawnAgent"
         || item["senderThreadId"].as_str() != Some(session)
     {
@@ -242,6 +245,7 @@ pub fn codex_spawn<'a>(row: &'a Value, session: &str) -> Option<Spawn<'a>> {
             .iter()
             .filter_map(Value::as_str)
             .filter_map(identifier)
+            .filter(|receiver| *receiver != session)
             .collect(),
         outcome: match item["status"].as_str() {
             Some("completed") => Outcome::Completed,

@@ -877,6 +877,12 @@ impl Engine {
         } else {
             None
         };
+        if !elsewhere && run.services.values().any(|service| service.guard.is_some()) {
+            if plan.is_none() {
+                process::plan::verify_storage(&run.plan_path)?;
+            }
+            process::controller::recovery::check(&run)?;
+        }
         for (name, observation) in &mut run.services {
             let Some(guard) = &observation.guard else {
                 continue;

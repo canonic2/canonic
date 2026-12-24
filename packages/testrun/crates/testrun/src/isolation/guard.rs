@@ -161,43 +161,16 @@ pub(crate) fn wrap(
             }
         }
         GuardKind::Bubblewrap => {
+            wrapped.push("bwrap".into());
             wrapped.extend(
-                [
-                    "bwrap",
-                    "--ro-bind",
-                    "/",
-                    "/",
-                    "--dev-bind",
-                    "/dev",
-                    "/dev",
-                    "--proc",
-                    "/proc",
-                    "--die-with-parent",
-                ]
-                .map(String::from),
+                canonic_agent_kit::sandbox::bubblewrap(writable, false)
+                    .map_err(|error| Error::invalid(error.to_string()))?,
             );
-            for path in writable {
-                let path = path.to_string_lossy().into_owned();
-                wrapped.extend(["--bind".into(), path.clone(), path]);
-            }
-            wrapped.push("--".into());
         }
         GuardKind::None => return Ok(argv),
     }
     wrapped.extend(argv);
     Ok(wrapped)
-}
-
-fn sbpl_string(value: &str) -> Result<String> {
-    if value.contains('\0') || value.contains('\n') {
-        return Err(Error::invalid(
-            "A guarded path cannot contain NUL or newline",
-        ));
-    }
-    Ok(format!(
-        "\"{}\"",
-        value.replace('\\', "\\\\").replace('"', "\\\"")
-    ))
 }
 
 /// Keychain services. A program reaching them would read or change the
@@ -221,50 +194,30 @@ const SYSTEM_SOCKETS: &[&str] = &[
 /// network outside the allowed set and the keychain services, tagging each
 /// denial with `tag`.
 pub(crate) fn seatbelt_profile(writable: &[PathBuf], ports: &[u16], tag: &str) -> Result<String> {
-    let tag = sbpl_string(tag)?;
-    let mut allowed = String::new();
-    let mut sockets = String::new();
+    use canonic_agent_kit::sandbox::{Outbound, Seatbelt, Writable};
+
+    let mut roots = Vec::new();
     for path in writable {
-        let mut forms = vec![path.clone()];
+        roots.push(path.clone());
         if let Ok(real) = path.canonicalize()
             && real != *path
         {
-            forms.push(real);
-        }
-        for form in forms {
-            let quoted = sbpl_string(&form.to_string_lossy())?;
-            allowed.push_str(&format!(" (subpath {quoted})"));
-            sockets.push_str(&format!(" (remote unix-socket (subpath {quoted}))"));
+            roots.push(real);
         }
     }
-    // Unix sockets are an allowlist, not open: a connect to a host daemon's
-    // socket (docker.sock, ssh-agent, Testrun's own manager) would let the
-    // daemon change host state for the program with no finding. Sockets the
-    // program creates inside its allowed paths and the system sockets stay
-    // reachable; every other connect is a tagged `network` denial.
-    for path in SYSTEM_SOCKETS {
-        sockets.push_str(&format!(" (remote unix-socket (path-literal \"{path}\"))"));
+    Seatbelt {
+        writable: roots.iter().map(|root| Writable::Tree(root)).collect(),
+        outbound: Some(Outbound {
+            loopback: ports,
+            socket_trees: &roots,
+            sockets: SYSTEM_SOCKETS,
+        }),
+        deny_services: KEYCHAIN_SERVICES,
+        tag: Some(tag),
+        terminal: true,
     }
-    // Loopback TCP only to the proxy and declared service ports, as Landlock
-    // does on Linux: any port would reach host daemons (databases, Docker's
-    // TCP API, debuggers) and make goals pass on macOS that fail on Linux.
-    let loopback: String = ports
-        .iter()
-        .map(|port| format!(" (remote ip \"localhost:{port}\")"))
-        .collect();
-    let keychain: String = KEYCHAIN_SERVICES
-        .iter()
-        .map(|name| format!(" (global-name \"{name}\")"))
-        .collect();
-    Ok(format!(
-        "(version 1)(allow default)\
-         (deny mach-lookup{keychain} (with message {tag}))\
-         (deny file-write* (with message {tag}))\
-         (allow file-write*{allowed} (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") \
-         (literal \"/dev/ptmx\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/ttys[0-9]+$\") (regex #\"^/dev/fd/[0-9]+$\"))\
-         (deny network-outbound (with message {tag}))\
-         (allow network-outbound{loopback}{sockets})"
-    ))
+    .profile()
+    .map_err(|error| Error::invalid(error.to_string()))
 }
 
 /// A run's registration with the violation monitor.

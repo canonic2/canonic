@@ -163,6 +163,27 @@ pub fn resolve(
     resolve_with(root, value, uses_gate, no_fetch, &github::read)
 }
 
+fn pull_branch(
+    metadata: &serde_json::Value,
+    repository: &str,
+    number: u64,
+    branch: &str,
+) -> String {
+    // A fork's main is a different branch from this project's main.
+    // Qualify all fork heads so they cannot reuse a base-repository branch.
+    if metadata["head"]
+        .get("repo")
+        .is_some_and(serde_json::Value::is_null)
+        || metadata["head"]["repo"]["full_name"]
+            .as_str()
+            .is_some_and(|head| !head.eq_ignore_ascii_case(repository))
+    {
+        format!("pr-{number}-{branch}")
+    } else {
+        branch.to_owned()
+    }
+}
+
 fn resolve_with(
     root: &Path,
     value: &str,
@@ -227,23 +248,14 @@ fn resolve_with(
             .as_str()
             .ok_or_else(|| invalid("PR response lacks its head branch"))?;
         git.text(entry, &["check-ref-format", "--branch", branch])?;
-        // A fork's main is a different branch from this project's main.
-        // Qualify all fork heads so they cannot reuse a base-repository branch.
-        let branch = if metadata["head"]
-            .get("repo")
-            .is_some_and(serde_json::Value::is_null)
-            || metadata["head"]["repo"]["full_name"]
-                .as_str()
-                .is_some_and(|head| !head.eq_ignore_ascii_case(&repository))
-        {
-            format!("pr-{number}-{branch}")
-        } else {
-            branch.to_owned()
-        };
+        let branch = pull_branch(&metadata, &repository, number, branch);
         let oid = metadata["head"]["sha"]
             .as_str()
             .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(|| invalid("PR response lacks its head commit"))?;
+        if !uses_gate {
+            git::branch_exists(&git, entry, &branch)?;
+        }
         github::fetch_pull(&git, entry, remote, number, oid, no_fetch)?;
         let local = local_branch(&git, entry, &branch)?;
         if local.as_deref().is_some_and(|commit| commit != oid) {
@@ -297,6 +309,8 @@ fn resolve_branches(
             git.text(entry, &["check-ref-format", "--branch", branch])?;
             if uses_gate {
                 gate::reference_remote(root, id, remote)?;
+            } else {
+                git::branch_exists(git, entry, branch)?;
             }
             // A combined checkout can have origin in every repository while
             // the task branch exists in just one. Absence is not a transport
@@ -535,6 +549,44 @@ mod tests {
             assert!(!selected.existing);
             assert_eq!(selected.revision.as_deref(), Some(f.commit.as_str()));
         }
+    }
+
+    #[test]
+    fn workspace_reference_reports_branch_conflicts_before_remote_or_pr_head_resolution() {
+        use crate::test_support::{Fixture, git};
+        let f = Fixture::new();
+        git(&f.source, &["branch", "feature"]);
+        let missing = f.path("missing-remote");
+        git(
+            &f.source,
+            &["remote", "add", "origin", missing.to_str().unwrap()],
+        );
+        let error = resolve(&f.source, "origin/feature/test", false, false).unwrap_err();
+        assert_eq!(error.context["conflicting_branch"], "feature");
+        git(
+            &f.source,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/acme/app.git",
+            ],
+        );
+        let error = resolve_with(
+            &f.source,
+            "https://github.com/acme/app/pull/1",
+            false,
+            true,
+            &|_, _, _, _| {
+                Ok(serde_json::json!({
+                    "title": "Check",
+                    "head": {"ref": "feature/test", "sha": "1".repeat(40)}
+                }))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.context["conflicting_branch"], "feature");
+        assert_eq!(error.code, "git_branch");
     }
 
     #[test]

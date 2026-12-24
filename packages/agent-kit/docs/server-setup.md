@@ -136,6 +136,32 @@ per-scope destinations, shared project-file links and version caveats);
 `catalog` supplies stable IDs/discovery names and `discovery_defaults` accepts
 an explicit PATH snapshot without executing agents.
 
+## Choose a CLI for one launch
+
+Use `detection::locate` with an ordered list of bare CLI aliases and an
+explicit search path. To probe all entries in a custom registration
+catalog, call `Catalog::probes`. Keep returned paths private. A successful
+metadata check establishes neither compatibility nor permission to run.
+
+```rust
+use canonic_agent_kit::{detection::{choose, locate, Choice}, search_path};
+
+let paths = search_path();
+let local = locate(["acme", "acme-cli"], &paths);
+let other = locate(["other-agent"], &paths);
+let choice = choose([("local", &local), ("other", &other)], Some("local"));
+assert!(!matches!(choice, Choice::Selected { id: "other", .. }));
+```
+
+An explicit unknown ID returns `Choice::Unknown`. An unavailable selection
+retains its reason. Check the supported version or protocol in your
+application and supply `Err(Unavailable::Incompatible)` if it fails.
+With no requested ID, one eligible entry is selected automatically.
+Multiple entries return `Choice::Required` in the supplied order. Only
+open a picker when both input and output are interactive. With no match,
+`Choice::None` lets you offer a manual workflow. The application supplies
+all prompts, model options and arguments.
+
 ## Relocate a registration
 
 For a product that inherits the agent host's current project directory,

@@ -10,7 +10,7 @@ use serde_json::Value;
 /// One validated account. Send its requests only to the selected HTTPS host.
 #[derive(Clone)]
 pub struct Direct {
-    connection: Connection,
+    thinking_binding: bool,
     endpoint: Endpoint,
     models_path: &'static str,
     secret: HeaderValue,
@@ -27,6 +27,35 @@ impl Direct {
         if !connection.accepts_key(key) {
             return Err(Error::Configuration);
         }
+        let mut account = Self::custom(
+            endpoint,
+            connection.models_path().ok_or(Error::Configuration)?,
+            key,
+        )?;
+        account.thinking_binding = connection == Connection::Anthropic;
+        Ok(account)
+    }
+
+    /// Bind an application-approved Messages endpoint and catalog to one key.
+    /// Choose both paths and the authority from trusted configuration. The
+    /// application owns key format, model policy and verified HTTPS transport.
+    ///
+    /// # Errors
+    /// Refuses invalid authorities, non-origin paths and empty or invalid secrets.
+    pub fn custom(endpoint: Endpoint, models_path: &'static str, key: &str) -> Result<Self, Error> {
+        if endpoint.host.contains('@')
+            || endpoint.host.parse::<http::uri::Authority>().is_err()
+            || [endpoint.path, models_path].into_iter().any(|path| {
+                !path.starts_with('/')
+                    || path.starts_with("//")
+                    || path.contains('#')
+                    || path.parse::<http::uri::PathAndQuery>().is_err()
+            })
+            || key.is_empty()
+            || !key.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(Error::Configuration);
+        }
         let mut secret = HeaderValue::from_str(key).map_err(|_| Error::Configuration)?;
         secret.set_sensitive(true);
         let mut authorization = match endpoint.auth {
@@ -37,9 +66,9 @@ impl Direct {
         };
         authorization.set_sensitive(true);
         Ok(Self {
-            connection,
+            thinking_binding: false,
             endpoint,
-            models_path: connection.models_path().ok_or(Error::Configuration)?,
+            models_path,
             secret,
             authorization,
         })
@@ -77,7 +106,7 @@ impl Direct {
     /// Check transport features before reserving resources for a request.
     #[must_use]
     pub fn supports(&self, prepared: &messages::Prepared) -> bool {
-        !prepared.thinking_block_binding || self.connection == Connection::Anthropic
+        !prepared.thinking_block_binding || self.thinking_binding
     }
 
     /// Attach the prepared body and optional application user agent before dispatch.
@@ -131,6 +160,48 @@ impl Direct {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn custom_account_binds_both_requests_to_the_selected_host() {
+        let endpoint = Endpoint {
+            host: "api.example.com",
+            path: "/chat",
+            auth: Auth::Bearer,
+        };
+        let key = "acme-test";
+        let account = Direct::custom(endpoint, "/models", key).unwrap();
+        let body = serde_json::json!({"model":"acme","max_tokens":4,"messages":[{"role":"user","content":"hi"}]});
+        let message = messages::prepare_value("acme", 4, &body).unwrap();
+        for (request, path) in [
+            (account.messages(&message).unwrap(), "/chat"),
+            (account.models(), "/models"),
+        ] {
+            let request = request.body(()).unwrap();
+            assert_eq!(request.uri(), path);
+            assert_eq!(request.headers()["host"], endpoint.host);
+            assert!(request.headers()["authorization"].is_sensitive());
+            assert_eq!(request.headers()["authorization"], "Bearer acme-test");
+        }
+        for path in [
+            "https://other.example.com/",
+            "//other.example.com",
+            "/path#fragment",
+        ] {
+            assert!(Direct::custom(endpoint, path, key).is_err());
+        }
+        assert!(Direct::custom(endpoint, "/models", "").is_err());
+        assert!(
+            Direct::custom(
+                Endpoint {
+                    host: "user@example.com",
+                    ..endpoint
+                },
+                "/models",
+                key
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn binding_is_opt_in_and_anthropic_only() {
         let mut body = serde_json::json!({"model":"claude-acme","max_tokens":32,"messages":[{"role":"user","content":"hello"}]});

@@ -4,8 +4,11 @@ pub mod claude;
 pub mod claude_hooks;
 pub mod codex;
 pub mod codex_trust;
+#[cfg(all(feature = "runtime", unix))]
+pub mod display;
 pub mod folder_trust;
 pub mod lifetime;
+pub mod output;
 mod provider;
 mod question;
 pub use question::{Answer, AnswerError, AnswerKey, Choice, Question};

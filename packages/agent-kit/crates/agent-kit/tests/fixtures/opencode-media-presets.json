@@ -1,0 +1,65 @@
+{
+  "assemblyai": {
+    "provider": "assemblyai",
+    "kind": "transcription",
+    "model": "universal-3-5-pro",
+    "api": "assemblyai-transcription",
+    "base": "https://api.assemblyai.com/",
+    "header": "authorization",
+    "value": "fixture"
+  },
+  "byteplus": {
+    "provider": "byteplus",
+    "kind": "video",
+    "model": "seedance-1-5-pro",
+    "api": "seedance-video",
+    "base": "https://ark.ap-southeast.bytepluses.com/api/v3/",
+    "header": "authorization",
+    "value": "Bearer fixture"
+  },
+  "cartesia": {
+    "provider": "cartesia",
+    "kind": "speech",
+    "model": "sonic-3",
+    "api": "cartesia-speech",
+    "base": "https://api.cartesia.ai/",
+    "header": "authorization",
+    "value": "Bearer fixture"
+  },
+  "deepgram": {
+    "provider": "deepgram",
+    "kind": "transcription",
+    "model": "nova-3",
+    "api": "deepgram-transcription",
+    "base": "https://api.deepgram.com/",
+    "header": "authorization",
+    "value": "Token fixture"
+  },
+  "elevenlabs": {
+    "provider": "elevenlabs",
+    "kind": "transcription",
+    "model": "scribe_v1",
+    "api": "elevenlabs-transcription",
+    "base": "https://api.elevenlabs.io/",
+    "header": "xi-api-key",
+    "value": "fixture"
+  },
+  "typesafeAI": {
+    "provider": "typesafe-ai",
+    "kind": "decision",
+    "model": "system-one",
+    "api": "system-one",
+    "base": "https://api.typesafe.ai/v1/",
+    "header": "authorization",
+    "value": "Bearer fixture"
+  },
+  "volcengine": {
+    "provider": "volcengine",
+    "kind": "video",
+    "model": "seedance-1-5-pro",
+    "api": "seedance-video",
+    "base": "https://ark.cn-beijing.volces.com/api/v3/",
+    "header": "authorization",
+    "value": "Bearer fixture"
+  }
+}

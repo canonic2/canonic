@@ -304,15 +304,16 @@ fn codex_evidence(
         span.ended_at = Some(span.started_at);
         store.write(&span)?;
     }
-    codex_items(&store, &owner, event, native.items)?;
+    codex_items(&store, &owner, event, &native.items)?;
     store.write(&owner)
 }
 
 #[cfg(target_os = "macos")]
-fn codex_items(store: &Store, owner: &Span, event: &Event, items: Vec<Value>) -> Result<()> {
+fn codex_items(store: &Store, owner: &Span, event: &Event, items: &[Value]) -> Result<()> {
     let execution = &owner.id;
+    let outcomes = canonic_agent_kit::events::codex::outcomes(&event.session_id, items);
     for row in items {
-        if let Some(call) = codex_mcp(&row)
+        if let Some(call) = codex_mcp(row)
             && call.server == "hub"
             && matches!(call.tool, "agent_start" | "agent_run")
         {
@@ -333,7 +334,7 @@ fn codex_items(store: &Store, owner: &Span, event: &Event, items: Vec<Value>) ->
             call,
             outcome,
             receivers,
-        }) = codex_spawn(&row, &event.session_id)
+        }) = codex_spawn(row, &event.session_id)
         else {
             continue;
         };
@@ -348,15 +349,29 @@ fn codex_items(store: &Store, owner: &Span, event: &Event, items: Vec<Value>) ->
             // A native call's explicit receiver identity is stronger than a
             // session/turn-only hook parent. No prompt comparison is involved.
             let parent_span_id = Some(id.clone());
-            let span = match store.read(&child_id)? {
+            let reported = outcomes
+                .get(receiver)
+                .copied()
+                .unwrap_or(Outcome::Incomplete);
+            let mut span = match store.read(&child_id)? {
                 // Every stop replays the recent items, so most links already exist.
-                Some(span) if span.parent_span_id == parent_span_id => continue,
+                Some(span)
+                    if span.parent_span_id == parent_span_id
+                        && (span.outcome != Outcome::Incomplete
+                            || reported == Outcome::Incomplete) =>
+                {
+                    continue;
+                }
                 Some(span) => Span {
                     parent_span_id,
                     ..span
                 },
                 None => child(owner, child_id, parent_span_id, Kind::Subagent),
             };
+            if span.outcome == Outcome::Incomplete && reported != Outcome::Incomplete {
+                span.outcome = reported;
+                span.ended_at = Some(workspaces::model::now());
+            }
             store.write(&span)?;
         }
     }
@@ -956,13 +971,29 @@ mod tests {
                 json!({"turnId":"native-turn","item":{"type":"collabAgentToolCall","tool":"spawnAgent","id":"launch-1","senderThreadId":"native-session","receiverThreadIds":["child-1"],"status":"completed","prompt":"private prompt"}}),
             ],
         };
+        codex_evidence(
+            &root,
+            EXECUTION,
+            "cccccccccccccccccccccccccccccccc",
+            &event,
+            snapshot(),
+        )
+        .unwrap();
         for _ in 0..2 {
+            let mut page = snapshot();
+            page.items.insert(
+                0,
+                json!({"turnId":"native-turn","item":{
+                    "type":"subAgentActivity","id":"notice","kind":"interrupted",
+                    "agentThreadId":"child-1","agentPath":"private child path"
+                }}),
+            );
             codex_evidence(
                 &root,
                 EXECUTION,
                 "cccccccccccccccccccccccccccccccc",
                 &event,
-                snapshot(),
+                page,
             )
             .unwrap();
         }
@@ -983,11 +1014,9 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(child.parent_span_id.as_deref(), Some(launch.as_str()));
+        assert_eq!(child.outcome, Outcome::Interrupted);
+        assert!(child.ended_at.is_some());
         assert_eq!(store.candidates(None, 10).unwrap().len(), 4);
-        assert!(
-            !serde_json::to_string(&child)
-                .unwrap()
-                .contains("private prompt")
-        );
+        assert!(!serde_json::to_string(&child).unwrap().contains("private"));
     }
 }

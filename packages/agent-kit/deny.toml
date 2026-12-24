@@ -27,6 +27,28 @@ allow = ["MPL-2.0"]
 name = "encoding_rs"
 allow = ["BSD-3-Clause"]
 
+# The optional AI SDK links these crates for the Bedrock provider.
+[[licenses.exceptions]]
+name = "ring"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+name = "untrusted"
+allow = ["ISC"]
+
+# Optional compressed history imports.
+[[licenses.exceptions]]
+name = "zstd"
+allow = ["BSD-3-Clause"]
+
+[[licenses.exceptions]]
+name = "zstd-safe"
+allow = ["BSD-3-Clause"]
+
+[[licenses.exceptions]]
+name = "zstd-sys"
+allow = ["BSD-2-Clause", "BSD-3-Clause"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

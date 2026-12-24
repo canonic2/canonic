@@ -3,12 +3,10 @@ pub(crate) mod detection;
 mod workflow;
 
 use clap::Args;
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 pub use crate::integrations::agent_setup::workflow::{human, run};
+pub(crate) use canonic_agent_kit::codex::home::resolve as codex_home;
 pub use canonic_agent_kit::{
     Context, Error, Result, Scope, Tool, default_agent_homes as agent_homes, document,
     native_state, storage,
@@ -79,15 +77,6 @@ pub(crate) fn context(root: &Path, explicit: bool, arguments: Vec<String>) -> Re
         project_root(root)?
     };
     Context::local_at_root("hub", &resolved, arguments)
-}
-
-/// Codex's user folder: `CODEX_HOME` from `agent_homes`, otherwise `.codex`
-/// in `home`.
-pub(crate) fn codex_home(agent_homes: &BTreeMap<String, PathBuf>, home: &Path) -> PathBuf {
-    agent_homes
-        .get("codex")
-        .cloned()
-        .unwrap_or_else(|| home.join(".codex"))
 }
 
 /// Find the closest checkout boundary without invoking Git.

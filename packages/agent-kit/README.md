@@ -55,6 +55,13 @@ and linting independently. Enable `full` for every integration or select only
 the components you use, for example `sessions`, `skills` and `lint`.
 Each is available through the same `canonic_agent_kit` import.
 
+[Host agents, plugins and workflows](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/hosting.md)
+describes reusable ACP processes, OS write guards, reviewed Node plugins,
+durable workflow steps and T3 Code workflow commands. Supply your own
+prompts, tool catalog, approvals and event sources. Use the same APIs
+for an interactive chat, an automation service or a supervisor that
+delegates work to other agents.
+
 ## Connect to a model
 
 The optional `sessions` feature supports Claude Code turns and direct Messages
@@ -63,6 +70,28 @@ API destinations for Anthropic, Kimi Code and Kimi Platform. See
 and handling client tools. Use `sessions` for provider discovery, private CLI
 profiles and Messages codecs. Enable `opencode` to render client providers
 and stage a command identity on Unix. Registration alone requires no model credentials.
+Use `opencode-ai` for the optional [native provider SDK](docs/opencode.md#native-provider-requests)
+with your own transport, credentials and request builder.
+Enable `opencode-web` for [text retrieval](docs/opencode.md#read-text-from-a-url)
+or `opencode-execute` for [JavaScript tool calls](docs/opencode.md#combine-tools-in-javascript).
+Both use application-owned I/O and authorization.
+Enable `opencode-search` for [private transcript search](docs/opencode.md#search-approved-transcripts).
+Enable `opencode-projects` for [Git origins and workspace resolution](docs/opencode.md#match-a-git-project).
+Use `opencode` for [local compaction](docs/opencode.md#compact-a-local-conversation)
+and [prompt attachments](docs/opencode.md#admit-prompt-attachments).
+Add `opencode-images` to validate and resize images locally.
+
+Pass your own instructions, launch options and stdin to Claude Code or
+use a native process directly for a private JSON protocol. Applications
+can supply an ACP agent or a Messages endpoint outside the built-in catalogs.
+
+[Manage agent conversations](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/conversations.md)
+covers multi-session ACP, observing native frames, delegation, portable
+handoffs, direct model tool calls and OpenCode server operations.
+
+[Connect models, client tools and MCP servers](https://github.com/canonic2/canonic/blob/main/packages/agent-kit/docs/gateway.md)
+shows how to translate Messages requests and streaming responses, review
+MCP tools across servers and register a host of your own.
 
 ## Documentation
 

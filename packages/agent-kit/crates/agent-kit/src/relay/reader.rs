@@ -1,8 +1,6 @@
 //! Bounded JSON lines with protocol-aware filtering before queue admission.
 use super::{
-    Error, Result, acp,
-    adapter::MAX_TEXT_BYTES,
-    claude, codex, error,
+    AnswerText, Error, Result, acp, claude, codex, error,
     usage::{ClaudeMessages, CodexSnapshots},
 };
 use crate::usage::Tokens;
@@ -10,7 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     io::{BufRead, Read},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc::SyncSender},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
     time::Instant,
 };
 pub const FRAME_BYTES: usize = 1024 * 1024;
@@ -18,7 +20,7 @@ pub const FRAME_BYTES: usize = 1024 * 1024;
 /// Reader-thread protocol filter selecting frames the relay driver needs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Filter {
-    Codex,
+    Codex { files: bool },
     Claude,
     Acp,
 }
@@ -26,7 +28,7 @@ pub(super) enum Filter {
 impl Filter {
     fn relevant(self, frame: &Value) -> bool {
         match self {
-            Self::Codex => codex::relevant(frame),
+            Self::Codex { files } => codex::relevant(frame, files),
             Self::Claude => claude::relevant(frame),
             Self::Acp => acp::relevant(frame),
         }
@@ -36,6 +38,49 @@ impl Filter {
 pub struct Received {
     pub frame: Value,
     pub at: Instant,
+}
+
+/// Opt-in copies of private native frames before protocol filtering, including
+/// history, tool arguments, thoughts, questions and child updates. Keep a
+/// separate channel per trust boundary. Slow observers never block approvals.
+#[derive(Clone)]
+pub struct Monitor {
+    sender: SyncSender<Received>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl Monitor {
+    /// Choose how many complete frames the application will buffer.
+    #[must_use]
+    pub fn channel(capacity: usize) -> (Self, Receiver<Received>) {
+        let (sender, receiver) = mpsc::sync_channel(capacity);
+        (
+            Self {
+                sender,
+                dropped: Arc::default(),
+            },
+            receiver,
+        )
+    }
+
+    /// Records lost to a full or disconnected observation channel.
+    #[must_use]
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn record(&self, frame: &Value) {
+        if self
+            .sender
+            .try_send(Received {
+                frame: frame.clone(),
+                at: Instant::now(),
+            })
+            .is_err()
+        {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -63,7 +108,7 @@ impl Capture {
 /// transport and disconnect an active turn.
 struct AcpCapture {
     session: String,
-    text: String,
+    text: AnswerText,
 }
 
 impl AcpCapture {
@@ -76,15 +121,12 @@ impl AcpCapture {
             return;
         }
         let update = &params["update"];
-        if update["sessionUpdate"] == "agent_message_chunk"
+        if update["_meta"].get("opencode/child-session").is_none()
+            && update["sessionUpdate"] == "agent_message_chunk"
             && update["content"]["type"] == "text"
             && let Some(chunk) = update["content"]["text"].as_str()
         {
-            let remaining = MAX_TEXT_BYTES.saturating_sub(self.text.len());
-            if remaining > 0 {
-                let end = chunk.floor_char_boundary(chunk.len().min(remaining));
-                self.text.push_str(&chunk[..end]);
-            }
+            self.text.append(chunk);
         }
     }
 }
@@ -155,17 +197,17 @@ impl Observation {
         })));
     }
 
-    pub(super) fn bind_acp(&self, session: &str) {
+    pub(super) fn bind_acp(&self, session: &str, limit: usize) {
         *self.capture() = Some(Capture::Acp(AcpCapture {
             session: session.to_owned(),
-            text: String::new(),
+            text: AnswerText::new(limit),
         }));
     }
 
-    pub(super) fn take_acp_text(&self) -> String {
-        match self.capture().as_mut() {
-            Some(Capture::Acp(acp)) => std::mem::take(&mut acp.text),
-            _ => String::new(),
+    pub(super) fn take_acp_text(&self) -> Option<AnswerText> {
+        match self.capture().take() {
+            Some(Capture::Acp(acp)) => Some(acp.text),
+            _ => None,
         }
     }
 
@@ -211,13 +253,22 @@ impl Observation {
 
 /// The sole reader of a turn's stdout. Drop the sender on return.
 pub struct Reader {
+    pub(super) monitor: Option<Monitor>,
     pub(super) source: Observation,
     pub(super) filter: Filter,
     pub(super) measure: bool,
 }
 impl Reader {
+    /// Copy private frames to the host's bounded channel before filtering.
+    #[must_use]
+    pub fn monitor(mut self, monitor: Monitor) -> Self {
+        self.monitor = Some(monitor);
+        self
+    }
+
     pub fn read(self, mut output: impl BufRead, send: &SyncSender<Result<Received>>) {
         let Self {
+            monitor,
             source,
             filter,
             measure,
@@ -243,10 +294,13 @@ impl Reader {
                     Err(cause) => Err(cause),
                 }
             };
+            if let (Some(monitor), Ok(value)) = (&monitor, &frame) {
+                monitor.record(value);
+            }
             let protocol = frame.as_ref().map_or(true, |frame| filter.relevant(frame));
             let observed = frame.as_ref().is_ok_and(|frame: &Value| {
                 (measure
-                    && filter == Filter::Codex
+                    && matches!(filter, Filter::Codex { .. })
                     && matches!(
                         frame["method"].as_str(),
                         Some("thread/tokenUsage/updated" | "model/rerouted")

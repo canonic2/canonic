@@ -206,18 +206,11 @@ impl Metadata {
             self.executions.iter().map(|row| row.facets.outcome),
             self.omitted_executions,
         );
-        let coverage = Coverage::combined(
-            self.executions.iter().map(|row| row.facets.coverage),
-            self.omitted_executions,
-        );
-        let mut tokens = Normalized::default();
-        for row in self
-            .executions
-            .iter()
-            .filter(|row| row.facets.coverage != Coverage::Unknown)
-        {
-            tokens.add(&row.normalized());
+        let mut usage = tokens::Summary::default();
+        for row in &self.executions {
+            usage.record(row.facets.agent, row.tokens, row.facets.coverage);
         }
+        let (coverage, measured) = usage.finish(self.omitted_executions);
         let evidence = &root.facets.evidence;
         json!({
             "id":self.id, "task_id":self.task_id, "workspace_id":self.task_id,
@@ -226,7 +219,7 @@ impl Metadata {
             "wall_elapsed_ms":self.wall_elapsed_ms, "coverage":coverage,
             "model":root.facets.model, "category":evidence.category, "role":evidence.role,
             "skill":evidence.skill,
-            "tokens":(coverage != Coverage::Unknown).then(|| json!({
+            "tokens":measured.map(|tokens| json!({
                 "total":tokens.total, "non_cache_read":tokens.non_cache_read(),
                 "output":tokens.output, "cache_hit_rate":tokens.cache_hit_rate(),
             })),

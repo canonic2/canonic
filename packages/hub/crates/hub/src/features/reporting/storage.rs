@@ -1,8 +1,8 @@
 //! Canonical per-run records and their disposable search index.
 
 use super::{
-    Coverage, ExecutionMetadata, Filters, MAX_EXECUTIONS, Metadata, Normalized, Report, VERSION,
-    model_label, overall_outcome, settings,
+    ExecutionMetadata, Filters, MAX_EXECUTIONS, Metadata, Report, VERSION, model_label,
+    overall_outcome, settings, tokens,
 };
 use crate::{
     features::pagination,
@@ -583,25 +583,16 @@ pub(crate) fn show(root: &Path, id: &str) -> Result<Value> {
     result["outcome"] = json!(outcome);
     result["wall_elapsed_ms"] = json!(report.executions[0].elapsed_ms);
     // Comparable counts beside each provider's raw counters; measured rows only.
-    let mut total = Normalized::default();
+    let mut usage = tokens::Summary::default();
     for (index, execution) in report.executions.iter().enumerate() {
-        if execution.facets.coverage == Coverage::Unknown {
-            continue;
+        let facets = &execution.facets;
+        if let Some(row) = usage.record(facets.agent, execution.tokens, facets.coverage) {
+            result["executions"][index]["normalized_tokens"] = row.view();
         }
-        let tokens = Normalized::from_raw(execution.facets.agent, execution.tokens);
-        total.add(&tokens);
-        result["executions"][index]["normalized_tokens"] = tokens.view();
     }
-    let coverage = Coverage::combined(
-        report.executions.iter().map(|row| row.facets.coverage),
-        report.omitted_executions,
-    );
+    let (coverage, measured) = usage.finish(report.omitted_executions);
     result["coverage"] = json!(coverage);
-    result["tokens"] = if coverage == Coverage::Unknown {
-        Value::Null
-    } else {
-        total.view()
-    };
+    result["tokens"] = measured.map_or(Value::Null, |tokens| tokens.view());
     Ok(result)
 }
 

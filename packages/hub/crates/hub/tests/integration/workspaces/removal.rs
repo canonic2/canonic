@@ -478,6 +478,59 @@ fn failed_closure_cancellation_reopens_launch_and_cleanup_admission() {
 }
 
 #[test]
+fn ordinary_git_removal_keeps_paused_edits_even_with_discard() {
+    let manager = Manager::new();
+    let project = &manager.project;
+    git(project, &["init", "-b", "main"]);
+    fs::write(project.join("tracked"), "original\n").unwrap();
+    git(project, &["add", "."]);
+    git(project, &["commit", "-m", "base"]);
+    let checkout = create(&manager, "alpha");
+    let status = call(&manager.root, &["workspace", "show", "-w", "alpha"]);
+    let id = status["data"]["id"].as_str().unwrap();
+    let args = [
+        "workspace",
+        "remove",
+        "-w",
+        id,
+        "--keep",
+        "data",
+        "--keep",
+        "branches",
+    ];
+    let preview = call(&manager.root, &args);
+    let digest = preview["data"]["digest"].as_str().unwrap();
+    canonic_hub_checkout::test_support::pause_rebase(&checkout);
+    for flags in [&["--confirm", digest][..], &["--discard-changes"]] {
+        let refused = command(&manager.root)
+            .args(args)
+            .args(flags)
+            .output()
+            .unwrap();
+        let response: Value = serde_json::from_slice(&refused.stdout).unwrap();
+        assert!(!refused.status.success(), "{response}");
+        assert_eq!(
+            response["error"]["code"], "checkout_in_progress",
+            "{response}"
+        );
+    }
+    git(&checkout, &["rebase", "--abort"]);
+    assert_eq!(
+        fs::read_to_string(checkout.join("tracked")).unwrap(),
+        "uncommitted work\n"
+    );
+    git(&checkout, &["commit", "-am", "preserve edit"]);
+    let fresh = call(&manager.root, &args);
+    let mut confirm = args.to_vec();
+    confirm.extend(["--confirm", fresh["data"]["digest"].as_str().unwrap()]);
+    let done = call(&manager.root, &confirm);
+    assert_eq!(done["data"]["workspace"]["state"], "removed", "{done}");
+    assert_eq!(done["data"]["outcomes"]["checkout"], "deleted", "{done}");
+    assert!(!checkout.exists());
+    assert_eq!(git(project, &["show", "alpha:tracked"]), "uncommitted work");
+}
+
+#[test]
 fn create_copies_listed_ignored_paths_and_removal_deletes_them_unasked() {
     let manager = Manager::new();
     let project = &manager.project;

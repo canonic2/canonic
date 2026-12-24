@@ -672,6 +672,29 @@ fn agent_relay_ordinary_legacy_withdraws_questions_without_a_user_answer() {
 }
 
 #[test]
+fn agent_relay_keeps_async_questions_separate_from_the_finished_answer() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = connect(&runtime, &path);
+    let done = parent.call(
+        "agent_run",
+        json!({"kind":"codex","prompt":"Ask without waiting"}),
+    );
+    assert_eq!(done["data"]["outcome"], "completed", "{done}");
+    assert_eq!(done["data"]["text"], "Review complete");
+    assert_eq!(
+        done["data"]["mcp_startup_failures"],
+        json!([{"server":"calendar","environment":"dev","needs_sign_in":true}])
+    );
+    assert!(!done.to_string().contains("private-diagnostic"));
+    assert_eq!(
+        done["data"]["async_questions"],
+        json!([{"questions":[{"title":"Which branch?","options":["work","test"]}]}])
+    );
+    assert!(parent.close().success());
+}
+
+#[test]
 fn agent_relay_ordinary_declines_an_unsupported_request_and_finishes_the_turn() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = fixture_path(&runtime);
@@ -1061,6 +1084,38 @@ fn assert_relay_keeps_startup_child_owned(kind: &str) {
 }
 
 #[test]
+fn agent_relay_explains_only_pre_protocol_claude_refusals() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = connect(&runtime, &path);
+    for model in ["fixture-limit", "fixture-late-limit", "fixture-root"] {
+        let id = parent.agent_task(json!({
+            "kind":"claude","model":model,"prompt":"Check the fixture"
+        }));
+        let reply = parent.agent_result(&id);
+        let error = &reply["error"];
+        assert_eq!(error["code"], "agent_execution_failed", "{reply}");
+        let context = &error["context"];
+        assert_eq!(context["reason"], "target_failed", "{reply}");
+        assert_eq!(context["message"], "command: job_failed", "{reply}");
+        assert_eq!(context["exit_code"], 37, "{reply}");
+        assert!(context["execution"].is_string(), "{reply}");
+        assert!(!reply.to_string().contains("fixture private startup stderr"));
+        if model == "fixture-limit" {
+            assert_eq!(context["usage_reset_ms"], 4_070_908_800_125_i64, "{reply}");
+            assert!(context["detail"].as_str().unwrap().contains("usage limit"));
+        } else {
+            assert!(context.get("usage_reset_ms").is_none(), "{reply}");
+            assert!(!reply.to_string().contains("usage limit"));
+            if model == "fixture-root" {
+                assert!(context["detail"].as_str().unwrap().contains("root or sudo"));
+            }
+        }
+    }
+    assert!(parent.close().success());
+}
+
+#[test]
 fn agent_relay_reports_its_managed_startup_failure_without_private_output() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = fixture_path(&runtime);
@@ -1171,6 +1226,21 @@ fn agent_start_reports_a_guard_failure_before_its_terminal_opens() {
     assert_eq!(error["context"]["next"]["tool"], "process_list", "{result}");
     assert!(!fault.exists());
     assert!(parent.close().success());
+}
+
+#[test]
+fn agent_relay_keeps_claude_user_text_separate_from_launch_options() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut caller = connect(&runtime, &path);
+    let prompt = "  Review the change.\n--model is part of this message.  ";
+    let result = caller.call(
+        "agent_run",
+        json!({"kind":"claude", "model":"fixture-echo", "prompt":prompt}),
+    );
+    assert_eq!(result["data"]["outcome"], "completed", "{result}");
+    assert_eq!(result["data"]["text"], prompt, "{result}");
+    assert!(caller.close().success());
 }
 
 #[test]

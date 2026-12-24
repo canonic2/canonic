@@ -13,6 +13,8 @@ use super::{
     reader::Observation,
     usage::Usage,
 };
+use crate::acp::antigravity::permission;
+use crate::acp::permission::{Scope, options, selected};
 use crate::usage::{Coverage, Outcome, Tokens};
 use canonic_mcp_kit::elicitation::{Action, Request, Response};
 use serde_json::{Value, json};
@@ -23,10 +25,14 @@ use std::{
 
 /// Host-specific launch and display parameters for an ACP-speaking CLI.
 #[derive(Clone, Copy)]
-pub(crate) struct AcpConfig {
-    pub(crate) surface: &'static crate::Surface,
-    pub(crate) launch_args: &'static [&'static str],
-    pub(crate) elicitation_form: bool,
+pub struct AcpConfig {
+    /// Application-selected continuation identity.
+    pub id: &'static str,
+    /// Trusted display name for permissions and diagnostics.
+    pub name: &'static str,
+    pub launch_args: &'static [&'static str],
+    /// Advertise support for form elicitation during initialization.
+    pub elicitation_form: bool,
 }
 
 /// How long a session may take to open before progress names what can hold it
@@ -43,6 +49,8 @@ enum Phase {
 
 pub(super) struct AcpRelay {
     config: AcpConfig,
+    setup: Option<std::sync::Arc<crate::acp::Setup>>,
+    antigravity_questions: Option<bool>,
     phase: Phase,
     checkout: PathBuf,
     prompt: String,
@@ -56,9 +64,17 @@ pub(super) struct AcpRelay {
 }
 
 impl AcpRelay {
+    pub(super) fn antigravity(config: AcpConfig, start: ProtocolStart, questions: bool) -> Self {
+        let mut relay = Self::new(config, start);
+        relay.antigravity_questions = Some(questions);
+        relay
+    }
+
     pub(super) fn new(config: AcpConfig, start: ProtocolStart) -> Self {
         Self {
             config,
+            setup: None,
+            antigravity_questions: None,
             phase: Phase::Initialize,
             checkout: start.checkout,
             prompt: start.prompt,
@@ -72,13 +88,18 @@ impl AcpRelay {
         }
     }
 
+    pub(super) fn with_setup(mut self, setup: Option<std::sync::Arc<crate::acp::Setup>>) -> Self {
+        self.setup = setup;
+        self
+    }
+
     fn send_prompt(&mut self, ctx: &mut Context<'_>) -> Result<()> {
         // Bind reader-thread text capture immediately before sending the prompt:
         // session/load history replay already finished before id=2 arrived, and
         // every active turn chunk emitted before id=4 arrives will be captured
         // without occupying the 16-slot protocol channel.
         if let Some(session) = self.session.as_deref() {
-            ctx.observation().bind_acp(session);
+            ctx.observation().bind_acp(session, ctx.text.limit);
         }
         let prompt = std::mem::take(&mut self.prompt);
         ctx.send(&json!({
@@ -99,7 +120,7 @@ impl AcpRelay {
             "agent_capability",
             &format!(
                 "{} did not accept the ACP relay launch. Open it in the workspace from a terminal to check its sign-in, folder trust and version",
-                self.config.surface.name
+                self.config.name
             ),
         )
     }
@@ -116,16 +137,25 @@ impl AcpRelay {
                 "ACP workspace checkout path must be valid UTF-8",
             )
         })?;
-        if let Some(session_id) = &self.resume {
-            if !self.can_load {
-                return Err(error(
-                    "agent_capability",
-                    &format!(
-                        "{} does not support ACP session/load for relay follow-up",
-                        self.config.surface.name
-                    ),
-                ));
+        if self.resume.is_some() && !self.can_load {
+            return Err(error(
+                "agent_capability",
+                &format!(
+                    "{} does not support ACP session/load for relay follow-up",
+                    self.config.name
+                ),
+            ));
+        }
+        if let Some(setup) = &self.setup {
+            if result["protocolVersion"] != 1 {
+                return Err(self.malformed());
             }
+            ctx.send(&setup.open(
+                &result["agentCapabilities"],
+                &self.checkout,
+                self.resume.as_deref(),
+            )?)?;
+        } else if let Some(session_id) = &self.resume {
             ctx.send(&json!({
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -177,14 +207,23 @@ impl AcpRelay {
             self.usage.model = observed_model(result);
         }
         if let Some(model) = self.model.clone() {
+            let option = model_option(result).and_then(|item| item["id"].as_str());
+            let (method, params) = if let Some(id) = option {
+                (
+                    "session/set_config_option",
+                    json!({"sessionId":self.session, "configId":id, "value":model}),
+                )
+            } else {
+                (
+                    "session/set_model",
+                    json!({"sessionId":self.session, "modelId":model}),
+                )
+            };
             ctx.send(&json!({
                 "jsonrpc": "2.0",
                 "id": 3,
-                "method": "session/set_model",
-                "params": {
-                    "sessionId": self.session,
-                    "modelId": model,
-                }
+                "method": method,
+                "params": params
             }))?;
             self.phase = Phase::SetModel;
             Ok(())
@@ -202,9 +241,8 @@ impl AcpRelay {
         let Some(result) = result.filter(|value| value.is_object()) else {
             return Err(self.malformed());
         };
-        let streamed = ctx.observation().take_acp_text();
-        if !streamed.is_empty() {
-            ctx.append_text(&streamed);
+        if let Some(streamed) = ctx.observation().take_acp_text() {
+            *ctx.text = streamed;
         }
         if self.measure {
             self.usage.acp_result(result);
@@ -227,26 +265,34 @@ impl AcpRelay {
     ) -> Result<Option<Outcome>> {
         let id = frame["id"].as_u64();
         if frame.get("error").is_some_and(|value| !value.is_null()) {
+            if matches!(self.phase, Phase::Session) && id == Some(2) {
+                use crate::acp::McpFailure;
+                let method = if self.resume.is_some() {
+                    "session/load"
+                } else {
+                    "session/new"
+                };
+                if let Some(failure) = McpFailure::classify(method, &frame["error"])
+                    && (failure == McpFailure::InitializationFailed
+                        || self
+                            .setup
+                            .as_ref()
+                            .is_some_and(|setup| !setup.servers.is_empty()))
+                {
+                    return Err(error("agent_capability", failure.message()));
+                }
+            }
             // Keep raw host error payloads out of protocol errors to avoid leaking
             // unsanitized diagnostics or exceeding task result bounds.
             let (code, message) = match self.phase {
-                Phase::Initialize | Phase::Session => (
-                    "agent_capability",
-                    format!(
-                        "{} did not accept the ACP relay launch. Open it in the workspace from a terminal to check its sign-in, folder trust and version",
-                        self.config.surface.name
-                    ),
-                ),
+                Phase::Initialize | Phase::Session => return Err(self.malformed()),
                 Phase::SetModel => (
                     "agent_capability",
-                    format!("{} rejected the requested model", self.config.surface.name),
+                    format!("{} rejected the requested model", self.config.name),
                 ),
                 Phase::Running | Phase::Complete => (
                     "agent_protocol",
-                    format!(
-                        "{} reported an ACP protocol error",
-                        self.config.surface.name
-                    ),
+                    format!("{} reported an ACP protocol error", self.config.name),
                 ),
             };
             return Err(error(code, &message));
@@ -272,11 +318,18 @@ impl AcpRelay {
 
 impl RelayProtocol for AcpRelay {
     fn initialize(&mut self, client: &super::Client) -> Value {
-        let capabilities = if self.config.elicitation_form {
+        let mut capabilities = if self.config.elicitation_form {
             json!({"elicitation": {"form": {}}})
         } else {
             json!({})
         };
+        if self
+            .setup
+            .as_ref()
+            .is_some_and(|setup| setup.settings.iter().any(|(_, value)| value.is_boolean()))
+        {
+            capabilities["session"] = json!({"configOptions":{"boolean":{}}});
+        }
         json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -304,15 +357,38 @@ impl RelayProtocol for AcpRelay {
     }
 
     fn parse_request(
-        &self,
+        &mut self,
         frame: &Value,
         id: &Value,
         execution: &str,
         url_id: &str,
     ) -> std::result::Result<(Source, Request), &'static str> {
         let session = self.session.as_deref().ok_or(MISMATCH)?;
+        if let Some(enabled) = self.antigravity_questions
+            && frame["method"] == "session/request_permission"
+        {
+            let params = &frame["params"];
+            if params["sessionId"] != session {
+                return Err(MISMATCH);
+            }
+            let request = permission::Request::parse(session, params).map_err(|_| INVALID)?;
+            if request.purpose() == permission::Purpose::Question {
+                if !enabled {
+                    return Err(UNSUPPORTED);
+                }
+                return Ok((
+                    Source {
+                        id: id.clone(),
+                        reply: Reply::AcpQuestion(
+                            request.choices().iter().map(|c| c.id.to_owned()).collect(),
+                        ),
+                    },
+                    choice_form(&request, self.config.name, execution)?,
+                ));
+            }
+        }
         let (question, reply) =
-            parse_acp_request(self.config.surface.name, frame, session, execution, url_id)?;
+            parse_acp_request(self.config.name, frame, session, execution, url_id)?;
         Ok((
             Source {
                 id: id.clone(),
@@ -339,6 +415,17 @@ impl RelayProtocol for AcpRelay {
         if frame.get("method").is_none() {
             return self.handle_reply(frame, at, ctx);
         }
+        if frame["method"] == "$/cancel_request"
+            && frame.get("id").is_none()
+            && let Some(id) = frame["params"].get("requestId")
+            && frame["params"].get("sessionId").is_none_or(|session| {
+                session
+                    .as_str()
+                    .is_some_and(|s| self.session.as_deref() == Some(s))
+            })
+        {
+            ctx.withdraw(id);
+        }
         Ok(None)
     }
 
@@ -358,7 +445,7 @@ impl RelayProtocol for AcpRelay {
             return None;
         }
         Some(Resume {
-            kind: self.config.surface.id.to_owned(),
+            kind: self.config.id.to_owned(),
             session: self.session.clone()?,
             preceding: None,
         })
@@ -388,17 +475,37 @@ pub(super) fn chunk_update(frame: &Value) -> bool {
         && frame["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
 }
 
+fn model_option(result: &Value) -> Option<&Value> {
+    result["configOptions"]
+        .as_array()?
+        .iter()
+        .find(|item| item["category"] == "model" || item["id"] == "model")
+}
+
 fn observed_model(result: &Value) -> Option<String> {
     result["models"]["currentModelId"]
         .as_str()
-        .or_else(|| {
-            result["configOptions"].as_array()?.iter().find_map(|item| {
-                (item["category"] == "model" || item["id"] == "model")
-                    .then(|| item["currentValue"].as_str())
-                    .flatten()
-            })
-        })
+        .or_else(|| model_option(result)?["currentValue"].as_str())
         .map(str::to_owned)
+}
+
+fn choice_form(
+    request: &permission::Request<'_>,
+    name: &str,
+    execution: &str,
+) -> std::result::Result<Request, &'static str> {
+    use canonic_mcp_kit::elicitation::Form;
+    let choices: Vec<_> = request
+        .choices()
+        .iter()
+        .map(|choice| json!({"const":choice.id,"title":choice.label}))
+        .collect();
+    let field =
+        json!({"type":"string","title":request.title.unwrap_or(request.tool),"oneOf":choices});
+    let form =
+        Form::new(json!({"type":"object","properties":{"choice":field},"required":["choice"]}))
+            .map_err(|_| INVALID)?;
+    Request::form(&format!("{name} question · execution {execution}"), form).map_err(|_| INVALID)
 }
 
 pub(super) fn parse_acp_request(
@@ -414,20 +521,15 @@ pub(super) fn parse_acp_request(
     }
     match frame["method"].as_str() {
         Some("session/request_permission") => {
-            let options = params["options"].as_array().ok_or(UNSUPPORTED)?;
-            let allow = options
-                .iter()
-                .find(|opt| opt["kind"] == "allow_once")
-                .and_then(|opt| opt["optionId"].as_str())
-                .filter(|id| !id.is_empty())
-                .ok_or(UNSUPPORTED)?
-                .to_owned();
-            let reject = options
-                .iter()
-                .find(|opt| opt["kind"] == "reject_once")
-                .and_then(|opt| opt["optionId"].as_str())
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned);
+            if params["toolCall"]["toolCallId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("interaction_"))
+            {
+                return Err(UNSUPPORTED);
+            }
+            let choices = options(params).map_err(|_| INVALID)?;
+            let allow = (*choices.get(&Scope::AllowOnce).ok_or(UNSUPPORTED)?).to_owned();
+            let reject = choices.get(&Scope::RejectOnce).copied().map(str::to_owned);
             let tool = &params["toolCall"];
             let subject = tool["title"]
                 .as_str()
@@ -436,12 +538,18 @@ pub(super) fn parse_acp_request(
                 .ok_or(INVALID)?;
             let kind = tool["kind"].as_str().unwrap_or("tool");
             let mut description = format!("Allow {kind} once?\n{subject}");
-            // Never truncate rawInput: pass the complete payload so Relay::offer
-            // refuses oversized approvals at the 64 KiB cap instead of hiding a
-            // dangerous suffix from the approving operator.
-            if let Some(raw) = tool.get("rawInput").filter(|value| !value.is_null()) {
-                description.push('\n');
-                description.push_str(&raw.to_string());
+            // Preserve the entire proposal. The relay refuses oversized
+            // questions instead of hiding details from the reviewer.
+            for (field, value) in [
+                ("Subject", &params["subject"]),
+                ("Input", &tool["rawInput"]),
+                ("Locations", &tool["locations"]),
+                ("Content", &tool["content"]),
+            ] {
+                if !value.is_null() {
+                    use std::fmt::Write as _;
+                    let _ = write!(description, "\n{field}: {value}");
+                }
             }
             confirmation(
                 execution,
@@ -468,15 +576,31 @@ pub(super) fn parse_acp_request(
 pub(super) fn format_acp_response(source: Source, answer: &Response) -> Value {
     let result = match source.reply {
         Reply::Mcp(_) => answer.as_value(),
+        Reply::AcpQuestion(options) => match answer
+            .content
+            .as_ref()
+            .and_then(|v| v.get("choice"))
+            .and_then(Value::as_str)
+        {
+            Some(id) if answer.action == Action::Accept && options.iter().any(|s| s == id) => {
+                selected(id)
+            }
+            _ => json!({"outcome":{"outcome":"cancelled"}}),
+        },
         Reply::AcpPermission { allow, reject } => match answer.action {
-            Action::Accept => json!({"outcome":{"outcome":"selected","optionId":allow}}),
+            Action::Accept => selected(&allow),
             Action::Decline => match reject {
-                Some(option_id) => json!({"outcome":{"outcome":"selected","optionId":option_id}}),
+                Some(option_id) => selected(&option_id),
                 None => json!({"outcome":{"outcome":"cancelled"}}),
             },
             Action::Cancel => json!({"outcome":{"outcome":"cancelled"}}),
         },
-        Reply::CodexCommand | Reply::ClaudePermission(_) => {
+        Reply::CodexCommand
+        | Reply::CodexScoped { .. }
+        | Reply::CodexFile(_)
+        | Reply::CodexQuestions
+        | Reply::ClaudeInput(_)
+        | Reply::ClaudePermission(_) => {
             unreachable!("ACP never produces non-ACP replies")
         }
     };
@@ -484,13 +608,9 @@ pub(super) fn format_acp_response(source: Source, answer: &Response) -> Value {
 }
 
 #[test]
-fn a_slow_acp_start_says_what_can_hold_it_up_and_keeps_waiting() {
-    let super::AdapterConfig::Acp(config) = crate::terminal::Provider::Agy.integration().protocol
-    else {
-        panic!("expected an ACP provider");
-    };
-    let mut acp = AcpRelay::new(
-        config,
+fn antigravity_does_not_turn_a_disabled_question_into_an_approval() {
+    let mut acp = AcpRelay::antigravity(
+        crate::agents::agy::ACP,
         ProtocolStart {
             prompt: String::new(),
             model: None,
@@ -499,6 +619,31 @@ fn a_slow_acp_start_says_what_can_hold_it_up_and_keeps_waiting() {
             checkout: "/project".into(),
             measure: false,
         },
+        false,
+    );
+    acp.session = Some("s".into());
+    let frame = json!({"method":"session/request_permission","params":{"sessionId":"s",
+        "toolCall":{"toolCallId":"interaction_1","title":"Choose"},
+        "options":[{"optionId":"a","kind":"allow_once","name":"A"}]}});
+    assert!(matches!(
+        acp.parse_request(&frame, &json!(1), "exec", "url"),
+        Err(UNSUPPORTED)
+    ));
+}
+
+#[test]
+fn a_slow_acp_start_says_what_can_hold_it_up_and_keeps_waiting() {
+    let mut acp = AcpRelay::antigravity(
+        crate::agents::agy::ACP,
+        ProtocolStart {
+            prompt: String::new(),
+            model: None,
+            resume: None,
+            preceding: None,
+            checkout: "/project".into(),
+            measure: false,
+        },
+        false,
     );
     assert_eq!(acp.progress(), "Starting the agent turn");
     acp.started = Instant::now().checked_sub(Duration::from_mins(2)).unwrap();

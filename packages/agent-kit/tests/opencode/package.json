@@ -1,0 +1,16 @@
+{
+  "name": "agent-kit-opencode-comparison",
+  "private": true,
+  "devDependencies": {
+    "@opencode/ai": "2.7.0",
+    "@opencode/client": "2.7.0",
+    "@opencode/plugin": "2.7.0",
+    "@opencode/protocol": "2.7.0",
+    "@opencode/schema": "2.7.0",
+    "@smithy/eventstream-codec": "4.2.14",
+    "@smithy/util-utf8": "4.2.2",
+    "effect": "4.1.0",
+    "solid-js": "1.9.10",
+    "ws": "8.23.4"
+  }
+}

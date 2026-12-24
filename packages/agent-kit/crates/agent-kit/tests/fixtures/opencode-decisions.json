@@ -1,0 +1,33 @@
+{
+  "questions":[
+    {"type":"predicate","name":"present","instructions":"Present?","criteria":{"false":"absent"}},
+    {"type":"choice","name":"select","instructions":"Choose","choices":[{"value":true},{"value":"none","description":"No match"}]},
+    {"type":"score","name":"rate","instructions":"Rate","levels":[{"label":"low"},{"label":"high","description":"meets target"}]},
+    {"type":"predicate","name":"optional","instructions":"Optional?"}
+  ],
+  "wire":{
+    "present":{"type":"noul","instructions":"Present?","criteria":{"false":"absent"}},
+    "select":{"type":"choice","instructions":"Choose","criteria":{"true":"","none":"No match"}},
+    "rate":{"type":"score","instructions":"Rate","criteria":["low","high: meets target"]},
+    "optional":{"type":"noul","instructions":"Optional?"}
+  },
+  "response":{
+    "model":"fixture-model",
+    "answers":{
+      "optional":{"type":"refusal","message":"No evidence"},
+      "rate":{"type":"score","score":0.8,"confidence":0.9,"probabilities":{"1":0.8,"0":0.2}},
+      "select":{"type":"choice","choice":"true","confidence":0.8,"probabilities":{"none":0.2,"true":0.8}},
+      "present":{"type":"noul","noul":0.75}
+    },
+    "usage":{"input_tokens":10,"output_tokens":4,"cost":0.01}
+  },
+  "answers":[
+    {"type":"predicate","name":"present","probability":0.75},
+    {"type":"choice","name":"select","choice":true,"confidence":0.8,
+      "probabilities":[{"value":true,"probability":0.8},{"value":"none","probability":0.2}]},
+    {"type":"score","name":"rate","score":0.8,"confidence":0.9,
+      "probabilities":[{"value":0,"label":"low","probability":0.2},{"value":1,"label":"high","probability":0.8}]},
+    {"type":"error","name":"optional","reason":"refusal","message":"No evidence"}
+  ],
+  "usage":{"inputTokens":10,"outputTokens":4,"totalTokens":14,"cost":{"usd":0.01,"source":"provider"}}
+}
