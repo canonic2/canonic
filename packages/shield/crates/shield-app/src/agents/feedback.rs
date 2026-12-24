@@ -827,6 +827,7 @@ fn policy_denial(
             ),
             (None, _, Some(check)) => {
                 let detail = crate::agent_message::resource_failure(diagnostics)
+                    .or_else(|| crate::agent_message::cwd_failure(diagnostics))
                     .unwrap_or_else(|| {
                         let predicate = check["predicate_path"].as_str().unwrap_or("unknown requirement");
                         let operation = check["operation_ref"].as_str().unwrap_or("this operation");
@@ -854,7 +855,8 @@ fn policy_denial(
             }
             (None, _, _) => {
                 let rule = crate::agent_message::denial_detail(diagnostics).unwrap_or_default();
-                approved_folder_denial(&receipt["approved_folder"], detail, &rule)
+                let posix = matches!(operation["dialect"].as_str(), None | Some("bash" | "posix"));
+                approved_folder_denial(adapter, &receipt["approved_folder"], detail, &rule, posix)
                     .unwrap_or_else(|| format!("Shield: denied. {detail} {rule} {PROPOSE}"))
             }
         };
@@ -864,7 +866,13 @@ fn policy_denial(
 
 /// A Deny whose request names an approved write folder, which proposing
 /// folder access cannot resolve, whether or not the folder can be shown.
-fn approved_folder_denial(approved: &Value, detail: &str, rule: &str) -> Option<String> {
+fn approved_folder_denial(
+    adapter: &dyn AgentAdapter,
+    approved: &Value,
+    detail: &str,
+    rule: &str,
+    posix: bool,
+) -> Option<String> {
     let folder = approved["path"].as_str()?;
     // Name only folders a message and a quoted `cd` can carry.
     if folder.len() > 512
@@ -877,8 +885,9 @@ fn approved_folder_denial(approved: &Value, detail: &str, rule: &str) -> Option<
         ));
     }
     Some(if approved["run_there"] == true {
+        let recovery = adapter.approved_folder_recovery(folder, posix);
         format!(
-            "Shield: denied. {detail} {rule} `{folder}` is already an approved write folder, so do not propose access to it. Run the command with that folder as its working directory, for example after `cd '{folder}'`, where Shield decides it like a project command. {PROPOSE_RULE}"
+            "Shield: denied. {detail} {rule} `{folder}` is already an approved write folder, so do not propose access to it. {recovery} {PROPOSE_RULE}"
         )
     } else {
         format!(
@@ -1169,17 +1178,17 @@ mod tests {
     #[test]
     fn a_named_approved_write_folder_is_never_offered_as_folder_access() {
         let root = assert_fs::TempDir::new().unwrap();
-        let context = |approved: Value| {
+        let context = |agent: &str, approved: Value, operation: Value| {
             let receipt = json!({
                 "decision":"deny", "code":"policy-deny", "approved_folder":approved,
                 "diagnostics":{"message":"No rule classifies this form.","requirement_checks":[]}
             });
             let reply = respond(
                 root.path(),
-                crate::agents::find("codex").unwrap(),
+                crate::agents::find(agent).unwrap(),
                 NativeApproval::Fallback,
                 &receipt,
-                &json!({"kind":"shell"}),
+                &operation,
                 "acme-session",
             )
             .unwrap();
@@ -1189,18 +1198,64 @@ mod tests {
                 reply.agent_context.unwrap_or_default()
             )
         };
+        let bash = json!({"kind":"shell","dialect":"bash"});
+        let powershell = json!({"kind":"shell","dialect":"powershell"});
         // Only an unclassified form is told to run from the folder.
-        let fallback = context(json!({"path":"/srv/acme registry","run_there":true}));
-        assert!(fallback.contains("cd '/srv/acme registry'"), "{fallback}");
-        let explicit = context(json!({"path":"/srv/acme-registry","run_there":false}));
-        for text in [&fallback, &explicit] {
+        let codex = context(
+            "codex",
+            json!({"path":"/srv/acme registry","run_there":true}),
+            bash.clone(),
+        );
+        assert!(codex.contains("cd '/srv/acme registry' &&"), "{codex}");
+        assert!(!codex.contains("after `cd"), "{codex}");
+        let claude = context(
+            "claude",
+            json!({"path":"/srv/acme registry","run_there":true}),
+            bash.clone(),
+        );
+        assert!(claude.contains("cd '/srv/acme registry' &&"), "{claude}");
+        assert!(claude.contains("/add-dir"), "{claude}");
+        assert!(claude.contains("working directory"), "{claude}");
+        assert!(claude.contains("declared directory option"), "{claude}");
+        assert!(!claude.contains("after `cd"), "{claude}");
+        // PowerShell never suggests `cd ... && ...`, which Shield's PowerShell grammar rejects.
+        let claude_ps = context(
+            "claude",
+            json!({"path":"/srv/acme registry","run_there":true}),
+            powershell.clone(),
+        );
+        assert!(claude_ps.contains("/add-dir"), "{claude_ps}");
+        assert!(claude_ps.contains("working directory"), "{claude_ps}");
+        assert!(
+            claude_ps.contains("declared directory option"),
+            "{claude_ps}"
+        );
+        assert!(!claude_ps.contains("cd '"), "{claude_ps}");
+        assert!(!claude_ps.contains("&&"), "{claude_ps}");
+        let codex_ps = context(
+            "codex",
+            json!({"path":"/srv/acme registry","run_there":true}),
+            powershell,
+        );
+        assert!(!codex_ps.contains("cd '"), "{codex_ps}");
+        assert!(!codex_ps.contains("&&"), "{codex_ps}");
+        let explicit = context(
+            "codex",
+            json!({"path":"/srv/acme-registry","run_there":false}),
+            bash.clone(),
+        );
+        for text in [&codex, &claude, &claude_ps, &explicit] {
             assert!(text.contains("already an approved write folder"), "{text}");
             assert!(!text.contains("outside-folder access"), "{text}");
         }
         assert!(!explicit.contains("cd '"), "{explicit}");
         // A folder a quoted command cannot carry is still approved: it is
         // not shown or offered as a `cd`, and access to it is not proposed.
-        let unsafe_folder = context(json!({"path":"/srv/acme'registry","run_there":true}));
+        let unsafe_folder = context(
+            "claude",
+            json!({"path":"/srv/acme'registry","run_there":true}),
+            bash,
+        );
         assert!(
             unsafe_folder.contains("already an approved write folder"),
             "{unsafe_folder}"
@@ -1211,6 +1266,40 @@ mod tests {
             !unsafe_folder.contains("outside-folder access"),
             "{unsafe_folder}"
         );
+    }
+
+    #[test]
+    fn unresolved_cd_denial_names_cd_and_absolute_paths_in_both_channels() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let explanation = json!({
+            "decision":"deny",
+            "matches":[{"executable":"grep","rule_id":"read-grep","operation_ref":"shell:0:15-35","applied":true,"decision":"deny"}],
+            "guidance":[{"message":"Search approved paths.","operation_ref":"shell:0:15-35","rule_ref":{"rule_id":"read-grep"}}],
+            "requirement_checks":[{
+                "code":"evidence_unavailable","status":"unknown","predicate_path":"/requirements/targets",
+                "operation_ref":"shell:0:15-35","rule_ref":{"rule_id":"read-grep"},
+                "evidence":{"cwd_unknown":true,"cwd_cause":"cd"}
+            }]
+        });
+        let receipt = json!({
+            "decision":"deny","code":"policy-deny",
+            "diagnostics":crate::agent_message::receipt_diagnostics(&explanation, false)
+        });
+        let reply = respond(
+            root.path(),
+            crate::agents::find("claude").unwrap(),
+            NativeApproval::Prompt,
+            &receipt,
+            &json!({"kind":"shell"}),
+            "acme-session",
+        )
+        .unwrap();
+        for text in [&reply.reason, reply.agent_context.as_deref().unwrap()] {
+            assert!(text.contains("`grep`"), "{text}");
+            assert!(text.contains("earlier `cd`"), "{text}");
+            assert!(text.contains("absolute paths"), "{text}");
+            assert!(!text.contains("verification failure"), "{text}");
+        }
     }
 
     #[test]

@@ -2340,6 +2340,68 @@ fn a_directory_option_leaving_the_project_through_a_link_is_not_in_the_project()
 
 #[cfg(unix)]
 #[test]
+fn a_declared_directory_option_in_an_approved_write_root_matches_running_there() {
+    use crate::{configuration::Candidate, policy::Scope};
+    let root = assert_fs::TempDir::new().unwrap();
+    let parent = root.path().canonicalize().unwrap();
+    let project = parent.join("project");
+    let approved = parent.join("acme-registry");
+    let read_only = parent.join("reference");
+    let outside = parent.join("elsewhere");
+    for path in [&project, &approved, &read_only, &outside] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let rule = json!({"id":"npm-test","decision":"allow","reason":"Acme test",
+        "conditions":{"domain":"argv","executable":"npm","arguments":{"kind":"exact","values":["test"]},
+            "cwd":{"within":{"root":"project"}}}});
+    let declaration =
+        json!({"executable":"npm","option":"--prefix","position":"anywhere","paths":"follow"});
+    let custom = crate::policy::rules::document_with(&[rule], &[declaration])
+        .unwrap()
+        .to_string();
+    let config = json!({"schema_version":1,"packs":[],"rules":"rules.json",
+        "access_paths":{"read":[read_only],"write":[approved]}})
+    .to_string();
+    let captured = Candidate::from_yaml(&config)
+        .unwrap()
+        .capture(&[], Some(&custom))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, captured)]).unwrap();
+    let project_str = project.to_str().unwrap();
+    let quote =
+        |path: &std::path::Path| format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"));
+    let decide = |source: &str, cwd: &std::path::Path| {
+        analyze(
+            source,
+            Dialect::Posix,
+            cwd.to_str().unwrap(),
+            project_str,
+            &evaluator,
+        )
+        .unwrap()
+    };
+    let inside_approved = decide("npm test", &approved);
+    assert_eq!(inside_approved["decision"], "allow", "{inside_approved}");
+    for source in [
+        format!("npm --prefix {} test", quote(&approved)),
+        "npm --prefix ../acme-registry test".to_owned(),
+    ] {
+        let result = decide(&source, &project);
+        assert_eq!(
+            result["decision"], inside_approved["decision"],
+            "{source}: {result}"
+        );
+    }
+    for folder in [&read_only, &outside] {
+        let plain = decide("npm test", folder);
+        let prefixed = decide(&format!("npm --prefix {} test", quote(folder)), &project);
+        assert_eq!(plain["decision"], "ask", "{folder:?}: {plain}");
+        assert_eq!(prefixed["decision"], "ask", "{folder:?}: {prefixed}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn selector_options_keep_the_folder_and_need_an_existing_folder_inside_it() {
     use crate::{configuration::Candidate, policy::Scope};
     let root = assert_fs::TempDir::new().unwrap();

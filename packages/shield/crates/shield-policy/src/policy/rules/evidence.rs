@@ -25,6 +25,22 @@ pub(super) fn collect(
     patterns: &dyn Provider,
     unavailable: bool,
 ) -> Result<Option<Value>, Error> {
+    if unavailable
+        && !facts.known_cwd
+        && matches!(
+            key,
+            "cwd"
+                | "targets"
+                | "sources"
+                | "destination"
+                | "argument_paths"
+                | "executable_location"
+                | "docker_isolated_bind"
+                | "field_paths"
+        )
+    {
+        return Ok(Some(json!({"cwd_unknown": true})));
+    }
     match (key, facts.input) {
         ("graphql", _) => {
             Ok(super::predicates::graphql(predicate, facts, patterns)?

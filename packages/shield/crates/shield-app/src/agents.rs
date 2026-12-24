@@ -394,6 +394,18 @@ pub(crate) trait AgentAdapter: Sync {
     fn invalid_input_guidance(&self) -> Option<&'static str> {
         None
     }
+    /// How an agent on this host can run a command against an already-approved
+    /// write folder so Shield decides it like a project command.
+    fn approved_folder_recovery(&self, folder: &str, posix: bool) -> String {
+        if posix {
+            format!(
+                "Run the command with that folder as its working directory, for example `cd '{folder}' && ...` in the same command, or use a declared directory option, so Shield decides it like a project command."
+            )
+        } else {
+            "Run the command with that folder as its working directory through the host or use a declared directory option, so Shield decides it like a project command."
+                .to_owned()
+        }
+    }
     /// The folder the host started the session in, from hook input or
     /// environment the host sets and the agent cannot change. Hosts without
     /// one keep the project their hook command names.

@@ -229,6 +229,7 @@ impl Evaluation {
             else {
                 continue;
             };
+            let cwd_from_cd = operation.cwd_unknown_from_cd();
             let reference = reference(operation);
             for matched in evaluation
                 .matches
@@ -259,6 +260,16 @@ impl Evaluation {
                     .cloned()
                     .map(|mut item| {
                         item.operation_ref.clone_from(&reference);
+                        if cwd_from_cd
+                            && item.code == "evidence_unavailable"
+                            && let Some(evidence) = item
+                                .evidence
+                                .as_mut()
+                                .and_then(serde_json::Value::as_object_mut)
+                            && evidence.get("cwd_unknown") == Some(&serde_json::Value::Bool(true))
+                        {
+                            evidence.insert("cwd_cause".into(), serde_json::json!("cd"));
+                        }
                         item
                     }),
             );

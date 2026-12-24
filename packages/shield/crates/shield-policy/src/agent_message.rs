@@ -72,7 +72,8 @@ fn missing_facts(explanation: &Value) -> impl Iterator<Item = &Value> {
 }
 
 /// The missing fact that decides the message: the one naming a path, as
-/// [`resource_failure`] does, or the first when no option or test explains any.
+/// [`resource_failure`] does, one whose working folder is unknown, as
+/// [`cwd_failure`] does, or the first when no option or test explains any.
 #[must_use]
 pub fn unverified(explanation: &Value) -> Option<&Value> {
     if let Some(check) =
@@ -83,7 +84,9 @@ pub fn unverified(explanation: &Value) -> Option<&Value> {
     if missing_facts(explanation).any(|check| cause_of(explanation, check).is_some()) {
         return None;
     }
-    missing_facts(explanation).next()
+    missing_facts(explanation)
+        .find(|check| check["evidence"]["cwd_unknown"] == true)
+        .or_else(|| missing_facts(explanation).next())
 }
 
 /// The check that best explains the decision.
@@ -138,6 +141,9 @@ pub fn failure(explanation: &Value) -> Option<String> {
         return Some(message);
     }
     if let Some(message) = location_failure(explanation) {
+        return Some(message);
+    }
+    if let Some(message) = cwd_failure(explanation) {
         return Some(message);
     }
     let check = explaining_check(explanation)?;
@@ -335,6 +341,28 @@ pub fn resource_failure(explanation: &Value) -> Option<String> {
     describe_unavailable_resource(unavailable_resource(explanation)?)
 }
 
+fn cwd_check(explanation: &Value) -> Option<&Value> {
+    unverified(explanation).filter(|check| check["evidence"]["cwd_unknown"] == true)
+}
+
+/// Explain a check that could not verify paths because the working folder is
+/// unknown, such as after an earlier `cd` Shield could not resolve.
+#[must_use]
+pub fn cwd_failure(explanation: &Value) -> Option<String> {
+    let check = cwd_check(explanation)?;
+    let command = checked_command(explanation, check)
+        .map_or_else(String::new, |command| format!(" for {command}"));
+    Some(if check["evidence"]["cwd_cause"] == "cd" {
+        format!(
+            "Paths{command} could not be verified because an earlier `cd` in this request could not be resolved. Check that the folder exists and use its absolute path in `cd`, or run the command separately with absolute paths."
+        )
+    } else {
+        format!(
+            "Paths{command} could not be verified because the shell's working directory is unknown. Run the command directly from a known working directory, without an unresolved folder change or wrapper."
+        )
+    })
+}
+
 fn describe_unavailable_resource(resource: &Value) -> Option<String> {
     let path = resource["path"].as_str()?;
     if path.is_empty() || path.len() > 512 || path.chars().any(|c| c.is_control() || c == '`') {
@@ -479,17 +507,24 @@ fn detail_from(
     let resource = unavailable_resource(explanation);
     let first = explanation["guidance"].as_array().and_then(|v| v.first());
     let rewrite = first.is_some_and(|g| g["source"] == "shield");
+    let cwd = (!rewrite && resource.is_none())
+        .then(|| cwd_check(explanation))
+        .flatten();
     let unsupported = explaining_check(explanation)
-        .filter(|_| !rewrite && resource.is_none() && location_check(explanation).is_none())
+        .filter(|_| {
+            !rewrite && resource.is_none() && cwd.is_none() && location_check(explanation).is_none()
+        })
         .and_then(|check| Some((check, unsupported_word(explanation, check)?)));
-    // Guidance for another command would not fix the word named here.
-    let guidance = match &unsupported {
-        Some((check, _)) => check_guidance(explanation, check),
-        None => first,
-    };
+    // Guidance for another command would not fix the word or folder named here.
+    let guidance = unsupported
+        .as_ref()
+        .map(|(check, _)| *check)
+        .or(cwd)
+        .map_or(first, |check| check_guidance(explanation, check));
     let authored = guidance.and_then(|g| g["message"].as_str());
     let message = resource
         .and_then(describe_unavailable_resource)
+        .or_else(|| cwd.and_then(|_| cwd_failure(explanation)))
         .or_else(|| {
             if rewrite {
                 return None;
@@ -930,6 +965,71 @@ mod tests {
         assert!(
             denial_detail(&json!({"denied_commands":[{"executable":"bad`name","rule_id":"read"}]}))
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn cwd_unknown_missing_facts_name_the_unresolved_cd_and_recovery() {
+        let mut explanation = json!({
+            "decision":"deny",
+            "matches":[{"executable":"grep","rule_id":"read-grep","operation_ref":"shell:0:15-35","applied":true,"decision":"deny"}],
+            "guidance":[{"message":"Search approved paths.","operation_ref":"shell:0:15-35","rule_ref":{"rule_id":"read-grep"}}],
+            "requirement_checks":[{
+                "code":"evidence_unavailable","status":"unknown","predicate_path":"/requirements/targets",
+                "operation_ref":"shell:0:15-35","rule_ref":{"rule_id":"read-grep"},
+                "evidence":{"cwd_unknown":true,"cwd_cause":"cd"}
+            }]
+        });
+        let message = cwd_failure(&explanation).unwrap();
+        assert!(message.contains("`grep`"), "{message}");
+        assert!(message.contains("earlier `cd`"), "{message}");
+        assert!(message.contains("absolute paths"), "{message}");
+        assert_eq!(failure(&explanation).as_deref(), Some(message.as_str()));
+        assert!(detail(&explanation).unwrap().starts_with(&message));
+
+        // Without an earlier `cd`, the message names the unknown working directory.
+        explanation["requirement_checks"][0]["evidence"] = json!({"cwd_unknown":true});
+        let generic = cwd_failure(&explanation).unwrap();
+        assert!(
+            generic.contains("working directory is unknown"),
+            "{generic}"
+        );
+        assert!(generic.contains("known working directory"), "{generic}");
+
+        // Two denied operations: a cwd failure never borrows another command's alternative.
+        let compound = json!({
+            "decision":"deny",
+            "matches":[
+                {"executable":"cp","rule_id":"copy-cp","operation_ref":"shell:0:0-10","applied":true,"decision":"deny"},
+                {"executable":"grep","rule_id":"read-grep","operation_ref":"shell:0:14-35","applied":true,"decision":"deny"}
+            ],
+            "guidance":[
+                {"message":"Copy named files.","alternatives":["Use cp without -R."],"operation_ref":"shell:0:0-10","rule_ref":{"rule_id":"copy-cp"}},
+                {"message":"Search approved paths.","operation_ref":"shell:0:14-35","rule_ref":{"rule_id":"read-grep"}}
+            ],
+            "requirement_checks":[{
+                "code":"evidence_unavailable","status":"unknown","predicate_path":"/requirements/targets",
+                "operation_ref":"shell:0:14-35","rule_ref":{"rule_id":"read-grep"},
+                "evidence":{"cwd_unknown":true,"cwd_cause":"cd"}
+            }]
+        });
+        let summary = detail(&compound).unwrap();
+        let receipt = receipt_diagnostics(&compound, false)["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for text in [&summary, &receipt] {
+            assert!(text.contains("`grep`"), "{text}");
+            assert!(text.contains("earlier `cd`"), "{text}");
+            assert!(!text.contains("Use cp without -R."), "{text}");
+        }
+
+        // Shield rewrite guidance still takes precedence over cwd_failure in detail.
+        explanation["guidance"] = json!([{"source":"shield","message":"`cd ./missing` changes to a folder Shield could not resolve."}]);
+        assert!(
+            detail(&explanation)
+                .unwrap()
+                .contains("folder Shield could not resolve")
         );
     }
 }

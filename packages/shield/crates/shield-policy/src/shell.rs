@@ -1178,7 +1178,7 @@ impl Analysis<'_> {
                 state.command_outcomes();
                 return Ok(expansions.max(decision));
             }
-            state.cwd_unknown = true;
+            state.unknown_cwd(false);
             state.filesystem_mutation();
             state.command_outcomes();
             state.environment_unknown = true;
@@ -1307,6 +1307,7 @@ impl Analysis<'_> {
                     detail: Box::new(Invocation::Bound {
                         evaluation_model: "known-executable-restriction-bound",
                         context: ReportFacts::cwd(!state.cwd_unknown)
+                            .cwd_cause_cd(state.cwd_unknown_from_cd)
                             .environment(!state.environment_unknown)
                             .arguments(false),
                         rewrite: expansion::quoted_grep_globs(words)
@@ -1360,6 +1361,7 @@ impl Analysis<'_> {
                         runtime_ownership: "unverified",
                         evaluation_model: "known-executable-restriction-bound",
                         context: ReportFacts::cwd(!state.cwd_unknown)
+                            .cwd_cause_cd(state.cwd_unknown_from_cd)
                             .environment(!state.environment_unknown)
                             .arguments(false),
                     }),
@@ -1581,7 +1583,9 @@ impl Analysis<'_> {
                     } else {
                         "literal-argv"
                     },
-                    context: ReportFacts::cwd(!state.cwd_unknown).environment(environment_known),
+                    context: ReportFacts::cwd(!state.cwd_unknown)
+                        .cwd_cause_cd(state.cwd_unknown_from_cd)
+                        .environment(environment_known),
                     policy_request: policy_request.map(Box::new),
                     transition,
                     stdin: launch.piped.then_some("pipe"),
@@ -2193,7 +2197,7 @@ impl Analysis<'_> {
             }
             let mut launch = state.clone();
             launch.brace_expansion = None;
-            launch.cwd_unknown = true;
+            launch.unknown_cwd(false);
             launch.environment_unknown = true;
             launch.functions.clear();
             launch.defined_functions.clear();
@@ -2400,7 +2404,7 @@ impl Analysis<'_> {
         }
         bindings::wrapper_environment(&words[..wrapper.offset], &mut nested_state);
         if wrapper.cwd_unknown {
-            nested_state.cwd_unknown = true;
+            nested_state.unknown_cwd(false);
             nested_state.command_outcomes();
         }
         let offset = wrapper.offset;
