@@ -438,6 +438,25 @@ fn run_directly(name: Option<&str>) -> String {
         _ => "Run each command directly as its own simple command, without sh -c, eval, xargs or find -exec.".into(),
     }
 }
+fn wildcard_reason(pattern: &str, files_changed: bool, denied: bool) -> (u8, String, Vec<String>) {
+    let (cause, alternative) = if files_changed {
+        (
+            "whose files an earlier part of this request may change",
+            "Run the command with the wildcard on its own, or name the files.",
+        )
+    } else {
+        (
+            "whose files Shield could not list",
+            "List the intended files, then retry with explicit filenames. If the program should receive the pattern itself, quote it.",
+        )
+    };
+    // After a Deny only another form can pass; an Ask can be approved as is.
+    (
+        if denied { 1 } else { 3 },
+        format!("uses the shell wildcard `{pattern}`, {cause}"),
+        vec![alternative.into()],
+    )
+}
 fn reason(
     operation: &Operation,
     operations: &[Operation],
@@ -453,23 +472,7 @@ fn reason(
         files_changed,
     }) = operation.argument_rewrite()
     {
-        let (cause, alternative) = if *files_changed {
-            (
-                "whose files an earlier part of this request may change",
-                "Run the command with the wildcard on its own, or name the files.",
-            )
-        } else {
-            (
-                "whose files Shield could not list",
-                "List the intended files, then retry with explicit filenames. If the program should receive the pattern itself, quote it.",
-            )
-        };
-        // After a Deny only another form can pass; an Ask can be approved as is.
-        return Some((
-            if denied { 1 } else { 3 },
-            format!("uses the shell wildcard `{pattern}`, {cause}"),
-            vec![alternative.into()],
-        ));
+        return Some(wildcard_reason(pattern, *files_changed, denied));
     }
     if !denied && let Some((check, name)) = operation.command_environment_ask() {
         return Some(command_environment_reason(operation, check, name));
