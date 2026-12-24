@@ -377,21 +377,3 @@ fn antigravity_named_hook_and_json_mcp_ownership_preserve_user_configuration() {
         serde_json::from_str::<Value>(&source).unwrap()
     );
 }
-
-#[test]
-fn antigravity_mcp_scopes_include_repository_parents() {
-    let repository = tempfile::tempdir().unwrap();
-    let top = repository.path();
-    let root = top.join("acme/service");
-    std::fs::create_dir_all(top.join(".git")).unwrap();
-    std::fs::create_dir_all(&root).unwrap();
-    // Antigravity reads parents up to the repository root, nearest last here.
-    assert_eq!(
-        mcp_scopes::repository_parents(&root),
-        [top.join("acme").as_path(), top]
-    );
-    let none: [&Path; 0] = [];
-    assert_eq!(mcp_scopes::repository_parents(top), none);
-    let alone = tempfile::tempdir().unwrap();
-    assert_eq!(mcp_scopes::repository_parents(alone.path()), none);
-}

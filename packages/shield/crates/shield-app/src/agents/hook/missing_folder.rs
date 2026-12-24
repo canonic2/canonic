@@ -18,10 +18,23 @@ pub(super) fn settle(root: &str, request: &mut Request<'_>) {
 }
 
 /// Whether the reported working folder no longer exists.
-pub(super) fn is_gone(cwd: &str) -> bool {
+pub(in crate::agents) fn is_gone(cwd: &str) -> bool {
     let cwd = Path::new(cwd);
     cwd.is_absolute()
         && std::fs::metadata(cwd).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+}
+
+/// The nearest folder left of a deleted working folder, when the project
+/// holds it. A host that loaded files from every folder down to its working
+/// folder still runs with the ones in the folders that remain.
+pub(in crate::agents) fn surviving(root: &Path, cwd: &str) -> Option<String> {
+    if !is_gone(cwd) {
+        return None;
+    }
+    let folder = Path::new(cwd).ancestors().find(|folder| folder.is_dir())?;
+    let root = root.canonicalize().ok()?;
+    let held = folder.canonicalize().ok()?.starts_with(root);
+    held.then(|| folder.to_str().map(str::to_owned)).flatten()
 }
 
 /// Adapters report file paths as absolute, and web and MCP calls use no working

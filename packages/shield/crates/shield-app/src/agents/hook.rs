@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{io::Read, path::Path, process::ExitCode, sync::Arc};
 
 mod approval;
-mod missing_folder;
+pub(super) mod missing_folder;
 pub(super) use approval::OFFER;
 #[cfg(test)]
 mod tests;

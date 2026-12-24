@@ -1,4 +1,4 @@
-//! Copilot CLI tool arguments, captured from its native tool schema.
+//! Copilot CLI's own tools and their arguments, captured from its native tool schema.
 use super::native_absolute;
 use crate::agents::{ToolMapping, text};
 use serde_json::{Value, json};
@@ -145,7 +145,7 @@ pub(super) fn operation(tool: &str, input: &Value, cwd: &str) -> Option<ToolMapp
             json!({"kind":"batch","operations":operations})
         }
         "report_intent" | "task_complete" => return Some(ToolMapping::Unmapped),
-        // Includes ambiguous flattened MCP names and unsupported editor schemas.
+        // A tool Shield does not model, such as an unsupported editor schema.
         _ => return None,
     };
     Some(ToolMapping::Operation(operation))

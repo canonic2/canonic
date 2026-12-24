@@ -14,10 +14,9 @@ use std::path::{Path, PathBuf};
 /// 1.6.0 called a server from an untrusted folder's file in print mode.
 pub(super) fn discover(root: &Path, cwd: &Path) -> Result<mcp_scopes::Observation, Error> {
     let mut observed = mcp_scopes::Observation::new("agy", root, cwd);
-    let layers = mcp_scopes::project_layers(root, cwd)?;
+    let folders = mcp_scopes::repository_layers(root, cwd)?;
     add(&mut observed, &user_file()?, "host-user")?;
-    let parents = repository_parents(root).into_iter().rev();
-    for directory in parents.chain(layers.iter().map(PathBuf::as_path)) {
+    for directory in folders {
         add(
             &mut observed,
             &directory.join(super::MCP_FILE),
@@ -25,22 +24,6 @@ pub(super) fn discover(root: &Path, cwd: &Path) -> Result<mcp_scopes::Observatio
         )?;
     }
     Ok(observed)
-}
-
-/// The enrolled root's parents up to its repository root; none when the root
-/// is itself a repository root or no parent holds `.git`.
-pub(super) fn repository_parents(root: &Path) -> Vec<&Path> {
-    if root.join(".git").exists() {
-        return Vec::new();
-    }
-    let mut parents = Vec::new();
-    for parent in root.ancestors().skip(1) {
-        parents.push(parent);
-        if parent.join(".git").exists() {
-            return parents;
-        }
-    }
-    Vec::new()
 }
 
 pub(super) fn user_file() -> Result<PathBuf, Error> {

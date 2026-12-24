@@ -35,12 +35,22 @@ unverified.
 The integration checks shell commands, absolute file reads/writes and
 directory searches against the shared policy. Reusing a `shellId` retains
 host permissions because the hook does not establish that shell's starting
-directory. Unknown arguments, unsupported patch/fetch tools and ambiguous
-MCP tool names are refused. Other unmapped tools are also refused; only
-`report_intent` and `task_complete` bookkeeping bypass inspection.
-Project policy bindings for external MCP servers
-are unsupported; the Shield MCP tools remain available for inspection and
-proposal preparation. Policy changes use a fresh terminal review.
+directory. Unknown arguments and unsupported patch/fetch tools are refused.
+Copilot's other unmapped tools are also refused; only `report_intent` and
+`task_complete` bookkeeping bypass inspection.
+
+Copilot names an MCP server's tool `<server>-<tool>`. Shield looks the server
+up in Copilot's MCP files and, when its launch settings match an installed
+pack, applies that pack's rules to the call. A call whose server is in none of
+those files, or matches no pack, keeps Copilot's own permissions. While a pack
+with MCP rules is installed, Shield refuses a call when it cannot tell which
+server the name belongs to or cannot read one of those files.
+[Use an existing server](mcp-connections.md#use-an-existing-server) lists the
+files, the names Shield cannot tell apart and the calls no rule applies to.
+Project connections under `mcp:` in Shield's configuration are not published to
+Copilot. The Shield MCP tools remain available for inspection and proposal
+preparation; a tool name beginning `shield-` that is not one of them is
+refused. Policy changes use a fresh terminal review.
 
 Native Ask asks Copilot to confirm the request. In prompt mode, Copilot refuses
 Ask because it cannot show a prompt, even with `--allow-all-tools`. On macOS

@@ -107,7 +107,7 @@ impl AgentAdapter for Antigravity {
             "the user's Antigravity MCP settings",
             alias,
         )?;
-        for parent in mcp_scopes::repository_parents(root) {
+        for parent in super::mcp_scopes::repository_parents(root) {
             super::json_mcp::check_scope(
                 &parent.join(MCP_FILE),
                 "a parent folder's Antigravity MCP settings",

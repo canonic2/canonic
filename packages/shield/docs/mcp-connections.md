@@ -1,7 +1,7 @@
 # Configure project MCP servers
 
 Shield automatically applies installed pack permissions to matching MCP servers
-configured in Claude Code, Codex and Antigravity CLI. Choose a pack and confirm it, and its
+configured in Claude Code, Codex, Antigravity CLI and Copilot CLI. Choose a pack and confirm it, and its
 MCP rules apply without another association or per-tool host approval setup.
 Adding a permission pack never enables or launches a server.
 
@@ -57,6 +57,47 @@ added through `--add-dir`, MCP calls keep Antigravity's prompt, because another
 folder could define the same server name. A policy Allow answers with `auto_approve`, so allowed calls run
 without Antigravity's default prompt; an explicit `permissions.ask` or
 `permissions.deny` rule in Antigravity's settings still applies.
+
+Copilot CLI discovery reads `mcp-config.json` in the user's `~/.copilot` folder,
+or in `COPILOT_HOME`, and `.mcp.json` and `.github/mcp.json` in the project's
+parent folders up to its repository root, the project folder and each folder
+down to the session's working directory. Copilot names an MCP tool
+`<server>-<tool>` and reports nothing else about its server. In that name it
+writes `-` for every character other than a letter, a digit, `_` and `-`.
+Shield takes the longest configured server name that begins the tool name. It
+knows the tool by Copilot's spelling, so a pack rule for a tool named
+`docs.read` does not apply to Copilot's `docs-read`.
+
+No pack rule applies, and the call keeps Copilot's own permissions, when:
+
+- no configured server's name begins the tool name;
+- the name belongs to one of Copilot's built-in servers;
+- the tool name reaches Copilot's 64-character limit and may be cut short;
+- the server's name has an uppercase letter or a character Copilot writes as
+  `-`, such as a space or `.`, starts with `-` or `_`, ends with `_` or holds
+  `__`;
+- the server's entry holds settings Shield does not compare, such as a
+  non-empty `headers` map or a legacy SSE endpoint.
+
+While a pack with MCP rules is installed, Shield refuses a Copilot MCP call it
+cannot place:
+
+- When one server's name begins another's, such as `acme` and `acme-browser`, a
+  tool name cannot tell the two apart. Shield refuses the longer name's calls
+  until you rename one. Copilot's built-in server names count too, and a file's
+  server named like one of them, such as `github-mcp-server`, is refused: no
+  file shows which of the two Copilot runs.
+- Shield does not apply Copilot's precedence between files. A name configured
+  in two of them is a duplicate alias, and so are two names Copilot writes the
+  same way, such as `acme docs` and `acme.docs`.
+- A file Shield cannot read leaves every MCP call's server unknown.
+
+Servers added with `--additional-mcp-config` or by a plugin are in none of
+these files. Give them names that no configured server's name begins, and that
+begin none. With policy schema version 2, a policy Allow leaves approval to
+Copilot; Ask and Deny decisions still apply. `shield status` and `shield doctor`
+do not list the servers Shield finds for Copilot; a refusal names the problem
+instead.
 
 Once a pack update is reviewed and written, its new rules take effect.
 Existing host approval entries for old tool names do not limit
