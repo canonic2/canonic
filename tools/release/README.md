@@ -80,10 +80,13 @@ with its `.sha256` and `candidate.json` in each.
    downloads and checks every target's artifact. Pass `--run ID` to adopt a
    candidate run that was dispatched another way, with `--commit` when it
    built a commit older than the `main` tip it ran from.
+   Sign the reviewed candidate archives for every target using the
+   ML-DSA-65 release key. Stage the signatures before publishing.
 3. **Install.** `install PACKAGE --candidate VERSION` installs this host's
    archive from the downloaded candidate into `~/.local/bin`, or into
    `--prefix DIR`'s `bin`. It verifies the checksum and the candidate record,
-   then the signature against your trusted keys: `codesign` against the
+   the ML-DSA-65 signature and the platform signature against your
+   trusted keys. It uses `codesign` against the
    Developer ID fingerprint on macOS, `cosign verify-blob` against the public
    key on Linux, Authenticode against `CANONIC_WINDOWS_SIGNING_PUBLISHER_ID`
    on Windows. It checks that the binary reports the version. When the product
@@ -172,15 +175,20 @@ beside the file after checking its digest. The signed manifest has LF-terminated
 lines for `canonic-release-v1`, product, version, target, file basename and
 lowercase SHA-256.
 
-With a pin, candidate installation requires this file alongside platform
-evidence. Public installers fetch the signature from the distribution site's
-`/release-signatures/PRODUCT/VERSION/FILENAME.ml-dsa-65.sig` and require
-ML-DSA-capable OpenSSL. Stage those files before enabling the pin. Distribute
-the installer and its trust anchor independently. Enforce release freshness
-separately from the signature on a specific version.
+Before installing a candidate, sign the exact archive and set
+`CANONIC_RELEASE_ML_DSA_PUBLIC_KEY` to the reviewed public PEM path.
+Candidate installation requires both that signature and the platform evidence.
 
-`install` reads two settings from the environment or the repository's `.env`
-file:
+Public installers retrieve signatures at
+`https://canonic.sh/release-signatures/PRODUCT/VERSION/FILENAME.ml-dsa-65.sig`.
+They embed the reviewed public key and verify every download
+with OpenSSL 3.5+ or Node.js 24.6+. An independently supplied
+`CANONIC_RELEASE_ML_DSA_PUBLIC_KEY` must also match. Obtain the optional
+pin through an independent channel. Enforce freshness separately from the
+signature on a specific version.
+
+`install` reads the release key and these platform settings from the
+environment or the repository's `.env` file.
 
 - `CANONIC_MACOS_SIGNING_FINGERPRINT`: the SHA-1 fingerprint (40 hex digits)
   of the Developer ID Application certificate.
