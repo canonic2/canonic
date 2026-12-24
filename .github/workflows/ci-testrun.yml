@@ -26,7 +26,6 @@ on:
       - 'packages/mcp-kit/**'
       - 'packages/process-kit/**'
       - 'packages/tui-kit/**'
-      - 'packages/shield/scripts/**'
       - 'tools/docker/linux-release/**'
   workflow_dispatch:
     inputs:

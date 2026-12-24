@@ -40,3 +40,53 @@ jobs:
       package: shield
       workspace: true
       tests: all()
+
+  # The distribution build is a full release compile, so a pull request runs it
+  # only when it changes the locked dependencies or the release tooling. Manual
+  # dispatches, which releases require, always run it.
+  distribution-scope:
+    if: github.event_name == 'pull_request'
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      # The pull request's merge commit; its first parent is the tested base.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        name: Look for changes to the Windows distribution build
+        run: |
+          changed=$(git diff --name-only --no-renames HEAD^1 HEAD -- \
+            packages/shield/Cargo.lock packages/shield/scripts packages/shield/xtask)
+          echo "$changed"
+          echo "run=$([[ -n "$changed" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  windows-distribution:
+    needs: distribution-scope
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.distribution-scope.outputs.run == 'true') }}
+    name: Windows x64 distribution
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_NET_RETRY: 10
+      RUSTUP_MAX_RETRIES: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The script inspects the executable for publisher paths. There is no
+      # build cache, so this checkout's settings compile every object.
+      - name: Build and inspect the distribution executable
+        shell: powershell
+        working-directory: packages/shield
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $install = & $vswhere -latest -products * -property installationPath
+          if (!$install) { throw 'Visual Studio is missing on the runner.' }
+          $devShell = Join-Path $install 'Common7\Tools\Launch-VsDevShell.ps1'
+          & $devShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          .\scripts\build-windows.ps1 -Architecture x64
