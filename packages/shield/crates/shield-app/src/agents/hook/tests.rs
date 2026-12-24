@@ -8143,7 +8143,7 @@ fn grep_glob_rewrite_quotes_only_the_filter_value() {
     );
     let text = reason(&value);
     assert!(text.contains("shell wildcard `src/*`"), "{text}");
-    assert!(text.contains("explicit filenames"), "{text}");
+    assert!(text.contains("name the files"), "{text}");
 
     let value = call(
         root,

@@ -438,6 +438,32 @@ fn run_directly(name: Option<&str>) -> String {
         _ => "Run each command directly as its own simple command, without sh -c, eval, xargs or find -exec.".into(),
     }
 }
+fn unlisted_files_reason(operation: &Operation, denied: bool) -> Option<(u8, String, Vec<String>)> {
+    let Some(ArgumentRewrite::ListFiles {
+        pattern,
+        files_changed,
+    }) = operation.argument_rewrite()
+    else {
+        return None;
+    };
+    let (cause, alternative) = if *files_changed {
+        (
+            "whose files an earlier part of this request may change",
+            "Run the command with the wildcard on its own, or name the files.",
+        )
+    } else {
+        (
+            "whose files Shield could not list",
+            "List the intended files, then retry with explicit filenames. If the program should receive the pattern itself, quote it.",
+        )
+    };
+    // After a Deny only another form can pass; an Ask can be approved as is.
+    Some((
+        if denied { 1 } else { 3 },
+        format!("uses the shell wildcard `{pattern}`, {cause}"),
+        vec![alternative.into()],
+    ))
+}
 fn reason(
     operation: &Operation,
     operations: &[Operation],
@@ -448,28 +474,8 @@ fn reason(
     use Coverage as C;
     let rewrite =
         |message: &str, alternative: &str| (1, message.to_owned(), vec![alternative.to_owned()]);
-    if let Some(ArgumentRewrite::ListFiles {
-        pattern,
-        files_changed,
-    }) = operation.argument_rewrite()
-    {
-        let (cause, alternative) = if *files_changed {
-            (
-                "whose files an earlier part of this request may change",
-                "Run the command with the wildcard on its own, or name the files.",
-            )
-        } else {
-            (
-                "whose files Shield could not list",
-                "List the intended files, then retry with explicit filenames. If the program should receive the pattern itself, quote it.",
-            )
-        };
-        // After a Deny only another form can pass; an Ask can be approved as is.
-        return Some((
-            if denied { 1 } else { 3 },
-            format!("uses the shell wildcard `{pattern}`, {cause}"),
-            vec![alternative.into()],
-        ));
+    if let Some(reason) = unlisted_files_reason(operation, denied) {
+        return Some(reason);
     }
     if !denied && let Some((check, name)) = operation.command_environment_ask() {
         return Some(command_environment_reason(operation, check, name));
