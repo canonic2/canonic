@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.0
+
+- Enable the optional `ml-dsa` feature and select `SigningAlgorithm::MlDsa65` for an enterprise issuer to verify ML-DSA-65 assertions with its AKP public keys. Existing issuer defaults and client authentication algorithms are unchanged.
+
 ## 0.34.1
 
 - Argument errors for a union without a tag describe the variants that fit the value's type and fields. A mistake could previously be reported as an unsupported field from an unrelated variant, even when that field was valid.

@@ -697,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-mcp-kit"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "canonic-process-kit",
  "getrandom 0.4.4",

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0
+
+- Use `dual_signed_catalog` with an independently verified ML-DSA-65 public key to require both Ed25519 and ML-DSA-65 signatures over the same catalog bytes.
+- Version 2 trust roots require signatures from both key types for each role and reject a return to version 1. Existing version 1 roots remain supported.
+- Use `require_hybrid_tls` to restrict HTTPS acquisition to TLS 1.3 with X25519MLKEM768 for registries that support it.
+
 ## 0.8.1
 
 - HTTPS acquisition uses the AWS-LC cryptography provider and prefers hybrid post-quantum key exchange (X25519MLKEM768). Hosts that support only conventional key exchange still work, and a process-wide rustls provider installed by your application doesn't affect these connections.

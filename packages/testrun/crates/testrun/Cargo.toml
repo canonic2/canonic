@@ -40,7 +40,7 @@ canonic-testrun-diagnostics = { path = "../testrun-diagnostics" }
 canonic-testrun-foundation = { path = "../testrun-foundation" }
 canonic-agent-kit = { path = "../../../agent-kit/crates/agent-kit", version = "0.16.0" }
 canonic-process-kit = { path = "../../../process-kit", version = "0.11.0" }
-canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.34.0" }
+canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.35.0" }
 canonic-tui-kit = { path = "../../../tui-kit", version = "0.6.0" }
 clap = { version = "4.6", features = ["derive"] }
 dirs = "7.0"
@@ -73,7 +73,7 @@ libc = "0.2"
 rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.34.0", features = ["worker-process"] }
+canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.35.0", features = ["worker-process"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell"] }
@@ -89,7 +89,7 @@ tokio = { version = "1.53.3", features = ["test-util"] }
 
 [build-dependencies]
 canonic-testrun-build = { path = "../testrun-build" }
-canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.34.0", features = ["docs-build"] }
+canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.35.0", features = ["docs-build"] }
 sha2 = "0.11"
 
 [lints]
