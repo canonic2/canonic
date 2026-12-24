@@ -244,6 +244,8 @@ fn resource() -> ResourceServer {
 
 fn options() -> AuthorizationServerOptions {
     let mut options = AuthorizationServerOptions::new(ISSUER, SIGN_IN);
+    // Existing interoperability fixtures sign with RSA and P-256.
+    options.client_assertion_algorithms = vec![SigningAlgorithm::Rs256, SigningAlgorithm::Es256];
     options.default_scopes = vec!["acme:read".to_owned()];
     options.scopes_supported = Some(vec!["acme:read".to_owned(), "acme:write".to_owned()]);
     options.clients = vec![

@@ -166,9 +166,11 @@ discovery makes several requests, so that timeout is not a whole-discovery budge
 Connection setup has a separate 3-second cap. The timeout is capped at 24 hours.
 See [Limits](../reference/limits.md).
 
-Connections prefer hybrid post-quantum key exchange (X25519MLKEM768) and use
-conventional key exchange with hosts that don't support it. They don't use a
-process-wide rustls provider installed by your application.
+HTTPS requires TLS 1.3 with hybrid key exchange (X25519MLKEM768). If a
+registry only supports conventional key exchange, use a separate
+`Fetcher::new(timeout).allow_classical_tls()` for that registry. This still
+verifies certificates and hostnames. Call `require_hybrid_tls()` to restore
+the default. Fetchers use their own rustls provider.
 
 `Fetcher::read` returns bounded bytes without a digest check. Use `artifact` for
 release content: it reads and checks against the supplied entry's SHA-256. Pass

@@ -21,7 +21,7 @@ fn dual_signed_catalog_requires_both_pins_on_each_update() {
     let mut registry = SignedRegistry::new("acme");
     registry.release("acme/git", "1.0.0", b"git pack");
     registry.publish(1, FUTURE);
-    let fetcher = Server::fetcher(Duration::from_secs(2)).require_hybrid_tls();
+    let fetcher = Server::fetcher(Duration::from_secs(2));
     let source = fetcher
         .discover(registry.server().url(), now())
         .unwrap()

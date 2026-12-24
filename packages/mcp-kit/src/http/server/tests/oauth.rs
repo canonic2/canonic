@@ -7,8 +7,8 @@ use crate::{
         AssertionDecision, AuthorizationServer, AuthorizationServerOptions, ClientAuth,
         ClientOptions, ClientResolver, DocumentClientGrants, IdentityAssertion, IdentityAssertions,
         Interaction, InteractionOutcome, InteractionRequest, JWT_BEARER_GRANT,
-        JWT_CLIENT_ASSERTION_TYPE, MemoryStore, TrustedIssuer, test_client_assertion,
-        test_client_jwks, test_identity_assertion, test_identity_jwks,
+        JWT_CLIENT_ASSERTION_TYPE, MemoryStore, SigningAlgorithm, TrustedIssuer,
+        test_client_assertion, test_client_jwks, test_identity_assertion, test_identity_jwks,
     },
 };
 use std::time::SystemTime;
@@ -85,6 +85,7 @@ fn embedded_with(
 }
 
 fn private_key_client(options: &mut AuthorizationServerOptions) -> &mut ClientOptions {
+    options.client_assertion_algorithms = vec![SigningAlgorithm::Es256];
     let client = &mut options.clients[0];
     client.auth = ClientAuth::PrivateKeyJwt;
     options
@@ -211,7 +212,7 @@ fn a_private_key_client_uses_token_and_revocation_on_one_listener() {
     );
     assert_eq!(
         metadata["token_endpoint_auth_signing_alg_values_supported"],
-        json!(["RS256", "ES256"])
+        json!(["ES256"])
     );
     let issued = server.exchange(&form_post(
         "/token",
@@ -276,7 +277,10 @@ fn an_enterprise_assertion_authorizes_a_tool_on_one_listener() {
             |server| {
                 server
                     .with_identity_assertions(
-                        vec![TrustedIssuer::new(IDP)],
+                        vec![TrustedIssuer {
+                            algorithms: vec![SigningAlgorithm::Rs256],
+                            ..TrustedIssuer::new(IDP)
+                        }],
                         Arc::new(Directory(test_identity_jwks())),
                     )
                     .unwrap()
@@ -343,6 +347,7 @@ fn a_document_machine_client_at_the_identity_bound_can_call_a_tool() {
             "/oauth/sign-in",
             true,
             |options| {
+                options.client_assertion_algorithms = vec![SigningAlgorithm::Es256];
                 options.document_client_grants.insert(
                     client_id.clone(),
                     DocumentClientGrants {

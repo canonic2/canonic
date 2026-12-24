@@ -80,6 +80,7 @@ doesn't or if any path collides with the MCP endpoint or its metadata.
 | `interaction_path` | Required | Your sign-in path; it and paths under it go to your `Interaction` |
 | `clients` | None | Pre-registered clients, at most 256 |
 | `client_jwks` | Empty | Public JSON Web Key Set bytes keyed by pre-registered private-key client ID |
+| `client_assertion_algorithms` | ML-DSA-65 | Nonempty list of distinct algorithms for every `private_key_jwt` client |
 | `document_client_grants` | Empty | Machine and enterprise grant permissions keyed by exact Client ID Metadata Document URL |
 | `default_scopes` | None | Granted when a client asks for none, within what the client may request |
 | `scopes_supported` | None | Listed in metadata; what document and registered clients may request |
@@ -178,10 +179,18 @@ fetches the same network protections as document fetches and limit each key
 set to 64 KiB and 32 keys. To allow the client to request machine tokens or
 present enterprise identity grants, add its exact document URL to
 `document_client_grants` with the corresponding `DocumentClientGrants` flag.
+The server rejects an inline key set before sign-in if none of its keys
+matches an allowed algorithm. Remote keys are checked during authentication.
 Malformed or oversized key set bytes returned by the resolver get
 `401 invalid_client`. An error from the resolver gets `503`.
 
-Sign a compact JWT using `RS256` or `ES256` and include the key's `kid` when
+Sign a compact JWT of at most 12 KiB using `ML-DSA-65` and publish an RFC 9964 public key with
+`kty` set to `AKP`, `alg` set to `ML-DSA-65` and the public key in `pub`.
+For clients that require another algorithm, set
+`AuthorizationServerOptions::client_assertion_algorithms` to a nonempty list
+of distinct algorithms. For example, adding `SigningAlgorithm::Es256` permits
+ES256 across all configured and resolved clients. This list also controls
+the token and revocation endpoint metadata. Include the key's `kid` when
 the set has more than one key. Set `iss` and `sub` to the client ID, `aud` to
 the issuer or its advertised token endpoint, `exp` to a short expiration at
 most one hour ahead, and `jti` to a new unique value. The server checks the
@@ -268,7 +277,7 @@ token. The user never sees your sign-in page.
 
 | The library | You |
 | --- | --- |
-| Verifies the assertion's RS256 or ES256 signature with the provider's keys | Choose which providers to trust |
+| Verifies the assertion's signature using the issuer's allowed algorithms with the provider's keys | Choose which providers to trust |
 | Checks its type, audience, client, resource, lifetime and `tenant`, and refuses a replay | Fetch and cache each provider's key set |
 | Issues an access token, without a refresh token | Map each enterprise user to your own subject and scopes |
 
@@ -308,7 +317,7 @@ impl IdentityAssertions for Enterprise {
 
 let server = AuthorizationServer::new(issuer, &resource, store, Arc::new(SignInPages))?
     .with_identity_assertions(
-        vec![TrustedIssuer::new("https://acme.okta.com")],
+        vec![TrustedIssuer::new("https://idp.example.com")],
         Arc::new(Enterprise { keys }),
     )?;
 ```
@@ -334,11 +343,12 @@ the same assertion can both reach it while only one gets a token, so keep
 side effects in `admit`, such as creating an account on first sign-in, safe to
 repeat.
 
-- **Algorithms and tenants.** `TrustedIssuer::new` accepts RS256 and ES256.
-  Set `algorithms` to what the provider actually uses. For a provider that
+- **Algorithms and tenants.** `TrustedIssuer::new` accepts only ML-DSA-65.
+  For a provider using RS256 or ES256, set that issuer's `algorithms`
+  to the specific algorithms it needs. For a provider that
   serves many companies from one issuer, set `tenant` to your company's
   tenant, so other tenants' assertions are refused.
-- **Bounds.** An assertion may be at most 8 KiB and valid for at most an
+- **Bounds.** An assertion may be at most 12 KiB and valid for at most an
   hour from when it arrives, with 60 seconds of clock skew. A key set may be
   at most 64 KiB with 32 keys; RSA keys must be 2,048 to 4,096 bits.
 - **Failures.** Anything wrong with the assertion gets `invalid_grant`. A

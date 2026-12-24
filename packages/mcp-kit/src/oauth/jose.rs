@@ -79,8 +79,10 @@ pub(super) fn single_audience(value: &Value) -> Option<&str> {
 
 /// A prepared verification key from an issuer's key set.
 pub(super) enum Key {
-    #[cfg(feature = "ml-dsa")]
-    MlDsa65 { id: Option<String>, key: Vec<u8> },
+    MlDsa65 {
+        id: Option<String>,
+        key: Vec<u8>,
+    },
     Rs256 {
         id: Option<String>,
         key: pkcs1v15::VerifyingKey<Sha256>,
@@ -92,27 +94,25 @@ pub(super) enum Key {
 }
 
 impl Key {
-    fn algorithm(&self) -> SigningAlgorithm {
+    pub(super) fn algorithm(&self) -> SigningAlgorithm {
         match self {
             Self::Rs256 { .. } => SigningAlgorithm::Rs256,
             Self::Es256 { .. } => SigningAlgorithm::Es256,
-            #[cfg(feature = "ml-dsa")]
             Self::MlDsa65 { .. } => SigningAlgorithm::MlDsa65,
         }
     }
 
     fn id(&self) -> Option<&str> {
         match self {
-            Self::Rs256 { id, .. } | Self::Es256 { id, .. } => id.as_deref(),
-            #[cfg(feature = "ml-dsa")]
-            Self::MlDsa65 { id, .. } => id.as_deref(),
+            Self::Rs256 { id, .. } | Self::Es256 { id, .. } | Self::MlDsa65 { id, .. } => {
+                id.as_deref()
+            }
         }
     }
 
     /// Whether `signature` is this key's signature over `input`.
     fn verify(&self, input: &[u8], signature: &[u8]) -> bool {
         match self {
-            #[cfg(feature = "ml-dsa")]
             Self::MlDsa65 { key, .. } => {
                 use aws_lc_rs::signature::{ML_DSA_65, UnparsedPublicKey};
                 signature.len() == 3309
@@ -193,7 +193,6 @@ fn prepare(jwk: &Value) -> Option<Key> {
         Some(_) => return None,
     };
     let key = match text("kty")? {
-        #[cfg(feature = "ml-dsa")]
         "AKP" if declared == Some(SigningAlgorithm::MlDsa65) && !jwk.contains_key("priv") => {
             let key = decode_base64url(text("pub")?, 1952)?;
             if key.len() != 1952 {

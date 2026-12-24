@@ -279,6 +279,10 @@ which, for example:
 registry returned HTTP 503; an unencoded HTTP 200 response is required
 ```
 
+For a connection failure, confirm that the registry host supports TLS 1.3
+with X25519MLKEM768. Shield requires this hybrid key exchange for all HTTPS
+registries, including custom hosts.
+
 The policy files are unchanged. Check the connection, and the address if you are
 adding the registry, then retry the request. If the registry keeps returning
 another status or a `Content-Encoding`, its host needs to serve the files

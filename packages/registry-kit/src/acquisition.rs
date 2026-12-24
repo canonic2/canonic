@@ -116,7 +116,7 @@ pub struct Fetcher {
 
 impl Fetcher {
     /// A fetcher using public TLS roots and an overall per-request deadline,
-    /// capped at [`MAX_DEADLINE`].
+    /// capped at [`MAX_DEADLINE`]. HTTPS requires TLS 1.3 with X25519MLKEM768.
     #[must_use]
     pub fn new(timeout: Duration) -> Self {
         Self {
@@ -124,7 +124,16 @@ impl Fetcher {
         }
     }
 
-    /// Restricts this fetcher to TLS 1.3 with X25519MLKEM768 for HTTPS.
+    /// Allows conventional key exchange for a registry without hybrid support.
+    /// Use a separate fetcher for that registry. Certificate and hostname
+    /// verification still apply to every request.
+    #[must_use]
+    pub fn allow_classical_tls(mut self) -> Self {
+        self.client.require_hybrid = false;
+        self
+    }
+
+    /// Restores the default TLS 1.3 and X25519MLKEM768 requirement for HTTPS.
     /// Use one fetcher per policy when registries have different capabilities.
     #[must_use]
     pub fn require_hybrid_tls(mut self) -> Self {

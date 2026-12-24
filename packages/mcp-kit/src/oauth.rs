@@ -64,7 +64,7 @@ pub const METADATA_PREFIX: &str = "/.well-known/oauth-authorization-server";
 /// The largest authorization query, revocation form, or registration body.
 pub const MAX_FORM_BYTES: usize = 16 * 1024;
 /// The largest token form, including room for both types of JWT assertion.
-pub const MAX_TOKEN_FORM_BYTES: usize = MAX_FORM_BYTES + MAX_ASSERTION_BYTES + 256;
+pub const MAX_TOKEN_FORM_BYTES: usize = 2 * MAX_ASSERTION_BYTES + 8 * 1024 + 256;
 /// The largest request body routed to an [`Interaction`].
 pub const MAX_INTERACTION_BODY_BYTES: usize = 64 * 1024;
 /// The largest response body an [`Interaction`] may return.
@@ -143,6 +143,9 @@ pub struct AuthorizationServerOptions {
     pub clients: Vec<ClientOptions>,
     /// Public JSON Web Key Set bytes by pre-registered `PrivateKeyJwt` client ID.
     pub client_jwks: BTreeMap<String, Vec<u8>>,
+    /// Allowed `private_key_jwt` algorithms for all client types, including
+    /// resolved documents. Defaults to ML-DSA-65. Must be nonempty and unique.
+    pub client_assertion_algorithms: Vec<SigningAlgorithm>,
     /// Out-of-band grant permissions by Client ID Metadata Document URL,
     /// at most [`MAX_CLIENTS`]. Effective only when a resolver is installed.
     pub document_client_grants: BTreeMap<String, DocumentClientGrants>,
@@ -172,6 +175,7 @@ impl AuthorizationServerOptions {
             issuer: issuer.into(),
             clients: Vec::new(),
             client_jwks: BTreeMap::new(),
+            client_assertion_algorithms: vec![SigningAlgorithm::MlDsa65],
             document_client_grants: BTreeMap::new(),
             default_scopes: Vec::new(),
             scopes_supported: None,
@@ -193,7 +197,9 @@ pub enum AuthorizationServerError {
     )]
     Issuer,
     /// The client at this index is invalid or repeated, or there are too many.
-    #[error("pre-registered client {0} is invalid or repeated")]
+    #[error(
+        "pre-registered client {0} is invalid or repeated (check keys and client_assertion_algorithms for private_key_jwt)"
+    )]
     Client(usize),
     /// A scope list is invalid or names `offline_access` in `scopes_supported`.
     #[error("scopes must be valid scope tokens, at most {MAX_REQUESTED_SCOPES} per list")]
@@ -210,6 +216,9 @@ pub enum AuthorizationServerError {
     /// The configured key sets do not match the pre-registered private-key clients.
     #[error("client_jwks must name exactly the pre-registered private_key_jwt clients")]
     ClientKeys,
+    /// The client assertion algorithm list is empty or contains duplicates.
+    #[error("client_assertion_algorithms must be nonempty and unique")]
+    ClientAssertionAlgorithms,
     /// There are too many document client grant entries or an invalid client ID URL.
     #[error("document_client_grants must name up to {MAX_CLIENTS} metadata document URLs")]
     DocumentClientGrants,
@@ -286,6 +295,7 @@ pub struct AuthorizationServer {
     issuer_path: String,
     resource: String,
     clients: Vec<Client>,
+    client_assertion_algorithms: Vec<SigningAlgorithm>,
     document_client_grants: BTreeMap<String, DocumentClientGrants>,
     default_scopes: Vec<String>,
     scopes_supported: Option<Vec<String>>,
@@ -342,6 +352,9 @@ impl AuthorizationServer {
             .filter(|issuer| issuer.strict)
             .filter(|_| resource.authorization_servers().contains(&options.issuer))
             .ok_or(AuthorizationServerError::Issuer)?;
+        if !SigningAlgorithm::valid_list(&options.client_assertion_algorithms) {
+            return Err(AuthorizationServerError::ClientAssertionAlgorithms);
+        }
         let clients = client::configured_clients(&options)?;
         if options.document_client_grants.len() > MAX_CLIENTS
             || !options
@@ -371,6 +384,7 @@ impl AuthorizationServer {
             issuer_path,
             resource: resource.resource().to_owned(),
             clients,
+            client_assertion_algorithms: options.client_assertion_algorithms,
             document_client_grants: options.document_client_grants,
             default_scopes: options.default_scopes,
             scopes_supported: options.scopes_supported,
@@ -626,7 +640,12 @@ impl AuthorizationServer {
             json!(methods),
         );
         if methods.contains(&ClientAuth::PrivateKeyJwt.name()) {
-            let algorithms = SigningAlgorithm::CLIENT.map(SigningAlgorithm::name);
+            let algorithms: Vec<_> = self
+                .client_assertion_algorithms
+                .iter()
+                .copied()
+                .map(SigningAlgorithm::name)
+                .collect();
             document.insert(
                 "token_endpoint_auth_signing_alg_values_supported".into(),
                 json!(algorithms),
@@ -683,7 +702,12 @@ impl AuthorizationServer {
                     .get(client_id)
                     .copied()
                     .unwrap_or_default();
-                client::from_document(client_id, &document, grants)
+                client::from_document(
+                    client_id,
+                    &document,
+                    grants,
+                    &self.client_assertion_algorithms,
+                )
             }
             _ => Err("The client is not known"),
         }
