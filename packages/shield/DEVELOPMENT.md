@@ -8,12 +8,11 @@ Run `cargo xtask --help` to list the development commands.
 
 ## Fast iteration
 
-To require both signatures on the built-in registry, set
-`SHIELD_MAIN_ML_DSA_65_SPKI_HEX` at compile time to the independently
-reviewed ML-DSA-65 public key in hexadecimal DER SubjectPublicKeyInfo.
-Verify `catalog.ml-dsa-65.sig` in the publication first. Pinned builds
-reject missing and invalid second signatures. Other builds retain the
-original Ed25519 enrollment.
+Build from this package directory so Cargo loads the reviewed
+`SHIELD_MAIN_ML_DSA_65_SPKI_HEX` value in `.cargo/config.toml`. The value
+is a hexadecimal DER SubjectPublicKeyInfo. For key rotation, independently
+verify the new public key and the live `catalog.ml-dsa-65.sig` before
+changing the pin. The built-in registry requires both signatures.
 
 From this package directory, where rustup selects the pinned toolchain:
 
