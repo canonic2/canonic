@@ -304,6 +304,10 @@ pub(super) fn stdin_environment(
     state
         .variables
         .retain(|name, _| state.exported.contains(name) && !dynamic_variable(name));
+    // Shells set IFS to its default on startup rather than inheriting it.
+    state
+        .variables
+        .insert("IFS".into(), super::expansion::DEFAULT_IFS.into());
     state.brace_expansion = None;
     Ok(())
 }

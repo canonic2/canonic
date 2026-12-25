@@ -1,8 +1,12 @@
 //! Pure scalar double-quote expansion with known bindings; no splitting or execution.
 
-use super::{Dialect, Error, State, report::ArgumentRewrite, structure::Word};
+use super::{
+    Dialect, Error, State,
+    report::ArgumentRewrite,
+    structure::{HereDoc, Word},
+};
 use shield_shell_syntax::Fragment;
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 pub(super) const DEFAULT_IFS: &str = " \t\n";
 const GLOB: [char; 3] = ['*', '?', '['];
@@ -610,9 +614,223 @@ fn scalar(
     Ok(Some(result))
 }
 
+/// Result of expanding a here-document body in the outer shell's state.
+pub(super) struct HeredocExpansion<'a> {
+    pub(super) source: Cow<'a, str>,
+    pub(super) complete: bool,
+}
+
+/// Unquoted here-document expansions that may assign or index-mutate outer state.
+pub(super) fn heredoc_may_mutate(body: &HereDoc) -> bool {
+    if !body.expand {
+        return false;
+    }
+    let mut chars = body.source.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next();
+            }
+            '`' => {
+                consume_backtick(&mut chars);
+            }
+            '$' => match chars.clone().next() {
+                Some('{') => {
+                    let braced = consume_balanced(&mut chars, '{', '}');
+                    let inner = braced
+                        .strip_prefix('{')
+                        .and_then(|value| value.strip_suffix('}'))
+                        .unwrap_or(&braced);
+                    if inner.contains(['=', '[']) {
+                        return true;
+                    }
+                    if let Some((_, rest)) = split_parameter_name(inner)
+                        && let Some(after) = rest.strip_prefix(':')
+                        && !after.starts_with(['-', '+', '?'])
+                    {
+                        return true;
+                    }
+                }
+                Some('[') => return true,
+                Some('(') => {
+                    if chars.clone().nth(1) == Some('(') {
+                        let mut probe = chars.clone();
+                        if arithmetic_inline(&mut probe).is_none() {
+                            return true;
+                        }
+                        chars = probe;
+                    } else {
+                        consume_balanced(&mut chars, '(', ')');
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
+pub(super) fn heredoc_body<'a>(
+    body: &'a HereDoc,
+    state: &State,
+    limit: usize,
+    checkpoint: &dyn Fn() -> Result<(), Error>,
+) -> Result<HeredocExpansion<'a>, Error> {
+    if !body.expand || !body.source.contains(['\\', '$', '`']) {
+        return Ok(HeredocExpansion {
+            source: Cow::Borrowed(&body.source),
+            complete: true,
+        });
+    }
+    let mut chars = body.source.chars();
+    let mut result = String::with_capacity(body.source.len().min(limit));
+    let mut complete = true;
+    let mut steps = 0usize;
+    while let Some(ch) = chars.next() {
+        steps += 1;
+        if steps.is_multiple_of(128) {
+            checkpoint()?;
+        }
+        match ch {
+            '`' => {
+                complete = false;
+                result.push_str(&consume_backtick(&mut chars));
+            }
+            '\\' => {
+                let Some(next) = chars.next() else {
+                    complete = false;
+                    result.push('\\');
+                    continue;
+                };
+                // POSIX 2.7.4: double quotes are ordinary characters in an
+                // unquoted here-document; backslash only escapes `$`, `` ` ``,
+                // `\` and newline.
+                match next {
+                    '\n' => {}
+                    '$' | '`' | '\\' => result.push(next),
+                    _ => {
+                        result.push('\\');
+                        result.push(next);
+                    }
+                }
+            }
+            '$' => {
+                let mut probe = chars.clone();
+                if let Some(value) = dollar_scalar(&mut probe, state) {
+                    chars = probe;
+                    result.push_str(&value);
+                } else {
+                    complete = false;
+                    result.push_str(&consume_unresolved_dollar(&mut chars));
+                }
+            }
+            _ => result.push(ch),
+        }
+        if result.len() > limit {
+            return Err(Error::Limit);
+        }
+    }
+    Ok(HeredocExpansion {
+        source: Cow::Owned(result),
+        complete,
+    })
+}
+
+fn consume_unresolved_dollar(chars: &mut std::str::Chars<'_>) -> String {
+    match chars.clone().next() {
+        Some('(') if chars.clone().nth(1) != Some('(') => {
+            format!("${}", consume_balanced(chars, '(', ')'))
+        }
+        Some('(') => {
+            chars.next();
+            consume_balanced(chars, '(', ')');
+            if chars.clone().next() == Some(')') {
+                chars.next();
+            }
+            "$$".into()
+        }
+        Some('{') => {
+            consume_balanced(chars, '{', '}');
+            "$$".into()
+        }
+        Some('[') => {
+            consume_balanced(chars, '[', ']');
+            "$$".into()
+        }
+        Some(ch) if ch == '_' || ch.is_ascii_alphabetic() => {
+            while chars
+                .clone()
+                .next()
+                .is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+            {
+                chars.next();
+            }
+            "$$".into()
+        }
+        Some(_) => {
+            chars.next();
+            "$$".into()
+        }
+        None => "$".into(),
+    }
+}
+
+fn consume_backtick(chars: &mut std::str::Chars<'_>) -> String {
+    let mut text = String::from('`');
+    while let Some(ch) = chars.next() {
+        text.push(ch);
+        if ch == '\\' {
+            if let Some(next) = chars.next() {
+                text.push(next);
+            }
+        } else if ch == '`' {
+            break;
+        }
+    }
+    text
+}
+
+fn consume_balanced(chars: &mut std::str::Chars<'_>, open: char, close: char) -> String {
+    let mut text = String::new();
+    let Some(first) = chars.next() else {
+        return text;
+    };
+    text.push(first);
+    if first != open {
+        return text;
+    }
+    let mut depth = 1usize;
+    let mut quote: Option<char> = None;
+    while let Some(ch) = chars.next() {
+        text.push(ch);
+        if ch == '\\' && quote != Some('\'') {
+            if let Some(next) = chars.next() {
+                text.push(next);
+            }
+            continue;
+        }
+        if quote == Some(ch) {
+            quote = None;
+        } else if quote.is_none() && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        } else if quote.is_none() {
+            if ch == open {
+                depth += 1;
+            } else if ch == close {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    text
+}
+
 pub(super) fn quoted_scalar(raw: &str, state: &State) -> Option<String> {
     let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
-    let mut chars = inner.chars().peekable();
+    let mut chars = inner.chars();
     let mut result = String::new();
     while let Some(ch) = chars.next() {
         match ch {
@@ -628,51 +846,7 @@ pub(super) fn quoted_scalar(raw: &str, state: &State) -> Option<String> {
                     }
                 }
             }
-            '$' => {
-                let Some(next) = chars.peek().copied() else {
-                    result.push('$');
-                    continue;
-                };
-                // Enough text to see a line continuation after a colon.
-                let following = |chars: &std::iter::Peekable<std::str::Chars<'_>>| {
-                    chars.clone().take(3).collect::<String>()
-                };
-                let mut name = String::new();
-                let braced = next == '{';
-                if braced {
-                    chars.next();
-                    loop {
-                        let next = chars.next()?;
-                        if next == '}' {
-                            break;
-                        }
-                        name.push(next);
-                    }
-                } else if next.is_ascii_digit() || next == '#' {
-                    name.push(chars.next()?);
-                } else if next == '_' || next.is_ascii_alphabetic() {
-                    while chars
-                        .peek()
-                        .is_some_and(|ch| *ch == '_' || ch.is_ascii_alphanumeric())
-                    {
-                        name.push(chars.next()?);
-                    }
-                } else if next == '(' {
-                    result.push_str(&arithmetic_inline(&mut chars)?);
-                    continue;
-                } else if matches!(next, '@' | '*' | '?' | '$' | '!' | '-')
-                    || continues_dollar(&following(&chars))
-                {
-                    return None;
-                } else {
-                    result.push('$');
-                    continue;
-                }
-                if !braced && continues_expansion(&following(&chars)) {
-                    return None;
-                }
-                result.push_str(&parameter(&name, state)?);
-            }
+            '$' => result.push_str(&dollar_scalar(&mut chars, state)?),
             _ => result.push(ch),
         }
         if result.len() > 4096 {
@@ -682,7 +856,46 @@ pub(super) fn quoted_scalar(raw: &str, state: &State) -> Option<String> {
     Some(result)
 }
 
-fn arithmetic_inline(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
+fn dollar_scalar(chars: &mut std::str::Chars<'_>, state: &State) -> Option<String> {
+    let Some(next) = chars.clone().next() else {
+        return Some("$".into());
+    };
+    let mut name = String::new();
+    let braced = next == '{';
+    if braced {
+        chars.next();
+        loop {
+            let next = chars.next()?;
+            if next == '}' {
+                break;
+            }
+            name.push(next);
+        }
+    } else if next.is_ascii_digit() || next == '#' {
+        name.push(chars.next()?);
+    } else if next == '_' || next.is_ascii_alphabetic() {
+        while chars
+            .clone()
+            .next()
+            .is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+        {
+            name.push(chars.next()?);
+        }
+    } else if next == '(' {
+        return arithmetic_inline(chars);
+    } else if matches!(next, '@' | '*' | '?' | '$' | '!' | '-') || continues_dollar(chars.as_str())
+    {
+        return None;
+    } else {
+        return Some("$".into());
+    }
+    if !braced && continues_expansion(chars.as_str()) {
+        return None;
+    }
+    parameter(&name, state)
+}
+
+fn arithmetic_inline(chars: &mut std::str::Chars<'_>) -> Option<String> {
     if chars.next()? != '(' || chars.next()? != '(' {
         return None;
     }
@@ -708,23 +921,27 @@ fn arithmetic_inline(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Op
     None
 }
 
-fn parameter(name: &str, state: &State) -> Option<String> {
-    if let Some(name) = name.strip_prefix('#') {
-        if name.contains(['#', '%']) {
+fn parameter(expr: &str, state: &State) -> Option<String> {
+    if let Some(inner) = expr.strip_prefix('#') {
+        if inner.contains('#') {
             return None;
         }
-        let value = parameter(name, state)?;
+        let value = simple_parameter(inner, state)?;
         return value.is_ascii().then(|| value.len().to_string());
     }
+    let (name, rest) = split_parameter_name(expr)?;
+    if rest.is_empty() {
+        return simple_parameter(name, state);
+    }
     for operator in ["%%", "%", "##", "#"] {
-        if let Some((name, pattern)) = name.split_once(operator) {
+        if let Some(pattern) = rest.strip_prefix(operator) {
             // zsh also matches `(a|b)` groups and `<1-9>` ranges.
             if pattern.contains([
                 '$', '`', '\\', '"', '\'', '*', '?', '[', ']', '(', ')', '|', '<',
             ]) {
                 return None;
             }
-            let value = parameter(name, state)?;
+            let value = simple_parameter(name, state)?;
             return Some(if operator.starts_with('%') {
                 value.strip_suffix(pattern).unwrap_or(&value).to_owned()
             } else {
@@ -732,28 +949,50 @@ fn parameter(name: &str, state: &State) -> Option<String> {
             });
         }
     }
-    if let Some((name, operator, fallback)) = parameter_operator(name) {
-        if fallback.contains(['$', '`', '\\', '"', '\'', '{', '}']) {
-            return None;
-        }
-        let (set, value) = if name.bytes().all(|byte| byte.is_ascii_digit()) && name != "0" {
-            let index = name.parse::<usize>().ok()?.checked_sub(1)?;
-            match state.positionals.as_ref()?.get(index) {
-                Some(value) => (true, value.clone()?),
-                None => (false, String::new()),
+    for operator in [":-", ":+", "-", "+"] {
+        if let Some(fallback) = rest.strip_prefix(operator) {
+            if fallback.contains(['$', '`', '\\', '"', '\'', '{', '}']) {
+                return None;
             }
-        } else {
-            (true, parameter(name, state)?)
-        };
-        let present = set && (!operator.starts_with(':') || !value.is_empty());
-        return Some(if operator.ends_with('-') {
-            if present { value } else { fallback.into() }
-        } else if present {
-            fallback.into()
-        } else {
-            String::new()
-        });
+            let (set, value) = if name.bytes().all(|byte| byte.is_ascii_digit()) && name != "0" {
+                let index = name.parse::<usize>().ok()?.checked_sub(1)?;
+                match state.positionals.as_ref()?.get(index) {
+                    Some(value) => (true, value.clone()?),
+                    None => (false, String::new()),
+                }
+            } else {
+                (true, simple_parameter(name, state)?)
+            };
+            let present = set && (!operator.starts_with(':') || !value.is_empty());
+            return Some(if operator.ends_with('-') {
+                if present { value } else { fallback.into() }
+            } else if present {
+                fallback.into()
+            } else {
+                String::new()
+            });
+        }
     }
+    None
+}
+
+fn split_parameter_name(expr: &str) -> Option<(&str, &str)> {
+    let bytes = expr.as_bytes();
+    let end = match bytes.first()? {
+        b'0'..=b'9' => bytes
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count(),
+        b'_' | b'a'..=b'z' | b'A'..=b'Z' => bytes
+            .iter()
+            .take_while(|byte| **byte == b'_' || byte.is_ascii_alphanumeric())
+            .count(),
+        _ => return None,
+    };
+    Some(expr.split_at(end))
+}
+
+fn simple_parameter(name: &str, state: &State) -> Option<String> {
     match name {
         "0" => state.arg0.clone(),
         "#" => state
@@ -770,9 +1009,12 @@ fn parameter(name: &str, state: &State) -> Option<String> {
                 .unwrap_or(Some(String::new()))
         }
         value
-            if value.bytes().enumerate().all(|(index, byte)| {
-                byte == b'_' || byte.is_ascii_alphabetic() || (index > 0 && byte.is_ascii_digit())
-            }) && !value.is_empty() =>
+            if !value.is_empty()
+                && value.bytes().enumerate().all(|(index, byte)| {
+                    byte == b'_'
+                        || byte.is_ascii_alphabetic()
+                        || (index > 0 && byte.is_ascii_digit())
+                }) =>
         {
             (!super::bindings::dynamic_variable(value))
                 .then(|| {
@@ -786,30 +1028,4 @@ fn parameter(name: &str, state: &State) -> Option<String> {
         }
         _ => None,
     }
-}
-
-fn parameter_operator(value: &str) -> Option<(&str, &str, &str)> {
-    for operator in [":-", ":+", "-", "+"] {
-        if let Some((name, fallback)) = value.split_once(operator) {
-            let valid = if name
-                .bytes()
-                .next()
-                .is_some_and(|byte| byte.is_ascii_digit())
-            {
-                name.bytes().all(|byte| byte.is_ascii_digit())
-            } else {
-                !name.is_empty()
-                    && name.bytes().enumerate().all(|(index, byte)| {
-                        byte == b'_'
-                            || byte.is_ascii_alphabetic()
-                            || index > 0 && byte.is_ascii_digit()
-                    })
-            };
-            if !valid {
-                return None;
-            }
-            return Some((name, operator, fallback));
-        }
-    }
-    None
 }
