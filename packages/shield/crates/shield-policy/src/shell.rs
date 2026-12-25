@@ -947,30 +947,26 @@ impl Analysis<'_> {
                         substitution.span = structure::heredoc_span(body, substitution.span);
                         decision = decision.max(self.substitution(&substitution, state, depth)?);
                     }
+                    if expansion::heredoc_may_mutate(body) {
+                        state.variables.clear();
+                        state.environment_unknown = true;
+                        self.complete = false;
+                        self.record(
+                            Operation::new(
+                                Coverage::PossibleExpansionMutation,
+                                Decision::Ask,
+                                Data::Empty {},
+                            )
+                            .at(body.span),
+                        )?;
+                        decision = decision.max(Decision::Ask);
+                    }
                 }
                 if let Some(dialect) = stdin_shell(words, state)
                     && stdin == (redirection::Target::Heredoc { index })
-                    && !body.source.trim().is_empty()
                 {
-                    let previous = self.dialect;
-                    self.dialect = dialect;
-                    let mut launch = state.clone();
-                    launch.environment_unknown = true;
-                    launch.functions.clear();
-                    launch.defined_functions.clear();
-                    launch.locals.clear();
-                    bindings::stdin_environment(words, &mut launch, previous)?;
-                    launch.positionals = Some(Vec::new());
-                    launch.arg0 = None;
-                    let result = self.embedded(
-                        &body.source,
-                        body.span,
-                        "interpreter-heredoc",
-                        &launch,
-                        depth,
-                    );
-                    self.dialect = previous;
-                    decision = decision.max(result?);
+                    decision =
+                        decision.max(self.heredoc_script(words, state, body, dialect, depth)?);
                 }
             } else {
                 decision = decision.max(self.expansions(
@@ -981,31 +977,88 @@ impl Analysis<'_> {
                 if stdin == (redirection::Target::HereString { index })
                     && let Some(dialect) = stdin_shell(words, state)
                     && let Some(source) = &redirection.target.literal
-                    && !source.trim().is_empty()
                 {
-                    let previous = self.dialect;
-                    self.dialect = dialect;
-                    let mut launch = state.clone();
-                    launch.environment_unknown = true;
-                    launch.functions.clear();
-                    launch.defined_functions.clear();
-                    launch.locals.clear();
-                    bindings::stdin_environment(words, &mut launch, previous)?;
-                    launch.positionals = Some(Vec::new());
-                    launch.arg0 = None;
-                    let result = self.embedded(
-                        source,
-                        redirection.target.span,
-                        "interpreter-here-string",
-                        &launch,
+                    decision = decision.max(self.stdin_script(
+                        words,
+                        state,
+                        StdinScript {
+                            dialect,
+                            source,
+                            span: redirection.target.span,
+                            kind: "interpreter-here-string",
+                        },
                         depth,
-                    );
-                    self.dialect = previous;
-                    decision = decision.max(result?);
+                    )?);
                 }
             }
         }
         Ok(decision)
+    }
+
+    fn heredoc_script(
+        &mut self,
+        words: &[structure::Word],
+        state: &State,
+        body: &structure::HereDoc,
+        dialect: Dialect,
+        depth: usize,
+    ) -> Result<Decision, Error> {
+        let limit = MAX_NESTED_BYTES.saturating_sub(self.nested_bytes);
+        let mut mutated;
+        let expansion_state =
+            if body.expand && words.iter().any(|word| expansion::may_mutate(word, state)) {
+                mutated = state.clone();
+                mutated.variables.clear();
+                &mutated
+            } else {
+                state
+            };
+        let expanded = expansion::heredoc_body(body, expansion_state, limit, self.checkpoint)?;
+        let mut decision = Decision::Allow;
+        if !expanded.complete {
+            self.complete = false;
+            self.record(
+                Operation::new(Coverage::Opaque, Decision::Ask, Data::Empty {}).at(body.span),
+            )?;
+            decision = Decision::Ask;
+        }
+        let script = self.stdin_script(
+            words,
+            expansion_state,
+            StdinScript {
+                dialect,
+                source: &expanded.source,
+                span: body.span,
+                kind: "interpreter-heredoc",
+            },
+            depth,
+        )?;
+        Ok(decision.max(script))
+    }
+
+    fn stdin_script(
+        &mut self,
+        words: &[structure::Word],
+        state: &State,
+        script: StdinScript<'_>,
+        depth: usize,
+    ) -> Result<Decision, Error> {
+        if script.source.trim().is_empty() {
+            return Ok(Decision::Allow);
+        }
+        let previous = self.dialect;
+        self.dialect = script.dialect;
+        let mut launch = state.clone();
+        launch.environment_unknown = true;
+        launch.functions.clear();
+        launch.defined_functions.clear();
+        launch.locals.clear();
+        bindings::stdin_environment(words, &mut launch, previous)?;
+        launch.positionals = Some(Vec::new());
+        launch.arg0 = None;
+        let result = self.embedded(script.source, script.span, script.kind, launch, depth);
+        self.dialect = previous;
+        result
     }
 
     fn file_redirection(
@@ -1104,12 +1157,12 @@ impl Analysis<'_> {
         source: &str,
         span: structure::Span,
         kind: &str,
-        state: &State,
+        mut state: State,
         depth: usize,
     ) -> Result<Decision, Error> {
         self.frames
             .push(control::Frame::new(control::Kind::Process));
-        let result = self.embedded_state(source, span, kind, &mut state.clone(), depth);
+        let result = self.embedded_state(source, span, kind, &mut state, depth);
         self.frames.pop();
         result
     }
@@ -2359,7 +2412,7 @@ impl Analysis<'_> {
                 .map(Some)
                 .collect(),
         );
-        let result = self.embedded(source, span, kind, &launch, depth);
+        let result = self.embedded(source, span, kind, launch, depth);
         self.dialect = old_dialect;
         result
     }
@@ -2430,7 +2483,7 @@ impl Analysis<'_> {
                     // independent of the outer submitted shell dialect.
                     let previous = self.dialect;
                     self.dialect = Dialect::Posix;
-                    let result = self.embedded(source, span, nested.kind, &launch, depth + 1);
+                    let result = self.embedded(source, span, nested.kind, launch, depth + 1);
                     self.dialect = previous;
                     decision = decision.max(result?);
                 }
@@ -2926,6 +2979,13 @@ impl<'a> AssignmentReview<'a> {
             Some((Coverage::CodeEnvironment, Decision::Ask))
         }
     }
+}
+
+struct StdinScript<'a> {
+    dialect: Dialect,
+    source: &'a str,
+    span: structure::Span,
+    kind: &'static str,
 }
 
 #[derive(Default)]
