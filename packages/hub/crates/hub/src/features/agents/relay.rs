@@ -10,7 +10,7 @@ use crate::workspaces::{
     client::agent_terminal::{Start, relay_feed::Feed},
 };
 use canonic_agent_kit::{
-    relay::{self, Client, PrecedingTurn, ProtocolStart, Turn},
+    relay::{self, Client, LaunchOptions, Turn},
     terminal::Provider,
 };
 
@@ -48,13 +48,17 @@ pub(crate) struct Run {
 }
 
 pub(crate) struct Resume {
-    pub(crate) root: PathBuf,
-    pub(crate) workspace: String,
-    pub(crate) kind: String,
-    pub(crate) session: String,
-    pub(super) preceding: Option<PrecedingTurn>,
-    pub(crate) trace_session: Option<String>,
-    pub(super) report_measured: bool,
+    root: PathBuf,
+    workspace: String,
+    native: relay::Resume,
+    trace_session: Option<String>,
+    report_measured: bool,
+}
+
+impl Resume {
+    pub(crate) fn belongs_to(&self, root: &Path, workspace: &str, kind: &str) -> bool {
+        self.root == root && self.workspace == workspace && self.native.kind == kind
+    }
 }
 
 pub(super) fn error(code: &str, message: &str) -> Error {
@@ -165,34 +169,27 @@ impl Run {
         let report_id = measurement.as_ref().map(|capture| capture.id().to_owned());
         let report_has_baseline = provider != Provider::Codex
             || resume.as_ref().is_none_or(|resume| resume.report_measured);
-        let connection = workspaces::client::agent_terminal::open_protocol(
-            root,
-            input,
-            relay::launch_arguments(provider, input.model.as_deref()),
-            &|| stop().is_some(),
-        )
-        .and_then(|session| {
-            let permission_mode = session.permission_mode.clone();
-            let checkout = session.checkout.clone();
-            let (resume, preceding) = resume.map_or((None, None), |resume| {
-                (Some(resume.session), resume.preceding)
+        let options = LaunchOptions {
+            model: input.model.clone(),
+            resume: resume.map(|resume| resume.native),
+            measure,
+            ..LaunchOptions::default()
+        };
+        let connection = relay::Launch::new(provider, prompt, options)
+            .map_err(protocol_error)
+            .and_then(|launch| {
+                let session = workspaces::client::agent_terminal::open_protocol(
+                    root,
+                    input,
+                    &launch,
+                    &|| stop().is_some(),
+                )?;
+                let permission_mode = session.permission_mode.clone();
+                let (turn, reader, init) =
+                    launch.start(&CLIENT, session.execution.clone(), session.checkout.clone());
+                Connection::new(root, session, reader, Arc::clone(stop))
+                    .map(|io| (io, permission_mode, turn, init))
             });
-            let (turn, reader, init) = Turn::start(
-                provider,
-                &CLIENT,
-                session.execution.clone(),
-                ProtocolStart {
-                    prompt,
-                    model: input.model.clone(),
-                    resume,
-                    preceding,
-                    checkout,
-                    measure,
-                },
-            );
-            Connection::new(root, session, reader, Arc::clone(stop))
-                .map(|io| (io, permission_mode, turn, init))
-        });
         let (io, permission_mode, turn, init) = match connection {
             Ok(connection) => connection,
             Err(mut cause) => {
@@ -240,12 +237,10 @@ impl Run {
         if self.completed != Some(Outcome::Completed) {
             return None;
         }
-        self.turn.resumable().map(|resume| Resume {
+        self.turn.resumable().map(|native| Resume {
             root: self.root.clone(),
             workspace: self.workspace.clone(),
-            kind: resume.kind,
-            session: resume.session,
-            preceding: resume.preceding,
+            native,
             trace_session: self.trace_session.clone(),
             report_measured: self.report_id.is_some(),
         })

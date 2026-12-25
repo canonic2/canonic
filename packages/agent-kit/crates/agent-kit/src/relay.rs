@@ -4,6 +4,7 @@ mod acp;
 mod adapter;
 mod claude;
 mod codex;
+mod launch;
 mod reader;
 #[cfg(test)]
 mod tests;
@@ -12,14 +13,15 @@ use crate::{
     terminal::Provider,
     usage::{Coverage, Outcome, Tokens},
 };
-pub(crate) use acp::AcpConfig;
+pub use acp::AcpConfig;
 pub(crate) use adapter::AdapterConfig;
 pub use adapter::ProtocolStart;
 use adapter::{Context, RelayProtocol, Source};
 use canonic_mcp_kit::elicitation::Relay;
 pub use canonic_mcp_kit::elicitation::{Request, Requests, Response};
+pub use launch::{Launch, LaunchOptions};
 use reader::Observation;
-pub use reader::{FRAME_BYTES, Reader, Received};
+pub use reader::{FRAME_BYTES, Monitor, Reader, Received};
 use serde_json::Value;
 use std::{
     collections::VecDeque,
@@ -106,9 +108,38 @@ pub struct Resume {
     pub preceding: Option<PrecedingTurn>,
 }
 
+/// A foreground integration. Custom ACP agents gain no implicit terminal,
+/// registration, workspace trust or connected-control capabilities.
+#[derive(Clone, Copy)]
+pub enum Integration {
+    Builtin(Provider),
+    Acp(AcpConfig),
+}
+
+impl From<Provider> for Integration {
+    fn from(provider: Provider) -> Self {
+        Self::Builtin(provider)
+    }
+}
+
+impl From<AcpConfig> for Integration {
+    fn from(config: AcpConfig) -> Self {
+        Self::Acp(config)
+    }
+}
+
+impl Integration {
+    fn protocol(self) -> AdapterConfig {
+        match self {
+            Self::Builtin(provider) => provider.integration().protocol,
+            Self::Acp(config) => AdapterConfig::Acp(config),
+        }
+    }
+}
+
 #[must_use]
-pub fn launch_arguments(provider: Provider, model: Option<&str>) -> Vec<String> {
-    provider.integration().protocol.launch_arguments(model)
+pub fn launch_arguments(provider: impl Into<Integration>, model: Option<&str>) -> Vec<String> {
+    provider.into().protocol().launch_arguments(model)
 }
 
 /// A native request that the relay could not offer to the caller.
@@ -152,12 +183,39 @@ impl Turn {
     /// Start the reader before sending the returned initialization message.
     #[must_use]
     pub fn start(
-        provider: Provider,
+        provider: impl Into<Integration>,
         client: &Client<'_>,
         execution: String,
         start: ProtocolStart,
     ) -> (Self, Reader, Value) {
-        let config = provider.integration().protocol;
+        Self::begin(provider.into().protocol(), client, execution, start, None)
+    }
+
+    /// Start Codex with explicit native thread instructions. The user input
+    /// remains a separate turn. Use the same instructions when resuming.
+    #[must_use]
+    pub fn start_codex(
+        client: &Client<'_>,
+        execution: String,
+        start: ProtocolStart,
+        base_instructions: String,
+    ) -> (Self, Reader, Value) {
+        Self::begin(
+            AdapterConfig::Codex,
+            client,
+            execution,
+            start,
+            Some(base_instructions),
+        )
+    }
+
+    fn begin(
+        config: AdapterConfig,
+        client: &Client<'_>,
+        execution: String,
+        start: ProtocolStart,
+        base_instructions: Option<String>,
+    ) -> (Self, Reader, Value) {
         let filter = config.filter();
         let measure = start.measure;
         let observation = Observation::new(filter, measure);
@@ -165,8 +223,9 @@ impl Turn {
             source: observation.clone(),
             filter,
             measure,
+            monitor: None,
         };
-        let mut protocol = config.build(start);
+        let mut protocol = config.build(start, base_instructions);
         let init = protocol.initialize(client);
         (
             Self {

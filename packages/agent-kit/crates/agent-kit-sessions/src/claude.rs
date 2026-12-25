@@ -1,12 +1,14 @@
 //! Claude Code account selection, command construction and login checks.
 mod discovery;
+mod launch;
 mod profile;
 #[cfg(test)]
 mod tests;
 mod turn;
 
+pub use launch::{ClaudeOptions, ClaudeRequest, SystemPrompt};
 pub use profile::{PendingProfile, ProfileError};
-pub use turn::{Event, Turn};
+pub use turn::{ClaudeDecoder, Event, Turn};
 
 use crate::{Connection, Error};
 use serde_json::Value;
@@ -125,7 +127,12 @@ impl ClaudeCode {
         })
     }
 
-    fn base_command(&self, dir: &Path) -> Result<tokio::process::Command, Error> {
+    /// Build a command with the selected profile and minimal environment, without
+    /// CLI arguments or login checks. Keep it private. It may contain credentials.
+    ///
+    /// # Errors
+    /// Rejects a private profile whose directory checks no longer pass.
+    pub fn base_command(&self, dir: &Path) -> Result<tokio::process::Command, Error> {
         let mut cmd = if let Some(profile) = &self.profile {
             profile::validate(profile).map_err(|_| Error::Configuration)?;
             // Set the mask only in the child. No path is interpolated as shell code.
@@ -154,17 +161,10 @@ impl ClaudeCode {
     }
     fn command(&self, dir: &Path) -> Result<tokio::process::Command, Error> {
         let mut cmd = self.base_command(dir)?;
-        cmd.args([
-            "--safe-mode",
-            "--restricted",
-            "--setting-sources",
-            "",
-            "--settings",
-            r#"{"disableAllHooks":true}"#,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        cmd.args(launch::RESTRICTED)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
         Ok(cmd)
     }
 

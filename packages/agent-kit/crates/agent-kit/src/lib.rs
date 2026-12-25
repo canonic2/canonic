@@ -1,17 +1,23 @@
 //! Native MCP registration, configuration codecs, coding agents and model sessions.
 pub mod access;
+#[cfg(feature = "relay")]
+pub mod acp;
 mod agents;
 pub mod claude;
 pub mod codex;
 #[cfg(feature = "control")]
 pub mod control;
 mod detection;
+#[cfg(feature = "relay")]
+pub mod dispatch;
 pub mod document;
 pub mod entries;
 pub mod events;
 pub mod hooks;
 pub mod hosts;
 mod inputs;
+#[cfg(feature = "relay")]
+pub mod mcp;
 #[cfg(feature = "lint")]
 pub use canonic_agent_kit_lint as lint;
 #[cfg(feature = "native-mcp")]
@@ -19,7 +25,11 @@ pub mod native_mcp;
 #[cfg(feature = "opencode")]
 pub mod opencode;
 pub mod permissions;
+#[cfg(feature = "relay")]
+pub mod pi;
 mod preflight;
+pub mod registration;
+pub use preflight::{Probe, ProbeError, ProbeOutput};
 #[cfg(feature = "relay")]
 pub mod relay;
 #[cfg(feature = "runtime")]

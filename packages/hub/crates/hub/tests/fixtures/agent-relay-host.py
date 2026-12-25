@@ -155,6 +155,8 @@ if kind in ("gemini", "agy", "copilot", "opencode"):
         result = {"models": {"currentModelId": "fixture-acp-default"}}
         if kind != "copilot":
             result["sessionId"] = "fixture-acp-session"
+        if kind == "opencode":
+            result["configOptions"] = [{"id": "model", "category": "model"}]
         send({"jsonrpc": "2.0", "id": session_req["id"], "result": result})
     else:
         assert session_req["method"] == "session/new"
@@ -164,11 +166,18 @@ if kind in ("gemini", "agy", "copilot", "opencode"):
             "result": {
                 "sessionId": "fixture-acp-session",
                 "models": {"currentModelId": "fixture-acp-default"},
+                "configOptions": [{"id": "model", "category": "model"}] if kind == "opencode" else [],
             },
         })
     next_req = receive()
-    if next_req["method"] == "session/set_model":
-        model_id = next_req["params"]["modelId"]
+    if next_req["method"] in ("session/set_model", "session/set_config_option"):
+        if kind == "opencode":
+            assert next_req["method"] == "session/set_config_option"
+            assert next_req["params"]["configId"] == "model"
+            model_id = next_req["params"]["value"]
+        else:
+            assert next_req["method"] == "session/set_model"
+            model_id = next_req["params"]["modelId"]
         if model_id == "fixture-bad-model":
             send({"jsonrpc": "2.0", "id": next_req["id"], "error": {"code": -32602, "message": "unknown model"}})
             sys.exit(0)
@@ -384,6 +393,13 @@ else:
     assert user["type"] == "user"
     prompt = user["message"]["content"]
     send({"type": "system", "subtype": "init", "session_id": "fixture-session"})
+    if "fixture-echo" in sys.argv:
+        assert sys.argv.count("--model") == 1 and sys.argv[sys.argv.index("--model") + 1] == "fixture-echo"
+        assert prompt not in sys.argv
+        assert not any(arg.startswith(("--system-prompt", "--append-system-prompt")) for arg in sys.argv)
+        send({"type": "result", "subtype": "success", "is_error": False,
+              "session_id": "fixture-session", "result": prompt})
+        sys.exit(0)
     usage = {"input_tokens": 3, "output_tokens": 7, "cache_read_input_tokens": 11,
              "cache_creation_input_tokens": 13}
     model_usage = {"fixture-claude": {"inputTokens": 3, "outputTokens": 7, "cacheReadInputTokens": 11,

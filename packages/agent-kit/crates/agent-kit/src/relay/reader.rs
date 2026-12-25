@@ -10,7 +10,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     io::{BufRead, Read},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc::SyncSender},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
     time::Instant,
 };
 pub const FRAME_BYTES: usize = 1024 * 1024;
@@ -36,6 +40,49 @@ impl Filter {
 pub struct Received {
     pub frame: Value,
     pub at: Instant,
+}
+
+/// Opt-in copies of private native frames before protocol filtering, including
+/// history, tool arguments, thoughts, questions and child updates. Keep a
+/// separate channel per trust boundary. Slow observers never block approvals.
+#[derive(Clone)]
+pub struct Monitor {
+    sender: SyncSender<Received>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl Monitor {
+    /// Choose how many complete frames the application will buffer.
+    #[must_use]
+    pub fn channel(capacity: usize) -> (Self, Receiver<Received>) {
+        let (sender, receiver) = mpsc::sync_channel(capacity);
+        (
+            Self {
+                sender,
+                dropped: Arc::default(),
+            },
+            receiver,
+        )
+    }
+
+    /// Records lost to a full or disconnected observation channel.
+    #[must_use]
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    fn record(&self, frame: &Value) {
+        if self
+            .sender
+            .try_send(Received {
+                frame: frame.clone(),
+                at: Instant::now(),
+            })
+            .is_err()
+        {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -76,7 +123,8 @@ impl AcpCapture {
             return;
         }
         let update = &params["update"];
-        if update["sessionUpdate"] == "agent_message_chunk"
+        if update["_meta"].get("opencode/child-session").is_none()
+            && update["sessionUpdate"] == "agent_message_chunk"
             && update["content"]["type"] == "text"
             && let Some(chunk) = update["content"]["text"].as_str()
         {
@@ -211,13 +259,22 @@ impl Observation {
 
 /// The sole reader of a turn's stdout. Drop the sender on return.
 pub struct Reader {
+    pub(super) monitor: Option<Monitor>,
     pub(super) source: Observation,
     pub(super) filter: Filter,
     pub(super) measure: bool,
 }
 impl Reader {
+    /// Copy private frames to the host's bounded channel before filtering.
+    #[must_use]
+    pub fn monitor(mut self, monitor: Monitor) -> Self {
+        self.monitor = Some(monitor);
+        self
+    }
+
     pub fn read(self, mut output: impl BufRead, send: &SyncSender<Result<Received>>) {
         let Self {
+            monitor,
             source,
             filter,
             measure,
@@ -243,6 +300,9 @@ impl Reader {
                     Err(cause) => Err(cause),
                 }
             };
+            if let (Some(monitor), Ok(value)) = (&monitor, &frame) {
+                monitor.record(value);
+            }
             let protocol = frame.as_ref().map_or(true, |frame| filter.relevant(frame));
             let observed = frame.as_ref().is_ok_and(|frame: &Value| {
                 (measure

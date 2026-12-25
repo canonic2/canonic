@@ -4,7 +4,8 @@
 use canonic_agent_kit::{
     claude::workspace::{Servers, launch_settings},
     events::{Activity, Event},
-    runtime::{Agent, Provider, Run, RunResult},
+    relay::{Launch, LaunchOptions, Resume},
+    runtime::{AcpConfig, Agent, Integration, Provider, Run, RunResult},
     terminal::stream::Screen,
     usage::Outcome,
 };
@@ -21,7 +22,7 @@ use tempfile::TempDir;
 
 const LIMIT: Duration = Duration::from_secs(5);
 
-fn agent(provider: Provider, body: &str) -> (TempDir, Agent) {
+fn agent(provider: impl Into<Integration>, body: &str) -> (TempDir, Agent) {
     let folder = tempfile::tempdir().expect("create agent fixture directory");
     let root = folder
         .path()
@@ -127,6 +128,139 @@ fn cancelling_or_dropping_a_parked_approval_reaps_the_child() {
         }
         assert_reaped(dir.path());
     }
+}
+
+#[test]
+fn supervised_launch_rejects_foreign_continuations_and_instructions() {
+    let custom = AcpConfig {
+        id: "acme",
+        name: "Acme CLI",
+        launch_args: &["acp"],
+        elicitation_form: false,
+    };
+    for (provider, kind, session) in [
+        (Integration::from(custom), "gemini", "private-session"),
+        (Provider::Codex.into(), "acme", "private-session"),
+        (Provider::Claude.into(), "claude", "private-session"),
+        (Provider::Codex.into(), "codex", " "),
+    ] {
+        let options = LaunchOptions {
+            resume: Some(Resume {
+                kind: kind.into(),
+                session: session.into(),
+                preceding: None,
+            }),
+            ..LaunchOptions::default()
+        };
+        let Err(error) = Launch::new(provider, "private prompt", options) else {
+            panic!("accepted an unusable continuation")
+        };
+        assert_eq!(error.code, "agent_relay_resume");
+        assert!(!error.message.contains("private"));
+    }
+    let options = LaunchOptions {
+        codex_base_instructions: Some("private instructions".into()),
+        ..LaunchOptions::default()
+    };
+    let Err(error) = Launch::new(custom, "private prompt", options) else {
+        panic!("accepted Codex instructions for ACP")
+    };
+    assert_eq!(error.code, "agent_capability");
+    assert!(!error.message.contains("private"));
+}
+
+#[test]
+fn monitored_acp_configures_advertised_models_and_separates_child_output() {
+    let (_dir, agent) = agent(
+        Provider::Opencode,
+        r#"
+read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read -r session
+echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"a","configOptions":[{"id":"acme","category":"model"}]}}'
+read -r config
+case "$config" in *session/set_config_option*) ;; *) exit 1 ;; esac
+case "$config" in *'"configId":"acme"'*'"value":"provider/model"'*) ;; *) exit 2 ;; esac
+echo '{"jsonrpc":"2.0","id":3,"result":{}}'
+read -r prompt
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"agent_message_chunk","_meta":{"opencode/child-session":{"id":"b"}},"content":{"type":"text","text":"child"}}}}'
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"parent"}}}}'
+echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+"#,
+    );
+    let (monitor, events) = canonic_agent_kit::relay::Monitor::channel(4);
+    let result = finish(
+        agent
+            .monitor(monitor.clone())
+            .model("provider/model")
+            .run("go")
+            .unwrap(),
+    );
+    assert_eq!(result.text, "parent");
+    assert_eq!(
+        events.try_iter().nth(3).unwrap().frame["params"]["update"]["content"]["text"],
+        "child"
+    );
+    assert_eq!(monitor.dropped(), 2);
+}
+
+#[test]
+fn custom_acp_arguments_survive_resume_without_terminal_capabilities() {
+    let custom = AcpConfig {
+        id: "acme",
+        name: "Acme CLI",
+        launch_args: &["serve", "--acp"],
+        elicitation_form: true,
+    };
+    let (dir, agent) = agent(
+        custom,
+        r#"
+[ "$#" = 4 ] && [ "$1" = serve ] && [ "$2" = --acp ] && [ "$3" = --profile ] && [ "$4" = "one two" ]
+read -r init
+case "$init" in *elicitation*form*) ;; *) exit 1 ;; esac
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}'
+read -r request
+case "$request" in *session/new*) ;; *session/load*abc*) ;; *) exit 2 ;; esac
+echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"abc"}}'
+read -r prompt
+echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+"#,
+    );
+    let agent = agent.args(["--profile", "one two"]);
+    assert!(agent.start().is_err());
+    assert!(agent.clone().codex_base_instructions("Acme").is_err());
+    assert!(!dir.path().join("child.pid").exists());
+    let first = finish(agent.run("Review").unwrap());
+    let second = finish(first.continuation.unwrap().run("Continue").unwrap());
+    assert_eq!(second.outcome, Outcome::Completed);
+    assert_reaped(dir.path());
+}
+
+#[test]
+fn codex_instructions_are_native_thread_parameters_only() {
+    let (dir, agent) = agent(
+        Provider::Codex,
+        r#"
+case "$*" in *acme-rules*) exit 1 ;; esac
+read -r init
+echo '{"id":1,"result":{}}'
+read -r ready
+read -r thread
+case "$thread" in *'"baseInstructions":"acme-rules"'*) ;; *) exit 2 ;; esac
+echo '{"id":2,"result":{"thread":{"id":"abc"}}}'
+read -r turn
+case "$turn" in *acme-rules*) exit 3 ;; *Review*) ;; *) exit 4 ;; esac
+echo '{"id":3,"result":{"turn":{"id":"turn"}}}'
+echo '{"method":"turn/completed","params":{"threadId":"abc","turn":{"id":"turn","status":"completed"}}}'
+"#,
+    );
+    let agent = agent.codex_base_instructions("acme-rules").unwrap();
+    assert!(agent.start().is_err());
+    assert_eq!(
+        finish(agent.run("Review").unwrap()).outcome,
+        Outcome::Completed
+    );
+    assert_reaped(dir.path());
 }
 
 #[test]

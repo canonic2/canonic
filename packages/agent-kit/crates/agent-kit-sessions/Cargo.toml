@@ -17,8 +17,8 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-nix = { workspace = true, features = ["user"] }
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["user", "signal"] }
 
 [lints]
 workspace = true

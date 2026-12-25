@@ -3,7 +3,7 @@
 mod foreground;
 mod terminal;
 
-use super::{Provider, Result};
+use super::{Integration, Provider, Result};
 use crate::relay::error;
 pub use foreground::{Continuation, Run, RunResult};
 use nix::{
@@ -22,7 +22,10 @@ pub use terminal::Terminal;
 /// empty environment. Select its profile, PATH and other variables explicitly.
 #[derive(Clone)]
 pub struct Agent {
-    provider: Provider,
+    provider: Integration,
+    monitor: Option<crate::relay::Monitor>,
+    arguments: Vec<OsString>,
+    codex_instructions: Option<String>,
     executable: PathBuf,
     checkout: PathBuf,
     environment: BTreeMap<OsString, OsString>,
@@ -33,18 +36,36 @@ pub struct Agent {
 impl Agent {
     #[must_use]
     pub fn new(
-        provider: Provider,
+        provider: impl Into<Integration>,
         executable: impl Into<PathBuf>,
         checkout: impl Into<PathBuf>,
     ) -> Self {
         Self {
-            provider,
+            provider: provider.into(),
+            monitor: None,
+            arguments: Vec::new(),
+            codex_instructions: None,
             executable: executable.into(),
             checkout: checkout.into(),
             environment: BTreeMap::new(),
             model: None,
             settings: None,
         }
+    }
+
+    #[must_use]
+    /// Observe private native frames from foreground turns and their continuations.
+    pub fn monitor(mut self, monitor: crate::relay::Monitor) -> Self {
+        self.monitor = Some(monitor);
+        self
+    }
+
+    #[must_use]
+    /// Add trusted native options after the selected provider's arguments.
+    /// These also apply to continuations. Never pass untrusted input as options.
+    pub fn args(mut self, arguments: impl IntoIterator<Item = impl Into<OsString>>) -> Self {
+        self.arguments.extend(arguments.into_iter().map(Into::into));
+        self
     }
 
     #[must_use]
@@ -59,6 +80,16 @@ impl Agent {
         self
     }
 
+    /// Supply base instructions to Codex app-server outside the user turn.
+    ///
+    /// # Errors
+    /// Requires a Codex foreground provider.
+    pub fn codex_base_instructions(mut self, instructions: impl Into<String>) -> Result<Self> {
+        self.provider.require_codex()?;
+        self.codex_instructions = Some(instructions.into());
+        Ok(self)
+    }
+
     /// Use an already reviewed Claude MCP overlay for this checkout. The
     /// application must select the same profile it reviewed when setting env.
     ///
@@ -68,7 +99,9 @@ impl Agent {
         mut self,
         settings: crate::claude::workspace::LaunchSettings,
     ) -> Result<Self> {
-        if self.provider != Provider::Claude || self.checkout != settings.checkout() {
+        if !matches!(self.provider, Integration::Builtin(Provider::Claude))
+            || self.checkout != settings.checkout()
+        {
             return Err(error(
                 "invocation",
                 "Claude settings belong to a different launch",

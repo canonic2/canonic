@@ -1,5 +1,8 @@
 //! `OpenCode` model providers using the Messages protocol. Choose provider IDs,
 //! endpoints, model visibility and credential sources in the host application.
+pub mod api;
+mod commands;
+pub mod definitions;
 #[cfg(unix)]
 mod update;
 use serde_json::{Value, json};

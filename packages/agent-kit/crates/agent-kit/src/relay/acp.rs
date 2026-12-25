@@ -23,10 +23,14 @@ use std::{
 
 /// Host-specific launch and display parameters for an ACP-speaking CLI.
 #[derive(Clone, Copy)]
-pub(crate) struct AcpConfig {
-    pub(crate) surface: &'static crate::Surface,
-    pub(crate) launch_args: &'static [&'static str],
-    pub(crate) elicitation_form: bool,
+pub struct AcpConfig {
+    /// Application-selected continuation identity.
+    pub id: &'static str,
+    /// Trusted display name for permissions and diagnostics.
+    pub name: &'static str,
+    pub launch_args: &'static [&'static str],
+    /// Advertise support for form elicitation during initialization.
+    pub elicitation_form: bool,
 }
 
 /// How long a session may take to open before progress names what can hold it
@@ -99,7 +103,7 @@ impl AcpRelay {
             "agent_capability",
             &format!(
                 "{} did not accept the ACP relay launch. Open it in the workspace from a terminal to check its sign-in, folder trust and version",
-                self.config.surface.name
+                self.config.name
             ),
         )
     }
@@ -122,7 +126,7 @@ impl AcpRelay {
                     "agent_capability",
                     &format!(
                         "{} does not support ACP session/load for relay follow-up",
-                        self.config.surface.name
+                        self.config.name
                     ),
                 ));
             }
@@ -177,14 +181,23 @@ impl AcpRelay {
             self.usage.model = observed_model(result);
         }
         if let Some(model) = self.model.clone() {
+            let option = model_option(result).and_then(|item| item["id"].as_str());
+            let (method, params) = if let Some(id) = option {
+                (
+                    "session/set_config_option",
+                    json!({"sessionId":self.session, "configId":id, "value":model}),
+                )
+            } else {
+                (
+                    "session/set_model",
+                    json!({"sessionId":self.session, "modelId":model}),
+                )
+            };
             ctx.send(&json!({
                 "jsonrpc": "2.0",
                 "id": 3,
-                "method": "session/set_model",
-                "params": {
-                    "sessionId": self.session,
-                    "modelId": model,
-                }
+                "method": method,
+                "params": params
             }))?;
             self.phase = Phase::SetModel;
             Ok(())
@@ -234,19 +247,16 @@ impl AcpRelay {
                     "agent_capability",
                     format!(
                         "{} did not accept the ACP relay launch. Open it in the workspace from a terminal to check its sign-in, folder trust and version",
-                        self.config.surface.name
+                        self.config.name
                     ),
                 ),
                 Phase::SetModel => (
                     "agent_capability",
-                    format!("{} rejected the requested model", self.config.surface.name),
+                    format!("{} rejected the requested model", self.config.name),
                 ),
                 Phase::Running | Phase::Complete => (
                     "agent_protocol",
-                    format!(
-                        "{} reported an ACP protocol error",
-                        self.config.surface.name
-                    ),
+                    format!("{} reported an ACP protocol error", self.config.name),
                 ),
             };
             return Err(error(code, &message));
@@ -312,7 +322,7 @@ impl RelayProtocol for AcpRelay {
     ) -> std::result::Result<(Source, Request), &'static str> {
         let session = self.session.as_deref().ok_or(MISMATCH)?;
         let (question, reply) =
-            parse_acp_request(self.config.surface.name, frame, session, execution, url_id)?;
+            parse_acp_request(self.config.name, frame, session, execution, url_id)?;
         Ok((
             Source {
                 id: id.clone(),
@@ -358,7 +368,7 @@ impl RelayProtocol for AcpRelay {
             return None;
         }
         Some(Resume {
-            kind: self.config.surface.id.to_owned(),
+            kind: self.config.id.to_owned(),
             session: self.session.clone()?,
             preceding: None,
         })
@@ -388,16 +398,17 @@ pub(super) fn chunk_update(frame: &Value) -> bool {
         && frame["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
 }
 
+fn model_option(result: &Value) -> Option<&Value> {
+    result["configOptions"]
+        .as_array()?
+        .iter()
+        .find(|item| item["category"] == "model" || item["id"] == "model")
+}
+
 fn observed_model(result: &Value) -> Option<String> {
     result["models"]["currentModelId"]
         .as_str()
-        .or_else(|| {
-            result["configOptions"].as_array()?.iter().find_map(|item| {
-                (item["category"] == "model" || item["id"] == "model")
-                    .then(|| item["currentValue"].as_str())
-                    .flatten()
-            })
-        })
+        .or_else(|| model_option(result)?["currentValue"].as_str())
         .map(str::to_owned)
 }
 

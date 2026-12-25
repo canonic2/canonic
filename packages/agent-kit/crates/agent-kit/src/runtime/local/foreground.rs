@@ -1,7 +1,7 @@
 //! Standalone foreground turn. The caller polls and decides requests.
 use super::{Agent, Owned, error};
 use crate::{
-    relay::{self, Client, ProtocolStart, Requests, Resume, Turn},
+    relay::{Client, Launch, LaunchOptions, Requests, Resume, Turn},
     runtime::{Frames, Result, Transport, drive, send},
     usage::{Coverage, Outcome, Tokens},
 };
@@ -86,38 +86,37 @@ impl Agent {
     }
 
     fn launch(&self, prompt: String, resume: Option<Resume>) -> Result<Run> {
-        crate::terminal::validate(self.model.as_deref(), Some(&prompt))?;
+        let launch = Launch::new(
+            self.provider,
+            prompt,
+            LaunchOptions {
+                model: self.model.clone(),
+                resume,
+                measure: true,
+                codex_base_instructions: self.codex_instructions.clone(),
+            },
+        )?;
         let mut command = self.command()?;
+        command.args(launch.arguments()).args(&self.arguments);
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce)
             .map_err(|_| error("agent_relay_setup", "Cannot create execution identity"))?;
-        let (resume, preceding) = resume.map_or((None, None), |r| (Some(r.session), r.preceding));
-        let (turn, reader, init) = Turn::start(
-            self.provider,
-            &Client {
-                name: "canonic-agent-kit",
-                version: env!("CARGO_PKG_VERSION"),
-            },
-            format!("{:032x}", u128::from_be_bytes(nonce)),
-            ProtocolStart {
-                prompt,
-                model: self.model.clone(),
-                resume,
-                preceding,
-                checkout: self.checkout.clone(),
-                measure: true,
-            },
-        );
+        let client = Client {
+            name: "canonic-agent-kit",
+            version: env!("CARGO_PKG_VERSION"),
+        };
+        let execution = format!("{:032x}", u128::from_be_bytes(nonce));
+        let (turn, reader, init) = launch.start(&client, execution, self.checkout.clone());
+        let reader = match &self.monitor {
+            Some(monitor) => reader.monitor(monitor.clone()),
+            None => reader,
+        };
         // Separate endpoints so closing stdout signals EOF even if stdin stays open.
         let (input, stdin) = UnixStream::pair()?;
         let (output, stdout) = UnixStream::pair()?;
         input.set_write_timeout(Some(super::WRITE_STALL))?;
         let reader_output = BufReader::new(output.try_clone()?);
         command
-            .args(relay::launch_arguments(
-                self.provider,
-                self.model.as_deref(),
-            ))
             .process_group(0)
             .stdin(OwnedFd::from(stdin))
             .stdout(OwnedFd::from(stdout))
