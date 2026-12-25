@@ -138,9 +138,10 @@ pub(in crate::review) fn starting_policy(root: &Path) -> Result<configuration::B
     )?)
 }
 
-/// The files a new project keeps agents from changing: its Shield policy and
+/// The files a new project keeps agents from changing: its Shield policy,
 /// every supported agent's settings, which decide whether Shield sees later
-/// calls. They are ordinary `deny_write` entries the developer can edit.
+/// calls, and the tool decisions Hub hands to Shield, which allow calls. They
+/// are ordinary `deny_write` entries the developer can edit.
 pub(crate) fn default_write_exclusions(root: &Path) -> Vec<String> {
     // Agents launch Shield with this name for an explicit file. A file outside
     // the project is outside every folder the project approves for writing.
@@ -171,6 +172,7 @@ pub(crate) fn default_write_exclusions(root: &Path) -> Vec<String> {
             }
         }
     }
+    files.push(crate::agents::hub_tool_decisions::PROJECT_FILE.to_owned());
     files
 }
 

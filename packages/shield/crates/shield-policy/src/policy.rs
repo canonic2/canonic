@@ -671,7 +671,10 @@ impl Evaluation {
         self.decision = self.decision.max(Decision::Ask);
         self.reason = "unsupported-mcp-command-field";
     }
-    pub(crate) fn fallback_only_ask(&self) -> bool {
+    /// Whether this is an Ask that no rule written for the request produced:
+    /// nothing matched it, or only pack fallbacks did.
+    #[must_use]
+    pub fn fallback_only_ask(&self) -> bool {
         self.decision == Decision::Ask
             && self
                 .matches

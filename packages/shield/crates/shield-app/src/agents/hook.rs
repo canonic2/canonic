@@ -363,7 +363,11 @@ fn handle(
         if !request.context_complete {
             return Some(adapter.abstain(request.event));
         }
-        match prepare_mcp(root, adapter, request, operation["alias"].as_str()?, log) {
+        let call = (
+            operation["alias"].as_str()?,
+            operation["tool"].as_str().unwrap_or_default(),
+        );
+        match prepare_mcp(root, adapter, request, call, log) {
             Ok(Some(prepared)) => Some(Ok(prepared)),
             Ok(None) => return Some(adapter.abstain(request.event)),
             Err(error) => Some(Err(error)),
@@ -735,7 +739,7 @@ fn prepare_mcp(
     root: &Path,
     adapter: &dyn AgentAdapter,
     request: &Request<'_>,
-    alias: &str,
+    (alias, tool): (&str, &str),
     log: &crate::diagnostics::Log,
 ) -> Result<Option<protocol::Prepared>, protocol::PreparationError> {
     use protocol::PreparationError::Refused;
@@ -750,12 +754,13 @@ fn prepare_mcp(
         Path::new(request.cwd.as_ref()),
         adapter.spec().id,
         alias,
+        tool,
     ) {
         Ok(true) => Ok(Some(prepared)),
         Ok(false) => {
             log.event(
                 "hook_mcp_external",
-                || json!({"alias":alias,"reason":"no matching configured MCP policy"}),
+                || json!({"alias":alias,"reason":"no matching MCP policy or Hub tool decision"}),
             );
             Ok(None)
         }
@@ -799,16 +804,19 @@ struct NativeDecision {
 }
 
 /// The bound MCP server of a call whose policy Allow can answer the host's
-/// prompt: Codex permission requests, and agents that approve policy Allows.
+/// prompt: Codex permission requests, agents that approve policy Allows, and
+/// in any agent a tool the Hub definition of its server allows.
 fn mcp_binding(
     adapter: &dyn AgentAdapter,
     request: &Request<'_>,
     prepared: Option<&protocol::PreparedResult>,
 ) -> Option<Arc<protocol::PreparedMcp>> {
+    let prepared = prepared?.as_ref().ok()?;
     (adapter.approves_policy_allow()
-        || request.event == Event::Permission && adapter.spec().id == "codex")
-        .then_some(prepared?.as_ref().ok()?)
-        .and_then(protocol::Prepared::explicit_mcp_binding)
+        || request.event == Event::Permission && adapter.spec().id == "codex"
+        || prepared.hub_allows_mcp())
+    .then(|| prepared.explicit_mcp_binding())
+    .flatten()
 }
 
 fn decide(

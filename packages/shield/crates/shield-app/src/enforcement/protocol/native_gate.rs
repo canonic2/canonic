@@ -779,9 +779,12 @@ fn explicit_codex_prefix(
 }
 
 fn defers_to_host(value: &Value) -> bool {
+    let explanation = explanation(value);
     value["decision"] == "ask"
         && value["code"] == "approval-required"
-        && !explanation(value)["matches"]
+        // Hub's Ask is a decision, not a call that nothing covers.
+        && explanation["reason"] != crate::agents::hub_tool_decisions::REASON
+        && !explanation["matches"]
             .as_array()
             .is_some_and(|matches| matches.iter().any(|item| item["applied"] != false))
 }

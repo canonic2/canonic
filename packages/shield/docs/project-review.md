@@ -215,8 +215,9 @@ folder. The project folder is approved, and in a Hub project so are its other
 checkouts. These files include the hooks that connect agents to Shield, so an
 agent allowed to change them can disconnect itself from Shield.
 
-A new project's `config.yml` therefore lists them, and Shield's own policy
-files, in `access_paths.deny_write`: agents can read them but not change them.
+A new project's `config.yml` therefore lists them, Shield's own policy
+files and the [tool decisions Hub hands to Shield](mcp-connections.md#apply-hubs-tool-decisions)
+in `access_paths.deny_write`: agents can read them but not change them.
 Remove an entry to let agents change that file under your other rules. Shield
 doesn't add the entries to a project that already has a policy, or put back
 ones you removed. To protect such a project's files, or to keep agents from
