@@ -5667,6 +5667,175 @@ fn redirects_and_heredocs_preserve_code_data_and_descriptor_boundaries() {
     ));
 }
 
+#[test]
+fn unquoted_shell_heredocs_expand_known_values_and_keep_unknown_bodies_opaque() {
+    let has_coverage = |result: &Value, coverage: &str| {
+        result["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|op| op["coverage"] == coverage)
+    };
+    for source in [
+        "sh <<EOF\nacme write\nEOF\n",
+        "d=write; sh <<EOF\nacme $d\nEOF\n",
+        "d=write; sh <<-EOF\n\tacme $d\n\tEOF\n",
+        "d=write; sh <<EOF\nacme ${d}\nEOF\n",
+        "d=write; sh <<EOF\nacme '$d'\nEOF\n",
+        "d=write; bash <<EOF\nacme \"$d\"\nEOF\n",
+        "cmd='acme write'; sh <<EOF\n$cmd\nEOF\n",
+        "d=write; env -i sh <<EOF\nacme $d\nEOF\n",
+        "d=write; command bash -s <<EOF\nacme $d\nEOF\n",
+        "f() { sh <<EOF\nacme $1\nEOF\n}; f write",
+        "sh <<EOF\nacme \"write\"\nEOF\n",
+        "sh <<EOF\necho $(acme write)\nEOF\n",
+        "sh <<EOF\necho `acme write`\nEOF\n",
+        "sh <<EOF\nacme write\necho $USER\nEOF\n",
+        "sh <<EOF\necho $USER\nacme write\nEOF\n",
+        "sh <<EOF\necho $(acme read)\nacme write\nEOF\n",
+        "sh <<EOF\necho \"\\$(acme write)\" $USER\nEOF\n",
+    ] {
+        assert_eq!(preview(source)["decision"], "deny", "{source}");
+    }
+    let plain = preview("sh <<EOF\nacme read\nEOF\n");
+    assert_eq!(plain["decision"], "ask");
+    assert_eq!(plain["source_units"].as_array().unwrap().len(), 2);
+    assert!(!has_coverage(&plain, "opaque"));
+    let empty_expansion = preview("d=''; sh <<EOF\n$d\nEOF\n");
+    assert_eq!(empty_expansion["decision"], "ask");
+    assert_eq!(empty_expansion["source_units"].as_array().unwrap().len(), 1);
+    assert!(!has_coverage(&empty_expansion, "opaque"));
+    for source in [
+        "sh <<EOF\nacme $d\nEOF\n",
+        "sh <<EOF\nacme '$d'\nEOF\n",
+        "bash <<EOF\ncat '$d'\nEOF\n",
+        "d=write sh <<EOF\nacme $d\nEOF\n",
+        "sh <<EOF\nacme $((x+1))\nEOF\n",
+        "sh <<EOF\necho $(acme read)\nEOF\n",
+    ] {
+        let result = preview(source);
+        assert_eq!(result["decision"], "ask", "{source}");
+        assert_eq!(result["coverage"], "partial", "{source}");
+        assert!(has_coverage(&result, "opaque"), "{source}");
+    }
+    assert_eq!(
+        acme_arguments("d=write sh <<EOF\nacme $d\nEOF\n", Dialect::Posix),
+        (json!("ask"), vec![Value::Null])
+    );
+    assert!(
+        analyze(
+            "sh <<EOF\n$cmd (\nEOF\n",
+            Dialect::Posix,
+            "/acme",
+            "/acme",
+            &evaluator()
+        )
+        .is_err()
+    );
+    assert_eq!(
+        acme_arguments("d=write; sh <<'EOF'\nacme '$d'\nEOF\n", Dialect::Posix),
+        (json!("ask"), vec![json!(["$d"])])
+    );
+    assert_eq!(
+        acme_arguments("d=read; d=write sh <<EOF\nacme $d\nEOF\n", Dialect::Posix),
+        (json!("ask"), vec![json!(["read"])])
+    );
+}
+
+#[test]
+fn unquoted_heredoc_mutation_invalidation_keeps_outer_variables_accurate() {
+    assert_eq!(
+        preview("d=write; cat <<EOF\n$(printf %s \"${a[0]}\")\nEOF\nacme $d")["decision"],
+        "deny"
+    );
+    for source in [
+        "d=; X=${d:=write} sh <<EOF\nacme $d\nEOF\n",
+        "d=; sh 3<<A <<B\n${d:=write}\nA\nacme $d\nB\n",
+        "i=1; bash 3<<A <<B\n${x:i++}\nA\nacme $i\nB\n",
+        "i=1; bash 3<<A <<B\n$[i=5]\nA\nacme $i\nB\n",
+    ] {
+        let result = preview(source);
+        assert_eq!(result["decision"], "ask", "{source}");
+        assert_eq!(result["coverage"], "partial", "{source}");
+        assert!(
+            result["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|op| op["coverage"] == "opaque"),
+            "{source}"
+        );
+        assert_eq!(
+            acme_arguments(source, Dialect::Posix),
+            (json!("ask"), vec![Value::Null]),
+            "{source}"
+        );
+    }
+    assert_eq!(
+        acme_arguments(
+            "export p=; X=${p:=write} sh <<EOF\nacme \"\\$p\"\nEOF\n",
+            Dialect::Posix
+        ),
+        (json!("ask"), vec![Value::Null])
+    );
+}
+
+#[test]
+fn unquoted_shell_heredocs_apply_posix_escapes_arithmetic_and_nested_budget() {
+    for source in [
+        "d=write sh <<EOF\nacme \\$d\nEOF\n",
+        "IFS=:; d=write sh <<EOF\nacme \\$d\nEOF\n",
+        "d=read; d=write sh <<EOF\nacme \\$d\nEOF\n",
+        "sh <<EOF\necho \\$(acme write)\nEOF\n",
+        "sh <<EOF\necho \\`acme write\\`\nEOF\n",
+        "sh <<EOF\nacme \\\\\nwrite\nEOF\n",
+    ] {
+        assert_eq!(preview(source)["decision"], "deny", "{source}");
+    }
+    // Outer `\$` becomes `$` for the child shell; unexported `d` does not cross.
+    let escaped_unexported = preview("d=write; sh <<EOF\nacme \\$d\nEOF\n");
+    assert_eq!(escaped_unexported["decision"], "ask");
+    assert!(
+        escaped_unexported["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|op| op["coverage"] == "opaque-arguments" && op["request"]["executable"] == "acme")
+    );
+    // Double quotes are ordinary characters in an unquoted heredoc, so `\"` stays escaped.
+    assert_eq!(
+        acme_arguments("sh <<EOF\nacme \\\"write\\\"\nEOF\n", Dialect::Posix),
+        (json!("ask"), vec![json!(["\"write\""])])
+    );
+    assert_eq!(
+        acme_arguments("sh <<EOF\nacme $((1+1))\nEOF\n", Dialect::Posix),
+        (json!("ask"), vec![json!(["2"])])
+    );
+    assert_eq!(
+        acme_arguments(
+            "label=''; sh <<EOF\nacme ${label:-100%}\nEOF\n",
+            Dialect::Posix
+        ),
+        (json!("ask"), vec![json!(["100%"])])
+    );
+    assert_eq!(
+        acme_arguments(
+            "label=''; sh <<EOF\nacme ${label:-a#b}\nEOF\n",
+            Dialect::Posix
+        ),
+        (json!("ask"), vec![json!(["a#b"])])
+    );
+    let large = format!(
+        "x={}; sh <<EOF\n{}\nEOF\n",
+        "a".repeat(4000),
+        "$x".repeat(20)
+    );
+    assert!(matches!(
+        analyze(&large, Dialect::Posix, "/acme", "/acme", &evaluator()),
+        Err(Error::Limit)
+    ));
+}
+
 #[cfg(unix)]
 #[test]
 fn fixed_harmless_shell_heredocs_confirm_delimiter_quote_semantics() {
@@ -5691,6 +5860,11 @@ fn fixed_harmless_shell_heredocs_confirm_delimiter_quote_semantics() {
         ("cat <<-EOF\n\tdata\n\tEOF\n", "data\n"),
         ("cat <<EOF\npre\\\npost\nEO\\\nF\n", split_delimiter),
         ("cat <<'EOF'\npre\\\npost\nEOF\n", "pre\\\npost\n"),
+        (
+            "d=outer; cat <<EOF\n\\$d \\\"quoted\\\" $((1+1))\nEOF\n",
+            "$d \\\"quoted\\\" 2\n",
+        ),
+        ("cat <<EOF\npre\\\\\npost\nEOF\n", "pre\\\npost\n"),
         ("f() { printf '<%s>' \"$@\"; }; f 'a b' ''", "<a b><>"),
         (
             "printf '<%s>' $((1+1)) $((-7/3)) $((-7%3)) $((010+2)) $((0x10))",
