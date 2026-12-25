@@ -2,6 +2,7 @@
 use super::*;
 mod copilot;
 mod host_scopes;
+mod hub_decisions;
 
 #[test]
 #[ignore = "run by parent with isolated agent configuration homes"]
@@ -13,6 +14,12 @@ fn automatic_mcp_matching_host_scope_fixture() {
 #[ignore = "run by parent with isolated agent configuration homes"]
 fn automatic_mcp_matching_copilot_fixture() {
     copilot::check();
+}
+
+#[test]
+#[ignore = "run by parent with isolated agent configuration homes"]
+fn hub_tool_decisions_fixture() {
+    hub_decisions::check();
 }
 
 fn accept_admin_review(
@@ -104,6 +111,7 @@ fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
         "automatic_mcp_matching_default_home_fixture",
         "automatic_mcp_matching_review_fixture",
         "automatic_mcp_matching_host_scope_fixture",
+        "hub_tool_decisions_fixture",
         "automatic_mcp_matching_large_admin_fixture",
         "automatic_mcp_matching_preview_fixture",
         "claude_mcp_follows_the_session_project_after_cd_fixture",
@@ -890,10 +898,24 @@ fn configured_alias_fixture(
 }
 
 fn configure_project(root: &Path, config: &Value, custom: Option<&str>) -> review::Context {
+    let packs = if config["packs"].as_array().is_some_and(Vec::is_empty) {
+        vec![]
+    } else {
+        vec![pack()]
+    };
+    configure_project_with(root, config, &packs, custom)
+}
+
+fn configure_project_with(
+    root: &Path,
+    config: &Value,
+    packs: &[String],
+    custom: Option<&str>,
+) -> review::Context {
     fs::create_dir_all(root.join(".codex")).unwrap();
     let context = review::mcp::initialize_fixture(
         root,
-        &Bundle::capture(&config.to_string(), &[pack()], custom).unwrap(),
+        &Bundle::capture(&config.to_string(), packs, custom).unwrap(),
     );
     trust_codex(Path::new(&context.project_root), "trusted");
     let settings = claude_home().join("settings.json");

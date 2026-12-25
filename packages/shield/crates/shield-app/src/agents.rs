@@ -13,13 +13,13 @@ pub(crate) mod detection;
 mod feedback;
 mod gemini;
 mod hook;
+pub(crate) mod hub_tool_decisions;
 pub(crate) mod hub_workspace;
 mod json_mcp;
 mod mcp_scopes;
 pub(crate) mod opencode;
 pub(crate) use mcp_scopes::{
     OUTSIDE_PROJECT as MCP_OUTSIDE_PROJECT, Observation as McpObservation,
-    host_server as mcp_host_server,
 };
 pub(crate) mod review;
 pub(crate) mod setup;

@@ -47,6 +47,9 @@ with MCP rules is installed, Shield refuses a call when it cannot tell which
 server the name belongs to or cannot read one of those files.
 [Use an existing server](mcp-connections.md#use-an-existing-server) lists the
 files, the names Shield cannot tell apart and the calls no rule applies to.
+When Shield is Hub's permission authority, the tool decisions of a Hub
+definition apply to the server's calls too, with or without a pack:
+[Apply Hub's tool decisions](mcp-connections.md#apply-hubs-tool-decisions).
 Project connections under `mcp:` in Shield's configuration are not published to
 Copilot. The Shield MCP tools remain available for inspection and proposal
 preparation; a tool name beginning `shield-` that is not one of them is

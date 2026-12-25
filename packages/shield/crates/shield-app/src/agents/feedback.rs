@@ -532,7 +532,10 @@ fn draft(
         return Some(offer);
     }
     if outside.is_none() {
-        if guidance["source"] == "shell-analysis" {
+        // Neither is settled by a new rule.
+        if guidance["source"] == "shell-analysis"
+            || guidance["source"] == super::hub_tool_decisions::REASON
+        {
             return None;
         }
         // Blocked web access retains its immediate operator-review route.

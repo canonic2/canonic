@@ -1,5 +1,6 @@
 //! One request's explicit or discovered connection, shared through handoff.
-use super::{McpBinding, Prepared, PreparedMcp};
+use super::{McpBinding, Prepared, PreparedMcp, hub_tool_decisions};
+use crate::policy::Decision;
 use crate::review::{Error, integrations};
 use std::{path::Path, sync::Arc};
 
@@ -12,12 +13,16 @@ impl Prepared {
         }
     }
 
+    /// Bind the call to the server `alias` names for `agent`. `false` leaves
+    /// the call to the host's own permissions: no installed integration
+    /// matches the server and Hub handed no decision for `tool`.
     pub(crate) fn prepare_mcp(
         &mut self,
         root: &Path,
         cwd: &Path,
         agent: &str,
         alias: &str,
+        tool: &str,
     ) -> Result<bool, Error> {
         let connections = self.snapshot.mcp_connections();
         if crate::agents::reserved_mcp_alias(alias) {
@@ -57,6 +62,7 @@ impl Prepared {
                     .project_policy()
                     .and_then(|base| base.resolve_mcp(server, &active, "project").ok()),
                 binding: McpBinding::Managed(transport),
+                hub: None,
             }));
             return Ok(true);
         }
@@ -67,10 +73,14 @@ impl Prepared {
         }) {
             return Err(Error::Invalid("MCP project binding is inactive"));
         }
-        if !self.snapshot.has_mcp_integrations() {
-            return Ok(false);
-        }
-        let Some(host) = crate::agents::mcp_host_server(agent, root, cwd, alias, connections)?
+        let Some((host, hub)) = hub_tool_decisions::host_server(
+            self.snapshot.has_mcp_integrations(),
+            agent,
+            root,
+            cwd,
+            (alias, tool),
+            connections,
+        )?
         else {
             return Ok(false);
         };
@@ -81,7 +91,7 @@ impl Prepared {
             .map_err(|_| {
                 Error::Invalid("MCP integration predicates or connector mappings conflict")
             })?;
-        if resolved.matches.is_empty() {
+        if resolved.matches.is_empty() && hub.is_none() {
             return Ok(false);
         }
         self.mcp = Some(Arc::new(PreparedMcp {
@@ -93,8 +103,18 @@ impl Prepared {
                     .ok()
             }),
             binding: McpBinding::Observed(host.observation),
+            hub,
         }));
         Ok(true)
+    }
+
+    /// Whether Hub's definition allows the prepared call's tool, so that an
+    /// Allow answers the host's prompt in any agent.
+    pub(crate) fn hub_allows_mcp(&self) -> bool {
+        self.mcp
+            .as_ref()
+            .and_then(|mcp| mcp.hub)
+            .is_some_and(|hub| hub.decision() == Decision::Allow)
     }
 }
 
