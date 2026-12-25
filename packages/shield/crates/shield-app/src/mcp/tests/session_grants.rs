@@ -11,9 +11,26 @@ fn prepared(
     crate::review::Context,
     String,
 ) {
+    prepared_with(agent, forms, None)
+}
+
+/// As [`prepared`], for a server started from the command at `installed`.
+fn prepared_with(
+    agent: &str,
+    forms: bool,
+    installed: Option<std::path::PathBuf>,
+) -> (
+    Transport,
+    assert_fs::TempDir,
+    crate::review::Context,
+    String,
+) {
     let (root, context, reference) = crate::review::session_grants::native_fixture_for_agent(agent);
-    let transport =
-        Transport::with_options(Server::for_review(context.clone()).unwrap(), test_options());
+    let mut server = Server::for_review(context.clone()).unwrap();
+    if installed.is_some() {
+        server.installed_command = installed;
+    }
+    let transport = Transport::with_options(server, test_options());
     for message in initialize(
         &if forms {
             json!({"elicitation":{"form":{}}})
@@ -87,6 +104,84 @@ fn explicit_session_policy_transport_accepts_only_the_users_answer() {
             );
         }
         assert_eq!(std::fs::read_to_string(config).unwrap(), initial);
+    }
+}
+
+/// Hooks bind a batch to their own Shield version, so one prepared by an older
+/// server never applies. Say so before the person answers and in every result.
+#[test]
+fn explicit_session_policy_names_an_installed_shield_that_will_not_apply_it() {
+    use crate::mcp_io::update::install_fixture;
+    let directory = assert_fs::TempDir::new().unwrap();
+    let command =
+        canonic_process_kit::endpoint::local_path(directory.path().canonicalize().unwrap())
+            .unwrap()
+            .join(if cfg!(windows) {
+                "shield.exe"
+            } else {
+                "shield"
+            });
+    let running = env!("CARGO_PKG_VERSION");
+    for (installed, resident, mismatch) in [
+        ("999.0.0", Some("another contract"), true),
+        // Its worker loads in place, but grants stay with this server.
+        ("999.0.0", None, true),
+        // An installation that is not newer leaves the flow as it was.
+        ("0.0.1", Some("another contract"), false),
+    ] {
+        install_fixture(&command, installed, resident);
+        let (transport, root, _, reference) = prepared_with("claude", true, Some(command.clone()));
+        std::fs::write(
+            crate::layout::config_file(root.path()),
+            "schema_version: 2\npacks: []\n",
+        )
+        .unwrap();
+        let check = |result: &Value| {
+            let data = &result["result"]["structuredContent"]["data"];
+            let expected = if mismatch {
+                json!({"running":running,"installed":installed})
+            } else {
+                Value::Null
+            };
+            assert_eq!(data["newer_shield"], expected, "{result}");
+            let next = data["next_action"].as_str().unwrap();
+            assert_eq!(
+                next.contains("reconnect the Shield MCP server"),
+                mismatch,
+                "{next}"
+            );
+            data.clone()
+        };
+        let proposed = check(&transport.call(
+            json!(2),
+            "session_grant_propose",
+            &json!({"session_ref":reference,
+                "change":{"kind":"rule_add","rule":{"id":"docs-search","decision":"allow",
+                    "conditions":{"domain":"web","action":"search","query":{"exact":"Acme"}}}}}),
+        ));
+        assert_eq!(proposed["proposal_status"], "pending", "{proposed}");
+        let form = transport.call(
+            json!(3),
+            "session_grant_approve",
+            &proposed["apply_arguments"],
+        );
+        let message = form["params"]["message"].as_str().unwrap();
+        assert!(message.contains("docs-search"), "{message}");
+        assert_eq!(message.contains(installed), mismatch, "{message}");
+        assert_eq!(
+            message.contains("reconnect the Shield MCP server"),
+            mismatch,
+            "{message}"
+        );
+        let issued = check(&transport.request(
+            &json!({"jsonrpc":"2.0","id":form["id"],"result":{"action":"accept","content":{}}}),
+        ));
+        assert_eq!(issued["grant_status"], "active", "{issued}");
+        check(&transport.call(
+            json!(4),
+            "session_grant_show",
+            &json!({"grant_id":issued["grant_id"]}),
+        ));
     }
 }
 

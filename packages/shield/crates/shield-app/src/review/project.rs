@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 mod doctor;
 mod outcome;
 pub(super) use doctor::report as doctor;
-pub(super) use outcome::{describe, hub_notice, outdated, project_action};
+pub(super) use outcome::{
+    RECONNECT, describe, hub_notice, newer_shield, newer_shield_summary, outdated, project_action,
+};
 
 pub(super) fn metadata(state: &State) -> Value {
     state.operator.clone()
@@ -218,7 +220,7 @@ pub(super) fn status_from(context: &Context, state: &State) -> Value {
         value["upgrade"] = notice;
     }
     if let Some(installed) = &context.newer_shield {
-        value["newer_shield"] = json!({"running":env!("CARGO_PKG_VERSION"),"installed":installed});
+        value["newer_shield"] = newer_shield(installed);
     }
     // A checkpoint read holds no policy; the files' digest identifies it.
     if !state.policy_revision.is_empty() {

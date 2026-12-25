@@ -21,10 +21,15 @@ pub(in crate::review) fn project_action(
         "command":server,"argv":command})
 }
 
-pub(super) const RECONNECT: &str = "Ask the user to reconnect the Shield MCP server or restart the agent session, then check again.";
+pub(in crate::review) const RECONNECT: &str = "Ask the user to reconnect the Shield MCP server or restart the agent session, then check again.";
+
+/// This server's version and the newer one hooks run.
+pub(in crate::review) fn newer_shield(installed: &str) -> Value {
+    json!({"running":env!("CARGO_PKG_VERSION"),"installed":installed})
+}
 
 /// Hooks and this server run different Shield versions.
-pub(super) fn newer_shield_summary(versions: &Value) -> String {
+pub(in crate::review) fn newer_shield_summary(versions: &Value) -> String {
     let version = |key: &str| versions[key].as_str().unwrap_or("another version");
     format!(
         "Shield {} is installed and decides hook requests, but this MCP session still runs Shield {}. Hooks can refuse requests this session reports as configured.",

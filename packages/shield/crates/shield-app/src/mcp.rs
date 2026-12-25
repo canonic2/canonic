@@ -161,9 +161,17 @@ impl Server {
         {
             Arc::make_mut(&mut review).mcp_worker_issue = Some(issue);
         }
-        if matches!(call.name.as_str(), "status" | "doctor")
-            && let Some(command) = &self.installed_command
-            && let Some(version) = crate::mcp_io::update::needs_reconnect(command)
+        let newer_shield: Option<fn(&std::path::Path) -> Option<String>> = match call.name.as_str()
+        {
+            "status" | "doctor" => Some(crate::mcp_io::update::needs_reconnect),
+            "session_grant_propose"
+            | "session_grant_approve"
+            | "session_grant_show"
+            | "session_grant_list" => Some(crate::mcp_io::update::newer_installed),
+            _ => None,
+        };
+        if let Some(newer_shield) = newer_shield
+            && let Some(version) = self.installed_command.as_deref().and_then(newer_shield)
         {
             Arc::make_mut(&mut review).newer_shield = Some(version);
         }

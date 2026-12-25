@@ -2,7 +2,10 @@
 use super::{AgentAdapter, Decision, Event, Reply, Request, feedback, find};
 #[cfg(test)]
 use crate::runtime::Project;
-use crate::{cli::NativeHook, enforcement::protocol};
+use crate::{
+    cli::NativeHook,
+    enforcement::{nested_project, protocol},
+};
 use serde_json::{Value, json};
 use std::{io::Read, path::Path, process::ExitCode, sync::Arc};
 
@@ -666,11 +669,28 @@ fn disabled_reply(
         });
     match result {
         Ok(()) => adapter.abstain(request.event),
-        Err("invalid-context") if missing_folder::is_gone(&request.cwd) => {
-            adapter.reply(request.event, &feedback::missing_folder(&disabled.root))
-        }
+        Err("invalid-context") => adapter.reply(
+            request.event,
+            &unusable_folder(&disabled.root, &request.cwd),
+        ),
         Err(code) => adapter.reply(request.event, &feedback::deny(code)),
     }
+}
+
+/// Why the reported working folder cannot be used, with the route that works.
+fn unusable_folder(root: &Path, cwd: &str) -> Reply {
+    if missing_folder::is_gone(cwd) {
+        return feedback::missing_folder(root);
+    }
+    Path::new(cwd)
+        .canonicalize()
+        .ok()
+        .as_deref()
+        .and_then(|cwd| nested_project::find(root, cwd))
+        .map_or_else(
+            || feedback::deny("invalid-context"),
+            |nested| feedback::nested_project(root, nested),
+        )
 }
 
 /// Whether the host stops the request rather than asking the user itself.
@@ -872,9 +892,7 @@ fn decide(
         let code = receipt["code"].as_str().unwrap_or("protection-failure");
         let detail = receipt["diagnostics"]["message"].as_str();
         let reply = match code {
-            "invalid-context" if missing_folder::is_gone(&request.cwd) => {
-                feedback::missing_folder(root)
-            }
+            "invalid-context" => unusable_folder(root, &request.cwd),
             "policy-files-invalid" if decided["kind"] == "mcp" => {
                 feedback::invalid_policy_mcp(detail.unwrap_or_default())
             }

@@ -11,6 +11,7 @@ use crate::{
     runtime::{self, EvaluatedRequest, Project},
 };
 
+pub(crate) mod nested_project;
 pub(crate) mod protocol;
 pub(crate) mod read_consumer;
 pub(crate) mod read_text;

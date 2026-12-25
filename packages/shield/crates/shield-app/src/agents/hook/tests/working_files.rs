@@ -1172,6 +1172,50 @@ fn approved_nested_workdirs_keep_launch_policy_and_path_permissions() {
     assert_eq!(decide("cat note.txt")["code"], "invalid-context");
 }
 
+/// The nested folder exists inside the project, so its refusal says what the
+/// folder is and which routes work, in the reply and in history.
+#[cfg(unix)]
+#[test]
+fn a_nested_project_refusal_names_the_folder_and_its_recovery() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let nested = root.join(".gate/worktrees/acme");
+    fs::create_dir_all(nested.join("src")).unwrap();
+    let context = scoped_project(&root);
+    fs::create_dir(nested.join(".shield")).unwrap();
+    fs::write(
+        nested.join(".shield/config.yml"),
+        "schema_version: 1\npacks: []\n",
+    )
+    .unwrap();
+    let mut host = native_host(
+        &root,
+        "codex",
+        "PreToolUse",
+        "Bash",
+        &json!({"command":"cat note.txt"}),
+    );
+    host["tool_input"]["workdir"] = json!(nested.join("src"));
+    let reply = translate(&root, "codex", &serde_json::to_vec(&host).unwrap());
+    assert_eq!(denial_decision(&reply), "deny", "{reply}");
+    let summary = "`.gate/worktrees/acme`, a separate Shield project inside this one";
+    for part in [
+        summary,
+        "shield setup",
+        "hub workspace create",
+        "read access doesn't admit commands",
+    ] {
+        assert!(reason(&reply).contains(part), "{part}: {reply}");
+    }
+    assert!(!reply.to_string().contains("permitted context"), "{reply}");
+    let entries = review::mcp::shown_history(&context, json!({"denied":true}));
+    assert_eq!(entries[0]["code"], "invalid-context", "{entries:?}");
+    let message = entries[0]["refusal"]["message"].as_str().unwrap();
+    for part in [summary, "shield setup", "propose a write access path"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn commands_reaching_an_approved_write_root_name_the_working_recovery() {

@@ -39,6 +39,24 @@ was deleted, for example with the worktree it was in. Start the command with
 `cd` to an existing absolute folder, such as `cd /work/acme && git status`. File
 tools, web tools and MCP tools still work in that state.
 
+If the message says the directory is in a separate Shield project inside this
+one, the folder has its own `.shield` configuration. This is common for a Git or
+Gate worktree kept inside the project. Shield doesn't stretch this session's
+policy over it. Claude Code is the exception: while the policy is on and valid,
+its Bash, file, web and MCP tools keep the starting project's policy as the
+working folder moves. Choose the first route that fits:
+
+- Run the command from the project's root and name the files by path, such as
+  `cat worktrees/feature/README.md`.
+- Start the agent in that folder. Run `shield setup` there first if the folder
+  isn't set up.
+- Create worktrees with `hub workspace create`. Shield recognizes them as part
+  of the project. It doesn't recognize a folder registered with
+  `hub workspace attach`.
+- Add the folder as a [write access path](project-review.md#additional-access-paths).
+  Read access lets file, web and MCP tools work from the folder, but not
+  commands.
+
 ### `invalid-input`
 
 Shield could not parse or validate the tool input. Check the tool's argument

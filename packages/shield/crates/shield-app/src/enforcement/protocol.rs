@@ -1,5 +1,5 @@
 //! Owns strict normalized host input, bounded text-read binding and gate transport.
-use super::{AgentAccess, Error, handoff, read_text::Binding};
+use super::{AgentAccess, Error, handoff, nested_project, read_text::Binding};
 use crate::agent_message::receipt_diagnostics;
 use crate::failure_cause::{Cause, Stage};
 use crate::review::observations::{self, Host};
@@ -1010,10 +1010,10 @@ fn evaluate_inner(
     };
     let root = Path::new(identity.project_root());
     if !Path::new(&input.cwd).is_absolute() {
-        return (failure(id, "invalid-context"), 2);
+        return (Refusal::from("invalid-context").receipt(id), 2);
     }
     let Ok(cwd) = fs::canonicalize(&input.cwd) else {
-        return (failure(id, "invalid-context"), 2);
+        return (Refusal::from("invalid-context").receipt(id), 2);
     };
     // Claude reports the same persistent cwd for shell, file, web and MCP
     // tools, and binds MCP servers to the session project. Keep the active
@@ -1048,7 +1048,7 @@ fn evaluate_inner(
         && !valid_scope
         && snapshot.allows_external_cwd(&cwd, !matches!(&input.operation, Operation::Shell { .. }));
     if !cwd.is_dir() || !(valid_scope || approved_cwd) || cwd.to_str().is_none() {
-        return (failure(id, "invalid-context"), 2);
+        return (Refusal::outside_context(root, &cwd).receipt(id), 2);
     }
     let operation = match &input.operation {
         Operation::Register => return (response("registration", "deny", None), 0),
@@ -1130,12 +1130,7 @@ fn evaluate_inner(
 /// configured project begins. A copied child cannot inherit the parent's
 /// approvals or disabled mode merely because its path has the same prefix.
 pub(super) fn owns_context(root: &Path, cwd: &Path) -> bool {
-    if !cwd.starts_with(root) {
-        return false;
-    }
-    !cwd.ancestors()
-        .take_while(|path| *path != root)
-        .any(crate::layout::is_project)
+    cwd.starts_with(root) && nested_project::find(root, cwd).is_none()
 }
 
 #[expect(
@@ -1660,7 +1655,7 @@ fn read_resource(
 
 /// A request Shield could not decide: its receipt code and, for an unexpected
 /// failure, the failing stage and cause. Every refusal fails closed; the
-/// detail only explains it, without paths or request content.
+/// detail only explains it, without absolute paths or request content.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Refusal {
     pub(crate) code: &'static str,
@@ -1681,6 +1676,7 @@ impl Refusal {
             "policy-changed" => Some(Self::POLICY_CHANGED),
             "runtime-busy" => Some("Shield state is briefly locked. Retry after the writer finishes."),
             "compiled-cache-unavailable" => Some("Shield could not use its compiled policy folder. Run Shield doctor to diagnose it, then retry after repair."),
+            "invalid-context" => Some("The working directory is unavailable or outside this project's permitted context."),
             "protection-failure" => Some("Shield could not verify protection for this call. Run Shield doctor before retrying."),
             _ => None,
         })
@@ -1692,6 +1688,19 @@ impl Refusal {
 
     fn diagnostic(&self) -> Value {
         safe_failure_message(json!(self.message()))
+    }
+
+    /// A working folder this enrollment doesn't own. A separate project below
+    /// the root is named with its recovery, since the folder does exist inside
+    /// this one.
+    fn outside_context(root: &Path, cwd: &Path) -> Self {
+        Self {
+            code: "invalid-context",
+            detail: nested_project::find(root, cwd).map(|nested| {
+                let summary = nested_project::summary(root, nested);
+                format!("{summary} {}", nested_project::RECOVERY)
+            }),
+        }
     }
 
     fn caused(code: &'static str, stage: Stage, error: Option<&std::io::Error>) -> Self {
