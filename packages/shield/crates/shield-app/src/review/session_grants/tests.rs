@@ -902,7 +902,7 @@ fn pinned_build_requires_matching_bytes_arguments_and_cwd() {
             "cwd":{"exact":{"root":"project"}}}
     }]);
     let prepared = scope::prepare(&selectors).unwrap();
-    let matches = |r: &crate::policy::Request| scope::matches(&prepared, r).unwrap();
+    let matches = |r: &crate::policy::Request| scope::matches(&prepared, r, &[]).unwrap();
     assert!(matches(&request));
     for index in 0..3 {
         let old = std::mem::replace(&mut request.arguments[index], "changed".into());
@@ -931,7 +931,7 @@ fn scope_alternatives_are_independent_and_long_option_abbreviations_are_refused(
         cwd: context.project_root.clone(),
         project: context.project_root.clone(),
     };
-    assert!(scope::matches(&scope::prepare(&alternatives).unwrap(), &request).unwrap());
+    assert!(scope::matches(&scope::prepare(&alternatives).unwrap(), &request, &[]).unwrap());
     let mut invalid = scope();
     invalid[0]["conditions"]["arguments"]["long_abbreviations"] = json!(true);
     assert!(scope::prepare(&invalid).is_err());
@@ -1398,4 +1398,128 @@ fn expiry_is_terminal_and_retained_receipts_are_reclaimed() {
         })
         .unwrap();
     assert!(show(&context, &json!({"grant_id":granted["grant_id"]})).is_err());
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises without-env, with-env, approval form, wrong-value, extra-var, and replaced-binary cases"
+)]
+fn legacy_pinned_build_grant_requires_matching_command_environment() {
+    let (root, context, reference) = fixture();
+    let project = root.path().canonicalize().unwrap();
+    let binary = project.join("target/debug/acme");
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, b"approved-legacy-build").unwrap();
+    let digest = blake3::hash(b"approved-legacy-build").to_hex().to_string();
+    let binary_str = binary.to_str().unwrap().to_owned();
+    let quoted = format!("'{}'", binary_str.replace('\'', "'\\''"));
+    let args = vec![
+        "--json".to_owned(),
+        "suite".to_owned(),
+        "run".to_owned(),
+        "--root".to_owned(),
+        "/tmp/acme-project".to_owned(),
+    ];
+    let make_scope = |with_env: bool| {
+        let mut entry = json!({
+            "executable_blake3": digest,
+            "conditions": {
+                "domain": "argv",
+                "executable": binary_str,
+                "arguments": {"kind": "exact", "values": args},
+                "cwd": {"exact": {"root": "project"}}
+            }
+        });
+        if with_env {
+            entry["requirements"] =
+                json!({"command_environment": {"ACME_DATA_ROOT": {"exact": "/tmp/acme-qa"}}});
+        }
+        json!([entry])
+    };
+    let snapshot = crate::configuration::Candidate::from_yaml("schema_version: 1\npacks: []\n")
+        .unwrap()
+        .capture(&[], None)
+        .unwrap();
+    let evaluator =
+        crate::configuration::Evaluator::new(vec![(crate::policy::Scope::Project, snapshot)])
+            .unwrap();
+    let run = |source: &str| {
+        let analysis = crate::shell::analyze(
+            source,
+            crate::shell::Dialect::Bash,
+            &context.project_root,
+            &context.project_root,
+            &evaluator,
+        )
+        .unwrap();
+        let mut value = json!({
+            "decision": "ask",
+            "code": "approval-required",
+            "disposition": "blocked",
+            "_session_mode": "default",
+            "_shell_analysis": analysis,
+            "_observation": {"evaluation": {"decision": "ask", "matches": []}}
+        });
+        handoff(&context, &mut value, Some(&json!({"command": source}))).unwrap();
+        value
+    };
+    let cmd_env = format!(
+        "env ACME_DATA_ROOT=/tmp/acme-qa {quoted} --json suite run --root /tmp/acme-project"
+    );
+    let cmd_prefix =
+        format!("ACME_DATA_ROOT=/tmp/acme-qa {quoted} --json suite run --root /tmp/acme-project");
+    let cmd_plain = format!("{quoted} --json suite run --root /tmp/acme-project");
+    // A grant without command_environment does not cover env assignments.
+    let no_env = propose(
+        &context,
+        &json!({"session_ref": reference, "idempotency_key": "no-env", "scope": make_scope(false)}),
+    )
+    .unwrap();
+    let no_env_grant = apply(&context, &no_env["apply_arguments"], true).unwrap();
+    for cmd in [&cmd_env, &cmd_prefix] {
+        assert_ne!(run(cmd)["disposition"], "allowed", "{cmd}");
+    }
+    revoke(
+        &context,
+        &json!({"grant_id": no_env_grant["grant_id"]}),
+        true,
+    )
+    .unwrap();
+
+    // A grant with command_environment + executable_blake3 covers both shell forms and plain argv.
+    let with_env = propose(
+        &context,
+        &json!({"session_ref": reference, "idempotency_key": "with-env", "scope": make_scope(true)}),
+    )
+    .unwrap();
+    let form = confirmation(&context, &with_env["apply_arguments"])
+        .unwrap()
+        .unwrap();
+    assert!(
+        form.contains(&digest) && form.contains("ACME_DATA_ROOT") && form.contains("/tmp/acme-qa"),
+        "{form}"
+    );
+    apply(&context, &with_env["apply_arguments"], true).unwrap();
+    for cmd in [&cmd_env, &cmd_prefix, &cmd_plain] {
+        assert_eq!(run(cmd)["disposition"], "allowed", "{cmd}");
+    }
+    for cmd in [
+        format!("env ACME_DATA_ROOT=/tmp/other {quoted} --json suite run --root /tmp/acme-project"),
+        format!(
+            "env ACME_DATA_ROOT=/tmp/acme-qa EXTRA=1 {quoted} --json suite run --root /tmp/acme-project"
+        ),
+        format!(
+            "ACME_DATA_ROOT=/tmp/acme-qa EXTRA=1 {quoted} --json suite run --root /tmp/acme-project"
+        ),
+        format!(
+            "ACME_DATA_ROOT=/tmp/acme-qa {quoted} --json suite run --root /tmp/acme-project && echo ok"
+        ),
+    ] {
+        assert_ne!(run(&cmd)["disposition"], "allowed", "{cmd}");
+    }
+    std::fs::write(&binary, b"replaced-legacy-build").unwrap();
+    for cmd in [&cmd_env, &cmd_prefix] {
+        assert_ne!(run(cmd)["disposition"], "allowed", "{cmd}");
+    }
 }

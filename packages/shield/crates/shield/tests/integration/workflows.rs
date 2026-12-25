@@ -444,3 +444,242 @@ fn missing_command_requests_a_command() {
         .stdout("")
         .stderr(predicate::str::contains("Usage: shield"));
 }
+
+#[cfg(debug_assertions)]
+fn isolated_test_init_cmd(home: &std::path::Path) -> assert_cmd::Command {
+    let mut cmd = cargo_bin_cmd!("shield");
+    for var in [
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "SHIELD_DEBUG_LOG_DIR",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "COPILOT_HOME",
+        "GEMINI_CLI_HOME",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("LOCALAPPDATA", home);
+    cmd
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn dev_build_test_init_enrolls_agentless_and_repeats_cleanly() {
+    let scratch = TempDir::new().unwrap();
+    let home = scratch.path().join("home");
+    let agentless = scratch.path().join("agentless");
+    let first = isolated_test_init_cmd(&home)
+        .args([
+            "--no-debug-log",
+            "__internal",
+            "test-init",
+            "--project",
+            agentless.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    let first_receipt: Value = serde_json::from_slice(&first.get_output().stdout).unwrap();
+    assert_eq!(first_receipt["committed"], true, "{first_receipt}");
+    assert!(agentless.join(".shield/config.yml").is_file());
+    let repeat = isolated_test_init_cmd(&home)
+        .args([
+            "--no-debug-log",
+            "__internal",
+            "test-init",
+            "--project",
+            agentless.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    let repeat_receipt: Value = serde_json::from_slice(&repeat.get_output().stdout).unwrap();
+    assert!(
+        repeat_receipt.get("committed").is_none(),
+        "{repeat_receipt}"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn dev_build_test_init_enrolls_temporary_project_for_mcp_and_hooks() {
+    let scratch = TempDir::new().unwrap();
+    let home = scratch.path().join("home");
+    let project = scratch.path().join("project");
+    let output = isolated_test_init_cmd(&home)
+        .args([
+            "--no-debug-log",
+            "__internal",
+            "test-init",
+            "--project",
+            project.to_str().unwrap(),
+            "--agent",
+            "claude",
+        ])
+        .assert()
+        .success();
+    let receipt: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(receipt["committed"], true, "{receipt}");
+    assert!(receipt.get("setup_error").is_none(), "{receipt}");
+    assert!(project.join(".shield/config.yml").is_file());
+
+    // MCP server completes the initialize handshake and serves status.
+    let mcp_requests = format!(
+        "{}\n{}\n{}\n",
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"qa","version":"1.0"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{}}})
+    );
+    let mcp_out = isolated_test_init_cmd(&home)
+        .args([
+            "--no-debug-log",
+            "--project",
+            project.to_str().unwrap(),
+            "mcp",
+            "serve",
+        ])
+        .write_stdin(mcp_requests)
+        .assert()
+        .success();
+    let mcp_stdout = String::from_utf8_lossy(&mcp_out.get_output().stdout);
+    let status_reply: Value = mcp_stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|message| message["id"] == 2)
+        .expect("status response missing");
+    assert!(status_reply.get("error").is_none(), "{status_reply}");
+    assert_eq!(status_reply["result"]["isError"], false, "{status_reply}");
+
+    // Registered Claude hook evaluates both an ordinary command and fixed protection.
+    let run_hook = |id: &str, command: &str| {
+        let payload = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_use_id": id,
+            "session_id": "qa-session",
+            "cwd": project,
+            "tool_name": "Bash",
+            "tool_input": {"command": command}
+        });
+        let out = isolated_test_init_cmd(&home)
+            .args([
+                "--no-debug-log",
+                "__internal",
+                "native-hook",
+                "--project",
+                project.to_str().unwrap(),
+                "--agent",
+                "claude",
+                "--event",
+                "PreToolUse",
+            ])
+            .write_stdin(payload.to_string())
+            .assert()
+            .success();
+        serde_json::from_slice::<Value>(&out.get_output().stdout).unwrap()
+    };
+    assert_eq!(run_hook("toolu_qa_1", "echo hello"), json!({}));
+    let blocked = run_hook("toolu_qa_2", "rm -rf .shield/state");
+    assert_eq!(
+        blocked["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{blocked}"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn dev_build_test_init_refuses_outside_paths() {
+    let scratch = TempDir::new().unwrap();
+    let home = scratch.path().join("home");
+    let outside = if cfg!(windows) {
+        std::path::Path::new("C:\\Windows\\shield-test-outside")
+    } else {
+        std::path::Path::new("/etc/shield-test-outside")
+    };
+    for (label, target_home, args) in [
+        (
+            "outside project",
+            home.as_path(),
+            vec![
+                "--no-debug-log",
+                "__internal",
+                "test-init",
+                "--project",
+                outside.to_str().unwrap(),
+            ],
+        ),
+        (
+            "temp root itself",
+            home.as_path(),
+            vec![
+                "--no-debug-log",
+                "__internal",
+                "test-init",
+                "--project",
+                if cfg!(windows) { "C:\\" } else { "/" },
+            ],
+        ),
+    ] {
+        let out = isolated_test_init_cmd(target_home)
+            .args(args)
+            .assert()
+            .code(2);
+        let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert!(
+            json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("shield init"),
+            "{label}: {json}"
+        );
+    }
+
+    // Refuses a relative --config that escapes temp without creating the project directory.
+    let project_escaped_cfg = scratch.path().join("project-escaped-cfg");
+    let refused_cfg = isolated_test_init_cmd(&home)
+        .args([
+            "--no-debug-log",
+            "--config",
+            "../../../../../../etc/shield-test.yml",
+            "__internal",
+            "test-init",
+            "--project",
+            project_escaped_cfg.to_str().unwrap(),
+        ])
+        .assert()
+        .code(2);
+    let refused_cfg_json: Value = serde_json::from_slice(&refused_cfg.get_output().stdout).unwrap();
+    assert!(
+        refused_cfg_json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("shield init"),
+        "{refused_cfg_json}"
+    );
+    assert!(!project_escaped_cfg.exists());
+
+    // Refuses a HOME outside temp without creating the project directory.
+    let project_two = scratch.path().join("project-two");
+    let refused_home = isolated_test_init_cmd(outside)
+        .args([
+            "--no-debug-log",
+            "__internal",
+            "test-init",
+            "--project",
+            project_two.to_str().unwrap(),
+        ])
+        .assert()
+        .code(2);
+    let refused_home_json: Value =
+        serde_json::from_slice(&refused_home.get_output().stdout).unwrap();
+    assert!(
+        refused_home_json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("shield init"),
+        "{refused_home_json}"
+    );
+    assert!(!project_two.exists());
+}

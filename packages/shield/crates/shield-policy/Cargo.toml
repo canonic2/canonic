@@ -10,6 +10,7 @@ license-file.workspace = true
 test-support = []
 
 [dependencies]
+blake3.workspace = true
 canonic-registry-kit.workspace = true
 globset = "0.4.20"
 # serde-saphyr's parser, used directly for the source spans of policy file edits.

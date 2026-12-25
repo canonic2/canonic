@@ -89,6 +89,9 @@ pub(crate) trait Resources {
     ) -> Result<Option<&'static str>, Error> {
         Ok(Some("evidence_unavailable"))
     }
+    fn executable_blake3(&self, _expected: &str) -> Option<&'static str> {
+        Some("evidence_unavailable")
+    }
     fn project_file(
         &self,
         _path: &str,

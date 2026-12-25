@@ -2439,6 +2439,7 @@ name = "shield-policy"
 version = "0.93.0"
 dependencies = [
  "assert_fs",
+ "blake3",
  "canonic-mcp-kit",
  "canonic-registry-kit",
  "globset",

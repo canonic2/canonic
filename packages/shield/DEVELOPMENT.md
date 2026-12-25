@@ -28,6 +28,20 @@ directly to try changes. Give nextest a substring filter, with `--lib` for
 library tests. Replace the integration example's placeholder with a real test
 name; nextest fails if nothing matches.
 
+To enroll a throwaway temporary project without a terminal during QA or local
+development, development builds (`debug_assertions` enabled) expose
+`__internal test-init`:
+
+```sh
+HOME=/tmp/shield-qa/home target/debug/shield __internal test-init --project /tmp/shield-qa/project --agent claude
+```
+
+Both `--project` and `HOME` (on Windows, `LOCALAPPDATA` and `USERPROFILE`) must
+resolve strictly inside the system temporary folder; anything outside is refused
+with the interactive `shield init` route. Standard release builds omit
+`test-init` and keep controlling-terminal confirmation as the enrollment
+boundary (note that `[profile.diagnostic]` also enables `debug-assertions`).
+
 For a pack-add timeout, run the five-second MCP regression with an immutable
 public pack artifact. The fixture copies its rules into test-owned releases;
 it never modifies the artifact or an enrolled project:

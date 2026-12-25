@@ -43,6 +43,8 @@ pub(crate) mod session_modes;
 mod settings;
 pub(crate) mod setup;
 mod storage;
+#[cfg(debug_assertions)]
+pub(crate) mod test_init;
 #[cfg(test)]
 mod tests;
 pub(crate) mod web_reviews;

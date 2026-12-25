@@ -73,6 +73,104 @@ fn command_environment_requirement_admits_only_exact_values_and_read_roots() {
 }
 
 #[test]
+fn executable_blake3_requirement_validates_contract_and_pins_canonical_project_file() {
+    let dir = assert_fs::TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let binary = root.join("target/debug/acme");
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, b"approved-build").unwrap();
+    let digest = blake3::hash(b"approved-build").to_hex().to_string();
+    let binary_str = binary.to_str().unwrap().to_owned();
+    let root_str = root.to_str().unwrap().to_owned();
+    let base = || {
+        json!({
+            "id": "pinned-build",
+            "decision": "allow",
+            "conditions": {
+                "domain": "argv",
+                "executable": binary_str,
+                "arguments": {"kind": "exact", "values": ["--json", "suite", "run"]},
+                "cwd": {"exact": {"root": "project"}}
+            },
+            "requirements": {
+                "executable_blake3": digest
+            },
+            "on_unmet": {"decision": "ask"}
+        })
+    };
+    let source = document(&[base()]).unwrap();
+    for capability in ["executable-blake3-v1", "location-v1"] {
+        assert!(
+            source["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(capability)),
+            "{source}"
+        );
+    }
+    let rules = custom(vec![base()]);
+    let req = Request {
+        executable: binary_str.clone(),
+        arguments: vec!["--json".into(), "suite".into(), "run".into()],
+        cwd: root_str.clone(),
+        project: root_str.clone(),
+    };
+    assert_eq!(
+        rules.evaluate_observed(&req).unwrap().decision,
+        Decision::Allow
+    );
+    std::fs::write(&binary, b"rebuilt-binary").unwrap();
+    assert_eq!(
+        rules.evaluate_observed(&req).unwrap().decision,
+        Decision::Ask
+    );
+    std::fs::write(&binary, b"approved-build").unwrap();
+    #[cfg(unix)]
+    {
+        let alias = root.join("target/debug/acme-link");
+        std::os::unix::fs::symlink(&binary, &alias).unwrap();
+        let mut aliased = base();
+        aliased["conditions"]["executable"] = json!(alias.to_str().unwrap());
+        let aliased_rules = custom(vec![aliased]);
+        let aliased_req = Request {
+            executable: alias.to_str().unwrap().into(),
+            ..req.clone()
+        };
+        assert_eq!(
+            aliased_rules
+                .evaluate_observed(&aliased_req)
+                .unwrap()
+                .decision,
+            Decision::Ask
+        );
+    }
+    let mut bad_hex = base();
+    bad_hex["requirements"]["executable_blake3"] = json!("not-a-digest");
+    assert!(document(&[bad_hex]).is_err());
+
+    let mut rel_exe = base();
+    rel_exe["conditions"]["executable"] = json!("target/debug/acme");
+    assert!(document(&[rel_exe]).is_err());
+
+    let mut non_exact_args = base();
+    non_exact_args["conditions"]["arguments"] = json!({"kind": "prefix", "values": ["--json"]});
+    assert!(document(&[non_exact_args]).is_err());
+
+    let mut within_cwd = base();
+    within_cwd["conditions"]["cwd"] = json!({"within": {"root": "project"}});
+    assert!(document(&[within_cwd]).is_err());
+
+    let mut in_conditions = base();
+    in_conditions["conditions"]["executable_blake3"] = json!(digest);
+    in_conditions
+        .as_object_mut()
+        .unwrap()
+        .remove("requirements");
+    in_conditions.as_object_mut().unwrap().remove("on_unmet");
+    assert!(document(&[in_conditions]).is_err());
+}
+
+#[test]
 fn prefix_leading_matches_operations_without_scanning_values_or_suffixes() {
     let row = json!({"id":"administration","decision":"deny","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"prefix","values":["login"],"leading":{"flags":["-q"],"values":[{"name":"--format","match":{"one_of":["text","login"]},"repeat":"forbid"}]}}}});
     let source = document(std::slice::from_ref(&row)).unwrap();

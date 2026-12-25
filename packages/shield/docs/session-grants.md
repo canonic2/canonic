@@ -25,6 +25,49 @@ session_grant_propose({
 })
 ```
 
+To run a verified local build with explicit environment variables and stop
+allowing it if the binary changes, propose one temporary `rule_add` per exact
+command with `requirements.executable_blake3` and
+`requirements.command_environment` (and `on_unmet: { decision: "ask" }`):
+
+```js
+session_grant_propose({
+  changes: [
+    {
+      kind: "rule_add",
+      rule: {
+        id: "qa-acme-suite",
+        decision: "allow",
+        reason: "Run the reviewed local build against the temporary QA root.",
+        conditions: {
+          domain: "argv",
+          executable: "/workspace/acme/target/debug/acme",
+          arguments: { kind: "exact", values: ["--json", "suite", "run", "--root", "/tmp/acme-project"] },
+          cwd: { exact: { root: "project" } }
+        },
+        requirements: {
+          executable_blake3: "64_HEX_CHARACTER_BLAKE3_DIGEST",
+          command_environment: {
+            ACME_DATA_ROOT: { exact: "/tmp/acme-qa" }
+          }
+        },
+        on_unmet: { decision: "ask" }
+      }
+    }
+  ]
+})
+```
+
+`requirements.executable_blake3` requires a canonical absolute executable path
+inside the project, exact arguments and an exact project cwd. Shield checks the
+file's digest at decision time (up to 512 MiB, without following symlinks).
+Replacing the binary, changing an environment assignment, adding an unlisted
+assignment, or changing an argument, cwd or path makes the command ask again.
+As with ordinary `command_environment`, declared variables are checked whenever
+submitted and optional when omitted (for a local Shield build, the fixed
+operator-CLI guard independently requires an explicit temporary `HOME`).
+Both the digest and the environment assignments appear in the approval form.
+
 Pass the returned `apply_arguments` unchanged to `session_grant_approve`.
 The user reviews the conversation, time limit and the whole policy change,
 including any restrictions it could relax. A pending or declined proposal
@@ -87,6 +130,11 @@ each alternative. Supply the reviewed binary's 64-character hexadecimal BLAKE3
 digest, its canonical absolute path inside the project, an exact project cwd
 and exact arguments. List each authorized operation separately, including
 cleanup, with the temporary state path and device ID wherever applicable.
+When a command sets literal non-code environment assignments (through
+`NAME=value COMMAND` or `env NAME=value COMMAND`), list every assignment and
+value in `requirements.command_environment`; without that requirement, a command
+with environment assignments continues to ask. Both the digest and the
+assignments appear in the approval form.
 Shield checks the file at hook decision time. A changed digest, unreadable file
 or file over 512 MiB fails that alternative. The host opens the executable
 after the decision. Keep the build and temporary directory under your control.

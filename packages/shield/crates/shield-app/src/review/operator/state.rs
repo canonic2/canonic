@@ -5,7 +5,7 @@ use crate::{
     review::{self, Context, Error, model::State, project::status, publication},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 pub(super) fn initialize(
     project: &Path,
@@ -23,55 +23,18 @@ pub(super) fn initialize(
         let context = review::open(&project)?;
         return status(&context);
     }
-    let config = crate::layout::init_destination(&project);
-    let candidate = if config.exists() {
-        super::project_files::capture(&config).map_err(|_| {
-            Error::Invalid("invalid project configuration; review config.yml and local artifacts")
-        })?
-    } else {
-        review::initialization::starting_policy(&project)?
-    };
-    let candidate = json!(candidate);
-    review::changes::historical::validate(&Value::Null, &candidate)?;
-    let config = configuration::layers::merged(&candidate)?;
-    let installed = review::integrations::project_sources::installed(&config, &candidate)?;
-    let mut meta = json!({"sources":{},"default":null,"installed":installed,"projection":null});
-    let disabled = review::integrations::project_sources::disabled(&config, &candidate)?;
-    if !disabled.is_empty() {
-        meta["disabled"] = json!(disabled);
-    }
-    if let Some(cache_dir) = cache_dir {
-        meta["compiled_cache_root"] = json!(cache_dir);
-    }
-    let mut bytes: Vec<String> = serde_json::from_value(candidate["packs"].clone())
-        .map_err(|_| Error::Invalid("pack bytes missing"))?;
-    let checkpoints = if baseline {
-        tty.progress("Fetching the baseline from the main registry…")?;
-        let initial = crate::review::packs::bootstrap::acquire(
-            &project,
-            &crate::review::registries::fetcher(),
-        )?;
-        meta["installed"]
-            .as_array_mut()
-            .ok_or(Error::Invalid("installed missing"))?
-            .extend(initial.rows);
-        bytes.extend(initial.bytes);
-        initial.checkpoints
-    } else {
-        BTreeMap::default()
-    };
-    let candidate = crate::review::packs::rebuild(
-        &candidate,
-        meta["installed"]
-            .as_array_mut()
-            .ok_or(Error::Invalid("installed missing"))?,
-        &bytes,
-        None,
+    let initial = review::initialization::prepare_candidate(&project, cache_dir, baseline, || {
+        tty.progress("Fetching the baseline from the main registry…")
+    })?;
+    let (candidate, meta) =
+        super::packs::settle_first(&mut tty, &project, initial.policy, initial.metadata)?;
+    let verified_main = initial.checkpoints.contains_key("main");
+    let prepared = review::initialization::Prepared::new(
+        &project,
+        candidate.clone(),
+        meta,
+        initial.checkpoints,
     )?;
-    let (candidate, meta) = super::packs::settle_first(&mut tty, &project, candidate, meta)?;
-    let verified_main = checkpoints.contains_key("main");
-    let prepared =
-        review::initialization::Prepared::new(&project, candidate.clone(), meta, checkpoints)?;
     let mut setup = setup.clone();
     prepared.preview_prefixes(
         &mut setup,

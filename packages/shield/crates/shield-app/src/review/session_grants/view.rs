@@ -142,7 +142,7 @@ pub(super) fn message(row: &Record, project_root: &str, now: u64) -> Result<Stri
                 "Git protected-file check was clear at preparation. Every use checks again; changed or unavailable evidence can still require one-time approval.".into()
             });
         }
-        describe("", selector, &mut lines);
+        describe("", selector, false, &mut lines);
     }
     if let Some(reason) = &row.reason {
         lines.push(format!("Agent's reason (untrusted): {}", quote(reason)));
@@ -163,12 +163,17 @@ pub(super) fn quote(text: &str) -> String {
 }
 
 // Render every predicate leaf without abbreviation. The path preserves all
-// conjunctions and array positions while labels give operators readable text.
-fn describe(path: &str, value: &Value, lines: &mut Vec<String>) {
+// conjunctions and array positions while labels give operators readable text;
+// literal environment variable names under `command_environment` stay verbatim.
+fn describe(path: &str, value: &Value, literal_keys: bool, lines: &mut Vec<String>) {
     match value {
         Value::Object(fields) if !fields.is_empty() => {
             for (key, value) in fields {
-                let label = key.replace('_', " ");
+                let label = if literal_keys {
+                    key.clone()
+                } else {
+                    key.replace('_', " ")
+                };
                 describe(
                     &if path.is_empty() {
                         label
@@ -176,13 +181,14 @@ fn describe(path: &str, value: &Value, lines: &mut Vec<String>) {
                         format!("{path} / {label}")
                     },
                     value,
+                    !literal_keys && key == "command_environment",
                     lines,
                 );
             }
         }
         Value::Array(items) if !items.is_empty() => {
             for (i, value) in items.iter().enumerate() {
-                describe(&format!("{path} [{}]", i + 1), value, lines);
+                describe(&format!("{path} [{}]", i + 1), value, false, lines);
             }
         }
         Value::String(text) => lines.push(format!("{path}: {}", quote(text))),

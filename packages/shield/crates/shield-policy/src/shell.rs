@@ -381,6 +381,44 @@ fn native_dialect(analysis: &Value) -> bool {
     )
 }
 
+/// Literal command-environment assignments whose span encloses `target` in the
+/// same source unit. Returns `None` if `target` or an enclosing assignment
+/// lacks span or literal `NAME=value` evidence.
+#[must_use]
+pub fn literal_command_assignments<'a>(
+    operations: &'a [Value],
+    target: &Value,
+    include_code: bool,
+) -> Option<Vec<(&'a str, &'a str)>> {
+    let unit = target["source_unit"].as_u64()?;
+    let start = target["span"]["start"].as_u64()?;
+    let end = target["span"]["end"].as_u64()?;
+    let mut assignments = Vec::new();
+    for op in operations {
+        let matched = match op["coverage"].as_str() {
+            Some("literal-command-environment" | "checked-command-environment") => true,
+            Some("code-environment") => include_code,
+            _ => false,
+        };
+        if !matched || op["source_unit"].as_u64() != Some(unit) {
+            continue;
+        }
+        let (Some(op_start), Some(op_end)) =
+            (op["span"]["start"].as_u64(), op["span"]["end"].as_u64())
+        else {
+            return None;
+        };
+        if op_start <= start && end <= op_end {
+            let words = op["assignments"].as_array()?;
+            for word in words {
+                let (name, value) = word["literal"].as_str()?.split_once('=')?;
+                assignments.push((name, value));
+            }
+        }
+    }
+    Some(assignments)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RootArgv {
     StandaloneLiteral(structure::Span),

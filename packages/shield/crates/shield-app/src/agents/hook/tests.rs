@@ -2076,7 +2076,16 @@ fn ripgrep_codebase_searches_apply_read_exclusions_and_keep_writes_protected() {
             denial_decision(&call(root.path(), agent, "rg Acme . > .shield/config.yml")),
             "deny"
         );
-        let source = format!("rg --files '{}'", outside_state.display());
+        // A temporary project's `.shield/state` outside the enrolled project
+        // follows ordinary policy; an outside non-temporary project's stays blocked.
+        let temp_source = format!("rg --files '{}'", outside_state.display());
+        assert_permitted(&call(root.path(), agent, &temp_source), agent);
+        let external_state = if cfg!(windows) {
+            "C:/acme-other/.shield/state"
+        } else {
+            "/opt/acme-other/.shield/state"
+        };
+        let source = format!("rg --files '{external_state}'");
         let reply = call(root.path(), agent, &source);
         assert_eq!(denial_decision(&reply), "deny", "{reply}");
         assert!(

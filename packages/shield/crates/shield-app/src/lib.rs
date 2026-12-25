@@ -48,6 +48,16 @@ pub fn run(cli: &cli::Cli) -> std::process::ExitCode {
     {
         return exit;
     }
+    #[cfg(debug_assertions)]
+    if let cli::PublicCommand::Internal(command) = &cli.command
+        && let cli::Command::TestInit(input) = command.as_ref()
+    {
+        return run_json(review::test_init::run(
+            input,
+            cli.cache_dir.as_deref(),
+            cli.debug_log_dir.as_deref(),
+        ));
+    }
     if (!matches!(cli.command, cli::PublicCommand::Internal(_))
         || cli.command.mcp_serve().is_some())
         && let Err(error) = review::pack_updates::enabled()
@@ -93,12 +103,28 @@ pub fn run(cli: &cli::Cli) -> std::process::ExitCode {
     exit
 }
 
+fn run_json(result: Result<serde_json::Value, review::Error>) -> std::process::ExitCode {
+    let (value, code) = result.map_or_else(
+        |error| {
+            (
+                serde_json::json!({"schema_version":1,"error":{"code":error.code(),"message":error.to_string()}}),
+                2,
+            )
+        },
+        |value| (value, 0),
+    );
+    println!("{value}");
+    std::process::ExitCode::from(code)
+}
+
 fn run_internal(
     command: &cli::Command,
     log: &std::sync::Arc<diagnostics::Log>,
 ) -> std::process::ExitCode {
     let result = match command {
         cli::Command::Mcp(_) => unreachable!("MCP launches are routed by PublicCommand::mcp_serve"),
+        #[cfg(debug_assertions)]
+        cli::Command::TestInit(_) => unreachable!("test-init is routed by run"),
         cli::Command::Run(input) => return execution::run(input),
         cli::Command::EnforceRequest(input) => return enforcement::protocol::run(&input.project),
         cli::Command::RuntimeRequest(input) => {
@@ -121,12 +147,7 @@ fn run_internal(
         cli::Command::NativeHook(input) => return agents::run(input, log),
         cli::Command::McpConnect(input) => return mcp_connections::launcher::run(input),
         cli::Command::HistoryEvents(input) => {
-            let (value, code) = review::history_events(&input.project).map_or_else(
-                |error| (serde_json::json!({"schema_version":1,"error":{"code":error.code(),"message":error.to_string()}}), 2),
-                |value| (value, 0),
-            );
-            println!("{value}");
-            return std::process::ExitCode::from(code);
+            return run_json(review::history_events(&input.project));
         }
         cli::Command::Validate(selection) => application::validate(selection)
             .map(|value| (value, 0))
